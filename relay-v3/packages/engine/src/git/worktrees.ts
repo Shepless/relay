@@ -70,14 +70,24 @@ export function placeWorktrees(projectDir: string, projectId: string, host: Sand
   return optionBWorktrees(host) ? { worktreeRoot: agent, agentShared: true, inactiveRoot: own } : { worktreeRoot: own, agentShared: false, inactiveRoot: agent };
 }
 
+/** Fixed paths, never PATH (consistent with `sandbox/launch.ts`). */
+const FIND = '/usr/bin/find';
+const CHMOD = '/usr/bin/chmod';
+
 /**
  * Gives a build worktree to `relay-agent`'s group (the setgid work root already made it theirs): every folder and file
- * group-writable, except the files of a hard-linked `node_modules`, whose read-only inodes the repository shares.
+ * group-writable, except symlinks (GNU chmod follows them, which would open a hard-linked dependency's read-only inode
+ * or an outside path) and the files of a hard-linked `node_modules`, whose read-only inodes the repository shares.
  */
 export function handOverWorktree(path: string): Promise<void> {
-  const args = [path, '(', '-type', 'f', '-path', '*/node_modules/*', ')', '-prune', '-o', '-exec', 'chmod', 'g+rwX', '{}', '+'];
+  const args = [
+    '-P', path,
+    '-type', 'l', '-prune',
+    '-o', '(', '-type', 'f', '-path', '*/node_modules/*', ')', '-prune',
+    '-o', '-exec', CHMOD, 'g+rwX', '--', '{}', '+',
+  ];
   return new Promise((resolve, reject) => {
-    execFile('find', args, { timeout: 120_000 }, (error) => (error ? reject(new Error(`Could not hand ${path} over to relay-agent: ${error.message}`)) : resolve()));
+    execFile(FIND, args, { timeout: 120_000 }, (error) => (error ? reject(new Error(`Could not hand ${path} over to relay-agent: ${error.message}`)) : resolve()));
   });
 }
 

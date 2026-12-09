@@ -216,6 +216,38 @@ test('an Option B build worktree is handed over group-writable, except a hard-li
   expect(statSync(join(build.path, 'node_modules/dep')).mode & 0o070).toBe(0o070);
 });
 
+test('handOverWorktree never follows symlinks into read-only node_modules inodes or outside folders', async () => {
+  commit(repo.repo, { 'src/a.ts': 'a' });
+  const { conn, runId } = setup();
+  const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: join(repo.root, 'agent') }, () => 1, {}, { agentShared: false });
+  const build = await worktrees.createBuild(runId, 'relay/symlinks');
+  // a .bin symlink pointing at a 0444 hard-linked dependency file
+  const binTarget = join(build.path, 'node_modules/typescript/bin/tsc');
+  mkdirSync(join(build.path, 'node_modules/typescript/bin'), { recursive: true });
+  mkdirSync(join(build.path, 'node_modules/.bin'), { recursive: true });
+  writeFileSync(binTarget, '#!/usr/bin/env node\n');
+  chmodSync(binTarget, 0o444);
+  symlinkSync('../typescript/bin/tsc', join(build.path, 'node_modules/.bin/tsc'));
+  // symlinks pointing at a private outside folder and a private file inside it
+  const outsideDir = join(repo.root, 'private-relay-home');
+  const outsideFile = join(outsideDir, 'secret.db');
+  mkdirSync(outsideDir, { mode: 0o700 });
+  writeFileSync(outsideFile, 'secret', { mode: 0o600 });
+  chmodSync(outsideDir, 0o700);
+  chmodSync(outsideFile, 0o600);
+  symlinkSync(outsideDir, join(build.path, 'escape-dir'));
+  symlinkSync(outsideFile, join(build.path, 'escape-file'));
+
+  await handOverWorktree(build.path);
+
+  expect(statSync(binTarget).mode & 0o777).toBe(0o444);
+  expect(statSync(outsideDir).mode & 0o777).toBe(0o700);
+  expect(statSync(outsideFile).mode & 0o777).toBe(0o600);
+  // normal worktree files and folders still become group-writable
+  expect(statSync(join(build.path, 'src')).mode & 0o070).toBe(0o070);
+  expect(statSync(join(build.path, 'src/a.ts')).mode & 0o060).toBe(0o060);
+});
+
 test('recovery warns of worktrees left under the inactive root and never deletes them', async () => {
   const { conn } = setup();
   const inactive = join(repo.root, 'inactive');

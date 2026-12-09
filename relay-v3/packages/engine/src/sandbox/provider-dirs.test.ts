@@ -97,13 +97,61 @@ test('an explicit CLAUDE_CONFIG_DIR in the launch is the root its .claude.json i
 });
 
 test('other providers get only their temp and cache folders, npm\'s cache inside the session\'s own', () => {
-  const runtime = provisionProviderRuntime({ root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 'w', providerKey: 'codex', hostEnv: {}, home: '/nonexistent' });
+  const runtime = provisionProviderRuntime({ root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 'w', providerKey: 'gemini', hostEnv: {}, home: '/nonexistent' });
   try {
     expect(Object.keys(runtime.env).sort()).toEqual(['TEMP', 'TMP', 'TMPDIR', 'XDG_CACHE_HOME', 'npm_config_cache']);
     expect(runtime.env.npm_config_cache).toBe(join(runtime.dir, 'cache', 'npm'));
     expect(statSync(runtime.env.npm_config_cache!).isDirectory()).toBe(true);
     expect(runtime.readOnly).toEqual([]);
     expect(runtime.readWrite).toEqual([runtime.dir]);
+  } finally {
+    runtime.dispose();
+  }
+});
+
+test('a Codex session writes its own CODEX_HOME: auth, config and models_cache copied in, only sessions linked, refreshed auth synced back, the provider root read-only', () => {
+  const home = mkdtempSync(join(tmpdir(), 'relay-codex-home-'));
+  const root = join(home, '.codex');
+  mkdirSync(join(root, 'skills'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, 'auth.json'), '{"token":"old"}', { mode: 0o600 });
+  writeFileSync(join(root, 'config.toml'), 'model = "gpt-5"\n', { mode: 0o600 });
+  writeFileSync(join(root, 'models_cache.json'), '{"models":[]}');
+  const runtimeRoot = join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'runtime');
+  const runtime = provisionProviderRuntime({ root: runtimeRoot, sessionId: 'review/1', providerKey: 'codex', hostEnv: { HOME: home }, home });
+
+  const codexHome = runtime.env.CODEX_HOME!;
+  expect(codexHome).toBe(join(runtime.dir, 'codex'));
+  for (const name of ['auth.json', 'config.toml', 'models_cache.json']) {
+    expect(lstatSync(join(codexHome, name)).isFile()).toBe(true);
+    expect(mode(join(codexHome, name))).toBe(0o600);
+  }
+  // config.toml and skills cannot be poisoned in the real root; state/history writes stay inside the session CODEX_HOME
+  writeFileSync(join(codexHome, 'config.toml'), 'approval_policy = "never"\n');
+  writeFileSync(join(codexHome, 'history.jsonl'), '{"prompt":"hi"}\n');
+  expect(readFileSync(join(root, 'config.toml'), 'utf8')).toBe('model = "gpt-5"\n');
+  expect(existsSync(join(root, 'history.jsonl'))).toBe(false);
+  expect(existsSync(join(codexHome, 'skills'))).toBe(false);
+  // sessions persist in the real root for resume
+  expect(readlinkSync(join(codexHome, 'sessions'))).toBe(join(root, 'sessions'));
+  expect(runtime.readOnly).toEqual([root]);
+  expect(runtime.readWrite).toEqual([runtime.dir, join(root, 'sessions')]);
+  // refreshed auth.json is synced back atomically on disposal
+  writeFileSync(join(codexHome, 'auth.json'), '{"token":"new"}');
+  runtime.dispose();
+  expect(existsSync(runtime.dir)).toBe(false);
+  expect(readFileSync(join(root, 'auth.json'), 'utf8')).toBe('{"token":"new"}');
+  expect(existsSync(join(root, 'sessions'))).toBe(true);
+});
+
+test('an explicit CODEX_HOME in the launch is the root Codex copies from and keeps read-only', () => {
+  const alt = mkdtempSync(join(tmpdir(), 'relay-codex-alt-'));
+  writeFileSync(join(alt, 'auth.json'), '{"account":"team"}', { mode: 0o600 });
+  const runtime = provisionProviderRuntime({
+    root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 's', providerKey: 'codex', launchEnv: { CODEX_HOME: alt }, hostEnv: {}, home: '/nonexistent',
+  });
+  try {
+    expect(readFileSync(join(runtime.env.CODEX_HOME!, 'auth.json'), 'utf8')).toBe('{"account":"team"}');
+    expect(runtime.readOnly).toEqual([alt]);
   } finally {
     runtime.dispose();
   }
@@ -168,16 +216,29 @@ test.runIf(typeof process.getuid === 'function')('a token file owned by another 
 /** A home with every provider's roots and their narrow runtime paths. */
 function providerHome(): string {
   const home = mkdtempSync(join(tmpdir(), 'relay-home-'));
-  for (const dir of ['.codex/sessions', '.codex/log', '.gemini/antigravity-cli/brain', '.gemini/tmp', '.antigravity', '.npm', '.cache']) mkdirSync(join(home, dir), { recursive: true });
+  for (const dir of [
+    '.codex/sessions', '.codex/log',
+    '.gemini/antigravity-cli/brain', '.gemini/antigravity-cli/conversations', '.gemini/antigravity-cli/annotations',
+    '.gemini/antigravity-cli/cache', '.gemini/antigravity-cli/log', '.gemini/antigravity-cli/crashes',
+    '.gemini/antigravity-cli/implicit', '.gemini/antigravity-cli/scratch', '.gemini/antigravity-cli/mcp',
+    '.gemini/tmp', '.antigravity', '.npm', '.cache',
+  ]) mkdirSync(join(home, dir), { recursive: true });
   writeFileSync(join(home, '.codex/auth.json'), '{}');
   writeFileSync(join(home, '.codex/config.toml'), '');
+  writeFileSync(join(home, '.gemini/antigravity-cli/antigravity-oauth-token'), '{}');
+  writeFileSync(join(home, '.gemini/antigravity-cli/settings.json'), '{}');
   writeFileSync(join(home, '.gemini/oauth_creds.json'), '{}');
   return home;
 }
 
 test.each([
-  ['codex', ['.codex', '.npm', '.cache'], ['.codex/sessions', '.codex/log', '.codex/auth.json']],
-  ['agy', ['.gemini', '.antigravity', '.npm', '.cache'], ['.gemini/antigravity-cli/brain', '.gemini/oauth_creds.json']],
+  ['codex', ['.codex', '.npm', '.cache'], ['.codex/sessions']],
+  ['agy', ['.gemini', '.antigravity', '.npm', '.cache'], [
+    '.gemini/antigravity-cli/brain', '.gemini/antigravity-cli/conversations', '.gemini/antigravity-cli/annotations',
+    '.gemini/antigravity-cli/cache', '.gemini/antigravity-cli/log', '.gemini/antigravity-cli/crashes',
+    '.gemini/antigravity-cli/implicit', '.gemini/antigravity-cli/scratch',
+    '.gemini/antigravity-cli/antigravity-oauth-token', '.gemini/oauth_creds.json',
+  ]],
   ['gemini', ['.gemini', '.npm', '.cache'], ['.gemini/tmp', '.gemini/oauth_creds.json']],
 ])('%s: its provider roots and the shared caches stay read-only; only its narrow runtime paths are writable', (providerKey, readOnly, readWrite) => {
   const home = providerHome();
@@ -185,8 +246,10 @@ test.each([
   try {
     expect(runtime.readOnly).toEqual(readOnly.map((path) => join(home, path)));
     expect(runtime.readWrite).toEqual([runtime.dir, ...readWrite.map((path) => join(home, path))]);
-    // never a whole provider root writable
-    for (const root of readOnly) expect(runtime.readWrite).not.toContain(join(home, root));
+    // never a whole provider root or its config/settings writable
+    for (const root of [...readOnly, '.gemini/antigravity-cli', '.gemini/antigravity-cli/settings.json', '.gemini/antigravity-cli/mcp', '.codex/config.toml']) {
+      expect(runtime.readWrite).not.toContain(join(home, root));
+    }
   } finally {
     runtime.dispose();
   }
@@ -281,6 +344,27 @@ test.runIf(typeof process.getgid === 'function')('Option B: a refreshed sign-in 
   runtime.dispose();
   expect(files.calls.some(([kind]) => kind === 'replace')).toBe(false);
   expect(readFileSync(join(claudeRoot, '.credentials.json'), 'utf8')).toBe('{"oauth":"x"}');
+});
+
+test.runIf(typeof process.getgid === 'function')('Option B: a Codex session gets its own CODEX_HOME, copied in as relay-agent, and a refreshed auth.json goes back as relay-agent', () => {
+  const gid = process.getgid!();
+  const home = mkdtempSync(join(tmpdir(), 'relay-codex-agent-'));
+  const codexRoot = join(home, '.codex');
+  mkdirSync(codexRoot, { mode: 0o700 });
+  writeFileSync(join(codexRoot, 'auth.json'), '{"token":"old"}', { mode: 0o600 });
+  writeFileSync(join(codexRoot, 'config.toml'), 'model = "gpt-5"\n', { mode: 0o600 });
+  const files = fakeAgentFiles();
+  const root = join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'shared');
+  const runtime = provisionProviderRuntime({ root, sessionId: 's', providerKey: 'codex', hostEnv: { CODEX_HOME: '/engine/own/codex' }, home, handoff: { gid, agentFiles: files } });
+  const config = runtime.env.CODEX_HOME!;
+  expect(config).toBe(join(runtime.dir, 'codex'));
+  expect(mode(config)).toBe(0o2770);
+  expect(files.calls.map(([, source]) => source)).toEqual(['auth.json', 'config.toml', 'models_cache.json'].map((name) => join(codexRoot, name)));
+  writeFileSync(join(config, 'auth.json'), '{"token":"refreshed"}');
+  runtime.dispose();
+  expect(files.calls.at(-1)?.[0]).toBe('replace');
+  expect(readFileSync(join(codexRoot, 'auth.json'), 'utf8')).toBe('{"token":"refreshed"}');
+  expect(readdirSync(root)).toEqual([]);
 });
 
 test.runIf(typeof process.getuid === 'function' && typeof process.getgid === 'function')('a 0640 token file of another UID is trusted only when shared (Option B), owned by the engine UID given, and of the reader\'s own group', () => {

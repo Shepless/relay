@@ -4,14 +4,17 @@
 //
 //   <root>/<session>-<random>/      0700, the session's runtime grant
 //     tmp/                          TMPDIR, TMP, TEMP
-//     cache/                        XDG_CACHE_HOME
-//     claude/                       CLAUDE_CONFIG_DIR (Claude only): its mutable `.claude.json`, its sign-in
+//     cache/                        XDG_CACHE_HOME (and `cache/npm` for npm_config_cache)
+//     claude/                       CLAUDE_CONFIG_DIR (Claude): its mutable `.claude.json`, its sign-in
 //                                   (`.credentials.json`) and its `settings.json` / `CLAUDE.md` copied in, never linked;
 //                                   only its transcripts (`projects/`) are linked from the real root
+//     codex/                        CODEX_HOME (Codex): its sign-in (`auth.json`), `config.toml` and `models_cache.json`
+//                                   copied in, never linked, so Codex's sqlite state, history, logs and tmp files stay in
+//                                   the session folder; only its transcripts (`sessions/`) are linked from the real root
 //     tool-token-<random>           0600: the session's ToolServer token, read once and unlinked by relay-mcp
 //
-// Nothing the runner can write reaches the real root except its transcripts (`projects/`, the one narrow writable
-// subfolder it keeps there, for resume) and a refreshed sign-in, which the engine itself copies back on disposal
+// Nothing the runner can write reaches the real root except its transcripts (`projects/` or `sessions/`, the one narrow
+// writable subfolder it keeps there, for resume) and a refreshed sign-in, which the engine itself copies back on disposal
 // (`syncBack`) after checking it is a JSON object. Hooks, agents, commands, skills and plugins are not carried into a
 // session at all until the Landlock slice can enforce `readOnly` on the real root: a link to them would let a runner
 // write through it into the real root (hook or settings poisoning, a look-only to builder escalation).
@@ -19,11 +22,12 @@
 // Option B (runners as `relay-agent`, `launch.ts`): the session folder is handed over through the shared group
 // (`handoff`, group `relay-agent`, under a root both UIDs reach, `RELAY_RUNTIME_DIR` or `AGENT_WORK_ROOT/.runtime`):
 // the root and the session folder are 2710 (the group may pass through but never list them, so no runner can find a
-// sibling session's folder or token file), what the runner writes in (tmp/, cache/, claude/) is 2770, and the token
-// file 0640 under an unguessable name. relay-mcp then trusts a 0640 token file only of its own group and owned by the
-// engine's UID it is told (`RELAY_TOOL_TOKEN_SHARED=<uid>`). Claude still gets a session `CLAUDE_CONFIG_DIR`, a writable
-// copy of `relay-agent`'s own sign-in, state and settings made as `relay-agent` (`agentFiles`: the engine's UID cannot
-// read that home), and a refreshed sign-in goes back the same way; Landlock keeps `relay-agent`'s real roots read-only.
+// sibling session's folder or token file), what the runner writes in (tmp/, cache/, claude/, codex/) is 2770, and the
+// token file 0640 under an unguessable name. relay-mcp then trusts a 0640 token file only of its own group and owned by
+// the engine's UID it is told (`RELAY_TOOL_TOKEN_SHARED=<uid>`). Claude and Codex still get session config dirs
+// (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), writable copies of `relay-agent`'s own sign-in, state and settings made as
+// `relay-agent` (`agentFiles`: the engine's UID cannot read that home), and a refreshed sign-in goes back the same way;
+// Landlock keeps `relay-agent`'s real roots read-only.
 //
 // Besides its own folder, a session may write only a provider's narrow runtime paths (`PROVIDER_RUNTIME_PATHS`), each
 // granted only when it already exists: the rest of every provider root (`PROVIDER_ROOTS`) stays read-only under Landlock.
@@ -50,21 +54,73 @@ const PROVIDER_ROOTS: Readonly<Record<string, readonly string[]>> = {
 /** Every runner's shared package and tool caches under the home: read-only, its own `cache/` used instead. */
 const SHARED_ROOTS: readonly string[] = ['.npm', '.cache'];
 /**
- * The narrow runtime paths under the home a provider must write to keep working (its session logs, its sign-in when it
- * refreshes it): writable, and only when they already exist. Everything else in its roots stays read-only.
+ * The narrow runtime paths under the home a provider without a session config env var must write to keep working (its
+ * conversations for resume, its logs, its sign-in when it refreshes it): writable, and only when they already exist.
+ * Everything else in its roots (`settings.json`, `mcp/`, `builtin/`, `bin/`, ...) stays read-only.
  */
 const PROVIDER_RUNTIME_PATHS: Readonly<Record<string, readonly string[]>> = {
-  codex: ['.codex/sessions', '.codex/log', '.codex/auth.json'],
-  agy: ['.gemini/antigravity-cli/brain', '.gemini/oauth_creds.json'],
+  agy: [
+    '.gemini/antigravity-cli/brain',
+    '.gemini/antigravity-cli/conversations',
+    '.gemini/antigravity-cli/annotations',
+    '.gemini/antigravity-cli/cache',
+    '.gemini/antigravity-cli/log',
+    '.gemini/antigravity-cli/crashes',
+    '.gemini/antigravity-cli/implicit',
+    '.gemini/antigravity-cli/scratch',
+    '.gemini/antigravity-cli/antigravity-oauth-token',
+    '.gemini/oauth_creds.json',
+  ],
   gemini: ['.gemini/tmp', '.gemini/oauth_creds.json'],
 };
 
-/** What of Claude's real config root a session gets as a private copy: its sign-in and its settings. */
-const CLAUDE_COPIED = ['.credentials.json', 'settings.json', 'CLAUDE.md'] as const;
-/** What of Claude's real root a session's config links to (and so may write): its transcripts, for resume. */
-const CLAUDE_LINKED = ['projects'] as const;
-/** The copy a session may refresh and the engine copies back to the real root when the session ends. */
-const CLAUDE_SYNCED = '.credentials.json';
+/** A provider whose config root can be pointed at a private per-session folder through an env var. */
+interface IsolatedConfigSpec {
+  readonly envVar: string;
+  readonly dirName: string;
+  /** Files under the real root copied in (never linked), so a runner cannot poison settings/config in the real root. */
+  readonly copied: readonly string[];
+  /** Subfolders of the real root linked in (and granted RW), so transcripts persist for resume. */
+  readonly linked: readonly string[];
+  /** Copied sign-in JSON file synced back atomically on disposal if refreshed. */
+  readonly synced: string;
+  /** Resolves the real config root and any extra file beside it (e.g. `~/.claude.json`) to copy in. */
+  readonly resolve: (launchEnv: Readonly<Record<string, string>>, hostEnv: NodeJS.ProcessEnv, home: string) => ResolvedConfig;
+}
+
+interface ResolvedConfig {
+  readonly root: string;
+  readonly extraFiles: readonly (readonly [source: string, name: string])[];
+}
+
+const ISOLATED_CONFIGS: Readonly<Record<string, IsolatedConfigSpec>> = {
+  claude: {
+    envVar: 'CLAUDE_CONFIG_DIR',
+    dirName: 'claude',
+    copied: ['.credentials.json', 'settings.json', 'CLAUDE.md'],
+    linked: ['projects'],
+    synced: '.credentials.json',
+    resolve(launchEnv, hostEnv, home) {
+      const configured = launchEnv.CLAUDE_CONFIG_DIR ?? hostEnv.CLAUDE_CONFIG_DIR;
+      if (configured !== undefined && configured !== '') {
+        return { root: configured, extraFiles: [[join(configured, '.claude.json'), '.claude.json']] };
+      }
+      return { root: join(home, '.claude'), extraFiles: [[join(home, '.claude.json'), '.claude.json']] };
+    },
+  },
+  codex: {
+    envVar: 'CODEX_HOME',
+    dirName: 'codex',
+    copied: ['auth.json', 'config.toml', 'models_cache.json'],
+    linked: ['sessions'],
+    synced: 'auth.json',
+    resolve(launchEnv, hostEnv, home) {
+      const configured = launchEnv.CODEX_HOME ?? hostEnv.CODEX_HOME;
+      const root = configured !== undefined && configured !== '' ? configured : join(home, '.codex');
+      return { root, extraFiles: [] };
+    },
+  },
+};
 
 export interface ProviderRuntimeOptions {
   /** The folder sessions' runtime folders are made in (made 0700 when missing). */
@@ -160,13 +216,6 @@ function providerPaths(providerKey: string, home: string): { readOnly: string[];
 
 const SAFE_SEGMENT = /[^A-Za-z0-9_.-]/g;
 
-/** Claude's real config root and the `.claude.json` it keeps its mutable state in. */
-function claudeRoots(launchEnv: Readonly<Record<string, string>>, hostEnv: NodeJS.ProcessEnv, home: string): { root: string; state: string } {
-  const configured = launchEnv.CLAUDE_CONFIG_DIR ?? hostEnv.CLAUDE_CONFIG_DIR;
-  if (configured !== undefined && configured !== '') return { root: configured, state: join(configured, '.claude.json') };
-  return { root: join(home, '.claude'), state: join(home, '.claude.json') };
-}
-
 /** A file's bytes, or null when it cannot be read. */
 function readOrNull(path: string): Buffer | null {
   try {
@@ -186,44 +235,50 @@ function isJsonObject(bytes: Buffer): boolean {
   }
 }
 
+/** The refreshed sign-in bytes when `copy` is still a regular file, changed from `original`, and a JSON object; else null. */
+function readRefreshedSignIn(copy: string, original: Buffer | null): Buffer | null {
+  if (original === null) return null;
+  const now = lstatSync(copy, { throwIfNoEntry: false })?.isFile() ? readOrNull(copy) : null;
+  return now !== null && !now.equals(original) && isJsonObject(now) ? now : null;
+}
+
+/** Copies `source` into `dest` (mode 0600) only when `source` is a regular file (never following symlinks). */
+function copyRegularFile(source: string, dest: string): void {
+  if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) return;
+  copyFileSync(source, dest, constants.COPYFILE_EXCL);
+  chmodSync(dest, 0o600);
+}
+
 /**
- * Makes the session's `CLAUDE_CONFIG_DIR` in `dir`: the mutable state, sign-in and settings copied in, transcripts
- * linked. Returns the real root's writable subfolders and `syncBack`, which copies a refreshed sign-in back to the real
- * root (atomically, never through a link) so a token refresh in one session is not lost.
+ * Makes a session's isolated config dir (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`) in `dir`: mutable state, sign-in and
+ * settings copied in (never linked), transcripts linked. Returns the real root's writable subfolders and `syncBack`,
+ * which copies a refreshed sign-in back to the real root (atomically, never through a link) so a token refresh in one
+ * session is not lost.
  */
-function provisionClaude(dir: string, root: string, state: string): { readWrite: string[]; syncBack: () => void } {
+function provisionIsolatedConfig(dir: string, resolved: ResolvedConfig, spec: IsolatedConfigSpec): { readWrite: string[]; syncBack: () => void } {
   mkdirSync(dir, { mode: 0o700 });
-  if (existsSync(state)) {
-    copyFileSync(state, join(dir, '.claude.json'), constants.COPYFILE_EXCL);
-  }
+  for (const [source, name] of resolved.extraFiles) copyRegularFile(source, join(dir, name));
   const readWrite: string[] = [];
-  const noSync = { readWrite, syncBack: () => undefined };
-  if (!existsSync(root)) return noSync;
-  for (const name of CLAUDE_COPIED) {
-    const source = join(root, name);
-    if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) continue;
-    copyFileSync(source, join(dir, name), constants.COPYFILE_EXCL);
-    chmodSync(join(dir, name), 0o600);
-  }
+  if (!existsSync(resolved.root)) return { readWrite, syncBack: () => undefined };
+  for (const name of spec.copied) copyRegularFile(join(resolved.root, name), join(dir, name));
   // transcripts must persist for a resumed chat: made in the real root once, then linked
-  try {
-    mkdirSync(join(root, 'projects'), { recursive: true, mode: 0o700 });
-  } catch {
-    // a root Relay may not write: the session's transcripts then stay in its own folder, and resume starts anew
-  }
-  for (const name of CLAUDE_LINKED) {
-    const target = join(root, name);
+  for (const name of spec.linked) {
+    const target = join(resolved.root, name);
+    try {
+      mkdirSync(target, { recursive: true, mode: 0o700 });
+    } catch {
+      // a root Relay may not write: the session's transcripts then stay in its own folder, and resume starts anew
+    }
     if (!existsSync(target)) continue;
     symlinkSync(target, join(dir, name));
     readWrite.push(target);
   }
-  const real = join(root, CLAUDE_SYNCED);
-  const copy = join(dir, CLAUDE_SYNCED);
+  const real = join(resolved.root, spec.synced);
+  const copy = join(dir, spec.synced);
   const original = readOrNull(copy);
   const syncBack = (): void => {
-    if (original === null) return;
-    const now = lstatSync(copy, { throwIfNoEntry: false })?.isFile() ? readOrNull(copy) : null;
-    if (now === null || now.equals(original) || !isJsonObject(now)) return;
+    const now = readRefreshedSignIn(copy, original);
+    if (now === null) return;
     const staged = `${real}.relay-${randomBytes(6).toString('hex')}`;
     try {
       writeFileSync(staged, now, { mode: 0o600, flag: 'wx' });
@@ -236,28 +291,30 @@ function provisionClaude(dir: string, root: string, state: string): { readWrite:
 }
 
 /**
- * Option B's `CLAUDE_CONFIG_DIR` in `dir`: `relay-agent`'s own state, sign-in and settings copied in as `relay-agent`
- * (`files.copyIn`, mode 0660 so the engine, of its group, can read them back), transcripts kept in the session (resume
- * starts anew), and `syncBack` replacing its real sign-in with a refreshed one (a JSON object), as `relay-agent` again.
+ * Option B's isolated config dir (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`) in `dir`: `relay-agent`'s own state, sign-in
+ * and settings copied in as `relay-agent` (`files.copyIn`, mode 0660 so the engine, of its group, can read them back),
+ * transcripts kept in the session (resume starts anew), and `syncBack` replacing its real sign-in with a refreshed one
+ * (a JSON object), as `relay-agent` again.
  */
-function provisionAgentClaude(dir: string, root: string, state: string, handoff: NonNullable<ProviderRuntimeOptions['handoff']>): { syncBack: () => void } {
+function provisionAgentConfig(
+  dir: string, resolved: ResolvedConfig, spec: IsolatedConfigSpec, handoff: NonNullable<ProviderRuntimeOptions['handoff']>,
+): { syncBack: () => void } {
   makeDir(dir, handoff);
   const files = handoff.agentFiles;
   if (!files) return { syncBack: () => undefined };
-  files.copyIn(state, join(dir, '.claude.json'));
-  for (const name of CLAUDE_COPIED) files.copyIn(join(root, name), join(dir, name));
-  const copy = join(dir, CLAUDE_SYNCED);
+  for (const [source, name] of resolved.extraFiles) files.copyIn(source, join(dir, name));
+  for (const name of spec.copied) files.copyIn(join(resolved.root, name), join(dir, name));
+  const copy = join(dir, spec.synced);
   const original = readOrNull(copy);
   const syncBack = (): void => {
-    if (original === null) return;
-    const now = lstatSync(copy, { throwIfNoEntry: false })?.isFile() ? readOrNull(copy) : null;
-    if (now === null || now.equals(original) || !isJsonObject(now)) return;
+    const now = readRefreshedSignIn(copy, original);
+    if (now === null) return;
     // the checked bytes, never the runner's file itself, go back: staged by the engine where relay-agent may read them
     const staged = join(dirname(dir), `.sync-${randomBytes(6).toString('hex')}`);
     try {
       writeFileSync(staged, now, { mode: 0o600, flag: 'wx' });
       handOver(staged, handoff, 0o640);
-      files.replace(staged, join(root, CLAUDE_SYNCED));
+      files.replace(staged, join(resolved.root, spec.synced));
     } finally {
       rmSync(staged, { force: true });
     }
@@ -301,20 +358,21 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
     const paths = providerPaths(providerKey, home);
     const readOnly: string[] = [];
     const readWrite: string[] = [dir];
-    if (providerKey === 'claude' && handoff) {
-      // the runner's own config: its launch's CLAUDE_CONFIG_DIR, else its home's, never the engine's
-      const { root: claudeRoot, state } = claudeRoots(launchEnv, {}, home);
-      const config = join(dir, 'claude');
-      syncBack = provisionAgentClaude(config, claudeRoot, state, handoff).syncBack;
-      env.CLAUDE_CONFIG_DIR = config;
-    } else if (providerKey === 'claude') {
-      const { root: claudeRoot, state } = claudeRoots(launchEnv, hostEnv, home);
-      const config = join(dir, 'claude');
-      const claude = provisionClaude(config, claudeRoot, state);
-      syncBack = claude.syncBack;
-      readWrite.push(...claude.readWrite);
-      readOnly.push(claudeRoot);
-      env.CLAUDE_CONFIG_DIR = config;
+    const isolated = ISOLATED_CONFIGS[providerKey];
+    if (isolated && handoff) {
+      // the runner's own config: its launch's override, else its home's, never the engine's
+      const resolved = isolated.resolve(launchEnv, {}, home);
+      const config = join(dir, isolated.dirName);
+      syncBack = provisionAgentConfig(config, resolved, isolated, handoff).syncBack;
+      env[isolated.envVar] = config;
+    } else if (isolated) {
+      const resolved = isolated.resolve(launchEnv, hostEnv, home);
+      const config = join(dir, isolated.dirName);
+      const provisioned = provisionIsolatedConfig(config, resolved, isolated);
+      syncBack = provisioned.syncBack;
+      readWrite.push(...provisioned.readWrite);
+      if (existsSync(resolved.root)) readOnly.push(resolved.root);
+      env[isolated.envVar] = config;
     }
     const granted = { readOnly: [...new Set([...readOnly, ...paths.readOnly])], readWrite: [...readWrite, ...paths.readWrite] };
     let tokenFile: string | null = null;
