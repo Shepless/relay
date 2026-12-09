@@ -172,7 +172,8 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
     async run(context) {
       const merged = await mergeQueue.run(context);
       // A workflow with no check never confirms a resolved conflict (`checkStep`): the landed merge is what forgets its rollback refs.
-      if (merged.outcome === 'succeeded') await clearResolution(deps.worktrees, context.runId);
+      // The commit is already on main, so a failed ref deletion must not fail the step; a stale ref is only clutter.
+      if (merged.outcome === 'succeeded') await clearResolution(deps.worktrees, context.runId).catch(() => null);
       return merged;
     },
   };

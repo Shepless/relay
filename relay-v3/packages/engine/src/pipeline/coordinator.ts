@@ -383,8 +383,10 @@ export class PipelineCoordinator {
     const step = rt.workflow.steps.find((each) => each.step_name === rt.currentStep);
     if (!step || !REPAIRABLE_AT.has(step.step_type)) return null;
     // A review its runners could not run gave no findings: there is nothing to repair, so the review itself runs again.
-    const last = this.conn.prepare(LAST_VERDICT).get(rt.runId, step.step_name) as { verdict: string | null } | undefined;
-    if (step.step_type === 'review' && last?.verdict === null) return null;
+    if (step.step_type === 'review') {
+      const last = this.conn.prepare(LAST_VERDICT).get(rt.runId, step.step_name) as { verdict: string | null } | undefined;
+      if (!last?.verdict) return null;
+    }
     return repairStep(rt.workflow)?.step_name ?? null;
   }
 
