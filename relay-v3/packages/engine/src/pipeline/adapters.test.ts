@@ -346,7 +346,7 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
 /** The prompt `stepTask` makes for `step` of slice `s1`, with the build's changed files and the review's scope when given. */
 const askFor = (conn: SqlConnection, name: string, builds: boolean, buildFiles: readonly string[] = [], reviewed?: Parameters<typeof stepTask>[4]): string => {
   const step = workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep;
-  return stepTask(conn, {
+  return stepTask({ conn, blobs: new BlobStore(join(tmpdir(), 'relay-no-blobs')) }, {
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   }, builds, buildFiles, reviewed);

@@ -91,11 +91,17 @@ const BUILT_ON = `SELECT runner_kind AS runner, model_id AS model FROM step_disp
  * Why the run's latest step other than a repair failed (a review that did not approve included, with its findings), for a repair to fix:
  * a failed repair never replaces the original review findings or test errors a next repair still has to fix.
  */
-const LAST_FAILURE = `SELECT step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error, findings_json AS findings,
+const LAST_FAILURE = `SELECT id, step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error, findings_json AS findings,
     failure_kind AS failureKind
   FROM step_dispatches
   WHERE run_id = ? AND step_type <> 'repair' AND ((outcome NOT IN ('succeeded', 'interrupted') AND last_error IS NOT NULL) OR verdict <> 'approve')
   ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
+/** The output of the failed check run a `command` step left (kept in a blob: its `last_error` holds only the output's tail). */
+const FAILED_CHECK_OUTPUT = "SELECT output_hash AS hash FROM check_runs WHERE dispatch_id = ? AND outcome = 'failed' AND output_hash IS NOT NULL ORDER BY id DESC LIMIT 1";
+/** What a repair is shown of a check's full output beyond the error's tail, at most. */
+const EXCERPT_MAX_CHARS = 4096;
+/** The lines a failing check's runners print for what failed (vitest/jest `FAIL`, pytest `FAILED`, TAP `not ok`, tsc `error TS`, assertion errors). */
+const FAILING_LINE = /\bFAIL(?:ED)?\b|\bnot ok\b|\berror TS\d+|AssertionError/;
 /** What the slice's one replan said to do instead, for each step of the run it restarted in. */
 const REPLAN_NOTES = `SELECT d.summary FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.id = p.replan_dispatch_id
   WHERE p.run_id = ? AND d.outcome = 'succeeded'`;
@@ -395,7 +401,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   try {
     const builds = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
     const scope = await buildScope(context, place.build, builds, conflicted !== undefined);
-    const ask = conflicted ? resolveTask(conflicted) : stepTask(deps.conn, context, builds !== undefined, scope.buildFiles, scope.reviewed);
+    const ask = conflicted ? resolveTask(conflicted) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed);
     const task = `# Slice: ${source.title}\n\n${source.plan.trim()}\n\n# Step\n\n${ask}`;
     const end = await acp.prompt(await promptOf(deps, { sessionId, role: agent.role, instructions: agent.instructions, lanes: JSON.parse(source.lanes) as string[], knowledgePacks: agent.knowledgePacks, task }), 'step');
     const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
@@ -491,7 +497,8 @@ function reviewContext(conn: SqlConnection, sliceId: string, reviewed: ReviewSco
 }
 
 /** What a model step is asked to do, ending with how it says it is done: a `verdict`, a report, or its ticked tasks. */
-export function stepTask(conn: SqlConnection, context: StepContext, builds: boolean, buildFiles: readonly string[] = [], reviewed?: ReviewScope): string {
+export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepContext, builds: boolean, buildFiles: readonly string[] = [], reviewed?: ReviewScope): string {
+  const { conn } = deps;
   const { step } = context;
   if (step.step_type === 'review') {
     const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
@@ -502,14 +509,14 @@ export function stepTask(conn: SqlConnection, context: StepContext, builds: bool
   const done = builds ? 'Tick each of the plan\'s tasks with the relay `task_done` tool as you finish it, then end your reply: Relay commits and checks what you leave.'
     : 'Keep what you found with the relay `artifact` tool (`write_report`), then end your reply.';
   if (step.step_name === REPLAN) {
-    return `This slice's work in this folder failed and its repairs ran out. ${lastFailure(conn, context.runId).why}\n\nWork out why, and a better approach. `
+    return `This slice's work in this folder failed and its repairs ran out. ${lastFailure(deps, context.runId).why}\n\nWork out why, and a better approach. `
       + 'Change nothing: end your reply with the revised approach, step by step. The slice is then built again from its plan, following it.';
   }
   const replanned = (conn.prepare(REPLAN_NOTES).get(context.runId) as { summary: string | null } | undefined)?.summary;
   const notes = replanned ? `\n\nA first attempt failed and the slice was replanned. Follow the revised approach:\n${replanned}` : '';
   const boundary = builds ? checkBoundary(conn) : '';
   if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${notes}${boundary}\n\n${done}`;
-  const { why, findings } = lastFailure(conn, context.runId);
+  const { why, findings } = lastFailure(deps, context.runId);
   const apply = findings.length > 0 ? `\n\nApply each of the reviewer's findings:\n${findings.map((finding) => `- ${finding}`).join('\n')}` : '';
   const scope = buildFiles.length > 0
     ? `\n\nThis slice's build changed these files:\n${buildFiles.map((file) => `- ${file}`).join('\n')}\nKeep the repair to them, the paths the plan names and the paths the failure names. `
@@ -518,11 +525,45 @@ export function stepTask(conn: SqlConnection, context: StepContext, builds: bool
   return `Repair this slice's work in this folder. ${why}${apply}${scope}${notes}${boundary}\n\n${done}`;
 }
 
-/** Why the run's latest step failed, and the reviewer's findings when it was a review. */
-function lastFailure(conn: SqlConnection, runId: string): { why: string; findings: string[]; failureKind: FailureKind | null } {
-  const last = conn.prepare(LAST_FAILURE).get(runId) as { step: string; error: string; findings: string | null; failureKind: FailureKind | null } | undefined;
+/**
+ * Why the run's latest step failed, and the reviewer's findings when it was a review. A failed check's `last_error` keeps
+ * only its output's tail, which a multi-gate check fills with later passing gates: so the check's full output (its blob)
+ * adds the failing lines the tail lost to `why`, and every path it names to `failurePaths`.
+ */
+function lastFailure(
+  { conn, blobs }: Pick<LiveDeps, 'conn' | 'blobs'>, runId: string,
+): { why: string; findings: string[]; failureKind: FailureKind | null; failurePaths: string[] } {
+  const last = conn.prepare(LAST_FAILURE).get(runId) as { id: string; step: string; error: string; findings: string | null; failureKind: FailureKind | null } | undefined;
   const findings = JSON.parse(last?.findings ?? '[]') as string[];
-  return { why: last ? `Step ${last.step} failed: ${last.error}` : 'Its last check failed.', findings, failureKind: last?.failureKind ?? null };
+  const output = last ? failedCheckOutput(conn, blobs, last.id) : '';
+  const excerpt = failingExcerpt(output, last?.error ?? '');
+  const why = last ? `Step ${last.step} failed: ${last.error}${excerpt ? `\nFailing lines from the check's full output:\n${excerpt}` : ''}` : 'Its last check failed.';
+  return { why, findings, failureKind: last?.failureKind ?? null, failurePaths: pathsIn([why, ...findings, output].join('\n')) };
+}
+
+/** The full output of dispatch `dispatchId`'s failed check, or '' when it ran none or its blob is gone (the error's tail then stands alone). */
+function failedCheckOutput(conn: SqlConnection, blobs: Pick<BlobStore, 'read'>, dispatchId: string): string {
+  const hash = (conn.prepare(FAILED_CHECK_OUTPUT).get(dispatchId) as { hash: string } | undefined)?.hash;
+  if (!hash) return '';
+  try {
+    return blobs.read(hash);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw error;
+  }
+}
+
+/** The distinct failing lines of `output` that `shown` (the error's tail) does not already hold, up to `EXCERPT_MAX_CHARS`. */
+function failingExcerpt(output: string, shown: string): string {
+  const lines: string[] = [];
+  let size = 0;
+  for (const line of new Set(output.split('\n').map((each) => each.trimEnd()))) {
+    if (!FAILING_LINE.test(line) || shown.includes(line)) continue;
+    size += line.length + 1;
+    if (size > EXCERPT_MAX_CHARS) break;
+    lines.push(line);
+  }
+  return lines.join('\n');
 }
 
 /** What a Coder resolving a merge conflict is asked to do. */
@@ -576,10 +617,10 @@ async function uncommittedFiles(build: Worktree): Promise<string[]> {
  */
 async function finishBuild(deps: LiveDeps, build: Worktree, context: StepContext, source: StepSource, buildFiles: readonly string[]): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
   if (context.step.step_type !== 'repair') return commitBuild(deps.worktrees, build, context, source.title);
-  const failure = lastFailure(deps.conn, context.runId);
+  const failure = lastFailure(deps, context.runId);
   const ruling = checkRepairScope({
     changed: await uncommittedFiles(build), buildFiles, planPaths: pathsIn(source.plan),
-    failurePaths: pathsIn([failure.why, ...failure.findings].join('\n')), failureKind: failure.failureKind, failureText: failure.why,
+    failurePaths: failure.failurePaths, failureKind: failure.failureKind, failureText: failure.why,
   });
   if (ruling.kind === 'block') {
     await runGit(build.path, ['reset', '--hard', '--quiet', 'HEAD']);
