@@ -116,7 +116,7 @@ interface Guard {
  * Throws unless every one of chats `sessionIds` may be deleted: never the primary Lead chat, a worker's or consult's
  * session (its run owns it), or a chat replying now (stop it first). An unknown chat is no obstacle: there is nothing to delete.
  */
-function assertDeletableChats(conn: Pick<SqlConnection, 'prepare'>, sessionIds: readonly string[]): void {
+export function assertDeletableChats(conn: Pick<SqlConnection, 'prepare'>, sessionIds: readonly string[]): void {
   for (const guard of conn.prepare(GUARDS).all(JSON.stringify(sessionIds)) as unknown as Guard[]) {
     if (guard.lead === 1) throw new Error('The Lead chat cannot be deleted');
     if (guard.worker === 1) throw new Error(`Chat ${guard.id} belongs to a worker or consult and goes with its run`);

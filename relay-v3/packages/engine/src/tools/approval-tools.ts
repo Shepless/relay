@@ -2,11 +2,12 @@
 // chat (`questionKind: 'approval'`: the approve label and Cancel, nothing else); the chat waits on them once the turn ends.
 // The action runs later, at most once, and only when the owner's answer is exactly the approve label: the card is
 // claimed in `project.db` before it runs, so neither a second settle nor an engine restart runs it again.
-import { isId, type MilestoneId, type RpcHandlerMap, type SliceId } from '@relay-v3/contract';
+import { isId, type MilestoneId, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { assertDeletableChats } from '../views/chat-writes';
 import { projectHandlers } from '../views/project-handlers';
 import type { Snapshots } from '../views/session';
 import { agentNamed, sentAgents } from './agents';
@@ -16,7 +17,7 @@ import type { ToolParts } from './actions';
 import type { ToolCaller, ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
-type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide'>;
+type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end'>;
 
 interface ApprovalPlaces {
   readonly conn: SqlConnection;
@@ -28,7 +29,7 @@ interface ApprovalPlaces {
   readonly repoDir: string;
   /** Where the project's knowledge packs are, one folder each. */
   readonly knowledgeDir: string;
-  /** The live pipeline's procedures (`PipelineCoordinator.handlers`). */
+  /** The live pipeline's and chats' procedures, as the engine session answers them. */
   readonly pipeline: PipelineHandlers;
   /** Writes `update` into chat `sessionId`'s turn in flight; false when it has none. */
   readonly post: (sessionId: string, update: Readonly<Record<string, unknown>> & { readonly sessionUpdate: string }) => boolean;
@@ -71,6 +72,8 @@ const SLICE = 'SELECT title, hold_code AS code FROM slices WHERE id = ?';
 const REMOVABLE = "SELECT title, state, state = 'planned' AND NOT EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS removable FROM slices AS s WHERE id = ?";
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
+/** Chats `?`'s titles as the chat list shows them, by primary key. */
+const CHAT_TITLES = "SELECT id, coalesce(nullif(title, ''), agent_name) AS title FROM sessions WHERE id IN (SELECT value FROM json_each(?))";
 /** The turn chat `?1` is taking as an approval runs: what the approval changed is shown in it. */
 const TAKING = "SELECT id FROM turns WHERE session_id = ? AND state = 'running' ORDER BY id DESC LIMIT 1";
 /** A roadmap card in the chat's timeline, keyed apart from the turn stream's own; its payload is written next. */
@@ -100,6 +103,14 @@ function milestoneIdOf(args: Args, key = 'milestoneId'): MilestoneId {
   const value = text(args, key);
   if (!isId('milestone', value)) throw new Error(`${key} must be a milestone id`);
   return value;
+}
+
+/** `args.chatIds` as chat session ids, each once. */
+function chatIdsOf(args: Args): SessionId[] {
+  return names(args, 'chatIds').map((value) => {
+    if (!isId('session', value)) throw new Error(`${value} is not a chat id`);
+    return value;
+  });
 }
 
 function names(args: Args, key: string): string[] {
@@ -257,6 +268,15 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     if (slice.removable !== 1) throw new Error(`Slice ${id} is ${slice.state === 'planned' ? 'planned but has run' : slice.state}: only a planned slice never run can be removed`);
     return slice.title;
   };
+  /** Chats `args.chatIds`' titles, when every one is there and may be deleted (`assertDeletableChats`): checked as the card goes up. */
+  const deletableChats = (args: Args): string[] => {
+    const ids = chatIdsOf(args);
+    const titles = new Map((conn.prepare(CHAT_TITLES).all(JSON.stringify(ids)) as { id: string; title: string }[]).map((row) => [row.id, row.title]));
+    const missing = ids.filter((id) => !titles.has(id));
+    if (missing.length > 0) throw new Error(`No chat ${missing.join(', ')}`);
+    assertDeletableChats(conn, ids);
+    return ids.map((id) => `"${titles.get(id) ?? id}"`);
+  };
   /** The host's spellings of agents `wanted` (each once), checked as the card goes up and again as it is approved: all must exist and be custom (`custom`) or built in. */
   const agents = (wanted: readonly string[], custom: boolean): string[] => {
     const known = sentAgents(places.snapshots().agents);
@@ -373,6 +393,15 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return { title: `Remove ${what}?`, approveLabel: 'Remove workflow' };
       },
       run: async (args) => (await bridge.host('global.workflows.change', { op: 'remove', slug: text(args, 'slug'), ...scopeOf(args, projectId) }), 'removed'),
+    },
+    // chat.end guards the deletion again, inside the transaction that deletes, so a chat busy since the card went up is kept
+    'chat.delete': {
+      card: (args) => {
+        const chats = deletableChats(args);
+        const one = chats.length === 1;
+        return { title: `Permanently delete ${one ? 'chat' : 'chats'} ${chats.join(', ')} and all ${one ? 'it holds' : 'they hold'}?`, approveLabel: one ? 'Delete chat' : 'Delete chats' };
+      },
+      run: async (args) => (await pipeline['chat.end']({ how: 'delete', sessionIds: chatIdsOf(args) }), 'deleted'),
     },
     'agent.reset': {
       card: (args) => ({ title: `Reset agent ${builtIn(args)} to its default?`, approveLabel: 'Reset agent' }),

@@ -13,7 +13,7 @@ const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'git_status'
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'agent remove', 'agent reset', 'command_run', 'knowledge remove_packs', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
+  'agent remove', 'agent reset', 'chat delete', 'command_run', 'knowledge remove_packs', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
   'slice remove', 'slice_run settle', 'workflow remove',
 ];
 
@@ -170,6 +170,9 @@ test('exactly-one-of rules, least lengths and least values are held, and the rul
   expect(issues('roadmap', { action: 'milestone', milestoneId: 'm-1' })).toBeNull();
   expect([issues('milestone', { action: 'archive', milestoneId: 'm-1' }), issues('roadmap', { action: 'status', includeArchived: true })]).toEqual([null, null]);
   expect(issues('milestone', { action: 'unarchive' })?.join()).toContain('action "unarchive" with milestoneId');
+  expect([issues('chat', { action: 'rename', chatId: 'c-1', title: 'Plans' }), issues('chat', { action: 'list', includeArchived: true }), issues('chat', { action: 'delete', chatIds: ['c-1'] })])
+    .toEqual([null, null, null]);
+  expect(issues('chat', { action: 'rename', chatIds: ['c-1'], title: 'Plans' })?.join()).toContain('action "rename" with chatId, title');
   expect(issues('roadmap', { action: 'slice', milestoneId: 'm-1' }))
     .toEqual(['arguments: expected exactly one of action "status" | action "slice" with sliceId | action "milestone" with milestoneId, got none']);
   expect(issues('slice_run', { action: 'stop', sliceId: '' })).toEqual(['sliceId: expected at least 1 characters, got 0']);

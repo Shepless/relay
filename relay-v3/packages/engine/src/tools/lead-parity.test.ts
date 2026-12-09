@@ -89,6 +89,25 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'roadmap.item#target=milestone.milestoneId': 'roadmap milestone reads a milestone straight from project.db, above.',
   'pipeline.slice#before': 'The slice panel\'s lazy scroll of its events: roadmap slice reads the newest window.',
   'pipeline.slice#limit': 'The slice panel\'s lazy scroll of its events: roadmap slice reads the newest window.',
+  'chat.update#set=done': 'The chat rail\'s own done mark; Lead archives a chat it is finished with.',
+  'chat.update#set=done.sessionId': 'The chat rail\'s own done mark, above.',
+  'chat.update#set=done.done': 'The chat rail\'s own done mark, above.',
+  'chat.update#set=option': 'A chat\'s picker options are the owner\'s settings for their own chat.',
+  'chat.update#set=option.sessionId': 'The owner\'s picker options, above.',
+  'chat.update#set=option.key': 'The owner\'s picker options, above.',
+  'chat.update#set=option.value': 'The owner\'s picker options, above.',
+  'chat.update#set=move': 'Moving a chat to another AI tool or model is the owner\'s choice of what it runs on.',
+  'chat.update#set=move.sessionId': 'Moving a chat, above.',
+  'chat.update#set=move.runner': 'Moving a chat, above.',
+  'chat.update#set=move.model': 'Moving a chat, above.',
+  'chat.update#set=move.effort': 'Moving a chat, above.',
+  'chat.update#set=move.reason': 'Moving a chat, above.',
+  'chat.update#set=draft': 'The owner\'s own unsent draft in the message box, a window-only helper.',
+  'chat.update#set=draft.sessionId': 'The owner\'s draft, above.',
+  'chat.update#set=draft.text': 'The owner\'s draft, above.',
+  'chat.update#set=read': 'The owner\'s own read mark, which drives their unread dots.',
+  'chat.update#set=read.sessionId': 'The owner\'s read mark, above.',
+  'chat.update#set=read.upToOrdinal': 'The owner\'s read mark, above.',
 };
 
 /** Branches and fields the owner's window sends and no Lead tool can yet: real field-level parity gaps, each to be closed and removed. */
@@ -104,11 +123,8 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'release.settings#op=get': 'Reading the project\'s release settings (release_by_itself, merge_pull_requests).',
   'global.subscriptions.registry#refresh': 'ai_tools reads the cached presets and registry; the window can refetch them.',
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
-  'chat.list#archived': 'chat list answers the unarchived chats; browsing the archive is the chat rail\'s.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
-  'chat.end#how=delete': 'Deleting chats.',
-  'chat.end#how=delete.sessionIds': 'Deleting chats.',
 };
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
@@ -123,6 +139,7 @@ const M2 = '00000000-0000-4000-8000-0000000000a2';
 const [S1, S2] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
 const LEAD = '00000000-0000-4000-8000-00000000000f';
 const WORKER = '00000000-0000-4000-8000-00000000000e';
+const CHAT = '00000000-0000-4000-8000-00000000000c';
 const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [], custom: false };
 const HELPER = { ...CODER, name: 'Helper', role: 'helper', custom: true };
@@ -175,7 +192,8 @@ function leadParity() {
     INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, hold_code, hold_message, hold_since, created_at, updated_at) VALUES
       ('${S1}', '${M1}', 'One', 1, 'docs', 'docs', 'escalation_exhausted', 'The build step failed', 1, 1, 1),
       ('${S2}', '${M1}', 'Two', 2, 'docs', 'docs', NULL, NULL, NULL, 1, 1);
-    INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1);
+    INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1),
+      ('${CHAT}', 'Researcher', 'claude', 'opus', 0, 'idle', 1, 1);
     UPDATE project_settings SET check_command = 'true' WHERE id = 1;`);
   const bridge: HostBridge = new HostBridge((message: EngineToServer) => {
     if (message.type === 'host.call') {
@@ -354,9 +372,10 @@ const PLAN: readonly Plan[] = [
   { tool: 'worker_read', calls: one({ dispatchId: DISPATCH }), proves: ([worker]) => expect(worker).toMatchObject({ dispatchId: DISPATCH, state: 'running' }) },
   {
     tool: 'chat',
-    calls: () => [{ action: 'list' }, ...acts('read', { chatIds: [LEAD] }), ...acts('send', { chatIds: [LEAD], text: 'Go on' }), ...acts('steer', { chatIds: [LEAD], text: 'Hi' }), ...acts('stop', { chatIds: [LEAD] })],
+    calls: () => [...acts('list', {}, { includeArchived: true }), ...acts('read', { chatIds: [LEAD] }), ...acts('send', { chatIds: [LEAD], text: 'Go on' }), ...acts('steer', { chatIds: [LEAD], text: 'Hi' }), ...acts('stop', { chatIds: [LEAD] })],
   },
   { tool: 'chat', calls: one({ action: 'dismiss_need', chatIds: [LEAD] }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
+  { tool: 'chat', calls: () => [{ action: 'rename', chatId: CHAT, title: 'Notes' }, ...['archive', 'unarchive', 'delete'].flatMap((action) => acts(action, { chatIds: [CHAT] }))] },
 ];
 
 /** Whether a call of `tool` with `args` only puts a card to the owner, whose click runs it. */

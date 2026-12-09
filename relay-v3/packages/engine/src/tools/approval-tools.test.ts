@@ -17,6 +17,7 @@ const MILESTONE = '00000000-0000-4000-8000-0000000000a1';
 const SLICE = '00000000-0000-4000-8000-0000000000b1';
 const OTHER = '00000000-0000-4000-8000-0000000000b9';
 const DECISION = '00000000-0000-4000-8000-0000000000d1';
+const CHAT = '00000000-0000-4000-8000-0000000000c1';
 const LEAD: ToolCaller = { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null };
 const now = (): number => 42;
 
@@ -47,7 +48,9 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   let segment = 0;
   const places = {
     conn, blobs, bridge, projectId: 'p1', repoDir: join(dir, 'repo'), knowledgeDir: join(dir, 'knowledge'), now,
-    pipeline: { 'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide') },
+    pipeline: {
+      'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'),
+    },
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${++segment}`, 'question', update), true),
     snapshots: () => ({ workflows: null, quota: null, config: null, agents: AGENTS }),
   };
@@ -72,6 +75,7 @@ function seed(conn: ReturnType<typeof openProjectDatabase>, dir: string): void {
   roadmap.addMilestone({ id: MILESTONE, title: 'Views', position: 1 });
   roadmap.addSlice({ id: SLICE, milestoneId: MILESTONE, title: 'Board', position: 1 });
   conn.db.exec(`UPDATE slices SET hold_code = 'escalation_exhausted', hold_message = 'The build step failed after 3 attempts', hold_since = 1 WHERE id = '${SLICE}'`);
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, title, state, created_at, updated_at) VALUES ('${CHAT}', 'Researcher', 'claude', 'opus', 'Notes', 'idle', 1, 1)`);
   mkdirSync(join(dir, 'knowledge', 'old-notes'), { recursive: true });
   mkdirSync(join(dir, 'repo', 'web'), { recursive: true });
 }
@@ -90,6 +94,8 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { tool: 'knowledge', action: 'remove_packs', missing: { packs: ['../repo'] }, args: { packs: ['old-notes'] }, approve: 'Remove packs' },
     { tool: 'agent', action: 'remove', missing: { names: ['Nobody'] }, args: { names: [' helper', 'Helper'] }, approve: 'Remove agents' },
     { tool: 'agent', action: 'reset', missing: { name: 'Nobody' }, args: { name: 'coder ' }, approve: 'Reset agent' },
+    // the Lead chat, replying now, is never deleted: assertDeletableChats refuses it before the card
+    { tool: 'chat', action: 'delete', missing: { chatIds: [CHAT, LEAD_CHAT] }, args: { chatIds: [CHAT] }, approve: 'Delete chat' },
   ];
   // The removals run last, as the slice and its milestone must still be there for the others.
   for (const { tool, action, missing, args, approve } of [...cases.slice(2), ...cases.slice(0, 2).reverse()]) {
@@ -108,7 +114,9 @@ test('each approval action refuses a missing target, else asks on an approval ca
   expect(p.pipelineCalls).toEqual([
     { name: 'pipeline.resolve', input: { of: 'failure', sliceId: SLICE, settle: 'accept' } },
     { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'go' } },
+    { name: 'chat.end', input: { how: 'delete', sessionIds: [CHAT] } },
   ]);
+  expect(p.cards().find((card) => card.title.includes('Notes'))?.title).toBe('Permanently delete chat "Notes" and all it holds?');
   // A restore is of the product's data, through the preview's own backups.
   expect(p.hostCalls).toEqual([
     { name: 'preview.backup', input: { op: 'restore', backupId: 'b1' } },

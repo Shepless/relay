@@ -20,7 +20,7 @@ export type Args = Readonly<Record<string, unknown>>;
 export type HostCall = (call: Extract<EngineToServer, { type: 'host.call' }>['call']) => Promise<unknown>;
 
 type PipelineProcedures = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert'>;
-type ChatProcedures = Pick<RpcHandlerMap, 'chat.list' | 'chat.transcript' | 'chat.inbox' | 'chat.send' | 'chat.end'>;
+type ChatProcedures = Pick<RpcHandlerMap, 'chat.list' | 'chat.transcript' | 'chat.inbox' | 'chat.send' | 'chat.end' | 'chat.update'>;
 
 /** The worker sessions Lead's coordination started, steered mid-turn or stopped by session id: false when none runs so. */
 export interface LiveWorkers {
@@ -342,18 +342,21 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
 
 type ChatAct = (sessionId: SessionId, args: Args) => Promise<unknown>;
 
+function chatIdOf(value: string): SessionId {
+  if (!isId('session', value)) throw new Error(`${value} is not a chat id`);
+  return value;
+}
+
 /** The chats `chatIds` names: one or more chat or worker session ids. */
 function chatIdsOf(args: Args): SessionId[] {
   const named = Array.isArray(args.chatIds) ? (args.chatIds as string[]) : [];
   if (named.length === 0) throw new Error('chatIds must name the chats acted on');
-  return named.map((value) => {
-    if (!isId('session', value)) throw new Error(`${value} is not a chat id`);
-    return value;
-  });
+  return named.map(chatIdOf);
 }
 
 /**
- * `chat`'s actions: list the chats, or read, send to, steer or stop each chat `chatIds` names, each one chat procedure.
+ * `chat`'s actions: list the chats, rename one, or read, send to, steer, stop, archive or unarchive each chat `chatIds`
+ * names, each one chat procedure.
  * A worker's session is steered mid-turn and stopped through its runner (never woken as a chat, so never sent to), and
  * read as any chat is.
  */
@@ -370,6 +373,8 @@ function chatActs(conn: SqlConnection, chats: ChatProcedures, workers: LiveWorke
       const words = text(args, 'text');
       return agentSession(id) ? { steered: await workers.steerSession(id, words) } : chats['chat.send']({ kind: 'steer', sessionId: id, text: words });
     },
+    archive: (id) => chats['chat.update']({ set: 'archived', sessionId: id, archived: true }),
+    unarchive: (id) => chats['chat.update']({ set: 'archived', sessionId: id, archived: false }),
   };
   /** Acts on each chat named, in turn. */
   const each = (act: ChatAct): ToolHandler => async (args) => {
@@ -377,5 +382,10 @@ function chatActs(conn: SqlConnection, chats: ChatProcedures, workers: LiveWorke
     for (const id of chatIdsOf(args)) results.push({ chat: id, result: await act(id, args) });
     return { results };
   };
-  return { list: () => chats['chat.list']({}), ...Object.fromEntries(Object.entries(acts).map(([name, act]) => [name, each(act)])) };
+  return {
+    // the archived after the rest, as the chat rail's "all" read answers them
+    list: (args) => chats['chat.list'](args.includeArchived === true ? { archived: 'all' } : {}),
+    rename: (args) => chats['chat.update']({ set: 'title', sessionId: chatIdOf(text(args, 'chatId')), title: text(args, 'title') }),
+    ...Object.fromEntries(Object.entries(acts).map(([name, act]) => [name, each(act)])),
+  };
 }

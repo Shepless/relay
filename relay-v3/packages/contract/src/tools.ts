@@ -115,7 +115,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   ask_user: change(ANY),
   artifact: change(ANY, [], {}, { show_file: { audiences: CHAT } }),
   chat_history: look(CHAT, ['chat.transcript', 'chat.search']),
-  chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.inbox']),
+  chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
   inbox: look(ANY),
   mail: change(ANY),
   // Coordination: runs, tasks and workers
@@ -174,7 +174,6 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   { rpc: 'chat.item', reason: 'One chat\'s header in the window; Lead lists chats with chat list.' },
   { rpc: 'chat.changes', reason: 'A chat\'s own changes are kept or undone by the owner from its copy on the Work screen.' },
   { rpc: 'chat.open', reason: 'Opening, resuming or starting a chat afresh is the owner\'s, from the window.' },
-  { rpc: 'chat.update', reason: 'Moving a chat\'s runner or model, its options, title and done mark are the owner\'s settings.' },
   { rpc: 'chat.queue', reason: 'The owner\'s own queued messages in the message box, a window-only helper.' },
   { rpc: 'chat.compact', reason: 'Compacting a chat\'s context is the owner\'s, from the window.' },
   { rpc: 'chat.retry', reason: 'Retrying a turn is the owner\'s, on their own message.' },

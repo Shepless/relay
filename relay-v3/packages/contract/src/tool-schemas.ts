@@ -254,15 +254,21 @@ const ACTION_SETS = {
   chat: {
     fields: {
       chatIds: { ...texts('Chat ids, or the session ids of running workers ("read", "steer", "stop").'), minItems: 1 },
+      chatId: text('The chat ("rename").'), title: text('The chat\'s new title ("rename").'),
       text: text('What to send or steer with.'), question: str('Only this question of the chat\'s needs ("dismiss_need"); none dismisses all.'),
+      includeArchived: bool('Also the archived chats ("list").'),
     },
     actions: {
-      list: { does: 'Every chat not marked done.' },
+      list: { does: 'Every chat not marked done.', takes: ['includeArchived'] },
       read: { does: 'Each chat\'s latest messages.', needs: ['chatIds'] },
       send: { does: 'Post a new message to each chat, as the owner\'s message box does.', needs: ['chatIds', 'text'] },
       steer: { does: 'Redirect each chat\'s or running worker\'s turn in flight.', needs: ['chatIds', 'text'] },
       stop: { does: 'Stop each chat\'s or running worker\'s turn.', needs: ['chatIds'] },
       dismiss_need: { does: 'Dismiss what each chat needs from the owner.', needs: ['chatIds'], takes: ['question'] },
+      rename: { does: 'Give a chat a new title.', needs: ['chatId', 'title'] },
+      archive: { does: 'Archive each chat (never the Lead chat nor one replying): it leaves the chat list but keeps its history.', needs: ['chatIds'] },
+      unarchive: { does: 'Bring each archived chat back onto the chat list.', needs: ['chatIds'] },
+      delete: { does: 'Ask the owner to delete each chat permanently, with all it holds (never the Lead chat, a worker\'s, nor one replying).', needs: ['chatIds'] },
     },
   },
   workers: {
@@ -470,7 +476,7 @@ export const TOOL_SCHEMAS = {
     query: str('Words to search for; none reads the latest.'), limit: int('At most this many, 1 to 200 (default 50).', 1),
     before: int('Only messages before this ordinal: the `more.before` of the page read last, or just past a match\'s ordinal. Not with query.'),
   }),
-  chat: actionTool('Chats', 'List the project\'s chats, read, send to or stop them, steer chats and running workers, or dismiss what a chat needs.', ACTION_SETS.chat),
+  chat: actionTool('Chats', 'List the project\'s chats, read, send to or stop them, steer chats and running workers, dismiss what a chat needs, rename, archive or unarchive chats, or ask to delete them.', ACTION_SETS.chat),
   inbox: tool('Inbox', 'Your messages: the unread ones (oldest first, then marked read), by default. When `more` is `{ repeat: true }`, call again for the next unread ones; with includeRead, `more.before` pages back.', {}, {
     includeRead: bool('Also read messages already read (newest first).'), limit: int('At most this many, 1 to 200 (default 50).', 1),
     before: int('Only messages with a lower id; for includeRead only: the `more.before` of the page read last.'),
