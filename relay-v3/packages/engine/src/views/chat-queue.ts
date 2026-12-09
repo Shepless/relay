@@ -109,8 +109,12 @@ export type QueuedSource = 'owner' | 'system' | 'answer';
 const OPEN_CARDS = `SELECT id, turn_id AS turnId FROM items WHERE session_id = ? AND item_key >= 'question:' AND item_key < 'question;'
   AND (payload_json IS NULL OR coalesce(json_extract(payload_json, '$.state'), 'open') = 'open') ORDER BY ordinal`;
 
-/** The messages of chat `?`'s queued answer turns, and then its question cards (inline, or held in `blobs/`) that those answers settled. */
-const QUEUED_ANSWERS = "SELECT i.id FROM turns AS t JOIN items AS i ON i.turn_id = t.id WHERE t.session_id = ? AND t.state = 'queued' AND t.source = 'answer'";
+/**
+ * The messages of chat `?`'s answer turns not yet finished (queued, or running but stopped before their approvals may have run), and then
+ * its question cards (inline, or held in `blobs/`) that answer messages in `?2` settled.
+ */
+const UNFINISHED_ANSWERS = `SELECT i.id FROM turns AS t JOIN items AS i ON i.turn_id = t.id
+  WHERE t.session_id = ? AND t.state IN ('queued', 'running') AND t.source = 'answer'`;
 const ANSWERED_CARDS = `SELECT id FROM items WHERE session_id = ?1 AND item_key >= 'question:' AND item_key < 'question;'
   AND (payload_json IS NULL OR json_extract(payload_json, '$.answeredBy') IN (SELECT value FROM json_each(?2)))`;
 
@@ -130,7 +134,7 @@ interface OpenCard { readonly id: number; readonly turnId: number | null; readon
  * sent, or skipped when it named the question but sent nothing. A question the card skipped (one asked in the same turn as one it answers,
  * which the owner stepped past) is skipped too, except an approval, which stays open to click later. Any other card stays open, so only the
  * owner's answer to a card ever settles it: a plain message, a steer, Relay's own wake or the answer to another card never does. Settling
- * twice changes nothing. Each card settled is marked `answeredBy` the answer message (item `by`) that settled it, so what it approved runs
+ * twice, by the same answer message, changes nothing. Each card settled is marked `answeredBy` the answer message (item `by`) that settled it, so what it approved runs
  * for that answer alone. Answers name a card by its title, so when several open cards share one only the newest is settled: an older
  * duplicate stays open for its own click and an approval is never run twice. Answers the titles it settled.
  */
@@ -139,6 +143,9 @@ export function settleCards(
 ): string[] {
   if (Object.keys(answers).length === 0) return [];
   const payloads = new ItemPayloads(conn, blobs, now);
+  // An answer settles its cards once: settled again (when its turn is taken) it must not reach an older duplicate left open.
+  const settledBy = (id: number): boolean => (JSON.parse(payloads.read(id) ?? '{}') as { answeredBy?: unknown }).answeredBy === by;
+  if (by !== undefined && (conn.prepare(ANSWERED_CARDS).all(sessionId, JSON.stringify([by])) as { id: number }[]).some(({ id }) => settledBy(id))) return [];
   const open = (conn.prepare(OPEN_CARDS).all(sessionId) as { id: number; turnId: number | null }[]).flatMap(({ id, turnId }): OpenCard[] => {
     const card = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
     return (card.state ?? 'open') === 'open' ? [{ id, turnId, card, title: String(card.title) }] : [];
@@ -285,15 +292,17 @@ export class ChatQueue {
   }
 
   /**
-   * Chat `sessionId` is being closed with owner-input answers still queued, which are dropped unsent: the cards they settled (answered or
-   * skipped, not run) are opened again with no answer, so none shows an approval that will never run. Each card is written as `settle` writes it.
+   * Chat `sessionId` is being closed with owner-input answers still queued or running, which are stopped: the cards they settled (answered or
+   * skipped) whose approval has not been claimed to run are opened again with no answer, so none shows an approval that will never run. Each card
+   * is written as `settle` writes it.
    */
   reopenQueuedAnswers(sessionId: string): void {
-    const answers = (this.conn.prepare(QUEUED_ANSWERS).all(sessionId) as { id: number }[]).map(({ id }) => id);
+    const answers = (this.conn.prepare(UNFINISHED_ANSWERS).all(sessionId) as { id: number }[]).map(({ id }) => id);
     if (answers.length === 0) return;
     const payloads = new ItemPayloads(this.conn, this.blobs, this.now);
     for (const { id } of this.conn.prepare(ANSWERED_CARDS).all(sessionId, JSON.stringify(answers)) as { id: number }[]) {
-      const { answeredBy, ...card } = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
+      const { answeredBy, ...card } = JSON.parse(payloads.read(id) ?? '{}') as { answeredBy?: unknown; approval?: { settledAt?: number } };
+      if (card.approval?.settledAt !== undefined) continue; // already claimed to run: its outcome stands
       if (typeof answeredBy === 'number' && answers.includes(answeredBy)) payloads.write(id, JSON.stringify({ ...card, state: 'open', answer: null }));
     }
   }

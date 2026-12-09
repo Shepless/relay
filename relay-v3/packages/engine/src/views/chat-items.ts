@@ -252,7 +252,7 @@ const HANDOFF_HEADER = 'This conversation carries on from an earlier session. Th
 const RECENT_MESSAGES = `SELECT i.kind AS kind, i.payload_json AS payload, b.hash AS hash FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
   LEFT JOIN turns AS t ON t.id = i.turn_id
   WHERE i.session_id = ?1 AND i.hidden = 0 AND i.kind IN ('user_message', 'assistant_message', 'agent_message_chunk') AND i.turn_id IS NOT ?2
-    AND i.turn_id IS NOT (SELECT supersedes_turn_id FROM turns WHERE id = ?2) AND t.state IS NOT 'queued'
+    AND (i.turn_id IS NULL OR i.turn_id IS NOT (SELECT supersedes_turn_id FROM turns WHERE id = ?2)) AND t.state IS NOT 'queued'
   ORDER BY i.ordinal DESC LIMIT ${HANDOFF_MESSAGES}`;
 
 /**

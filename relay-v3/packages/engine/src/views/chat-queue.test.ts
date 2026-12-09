@@ -92,6 +92,8 @@ test('an owner answer settles only the newest open card of a title, so an approv
 
   expect(queue.settle(sessionId, { 'Remove slice?': 'Remove' }, 7)).toEqual(['Remove slice?']);
   expect(cardStates(engine)).toEqual(['open', 'answered:by', 'open']);
+  expect(queue.settle(sessionId, { 'Remove slice?': 'Remove' }, 7)).toEqual([]); // the same answer settled again reaches no older duplicate
+  expect(cardStates(engine)).toEqual(['open', 'answered:by', 'open']);
   expect(queue.settle(sessionId, { 'Remove slice?': 'Remove' }, 8)).toEqual(['Remove slice?']); // the next click is for the older card
   expect(cardStates(engine)).toEqual(['answered:by', 'answered:by', 'open']);
 });

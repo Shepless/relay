@@ -734,7 +734,7 @@ test('owner-input cards (approval, ask_user wizard, decision) are never settled 
   expect(engine.prompts.at(-1)).toBe('And then that');
 });
 
-test('an answer runs only the approval cards it settled itself, never another card of the same title', async () => {
+test('one click on duplicate same-title approval cards settles and runs only the newest, once; the older one waits for its own click', async () => {
   let prompted = 0;
   const engine = await leadEngine(async ({ tools, token }) => {
     prompted += 1;
@@ -745,27 +745,19 @@ test('an answer runs only the approval cards it settled itself, never another ca
   const roadmap = new RoadmapStore(engine.conn, () => 1);
   roadmap.addMilestone({ id: OLD, title: 'Views', position: 1 });
   roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
-  const { conn } = engine;
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Tidy the views' });
-  const ids = (conn.prepare("SELECT id FROM items WHERE kind = 'question' ORDER BY ordinal").all() as { id: number }[]).map(({ id }) => id);
-  const cards = () => conn.prepare(`SELECT json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.answer') AS answer,
-    json_extract(payload_json, '$.approval.settledAt') IS NOT NULL AS claimed FROM items WHERE kind = 'question' ORDER BY ordinal`).all() as { title: string; answer: string; claimed: number }[];
-  expect(ids).toHaveLength(2);
-  expect(new Set(cards().map(({ title }) => title)).size).toBe(1);
-  // Both cards approved, each by its own answer message (901, 902), neither run yet.
-  const settle = conn.prepare("UPDATE items SET payload_json = json_set(payload_json, '$.state', 'answered', '$.answer', 'Remove slice', '$.answeredBy', ?) WHERE id = ?");
-  settle.run(901, ids[0] ?? 0);
-  settle.run(902, ids[1] ?? 0);
+  const cards = () => engine.conn.prepare(`SELECT json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.state') AS state,
+    json_extract(payload_json, '$.approval.settledAt') IS NOT NULL AS claimed FROM items WHERE kind = 'question' ORDER BY ordinal`).all() as { title: string; state: string; claimed: number }[];
+  const [title, ...rest] = [...new Set(cards().map((card) => card.title))];
+  expect({ cards: cards().length, rest }).toEqual({ cards: 2, rest: [] });
 
-  await expect(engine.approve(new Set([902]))).resolves.toMatchObject({ note: 'The owner approved, and Relay ran:\n- slice_remove: removed' });
-  expect(cards().map(({ answer, claimed }) => ({ answer, claimed }))).toEqual([
-    { answer: 'Remove slice', claimed: 0 },
-    { answer: 'Remove slice — removed', claimed: 1 },
-  ]);
-  // An answer that settled no card runs none; the first card still runs for its own.
+  // chat.send settles the newest card; the answer turn settles again (settleQuestions) and runs approvals (executeApproval).
+  await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [title ?? '']: 'Remove slice' } });
+  expect(cards().map(({ state, claimed }) => ({ state, claimed }))).toEqual([{ state: 'open', claimed: 0 }, { state: 'answered', claimed: 1 }]);
+  expect(engine.prompts.at(-1)).toMatch(/^The owner approved, and Relay ran:\n- slice_remove: removed/);
+  expect(engine.prompts.join('\n').match(/slice_remove: /g)).toHaveLength(1);
+  // An answer message that settled no card runs none.
   await expect(engine.approve(new Set([903]))).resolves.toEqual({ note: '', ran: [] });
-  await engine.approve(new Set([901]));
-  expect(cards().map(({ claimed }) => claimed)).toEqual([1, 1]);
 });
 
 /** A value of a type other than `schema`'s, to see the check name the field and what it got. */
