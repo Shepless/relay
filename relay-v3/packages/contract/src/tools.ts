@@ -233,7 +233,7 @@ const RELAY_WORDS = 'In Relay, "roadmap", "slices", "workflows", "subscriptions"
 
 const CHAT_DETAIL = [
   'Planning: milestone_save frames a milestone; slice_save writes a slice\'s plan (outcome, acceptance checks, tasks, dependencies); investigation_save and '
-    + 'decision_save keep what was learned and decided. Building: slice_build starts a planned slice, slice_stop stops one, try_again retries a failed step, '
+    + 'decision_save keep what was learned and decided. Building: slice_build starts a planned slice, try_again retries a failed step, '
     + 'slice_mark puts a slice back. Run the project check with tests_run; look at the running product with preview_status, preview_logs and preview_snapshot.',
   'Show a file to the owner with show_file; keep longer findings with write_report and designs with save_design; propose a lasting learning with propose_note. '
     + 'knowledge_get reads a knowledge pack, chat_history searches past chats, git_status reads git, efficiency_report reads what runs cost.',
@@ -251,7 +251,7 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
     'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Run checks with tests_run; have the '
       + 'owner run any other command with command_run. relay_health reads and repairs Relay\'s own health; worker_read inspects workers and pipeline runs.',
     ...CHAT_DETAIL,
-    'Coordinate workers with run_create, task_create, worker_start, worker_stop and run_finish; mail with send, reply and inbox. Settings, releases and set-up: '
+    'Stop a building slice with slice_stop. Coordinate workers with run_create, task_create, worker_start, worker_stop and run_finish; mail with send, reply and inbox. Settings, releases and set-up: '
       + 'project_setting_set, release_go, workflow_save, agent_save, house_rules. Removals and other owner cards only take effect on the owner\'s click.',
   ].join('\n\n'),
   chat: [

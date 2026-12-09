@@ -227,6 +227,9 @@ test('each role\'s MCP instructions fit 4,096 chars, open with a standalone firs
     expect(instructions.split('\n\n')[0]!.length, role).toBeLessThanOrEqual(512);
     const given = tools.filter(([, tool]) => tool.audiences.includes(role)).map(([name]) => name);
     expect(given.filter((name) => alwaysLoads(name, { role })).sort(), role).toEqual(core[role]);
+    // Never advertise a tool the role is refused
+    const named = tools.map(([name]) => name).filter((name) => new RegExp(`\\b${name}\\b`).test(instructions));
+    expect(named.filter((name) => !authorizeTool(name, { role }).ok), role).toEqual([]);
   }
   expect(mcpInstructions({ role: 'lead' }).slice(0, 512)).toMatch(/roadmap_status[^]*ai_tools[^]*ask_user[^]*slice_save[^]*slice_build/);
   expect(mcpInstructions({ role: 'worker' }).slice(0, 512)).toMatch(/exactly one report_done[^]*task_done[^]*verdict[^]*ask/);

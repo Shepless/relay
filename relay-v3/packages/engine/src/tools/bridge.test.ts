@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { PassThrough } from 'node:stream';
-import { mcpInstructions } from '@relay-v3/contract';
+import { ALWAYS_LOAD_META, mcpInstructions } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { JsonRpcPeer } from '../acp/rpc';
 import { serveLoopback, ToolServer } from '../index';
@@ -29,7 +29,7 @@ async function silentToolServer(): Promise<{ url: string; server: Server; close(
 }
 
 test('relay-mcp negotiates the protocol, passes calls to the loopback ToolServer under its session token, and words refusals for the agent', async () => {
-  const tools = new ToolServer({ knowledge_get: () => ({ text: '# v3' }), run_create: () => 'made' });
+  const tools = new ToolServer({ knowledge_get: () => ({ text: '# v3' }), report_done: () => 'done', run_create: () => 'made' });
   const listening = await serveLoopback(tools);
   const token = tools.grant({ role: 'worker', sessionId: 'w', dispatchId: null });
   const agent = connect(httpToolClient(listening.url, token));
@@ -43,8 +43,9 @@ test('relay-mcp negotiates the protocol, passes calls to the loopback ToolServer
     expect(await agent.request('initialize', { protocolVersion: '2024-11-05' })).toMatchObject({ protocolVersion: '2025-11-25' });
     expect(await agent.request('initialize', {})).toMatchObject({ protocolVersion: '2025-11-25' });
 
-    const listed = (await agent.request('tools/list', {})) as { tools: { name: string }[] };
-    expect(listed.tools.map(({ name }) => name)).toEqual(['knowledge_get']);
+    // only the worker's core tool carries the eager-load hint
+    const listed = (await agent.request('tools/list', {})) as { tools: { name: string; _meta?: unknown }[] };
+    expect(listed.tools.map(({ name, _meta }) => [name, _meta])).toEqual([['knowledge_get', undefined], ['report_done', ALWAYS_LOAD_META]]);
     expect(await agent.request('tools/call', { name: 'knowledge_get', arguments: { pack: 'v3' } }))
       .toEqual({ content: [{ type: 'text', text: '{"text":"# v3"}' }], isError: false });
     expect(await agent.request('tools/call', { name: 'knowledge_get', arguments: { pack: 3 } })).toMatchObject({ isError: true });
