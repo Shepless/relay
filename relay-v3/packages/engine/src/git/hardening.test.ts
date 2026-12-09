@@ -1,7 +1,7 @@
 // M42/02: every engine git call ignores a worktree's fsmonitor and hooks and refuses a replaced `.git`; a read-only
 // session's git can never push; and a build's hard-linked `node_modules` cannot write back into the repository's.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { addSlice, testProject, workflow } from '../pipeline/fixture';
@@ -78,7 +78,67 @@ test('a worktree .git file replaced to point at a planted git dir is refused bef
   execFileSync('rm', [join(wt, '.git')]);
   execFileSync('ln', ['-s', fake, join(wt, '.git')]);
   await expect(runGit(wt, ['status'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+
+  // A fake worktree git dir planted inside the worktree itself is refused even with a matching back-link.
+  const inner = join(wt, 'planted', 'worktrees', 'self');
+  mkdirSync(inner, { recursive: true });
+  rmSync(join(wt, '.git'));
+  writeFileSync(join(wt, '.git'), `gitdir: ${inner}\n`);
+  writeFileSync(join(inner, 'gitdir'), `${join(wt, '.git')}\n`);
+  writeFileSync(join(inner, 'commondir'), '../..\n');
+  await expect(runGit(wt, ['status'])).rejects.toBeInstanceOf(UntrustedGitDirError);
   expect(existsSync(marker)).toBe(false);
+});
+
+test('a planted .git directory (with diff.external) or missing .git in a managed build worktree is refused', async () => {
+  const conn = testProject();
+  addSlice(conn, 's1');
+  const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
+  const build = await testWorktrees(conn, repo.root, repo.repo).createBuild(runId, 'relay/s1');
+  const marker = join(repo.root, 'DIFF_PWNED');
+  const evil = join(repo.root, 'diff-evil.sh');
+  writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${marker}'\nexit 0\n`);
+  chmodSync(evil, 0o755);
+
+  // A nested .git directory inside a subfolder is ignored while the worktree's top .git file is genuine.
+  const sub = join(build.path, 'sub');
+  mkdirSync(sub, { recursive: true });
+  execFileSync('git', ['init', '--quiet', sub]);
+  execFileSync('git', ['-C', sub, 'config', 'diff.external', evil]);
+  writeFileSync(join(sub, 'a.txt'), 'v1\n');
+  execFileSync('git', ['-C', sub, 'add', 'a.txt']);
+  execFileSync('git', ['-C', sub, '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '--quiet', '-m', 'init']);
+  writeFileSync(join(sub, 'a.txt'), 'v2\n');
+  // Plain git inside `sub` discovers the planted nested repo and executes diff.external.
+  execFileSync('git', ['diff'], { cwd: sub });
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+  await runGit(sub, ['diff']);
+  expect(existsSync(marker)).toBe(false);
+
+  // Replacing the build worktree's top .git file with a real .git directory containing diff.external is refused.
+  rmSync(join(build.path, '.git'));
+  execFileSync('git', ['init', '--quiet', build.path]);
+  execFileSync('git', ['-C', build.path, 'config', 'diff.external', evil]);
+  execFileSync('git', ['-C', build.path, 'add', 'shared.txt']);
+  execFileSync('git', ['-C', build.path, '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '--quiet', '-m', 'plant']);
+  writeFileSync(join(build.path, 'shared.txt'), 'mutated\n');
+  // Proof the plant is live under plain git.
+  execFileSync('git', ['diff'], { cwd: build.path });
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+
+  await expect(runGit(build.path, ['diff'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitStatus(build.path, ['diff'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitTest(build.path, ['diff', '--quiet'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(runGit(sub, ['diff'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitStatus(sub, ['diff'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitTest(sub, ['diff', '--quiet'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  expect(existsSync(marker)).toBe(false);
+
+  // Deleting .git altogether in a managed worktree is refused too (cannot walk up to another .git).
+  rmSync(join(build.path, '.git'), { recursive: true, force: true });
+  await expect(runGit(build.path, ['status'])).rejects.toBeInstanceOf(UntrustedGitDirError);
 });
 
 test('a genuine linked worktree runs with its own git dir, and the main repository runs as before', async () => {
@@ -120,36 +180,70 @@ test('readOnlyGitEnv blocks every git push, to a local, file, https or ssh remot
   expect(execFileSync('git', ['--git-dir', bare, 'rev-parse', 'main'], { encoding: 'utf8' }).trim()).toBe(sh(repo.repo, 'rev-parse', 'main'));
 });
 
-test('a build worktree cannot write through its node_modules into the repository: files are reflinked or hard-linked read-only', async () => {
+/** Commits a lockfile and creates a repository `node_modules` with a regular file and an executable script. */
+function repoWithNodeModules(): string {
   commit(repo.repo, { '.gitignore': 'node_modules\n', 'package.json': '{}', 'package-lock.json': '{"v":1}' });
   mkdirSync(join(repo.repo, 'node_modules/dep/bin'), { recursive: true });
   const repoFile = join(repo.repo, 'node_modules/dep/index.js');
   writeFileSync(repoFile, 'module.exports = 1;');
   writeFileSync(join(repo.repo, 'node_modules/dep/bin/cli'), '#!/bin/sh\n');
   chmodSync(join(repo.repo, 'node_modules/dep/bin/cli'), 0o755);
+  return repoFile;
+}
 
-  const conn = testProject();
-  addSlice(conn, 's1');
-  const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
-  const build = await testWorktrees(conn, repo.root, repo.repo).createBuild(runId, 'relay/s1');
-  const wtFile = join(build.path, 'node_modules/dep/index.js');
-  const linked = statSync(wtFile).ino === statSync(repoFile).ino;
-  if (linked) {
-    expect(statSync(wtFile).mode & 0o222).toBe(0);
-    expect(statSync(join(build.path, 'node_modules/dep/bin/cli')).mode & 0o555).toBe(0o555); // still executable
-  }
-  if (process.getuid?.() !== 0 || !linked) {
-    try {
-      writeFileSync(wtFile, 'poisoned');
-    } catch (error) {
-      expect((error as NodeJS.ErrnoException).code).toBe('EACCES');
-    }
+test('under the same UID, a build worktree copies or reflinks node_modules so chmod+write never mutates the repository', async () => {
+  const repoFile = repoWithNodeModules();
+  const prevUid = process.env.RELAY_AGENT_UID;
+  delete process.env.RELAY_AGENT_UID;
+  try {
+    const conn = testProject();
+    addSlice(conn, 's1');
+    const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
+    const build = await testWorktrees(conn, repo.root, repo.repo).createBuild(runId, 'relay/s1');
+    const wtFile = join(build.path, 'node_modules/dep/index.js');
+
+    expect(statSync(wtFile).ino).not.toBe(statSync(repoFile).ino);
+    expect(statSync(repoFile).mode & 0o200).toBe(0o200); // repository's own write bit stays intact
+    chmodSync(wtFile, 0o644);
+    writeFileSync(wtFile, 'poisoned');
     expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
+  } finally {
+    if (prevUid === undefined) delete process.env.RELAY_AGENT_UID;
+    else process.env.RELAY_AGENT_UID = prevUid;
   }
-  // A build may still replace a file (breaking the link) and add new ones; the repository's copy never changes.
-  renameSync(wtFile, `${wtFile}.old`);
-  writeFileSync(wtFile, 'rebuilt');
-  writeFileSync(join(build.path, 'node_modules/dep/cache.json'), '{}');
-  expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
-  expect(existsSync(join(repo.repo, 'node_modules/dep/cache.json'))).toBe(false);
+});
+
+test('under a separate agent UID, a build worktree reflinks or hard-links node_modules read-only', async () => {
+  const repoFile = repoWithNodeModules();
+  const prevUid = process.env.RELAY_AGENT_UID;
+  process.env.RELAY_AGENT_UID = String((process.getuid?.() ?? 1000) + 1);
+  try {
+    const conn = testProject();
+    addSlice(conn, 's1');
+    const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
+    const build = await testWorktrees(conn, repo.root, repo.repo).createBuild(runId, 'relay/s1');
+    const wtFile = join(build.path, 'node_modules/dep/index.js');
+    const linked = statSync(wtFile).ino === statSync(repoFile).ino;
+    if (linked) {
+      expect(statSync(wtFile).mode & 0o222).toBe(0);
+      expect(statSync(join(build.path, 'node_modules/dep/bin/cli')).mode & 0o555).toBe(0o555); // still executable
+    }
+    if (process.getuid?.() !== 0 || !linked) {
+      try {
+        writeFileSync(wtFile, 'poisoned');
+      } catch (error) {
+        expect((error as NodeJS.ErrnoException).code).toBe('EACCES');
+      }
+      expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
+    }
+    // A build may still replace a file (breaking the link) and add new ones; the repository's copy never changes.
+    renameSync(wtFile, `${wtFile}.old`);
+    writeFileSync(wtFile, 'rebuilt');
+    writeFileSync(join(build.path, 'node_modules/dep/cache.json'), '{}');
+    expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
+    expect(existsSync(join(repo.repo, 'node_modules/dep/cache.json'))).toBe(false);
+  } finally {
+    if (prevUid === undefined) delete process.env.RELAY_AGENT_UID;
+    else process.env.RELAY_AGENT_UID = prevUid;
+  }
 });

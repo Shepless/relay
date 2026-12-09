@@ -2,9 +2,10 @@
 // repository never blocks the engine's event loop. Nothing here keeps state.
 //
 // A build worktree is written by an agent, so nothing in it is trusted: every call overrides the config keys that run
-// programs (`core.fsmonitor`, `core.hooksPath`, `protocol.ext.allow`), and a worktree whose `.git` is a file is run with
-// an explicit `--git-dir`/`--work-tree` only once that file is proven to point at a worktree git itself made, owned by
-// this user, whose back-link names this very folder. A replaced `.git` that points anywhere else is refused.
+// programs (`core.fsmonitor`, `core.hooksPath`, `protocol.ext.allow`), and any folder at or under a managed worktree
+// (`…/worktrees/{build,look}/<id>`) or whose `.git` is a file is run with an explicit `--git-dir`/`--work-tree` only
+// once that file is proven to point at a worktree git itself made, owned by this user, whose back-link names this very
+// folder. A planted `.git` folder, missing `.git`, or replaced `.git` pointing anywhere else is refused.
 import { execFile } from 'node:child_process';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -46,6 +47,9 @@ const PUSH_PREFIXES = ['https://', 'http://', 'ssh://', 'git@', 'git://', 'file:
  * has no credential helper (so stored credentials are never handed out), and every push URL is rewritten to
  * `invalid://read-only-sandbox`, so `git push` fails whatever remote or credentials exist. It also carries
  * `SAFE_GIT_CONFIG`, so a session's own git runs no hook or fsmonitor either.
+ *
+ * Defense-in-depth default only, not a standalone security boundary: an agent can unset `GIT_CONFIG_COUNT` or pass
+ * `git -c`. Always pair this with M42/01's Landlock and credential-path isolation; never rely on it alone.
  */
 export function readOnlyGitEnv(): Record<string, string> {
   const entries: (readonly [string, string])[] = [
@@ -70,42 +74,63 @@ export class UntrustedGitDirError extends Error {
 }
 
 /**
- * The explicit `--git-dir`/`--work-tree` for `cwd` when it is a linked worktree (its `.git` a file), after proving the
- * file points at `<repo>/.git/worktrees/<name>`, a folder this user owns whose `gitdir` back-link names `cwd/.git`; no
- * arguments for a folder whose `.git` is a real folder or that has none. Throws `UntrustedGitDirError` otherwise.
+ * Matches a Relay-managed worktree (`…/worktrees/{build,look}/<id>`) or any subfolder inside it, capturing the
+ * worktree's top folder. Greedy `.+` takes the innermost match when tests create throwaway worktrees inside a build
+ * worktree.
+ */
+const MANAGED_WORKTREE = /^(.+\/worktrees\/(?:build|look)\/[^/]+)(?:\/|$)/;
+
+/**
+ * The explicit `--git-dir`/`--work-tree` for `cwd` when it is at or under a Relay-managed worktree or has a `.git`
+ * file, after proving the file points at `<repo>/.git/worktrees/<name>`, a folder this user owns whose `gitdir`
+ * back-link names `<workTree>/.git`. A managed worktree must always have a valid `.git` file (a planted `.git` folder
+ * or missing `.git` is refused, and subfolders are pinned to the worktree's top so a nested `.git` folder is never
+ * discovered). Folders outside managed worktrees whose `.git` is a real folder or absent return no arguments.
  */
 async function worktreeGitArgs(cwd: string): Promise<string[]> {
-  const workTree = resolve(cwd);
+  const resolved = await realpath(resolve(cwd)).catch(() => resolve(cwd));
+  const managed = MANAGED_WORKTREE.exec(resolved)?.[1];
+  const workTree = managed ?? resolved;
   const dotGit = join(workTree, '.git');
   const entry = await lstat(dotGit).catch(() => null);
-  if (entry === null || entry.isDirectory()) return [];
   const refuse = (reason: string): never => {
     throw new UntrustedGitDirError(workTree, reason);
   };
+  if (entry === null || entry.isDirectory()) {
+    if (managed !== undefined) refuse(entry === null ? 'its .git file is missing' : 'its .git is a folder, not a linked worktree file');
+    return [];
+  }
   if (!entry.isFile()) refuse('its .git is neither a folder nor a file');
   const named = /^gitdir: (.+?)\r?\n?$/.exec(await readFile(dotGit, 'utf8'))?.[1] ?? refuse('its .git file does not name a git dir');
   const gitDir = await realpath(resolve(workTree, named)).catch(() => refuse('its .git file names a missing git dir'));
-  const problem = await worktreeGitDirProblem(gitDir, dotGit);
+  const problem = await worktreeGitDirProblem(gitDir, dotGit, workTree);
   if (problem !== null) refuse(problem);
   return [`--git-dir=${gitDir}`, `--work-tree=${workTree}`];
 }
 
-/** Why `gitDir` is not the git dir git made for the worktree whose `.git` file is `dotGit`, or null when it is. */
-async function worktreeGitDirProblem(gitDir: string, dotGit: string): Promise<string | null> {
+const ownedBySelf = (owner: number): boolean => {
+  const uid = process.getuid?.();
+  return uid === undefined || owner === uid;
+};
+
+/** Resolves the path named inside `gitDir/file` relative to `gitDir`, or empty string if missing or unreadable. */
+async function resolveGitPointer(gitDir: string, file: string): Promise<string> {
+  const target = (await readFile(join(gitDir, file), 'utf8').catch(() => '')).trim();
+  return target ? realpath(resolve(gitDir, target)).catch(() => '') : '';
+}
+
+/** Why `gitDir` is not the git dir git made for the worktree at `workTree` (whose `.git` file is `dotGit`), or null. */
+async function worktreeGitDirProblem(gitDir: string, dotGit: string, workTree: string): Promise<string | null> {
+  if (gitDir === workTree || gitDir.startsWith(`${workTree}/`)) return 'its git dir lives inside the worktree';
   const info = await stat(gitDir);
   if (!info.isDirectory() || basename(dirname(gitDir)) !== 'worktrees') return 'its .git file does not name a worktree git dir';
-  const uid = process.getuid?.();
-  const owned = (owner: number): boolean => uid === undefined || owner === uid;
-  if (!owned(info.uid)) return 'its git dir is not owned by this user';
-  const backLink = join(gitDir, 'gitdir');
-  const backInfo = await lstat(backLink).catch(() => null);
-  if (!backInfo?.isFile() || !owned(backInfo.uid)) return 'its git dir has no trusted gitdir back-link';
-  const linked = (await readFile(backLink, 'utf8')).trim();
-  const [linkedReal, ownReal] = await Promise.all([realpath(resolve(gitDir, linked)).catch(() => ''), realpath(dotGit)]);
+  if (!ownedBySelf(info.uid)) return 'its git dir is not owned by this user';
+  const backInfo = await lstat(join(gitDir, 'gitdir')).catch(() => null);
+  if (!backInfo?.isFile() || !ownedBySelf(backInfo.uid)) return 'its git dir has no trusted gitdir back-link';
+  const [linkedReal, ownReal] = await Promise.all([resolveGitPointer(gitDir, 'gitdir'), realpath(dotGit)]);
   if (linkedReal !== ownReal) return 'its git dir belongs to another worktree';
-  const common = (await readFile(join(gitDir, 'commondir'), 'utf8').catch(() => '')).trim();
-  const commonReal = common ? await realpath(resolve(gitDir, common)).catch(() => '') : '';
-  return commonReal === (await realpath(dirname(dirname(gitDir)))) ? null : 'its git dir is not inside the repository it names';
+  const [commonReal, repoReal] = await Promise.all([resolveGitPointer(gitDir, 'commondir'), realpath(dirname(dirname(gitDir)))]);
+  return commonReal === repoReal ? null : 'its git dir is not inside the repository it names';
 }
 
 /** Runs `git args` in `cwd`, never through a shell, never prompting for credentials; `signal` kills it (and rejects). */

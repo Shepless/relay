@@ -1,9 +1,10 @@
 // Gives a fresh build worktree the project's dependencies before anyone builds in it: each package's `node_modules`
-// is reflinked (copy-on-write) from the repository when the filesystem can, else hard-linked with every linked file made
-// read-only, so neither a build nor a look-only session can write through a shared inode into the repository's own
-// `node_modules`; this happens when its lockfile there is the same, and the build recipe's install commands run
-// only when one could not be, each under a `test` lease (when one is given), contained by its budget and stopped at a
-// timeout. Nothing here keeps state; a failure throws `WorktreeSetupError` for the caller to clean up.
+// is reflinked (copy-on-write) from the repository when the filesystem can; otherwise hard-linked read-only when
+// agents run under a separate UID (`RELAY_AGENT_UID` != ours, Option B / `os-full`), or copied in full (`cp -a`) under
+// the same UID (where an agent owns the inode and could `chmod u+w` a hard link to poison the repository). This
+// happens when its lockfile there is the same, and the build recipe's install commands run only when one could not be,
+// each under a `test` lease (when one is given), contained by its budget and stopped at a timeout. Nothing here keeps
+// state; a failure throws `WorktreeSetupError` for the caller to clean up.
 import type { SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -133,11 +134,13 @@ async function sameFile(a: string, b: string): Promise<boolean> {
 }
 
 /**
- * Gives `target` the repository's `source` folder without letting it write back: a reflink copy (copy-on-write, so
- * fully independent) where the filesystem supports one, else `cp -al` with every linked file's write bits cleared (a
- * hard link shares the inode, so an in-place write would change the repository's file; a read-only file can still be
- * replaced, which breaks the link and never touches the repository). Any failure removes the partial copy and returns
- * false, so the recipe's install runs instead.
+ * Gives `target` the repository's `source` folder without letting a build write back into the repository:
+ * 1. Reflink (`cp -a --reflink=always`) whenever the filesystem supports copy-on-write (independent inode, instant).
+ * 2. Read-only hard links (`cp -al` + `chmod a-w`) only when agents run as a distinct OS UID (`agentRunsAsSeparateUid`),
+ *    so the agent cannot `chmod u+w` the engine-owned inode (replacing a file still works and breaks the link).
+ * 3. Full copy (`cp -a`) under the same UID when reflinks are unavailable, so `chmod u+w` + write in the worktree
+ *    never mutates the repository's `node_modules` or strips its write bits.
+ * Any failure removes the partial copy and returns false, so the recipe's install runs instead.
  */
 async function hardlinkCopy(source: string, target: string): Promise<boolean> {
   await mkdir(dirname(target), { recursive: true });
@@ -145,10 +148,26 @@ async function hardlinkCopy(source: string, target: string): Promise<boolean> {
     if ((await run('cp', ['-a', '--reflink=always', source, target], dirname(target), process.env)).code === 0) return true;
     await rm(target, { recursive: true, force: true });
   }
-  if ((await run('cp', ['-al', source, target], dirname(target), process.env)).code === 0
-    && (await protectLinkedFiles(target))) return true;
+  if (agentRunsAsSeparateUid()) {
+    if ((await run('cp', ['-al', source, target], dirname(target), process.env)).code === 0
+      && (await protectLinkedFiles(target))) return true;
+    await rm(target, { recursive: true, force: true });
+    return false;
+  }
+  if ((await run('cp', ['-a', source, target], dirname(target), process.env)).code === 0) return true;
   await rm(target, { recursive: true, force: true });
   return false;
+}
+
+/**
+ * Whether agents run under a different OS UID than the engine (`RELAY_AGENT_UID`, Option B / `os-full`). Only then
+ * does clearing write bits on a hard-linked file prevent a writer from doing `chmod u+w` and mutating the shared inode.
+ */
+function agentRunsAsSeparateUid(): boolean {
+  const raw = process.env.RELAY_AGENT_UID?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return false;
+  const ownUid = process.getuid?.();
+  return ownUid !== undefined && Number(raw) !== ownUid;
 }
 
 /** Whether a file next to `source` (its package's `package.json`) reflinks into `targetDir`; the probe is removed. */
@@ -163,7 +182,12 @@ async function canReflink(source: string, targetDir: string): Promise<boolean> {
   }
 }
 
-/** Clears the write bits of every regular file under `dir` (folders stay writable, so a build can still add files). */
+/**
+ * Clears the write bits of every regular file under `dir` (folders stay writable, so a build can still add or replace
+ * files). Because hard links share inodes, this also clears the write bits on the repository's own `node_modules`
+ * files; package managers replace files rather than editing them in place, so future installs in the repository still
+ * work, and teardown leaves the mode bits alone because other live worktrees may still share the same inodes.
+ */
 async function protectLinkedFiles(dir: string): Promise<boolean> {
   return (await run('find', [dir, '-type', 'f', '-perm', '/222', '-exec', 'chmod', 'a-w', '{}', '+'], dir, process.env)).code === 0;
 }

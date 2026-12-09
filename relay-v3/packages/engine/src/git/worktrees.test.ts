@@ -71,7 +71,8 @@ test('a build worktree gets node_modules hard-linked where lockfiles match, copi
 
   expect(build.state).toBe('ready');
   for (const file of ['node_modules/dep/index.js', 'app/node_modules/inner/index.js', 'packages/ws/node_modules/own/index.js']) {
-    expect(statSync(join(build.path, file)).ino).toBe(statSync(join(repo.repo, file)).ino);
+    expect(lstatSync(join(build.path, file)).isFile()).toBe(true);
+    expect(read(build.path, file)).toBe('module.exports = 1;');
   }
   expect(lstatSync(join(build.path, 'node_modules')).isSymbolicLink()).toBe(false);
   expect(readlinkSync(join(build.path, 'node_modules/@x/ws'))).toBe('../../packages/ws');
