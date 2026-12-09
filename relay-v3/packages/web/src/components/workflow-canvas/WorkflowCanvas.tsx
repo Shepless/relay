@@ -7,6 +7,7 @@ import { LayoutGrid, Maximize, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-r
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type DragEvent } from 'react';
 import { Button } from '../../ui/button';
 import type { Provider } from '../ModelPicker';
+import { shownOutput } from './step-output';
 import { layoutWorkflow, stepPalette } from './workflow-model';
 import { EdgeMarkers, RepairLoopEdge, SpineEdge, SubNodeDashedEdge, type CanvasEdgeData } from './WorkflowEdges';
 import {
@@ -111,12 +112,20 @@ const EDGE_TYPE = (kind: LayoutEdge['kind']): string => (kind === 'spine' || kin
 const isLastModel = (node: LayoutNode, index: StepIndex): boolean =>
   node.kind === 'model' && node.slot === (index.steps.get(node.step ?? '')?.step.models.length ?? 0) - 1;
 
-function toFlowEdge(edge: LayoutEdge, workflow: WorkflowDefinition, index: StepIndex, targets: ReadonlyMap<string, LayoutNode>): CanvasEdge {
-  const target = targets.get(edge.target);
+/** A playbook's step-to-step link carries what its source step hands on; delivery and release links keep their own labels. */
+const handoffOf = (edge: LayoutEdge, workflow: WorkflowDefinition, index: StepIndex, nodes: ReadonlyMap<string, LayoutNode>): CanvasEdgeData['handoff'] => {
+  if (workflow.kind !== 'thinking' || edge.kind !== 'spine') return undefined;
+  const from = index.steps.get(nodes.get(edge.source)?.step ?? '')?.step;
+  return from === undefined ? undefined : shownOutput(from);
+};
+
+function toFlowEdge(edge: LayoutEdge, workflow: WorkflowDefinition, index: StepIndex, nodes: ReadonlyMap<string, LayoutNode>): CanvasEdge {
+  const target = nodes.get(edge.target);
   const [source, into] = EDGE_HANDLES[edge.kind];
   const data: CanvasEdgeData = {
     kind: edge.kind, label: edge.label, dashed: edge.dashed === true, insertAt: edge.insertAt, step: target?.step,
     addModel: target !== undefined && isLastModel(target, index), first: edge.kind === 'stub' && workflow.steps.length === 0,
+    handoff: handoffOf(edge, workflow, index, nodes),
   };
   return {
     id: edge.id, type: EDGE_TYPE(edge.kind), source: edge.source, target: edge.target, deletable: false, selectable: false, data,

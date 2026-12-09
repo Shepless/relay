@@ -1,9 +1,12 @@
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath, type Edge, type EdgeProps } from '@xyflow/react';
+import type { StepOutputKind } from '@relay-v3/contract';
 import { Plus } from 'lucide-react';
 import type { CSSProperties, ReactNode } from 'react';
+import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import { cn } from '../../ui/cn';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '../../ui/dropdown-menu';
+import { STEP_OUTPUT } from './step-output';
 import type { layoutWorkflow } from './workflow-model';
 import { useCanvasActions, type PaletteId } from './WorkflowNodes';
 
@@ -27,6 +30,8 @@ export interface CanvasEdgeData extends Record<string, unknown> {
   readonly addModel: boolean;
   /** The stub of a Trigger-only workflow: its `+` is the large "Add first step". */
   readonly first: boolean;
+  /** On a thinking workflow's spine: the typed output its source step hands the next one. */
+  readonly handoff?: StepOutputKind | undefined;
 }
 
 type CanvasEdgeProps = EdgeProps<Edge<CanvasEdgeData>>;
@@ -119,8 +124,25 @@ export function SpineEdge({ id, sourceX, sourceY, targetX, targetY, sourcePositi
           <AddStepMenu at={data?.insertAt ?? 0} large={first} label={plus.label} />
         </OnEdge>
         {first && <FirstStepHint x={plus.x} y={plus.y} />}
+        <HandoffPill data={data} x={labelX} y={labelY} />
       </EdgeLabelRenderer>
     </>
+  );
+}
+
+/** What a playbook step hands the next one, e.g. `Report →`, just above the link's `+`; nothing without a typed output. */
+function HandoffPill({ data, x, y }: { readonly data: CanvasEdgeData | undefined; readonly x: number; readonly y: number }) {
+  const output = data?.handoff;
+  if (output === undefined || STEP_OUTPUT[output].short === null) return null;
+  const { short, icon: Icon } = STEP_OUTPUT[output];
+  return (
+    <Badge
+      variant="outline" size="xs" shape="pill" data-handoff={output}
+      className="pointer-events-none absolute bg-background text-muted-foreground"
+      style={{ transform: `translate(-50%, -100%) translate(${x}px, ${y - 12}px)` }}
+    >
+      <Icon className="text-primary" />{short} →
+    </Badge>
   );
 }
 

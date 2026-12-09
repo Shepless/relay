@@ -175,3 +175,21 @@ test('a step dropped on the canvas is inserted where it lands, and a card the wo
   drop(document.querySelector('.react-flow') as HTMLElement, 'check');
   expect(empty.calls.insert).toHaveBeenCalledWith('check', 0);
 });
+
+test('step cards wear calm outline output pills and a brief cue; only a playbook\'s links hand an output on', () => {
+  const spike = DEFAULT_WORKFLOW_TEMPLATES.spike; // work (code) → report (report)
+  renderCanvas({ ...spike, steps: spike.steps.map((step) => (step.step_name === 'work' ? { ...step, brief: 'Prototype the drawer.\nKeep it small.' } : step)) });
+  const card = (title: string) => button(`Step ${title}`);
+  const pills = all('[data-output]');
+  expect(pills.map((pill) => [pill.dataset.output, pill.textContent])).toEqual([['code', 'Code'], ['report', 'Report']]);
+  // Outline and neutral: the theme highlight on the icon only, never a status colour.
+  expect(pills.every((pill) => pill.className.includes('rounded-full') && !/success|warning|destructive|info/.test(pill.className))).toBe(true);
+  expect([card('Work').querySelector('[aria-label="Has a step brief"]') !== null, card('Report').querySelector('[aria-label="Has a step brief"]')]).toEqual([true, null]);
+  expect(card('Work').querySelector('i')?.textContent).toBe('Prototype the drawer.');
+  expect(all('[data-handoff]').map((pill) => pill.textContent)).toEqual(['Code →']); // the last step hands nothing on
+
+  reset();
+  renderCanvas(FEATURE); // Delivery: a review's verdict shows on its card, but its links keep their own labels
+  expect(all('[data-output]').map((pill) => pill.dataset.output)).toEqual(['verdict']);
+  expect(count('[data-handoff]')).toBe(0);
+});

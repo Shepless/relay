@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { DEFAULT_WORKFLOW_TEMPLATES, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, workflowProblems, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { act, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -30,11 +30,12 @@ const workflow = (slug: string, steps: readonly WorkflowStep[]): WorkflowDefinit
 const FEATURE = workflow('feature', [step('build', [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'sonnet' }, { runner: 'codex', model: 'gpt-5' }])]);
 
 let root: Root | null = null;
-afterEach(() => {
+function reset() {
   act(() => root?.unmount());
   root = null;
   document.body.innerHTML = '';
-});
+}
+afterEach(reset);
 
 function mount(node: React.ReactNode) {
   root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -44,11 +45,11 @@ function mount(node: React.ReactNode) {
 type Entity = ComponentProps<typeof WorkflowDrawer>['entity'];
 
 /** The drawer over a draft it keeps, as the screen does: `drafts` is every edit it sent. */
-function renderDrawer(entity: Entity, providers: readonly Provider[] = PROVIDERS) {
+function renderDrawer(entity: Entity, providers: readonly Provider[] = PROVIDERS, start: WorkflowDefinition = FEATURE) {
   const drafts: WorkflowDefinition[] = [];
   const onRemove = vi.fn();
   function Host() {
-    const [draft, setDraft] = useState(FEATURE);
+    const [draft, setDraft] = useState(start);
     const change = (next: WorkflowDefinition) => (drafts.push(next), setDraft(next));
     return <WorkflowDrawer workflow={draft} entity={entity} providers={providers} roles={ROLES} onChange={change} onRemove={onRemove} onClose={() => undefined} />;
   }
@@ -67,18 +68,24 @@ const labels = () => Array.from(sheet()?.querySelectorAll('label') ?? []).map((l
 const buttonNamed = (text: string) => Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.trim() === text);
 const options = (group: string) => Array.from(document.querySelectorAll(`[data-slot="button-group"][aria-label="${group}"] [role="radio"]`)).map((item) => item.textContent);
 /** Types `text` into `input` as a person would, so React sees the change. */
-const type = (input: HTMLInputElement | undefined, text: string) => act(() => {
-  if (input === undefined) return;
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
+const type = (input: HTMLInputElement | HTMLTextAreaElement | null | undefined, text: string) => act(() => {
+  if (input == null) return;
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set?.call(input, text);
   input.dispatchEvent(new Event('input', { bubbles: true }));
 });
 const click = (element: Element | null | undefined) => act(() => void element?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
-test('a step shows only its models, limits, Enabled and Remove', () => {
+/** The fold trigger whose text starts with `title`. */
+const fold = (title: string) => Array.from(sheet()?.querySelectorAll('[data-slot="collapsible-trigger"]') ?? []).find((each) => each.textContent?.startsWith(title));
+
+test('a step shows only its output, brief, models, folded limits, Enabled and Remove', () => {
   const asStep = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
   expect(sheet()?.querySelector('h2')?.textContent).toBe('Build');
   expect(byLabel('Models')?.querySelectorAll('li')).toHaveLength(3);
-  expect(labels()).toEqual(['Max retries', 'Time limit (min)', 'Idle limit (min)', 'Enabled']);
+  expect(labels()).toEqual(['Output', 'Enabled']);
+  expect([fold('Step brief')?.textContent, fold('Limits')?.textContent]).toEqual(['Step briefnone', 'Limits1 retry · 30m']);
+  click(fold('Limits'));
+  expect(labels()).toEqual(['Output', 'Max retries', 'Time limit (min)', 'Idle limit (min)', 'Enabled']);
   const limits = Array.from(sheet()?.querySelectorAll('input') ?? []).map((input) => [input.type, input.min, input.step]);
   expect(limits).toEqual([['number', '0', '1'], ['number', '1', '1'], ['number', '1', '1']]);
   expect(buttonNamed('Remove step')).toBeDefined();
@@ -89,6 +96,7 @@ test('a step shows only its models, limits, Enabled and Remove', () => {
 
 test('a step limit saves each valid number as it changes, and blur puts back one it refuses', () => {
   const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  click(fold('Limits'));
   const timeLimit = Array.from(sheet()?.querySelectorAll('input') ?? [])[1];
   type(timeLimit, '45'); // as typed, or stepped by the arrows
   expect(drawer.drafts.at(-1)?.steps[0]?.timeout_ms).toBe(2_700_000);
@@ -96,6 +104,47 @@ test('a step limit saves each valid number as it changes, and blur puts back one
   expect(drawer.drafts).toHaveLength(1);
   act(() => void timeLimit?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
   expect(timeLimit?.value).toBe('45');
+});
+
+test('a step brief folds behind a peek, counts to 4,000, commits blank as none, and one too long blocks Save until cut back', () => {
+  const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  const brief = () => drawer.drafts.at(-1)?.steps[0]?.brief;
+  click(fold('Step brief'));
+  const area = () => sheet()?.querySelector('textarea');
+  type(area(), 'Focus on the drawer.\nThen the canvas.');
+  expect(brief()).toBe('Focus on the drawer.\nThen the canvas.');
+  expect(sheet()?.textContent).toContain('37 / 4,000');
+  type(area(), '   ');
+  expect(Object.keys(drawer.drafts.at(-1)?.steps[0] ?? {})).not.toContain('brief'); // a blank brief is none, never saved blank
+  type(area(), 'x'.repeat(4001));
+  expect([area()?.getAttribute('aria-invalid'), sheet()?.querySelector('[role="alert"]') !== null]).toEqual(['true', true]);
+  expect(sheet()?.textContent).toContain('4,001 / 4,000');
+  const tooLong = () => workflowProblems(drawer.drafts.at(-1)!).some((problem) => problem.includes('brief'));
+  expect(tooLong()).toBe(true); // what disables Save
+  type(area(), 'Keep it short.');
+  expect([area()?.getAttribute('aria-invalid'), tooLong()]).toEqual(['false', false]);
+  click(fold('Step brief'));
+  expect([fold('Step brief')?.textContent, sheet()?.querySelector('[data-slot="brief-peek"]')?.textContent]).toEqual(['Step brief14 chars', 'Keep it short.']);
+});
+
+test('Output saves what a model step leaves; a review is locked to its verdict, no other step may give one, and an adapter step has neither output nor brief', () => {
+  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
+  const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  const verdict = openSelect('Output').find((option) => option.textContent === 'Verdict (Review)');
+  expect(verdict?.hasAttribute('data-disabled')).toBe(true);
+  click(openSelect('Output').find((option) => option.textContent === 'Report (Markdown)'));
+  expect(drawer.drafts.at(-1)?.steps[0]?.output).toBe('report');
+  expect(sheet()?.textContent).toContain('A Markdown report the next step reads.');
+  reset();
+  const review: WorkflowDefinition = { ...FEATURE, steps: [{ ...step('review', []), step_type: 'review', role: 'reviewer' }, DEFAULT_WORKFLOW_TEMPLATES.feature.steps.find((each) => each.step_type === 'command')!] };
+  renderDrawer({ kind: 'step', step: 'review', label: 'Review' }, PROVIDERS, review);
+  const trigger = sheet()?.querySelector<HTMLButtonElement>('[role="combobox"]');
+  expect([trigger?.disabled, trigger?.textContent]).toEqual([true, 'Verdict (Review)']);
+  expect(sheet()?.textContent).toContain('Review steps always return a verdict.');
+  reset();
+  const check = review.steps[1]!;
+  renderDrawer({ kind: 'step', step: check.step_name, label: 'Test' }, PROVIDERS, review);
+  expect([labels(), fold('Step brief'), fold('Limits') !== undefined]).toEqual([['Enabled'], undefined, true]);
 });
 
 test('a model slot shows only its picker, Effort and Speed groups and Remove: no step limits, models list or agent', () => {

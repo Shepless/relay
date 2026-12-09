@@ -1,12 +1,18 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
-import { Trash2 } from 'lucide-react';
+import {
+  DEFAULT_WORKFLOW_TEMPLATES, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, type StepOutputKind, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep,
+} from '@relay-v3/contract';
+import { ChevronDown, ScrollText, Trash2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Button } from '../../ui/button';
+import { cn } from '../../ui/cn';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/collapsible';
 import { Input } from '../../ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../../ui/sheet';
 import { Switch } from '../../ui/switch';
+import { Textarea } from '../../ui/textarea';
 import type { Provider } from '../ModelPicker';
+import { STEP_OUTPUT } from './step-output';
 import { reorderStepModels } from './workflow-model';
 import { SlotModelPicker, slotLabels, SlotTuning, SortableModelList } from './SortableModelList';
 
@@ -53,8 +59,17 @@ export function agentRoles(agents: readonly { readonly role: string; readonly na
 }
 
 const MINUTE = 60_000;
-const editStep = (workflow: WorkflowDefinition, name: string, edit: Partial<WorkflowStep>): WorkflowDefinition =>
-  ({ ...workflow, steps: workflow.steps.map((step) => (step.step_name === name ? { ...step, ...edit } : step)) });
+const editStep = (workflow: WorkflowDefinition, name: string, edit: (step: WorkflowStep) => WorkflowStep): WorkflowDefinition =>
+  ({ ...workflow, steps: workflow.steps.map((step) => (step.step_name === name ? edit(step) : step)) });
+const merge = (change: Partial<WorkflowStep>) => (step: WorkflowStep): WorkflowStep => ({ ...step, ...change });
+
+/** A step with its brief set, or without one when `brief` is undefined: a save carries no blank brief. */
+function withBrief(step: WorkflowStep, brief: string | undefined): WorkflowStep {
+  const next: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...step };
+  if (brief === undefined) delete next.brief;
+  else next.brief = brief;
+  return next;
+}
 
 /** The drawer's title: each entity names itself once, so its body never repeats it. */
 function titleOf(workflow: WorkflowDefinition, entity: WorkflowEntity, providers: readonly Provider[]): string {
@@ -70,7 +85,7 @@ function titleOf(workflow: WorkflowDefinition, entity: WorkflowEntity, providers
 }
 
 /**
- * The one slide-over for every canvas edit, scoped to the item clicked: a step's models, limits, Enabled and Remove;
+ * The one slide-over for every canvas edit, scoped to the item clicked: a step's output, brief, models, limits, Enabled and Remove;
  * a model slot's picker, Effort, Speed and Remove; an agent's role; or the Trigger's summary. Nothing else shows.
  */
 export function WorkflowDrawer({ workflow, entity, providers, roles, onChange, onRemove, onClose }: WorkflowDrawerProps) {
@@ -104,7 +119,7 @@ const keyOf = (entity: StepEntity): string => (entity.kind === 'model' ? `model:
 
 /** The body for a step, model slot or agent entity: only that entity's controls. */
 function EntityBody({ workflow, entity, step, providers, roles, onChange, onRemove }: Omit<WorkflowDrawerProps, 'entity' | 'onClose'> & { readonly entity: StepEntity; readonly step: WorkflowStep }) {
-  const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, change));
+  const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, merge(change)));
   switch (entity.kind) {
     case 'step': return <StepBody workflow={workflow} step={step} providers={providers} onChange={onChange} onRemove={() => onRemove(entity)} />;
     case 'model': return <ModelBody step={step} slot={entity.slot} providers={providers} onChange={(models) => edit({ models })} onRemove={() => onRemove(entity)} />;
@@ -125,30 +140,121 @@ interface StepBodyProps {
   readonly onRemove: () => void;
 }
 
-/** A step: its fallback models (model steps only), its limits, Enabled and Remove. */
+/** A step: its output and brief, its fallback models (model steps only; an adapter step has none of the three), its limits, Enabled and Remove. */
 function StepBody({ workflow, step, providers, onChange, onRemove }: StepBodyProps) {
-  const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, change));
+  const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, merge(change)));
   return (
     <>
       {hasModels(step) && (
-        <Section title="Models">
-          <SortableModelList
-            slots={step.models} providers={providers}
-            onMove={(from, to) => onChange(reorderStepModels(workflow, step.step_name, from, to))}
-            onChange={(models) => edit({ models })}
-          />
-        </Section>
+        <>
+          <OutputField step={step} kind={workflow.kind} onChange={(output) => edit({ output })} />
+          <BriefField brief={step.brief} onChange={(brief) => onChange(editStep(workflow, step.step_name, (each) => withBrief(each, brief)))} />
+          <Section title="Models">
+            <SortableModelList
+              slots={step.models} providers={providers}
+              onMove={(from, to) => onChange(reorderStepModels(workflow, step.step_name, from, to))}
+              onChange={(models) => edit({ models })}
+            />
+          </Section>
+        </>
       )}
-      <Section title="Limits">
-        <div className="grid grid-cols-3 gap-2">
+      <Collapsible className="flex flex-col gap-2">
+        <FoldTrigger title="Limits" summary={`${step.max_retries} ${step.max_retries === 1 ? 'retry' : 'retries'} · ${minutesOf(step.timeout_ms)}m`} />
+        <CollapsibleContent className="grid grid-cols-3 gap-2">
           <Field label="Max retries" min={0} value={String(step.max_retries)} parse={(text) => wholeAtLeast(text, 0)} onCommit={(value) => edit({ max_retries: value ?? 0 })} />
           <Field label="Time limit (min)" min={1} value={minutesOf(step.timeout_ms)} parse={(text) => wholeAtLeast(text, 1)} onCommit={(value) => edit({ timeout_ms: (value ?? 1) * MINUTE })} />
           <Field label="Idle limit (min)" min={1} value={minutesOf(step.idle_timeout_ms)} parse={(text) => (text === '' ? null : wholeAtLeast(text, 1))} onCommit={(value) => edit({ idle_timeout_ms: value === null ? null : value * MINUTE })} />
-        </div>
-      </Section>
+        </CollapsibleContent>
+      </Collapsible>
       <EnabledRow enabled={step.enabled} onChange={(enabled) => edit({ enabled })} />
       <RemoveButton label="Remove step" onClick={onRemove} />
     </>
+  );
+}
+
+/** A fold's trigger: its title, a muted summary of what it holds, and a chevron that turns as it opens. */
+function FoldTrigger({ title, icon, summary }: { readonly title: string; readonly icon?: ReactNode; readonly summary: string }) {
+  return (
+    <CollapsibleTrigger className="group/fold flex w-full min-w-0 items-center gap-1.5 rounded-sm text-left text-xs font-medium text-muted-foreground hover:text-foreground">
+      {icon}
+      <span>{title}</span>
+      <span className="ml-auto truncate font-normal group-data-[state=open]/fold:invisible">{summary}</span>
+      <ChevronDown className="size-3.5 shrink-0 transition-transform group-data-[state=open]/fold:rotate-180" />
+    </CollapsibleTrigger>
+  );
+}
+
+/**
+ * What a model step leaves behind. A review always gives its verdict, so its select is locked there; no other step
+ * may. An unset output is whatever the step type implies, shown as the placeholder.
+ */
+function OutputField({ step, kind, onChange }: { readonly step: WorkflowStep; readonly kind: WorkflowDefinition['kind']; readonly onChange: (output: StepOutputKind) => void }) {
+  const id = useId();
+  const review = step.step_type === 'review';
+  const value = review ? 'verdict' : step.output;
+  const hint = review ? 'Review steps always return a verdict.'
+    : kind === 'thinking' ? 'The next step reads this as its input.'
+      : value === undefined ? 'What the step leaves follows from its type.' : STEP_OUTPUT[value].description;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">Output</label>
+      <Select value={value} disabled={review} onValueChange={(next) => onChange(next as StepOutputKind)}>
+        <SelectTrigger id={id} className="w-full"><SelectValue placeholder="Step default" /></SelectTrigger>
+        <SelectContent>
+          {STEP_OUTPUT_KINDS.map((output) => {
+            const Icon = STEP_OUTPUT[output].icon;
+            return (
+              <SelectItem key={output} value={output} disabled={(output === 'verdict') !== review}>
+                <Icon className="text-muted-foreground" />{STEP_OUTPUT[output].label}
+              </SelectItem>
+            );
+          })}
+        </SelectContent>
+      </Select>
+      <p className="text-xs text-muted-foreground">{hint}</p>
+    </div>
+  );
+}
+
+const count = (n: number): string => n.toLocaleString('en-US');
+
+/**
+ * A model step's playbook brief, folded behind a two-line peek. Every keystroke commits (a blank brief commits as
+ * none); one over the limit is committed too, so the screen's problems block Save while the field says why.
+ */
+function BriefField({ brief, onChange }: { readonly brief: string | undefined; readonly onChange: (brief: string | undefined) => void }) {
+  const id = useId();
+  const hintId = useId();
+  const [text, setText] = useState(brief ?? '');
+  const [shown, setShown] = useState(brief);
+  const committed = (value: string): string | undefined => (value.trim() === '' ? undefined : value);
+  if (shown !== brief) {
+    // the saved brief changed (an Undo, another edit): show it, unless it is what the text already commits
+    setShown(brief);
+    if (committed(text) !== brief) setText(brief ?? '');
+  }
+  const over = text.length > STEP_BRIEF_MAX_CHARS;
+  const change = (value: string) => {
+    setText(value);
+    if (committed(value) !== brief) onChange(committed(value));
+  };
+  return (
+    <Collapsible defaultOpen={over} className="group/brief flex flex-col gap-2">
+      <FoldTrigger title="Step brief" icon={<ScrollText className="size-3.5" />} summary={brief === undefined ? 'none' : `${count(brief.length)} chars`} />
+      {brief !== undefined && <p data-slot="brief-peek" className="line-clamp-2 text-xs text-muted-foreground italic group-data-[state=open]/brief:hidden">{brief}</p>}
+      <CollapsibleContent className="flex flex-col gap-1.5">
+        <Textarea
+          id={id} aria-label="Step brief" aria-describedby={hintId} aria-invalid={over} rows={6} value={text}
+          placeholder="Optional. What this step should focus on, added to its agent's instructions for this step only."
+          className="max-h-64 text-xs md:text-xs" onChange={(event) => change(event.currentTarget.value)}
+        />
+        <div id={hintId} className="flex justify-between gap-2 text-[11px] text-muted-foreground">
+          <span>Adds to the agent's instructions for this step only.</span>
+          <span className={cn('shrink-0 tabular-nums', over && 'text-destructive')}>{count(text.length)} / {count(STEP_BRIEF_MAX_CHARS)}</span>
+        </div>
+        {over && <p role="alert" className="text-xs text-destructive">Keep the brief under {count(STEP_BRIEF_MAX_CHARS)} characters; move standing guidance into the agent's instructions.</p>}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

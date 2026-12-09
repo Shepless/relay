@@ -1,7 +1,7 @@
 import type { WorkflowDefinition, WorkflowStep } from '@relay-v3/contract';
 import { Handle, Position, type Node, type NodeHandle, type NodeProps } from '@xyflow/react';
 import {
-  Bot, Eye, FlaskConical, GitMerge, Hand, Lightbulb, Package, Plus, Rocket, ShieldCheck, Terminal, Trash2, UserRound, Wrench, Zap, type LucideIcon,
+  Bot, Eye, FlaskConical, GitMerge, Hand, Lightbulb, Package, Plus, Rocket, ScrollText, ShieldCheck, Terminal, Trash2, UserRound, Wrench, Zap, type LucideIcon,
 } from 'lucide-react';
 import { createContext, useContext, type ReactNode } from 'react';
 import { Badge } from '../../ui/badge';
@@ -12,6 +12,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../../ui/tooltip';
 import type { Provider } from '../ModelPicker';
 import { ProviderLogo } from '../ProviderLogo';
 import { slotLabels } from './SortableModelList';
+import { shownOutput, STEP_OUTPUT } from './step-output';
 import type { layoutWorkflow, stepPalette } from './workflow-model';
 
 /**
@@ -229,14 +230,27 @@ const ADAPTER_ICON: Readonly<Record<string, LucideIcon>> = { 'project-check': Fl
 const stepIcon = (step: WorkflowStep): LucideIcon => ADAPTER_ICON[step.adapter ?? ''] ?? STEP_ICON[step.step_type];
 const minutes = (ms: number): string => `${Math.round(ms / 60_000)}m`;
 
-/** The meta pills on an AI step's card: retries, time limit, and "no model" while an active step has none. */
+/** The meta pills on an AI step's card: retries, time limit, a brief cue, and "no model" while an active step has none. */
 function StepMeta({ step }: { readonly step: WorkflowStep }) {
   return (
-    <span className="flex gap-1 font-mono text-[10px] text-muted-foreground">
+    <span className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
       <span>{step.max_retries} {step.max_retries === 1 ? 'retry' : 'retries'}</span>
       <span>{minutes(step.timeout_ms)}</span>
+      {step.brief !== undefined && <ScrollText aria-label="Has a step brief" className="size-3" />}
       {step.enabled && step.models.length === 0 && <span className="text-warning">no model</span>}
     </span>
+  );
+}
+
+/** A step's typed output as a calm outline pill: a primary icon, a neutral label; nothing when it names none. */
+function OutputBadge({ step }: { readonly step: WorkflowStep }) {
+  const output = shownOutput(step);
+  if (output === undefined || STEP_OUTPUT[output].short === null) return null;
+  const { short, icon: Icon } = STEP_OUTPUT[output];
+  return (
+    <Badge variant="outline" size="xs" shape="pill" data-output={output} className="text-muted-foreground">
+      <Icon className="text-primary" />{short}
+    </Badge>
   );
 }
 
@@ -255,9 +269,13 @@ export function AgentStepNode({ data, selected }: CanvasNodeProps) {
     <div className="group relative size-full" {...insertProps(data)}>
       <SelectBox data={data} selected={selected} label={`Step ${title}`} className="gap-2.5 rounded-(--radius) px-3 text-left">
         <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary"><Icon className="size-4 text-muted-foreground" /></span>
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <b className="truncate text-sm font-semibold">{title}</b>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <b className="truncate text-sm font-semibold">{title}</b>
+            <OutputBadge step={step} />
+          </span>
           <StepMeta step={step} />
+          {step.brief !== undefined && <i className="truncate text-[11px] text-muted-foreground">{step.brief.split('\n', 1)[0]}</i>}
         </span>
       </SelectBox>
       {data.optional && <StepSwitch step={step} title={title} />}
