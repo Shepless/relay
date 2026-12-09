@@ -23,6 +23,8 @@ interface Dispatch {
   tokens?: [number, number, number];
   telemetry?: 'full' | 'partial';
   cost?: number;
+  /** NULL for a dispatch costed before 017 stamped its source. */
+  source?: 'reported' | 'estimated' | 'mixed' | null;
   activeMs?: number;
   createdAt?: number;
   /** Finished a millisecond after it was created; false leaves it running. */
@@ -32,7 +34,7 @@ interface Dispatch {
 
 const FIRST_PASS_BUILD: Required<Omit<Dispatch, 'id' | 'run' | 'createdAt'>> = {
   workflow: ['feature', 'delivery'], step: 'build', route: ['claude', 'opus', 'high'], attempt: 1, outcome: 'succeeded', repair: 0,
-  tokens: [0, 0, 0], telemetry: 'full', cost: 1, activeMs: 1000, ended: true, heartbeatAt: null,
+  tokens: [0, 0, 0], telemetry: 'full', cost: 1, source: null, activeMs: 1000, ended: true, heartbeatAt: null,
 };
 
 /** A project with the dispatches given, created a day before `NOW` unless they say otherwise. */
@@ -41,12 +43,12 @@ function projectWith(dispatches: Dispatch[]): DatabaseSync {
   const addRun = db.prepare("INSERT OR IGNORE INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, 'Build', '[]', 'active', 1, 1)");
   const insert = db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, slice_kind,
       runner_kind, model_id, effort, outcome, required_repair, input_tokens, cache_read_tokens, cache_write_tokens, telemetry_quality,
-      cost_usd, active_ms, state, created_at, updated_at, ended_at, last_heartbeat_at)
-    VALUES (?, ?, ?, 'agent', ?, ?, ?, 'feature', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?)`);
+      cost_usd, cost_source, active_ms, state, created_at, updated_at, ended_at, last_heartbeat_at)
+    VALUES (?, ?, ?, 'agent', ?, ?, ?, 'feature', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?)`);
   dispatches.forEach((given, n) => {
     const d = { ...FIRST_PASS_BUILD, run: `run-${given.id}`, createdAt: NOW - DAY + n, ...given };
     addRun.run(d.run);
-    insert.run(d.id, d.run, d.step, d.attempt, ...d.workflow, ...d.route, d.outcome, d.repair, ...d.tokens, d.telemetry, d.cost,
+    insert.run(d.id, d.run, d.step, d.attempt, ...d.workflow, ...d.route, d.outcome, d.repair, ...d.tokens, d.telemetry, d.cost, d.source,
       d.activeMs, d.createdAt, d.createdAt, d.ended ? d.createdAt + 1 : null, d.heartbeatAt);
   });
   return db;
@@ -57,7 +59,7 @@ const rank = (db: DatabaseSync, filter?: Parameters<EfficiencyStore['stepRanking
 
 test('step rankings group by workflow, step, model and effort in one indexed query, with a cache hit rate over full telemetry or reported cache reads', async () => {
   const db = projectWith([
-    { id: 'a', tokens: [100, 300, 100], cost: 2, activeMs: 1000 }, // first pass, 60% cache hits
+    { id: 'a', tokens: [100, 300, 100], cost: 2, source: 'estimated', activeMs: 1000 }, // first pass, 60% cache hits; priced by Relay
     { id: 'b', repair: 1, tokens: [0, 5000, 0], telemetry: 'partial', cost: 4, activeMs: 2000 }, // needed a repair; partial, but its cache reads count
     // a fallback that only ever ran a retry: no first-pass rate, ranked after rated models; partial with no cache reads: no cache rate
     { id: 'c', route: ['codex', 'gpt-5', null], attempt: 2, tokens: [100, 0, 0], telemetry: 'partial', cost: 1 },
@@ -76,10 +78,11 @@ test('step rankings group by workflow, step, model and effort in one indexed que
   expect(rows[0]).toEqual({
     workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
     dispatches: 3, firstPassCount: 1, firstPassRate: 1 / 2, repairCount: 1, repairRate: 1 / 3,
-    totalCostUsd: 7, avgCostUsd: 7 / 3, totalActiveMs: 4000, avgActiveMs: 1333,
+    totalCostUsd: 7, avgCostUsd: 7 / 3, reportedCostUsd: 5, estimatedCostUsd: 2, costSource: 'mixed', totalActiveMs: 4000, avgActiveMs: 1333,
     inputTokens: 100, outputTokens: 0, cacheReadTokens: 5300, cacheWriteTokens: 100, cacheHitRate: 5300 / 5500,
   });
-  expect(rows[1]).toMatchObject({ effort: null, firstPassRate: null, cacheHitRate: null });
+  // Dollars costed before 017 stamped a source were the runner's own.
+  expect(rows[1]).toMatchObject({ effort: null, firstPassRate: null, cacheHitRate: null, reportedCostUsd: 1, estimatedCostUsd: 0, costSource: 'reported' });
 
   // Every filter, alone or together, stays one indexed query.
   expect((await rank(db, { workflowKind: 'thinking' })).map((row) => row.workflowSlug)).toEqual(['research']);

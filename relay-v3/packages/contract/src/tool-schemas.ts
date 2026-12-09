@@ -26,6 +26,7 @@ export interface JsonSchema {
   readonly maxItems?: number;
   readonly minLength?: number;
   readonly minimum?: number;
+  readonly maximum?: number;
   readonly oneOf?: readonly JsonSchema[];
 }
 
@@ -46,7 +47,8 @@ const str = (description: string): JsonSchema => ({ type: 'string', description 
 const text = (description: string): JsonSchema => ({ type: 'string', description, minLength: 1 });
 /** A string that null clears. */
 const strOrNull = (description: string): JsonSchema => ({ type: ['string', 'null'], description });
-const int = (description: string, minimum?: number): JsonSchema => ({ type: 'integer', description, ...(minimum === undefined ? {} : { minimum }) });
+const int = (description: string, minimum?: number, maximum?: number): JsonSchema =>
+  ({ type: 'integer', description, ...(minimum === undefined ? {} : { minimum }), ...(maximum === undefined ? {} : { maximum }) });
 const num = (description: string): JsonSchema => ({ type: 'number', description });
 const bool = (description: string): JsonSchema => ({ type: 'boolean', description });
 const choice = (values: readonly string[], description: string): JsonSchema => ({ type: 'string', enum: values, description });
@@ -522,11 +524,12 @@ export const TOOL_SCHEMAS = {
   git_status: tool('Git status', 'What git holds, for the project or one slice.', {}, { sliceId: text('Only this slice\'s worktree.') }),
   git_tidy: actionTool('Tidy git', 'Tidy git: drop a stash, remove a copy, or commit first.', ACTION_SETS.git_tidy),
   relay_health: tool('Relay health', 'What Relay noticed going wrong with itself.', {}, { dismiss: bool('Dismiss what it shows now.') }),
-  efficiency_report: tool('Efficiency report', 'What the steps cost, ranked by model, how each check command ran, and suggestions for spending less; the last 30 days by default.', {}, {
+  efficiency_report: tool('Efficiency report', 'What the steps cost, ranked by model, how each check command ran by phase, where the money and time went, how dispatches failed and were judged, each model\'s cache use, the newest releases, and suggestions for spending less; the last 30 days by default.', {}, {
     workflowSlug: str('Only this workflow.'), workflowKind: choice(WORKFLOW_KINDS, 'Only workflows of this kind.'), stepName: str('Only this step.'),
     sliceKind: choice(SLICE_KINDS, 'Only slices of this kind.'),
     since: int('From this time, in epoch milliseconds.', 0), until: int('Until this time, in epoch milliseconds.', 0),
     includeSuggestions: bool('Add suggestions for spending less (default true).'),
+    releaseLimit: int('Most releases to include in the overview (1-50, default 20).', 1, 50),
   }),
   // A worker's own: its report, verdict, ticks and questions (the task and dispatch are known from its session: it never names them)
   verdict: tool('Give verdict', 'Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS, 'Your verdict on the work.') }, {
@@ -641,12 +644,13 @@ function oneOfIssues(schema: JsonSchema, value: unknown, field: string, path: st
   return [`${field}: expected exactly one of ${schema.oneOf.map(alternative).join(' | ')}, got ${fits === 0 ? 'none' : fits}`];
 }
 
-/** Why a scalar breaks `schema`'s own bounds: a string's length, a number's least value. */
+/** Why a scalar breaks `schema`'s own bounds: a string's length, a number's least and greatest value. */
 function scalarIssues(schema: JsonSchema, value: unknown, field: string): string[] {
   if (typeof value === 'string' && schema.minLength !== undefined && value.length < schema.minLength) {
     return [`${field}: expected at least ${schema.minLength} characters, got ${value.length}`];
   }
   if (typeof value === 'number' && schema.minimum !== undefined && value < schema.minimum) return [`${field}: expected ${schema.minimum} or more, got ${value}`];
+  if (typeof value === 'number' && schema.maximum !== undefined && value > schema.maximum) return [`${field}: expected ${schema.maximum} or less, got ${value}`];
   return [];
 }
 

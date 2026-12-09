@@ -368,7 +368,7 @@ const PLAN: readonly Plan[] = [
   { tool: 'relay_health', calls: one() },
   {
     tool: 'efficiency_report',
-    calls: () => [{}, { workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', sliceKind: 'docs', since: 0, until: 42, includeSuggestions: false }],
+    calls: () => [{}, { workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', sliceKind: 'docs', since: 0, until: 42, includeSuggestions: false, releaseLimit: 5 }],
   },
   { tool: 'worker_read', calls: one({ dispatchId: DISPATCH }), proves: ([worker]) => expect(worker).toMatchObject({ dispatchId: DISPATCH, state: 'running' }) },
   {

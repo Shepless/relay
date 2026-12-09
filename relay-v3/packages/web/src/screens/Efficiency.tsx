@@ -32,6 +32,7 @@ const SUGGESTION: Readonly<Record<Suggestion['kind'], { readonly title: string; 
   check_flaky_timeouts: { title: 'Flaky timeouts', variant: 'destructive' },
   check_high_memory: { title: 'High memory', variant: 'warning' },
   check_slow: { title: 'Slow check', variant: 'warning' },
+  merge_retest_overhead: { title: 'Merge retest overhead', variant: 'warning' },
   runner_abort_rate: { title: 'Runner aborts', variant: 'destructive' },
 };
 
@@ -215,7 +216,7 @@ function Checks({ stats }: { readonly stats: readonly CheckStat[] }) {
   return (
     <Section title="Check telemetry" empty={stats.length === 0 ? 'No check runs in this window.' : null}>
       <Table label="Check telemetry" head={CHECK_HEAD}>
-        {stats.map((stat) => <CheckRow key={stat.command} stat={stat} />)}
+        {stats.map((stat) => <CheckRow key={`${stat.command}/${stat.phase}`} stat={stat} />)}
       </Table>
     </Section>
   );

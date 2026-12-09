@@ -1,6 +1,7 @@
 import { estimateCost, RUNNER_ABORT_KINDS, type RpcInput, type RpcOutput, type StoredDispatchCostSource, type StoredTurnCostSource } from '@relay-v3/contract';
 import type { SQLInputValue } from 'node:sqlite';
 import type { SqlConnection } from '../migrations/runner';
+import { costSourceOf, ESTIMATED_USD } from './efficiency-releases';
 
 type RankingFilter = RpcInput<'efficiency.stepRankings'>;
 type StepRanking = RpcOutput<'efficiency.stepRankings'>['rows'][number];
@@ -101,6 +102,15 @@ const FIRST_PASS = "CASE WHEN attempt = 1 AND outcome = 'succeeded' AND required
 /** A dispatch whose cache figures can be trusted: full telemetry, or a partial runner that did report cache reads. */
 export const CACHE_REPORTED = "(telemetry_quality = 'full' OR cache_read_tokens > 0)";
 
+/**
+ * A ranking's dollars split by source. Every dollar not estimated is the runner's own: a dispatch costed before 017
+ * stamped `cost_source` was always runner-reported. Dispatches are counted by source for `costSourceOf`.
+ */
+const COST_SPLIT = `total(cost_usd) - total(${ESTIMATED_USD}) AS reportedCostUsd, total(${ESTIMATED_USD}) AS estimatedCostUsd,
+  count(CASE WHEN cost_source = 'reported' OR (cost_source IS NULL AND cost_usd > 0) THEN 1 END) AS reportedDispatches,
+  count(CASE WHEN cost_source = 'estimated' THEN 1 END) AS estimatedDispatches,
+  count(CASE WHEN cost_source = 'mixed' THEN 1 END) AS mixedDispatches`;
+
 const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflowKind, step_name AS stepName,
   runner_kind AS runner, model_id AS model, effort, speed,
   count(*) AS dispatches,
@@ -108,7 +118,7 @@ const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflo
   CAST(count(${FIRST_PASS}) AS REAL) / nullif(count(CASE WHEN attempt = 1 THEN 1 END), 0) AS firstPassRate,
   sum(required_repair) AS repairCount,
   CAST(sum(required_repair) AS REAL) / count(*) AS repairRate,
-  total(cost_usd) AS totalCostUsd, total(cost_usd) / count(*) AS avgCostUsd,
+  total(cost_usd) AS totalCostUsd, total(cost_usd) / count(*) AS avgCostUsd, ${COST_SPLIT},
   sum(active_ms) AS totalActiveMs, CAST(round(avg(active_ms)) AS INTEGER) AS avgActiveMs,
   sum(input_tokens) AS inputTokens, sum(output_tokens) AS outputTokens,
   sum(cache_read_tokens) AS cacheReadTokens, sum(cache_write_tokens) AS cacheWriteTokens,
@@ -122,37 +132,53 @@ const GROUPING = 'workflow_slug, workflow_kind, step_name, runner_kind, model_id
  * Since project.db 015 a second partial index leads with `created_at` (`step_dispatches_step_time`, every finished
  * step), so a read over the ranked dispatches names the index it walks: by workflow when one is pinned, else by time.
  */
-const RANKED_BY_TIME = 'step_dispatches INDEXED BY step_dispatches_efficiency_time';
-const RANKED_BY_WORKFLOW = 'step_dispatches INDEXED BY step_dispatches_efficiency_workflow';
+const RANKED_BY_TIME = 'step_dispatches AS d INDEXED BY step_dispatches_efficiency_time';
+const RANKED_BY_WORKFLOW = 'step_dispatches AS d INDEXED BY step_dispatches_efficiency_workflow';
+
+/** A ranking row as selected, before its dispatch counts by cost source become one `costSource`. */
+type RankingRow = Omit<StepRanking, 'costSource'> & {
+  readonly reportedDispatches: number;
+  readonly estimatedDispatches: number;
+  readonly mixedDispatches: number;
+};
 
 /**
- * Each check command's runs in a window, read through `check_runs_created` (a seek on `created_at`, then one sort to
- * group). Averages of integer measures are rounded; a measure no run recorded is NULL. `cpuParallelism` is CPU time
+ * A check run's phase from the step that ran it (`step_dispatches AS d` left-joined to `check_runs AS c`): a `merge`
+ * step's is the retest after merging main, no dispatch at all is a baseline of main, anything else an initial check.
+ */
+export const CHECK_PHASE = "CASE WHEN d.step_type = 'merge' THEN 'merge_retest' WHEN d.id IS NULL THEN 'baseline' ELSE 'initial' END";
+/** Check runs that ran a command: the synthetic `docs-scoped-check` a docs-only slice records ran nothing. */
+export const RAN_A_COMMAND = "c.command <> 'docs-scoped-check'";
+
+/**
+ * Each check command's runs in a window by phase, read through `check_runs_created` (a seek on `created_at`, a
+ * primary-key lookup of the dispatch behind each run, then one sort to group), so a merge retest of the same command
+ * never blurs its initial runs. Averages of integer measures are rounded; a measure no run recorded is NULL. `cpuParallelism` is CPU time
  * over the wall time of the runs that measured CPU, so unmeasured runs never dilute it. Longest in all first.
  */
-const SELECT_CHECK_STATS = `SELECT command,
+const SELECT_CHECK_STATS = `SELECT c.command AS command, ${CHECK_PHASE} AS phase,
     count(*) AS runs,
-    count(CASE WHEN outcome = 'passed' THEN 1 END) AS passed,
-    count(CASE WHEN outcome <> 'passed' THEN 1 END) AS failed,
-    count(CASE WHEN classification = 'timed_out' THEN 1 END) AS timedOut,
-    count(CASE WHEN classification = 'did_not_run' THEN 1 END) AS didNotRun,
-    sum(max(duration_ms, 0)) AS totalDurationMs,
-    CAST(round(avg(max(duration_ms, 0))) AS INTEGER) AS avgDurationMs,
-    max(max(duration_ms, 0)) AS maxDurationMs,
-    count(cpu_ms) AS measuredRuns,
-    CAST(round(avg(lease_wait_ms)) AS INTEGER) AS avgLeaseWaitMs,
-    max(lease_wait_ms) AS maxLeaseWaitMs,
-    avg(cpu_budget) AS avgCpuBudget,
-    sum(cpu_ms) AS cpuMs,
-    CAST(sum(cpu_ms) AS REAL) / nullif(sum(CASE WHEN cpu_ms IS NOT NULL THEN max(duration_ms, 0) END), 0) AS cpuParallelism,
-    max(peak_rss_mb) AS peakRssMb,
-    max(peak_procs) AS peakProcs,
-    avg(host_load_before) AS avgHostLoadBefore,
-    max(host_load_peak) AS maxHostLoadPeak
-  FROM check_runs INDEXED BY check_runs_created
-  WHERE created_at >= ? AND created_at < ?
-  GROUP BY command
-  ORDER BY totalDurationMs DESC, command`;
+    count(CASE WHEN c.outcome = 'passed' THEN 1 END) AS passed,
+    count(CASE WHEN c.outcome <> 'passed' THEN 1 END) AS failed,
+    count(CASE WHEN c.classification = 'timed_out' THEN 1 END) AS timedOut,
+    count(CASE WHEN c.classification = 'did_not_run' THEN 1 END) AS didNotRun,
+    sum(max(c.duration_ms, 0)) AS totalDurationMs,
+    CAST(round(avg(max(c.duration_ms, 0))) AS INTEGER) AS avgDurationMs,
+    max(max(c.duration_ms, 0)) AS maxDurationMs,
+    count(c.cpu_ms) AS measuredRuns,
+    CAST(round(avg(c.lease_wait_ms)) AS INTEGER) AS avgLeaseWaitMs,
+    max(c.lease_wait_ms) AS maxLeaseWaitMs,
+    avg(c.cpu_budget) AS avgCpuBudget,
+    sum(c.cpu_ms) AS cpuMs,
+    CAST(sum(c.cpu_ms) AS REAL) / nullif(sum(CASE WHEN c.cpu_ms IS NOT NULL THEN max(c.duration_ms, 0) END), 0) AS cpuParallelism,
+    max(c.peak_rss_mb) AS peakRssMb,
+    max(c.peak_procs) AS peakProcs,
+    avg(c.host_load_before) AS avgHostLoadBefore,
+    max(c.host_load_peak) AS maxHostLoadPeak
+  FROM check_runs AS c INDEXED BY check_runs_created LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id
+  WHERE c.created_at >= ? AND c.created_at < ? AND ${RAN_A_COMMAND}
+  GROUP BY c.command, phase
+  ORDER BY totalDurationMs DESC, command, phase`;
 
 const ABORTED = `failure_kind IN (${RUNNER_ABORT_KINDS.map((kind) => `'${kind}'`).join(', ')})`;
 
@@ -254,10 +280,12 @@ export class EfficiencyStore {
       GROUP BY ${GROUPING}
       ORDER BY workflow_slug, step_name, firstPassRate DESC NULLS LAST, avgCostUsd, runner_kind, model_id, effort, speed`;
     const values: SQLInputValue[] = [since, until, ...pinned.map(([key]) => filter[key] ?? null)];
-    return this.conn.prepare(sql).all(...values) as unknown as StepRanking[];
+    const rows = this.conn.prepare(sql).all(...values) as unknown as RankingRow[];
+    return rows.map(({ reportedDispatches, estimatedDispatches, mixedDispatches, ...row }) =>
+      ({ ...row, costSource: costSourceOf(reportedDispatches, estimatedDispatches, mixedDispatches) }));
   }
 
-  /** Each check command's runs created in `[since, until)`: outcomes, durations and resource measures, longest in all first. */
+  /** Each check command's runs created in `[since, until)`, one row per phase: outcomes, durations and resource measures, longest in all first. */
   checkStats(window: Window): CheckStat[] {
     return this.conn.prepare(SELECT_CHECK_STATS).all(window.since, window.until) as unknown as CheckStat[];
   }

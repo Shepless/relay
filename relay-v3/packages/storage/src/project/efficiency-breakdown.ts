@@ -2,9 +2,9 @@
 // were judged, and how well each model's prompt cache worked. Each reader is a fixed number of indexed queries whose
 // work grows with the window, never with the project's history (project.db 015's `step_dispatches_step_time` and
 // `check_runs_created`, 017's `turns_chat_created` and `pipeline_events_at`).
-import { estimateCost, type CostSource } from '@relay-v3/contract';
+import { estimateCost, type CostSource, type ReviewVerdict } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
-import { CACHE_REPORTED, type Window } from './efficiency';
+import { CACHE_REPORTED, CHECK_PHASE, RAN_A_COMMAND, type Window } from './efficiency';
 
 type SpendCategory = 'delivery' | 'playbook' | 'release' | 'worker' | 'lead_chat';
 type SpendPhase = 'build' | 'review' | 'repair' | 'test' | 'merge' | 'playbook' | 'release' | 'worker' | 'lead_chat';
@@ -41,7 +41,8 @@ interface SpendPhaseRow extends Totals {
   readonly dispatches: number;
 }
 
-interface SpendBreakdown extends Omit<Totals, 'activeMs'> {
+interface SpendBreakdown extends Omit<Totals, 'costUsd' | 'activeMs'> {
+  readonly totalCostUsd: number;
   /** Dispatches and chat turns that used tokens on a model Relay has no price for, or on none. */
   readonly uncostedTurns: number;
   readonly categories: SpendCategoryRow[];
@@ -68,7 +69,8 @@ interface FailureStat {
 }
 
 interface VerdictStat {
-  readonly verdict: string;
+  /** `step_dispatches.verdict` is CHECKed to the review verdicts. */
+  readonly verdict: ReviewVerdict;
   readonly count: number;
   readonly totalActiveMs: number;
   readonly totalCostUsd: number;
@@ -149,14 +151,11 @@ const SELECT_LLM_TIME = `SELECT coalesce(sum(d.active_ms), 0) AS activeMs, coale
   WHERE d.ended_at IS NOT NULL AND d.runner_kind IS NOT NULL AND r.slice_id IS NOT NULL
     AND d.created_at >= ? AND d.created_at < ?`;
 
-/**
- * A check's phase from the step that ran it: a `merge` step's is a retest after the merge, no dispatch at all is a
- * baseline of the main branch, anything else an initial check. The synthetic `docs-scoped-check` ran nothing.
- */
-const SELECT_CHECK_TIME = `SELECT CASE WHEN d.step_type = 'merge' THEN 'merge_retest' WHEN d.id IS NULL THEN 'baseline' ELSE 'initial' END AS phase,
+/** Check time and lease wait by phase, as `checkStats` splits them. */
+const SELECT_CHECK_TIME = `SELECT ${CHECK_PHASE} AS phase,
     coalesce(sum(max(c.duration_ms, 0)), 0) AS durationMs, coalesce(sum(c.lease_wait_ms), 0) AS leaseWaitMs
   FROM check_runs AS c INDEXED BY check_runs_created LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id
-  WHERE c.created_at >= ? AND c.created_at < ? AND c.command <> 'docs-scoped-check'
+  WHERE c.created_at >= ? AND c.created_at < ? AND ${RAN_A_COMMAND}
   GROUP BY phase`;
 
 /** Events that put a slice on hold; any event moving a slice into (or keeping it in) `queued` otherwise starts a queue wait. */
@@ -336,8 +335,9 @@ export function readSpendBreakdown(conn: SqlConnection, window: Window): SpendBr
   for (const group of dispatches) add(group.category, group.phase, group, group.model, { dispatches: group.units, turns: group.turns });
   for (const group of chat) add('lead_chat', 'lead_chat', group, group.model, { dispatches: 0, turns: group.units });
 
+  const { costUsd: totalCostUsd, ...split } = costTotalsOf(all);
   return {
-    ...costTotalsOf(all), uncostedTurns,
+    totalCostUsd, ...split, uncostedTurns,
     categories: [...categories].map(([category, sum]): SpendCategoryRow => ({
       category, ...totalsOf(sum), dispatches: sum.dispatches, turns: sum.turns,
       inputTokens: sum.inputTokens, outputTokens: sum.outputTokens, cacheReadTokens: sum.cacheReadTokens, cacheWriteTokens: sum.cacheWriteTokens,

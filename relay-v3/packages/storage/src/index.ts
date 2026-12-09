@@ -7,6 +7,8 @@ export { PROJECT_MIGRATIONS } from './migrations/project';
 export { GlobalStore, openGlobalStore } from './global/store';
 export { openProjectDatabase } from './project/database';
 export { EfficiencyStore } from './project/efficiency';
+export { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readTimeSplit } from './project/efficiency-breakdown';
+export { readReleaseRollups } from './project/efficiency-releases';
 export { RevisionConflict, RoadmapStore } from './roadmap/store';
 export { RoadmapExporter } from './roadmap/export';
 export { BlobStore } from './blobs/store';

@@ -47,15 +47,22 @@ const NOW = 100 * DAY;
 const RANKING = {
   workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
   dispatches: 4, firstPassCount: 3, firstPassRate: 0.75, repairCount: 1, repairRate: 0.25, totalCostUsd: 2.4, avgCostUsd: 0.6,
-  totalActiveMs: 480_000, avgActiveMs: 120_000, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 800, cacheWriteTokens: 100, cacheHitRate: null,
+  reportedCostUsd: 2.4, estimatedCostUsd: 0, costSource: 'reported', totalActiveMs: 480_000, avgActiveMs: 120_000, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 800, cacheWriteTokens: 100, cacheHitRate: null,
 };
 const CHECK = {
-  command: 'npm test', runs: 5, passed: 3, failed: 1, timedOut: 1, didNotRun: 0, totalDurationMs: 300_000, avgDurationMs: 60_000, maxDurationMs: 95_000,
+  command: 'npm test', phase: 'initial', runs: 5, passed: 3, failed: 1, timedOut: 1, didNotRun: 0, totalDurationMs: 300_000, avgDurationMs: 60_000, maxDurationMs: 95_000,
   measuredRuns: 4, avgLeaseWaitMs: 4_200, maxLeaseWaitMs: 9_000, avgCpuBudget: 2, cpuMs: 900_000, cpuParallelism: 3.5, peakRssMb: 2048, peakProcs: 17,
   avgHostLoadBefore: 1.25, maxHostLoadPeak: 4,
 };
+/** Overview rollups this screen does not show yet, empty. */
+const OVERVIEW = {
+  releases: [],
+  spend: { totalCostUsd: 0, reportedCostUsd: 0, estimatedCostUsd: 0, costSource: 'unknown', uncostedTurns: 0, categories: [], phases: [] },
+  timeSplit: { llmActiveMs: 0, llmWaitMs: 0, initialCheckMs: 0, mergeRetestMs: 0, baselineCheckMs: 0, checkLeaseWaitMs: 0, queueWaitMs: 0, holdWaitMs: 0 },
+  failures: [], verdicts: [], cacheByModel: [],
+};
 const REPORT = {
-  since: NOW - 30 * DAY, until: NOW, rows: [RANKING], checkStats: [CHECK],
+  since: NOW - 30 * DAY, until: NOW, rows: [RANKING], checkStats: [CHECK], ...OVERVIEW,
   suggestions: [
     { kind: 'check_oversubscribed', workflowSlug: null, stepName: null, route: null, instead: null, command: 'npm test', detail: 'npm test runs 3.5x parallel on a 2-core budget.' },
     { kind: 'over_provisioned', workflowSlug: 'feature', stepName: 'build', route: 'claude/opus@high', instead: 'claude/sonnet@medium', detail: 'A cheaper model passes as often.' },
@@ -99,13 +106,13 @@ test('the window selector reads the report again over the chosen window and show
   // an older read answering late is never shown
   await screen.answer('efficiency.report', REPORT, 1);
   expect(document.querySelector('table')).toBeNull();
-  await screen.answer('efficiency.report', { since: NOW - 7 * DAY, until: NOW, rows: [], checkStats: [], suggestions: [] });
+  await screen.answer('efficiency.report', { since: NOW - 7 * DAY, until: NOW, rows: [], checkStats: [], ...OVERVIEW, suggestions: [] });
   expect(document.querySelector('[role="status"]')?.textContent).toContain('Nothing ran in this window yet');
 });
 
 test('a section with nothing in it says so, a report without suggestions has none, and a failed read says why', async () => {
   const screen = renderPage();
-  await screen.answer('efficiency.report', { since: 0, until: 1, rows: [RANKING], checkStats: [] });
+  await screen.answer('efficiency.report', { since: 0, until: 1, rows: [RANKING], checkStats: [], ...OVERVIEW });
   const region = (title: string) => document.querySelector(`[role="region"][aria-label="${title}"]`);
   expect(region('Recommendations')?.textContent).toContain('No recommendations');
   expect(region('Check telemetry')?.textContent).toContain('No check runs in this window.');

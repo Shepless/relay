@@ -110,7 +110,8 @@ type Time = Parameters<typeof adviseEfficiency>[1][number];
 const ranking = (model: string, speed: 'standard' | 'fast' | null, avgCostUsd: number, rate: number | null): Ranking => ({
   workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'fix', runner: 'claude', model, effort: null, speed,
   dispatches: 20, firstPassCount: rate === null ? 0 : Math.round(rate * 20), firstPassRate: rate, repairCount: 0, repairRate: rate === null ? null : 0,
-  totalCostUsd: avgCostUsd * 20, avgCostUsd, totalActiveMs: 0, avgActiveMs: 0, inputTokens: 0, outputTokens: 0,
+  totalCostUsd: avgCostUsd * 20, reportedCostUsd: avgCostUsd * 20, estimatedCostUsd: 0, costSource: 'reported',
+  avgCostUsd, totalActiveMs: 0, avgActiveMs: 0, inputTokens: 0, outputTokens: 0,
   cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null,
 });
 const time = (stepName: string, activeMs: number): Time =>

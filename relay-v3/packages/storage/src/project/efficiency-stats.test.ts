@@ -1,6 +1,5 @@
 // project.db 015's efficiency reads: each check command's stats and each runner's abort rate over a time window, each
 // one query through its index, proved on a 10,000-row fixture by its plan and by the rows it reads.
-import { RPC_CATALOG } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import type { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
@@ -72,15 +71,16 @@ test('checkStats() reads only the window through check_runs_created, one query w
   const { rows, sql } = readAndPlan(db, (store) => store.checkStats(WINDOW));
   expect(sql).toHaveLength(1);
   const plan = planOf(db, sql[0] ?? '', [WINDOW.since, WINDOW.until]);
-  expect(plan).toMatch(/^SEARCH check_runs USING INDEX check_runs_created \(created_at>\? AND created_at<\?\)/);
-  expect(plan).not.toMatch(/^SCAN check_runs\b|AUTOMATIC/m);
+  expect(plan).toMatch(/^SEARCH c USING INDEX check_runs_created \(created_at>\? AND created_at<\?\)/);
+  expect(plan).toMatch(/^SEARCH d USING INDEX sqlite_autoindex_step_dispatches_1 \(id=\?\)/m);
+  expect(plan).not.toMatch(/^SCAN|AUTOMATIC/m);
 
-  // 1000 runs in the window, 250 per command; the longest-running command first.
-  expect(rows.map((row) => [row.command, row.runs])).toEqual([['npm test 3', 250], ['npm test 2', 250], ['npm test 1', 250], ['npm test 0', 250]]);
+  // 1000 runs in the window, 250 per command, none run by a step (a baseline); the longest-running command first.
+  expect(rows.map((row) => [row.command, row.phase, row.runs])).toEqual([['npm test 3', 'baseline', 250], ['npm test 2', 'baseline', 250], ['npm test 1', 'baseline', 250], ['npm test 0', 'baseline', 250]]);
   const zero = rows.find((row) => row.command === 'npm test 0');
   // i % 4 = 0 in [4000, 5000), all measured: i % 100 = 0 did not run (10), the other i % 20 = 0 timed out (40).
   expect(zero).toEqual({
-    command: 'npm test 0', runs: 250, passed: 200, failed: 50, timedOut: 40, didNotRun: 10,
+    command: 'npm test 0', phase: 'baseline', runs: 250, passed: 200, failed: 50, timedOut: 40, didNotRun: 10,
     totalDurationMs: 250_000, avgDurationMs: 1000, maxDurationMs: 1000, measuredRuns: 250,
     avgLeaseWaitMs: expect.any(Number) as number, maxLeaseWaitMs: 60, avgCpuBudget: 2, cpuMs: 250_000, cpuParallelism: 1,
     peakRssMb: 396, peakProcs: 9, avgHostLoadBefore: 0.5, maxHostLoadPeak: 5,
@@ -92,12 +92,28 @@ test('checkStats() reads only the window through check_runs_created, one query w
     measuredRuns: 0, avgLeaseWaitMs: null, maxLeaseWaitMs: null, avgCpuBudget: null, cpuMs: null, cpuParallelism: null,
     peakRssMb: null, peakProcs: null, avgHostLoadBefore: null, maxHostLoadPeak: null,
   });
-  // What it answers is what the `efficiency.report` contract carries.
-  expect(() => RPC_CATALOG['efficiency.report'].output.parse({ since: WINDOW.since, until: WINDOW.until, rows: [], checkStats: rows })).not.toThrow();
 
   const counted = await withinBudget(db, { maxQueries: 1 }, (budgeted) => new EfficiencyStore(plainConnection(budgeted)).checkStats(WINDOW));
   expect(counted).toEqual(rows);
   expect(new EfficiencyStore(plainConnection(db)).checkStats({ since: ROWS, until: ROWS * 2 })).toEqual([]);
+  db.close();
+});
+
+test('checkStats() splits one command by the phase it ran in and leaves out the docs-only check that ran nothing', () => {
+  const db = migratedProjectDb();
+  db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r', 'Build', '[]', 'active', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
+      VALUES ('test', 'r', 'test', 'command', 1, 'done', 4000, 4000, 4001), ('merge', 'r', 'merge', 'merge', 1, 'done', 4000, 4000, 4001);
+    INSERT INTO check_runs (command, outcome, classification, duration_ms, dispatch_id, created_at) VALUES
+      ('npm test', 'passed', 'passed', 300, 'test', 4100), ('npm test', 'failed', 'tests_failed', 200, 'merge', 4100),
+      ('npm test', 'failed', 'tests_failed', 100, 'merge', 4100), ('npm test', 'passed', 'passed', 50, NULL, 4100),
+      ('docs-scoped-check', 'passed', 'passed', 0, 'test', 4100);`);
+  const rows = new EfficiencyStore(plainConnection(db)).checkStats(WINDOW);
+  expect(rows.map(({ command, phase, runs, failed, totalDurationMs }) => ({ command, phase, runs, failed, totalDurationMs }))).toEqual([
+    { command: 'npm test', phase: 'initial', runs: 1, failed: 0, totalDurationMs: 300 },
+    { command: 'npm test', phase: 'merge_retest', runs: 2, failed: 2, totalDurationMs: 300 },
+    { command: 'npm test', phase: 'baseline', runs: 1, failed: 0, totalDurationMs: 50 },
+  ]);
   db.close();
 });
 
@@ -106,8 +122,8 @@ test('runnerAbortStats() reads only the window through step_dispatches_efficienc
   const { rows, sql } = readAndPlan(db, (store) => store.runnerAbortStats(WINDOW));
   expect(sql).toHaveLength(1);
   const plan = planOf(db, sql[0] ?? '', [WINDOW.since, WINDOW.until]);
-  expect(plan).toMatch(/^SEARCH step_dispatches USING INDEX step_dispatches_efficiency_time \(created_at>\? AND created_at<\?\)/);
-  expect(plan).not.toMatch(/^SCAN step_dispatches\b|AUTOMATIC/m);
+  expect(plan).toMatch(/^SEARCH d USING INDEX step_dispatches_efficiency_time \(created_at>\? AND created_at<\?\)/);
+  expect(plan).not.toMatch(/^SCAN|AUTOMATIC/m);
 
   // In [4000, 5000): 800 dispatches ran on a runner, 400 each; 25 + 25 codex ones aborted, 20 claude ones errored.
   expect(rows).toEqual([
@@ -123,7 +139,11 @@ test('runnerAbortStats() reads only the window through step_dispatches_efficienc
 test('the rankings keep walking their own index beside 015\'s step-time index, which reads command steps too', () => {
   const db = bigProject();
   const { sql } = readAndPlan(db, (store) => [store.stepRankings(WINDOW), store.stepRankings({ ...WINDOW, workflowSlug: 'feature' })]);
-  expect(planOf(db, sql[0] ?? '', [WINDOW.since, WINDOW.until])).toMatch(/INDEX step_dispatches_efficiency_time\b/);
+  const ranked = planOf(db, sql[0] ?? '', [WINDOW.since, WINDOW.until]);
+  expect(ranked).toMatch(/INDEX step_dispatches_efficiency_time\b/);
+  // A mixed dispatch's reported share is read from its own turns, never a scan of them.
+  expect(ranked).toMatch(/SEARCH t USING INDEX turns_dispatch \(dispatch_id=\?\)/);
+  expect(ranked).not.toMatch(/^SCAN|AUTOMATIC/m);
   expect(planOf(db, sql[1] ?? '', [WINDOW.since, WINDOW.until, 0])).toMatch(/INDEX step_dispatches_efficiency_workflow\b/);
 
   const stepTime = 'SELECT step_name, count(*) FROM step_dispatches WHERE ended_at IS NOT NULL AND created_at >= ? AND created_at < ? GROUP BY workflow_slug, step_name';

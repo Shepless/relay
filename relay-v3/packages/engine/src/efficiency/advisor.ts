@@ -38,6 +38,12 @@ const MIN_TIMEOUTS = 2;
 const HIGH_MEMORY_MB = 4_096;
 /** A check that takes this long on average is slow. */
 const SLOW_CHECK_MS = 5 * 60_000;
+/** Fewest merge retests of a check before their overhead is judged. */
+const MIN_RETESTS = 3;
+/** Merge retests are overhead when at least this share fail (main moved under the slice and broke it)... */
+const RETEST_FAIL_SHARE = 0.25;
+/** ...or when they take at least this long in all. */
+const RETEST_TOTAL_MS = 5 * 60_000;
 /** Fewest finished dispatches on a runner and model before its abort rate is judged. */
 const MIN_ABORT_DISPATCHES = 5;
 /** A runner and model that abort at least this share of their dispatches are unreliable. */
@@ -139,9 +145,14 @@ function bottlenecks(steps: readonly StepTime[]): Suggestion[] {
   }));
 }
 
-/** A suggestion about one check command. */
-const aboutCheck = (kind: Suggestion['kind'], check: CheckStat, detail: string): Suggestion =>
-  ({ kind, workflowSlug: null, stepName: null, route: null, instead: null, command: check.command, detail });
+/** How a suggestion names the phase a check ran in; an initial check is the plain case and goes unnamed. */
+const PHASE_LABEL: Readonly<Record<CheckStat['phase'], string>> = { initial: '', merge_retest: 'Merge retest', baseline: 'Baseline on main' };
+
+/** A suggestion about one check command in one phase, the detail led by the phase unless it is the initial check. */
+const aboutCheck = (kind: Suggestion['kind'], check: CheckStat, detail: string): Suggestion => ({
+  kind, workflowSlug: null, stepName: null, route: null, instead: null, command: check.command,
+  detail: check.phase === 'initial' ? detail : `${PHASE_LABEL[check.phase]}: ${detail}`,
+});
 
 /** The checks `keep` picks, worst (`measure` highest) first, ties by command, each turned into a suggestion. */
 function worstChecks(checks: readonly CheckStat[], keep: (check: CheckStat) => boolean, measure: (check: CheckStat) => number,
@@ -184,6 +195,15 @@ const checkSlow = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(ch
   (check) => aboutCheck('check_slow', check,
     `Takes ${seconds(check.avgDurationMs)} on average (longest ${seconds(check.maxDurationMs)}) over ${check.runs} runs, ${seconds(check.totalDurationMs)} in all: run only the affected tests on repair, or split the suite`));
 
+const failShare = (check: CheckStat): number => (check.runs > 0 ? check.failed / check.runs : 0);
+/** Retests after merging main that often fail or take long: the slice waits on main and is checked twice. */
+const mergeRetestOverhead = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
+  (check) => check.phase === 'merge_retest' && check.runs >= MIN_RETESTS
+    && (failShare(check) >= RETEST_FAIL_SHARE || check.totalDurationMs >= RETEST_TOTAL_MS),
+  (check) => check.totalDurationMs,
+  (check) => aboutCheck('merge_retest_overhead', check,
+    `${check.runs} retests after merging main failed ${check.failed} (${percent(failShare(check))}) and took ${seconds(check.totalDurationMs)} in all: merge slices that touch the same files one after another, or keep slices smaller so main moves less under each`));
+
 function runnerAbortRate(aborts: readonly RunnerAbortStat[]): Suggestion[] {
   const label = (row: RunnerAbortStat): string => (row.model === null ? row.runner : `${row.runner}/${row.model}`);
   return aborts
@@ -198,7 +218,8 @@ function runnerAbortRate(aborts: readonly RunnerAbortStat[]): Suggestion[] {
 /**
  * Suggestions from `rankings` (as `EfficiencyStore.stepRankings` orders them), `steps` (in any order) and, when given,
  * the bad-actor stats: cache bleed, over-provisioned routes, false-economy routes, the top bottlenecks, then
- * oversubscribed, contended, flaky-timeout, memory-hungry and slow checks, then unreliable runners, each worst first.
+ * oversubscribed, contended, flaky-timeout, memory-hungry and slow checks, costly merge retests, then unreliable
+ * runners, each worst first.
  */
 export function adviseEfficiency(rankings: readonly StepRanking[], steps: readonly StepTime[], bad?: BadActorStats): Suggestion[] {
   const grouped = byStep(rankings);
@@ -206,6 +227,6 @@ export function adviseEfficiency(rankings: readonly StepRanking[], steps: readon
   return [
     ...cacheBleed(rankings), ...overProvisioned(grouped), ...falseEconomy(grouped), ...bottlenecks(steps),
     ...checkOversubscribed(checks), ...checkContention(checks), ...checkFlakyTimeouts(checks), ...checkHighMemory(checks),
-    ...checkSlow(checks), ...runnerAbortRate(bad?.runnerAborts ?? []),
+    ...checkSlow(checks), ...mergeRetestOverhead(checks), ...runnerAbortRate(bad?.runnerAborts ?? []),
   ];
 }

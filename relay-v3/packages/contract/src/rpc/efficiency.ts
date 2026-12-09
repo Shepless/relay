@@ -1,8 +1,17 @@
 import { array, boolean, nullable, number, object, oneOf, optional, string } from '../schema';
+import { REVIEW_VERDICTS } from '../pipeline';
+import { COST_SOURCES } from '../pricing';
 import { count, effort, name, procedure, runId, runner, sliceKind, speed, timestamp, workflowKind } from './common';
 
 const rate = nullable(number({ min: 0, max: 1 }));
 const usd = number({ min: 0 });
+/** Where a figure's dollars came from: the runner's own report, Relay's price list, both, or neither. */
+const costSource = oneOf(COST_SOURCES);
+/**
+ * When a check ran: the first test of a slice's change (`initial`), the retest after merging main into it
+ * (`merge_retest`), or a baseline of main with no step behind it.
+ */
+const CHECK_PHASES = ['initial', 'merge_retest', 'baseline'] as const;
 
 /** What one model, at one effort and speed, did on one step of one workflow: how often it passed first time, and its cost. */
 const stepModelRanking = object({
@@ -19,6 +28,9 @@ const stepModelRanking = object({
   repairCount: count,
   repairRate: rate,
   totalCostUsd: usd,
+  reportedCostUsd: usd,
+  estimatedCostUsd: usd,
+  costSource,
   avgCostUsd: usd,
   totalActiveMs: count,
   avgActiveMs: count,
@@ -41,13 +53,14 @@ const rankingFilter = {
 };
 
 /**
- * How one check command ran over a window: its runs and how they ended, how long they took, and, over the runs the
+ * How one check command ran in one phase over a window: its runs and how they ended, how long they took, and, over the runs the
  * engine measured, the lease wait, CPU budget and use, peak memory and processes, and the host's load. A measure is null
  * when no run in the window recorded it. `cpuParallelism` is CPU time over wall time: above `avgCpuBudget`, the check
  * runs more in parallel than its lease allows.
  */
 const checkStat = object({
   command: string(1),
+  phase: oneOf(CHECK_PHASES),
   runs: count,
   passed: count,
   failed: count,
@@ -71,7 +84,8 @@ const checkStat = object({
 /** The Efficiency Advisor's rules: the model-route rules and the bad-actor rules over checks and runner aborts. */
 const EFFICIENCY_SUGGESTION_KINDS = [
   'cache_bleed', 'over_provisioned', 'false_economy', 'bottleneck',
-  'check_oversubscribed', 'check_contention', 'check_flaky_timeouts', 'check_high_memory', 'check_slow', 'runner_abort_rate',
+  'check_oversubscribed', 'check_contention', 'check_flaky_timeouts', 'check_high_memory', 'check_slow', 'merge_retest_overhead',
+  'runner_abort_rate',
 ] as const;
 
 /**
@@ -88,6 +102,93 @@ const suggestion = object({
   detail: string(),
 });
 
+/** Newest releases, each rolled up over its slices; a figure no slice could measure is null, never 0. */
+const releaseEfficiency = object({
+  releaseId: name,
+  version: nullable(name),
+  title: string(),
+  milestoneCode: nullable(name),
+  milestoneTitle: string(),
+  state: name,
+  createdAt: timestamp,
+  releasedAt: nullable(timestamp),
+  sliceCount: count,
+  costedSliceCount: count,
+  measuredSliceCount: count,
+  totalCostUsd: nullable(usd),
+  costPerSliceUsd: nullable(usd),
+  reportedCostUsd: usd,
+  estimatedCostUsd: usd,
+  costSource,
+  avgDeliveryMs: nullable(count),
+  medianDeliveryMs: nullable(count),
+  firstPassRate: rate,
+  reworkRate: rate,
+  repairDispatches: count,
+});
+
+const costSplit = { costUsd: usd, reportedCostUsd: usd, estimatedCostUsd: usd, costSource };
+
+/** Everything spent in the window, by kind of work (Lead Chat included) and by delivery phase. */
+const spend = object({
+  totalCostUsd: usd,
+  reportedCostUsd: usd,
+  estimatedCostUsd: usd,
+  costSource,
+  uncostedTurns: count,
+  categories: array(object({
+    category: oneOf(['delivery', 'playbook', 'release', 'worker', 'lead_chat']),
+    dispatches: count,
+    turns: count,
+    ...costSplit,
+    activeMs: count,
+    inputTokens: count,
+    outputTokens: count,
+    cacheReadTokens: count,
+    cacheWriteTokens: count,
+    cacheHitRate: rate,
+  })),
+  phases: array(object({
+    phase: oneOf(['build', 'review', 'repair', 'test', 'merge', 'playbook', 'release', 'worker', 'lead_chat']),
+    dispatches: count,
+    ...costSplit,
+    activeMs: count,
+  })),
+});
+
+/** Where delivery time went in the window: model time, checks by phase, lease waits, and queue and hold waits. */
+const timeSplit = object({
+  llmActiveMs: count,
+  llmWaitMs: count,
+  initialCheckMs: count,
+  mergeRetestMs: count,
+  baselineCheckMs: count,
+  checkLeaseWaitMs: count,
+  queueWaitMs: count,
+  holdWaitMs: count,
+});
+
+/** `failureKind` is a free name, not today's kinds, so a retired kind in old rows still parses. */
+const failureStat = object({ failureKind: name, count, timeLostMs: count, costLostUsd: usd });
+const verdictStat = object({ verdict: oneOf(REVIEW_VERDICTS), count, totalActiveMs: count, totalCostUsd: usd });
+
+/** One runner and model's tokens, cost and prompt cache hit rate; null when none of its dispatches reported its cache. */
+const modelCacheStat = object({
+  runner,
+  model: name,
+  dispatches: count,
+  inputTokens: count,
+  outputTokens: count,
+  cacheReadTokens: count,
+  cacheWriteTokens: count,
+  thoughtTokens: count,
+  totalCostUsd: usd,
+  reportedCostUsd: usd,
+  estimatedCostUsd: usd,
+  costSource,
+  cacheHitRate: rate,
+});
+
 /** Efficiency: what a run spent, and how each model ranks on each workflow step. */
 export const EFFICIENCY_PROCEDURES = {
   'efficiency.runMeasures': procedure(
@@ -97,16 +198,23 @@ export const EFFICIENCY_PROCEDURES = {
   'efficiency.stepRankings': procedure(object(rankingFilter), object({ rows: array(stepModelRanking) })),
   /**
    * The one efficiency report the Lead tool and the Efficiency screen both read, over `[since, until)` (by default the
-   * last 30 days): the step rankings, each check command's stats, and the advisor's suggestions unless
-   * `includeSuggestions` is false.
+   * last 30 days): the step rankings, each check command's stats by phase, the spend, time, failure, verdict and
+   * model cache rollups, the newest `releaseLimit` releases (20 by default; not narrowed by the window), and the
+   * advisor's suggestions unless `includeSuggestions` is false.
    */
   'efficiency.report': procedure(
-    object({ ...rankingFilter, includeSuggestions: optional(boolean()) }),
+    object({ ...rankingFilter, includeSuggestions: optional(boolean()), releaseLimit: optional(number({ integer: true, min: 1, max: 50 })) }),
     object({
       since: timestamp,
       until: timestamp,
       rows: array(stepModelRanking),
       checkStats: array(checkStat),
+      releases: array(releaseEfficiency),
+      spend,
+      timeSplit,
+      failures: array(failureStat),
+      verdicts: array(verdictStat),
+      cacheByModel: array(modelCacheStat),
       suggestions: optional(array(suggestion)),
     }),
   ),

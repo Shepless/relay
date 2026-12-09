@@ -90,13 +90,36 @@ const QUEUED = { turnId: 9, text: 'then the needs view', attachments: ['uploads/
 /** For each namespace: one procedure, a valid input and output, and a malformed input with the path it fails at. */
 /** One check command's stats, measured, and one never measured: its measures unknown, not zero. */
 const CHECK_STAT = {
-  command: 'npm test', runs: 4, passed: 3, failed: 1, timedOut: 1, didNotRun: 0, totalDurationMs: 4000, avgDurationMs: 1000, maxDurationMs: 1300,
+  command: 'npm test', phase: 'initial', runs: 4, passed: 3, failed: 1, timedOut: 1, didNotRun: 0, totalDurationMs: 4000, avgDurationMs: 1000, maxDurationMs: 1300,
   measuredRuns: 4, avgLeaseWaitMs: 20, maxLeaseWaitMs: 50, avgCpuBudget: 2, cpuMs: 12_400, cpuParallelism: 3.1, peakRssMb: 900, peakProcs: 12,
   avgHostLoadBefore: 1.5, maxHostLoadPeak: 7.25,
 };
 const UNMEASURED_CHECK = {
-  ...CHECK_STAT, command: 'make lint', measuredRuns: 0, avgLeaseWaitMs: null, maxLeaseWaitMs: null, avgCpuBudget: null, cpuMs: null,
+  ...CHECK_STAT, command: 'make lint', phase: 'merge_retest', measuredRuns: 0, avgLeaseWaitMs: null, maxLeaseWaitMs: null, avgCpuBudget: null, cpuMs: null,
   cpuParallelism: null, peakRssMb: null, peakProcs: null, avgHostLoadBefore: null, maxHostLoadPeak: null,
+};
+/** The report's overview rollups: a migrated v2 release with nothing measured (null, never 0) and a retired failure kind. */
+const OVERVIEW = {
+  releases: [{
+    releaseId: 'rel-v2', version: '1.0.0', title: 'v2 release', milestoneCode: null, milestoneTitle: 'First', state: 'released', createdAt: 1, releasedAt: 2,
+    sliceCount: 3, costedSliceCount: 0, measuredSliceCount: 0, totalCostUsd: null, costPerSliceUsd: null, reportedCostUsd: 0, estimatedCostUsd: 0,
+    costSource: 'unknown', avgDeliveryMs: null, medianDeliveryMs: null, firstPassRate: null, reworkRate: null, repairDispatches: 0,
+  }],
+  spend: {
+    totalCostUsd: 1.5, reportedCostUsd: 1, estimatedCostUsd: 0.5, costSource: 'mixed', uncostedTurns: 0,
+    categories: [{
+      category: 'lead_chat', dispatches: 0, turns: 4, costUsd: 1.5, reportedCostUsd: 1, estimatedCostUsd: 0.5, costSource: 'mixed', activeMs: 9,
+      inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null,
+    }],
+    phases: [{ phase: 'lead_chat', dispatches: 0, costUsd: 1.5, reportedCostUsd: 1, estimatedCostUsd: 0.5, costSource: 'mixed', activeMs: 9 }],
+  },
+  timeSplit: { llmActiveMs: 1, llmWaitMs: 0, initialCheckMs: 2, mergeRetestMs: 3, baselineCheckMs: 0, checkLeaseWaitMs: 0, queueWaitMs: 4, holdWaitMs: 5 },
+  failures: [{ failureKind: 'tool_blocked_blank', count: 1, timeLostMs: 10, costLostUsd: 0 }],
+  verdicts: [{ verdict: 'approve', count: 2, totalActiveMs: 20, totalCostUsd: 0.2 }],
+  cacheByModel: [{
+    runner: 'claude', model: 'opus', dispatches: 2, inputTokens: 10, outputTokens: 5, cacheReadTokens: 30, cacheWriteTokens: 0, thoughtTokens: 0,
+    totalCostUsd: 0.2, reportedCostUsd: 0.2, estimatedCostUsd: 0, costSource: 'reported', cacheHitRate: 0.75,
+  }],
 };
 /** The server's governor on a 20-core host under load, with one project holding test leases. */
 const GOVERNOR = {
@@ -148,6 +171,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     output: { rows: [{
       workflowSlug: 'release', workflowKind: 'release', stepName: 'release_notes', runner: 'claude', model: 'sonnet', effort: null, speed: 'fast',
       dispatches: 4, firstPassCount: 3, firstPassRate: 0.75, repairCount: 1, repairRate: 0.25, totalCostUsd: 2, avgCostUsd: 0.5,
+      reportedCostUsd: 1.5, estimatedCostUsd: 0.5, costSource: 'mixed',
       totalActiveMs: 400, avgActiveMs: 100, inputTokens: 9, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null,
     }] },
     bad: { workflowKind: 'chore' },
@@ -155,8 +179,9 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   },
   {
     name: 'efficiency.report',
-    input: { since: 0, until: 10, includeSuggestions: false },
-    output: { since: 0, until: 10, rows: [], checkStats: [CHECK_STAT, UNMEASURED_CHECK], suggestions: [
+    input: { since: 0, until: 10, includeSuggestions: false, releaseLimit: 50 },
+    output: { since: 0, until: 10, rows: [], checkStats: [CHECK_STAT, UNMEASURED_CHECK], ...OVERVIEW, suggestions: [
+      { kind: 'merge_retest_overhead', workflowSlug: null, stepName: null, route: null, instead: null, command: 'npm test', detail: 'Merge retest: 4 retests failed 2' },
       { kind: 'check_oversubscribed', workflowSlug: null, stepName: null, route: null, instead: null, command: 'npm test', detail: 'Runs on 3.1 cores of a 2-core budget' },
       { kind: 'cache_bleed', workflowSlug: 'feature', stepName: 'build', route: 'claude/opus@high', instead: null, detail: 'Only 10% of prompt tokens came from cache' },
     ] },
@@ -329,9 +354,13 @@ test('M43: a slice step names its dispatch, the server status carries the govern
     .toMatchObject({ ok: false, issues: [{ path: '$.sandbox' }] });
 
   const report = RPC_CATALOG['efficiency.report'];
-  const answer = { since: 0, until: 1, rows: [], checkStats: [CHECK_STAT] };
+  const answer = { since: 0, until: 1, rows: [], checkStats: [CHECK_STAT], ...OVERVIEW };
   expect(report.output.parse(answer)).toEqual(answer); // suggestions left out when not asked for
   expect(report.output.safeParse(omit(answer, 'checkStats'))).toMatchObject({ ok: false, issues: [{ path: '$.checkStats' }] });
+  expect(report.output.safeParse({ ...answer, checkStats: [{ ...CHECK_STAT, phase: 'retest' }] })).toMatchObject({ ok: false, issues: [{ path: '$.checkStats[0].phase' }] });
+  expect(report.output.safeParse({ ...answer, verdicts: [{ ...OVERVIEW.verdicts[0], verdict: 'meh' }] })).toMatchObject({ ok: false, issues: [{ path: '$.verdicts[0].verdict' }] });
+  expect(report.input.safeParse({ releaseLimit: 51 })).toMatchObject({ ok: false, issues: [{ path: '$.releaseLimit' }] });
+  expect(validateToolArgs('efficiency_report', { releaseLimit: 51 })).not.toBeNull();
   expect(report.output.safeParse({ ...answer, checkStats: [{ ...CHECK_STAT, cpuMs: -1 }] })).toMatchObject({ ok: false, issues: [{ path: '$.checkStats[0].cpuMs' }] });
   expect(report.output.safeParse({ ...answer, suggestions: [{ kind: 'vibes', workflowSlug: null, stepName: null, route: null, instead: null, detail: '' }] }))
     .toMatchObject({ ok: false, issues: [{ path: '$.suggestions[0].kind' }] });
@@ -340,9 +369,9 @@ test('M43: a slice step names its dispatch, the server status carries the govern
   // The Lead tool reaches the report, and takes exactly the report's input fields.
   expect(TOOL_REGISTRY.efficiency_report?.rpc).toContain('efficiency.report');
   expect(validateToolArgs('efficiency_report', { since: 0, until: 1, includeSuggestions: false })).toBeNull();
-  const fields = ['workflowSlug', 'workflowKind', 'stepName', 'sliceKind', 'since', 'until', 'includeSuggestions'];
+  const fields = ['workflowSlug', 'workflowKind', 'stepName', 'sliceKind', 'since', 'until', 'includeSuggestions', 'releaseLimit'];
   expect(Object.keys(TOOL_SCHEMAS.efficiency_report.inputSchema.properties ?? {}).sort()).toEqual([...fields].sort());
-  expect(report.input.parse(Object.fromEntries(fields.map((field) => [field, ({ workflowKind: 'delivery', sliceKind: 'feature', since: 0, until: 1, includeSuggestions: true } as Record<string, unknown>)[field] ?? 'x'])))).toBeTruthy();
+  expect(report.input.parse(Object.fromEntries(fields.map((field) => [field, ({ workflowKind: 'delivery', sliceKind: 'feature', since: 0, until: 1, includeSuggestions: true, releaseLimit: 1 } as Record<string, unknown>)[field] ?? 'x'])))).toBeTruthy();
 });
 
 test('settings and agents carry no model tier, effort or background knowledge upkeep', () => {
