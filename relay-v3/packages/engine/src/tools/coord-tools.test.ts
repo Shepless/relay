@@ -8,6 +8,7 @@ import { tempRepo, testWorktrees } from '../git/fixture';
 import { addSlice, testProject } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
 import { coordTools } from './coord-tools';
+import { AGENT_WORK_ROOT, type SandboxHostState } from '../sandbox/launch';
 import { ToolServer, type ToolCaller, type ToolHandler } from './server';
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
@@ -25,7 +26,7 @@ afterEach(async () => {
 type Then = 'blank' | 'whitespace' | 'reply' | 'report';
 
 /** Lead's coordination tools over a runner that tries an edit (refused: a review worker only looks), then does `then`. */
-function setup(then: Then) {
+function setup(then: Then, sandbox?: () => SandboxHostState | null) {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const conn = openProjectDatabase(join(root, 'project.db'), () => 1);
@@ -33,7 +34,9 @@ function setup(then: Then) {
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1)`);
   let arrived: () => void = () => undefined;
   const mailed = new Promise<void>((resolve) => (arrived = resolve));
-  const spawn = () => {
+  const plans: unknown[] = [];
+  const spawn = (...args: unknown[]) => {
+    plans.push(args[5]);
     let token = '';
     const live = mockRunner(7, {
       notification: () => undefined,
@@ -60,19 +63,19 @@ function setup(then: Then) {
   const tools = coordTools({
     conn, blobs: new BlobStore(join(root, 'blobs')), repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn,
     tools: { get server(): ToolServer { return server; }, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => SNAPSHOTS, onMail: () => arrived(), now: () => 50,
+    snapshots: () => SNAPSHOTS, onMail: () => arrived(), now: () => 50, ...(sandbox ? { sandbox } : {}),
   });
   const server = new ToolServer(tools.handlers);
   cleanups.push(() => tools.drain());
-  return { conn, tools: tools.handlers, mailed, drain: () => tools.drain() };
+  return { conn, tools: tools.handlers, mailed, drain: () => tools.drain(), plans };
 }
 
 const call = (tools: Record<string, ToolHandler>, name: string, args: Record<string, unknown> = {}): Promise<unknown> =>
   Promise.resolve().then(() => tools[name]?.(args, lead));
 
 /** Starts one review worker on a fresh run and waits for Lead's mail and for the worker to have settled. */
-async function runWorker(then: Then) {
-  const { conn, tools, mailed, drain } = setup(then);
+async function runWorker(then: Then, sandbox?: () => SandboxHostState | null) {
+  const { conn, tools, mailed, drain, plans } = setup(then, sandbox);
   const { runId } = await call(tools, 'run_create', { objective: 'Review' }) as { runId: string };
   const { taskId } = await call(tools, 'task_create', { runId, title: 'Review', spec: 'Review it', role: 'review' }) as { taskId: string };
   const { dispatchId } = await call(tools, 'worker_start', { taskId, agent: 'Coder' }) as { dispatchId: string };
@@ -82,8 +85,19 @@ async function runWorker(then: Then) {
   const task = conn.prepare("SELECT json_extract(pipeline_json, '$.tasks[0].state') AS state FROM runs WHERE id = ?").get(runId) as { state: string };
   const blocked = conn.prepare("SELECT count(*) AS n FROM items AS i JOIN turns AS t ON t.id = i.turn_id WHERE t.dispatch_id = ? AND json_extract(i.payload_json, '$.relayBlockedReason') IS NOT NULL").get(dispatchId) as { n: number };
   const { messages } = await call(tools, 'inbox') as { messages: { kind: string; body: string }[] };
-  return { dispatch, task: task.state, blocked: blocked.n, messages };
+  return { dispatch, task: task.state, blocked: blocked.n, messages, plans };
 }
+
+test('a coordinated look-only worker is launched under Landlock when the host allows it, and never on a fallback host', async () => {
+  const host = (unrestricted: boolean): SandboxHostState => ({
+    status: unrestricted ? { mode: 'os-landlock', landlockAbi: 4, unrestrictedExecute: true, reasons: [] } : { mode: 'fallback', landlockAbi: 4, unrestrictedExecute: false, reasons: ['x'] },
+    helper: '/usr/local/bin/relay-sandbox', optionB: false, agentWorkRoot: AGENT_WORK_ROOT, agentGid: null,
+  });
+  const held = await runWorker('report', () => host(true));
+  expect(held.plans).toEqual([expect.objectContaining({ helper: '/usr/local/bin/relay-sandbox', optionB: false, config: expect.objectContaining({ readOnly: expect.arrayContaining(['/']) }) })]);
+  const fallback = await runWorker('report', () => host(false));
+  expect(fallback.plans).toEqual([null]);
+});
 
 test('a worker whose turn ends blank after Relay blocked a tool call fails, and Lead is mailed why', async () => {
   for (const then of ['blank', 'whitespace'] as const) {

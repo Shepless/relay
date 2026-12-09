@@ -2,7 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { provisionProviderRuntime, readToolToken, TOOL_TOKEN_FILE_VAR } from './provider-dirs';
+import { provisionProviderRuntime, readToolToken, TOOL_TOKEN_FILE_VAR, TOOL_TOKEN_SHARED_VAR } from './provider-dirs';
 
 const mode = (path: string): number => statSync(path).mode & 0o7777;
 
@@ -96,10 +96,12 @@ test('an explicit CLAUDE_CONFIG_DIR in the launch is the root its .claude.json i
   }
 });
 
-test('other providers get only their temp and cache folders', () => {
-  const runtime = provisionProviderRuntime({ root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 'w', providerKey: 'codex', hostEnv: {} });
+test('other providers get only their temp and cache folders, npm\'s cache inside the session\'s own', () => {
+  const runtime = provisionProviderRuntime({ root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 'w', providerKey: 'codex', hostEnv: {}, home: '/nonexistent' });
   try {
-    expect(Object.keys(runtime.env).sort()).toEqual(['TEMP', 'TMP', 'TMPDIR', 'XDG_CACHE_HOME']);
+    expect(Object.keys(runtime.env).sort()).toEqual(['TEMP', 'TMP', 'TMPDIR', 'XDG_CACHE_HOME', 'npm_config_cache']);
+    expect(runtime.env.npm_config_cache).toBe(join(runtime.dir, 'cache', 'npm'));
+    expect(statSync(runtime.env.npm_config_cache!).isDirectory()).toBe(true);
     expect(runtime.readOnly).toEqual([]);
     expect(runtime.readWrite).toEqual([runtime.dir]);
   } finally {
@@ -155,6 +157,89 @@ test.runIf(typeof process.getuid === 'function')('a token file owned by another 
   try {
     expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file })).toBeNull();
     expect(existsSync(file)).toBe(true);
+  } finally {
+    process.getuid = realUid;
+    runtime.dispose();
+  }
+});
+
+/** A home with every provider's roots and their narrow runtime paths. */
+function providerHome(): string {
+  const home = mkdtempSync(join(tmpdir(), 'relay-home-'));
+  for (const dir of ['.codex/sessions', '.codex/log', '.gemini/antigravity-cli/brain', '.gemini/tmp', '.antigravity', '.npm', '.cache']) mkdirSync(join(home, dir), { recursive: true });
+  writeFileSync(join(home, '.codex/auth.json'), '{}');
+  writeFileSync(join(home, '.codex/config.toml'), '');
+  writeFileSync(join(home, '.gemini/oauth_creds.json'), '{}');
+  return home;
+}
+
+test.each([
+  ['codex', ['.codex', '.npm', '.cache'], ['.codex/sessions', '.codex/log', '.codex/auth.json']],
+  ['agy', ['.gemini', '.antigravity', '.npm', '.cache'], ['.gemini/antigravity-cli/brain', '.gemini/oauth_creds.json']],
+  ['gemini', ['.gemini', '.npm', '.cache'], ['.gemini/tmp', '.gemini/oauth_creds.json']],
+])('%s: its provider roots and the shared caches stay read-only; only its narrow runtime paths are writable', (providerKey, readOnly, readWrite) => {
+  const home = providerHome();
+  const runtime = provisionProviderRuntime({ root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 's', providerKey, hostEnv: {}, home });
+  try {
+    expect(runtime.readOnly).toEqual(readOnly.map((path) => join(home, path)));
+    expect(runtime.readWrite).toEqual([runtime.dir, ...readWrite.map((path) => join(home, path))]);
+    // never a whole provider root writable
+    for (const root of readOnly) expect(runtime.readWrite).not.toContain(join(home, root));
+  } finally {
+    runtime.dispose();
+  }
+});
+
+test('a narrow runtime path that does not exist is never granted (nor made)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'relay-home-'));
+  mkdirSync(join(home, '.gemini'));
+  const runtime = provisionProviderRuntime({ root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 's', providerKey: 'agy', hostEnv: {}, home });
+  try {
+    expect(runtime.readOnly).toEqual([join(home, '.gemini')]);
+    expect(runtime.readWrite).toEqual([runtime.dir]);
+    expect(existsSync(join(home, '.gemini/antigravity-cli'))).toBe(false);
+  } finally {
+    runtime.dispose();
+  }
+});
+
+test.runIf(typeof process.getgid === 'function')('Option B hands the session folder over to the runner\'s group: 2770 folders, a 0640 token, no Claude config copy', () => {
+  const gid = process.getgid!();
+  const { home } = claudeHome();
+  const root = join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'shared');
+  const runtime = provisionProviderRuntime({ root, sessionId: 's', providerKey: 'claude', hostEnv: {}, home, handoff: { gid } });
+  try {
+    expect(mode(root)).toBe(0o2770);
+    for (const dir of [runtime.dir, join(runtime.dir, 'tmp'), join(runtime.dir, 'cache'), join(runtime.dir, 'cache', 'npm')]) {
+      expect(mode(dir)).toBe(0o2770);
+      expect(statSync(dir).gid).toBe(gid);
+    }
+    // the runner (as relay-agent) keeps its own sign-in in its own home: no copy it could not refresh
+    expect(runtime.env.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(runtime.readOnly).toEqual([join(home, '.claude')]);
+    const file = runtime.writeToolToken('tok-b');
+    expect(mode(file)).toBe(0o640);
+    // the engine's own UID still reads it; relay-mcp as another UID only when told it is shared
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: '1' })).toBe('tok-b');
+  } finally {
+    runtime.dispose();
+  }
+});
+
+test.runIf(typeof process.getuid === 'function' && typeof process.getgid === 'function')('a 0640 token file of another UID is trusted only when shared (Option B) and of the reader\'s own group', () => {
+  const realUid = process.getuid!.bind(process);
+  const runtime = provisionProviderRuntime({ root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 's', providerKey: 'agy', hostEnv: {}, handoff: { gid: process.getgid!() } });
+  const file = runtime.writeToolToken('tok-c');
+  process.getuid = () => realUid() + 1;
+  try {
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file })).toBeNull();
+    chmodSync(file, 0o644);
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: '1' })).toBeNull();
+    chmodSync(file, 0o660);
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: '1' })).toBeNull();
+    chmodSync(file, 0o640);
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: '1' })).toBe('tok-c');
+    expect(existsSync(file)).toBe(false);
   } finally {
     process.getuid = realUid;
     runtime.dispose();

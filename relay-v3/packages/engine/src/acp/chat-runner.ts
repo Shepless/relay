@@ -28,6 +28,8 @@ interface ChatRunnerOptions {
   /** The folder every chat's runner works in: the project's own. */
   readonly cwd: string;
   readonly tools: AcpSessionOptions['tools'];
+  /** The host's sandbox as last detected (`sandbox/launch.ts`): runners are held as it allows, fail-closed when absent. */
+  readonly sandbox?: AcpSessionOptions['sandbox'];
   /** The route a chat with no model yet runs on (and keeps), or null when there is none to give it. */
   readonly defaultRoute?: () => StepSlotConfig | null;
   /** The host's agents (`snapshot.agents`, null until sent): when given, a fresh Lead thread is first told Lead's role and instructions. */
@@ -365,9 +367,9 @@ export class ChatRunner {
     this.starting.set(sessionId, starting);
     try {
       if (live) await this.retire(sessionId, live.acp);
-      const { conn, blobs, spawn, cwd, tools } = this.options;
+      const { conn, blobs, spawn, cwd, tools, sandbox } = this.options;
       const acp = await AcpSession.start({
-        conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, deferThreadSave, env: launch.env,
+        conn, blobs, spawn, cwd, tools, sandbox, route, now: this.now, resume: chat.thread, deferThreadSave, env: launch.env,
         dialect: dialectFor(providerKey), agentName: chat.agent, command: [launch.command, ...launch.args],
         caller: { role: isLead(chat) ? 'lead' : 'chat', readOnly, sessionId, dispatchId: null },
       }, starting.signal);

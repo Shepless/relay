@@ -7,12 +7,14 @@ import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/stora
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { currentBranch } from './git/git';
+import { placeWorktrees } from './git/worktrees';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
 import { promptAssembler } from './knowledge/deliver';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { acquireProjectLock } from './pipeline/watchdog';
-import { detectSandbox } from './sandbox/detect';
+import { detectSandbox, type SandboxStatus } from './sandbox/detect';
+import { sandboxHostState, type SandboxHostState } from './sandbox/launch';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
@@ -27,6 +29,17 @@ const fail = (what: string) => (error: unknown): void => {
 };
 
 const { projectDir, repoDir } = parseEngineArgs(process.argv.slice(2));
+// The host's sandbox, fail-closed (`sandbox/detect.ts`), read before any runner starts: every runner is held as it
+// allows (`sandbox/launch.ts`), and every permission request reads it again, so a Docker socket mounted later or a
+// failed probe takes `osReadOnly` away at once. Re-read every few minutes below; the server says whether its local
+// sign-in is on.
+const localProvider = process.env['RELAY_LOCAL_AUTH'] !== '0';
+const detectHost = async (): Promise<SandboxStatus> => detectSandbox(localProvider);
+let sandboxState: SandboxHostState | null = await detectHost().then((status) => sandboxHostState(status), (error: unknown) => {
+  console.error('relay-engine: detecting the sandbox:', error);
+  return null;
+});
+const sandbox = (): SandboxHostState | null => sandboxState;
 const lock = await acquireProjectLock(projectDir);
 process.once('exit', () => lock.release());
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
@@ -59,7 +72,7 @@ const leases: LeaseClient = {
   releaseLease: (leaseId) => session.releaseLease(leaseId),
 };
 const runner = new ChatRunner({
-  conn, blobs, spawn: spawnRunner, cwd: repoDir,
+  conn, blobs, spawn: spawnRunner, cwd: repoDir, sandbox,
   // Each chat's runner starts on its subscription's launch, as the host last pushed them.
   subscriptions: () => session.snapshots.quota?.subscriptions ?? null,
   tools: mcp,
@@ -86,10 +99,14 @@ const head = await currentBranch(repoDir).catch((error: unknown) => {
   fail('reading the repository branch')(error);
   return null;
 });
-const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs/heads/', '') ?? 'main', worktreeRoot: join(projectDir, 'worktrees') }, Date.now, {
+// Option B (an `os-full` host, `RELAY_OPTION_B=1`): build worktrees go under `AGENT_WORK_ROOT`, handed to `relay-agent`,
+// whose builders then run as that UID; hard-linked dependencies are then made read-only (`RELAY_AGENT_UID`).
+const placement = placeWorktrees(projectDir, basename(projectDir), sandboxState);
+if (placement.agentShared) process.env['RELAY_AGENT_UID'] ??= '1001';
+const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs/heads/', '') ?? 'main', worktreeRoot: placement.worktreeRoot }, Date.now, {
   // A build recipe's installs run under a `test` lease, contained by its budget, as the project check does.
   lease: leasedBy(leases, 'test'),
-});
+}, placement);
 const recipe = settings['release.recipe'];
 const pipeline = new PipelineCoordinator({
   conn, blobs, worktrees, snapshots: () => session.snapshots,
@@ -97,7 +114,7 @@ const pipeline = new PipelineCoordinator({
   // The watchdog kills a coordinated worker it reaped, as it does a pipeline step (called only once sweeping starts, after `lead` is made).
   abortDispatch: (dispatchId, reason) => lead.abortDispatch(dispatchId, reason),
   ...liveAdapters({
-    conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
+    conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, sandbox, snapshots: () => session.snapshots, now: Date.now,
     recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases, bridge,
   }),
 });
@@ -107,7 +124,7 @@ const pipeline = new PipelineCoordinator({
 const lead = assembleLeadTools({
   conn, blobs, knowledge, recordsDir: join(projectDir, 'records'), post: (sessionId, update): boolean => runner.post(sessionId, update),
   snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), procedures: { answer: (name, input) => session.answer(name, input) },
-  worktrees, spawn: spawnRunner, tools: mcp, assemble, leases,
+  worktrees, spawn: spawnRunner, tools: mcp, sandbox, assemble, leases,
   // Mail is kept in project.db, read with `inbox`, and wakes its recipient.
   onMail: (sessionId) => scheduler.notify(sessionId),
 });
@@ -146,13 +163,18 @@ const session: EngineSession = new EngineSession({
 });
 
 process.on('message', (message) => void session.receive(message).catch(fail('handling a server message')));
-// The host's sandbox, fail-closed, for the owner's status: the server says whether its local sign-in is on. Read again
-// every few minutes, so a Docker socket mounted later or a transient probe failure does not leave the status stale.
+// The host's sandbox for the owner's status and for every runner started from now on. Read again every few minutes,
+// so a Docker socket mounted later or a transient probe failure does not leave it stale; a failed read is fail-closed.
 const SANDBOX_REDETECT_MS = 5 * 60_000;
-const reportSandbox = (): void => void detectSandbox(process.env['RELAY_LOCAL_AUTH'] !== '0')
-  .then((sandbox) => send({ type: 'sync.sandbox', sandbox }))
-  .catch(fail('detecting the sandbox'));
-reportSandbox();
+const reportSandbox = (): void => void detectHost()
+  .then((status) => {
+    sandboxState = sandboxHostState(status);
+    send({ type: 'sync.sandbox', sandbox: status });
+  }, (error: unknown) => {
+    sandboxState = null;
+    fail('detecting the sandbox')(error);
+  });
+if (sandboxState !== null) send({ type: 'sync.sandbox', sandbox: sandboxState.status });
 setInterval(reportSandbox, SANDBOX_REDETECT_MS).unref();
 // The server went away without a drain: still leave the database and records complete.
 process.on('disconnect', () => void session.drain().catch(fail('draining')));

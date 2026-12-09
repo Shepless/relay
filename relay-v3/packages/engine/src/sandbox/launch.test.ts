@@ -1,0 +1,128 @@
+import { expect, test } from 'vitest';
+import { AGENT_HOME, type SandboxStatus } from './detect';
+import { AGENT_WORK_ROOT, allowedPorts, isUnder, optionBActive, optionBWorktrees, osReadOnlyFor, planLaunch, readOnlyConfig, sandboxHostState, wrapCommand, type LaunchRequest, type SandboxHostState } from './launch';
+import { encodeSandboxConfig } from './relay-sandbox';
+
+const FULL: SandboxStatus = { mode: 'os-full', landlockAbi: 4, unrestrictedExecute: true, reasons: [] };
+const LANDLOCK: SandboxStatus = { mode: 'os-landlock', landlockAbi: 4, unrestrictedExecute: true, reasons: [`${AGENT_HOME} is missing`] };
+const FALLBACK: SandboxStatus = { mode: 'fallback', landlockAbi: 4, unrestrictedExecute: false, reasons: ['Docker socket reachable at /var/run/docker.sock: bash stays on the allowlist'] };
+
+const host = (status: SandboxStatus, over: Partial<SandboxHostState> = {}): SandboxHostState => ({
+  status, helper: '/usr/local/bin/relay-sandbox', optionB: false, agentWorkRoot: AGENT_WORK_ROOT, agentGid: 1001, ...over,
+});
+
+const request = (over: Partial<LaunchRequest> = {}): LaunchRequest => ({
+  looksOnly: true, cwd: '/home/relay/project',
+  runtime: { readOnly: ['/home/relay/.claude', '/home/relay/.npm'], readWrite: ['/tmp/relay-runtime-1000/s-abc', '/home/relay/.claude/projects'] },
+  env: { PATH: '/usr/bin' }, toolUrl: 'http://127.0.0.1:41234', ...over,
+});
+
+test('the host state reads the Option B opt-in only as RELAY_OPTION_B=1', () => {
+  expect(sandboxHostState(FULL, { RELAY_OPTION_B: '1' }, '/h', 1001)).toEqual({ status: FULL, helper: '/h', optionB: true, agentWorkRoot: AGENT_WORK_ROOT, agentGid: 1001 });
+  for (const value of [undefined, '', '0', 'true', 'yes']) expect(sandboxHostState(FULL, { RELAY_OPTION_B: value }, '/h').optionB).toBe(false);
+});
+
+test('a look-only session on a Landlock host is held read-only: / and the provider roots read-only, only its narrow folders writable, TCP to the ToolServer and the web', () => {
+  const plan = planLaunch(host(LANDLOCK), request());
+  expect(plan).toEqual({ helper: '/usr/local/bin/relay-sandbox', optionB: false, config: {
+    readOnly: ['/', '/home/relay/.claude', '/home/relay/.npm'],
+    readWrite: ['/tmp/relay-runtime-1000/s-abc', '/home/relay/.claude/projects', '/dev/null'],
+    tcpConnect: [80, 443, 41234],
+  } });
+  // never a provider root writable
+  expect(plan?.config?.readWrite).not.toContain('/home/relay/.claude');
+  expect(plan?.config?.readWrite).not.toContain('/home/relay/.npm');
+  // the helper accepts the config as planned
+  expect(() => encodeSandboxConfig(plan!.config!)).not.toThrow();
+});
+
+test('fail-closed: no detection, a fallback host or no helper wraps nothing', () => {
+  expect(planLaunch(null, request())).toBeNull();
+  expect(planLaunch(undefined, request())).toBeNull();
+  expect(planLaunch(host(FALLBACK), request())).toBeNull();
+  expect(planLaunch(host(LANDLOCK, { helper: null }), request())).toBeNull();
+  // an inconsistent status (bash lifted on a fallback host) is still refused
+  expect(planLaunch(host({ ...FALLBACK, unrestrictedExecute: true }), request())).toBeNull();
+});
+
+test('a writable session is not put under Landlock; it is held only by Option B, when that applies', () => {
+  expect(planLaunch(host(LANDLOCK), request({ looksOnly: false }))).toBeNull();
+  const cwd = `${AGENT_WORK_ROOT}/proj/build/1`;
+  expect(planLaunch(host(FULL, { optionB: true }), request({ looksOnly: false, cwd }))).toEqual({ helper: '/usr/local/bin/relay-sandbox', config: null, optionB: true });
+});
+
+test('Option B is gated: os-full AND unrestrictedExecute AND RELAY_OPTION_B=1 AND a worktree under AGENT_WORK_ROOT', () => {
+  const cwd = `${AGENT_WORK_ROOT}/proj/build/1`;
+  expect(optionBActive(host(FULL, { optionB: true }), cwd)).toBe(true);
+  expect(optionBActive(host(FULL, { optionB: false }), cwd)).toBe(false);
+  expect(optionBActive(host(LANDLOCK, { optionB: true }), cwd)).toBe(false);
+  expect(optionBActive(host({ ...FULL, unrestrictedExecute: false }, { optionB: true }), cwd)).toBe(false);
+  expect(optionBActive(host(FALLBACK, { optionB: true }), cwd)).toBe(false);
+  expect(optionBActive(host(FULL, { optionB: true }), '/home/relay/project')).toBe(false);
+  // a sibling folder named like the root is not under it
+  expect(optionBActive(host(FULL, { optionB: true }), `${AGENT_WORK_ROOT}-evil/x`)).toBe(false);
+  expect(optionBActive(host(FULL, { optionB: true }), `${AGENT_WORK_ROOT}/../../relay/x`)).toBe(false);
+  expect(optionBActive(null, cwd)).toBe(false);
+  expect(optionBWorktrees(host(FULL, { optionB: true }))).toBe(true);
+  expect(optionBWorktrees(host(LANDLOCK, { optionB: true }))).toBe(false);
+  expect(optionBWorktrees(null)).toBe(false);
+});
+
+test('os-landlock on a single-mount host keeps every session on Relay\'s own UID, its sign-ins untouched', () => {
+  const plan = planLaunch(host(LANDLOCK, { optionB: true }), request({ cwd: `${AGENT_WORK_ROOT}/proj/build/1` }));
+  expect(plan?.optionB).toBe(false);
+  expect(wrapCommand(plan, 'claude-agent-acp', [], {}).file).toBe('/usr/local/bin/relay-sandbox');
+});
+
+test('a Landlock wrap runs the runner through `relay-sandbox exec --config-fd 3 --`, its config down fd 3', () => {
+  const plan = planLaunch(host(LANDLOCK), request());
+  const wrapped = wrapCommand(plan, 'claude-agent-acp', ['--x'], { PATH: '/usr/bin' });
+  expect(wrapped.file).toBe('/usr/local/bin/relay-sandbox');
+  expect(wrapped.args).toEqual(['exec', '--config-fd', '3', '--', 'claude-agent-acp', '--x']);
+  expect(wrapped.configPayload).toEqual(encodeSandboxConfig(plan!.config!));
+  expect(wrapCommand(null, 'claude-agent-acp', ['--x'], {})).toEqual({ file: 'claude-agent-acp', args: ['--x'], configPayload: null });
+});
+
+test('Option B puts sudo outermost (Landlock\'s no_new_privs would stop it inside), keeps fd 3 and the env by name only', () => {
+  const plan = { helper: '/usr/local/bin/relay-sandbox', config: readOnlyConfig(request()), optionB: true };
+  const wrapped = wrapCommand(plan, 'codex-acp', [], { ANTHROPIC_API_KEY: 'sk-secret', HOME: AGENT_HOME, 'bad name': 'x' });
+  expect(wrapped.file).toBe('/usr/bin/sudo');
+  const [n, c, four, u, user, preserve, dashes, ...inner] = wrapped.args;
+  expect([n, c, four, u, user, dashes]).toEqual(['-n', '-C', '4', '-u', 'relay-agent', '--']);
+  expect(preserve).toMatch(/^--preserve-env=/);
+  const names = preserve!.slice('--preserve-env='.length).split(',');
+  expect(names).toEqual(expect.arrayContaining(['ANTHROPIC_API_KEY', 'HOME', 'RELAY_CPU_BUDGET', 'VITEST_MAX_WORKERS', 'MAKEFLAGS', 'NODE_OPTIONS']));
+  expect(names).not.toContain('bad name');
+  // values never on the command line, where any user could read them
+  expect(wrapped.args.join(' ')).not.toContain('sk-secret');
+  expect(inner).toEqual(['/usr/local/bin/relay-sandbox', 'exec', '--config-fd', '3', '--', 'codex-acp']);
+  // a builder under Option B alone: no fd to keep, no helper
+  const builder = wrapCommand({ ...plan, config: null }, 'codex-acp', [], {});
+  expect(builder.args.slice(0, 3)).toEqual(['-n', '-u', 'relay-agent']);
+  expect(builder.args.slice(-2)).toEqual(['--', 'codex-acp']);
+  expect(builder.configPayload).toBeNull();
+});
+
+test('osReadOnly only for a look-only runner really launched under relay-sandbox on a host still unrestricted', () => {
+  expect(osReadOnlyFor(true, true, host(LANDLOCK))).toBe(true);
+  expect(osReadOnlyFor(true, true, host(FULL))).toBe(true);
+  expect(osReadOnlyFor(false, true, host(LANDLOCK))).toBe(false);
+  expect(osReadOnlyFor(true, false, host(LANDLOCK))).toBe(false);
+  expect(osReadOnlyFor(true, undefined, host(LANDLOCK))).toBe(false);
+  expect(osReadOnlyFor(true, true, host(FALLBACK))).toBe(false);
+  expect(osReadOnlyFor(true, true, host(LANDLOCK, { helper: null }))).toBe(false);
+  expect(osReadOnlyFor(true, true, null)).toBe(false);
+  expect(osReadOnlyFor(true, true, undefined)).toBe(false);
+});
+
+test('the allowed ports are the ToolServer\'s, HTTPS/HTTP and any proxy\'s; nonsense is ignored', () => {
+  expect(allowedPorts('http://127.0.0.1:5555', { HTTPS_PROXY: 'http://proxy:3128', http_proxy: 'not a url' })).toEqual([80, 443, 3128, 5555]);
+  expect(allowedPorts('', {})).toEqual([80, 443]);
+});
+
+test('isUnder resolves paths, never matching by prefix alone', () => {
+  expect(isUnder('/a/b', '/a')).toBe(true);
+  expect(isUnder('/a', '/a')).toBe(true);
+  expect(isUnder('/ab', '/a')).toBe(false);
+  expect(isUnder('/a/../b', '/a')).toBe(false);
+});

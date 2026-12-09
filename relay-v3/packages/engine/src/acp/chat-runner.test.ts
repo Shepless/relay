@@ -10,6 +10,7 @@ import { rpc, testEngine } from '../views/fixture';
 import type { LeaseClient } from '../views/session';
 import { readOnlyGitEnv } from '../git/git';
 import { CAPTURED, mockRunner } from './fixture';
+import { AGENT_WORK_ROOT, type SandboxHostState } from '../sandbox/launch';
 import type { AcpSessionOptions, RunnerProcess } from './session';
 
 const made: { remove: () => void | Promise<void> }[] = [];
@@ -88,7 +89,7 @@ type Engine = ReturnType<typeof testEngine>;
  * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (given its agents when `agents`, and running
  * approved cards' commands in `repoDir` when given); `engine` is read once it runs.
  */
-function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], agents = false, repoDir?: string, leases?: LeaseClient): ChatRunner {
+function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], agents = false, repoDir?: string, leases?: LeaseClient, sandbox?: AcpSessionOptions['sandbox']): ChatRunner {
   const approvals = (dir: string) => ({
     conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, knowledgeDir: dir, pipeline: {} as never,
     post: () => false, snapshots: () => engine().session.snapshots,
@@ -97,6 +98,7 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
     ...(agents ? { agents: () => engine().session.snapshots.agents } : {}),
     ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<number>) => executeApproval(approvals(repoDir), sessionId, only) } : {}),
     ...(leases ? { leases } : {}),
+    ...(sandbox ? { sandbox } : {}),
     conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     defaultRoute: () => defaultLeadRoute(engine().session.snapshots),
@@ -104,9 +106,9 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
 }
 
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default), running approved commands in `repoDir`. */
-async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', agents = false, repoDir?: string, leases?: LeaseClient) {
+async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', agents = false, repoDir?: string, leases?: LeaseClient, sandbox?: AcpSessionOptions['sandbox']) {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, agents, repoDir, leases)));
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, agents, repoDir, leases, sandbox)));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
@@ -340,9 +342,9 @@ test('a chat on any configured ACP tool starts it with its subscription\'s launc
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
   await engine.runner.sent(lead);
-  // with the session's own runtime folders (`provider-dirs.ts`) over the launch's env
-  const runtime = { TMPDIR: expect.any(String), XDG_CACHE_HOME: expect.any(String) };
-  expect(live.launched).toEqual([['opencode', ['acp', '--profile', 'work'], '/project', expect.objectContaining({ OPENCODE_HOME: '/srv/oc', ...readOnlyGitEnv(), ...runtime })]]);
+  // with the session's own runtime folders (`provider-dirs.ts`) over the launch's env; no sandbox detected, so no plan (fail-closed)
+  const runtime = { TMPDIR: expect.any(String), XDG_CACHE_HOME: expect.any(String), npm_config_cache: expect.any(String) };
+  expect(live.launched).toEqual([['opencode', ['acp', '--profile', 'work'], '/project', expect.objectContaining({ OPENCODE_HOME: '/srv/oc', ...readOnlyGitEnv(), ...runtime }), undefined, null]]);
   expect(read('SELECT state FROM sessions WHERE id = ?')).toEqual({ state: 'idle' });
 
   // the host changes the tool's launch: the live runner is ended and the chat carries on in one started anew
@@ -350,7 +352,7 @@ test('a chat on any configured ACP tool starts it with its subscription\'s launc
   await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [{ ...opencode, launch: relaunched }] } });
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Again' });
   await engine.runner.sent(lead);
-  expect(live.launched[1]).toEqual(['opencode', ['acp', '--profile', 'work'], '/project', expect.objectContaining({ OPENCODE_HOME: '/srv/oc2', ...readOnlyGitEnv(), ...runtime })]);
+  expect(live.launched[1]).toEqual(['opencode', ['acp', '--profile', 'work'], '/project', expect.objectContaining({ OPENCODE_HOME: '/srv/oc2', ...readOnlyGitEnv(), ...runtime }), undefined, null]);
   expect(live.calls[1]).toEqual(['initialize', 'session/load', 'session/set_config_option', 'session/prompt']);
   expect(live.ended).toEqual(new Set([1]));
 
@@ -698,4 +700,25 @@ test('stopping a chat cancels a pending chat lease wait without spawning and a c
   await engine.runner.sent(lead);
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
   expect(await switches(engine, lead)).toEqual([]);
+});
+
+test('a Lead chat\'s runner is launched under Landlock read-only when the host\'s live sandbox allows it, and as before when it does not', async () => {
+  let host: SandboxHostState | null = {
+    status: { mode: 'os-landlock', landlockAbi: 4, unrestrictedExecute: true, reasons: [] }, helper: '/usr/local/bin/relay-sandbox',
+    optionB: false, agentWorkRoot: AGENT_WORK_ROOT, agentGid: null,
+  };
+  const live = runners(async () => ({ stopReason: 'end_turn' }));
+  const engine = await liveEngine(live.spawn, 'opus', false, undefined, undefined, () => host);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Hello' });
+  await engine.runner.sent(engine.lead);
+  expect(live.launched[0]?.[5]).toEqual(expect.objectContaining({
+    helper: '/usr/local/bin/relay-sandbox', optionB: false,
+    config: expect.objectContaining({ readOnly: expect.arrayContaining(['/']), readWrite: expect.arrayContaining(['/dev/null']) }),
+  }));
+  // a fresh runner after the host lost its sandbox (a Docker socket mounted) is not wrapped
+  host = null;
+  await engine.runner.stopped(engine.lead);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Again' });
+  await engine.runner.sent(engine.lead);
+  expect(live.launched.at(-1)?.[5]).toBeNull();
 });

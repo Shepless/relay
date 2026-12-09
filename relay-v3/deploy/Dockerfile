@@ -6,7 +6,9 @@
 #   has handed it (group relay-agent, mode 2770); everything else it may at most read, and ~/.relay-v3 not at all.
 #   relay is a member of group relay-agent (compose adds GID 1001 to it too, since `user:` drops supplementary groups)
 #   and the work root is setgid, so every worktree relay creates there is group relay-agent and relay can hand it over
-#   with a chmod. The work root itself is 2750: the agent can enter it but create nothing in it.
+#   with a chmod. The work root itself is 2750: the agent can enter it but create nothing in it. Option B is opt-in
+#   (RELAY_OPTION_B=1, packages/engine/src/sandbox/launch.ts): sudo runs outside the Landlock helper, which reads its
+#   config from fd 3, so relay may keep that fd open through sudo (`-C 4`, `closefrom_override`).
 # - `relay-updater` (dist/relay-updater.mjs, zero dependencies) is the only container given /var/run/docker.sock.
 
 FROM node:22-bookworm AS builder
@@ -49,7 +51,7 @@ RUN usermod -l relay -d /home/relay -m node \
   && usermod -aG relay-agent relay \
   && install -d -m 0700 -o relay -g relay /home/relay/.relay-v3 \
   && install -d -m 2750 -o relay -g relay-agent /home/relay-agent/work \
-  && printf 'relay ALL=(relay-agent) NOPASSWD: ALL\n' > /etc/sudoers.d/relay-agent \
+  && printf 'Defaults:relay closefrom_override\nrelay ALL=(relay-agent) NOPASSWD: ALL\n' > /etc/sudoers.d/relay-agent \
   && chmod 0440 /etc/sudoers.d/relay-agent \
   && git config --system --add safe.directory '*'
 

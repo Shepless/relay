@@ -2,11 +2,15 @@
 // Beats its dispatch heartbeat, renews its lease, and keeps its `active_processes` row and ToolServer token for its lifetime.
 import { parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { readOnlyGitEnv } from '../git/git';
 import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
-import { defaultRuntimeRoot, provisionProviderRuntime, TOOL_TOKEN_FILE_VAR, type ProviderRuntime } from '../sandbox/provider-dirs';
+import { AGENT_HOME } from '../sandbox/detect';
+import { optionBActive, osReadOnlyFor, planLaunch, type SandboxHostState, type SandboxPlan } from '../sandbox/launch';
+import { defaultRuntimeRoot, provisionProviderRuntime, TOOL_TOKEN_FILE_VAR, TOOL_TOKEN_SHARED_VAR, type ProviderRuntime } from '../sandbox/provider-dirs';
+import type { ProcessIdentity } from '../sandbox/relay-sandbox';
 import type { ToolCaller, ToolServer } from '../tools/server';
 import { refusalOf, type AskedTool } from './permissions';
 import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
@@ -21,13 +25,19 @@ export interface RunnerProcess {
   once(event: 'exit', listener: () => void): unknown;
   once(event: 'error', listener: (error: Error) => void): unknown;
   kill(signal?: NodeJS.Signals): boolean;
+  /** True only when the runner was actually started under `relay-sandbox exec` (Landlock): `osReadOnly` needs it. */
+  readonly sandboxed?: boolean;
+  /** Its process group and start time, read at fork, for safe teardown (`relay-sandbox kill`). */
+  readonly identity?: ProcessIdentity | null;
 }
 
 /**
- * Starts a runner, with `env` over the engine's own environment; Option B runs it as the agent user, which is the
- * caller's to arrange.
+ * Starts a runner, with `env` over the engine's own allowlisted environment, held as `sandbox` plans it (Landlock,
+ * Option B: `sandbox/launch.ts`) and contained by `budget` (`spawnRunner`).
  */
-type SpawnRunner = (command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, budget?: ResourceBudget) => RunnerProcess;
+type SpawnRunner = (
+  command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, budget?: ResourceBudget, sandbox?: SandboxPlan | null,
+) => RunnerProcess;
 
 export interface AcpSessionOptions {
   readonly conn: SqlConnection;
@@ -56,6 +66,11 @@ export interface AcpSessionOptions {
   readonly budget?: ResourceBudget | undefined;
   /** Where the session's runtime folder (temp, cache, Claude's config, token file) is made; `defaultRuntimeRoot()` when unset. */
   readonly runtimeRoot?: string;
+  /**
+   * The host's sandbox as the engine last detected it (`sandbox/launch.ts`), read at launch and again at every
+   * permission request; absent or null, no runner is wrapped and none is treated as held read-only (fail-closed).
+   */
+  readonly sandbox?: (() => SandboxHostState | null) | undefined;
   /** The global lease the session's work holds, renewed over IPC while it streams. */
   readonly lease?: { readonly leaseId: string; readonly kind: 'agent' | 'test'; readonly send: (message: EngineToServer) => void };
   /** Told when a turn ends, so a waiting wake can be delivered. */
@@ -107,23 +122,39 @@ function defaultModeCalls(advertised: readonly AcpConfigOption[]): ReturnType<ty
   return resolveAcpConfigValues({ model: '' }, advertised, undefined, 'default');
 }
 
+/** What a session's runner was started as: the process, its runtime folder, and whether it runs as `relay-agent`. */
+interface Launched { readonly child: RunnerProcess; readonly runtime: ProviderRuntime; readonly optionB: boolean }
+
 /**
- * Starts the session's runner in its own runtime folder (temp, cache, Claude's config: `provider-dirs.ts`), which it
- * alone writes and which is removed once it has gone, or here when it cannot be started at all.
+ * The session's runtime folder (temp, cache, Claude's config: `provider-dirs.ts`), which its runner alone writes. Under
+ * Option B it is handed over to `relay-agent`'s group, in a root both UIDs reach, and the runner keeps its own home.
  */
-function launchRunner(options: AcpSessionOptions, looksOnly: boolean): { child: RunnerProcess; runtime: ProviderRuntime } {
-  const { command, cwd, caller } = options;
+function runtimeFor(options: AcpSessionOptions, host: SandboxHostState | null, optionB: boolean): ProviderRuntime {
+  const common = { sessionId: options.caller.sessionId, providerKey: options.dialect.providerKey, launchEnv: options.env ?? {} };
+  if (!optionB || host === null || host.agentGid === null) return provisionProviderRuntime({ root: options.runtimeRoot ?? defaultRuntimeRoot(), ...common });
+  const root = options.runtimeRoot ?? join(host.agentWorkRoot, '.runtime');
+  return provisionProviderRuntime({ root, ...common, home: AGENT_HOME, handoff: { gid: host.agentGid } });
+}
+
+/**
+ * Starts the session's runner in its own runtime folder, held as the host's sandbox allows (`planLaunch`: Landlock
+ * read-only for a look-only runner, Option B for a build worktree under `AGENT_WORK_ROOT`); the folder is removed once
+ * the runner has gone, or here when it cannot be started at all.
+ */
+function launchRunner(options: AcpSessionOptions, looksOnly: boolean): Launched {
+  const { command, cwd } = options;
   const [program = '', ...args] = command;
   const budget = looksOnly ? undefined : options.budget;
-  const runtime = provisionProviderRuntime({
-    root: options.runtimeRoot ?? defaultRuntimeRoot(), sessionId: caller.sessionId, providerKey: options.dialect.providerKey, launchEnv: options.env ?? {},
-  });
-  const launchEnv = { ...options.env, ...runtime.env };
+  const host = options.sandbox?.() ?? null;
+  const optionB = optionBActive(host, cwd) && host?.agentGid != null;
+  const runtime = runtimeFor(options, host, optionB);
+  const launchEnv = { ...options.env, ...runtime.env, ...(optionB ? { HOME: AGENT_HOME } : {}) };
   // A look-only runner's git can never push or hand out stored credentials, whatever remotes the repository has.
   const env = looksOnly ? { ...launchEnv, ...readOnlyGitEnv() } : launchEnv;
   try {
-    const child = budget === undefined ? options.spawn(program, args, cwd, env) : options.spawn(program, args, cwd, env, budget);
-    return { child, runtime };
+    const plan = planLaunch(host, { looksOnly, cwd, runtime, env, toolUrl: options.tools.url });
+    const child = options.spawn(program, args, cwd, env, budget, plan);
+    return { child, runtime, optionB: optionB && plan?.optionB === true };
   } catch (error) {
     runtime.dispose();
     throw error;
@@ -155,6 +186,10 @@ export class AcpSession {
   private lastBeat = -Infinity;
   private lastRenew: number;
   private renewals = 0;
+  /** Whether the runner really runs under `relay-sandbox` (never assumed: `osReadOnlyFor`). */
+  private readonly sandboxed: boolean;
+  /** Whether the runner (and so its relay-mcp) runs as `relay-agent`: its token file is shared through the group. */
+  private readonly optionB: boolean;
 
   private constructor(private readonly options: AcpSessionOptions) {
     const { conn, blobs, caller, route, command } = options;
@@ -165,7 +200,9 @@ export class AcpSession {
       sessionId: caller.sessionId, agentName: options.agentName, runner: route.runner, model: route.model,
       effort: route.effort ?? null, speed: route.speed ?? null, dispatchId: caller.dispatchId,
     }, this.now);
-    const { child, runtime } = launchRunner(options, this.looksOnly());
+    const { child, runtime, optionB } = launchRunner(options, this.looksOnly());
+    this.sandboxed = child.sandboxed === true;
+    this.optionB = optionB;
     let done = false;
     this.kill = () => {
       if (!done) child.kill('SIGTERM');
@@ -320,6 +357,7 @@ export class AcpSession {
     // disk once read. Each request that starts a bridge gets the file written afresh.
     const mcpServers = (): unknown[] => {
       const env = [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: TOOL_TOKEN_FILE_VAR, value: this.grantTokenFile() }];
+      if (this.optionB) env.push({ name: TOOL_TOKEN_SHARED_VAR, value: '1' });
       return [{ name: 'relay', command: mcpProgram, args: mcpArgs, env }];
     };
     const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers()) : null;
@@ -417,7 +455,9 @@ export class AcpSession {
    * so, as does the answer (in ACP's `_meta`): never the runner's "user denied".
    */
   private refused(call: AskedTool): string | null {
-    const refusal = this.looksOnly() ? refusalOf(call) : null;
+    // Any shell command only while the kernel holds this runner read-only, as the host's live detection still says.
+    const looksOnly = this.looksOnly();
+    const refusal = looksOnly ? refusalOf(call, { osReadOnly: osReadOnlyFor(looksOnly, this.sandboxed, this.options.sandbox?.()) }) : null;
     if (refusal !== null && typeof call.toolCallId === 'string' && call.toolCallId !== '') this.stream?.markBlocked(call.toolCallId, refusal);
     return refusal;
   }

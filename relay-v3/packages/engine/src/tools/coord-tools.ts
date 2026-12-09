@@ -30,6 +30,8 @@ interface CoordToolPlaces {
   readonly worktrees: Pick<Worktrees, 'createBuild' | 'removeForRun'>;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: AcpSessionOptions['tools'];
+  /** The host's sandbox as last detected (`sandbox/launch.ts`): runners are held as it allows, fail-closed when absent. */
+  readonly sandbox?: AcpSessionOptions['sandbox'];
   /** The host's subscriptions (how a runner starts), workflows (what a worker routes over) and agents (their instructions and access). */
   readonly snapshots: () => Readonly<Snapshots>;
   /** Told once mail for `sessionId` is kept, so its wake is queued (`WakeScheduler.notify`). */
@@ -172,7 +174,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const runner = runnerLaunch(spec.route.runner, places.snapshots().quota?.subscriptions ?? null);
     if (typeof runner === 'string') return { ok: false, reason: runner };
     const acp = await AcpSession.start({
-      conn, blobs: places.blobs, spawn: places.spawn, tools: places.tools, route: spec.route, cwd: spec.cwd, env: runner.launch.env, now,
+      conn, blobs: places.blobs, spawn: places.spawn, tools: places.tools, sandbox: places.sandbox, route: spec.route, cwd: spec.cwd, env: runner.launch.env, now,
       dialect: dialectFor(runner.providerKey), agentName: spec.agent, command: [runner.launch.command, ...runner.launch.args], resume: spec.resume, budget: spec.budget,
       looksOnly: spec.looksOnly, caller: { role: 'worker', readOnly: spec.looksOnly, sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
     }, signal);

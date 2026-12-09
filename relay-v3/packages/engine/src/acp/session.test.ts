@@ -2,9 +2,13 @@ import type { EngineToServer, Subscription } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { dialectFor } from '../dialects/registry';
+import { readOnlyGitEnv } from '../git/git';
+import { AGENT_HOME } from '../sandbox/detect';
+import { AGENT_WORK_ROOT, type SandboxHostState, type SandboxPlan } from '../sandbox/launch';
+import { TOOL_TOKEN_SHARED_VAR } from '../sandbox/provider-dirs';
 import { Cgroup } from '../pipeline/containment';
 import { testClock } from '../pipeline/fixture';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
@@ -341,7 +345,7 @@ test('a budget wraps a runner in containment only after its launch is checked, n
   expect(() => spawnRunner(process.execPath, [], tmpdir(), { LD_PRELOAD: '/x.so' }, budget)).toThrow(/cannot be started safely/);
   // With no wrapper available (or containment off), the runner starts as given; its argument stays one argument.
   const script = 'process.stdout.write([process.argv[1], process.env.CARGO_BUILD_JOBS].join("|"))';
-  const plain = spawnRunner(process.execPath, ['-e', script, 'a;b $(c)'], tmpdir(), {}, budget, { platform: 'linux', resolve: () => null, env: {} });
+  const plain = spawnRunner(process.execPath, ['-e', script, 'a;b $(c)'], tmpdir(), {}, budget, null, { platform: 'linux', resolve: () => null, env: {} });
   plain.stdin.end();
   let out = '';
   plain.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
@@ -358,7 +362,7 @@ test('a runner whose spawn fails (an error, no exit) still gives its cgroup back
   const release = vi.spyOn(Cgroup.prototype, 'release');
   try {
     const budget = { cpuCores: 1, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
-    const child = spawnRunner(join(fs, 'no-such-runner'), [], tmpdir(), {}, budget, { platform: 'linux', resolve: () => null, env: { RELAY_CGROUP_ROOT: root }, cgroupFs: fs });
+    const child = spawnRunner(join(fs, 'no-such-runner'), [], tmpdir(), {}, budget, null, { platform: 'linux', resolve: () => null, env: { RELAY_CGROUP_ROOT: root }, cgroupFs: fs });
     await new Promise<void>((resolve) => child.once('error', () => resolve()));
     await new Promise((resolve) => setImmediate(resolve));
     expect(release).toHaveBeenCalledTimes(1);
@@ -388,4 +392,109 @@ test('a writable session hands its budget to the spawn; a look-only one never do
     conn.db.close();
   }
   expect(given).toEqual([budget, undefined]);
+});
+
+// M42/05: the launch planner (`sandbox/launch.ts`) and fail-closed `osReadOnly`, wired through the session.
+const LANDLOCK_HOST = (over: Partial<SandboxHostState> = {}): SandboxHostState => ({
+  status: { mode: 'os-landlock', landlockAbi: 4, unrestrictedExecute: true, reasons: [] },
+  helper: '/usr/local/bin/relay-sandbox', optionB: false, agentWorkRoot: AGENT_WORK_ROOT, agentGid: process.getgid?.() ?? null, ...over,
+});
+const FALLBACK_HOST = LANDLOCK_HOST({ status: { mode: 'fallback', landlockAbi: 4, unrestrictedExecute: false, reasons: ['Docker socket reachable at /var/run/docker.sock'] } });
+/** A shell command no diagnostic allowlist would let through: only a kernel-held runner may run it. */
+const ANY_SHELL = { toolCallId: 's1', kind: 'execute', title: 'npm test', rawInput: { command: 'npm test -- --run' } };
+
+/**
+ * One look-only turn on `sandbox` with a runner the spawn marks `sandboxed`, asking for `ANY_SHELL` (`flip` runs between
+ * its two asks); gives back the spawn's arguments, the answers and the mcpServers env relay-mcp would be given.
+ */
+async function sandboxedTurn(sandbox: () => SandboxHostState | null, sandboxed: boolean | undefined, over: { cwd?: string; looksOnly?: boolean; flip?: () => void; runtimeRoot?: string } = {}) {
+  const answers: unknown[] = [];
+  let mcpEnv: unknown;
+  const runner = mockRunner(PID, {
+    notification: () => undefined,
+    request: async (method, params) => {
+      if (method === 'session/new') {
+        mcpEnv = (params as { mcpServers: { env: unknown }[] }).mcpServers[0]?.env;
+        return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
+      }
+      if (method !== 'session/prompt') return {};
+      answers.push(await runner.peer.request('session/request_permission', { sessionId: 'thread-1', toolCall: ANY_SHELL, options: OPTIONS }));
+      over.flip?.();
+      answers.push(await runner.peer.request('session/request_permission', { sessionId: 'thread-1', toolCall: { ...ANY_SHELL, toolCallId: 's2' }, options: OPTIONS }));
+      return { stopReason: 'end_turn' };
+    },
+  });
+  const spawned: unknown[][] = [];
+  const looksOnly = over.looksOnly ?? true;
+  const session = await AcpSession.start({
+    conn: dispatchProject(), blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), dialect: dialectFor('claude'),
+    spawn: (...args: unknown[]) => { spawned.push(args); return sandboxed === undefined ? runner.child : { ...runner.child, sandboxed }; },
+    route: { runner: 'claude', model: 'opus' }, agentName: 'Reviewer', looksOnly, sandbox,
+    caller: { role: 'worker', readOnly: looksOnly, sessionId: 'r', dispatchId: DISPATCH }, cwd: over.cwd ?? '/wt/1', command: ['claude-acp'],
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:4321', mcpCommand: ['relay-mcp'] },
+    ...(over.runtimeRoot ? { runtimeRoot: over.runtimeRoot } : {}),
+  });
+  await session.prompt('Go', 'step');
+  session.kill();
+  await session.exited;
+  return { spawned, answers, mcpEnv };
+}
+
+test('a look-only runner on a Landlock host is spawned with a read-only plan; only once really sandboxed may it run any command', async () => {
+  const { spawned, answers } = await sandboxedTurn(() => LANDLOCK_HOST(), true);
+  const [program, , cwd, env, budget, plan] = spawned[0] as [string, string[], string, Record<string, string>, unknown, SandboxPlan];
+  expect([program, cwd, budget]).toEqual(['claude-acp', '/wt/1', undefined]);
+  expect(plan.helper).toBe('/usr/local/bin/relay-sandbox');
+  expect(plan.optionB).toBe(false);
+  expect(plan.config?.readOnly[0]).toBe('/');
+  // the session's own runtime folder is writable, and its runner's env points into it (npm's cache too)
+  const runtimeDir = dirname(env.TMPDIR!);
+  expect(plan.config?.readWrite).toContain(runtimeDir);
+  expect(env.npm_config_cache).toBe(join(runtimeDir, 'cache', 'npm'));
+  expect(plan.config?.tcpConnect).toContain(4321);
+  // readOnlyGitEnv applies to a look-only runner
+  expect(env).toMatchObject(readOnlyGitEnv());
+  expect(answers).toEqual([allowed, allowed]);
+});
+
+test.each([
+  ['the runner was not actually wrapped', (): SandboxHostState | null => LANDLOCK_HOST(), false],
+  ['the spawn does not say it wrapped the runner', (): SandboxHostState | null => LANDLOCK_HOST(), undefined],
+  ['the host is on the fallback allowlist (a Docker socket)', (): SandboxHostState | null => FALLBACK_HOST, true],
+  ['the helper is missing', (): SandboxHostState | null => LANDLOCK_HOST({ helper: null }), true],
+  ['no sandbox was ever detected', (): SandboxHostState | null => null, true],
+] as const)('fail-closed: any command is refused when %s', async (_why, sandbox, sandboxed) => {
+  const { answers } = await sandboxedTurn(sandbox, sandboxed);
+  expect(answers).toEqual([refused, refused]);
+});
+
+test('osReadOnly follows the live detection: a Docker socket mounted mid-session takes it away at once', async () => {
+  let host: SandboxHostState | null = LANDLOCK_HOST();
+  const { answers } = await sandboxedTurn(() => host, true, { flip: () => (host = FALLBACK_HOST) });
+  expect(answers).toEqual([allowed, refused]);
+});
+
+test('no plan reaches the spawn when no sandbox is detected or the host is on the fallback', async () => {
+  for (const sandbox of [() => null, () => FALLBACK_HOST]) {
+    const { spawned } = await sandboxedTurn(sandbox, undefined);
+    expect(spawned[0]?.[5]).toBeNull();
+  }
+});
+
+test.runIf(typeof process.getgid === 'function')('Option B: a builder in a worktree under AGENT_WORK_ROOT runs as relay-agent with its own home and a shared token file; anywhere else it does not', async () => {
+  const fullHost = LANDLOCK_HOST({ status: { mode: 'os-full', landlockAbi: 4, unrestrictedExecute: true, reasons: [] }, optionB: true });
+  const runtimeRoot = join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'shared');
+  const inWork = await sandboxedTurn(() => fullHost, false, { looksOnly: false, cwd: `${AGENT_WORK_ROOT}/p/build/1`, runtimeRoot });
+  const [, , , env, , plan] = inWork.spawned[0] as [string, string[], string, Record<string, string>, unknown, SandboxPlan];
+  expect(plan).toEqual({ helper: '/usr/local/bin/relay-sandbox', config: null, optionB: true });
+  expect(env.HOME).toBe(AGENT_HOME);
+  expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+  expect(inWork.mcpEnv).toEqual(expect.arrayContaining([{ name: TOOL_TOKEN_SHARED_VAR, value: '1' }]));
+
+  const elsewhere = await sandboxedTurn(() => fullHost, false, { looksOnly: false, cwd: '/home/relay/project' });
+  expect(elsewhere.spawned[0]?.[5]).toBeNull();
+  expect((elsewhere.mcpEnv as { name: string }[]).map(({ name }) => name)).not.toContain(TOOL_TOKEN_SHARED_VAR);
+  // not opted in: Relay's own UID, whatever the folder
+  const notOptedIn = await sandboxedTurn(() => ({ ...fullHost, optionB: false }), false, { looksOnly: false, cwd: `${AGENT_WORK_ROOT}/p/build/1` });
+  expect(notOptedIn.spawned[0]?.[5]).toBeNull();
 });

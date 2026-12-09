@@ -8,6 +8,8 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { contain, type ContainmentEnvironment, type ResourceBudget } from '../pipeline/containment';
+import { wrapCommand, type SandboxPlan } from '../sandbox/launch';
+import { killSandboxed, processIdentity, type ProcessIdentity } from '../sandbox/relay-sandbox';
 import { runnerEnv } from '../sandbox/runner-env';
 import type { RunnerProcess } from './session';
 
@@ -81,21 +83,59 @@ export function signalProcessGroup(pid: number, signal: NodeJS.Signals | 0, fall
 }
 
 /**
+ * Signals the process group a runner was started as (`identity`, read at fork), never a group whose leader's pid has
+ * since been reused: while the leader lives with the start time it had, the signal goes through `relay-sandbox kill`
+ * (sandboxed runners: it checks pid, pgid and start time once more itself) or straight to the group; once the leader
+ * has gone, only the group is signalled (a pgid is never handed to a new process while its group has members, and with
+ * none left there is nothing to hit). A live pid with another start time or group is someone else's: left alone.
+ */
+export function signalRunnerGroup(
+  identity: ProcessIdentity, signal: NodeJS.Signals, helper: string | null, kill: typeof killSandboxed = killSandboxed,
+): boolean {
+  const now = processIdentity(identity.pid);
+  if (now !== null && (now.starttime !== identity.starttime || now.pgid !== identity.pgid)) return false;
+  if (now === null || helper === null) return signalProcessGroup(identity.pgid, signal, false);
+  void kill(helper, identity, signal).catch(() => signalProcessGroup(identity.pgid, signal, false));
+  return true;
+}
+
+/** The pipe the sandbox helper reads its config from (fd 3): the config written and closed, an early exit ignored. */
+function writeConfig(child: ReturnType<typeof spawn>, payload: Buffer | null): void {
+  const pipe = payload === null ? null : child.stdio[3];
+  if (!pipe || !('end' in pipe)) return;
+  pipe.on('error', () => undefined); // the helper exiting early surfaces as its exit code, not an EPIPE
+  pipe.end(payload);
+}
+
+/**
  * Starts `command` with `args` in `cwd`, never through a shell, in its own detached process group so `kill()` can
- * terminate the whole group (`-pid`) with SIGTERM -> SIGKILL escalation and restart reaping can clean up survivors.
- * The launch is checked (`launchConfigProblems`) as given, before a `budget` wraps it in `taskset`/`nice`/`ionice`.
- * Its environment is `env` over the allowlisted part of the engine's own (`runnerEnv`), never all of it.
+ * terminate the whole group with SIGTERM -> SIGKILL escalation and restart reaping can clean up survivors.
+ * The launch is checked (`launchConfigProblems`) as given, before `sandbox` (`sandbox/launch.ts`) wraps it in
+ * `relay-sandbox exec` and/or Option B's `sudo -u relay-agent`, and a `budget` wraps that in `taskset`/`nice`/`ionice`.
+ * Its environment is `env` over the allowlisted part of the engine's own (`runnerEnv`), never all of it. The group's
+ * `(pgid, starttime)` is read at fork, so no later signal can reach a reused pgid (`signalRunnerGroup`).
  */
 export function spawnRunner(
   command: string, args: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}, budget?: ResourceBudget,
-  containment?: ContainmentEnvironment,
+  sandbox?: SandboxPlan | null, containment?: ContainmentEnvironment,
 ): RunnerProcess {
   const problems = launchConfigProblems({ command, args, env });
   if (problems.length > 0) throw new Error(`"${command}" cannot be started safely: ${problems.join('; ')}`);
   // never the engine's own environment: only its allowlisted part, so no Relay secret reaches `/proc/<pid>/environ`
   const merged = runnerEnv(process.env, env);
-  const run = budget === undefined ? { file: command, args, env: merged, cgroup: null } : contain(command, args, merged, budget, containment);
-  const child = spawn(run.file, run.args, { cwd, env: run.env, detached: true, shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
+  const wrapped = wrapCommand(sandbox ?? null, command, args, merged);
+  const run = budget === undefined
+    ? { file: wrapped.file, args: wrapped.args, env: merged, cgroup: null }
+    : contain(wrapped.file, wrapped.args, merged, budget, containment);
+  const stdio = wrapped.configPayload === null ? ['pipe', 'pipe', 'inherit'] as const : ['pipe', 'pipe', 'inherit', 'pipe'] as const;
+  const child = spawn(run.file, run.args, { cwd, env: run.env, detached: true, shell: false, stdio: [...stdio] });
+  writeConfig(child, wrapped.configPayload);
+  const identity = child.pid === undefined ? null : processIdentity(child.pid);
+  const helper = wrapped.configPayload === null ? null : sandbox?.helper ?? null;
+  const signalGroup = (signal: NodeJS.Signals, fallbackToPid: boolean): boolean => {
+    if (identity !== null) return signalRunnerGroup(identity, signal, helper);
+    return child.pid !== undefined && signalProcessGroup(child.pid, signal, fallbackToPid);
+  };
   run.cgroup?.attach(child.pid);
   let escalation: NodeJS.Timeout | undefined;
   let exited = false;
@@ -103,24 +143,26 @@ export function spawnRunner(
     exited = true;
     clearTimeout(escalation);
     escalation = undefined;
-    if (child.pid !== undefined) signalProcessGroup(child.pid, 'SIGKILL', false);
+    signalGroup('SIGKILL', false);
     run.cgroup?.release();
   });
   // a runner that never started (or whose spawn failed) may emit no `exit`: its cgroup is not left behind
   child.once('error', () => run.cgroup?.release());
   return {
     get pid() { return child.pid; },
-    stdin: child.stdin,
-    stdout: child.stdout,
+    sandboxed: wrapped.configPayload !== null,
+    identity,
+    stdin: child.stdin!,
+    stdout: child.stdout!,
     once: child.once.bind(child) as RunnerProcess['once'],
     kill(signal?: NodeJS.Signals) {
       if (exited) return false;
       if (child.pid === undefined) return child.kill(signal);
       const sig = signal ?? 'SIGTERM';
-      const sent = signalProcessGroup(child.pid, sig);
+      const sent = signalGroup(sig, true);
       if (sent && sig !== 'SIGKILL' && escalation === undefined) {
         escalation = setTimeout(() => {
-          if (!exited && child.pid !== undefined) signalProcessGroup(child.pid, 'SIGKILL');
+          if (!exited) signalGroup('SIGKILL', true);
         }, KILL_GRACE_MS);
         escalation.unref();
       }

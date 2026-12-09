@@ -6,7 +6,8 @@ import { RuntimeStore } from '../pipeline/runtime';
 import { commit, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { Leased } from '../pipeline/containment';
 import { runInstall, WorktreeSetupError } from './worktree-setup';
-import { Worktrees } from './worktrees';
+import { AGENT_WORK_ROOT, type SandboxHostState } from '../sandbox/launch';
+import { handOverWorktree, placeWorktrees, Worktrees } from './worktrees';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
@@ -184,4 +185,44 @@ test('an install whose lease is refused fails the setup without running', async 
   expect(failure).toBeInstanceOf(WorktreeSetupError);
   expect(failure).toMatchObject({ command: 'touch ran.txt', outputTail: 'Could not acquire test lease (memory)' });
   expect(sh(repo.repo, 'branch', '--list', 'relay/*')).toBe('');
+});
+
+const sandboxHost = (mode: 'os-full' | 'os-landlock', optionB: boolean): SandboxHostState => ({
+  status: { mode, landlockAbi: 4, unrestrictedExecute: true, reasons: [] }, helper: '/usr/local/bin/relay-sandbox', optionB, agentWorkRoot: '/srv/agent-work', agentGid: 1001,
+});
+
+test('build worktrees go under AGENT_WORK_ROOT/<project> only when Option B is active; the other root is the inactive one', () => {
+  expect(placeWorktrees('/data/p1', 'p1', sandboxHost('os-full', true))).toEqual({ worktreeRoot: '/srv/agent-work/p1', agentShared: true, inactiveRoot: '/data/p1/worktrees' });
+  for (const host of [sandboxHost('os-full', false), sandboxHost('os-landlock', true), null]) {
+    expect(placeWorktrees('/data/p1', 'p1', host)).toMatchObject({ worktreeRoot: '/data/p1/worktrees', agentShared: false });
+  }
+  expect(placeWorktrees('/data/p1', 'p1', null).inactiveRoot).toBe(join(AGENT_WORK_ROOT, 'p1'));
+});
+
+test('an Option B build worktree is handed over group-writable, except a hard-linked node_modules\' read-only files', async () => {
+  commit(repo.repo, { 'src/a.ts': 'a' });
+  const { conn, runId } = setup();
+  const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: join(repo.root, 'agent') }, () => 1, {}, { agentShared: true });
+  const build = await worktrees.createBuild(runId, 'relay/handed');
+  expect(statSync(join(build.path, 'src')).mode & 0o070).toBe(0o070);
+  expect(statSync(join(build.path, 'src/a.ts')).mode & 0o060).toBe(0o060);
+  // a linked dependency's read-only file keeps its mode (its inode is the repository's)
+  const linked = join(build.path, 'node_modules/dep/index.js');
+  mkdirSync(join(build.path, 'node_modules/dep'), { recursive: true });
+  writeFileSync(linked, 'x');
+  chmodSync(linked, 0o444);
+  await handOverWorktree(build.path);
+  expect(statSync(linked).mode & 0o777).toBe(0o444);
+  expect(statSync(join(build.path, 'node_modules/dep')).mode & 0o070).toBe(0o070);
+});
+
+test('recovery warns of worktrees left under the inactive root and never deletes them', async () => {
+  const { conn } = setup();
+  const inactive = join(repo.root, 'inactive');
+  mkdirSync(join(inactive, 'build', 'old-1'), { recursive: true });
+  const warnings: string[] = [];
+  const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: join(repo.root, 'worktrees') }, () => 1, {}, { agentShared: false, inactiveRoot: inactive }, (message) => warnings.push(message));
+  await worktrees.recover();
+  expect(warnings).toEqual([expect.stringContaining(`1 stale build worktree(s) under the inactive root ${join(inactive, 'build')}`)]);
+  expect(existsSync(join(inactive, 'build', 'old-1'))).toBe(true);
 });

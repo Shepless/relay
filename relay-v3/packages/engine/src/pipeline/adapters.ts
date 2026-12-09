@@ -41,6 +41,8 @@ export interface LiveDeps {
   readonly worktrees: Worktrees;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: AcpSessionOptions['tools'];
+  /** The host's sandbox as last detected (`sandbox/launch.ts`): runners are held as it allows, fail-closed when absent. */
+  readonly sandbox?: AcpSessionOptions['sandbox'];
   /** The host's latest pushes: the workflows' catalog, the subscriptions and the agents. */
   readonly snapshots: () => Snapshots;
   /** The project's release recipe, as `release.recipe` reads it. */
@@ -371,7 +373,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   const sessionId = randomUUID();
   const writable = mayWrite(source, place, agent);
   const acp = await AcpSession.start({
-    conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
+    conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, sandbox: deps.sandbox, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
     dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
     // Workspace access only: a read-only reviewer still records its verdict through the ToolServer, which goes by role.
     // Only a runner that may write is contained by the `agent` lease's budget; one that only looks runs uncontained.
