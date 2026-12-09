@@ -1,5 +1,5 @@
 import type { RpcName } from './rpc/catalog';
-import { TOOL_SCHEMAS, type ToolName, type ToolSchema } from './tool-schemas';
+import { actionSchema, actionsOf, TOOL_SCHEMAS, type JsonSchema, type ToolName, type ToolSchema } from './tool-schemas';
 
 /**
  * Who a session is: `lead` (Lead, in its chat with the owner, and the coordinator of runs), `chat` (any other agent in
@@ -20,13 +20,22 @@ type ToolAnnotations =
   | { readonly readOnlyHint: true; readonly destructiveHint: false; readonly idempotentHint: true; readonly openWorldHint: boolean }
   | { readonly readOnlyHint: false; readonly destructiveHint: boolean; readonly idempotentHint: boolean; readonly openWorldHint: boolean };
 
+/** One action of a tool given to fewer roles than the tool (`audiences`), or put to the owner as a card (`approval`). */
+interface ActionAccess {
+  readonly audiences?: readonly AgentRole[];
+  readonly approval?: ToolApproval;
+}
+
 /** Who may call a tool, how it is approved and what it may change. */
 interface ToolAccess {
   readonly audiences: readonly AgentRole[];
+  /** `owner` when every call only puts a card; a tool of several actions names its cards in `actions`. */
   readonly approval: ToolApproval;
   readonly annotations: ToolAnnotations;
   /** The RPC procedures the tool does what the owner's screens do with: the Lead-to-UI parity map. */
   readonly rpc: readonly RpcName[];
+  /** Its actions that differ from the tool in who may call them or how they are approved. */
+  readonly actions?: Readonly<Record<string, ActionAccess>>;
 }
 
 /** A tool's access, with the schema `tools/list` publishes and every call is checked against. */
@@ -55,6 +64,10 @@ const LEAD: readonly AgentRole[] = ['lead'];
 const WORKER: readonly AgentRole[] = ['worker'];
 const SAME = { idempotent: true } as const;
 const OUTSIDE = { openWorld: true } as const;
+/** An action only Lead may call; one put to the owner as a card; one that is both. */
+const LEAD_ONLY: ActionAccess = { audiences: LEAD };
+const OWNER: ActionAccess = { approval: 'owner' };
+const LEAD_CARD: ActionAccess = { audiences: LEAD, approval: 'owner' };
 
 const look = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolAccess => ({
   audiences,
@@ -63,103 +76,78 @@ const look = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): To
   rpc,
 });
 
-const changing = (approval: ToolApproval, destructive: boolean, audiences: readonly AgentRole[], rpc: readonly RpcName[], hints: ChangeHints): ToolAccess => ({
+const changing = (
+  approval: ToolApproval, destructive: boolean, audiences: readonly AgentRole[], rpc: readonly RpcName[], hints: ChangeHints,
+  actions?: Readonly<Record<string, ActionAccess>>,
+): ToolAccess => ({
   audiences,
   approval,
   annotations: { readOnlyHint: false, destructiveHint: destructive, idempotentHint: hints.idempotent ?? false, openWorldHint: hints.openWorld ?? false },
   rpc,
+  ...(actions === undefined ? {} : { actions }),
 });
 
-const change = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = [], hints: ChangeHints = {}): ToolAccess => changing('auto', false, audiences, rpc, hints);
+const change = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = [], hints: ChangeHints = {}, actions?: Readonly<Record<string, ActionAccess>>): ToolAccess =>
+  changing('auto', false, audiences, rpc, hints, actions);
 
-/** A change that can lose what was there (removes, stops, overwrites or undoes). */
-const destroy = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = [], hints: ChangeHints = {}): ToolAccess => changing('auto', true, audiences, rpc, hints);
+/** A change that can lose what was there (removes, stops, overwrites or undoes), in at least one of its actions. */
+const destroy = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = [], hints: ChangeHints = {}, actions?: Readonly<Record<string, ActionAccess>>): ToolAccess =>
+  changing('auto', true, audiences, rpc, hints, actions);
 
 /** A change put to the owner as a card: only their click does it, so each call puts another card. */
 const card = (audiences: readonly AgentRole[], rpc: readonly RpcName[], destructive: boolean, hints: ChangeHints = {}): ToolAccess =>
   changing('owner', destructive, audiences, rpc, hints);
 
-/** Each tool's access, keyed by exactly the tools `TOOL_SCHEMAS` describes. */
+/**
+ * Each tool's access, keyed by exactly the tools `TOOL_SCHEMAS` describes. Pure reads are tools of their own (`look`),
+ * so a runner may run them side by side; every tool of several actions changes something.
+ */
 const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
-  // An agent's own: reports, designs, verdicts, questions, notes and knowledge
-  show_file: change(CHAT, [], SAME),
-  write_report: change(ANY),
-  save_design: change(ANY),
-  verdict: change(WORKER, [], SAME),
-  report_done: change(WORKER),
-  ask: change(WORKER),
-  task_done: change(WORKER, [], SAME),
-  ask_user: change(ANY),
-  chat_history: look(ANY, ['chat.transcript', 'chat.search']),
-  propose_note: change(ANY),
-  knowledge_get: look(ANY, ['knowledge.read']),
-  // Coordination: runs, tasks, workers and mail
-  run_create: change(LEAD),
-  task_create: change(LEAD),
-  worker_start: change(LEAD),
-  worker_stop: destroy(LEAD, [], SAME),
-  worker_read: look(LEAD, ['pipeline.runs']),
-  run_finish: change(LEAD, [], SAME),
-  send: change(ANY),
-  reply: change(ANY),
-  inbox: look(ANY),
   // The roadmap as a plan, and slices in execution
-  roadmap_status: look(ANY, ['roadmap.get', 'release.list']),
-  roadmap_item: look(ANY, ['roadmap.item', 'pipeline.slice', 'pipeline.runs']),
-  milestone_save: change(CHAT),
-  milestone_remove: card(CHAT, ['roadmap.remove'], true),
-  slice_save: change(CHAT, ['roadmap.sliceFollowUp']),
-  slice_remove: card(CHAT, ['roadmap.remove'], true),
-  slice_build: change(CHAT, ['pipeline.build']),
-  try_again: change(CHAT, ['pipeline.retry']),
-  slice_mark: change(CHAT, ['pipeline.putBack'], SAME),
-  investigation_save: change(CHAT),
-  decision_save: change(CHAT),
-  slice_stop: destroy(LEAD, ['pipeline.stop'], SAME),
-  slice_revert: change(LEAD, ['pipeline.revert']),
-  slice_move: change(LEAD, [], SAME),
-  failure_settle: card(LEAD, ['pipeline.resolve'], false),
+  roadmap: look(ANY, ['roadmap.get', 'release.list', 'roadmap.item', 'pipeline.slice', 'pipeline.runs']),
+  milestone: destroy(CHAT, ['roadmap.remove', 'release.decide'], OUTSIDE, { remove: OWNER, release: LEAD_CARD }),
+  slice: destroy(CHAT, ['roadmap.sliceFollowUp', 'roadmap.remove'], {}, { remove: OWNER, move: LEAD_ONLY }),
+  slice_run: destroy(CHAT, ['pipeline.build', 'pipeline.retry', 'pipeline.putBack', 'pipeline.stop', 'pipeline.revert', 'pipeline.resolve'], {}, {
+    stop: LEAD_ONLY, revert: LEAD_ONLY, settle: LEAD_CARD,
+  }),
   tests_run: change(ANY, ['pipeline.baseline', 'pipeline.tests'], OUTSIDE),
-  // The running product (product_run and product_services also start, stop and restart it: preview_* only look)
-  product_run: change(CHAT, ['preview.status', 'preview.control'], OUTSIDE),
-  product_services: change(CHAT, ['preview.logs', 'preview.control'], OUTSIDE),
-  product_backup: change(CHAT, ['preview.backup'], OUTSIDE),
-  backup_restore: card(LEAD, ['preview.backup'], true, OUTSIDE),
-  run_recipe_save: change(LEAD, ['preview.saveRecipe'], SAME),
-  build_recipe_save: change(LEAD, [], SAME),
-  preview_status: look(ANY, ['preview.status']),
-  preview_logs: look(ANY, ['preview.logs']),
-  preview_snapshot: look(ANY),
-  preview_exec: destroy(ANY, [], OUTSIDE),
-  // Settings, releases and set-up
-  project_setting_set: change(LEAD, ['global.settings.set', 'release.settings'], SAME),
-  release_go: card(LEAD, ['release.decide'], false, OUTSIDE),
-  release_recipe_save: change(LEAD, ['release.recipe'], SAME),
-  project_setup: change(LEAD, ['roadmap.setup']),
-  ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get']),
-  workflow_save: change(LEAD, ['global.workflows.change'], SAME),
-  workflow_remove: card(LEAD, ['global.workflows.change'], true),
-  subscription_change: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn'], OUTSIDE),
-  subscription_probe: change(LEAD, ['global.subscriptions.probe'], { idempotent: true, openWorld: true }),
-  house_rules: destroy(LEAD, ['roadmap.rules']),
-  project_remove: card(LEAD, ['global.projects.remove'], true),
+  // An agent's own: questions, artifacts, chats and mail
+  ask_user: change(ANY),
+  artifact: change(ANY, [], {}, { show_file: { audiences: CHAT } }),
+  chat_history: look(CHAT, ['chat.transcript', 'chat.search']),
+  chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.inbox']),
+  inbox: look(ANY),
+  mail: change(ANY),
+  // Coordination: runs, tasks and workers
+  worker_read: look(LEAD, ['pipeline.runs']),
+  workers: destroy(LEAD),
+  // Knowledge
+  knowledge_read: look(ANY, ['knowledge.read', 'knowledge.list', 'knowledge.proposals', 'knowledge.upkeep']),
+  knowledge: destroy(ANY, ['knowledge.save', 'knowledge.remove'], {}, { save_pack: LEAD_ONLY, remove_packs: LEAD_CARD }),
+  // The running product: only `exec` is a worker's
+  preview_read: look(ANY, ['preview.status', 'preview.logs']),
+  preview: destroy(ANY, ['preview.control', 'preview.backup'], OUTSIDE, {
+    ...Object.fromEntries(['start', 'restart', 'stop', 'refresh', 'pin', 'unpin', 'restart_service', 'backup'].map((action) => [action, { audiences: CHAT }])),
+    restore: LEAD_CARD,
+  }),
+  recipe: change(LEAD, ['preview.saveRecipe', 'release.recipe'], SAME),
+  // Settings, set-up and the host's AI tools
+  project: destroy(LEAD, ['global.settings.set', 'release.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
+  ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get', 'global.agents.list', 'global.agents.read']),
+  agent: destroy(LEAD, ['global.agents.change'], {}, { remove: OWNER, reset: OWNER }),
+  workflow: destroy(LEAD, ['global.workflows.change'], {}, { remove: OWNER }),
+  subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE),
   command_run: card(LEAD, [], true, OUTSIDE),
   // Git, health and efficiency
   git_status: look(ANY, ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests']),
   git_tidy: destroy(LEAD, ['git.commit', 'git.remove']),
-  relay_health: change(ANY, ['health.get', 'health.act', 'health.logs', 'global.server.status'], SAME),
-  efficiency_report: look(ANY, ['efficiency.report', 'efficiency.runMeasures', 'efficiency.stepRankings']),
-  // Knowledge topics
-  knowledge_status: change(ANY, ['knowledge.list', 'knowledge.proposals', 'knowledge.upkeep']),
-  topic_save: change(LEAD, ['knowledge.save'], SAME),
-  topic_remove: card(LEAD, ['knowledge.remove'], true),
-  // Agents and chats
-  agent_read: look(LEAD, ['global.agents.list', 'global.agents.read']),
-  agent_save: change(LEAD, ['global.agents.change']),
-  agent_remove: card(LEAD, ['global.agents.change'], true),
-  agent_reset: card(LEAD, ['global.agents.change'], true),
-  chat_manage: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end']),
-  needs_dismiss: change(LEAD, ['chat.inbox'], SAME),
+  relay_health: change(CHAT, ['health.get', 'health.act', 'health.logs', 'global.server.status'], SAME),
+  efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.runMeasures', 'efficiency.stepRankings']),
+  // A worker's own
+  verdict: change(WORKER, [], SAME),
+  report_done: change(WORKER),
+  ask: change(WORKER),
+  task_done: change(WORKER, [], SAME),
 };
 
 /**
@@ -178,12 +166,12 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   { rpc: 'global.projects.restartEngine', reason: 'Restarting a project\'s engine is a server restart: it would end the Lead\'s own session.' },
   {
     rpc: 'global.projects.backups',
-    reason: 'Snapshots of Relay\'s own records (project.db) are the owner\'s: a restore replaces the database under the running engine. Lead backs up the product\'s data instead (product_backup, backup_restore).',
+    reason: 'Snapshots of Relay\'s own records (project.db) are the owner\'s: a restore replaces the database under the running engine. Lead backs up the product\'s data instead (preview backup and restore).',
   },
   { rpc: 'global.server.act', reason: 'Server restart, update, backup and Docker prune are the owner\'s, on their host.' },
   { rpc: 'roadmap.answers', reason: 'The owner\'s own answers to questions: an agent never edits or removes them.' },
   { rpc: 'roadmap.tick', reason: 'The owner\'s tick on a plan\'s task list; the agent building the slice ticks through task_done.' },
-  { rpc: 'chat.item', reason: 'One chat\'s header in the window; Lead lists chats with chat_manage list.' },
+  { rpc: 'chat.item', reason: 'One chat\'s header in the window; Lead lists chats with chat list.' },
   { rpc: 'chat.changes', reason: 'A chat\'s own changes are kept or undone by the owner from its copy on the Work screen.' },
   { rpc: 'chat.open', reason: 'Opening, resuming or starting a chat afresh is the owner\'s, from the window.' },
   { rpc: 'chat.update', reason: 'Moving a chat\'s runner or model, its options, title and done mark are the owner\'s settings.' },
@@ -214,60 +202,75 @@ export function authorizeTool(name: string, session: ToolSession): { ok: true; t
   return { ok: true, tool };
 }
 
+/** The actions of tool `name` a session of `session`'s role may call; none for a tool that has no `action` argument. */
+const actionsFor = (name: string, session: ToolSession): readonly string[] =>
+  actionsOf(name).filter((action) => TOOL_REGISTRY[name]?.actions?.[action]?.audiences?.includes(session.role) ?? true);
+
+/**
+ * Registry tool `name`'s input schema as a session of `session`'s role is shown it, and every call of it is held to:
+ * only the actions that role may call, with the fields they use.
+ */
+export function roleSchema(name: string, session: ToolSession): JsonSchema {
+  const allowed = actionsFor(name, session);
+  return allowed.length === actionsOf(name).length ? (TOOL_REGISTRY[name] as ToolDefinition).inputSchema : actionSchema(name, allowed);
+}
+
 /**
  * The MCP `_meta` hint asking `agy` and Claude Code to load a tool's schema with the session rather than behind a lazy
  * lookup. Only each role's few high-frequency tools carry it, so the rest stay out of every turn's context.
  */
 export const ALWAYS_LOAD_META = { 'antigravity/alwaysLoad': true, 'anthropic/alwaysLoad': true } as const;
 
-const LEAD_CORE: readonly ToolName[] = ['ask_user', 'roadmap_status', 'roadmap_item', 'slice_save', 'slice_build', 'ai_tools', 'worker_read', 'relay_health'];
+const LEAD_CORE: readonly ToolName[] = ['ask_user', 'roadmap', 'slice', 'slice_run', 'ai_tools', 'worker_read', 'relay_health'];
 /** Each role's high-frequency tools; a chat shares Lead's set, of which it is only ever listed the tools its role is given. */
 const CORE_TOOLS: Readonly<Record<AgentRole, readonly ToolName[]>> = {
   lead: LEAD_CORE,
   chat: LEAD_CORE,
-  worker: ['report_done', 'verdict', 'task_done', 'ask', 'write_report'],
+  worker: ['report_done', 'verdict', 'task_done', 'ask', 'artifact'],
 };
 
 /** Whether tool `name` is one of `session`'s core tools, listed with `ALWAYS_LOAD_META`. */
 export const alwaysLoads = (name: string, session: ToolSession): boolean => (CORE_TOOLS[session.role] as readonly string[]).includes(name);
 
 const RELAY_WORDS = 'In Relay, "roadmap", "slices", "workflows", "subscriptions" and "agents" always mean Relay\'s own data, reached through these tools, '
-  + 'never the runner\'s own (such as .claude/workflows/ or a Workflow tool).';
+  + 'never the runner\'s own (such as .claude/workflows/ or a Workflow tool). A tool of several actions takes the one it does as `action`.';
 
 const CHAT_DETAIL = [
-  'Planning: milestone_save frames a milestone; slice_save writes a slice\'s plan (outcome, acceptance checks, tasks, dependencies); investigation_save and '
-    + 'decision_save keep what was learned and decided. Building: slice_build starts a planned slice, try_again retries a failed step, '
-    + 'slice_mark puts a slice back. Run the project check with tests_run; look at the running product with preview_status, preview_logs and preview_snapshot.',
-  'Show a file to the owner with show_file; keep longer findings with write_report and designs with save_design; propose a lasting learning with propose_note. '
-    + 'knowledge_get reads a knowledge pack, chat_history searches past chats, git_status reads git, efficiency_report reads what runs cost.',
+  'Planning: `milestone` frames a milestone and records what is decided; `slice` writes a slice\'s plan (outcome, acceptance checks, tasks, '
+    + 'dependencies). Building: `slice_run` builds a planned slice, retries a failed one or puts one back. Run the project check with `tests_run`; '
+    + 'look at the running product with `preview_read`, and start, stop or restart it with `preview`.',
+  'Show the owner a file, or keep longer findings as a report or a design, with `artifact`; propose a lasting learning with `knowledge` (propose). '
+    + '`knowledge_read` reads a knowledge pack, `chat_history` searches past chats, `git_status` reads git, `efficiency_report` reads what runs cost.',
 ];
 
 /**
  * What relay-mcp's `initialize` tells each role about its Relay tools: the one source of that guidance. Codex reads only
  * the first 512 characters, so the first paragraph (under 512) stands alone; Claude Code reads up to 4,096, the bound
- * on the whole.
+ * on the whole. Tool names are in backticks, as plain words like "slice" are tools too.
  */
 const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
   lead: [
-    `Relay tools for Lead. ${RELAY_WORDS} Read the roadmap with roadmap_status, one slice or milestone with roadmap_item; workflows and subscriptions `
-      + 'with ai_tools; agents with agent_read. Ask the owner with ask_user. Never edit project files yourself: a change is a slice (slice_save, then slice_build).',
-    'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Run checks with tests_run; have the '
-      + 'owner run any other command with command_run. relay_health reads and repairs Relay\'s own health; worker_read inspects workers and pipeline runs.',
+    `Relay tools for Lead. ${RELAY_WORDS} Read the roadmap with \`roadmap\`; subscriptions, workflows and agents with \`ai_tools\`. `
+      + 'Ask the owner with `ask_user`. Never edit project files yourself: a change is a slice (`slice` save, then `slice_run` build).',
+    'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Have the owner run any other '
+      + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects workers and pipeline runs.',
     ...CHAT_DETAIL,
-    'Stop a building slice with slice_stop. Coordinate workers with run_create, task_create, worker_start, worker_stop and run_finish; mail with send, reply and inbox. Settings, releases and set-up: '
-      + 'project_setting_set, release_go, workflow_save, agent_save, house_rules. Removals and other owner cards only take effect on the owner\'s click.',
+    'Stop, revert or settle a slice with `slice_run`. Coordinate workers with `workers`, mail them with `mail` and read replies with `inbox`; reach other '
+      + 'chats with `chat`. Settings, set-up and house rules: `project`; how the product runs, builds and releases: `recipe`; the host\'s AI set-up: '
+      + '`workflow`, `agent` and `subscription`. Removals and other owner cards only take effect on the owner\'s click.',
   ].join('\n\n'),
   chat: [
-    `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with roadmap_status, one slice or milestone with roadmap_item. Ask the owner with ask_user. `
-      + 'Never edit project files yourself: a change is a slice (slice_save, then slice_build).',
+    `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with \`roadmap\`. Ask the owner with \`ask_user\`. `
+      + 'Never edit project files yourself: a change is a slice (`slice` save, then `slice_run` build).',
     ...CHAT_DETAIL,
   ].join('\n\n'),
   worker: [
-    'Relay tools for your task. End it with exactly one report_done, even when you could not do it. Tick each of your slice plan\'s tasks with task_done as you '
-      + 'finish it. On a review, give your verdict with verdict before report_done. Ask your coordinator with ask; ask the owner with ask_user only for '
-      + 'decisions that are theirs. Keep long findings with write_report.',
-    'knowledge_get reads a knowledge pack named in your brief; roadmap_item reads a slice\'s plan; tests_run runs the project check; git_status reads git; '
-      + 'preview_status, preview_logs, preview_snapshot and preview_exec reach the running product. Propose a lasting learning with propose_note.',
+    'Relay tools for your task. End it with exactly one `report_done`, even when you could not do it. Tick each of your slice plan\'s tasks with `task_done` as you '
+      + 'finish it. On a review, give your verdict with `verdict` before `report_done`. Ask your coordinator with `ask`; ask the owner with `ask_user` only for '
+      + 'decisions that are theirs. Keep long findings with `artifact` (write_report).',
+    '`knowledge_read` reads a knowledge pack named in your brief; `roadmap` reads a slice\'s plan; `tests_run` runs the project check; `git_status` reads git; '
+      + '`preview_read` and `preview` (exec) reach the running product. Write to your coordinator with `mail` and read your messages with `inbox`. '
+      + 'Propose a lasting learning with `knowledge` (propose).',
   ].join('\n\n'),
 };
 

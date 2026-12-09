@@ -47,19 +47,17 @@ vi.mock('../views/settings-handlers', async (original) => {
  * SQLite, files or git directly. Each such tool still proves below what it really answers or changes.
  */
 const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
-  ai_tools: ['global.subscriptions.list', 'global.workflows.list'], // the host's pushed snapshots
-  agent_read: ['global.agents.list', 'global.agents.read'], // the host's pushed agents
-  roadmap_status: ['roadmap.get'], // the plan read straight from project.db
-  slice_save: ['roadmap.sliceFollowUp'], // RoadmapStore writes the slice itself
+  ai_tools: ['global.subscriptions.list', 'global.workflows.list', 'global.agents.list', 'global.agents.read'], // the host's pushed snapshots
+  roadmap: ['roadmap.get'], // the plan read straight from project.db
+  slice: ['roadmap.sliceFollowUp'], // RoadmapStore writes the slice itself
   chat_history: ['chat.transcript', 'chat.search'], // ChatReads and searchChat over project.db
-  knowledge_status: ['knowledge.list', 'knowledge.proposals', 'knowledge.upkeep'], // the knowledge folder and proposals table
-  topic_save: ['knowledge.save'], // writes the topic's pack.md
-  topic_remove: ['knowledge.remove'], // removes the topic folder
+  knowledge_read: ['knowledge.list', 'knowledge.proposals', 'knowledge.upkeep'], // the knowledge folder and proposals table
+  knowledge: ['knowledge.save', 'knowledge.remove'], // writes the pack's pack.md, removes the pack folder
   git_status: ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests'], // git itself
   git_tidy: ['git.commit', 'git.remove'], // git and the project's copies
   tests_run: ['pipeline.baseline', 'pipeline.tests'], // runs the check and records it
   worker_read: ['pipeline.runs'], // the worker's own session transcript
-  project_setup: ['roadmap.setup'], // the set-up items over the settings procedures
+  project: ['roadmap.setup'], // the set-up items over the settings procedures
 };
 
 /**
@@ -68,7 +66,7 @@ const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
  * below does not call. Like the lists above, it only ever shrinks: a key some call does send fails here.
  */
 const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
-  'pipeline.resolve#of=gate': 'An owner gate waits on the owner\'s own approval: Lead approving it would void the gate. Lead settles failures (failure_settle).',
+  'pipeline.resolve#of=gate': 'An owner gate waits on the owner\'s own approval: Lead approving it would void the gate. Lead settles failures (slice_run settle).',
   'pipeline.resolve#of=gate.sliceId': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.approve': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.note': 'The owner\'s gate approval, above.',
@@ -79,33 +77,33 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'chat.send#kind=steer.attachments': 'Attachments are files uploaded from the owner\'s browser; agents name files by path.',
   'global.subscriptions.change#op=add.launch': 'A launch command, args and env run a program on the owner\'s host: only the owner sets one.',
   'global.subscriptions.change#op=edit.launch': 'A launch command, args and env run a program on the owner\'s host: only the owner sets one.',
-  'global.workflows.change#op=reset.projectId': 'A project override is reset by removing it: workflow_remove with projectScoped, which the owner approves.',
-  'chat.list#folder': 'The chat rail\'s own folder filter: chat_manage list answers every chat.',
-  'chat.list#before': 'The chat rail\'s lazy paging: chat_manage list answers every chat.',
-  'chat.list#limit': 'The chat rail\'s lazy paging: chat_manage list answers every chat.',
-  'chat.transcript#before': 'The chat window\'s lazy scroll: chat_manage read answers the latest page, chat_history searches the rest.',
-  'chat.transcript#after': 'The chat window\'s lazy scroll: chat_manage read answers the latest page, chat_history searches the rest.',
+  'global.workflows.change#op=reset.projectId': 'A project override is reset by removing it: workflow remove with projectScoped, which the owner approves.',
+  'chat.list#folder': 'The chat rail\'s own folder filter: chat list answers every chat.',
+  'chat.list#before': 'The chat rail\'s lazy paging: chat list answers every chat.',
+  'chat.list#limit': 'The chat rail\'s lazy paging: chat list answers every chat.',
+  'chat.transcript#before': 'The chat window\'s lazy scroll: chat read answers the latest page, chat_history searches the rest.',
+  'chat.transcript#after': 'The chat window\'s lazy scroll: chat read answers the latest page, chat_history searches the rest.',
   'chat.transcript#around': 'The chat window\'s jump to a search hit: chat_history searches transcripts itself.',
-  'chat.transcript#limit': 'The chat window\'s lazy scroll: chat_manage read answers the latest page, chat_history searches the rest.',
-  'roadmap.item#target=milestone': 'roadmap_item reads a milestone straight from project.db, with its slices and decisions besides its plan.',
-  'roadmap.item#target=milestone.milestoneId': 'roadmap_item reads a milestone straight from project.db, above.',
-  'pipeline.slice#before': 'The slice panel\'s lazy scroll of its events: roadmap_item reads the newest window.',
-  'pipeline.slice#limit': 'The slice panel\'s lazy scroll of its events: roadmap_item reads the newest window.',
+  'chat.transcript#limit': 'The chat window\'s lazy scroll: chat read answers the latest page, chat_history searches the rest.',
+  'roadmap.item#target=milestone': 'roadmap milestone reads a milestone straight from project.db, with its slices and decisions besides its plan.',
+  'roadmap.item#target=milestone.milestoneId': 'roadmap milestone reads a milestone straight from project.db, above.',
+  'pipeline.slice#before': 'The slice panel\'s lazy scroll of its events: roadmap slice reads the newest window.',
+  'pipeline.slice#limit': 'The slice panel\'s lazy scroll of its events: roadmap slice reads the newest window.',
 };
 
 /** Branches and fields the owner's window sends and no Lead tool can yet: real field-level parity gaps, each to be closed and removed. */
 const FIELD_GAPS: Readonly<Record<string, string>> = {
   'pipeline.retry#target=land': 'Retrying a run\'s landing on main.',
   'pipeline.retry#target=land.runId': 'Retrying a run\'s landing on main.',
-  'pipeline.stop#target=run': 'Stopping a whole run by its id (slice_stop stops a slice, worker_stop one worker).',
+  'pipeline.stop#target=run': 'Stopping a whole run by its id (slice_run stop stops a slice, workers stop one worker).',
   'pipeline.stop#target=run.runId': 'Stopping a whole run by its id.',
   'pipeline.stop#target=run.actor': 'Stopping a whole run by its id.',
-  'preview.control#action=start.adapter': 'product_run starts with the adapter last used; the window can pick another.',
-  'preview.control#action=restart.adapter': 'product_run restarts with the adapter last used; the window can pick another.',
-  'release.decide#note': 'release_go\'s card carries no note for the release.',
+  'preview.control#action=start.adapter': 'preview start uses the adapter last used; the window can pick another.',
+  'preview.control#action=restart.adapter': 'preview restart uses the adapter last used; the window can pick another.',
+  'release.decide#note': 'milestone release\'s go card carries no note for the release.',
   'release.settings#op=get': 'Reading the project\'s release settings (release_by_itself, merge_pull_requests).',
   'global.subscriptions.registry#refresh': 'ai_tools reads the cached presets and registry; the window can refetch them.',
-  'chat.list#includeDone': 'chat_manage list leaves out chats marked done.',
+  'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
   'chat.end#how=delete': 'Deleting chats.',
@@ -114,20 +112,10 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
 const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
-  roadmap_status: ['release.list'],
-  roadmap_item: ['pipeline.runs'],
+  roadmap: ['release.list', 'pipeline.runs'],
   efficiency_report: ['efficiency.runMeasures', 'efficiency.stepRankings'], // efficiency.report reads the rankings itself
   relay_health: ['health.get', 'health.act', 'health.logs'],
 };
-
-/**
- * Mappings M6/16f retires: `topic_write`, merged into `topic_save`. It is not run here, so removing it from the registry
- * needs no change below; once removed, its entry here maps nothing and is deleted.
- */
-const RETIRING: Readonly<Record<string, readonly string[]>> = {
-  topic_write: ['knowledge.save'],
-};
-const retiring = (tool: string, rpc: string): boolean => RETIRING[tool]?.includes(rpc) === true;
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
 const M2 = '00000000-0000-4000-8000-0000000000a2';
@@ -237,7 +225,9 @@ function leadParity() {
 
 type Parity = ReturnType<typeof leadParity>;
 interface Plan {
-  /** The calls that reach each mapped RPC, run in turn, given the project as the tools before left it. */
+  /** The tool the step calls. */
+  readonly tool: string;
+  /** The calls that reach each mapped RPC, run in turn, given the project as the steps before left it. */
   readonly calls: (parity: Parity) => readonly Readonly<Record<string, unknown>>[];
   /** For a tool working directly: what it really answered or changed, given each call's answer. */
   readonly proves?: (answers: readonly unknown[], parity: Parity) => void | Promise<void>;
@@ -245,103 +235,130 @@ interface Plan {
 
 const one = (args: Readonly<Record<string, unknown>> = {}) => () => [args];
 const count = (parity: Parity, sql: string, ...params: string[]): number => (parity.conn.prepare(sql).get(...params) as { n: number }).n;
+/** Each call of `args` as `action`'s. */
+const acts = (action: string, ...args: readonly Readonly<Record<string, unknown>>[]) => args.map((given) => ({ action, ...given }));
 
-/** Every mapped Lead tool, run in this order (topics are made before they are read and removed last). */
-const PLAN: Readonly<Record<string, Plan>> = {
-  topic_save: {
-    calls: () => [{ title: 'Parity' }, { topic: 'parity', file: 'rules.md', text: '# Rules' }],
+/** Every mapped Lead tool, run in this order (packs are made before they are read and removed last); a tool may take several steps. */
+const PLAN: readonly Plan[] = [
+  {
+    tool: 'knowledge',
+    calls: () => acts('save_pack', { title: 'Parity' }, { pack: 'parity', file: 'rules.md', content: '# Rules' }),
     proves: (_, p) => expect([existsSync(join(p.knowledgeDir, 'parity', 'pack.md')), readFileSync(join(p.knowledgeDir, 'parity', 'rules.md'), 'utf8')]).toEqual([true, '# Rules']),
   },
-  knowledge_get: { calls: () => [{ pack: 'parity' }, { pack: 'parity', file: 'rules.md' }] },
-  knowledge_status: {
-    calls: () => [{}, { refresh: 'all' }],
-    proves: ([status, refresh]) => expect([(status as { topics: { topic: string; standing: string }[] }).topics.map((t) => [t.topic, t.standing]), (refresh as { refresh: unknown }).refresh])
+  {
+    tool: 'knowledge_read',
+    calls: () => [...acts('pack', { pack: 'parity' }, { pack: 'parity', file: 'rules.md' }), ...acts('status', {}, { refresh: 'all' })],
+    proves: ([, , status, refresh]) => expect([(status as { topics: { topic: string; standing: string }[] }).topics.map((t) => [t.topic, t.standing]), (refresh as { refresh: unknown }).refresh])
       .toEqual([[['parity', 'unverified']], { packs: ['parity'], models: [SLOT] }]),
   },
-  topic_remove: { calls: one({ topics: ['parity'] }), proves: (_, p) => expect(existsSync(join(p.knowledgeDir, 'parity'))).toBe(false) },
-  milestone_remove: { calls: one({ milestoneId: M2 }), proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM milestones WHERE id = ?', M2)).toBe(0) },
-  chat_history: { calls: () => [{}, { query: 'milestone' }], proves: ([transcript]) => expect(JSON.stringify(transcript)).toContain('Remove milestone') },
-  roadmap_status: { calls: one(), proves: ([plan]) => expect((plan as { milestones: { code: string }[] }).milestones.map((m) => m.code)).toEqual(['M1']) },
-  roadmap_item: { calls: one({ target: 'slice', sliceId: S1 }) },
-  slice_save: {
-    calls: one({ title: 'Follow-up', plan: '## Outcome\nDone.\nSimpler because: reuses a path.\n## Acceptance\n- [ ] Done (proof: tests | id: done)', milestoneId: M1 }),
+  { tool: 'knowledge', calls: one({ action: 'remove_packs', packs: ['parity'] }), proves: (_, p) => expect(existsSync(join(p.knowledgeDir, 'parity'))).toBe(false) },
+  { tool: 'milestone', calls: one({ action: 'remove', milestoneId: M2 }), proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM milestones WHERE id = ?', M2)).toBe(0) },
+  { tool: 'chat_history', calls: () => [{}, { query: 'milestone' }], proves: ([transcript]) => expect(JSON.stringify(transcript)).toContain('Remove milestone') },
+  {
+    tool: 'roadmap', calls: () => [{ action: 'status' }, { action: 'slice', sliceId: S1 }],
+    proves: ([plan]) => expect((plan as { milestones: { code: string }[] }).milestones.map((m) => m.code)).toEqual(['M1']),
+  },
+  {
+    tool: 'slice',
+    calls: () => [
+      { action: 'save', title: 'Follow-up', plan: '## Outcome\nDone.\nSimpler because: reuses a path.\n## Acceptance\n- [ ] Done (proof: tests | id: done)', milestoneId: M1 },
+      { action: 'remove', sliceId: S2 },
+    ],
     proves: (_, p) => expect(count(p, "SELECT count(*) AS n FROM slices WHERE title = 'Follow-up' AND milestone_id = ?", M1)).toBe(1),
   },
-  slice_remove: { calls: one({ sliceId: S2 }) },
-  slice_build: { calls: () => [{ sliceId: S1 }, { sliceId: S1, whenReady: true }, { milestoneId: M1 }, { whenReady: true }] },
-  try_again: { calls: () => [{ sliceId: S1 }, { milestoneId: M1 }] },
-  slice_mark: { calls: one({ sliceId: S1, as: 'not_done', reason: 'Wrong plan' }) },
+  {
+    tool: 'slice_run',
+    calls: () => [
+      ...acts('build', { sliceId: S1 }, { sliceId: S1, whenReady: true }, { milestoneId: M1 }, { whenReady: true }),
+      ...acts('retry', { sliceId: S1 }, { milestoneId: M1 }), { action: 'put_back', sliceId: S1, reason: 'Wrong plan' },
+    ],
+  },
   // the pipeline procedures answer without changing anything here: S1 is queued as a build leaves it, so stopping it
   // takes it out of the queue, and is put back as that would
-  slice_stop: {
-    calls: (p) => (p.conn.prepare("UPDATE slices SET state = 'queued' WHERE id = ?").run(S1), [{ sliceId: S1 }]),
+  {
+    tool: 'slice_run',
+    calls: (p) => (p.conn.prepare("UPDATE slices SET state = 'queued' WHERE id = ?").run(S1), [{ action: 'stop', sliceId: S1 }]),
     proves: (_, p) => void p.conn.prepare("UPDATE slices SET state = 'planned' WHERE id = ?").run(S1),
   },
-  slice_revert: { calls: one({ sliceId: S1 }) },
-  failure_settle: { calls: one({ action: 'switch', sliceId: S1 }) },
-  release_go: { calls: one({ milestoneId: M1 }) },
-  tests_run: { calls: one(), proves: ([run]) => expect((run as { results: { passed: boolean }[] }).results.map((r) => r.passed)).toEqual([true]) },
-  project_setup: {
-    calls: () => [{ do: 'list' }, { do: 'fix', id: 'rules', value: '- Be plain' }, { do: 'hide', id: 'release' }],
+  { tool: 'slice_run', calls: () => [{ action: 'revert', sliceId: S1 }, { action: 'settle', decision: 'switch', sliceId: S1 }] },
+  { tool: 'milestone', calls: one({ action: 'release', milestoneId: M1 }) },
+  { tool: 'tests_run', calls: one(), proves: ([run]) => expect((run as { results: { passed: boolean }[] }).results.map((r) => r.passed)).toEqual([true]) },
+  {
+    tool: 'project',
+    calls: () => acts('setup', { setup: 'list' }, { setup: 'fix', setupItemId: 'rules', value: '- Be plain' }, { setup: 'hide', setupItemId: 'release' }),
     proves: (answers) => {
       const items = (answers.at(-1) as { items: { id: string; done: boolean; state: string | null }[] }).items;
       expect(['check', 'rules', 'release'].map((id) => items.find((item) => item.id === id))).toMatchObject([{ done: true }, { done: true }, { state: 'hidden' }]);
     },
   },
-  house_rules: {
-    calls: () => [{ scope: 'project' }, { scope: 'project', note: 'Keep it small' }],
+  {
+    tool: 'project',
+    calls: () => acts('house_rules', { scope: 'project' }, { scope: 'project', note: 'Keep it small' }),
     proves: (answers, p) => expect([answers, count(p, "SELECT count(*) AS n FROM project_settings WHERE house_rules = ?", '- Be plain\n- Keep it small\n')])
       .toEqual([[{ scope: 'project', content: '- Be plain' }, { scope: 'project', content: '- Be plain\n- Keep it small\n' }], 1]),
   },
-  release_recipe_save: { calls: one({ how: 'tag' }) },
-  project_setting_set: {
+  { tool: 'recipe', calls: () => [{ action: 'release', how: 'tag' }, { action: 'run', start: 'npm start' }] },
+  {
+    tool: 'project',
     calls: () => Object.entries({
       notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'midnight', highlight: 'teal', 'notifyEvents.failures': 'off',
       leadDefault: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2',
-    }).map(([setting, value]) => ({ setting, value })),
+    }).map(([setting, value]) => ({ action: 'set_setting', setting, value })),
   },
-  product_run: {
-    calls: () => [{ do: 'status' }, { do: 'start', target: 'main' }, { do: 'restart', target: 'main' }, { do: 'refresh' }, { do: 'stop' }, { do: 'pin' }],
-  },
-  product_services: { calls: () => [{ do: 'log', name: 'web' }, { do: 'restart', name: 'web' }] },
-  preview_status: { calls: one() },
-  preview_logs: { calls: one({ lines: 5 }) },
-  product_backup: { calls: one({ do: 'now' }) },
-  backup_restore: { calls: one({ backup: 'b1' }) },
-  run_recipe_save: { calls: one({ start: 'npm start' }) },
-  ai_tools: { calls: () => [{}, { include: ['presets', 'registry', 'settings'] }], proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([FEATURE]) },
-  agent_read: {
-    calls: () => [{}, { name: 'coder' }],
-    proves: ([all, coder]) => expect([all, coder]).toEqual([{ agents: [{ name: 'Coder', role: 'coder', custom: false }, { name: 'Helper', role: 'helper', custom: true }] }, CODER]),
-  },
-  agent_save: { calls: one({ name: 'Coder', instructions: 'Code well.' }) },
-  agent_remove: { calls: one({ agents: ['Helper'] }) },
-  agent_reset: { calls: one({ name: 'Coder' }) },
-  workflow_save: { calls: () => [{ workflow: CUSTOM }, { workflow: CUSTOM, projectScoped: true }, { reset: 'feature' }] },
-  workflow_remove: { calls: () => [{ slug: 'custom' }, { slug: 'custom', projectScoped: true }] },
-  subscription_change: {
+  {
+    tool: 'preview',
     calls: () => [
-      { do: 'add', id: 'work', label: 'Work', providerKey: 'claude' }, { do: 'edit', id: 'work', label: 'Job', providerKey: 'claude' },
-      { do: 'refresh_usage', id: 'work', force: true }, { do: 'check_updates', id: 'work' }, { do: 'update', id: 'work', targetVersion: '2.0.0' },
-      { do: 'carry_on', id: 'work' }, { do: 'remove', id: 'work' }, { do: 'sign_in', id: 'claude', methodId: 'oauth' },
+      ...acts('start', { target: 'main' }), ...acts('restart', { target: 'main' }), ...acts('refresh', {}), ...acts('stop', {}), ...acts('pin', {}),
+      { action: 'restart_service', service: 'web' }, { action: 'backup' }, { action: 'restore', backupId: 'b1' },
     ],
   },
-  subscription_probe: { calls: one({ id: 'claude', force: true }) },
-  project_remove: { calls: one({ work: 'later', data: 'keep' }) },
-  git_status: { calls: one(), proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },
-  git_tidy: { calls: one({ do: 'drop_stash', stash: 'stash@{0}' }), proves: (_, p) => expect(sh(p.repo, 'stash', 'list')).toBe('') },
-  relay_health: { calls: one() },
-  efficiency_report: {
+  { tool: 'preview_read', calls: () => [{ action: 'status' }, { action: 'logs', lines: 5 }, { action: 'logs', service: 'web' }] },
+  {
+    tool: 'ai_tools',
+    calls: () => [{}, { include: ['presets', 'registry', 'settings'] }, { include: ['agents'] }, { agentName: 'coder' }],
+    proves: ([tools, , all, coder]) => expect([(tools as { workflows: unknown }).workflows, all, (coder as { agent: unknown }).agent])
+      .toEqual([[FEATURE], { agents: [{ name: 'Coder', role: 'coder', custom: false }, { name: 'Helper', role: 'helper', custom: true }] }, CODER]),
+  },
+  { tool: 'agent', calls: () => [{ action: 'save', name: 'Coder', instructions: 'Code well.' }, { action: 'remove', names: ['Helper'] }, { action: 'reset', name: 'Coder' }] },
+  {
+    tool: 'workflow',
+    calls: () => [
+      ...acts('save', { workflow: CUSTOM }, { workflow: CUSTOM, projectScoped: true }), { action: 'reset', slug: 'feature' },
+      ...acts('remove', { slug: 'custom' }, { slug: 'custom', projectScoped: true }),
+    ],
+  },
+  {
+    tool: 'subscription',
+    calls: () => [
+      { action: 'add', subscriptionId: 'work', label: 'Work', providerKey: 'claude' }, { action: 'edit', subscriptionId: 'work', label: 'Job', providerKey: 'claude' },
+      { action: 'refresh_usage', subscriptionId: 'work', force: true }, { action: 'check_updates', subscriptionId: 'work' },
+      { action: 'update', subscriptionId: 'work', targetVersion: '2.0.0' }, { action: 'carry_on', subscriptionId: 'work' }, { action: 'remove', subscriptionId: 'work' },
+      { action: 'sign_in', subscriptionId: 'claude', methodId: 'oauth' }, { action: 'probe', subscriptionId: 'claude', force: true },
+    ],
+  },
+  { tool: 'project', calls: one({ action: 'remove', work: 'later', data: 'keep' }) },
+  { tool: 'git_status', calls: one(), proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },
+  { tool: 'git_tidy', calls: one({ action: 'drop_stash', stash: 'stash@{0}' }), proves: (_, p) => expect(sh(p.repo, 'stash', 'list')).toBe('') },
+  { tool: 'relay_health', calls: one() },
+  {
+    tool: 'efficiency_report',
     calls: () => [{}, { workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', sliceKind: 'docs', since: 0, until: 42, includeSuggestions: false }],
   },
-  worker_read: { calls: one({ dispatchId: DISPATCH }), proves: ([worker]) => expect(worker).toMatchObject({ dispatchId: DISPATCH, state: 'running' }) },
-  chat_manage: { calls: () => [{ do: 'list' }, { do: 'read', chats: [LEAD] }, { do: 'send', chats: [LEAD], text: 'Go on' }, { do: 'steer', chats: [LEAD], text: 'Hi' }, { do: 'stop', chats: [LEAD] }] },
-  needs_dismiss: { calls: one({ chat: LEAD }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
-};
+  { tool: 'worker_read', calls: one({ dispatchId: DISPATCH }), proves: ([worker]) => expect(worker).toMatchObject({ dispatchId: DISPATCH, state: 'running' }) },
+  {
+    tool: 'chat',
+    calls: () => [{ action: 'list' }, ...acts('read', { chatIds: [LEAD] }), ...acts('send', { chatIds: [LEAD], text: 'Go on' }), ...acts('steer', { chatIds: [LEAD], text: 'Hi' }), ...acts('stop', { chatIds: [LEAD] })],
+  },
+  { tool: 'chat', calls: one({ action: 'dismiss_need', chatIds: [LEAD] }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
+];
+
+/** Whether a call of `tool` with `args` only puts a card to the owner, whose click runs it. */
+const isCard = (tool: string, args: Readonly<Record<string, unknown>>): boolean =>
+  TOOL_REGISTRY[tool]?.approval === 'owner' || TOOL_REGISTRY[tool]?.actions?.[String(args.action)]?.approval === 'owner';
 
 /** A run of Lead's with a worker of Lead's still running in it, and a stash in the repository. */
 async function made(parity: Parity): Promise<void> {
-  const { runId } = (await parity.call('run_create', { objective: 'Parity' })) as { runId: string };
+  const { runId } = (await parity.call('workers', { action: 'create_run', objective: 'Parity' })) as { runId: string };
   parity.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, effort, state, created_at, updated_at, last_heartbeat_at)
       VALUES ('${DISPATCH}', '${runId}', 'task', 'agent', 'coder', 1, 'claude', 'opus', NULL, 'running', 1, 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, parent_session_id, state, created_at, updated_at)
@@ -388,45 +405,50 @@ function surface(rpc: Rpc, value?: Readonly<Record<string, unknown>>): string[] 
   });
 }
 
+/** How the note of what ran names an approved card of `tool` called with `args`. */
+const ranAs = (tool: string, args: Readonly<Record<string, unknown>>): string => (args.action === undefined ? tool : `${tool} ${String(args.action)}`);
+
+/** The RPCs `calls` reached that count for `tool`: every RPC is asked what its catalog takes, and a read of one that also writes does not count for a tool that changes. */
+function countedFor(tool: string, calls: readonly { name: string; input?: unknown }[]): string[] {
+  for (const call of calls) if ('input' in call && Object.hasOwn(RPC_CATALOG, call.name)) RPC_CATALOG[call.name as keyof typeof RPC_CATALOG].input.parse(call.input);
+  const changes = TOOL_REGISTRY[tool]?.annotations.readOnlyHint === false;
+  return calls.filter(({ input }) => !changes || !READS.has(String((input as { op?: unknown } | undefined)?.op))).map(({ name }) => name);
+}
+
 /** Runs every planned call (approving each card) and its proof; answers the RPCs each tool was seen reaching. */
 async function runPlan(parity: Parity): Promise<Map<string, Set<string>>> {
   const seen = new Map<string, Set<string>>();
-  for (const [tool, plan] of Object.entries(PLAN)) {
+  for (const { tool, calls, proves } of PLAN) {
     const answers: unknown[] = [];
     const from = reached.length;
-    for (const args of plan.calls(parity)) {
+    for (const args of calls(parity)) {
       answers.push(await parity.call(tool, args));
       // an owner's card only asks: the owner's approval runs it, once
-      if (TOOL_REGISTRY[tool]?.approval !== 'owner') continue;
+      if (!isCard(tool, args)) continue;
       const ran = (await parity.executeApproval()).note;
-      expect([ran.includes(`- ${tool}: `), ran.includes('failed')]).toEqual([true, false]);
+      expect([ran.includes(`- ${ranAs(tool, args)}: `), ran.includes('failed')]).toEqual([true, false]);
     }
-    const calls = reached.slice(from);
-    // every RPC is asked what its catalog takes; a read of one that also writes does not count for a tool that changes
-    for (const call of calls) if ('input' in call && Object.hasOwn(RPC_CATALOG, call.name)) RPC_CATALOG[call.name as keyof typeof RPC_CATALOG].input.parse(call.input);
-    const changes = TOOL_REGISTRY[tool]?.annotations.readOnlyHint === false;
-    seen.set(tool, new Set(calls.filter(({ input }) => !changes || !READS.has(String((input as { op?: unknown } | undefined)?.op))).map(({ name }) => name)));
-    await plan.proves?.(answers, parity);
+    seen.set(tool, new Set([...(seen.get(tool) ?? []), ...countedFor(tool, reached.slice(from))]));
+    await proves?.(answers, parity);
   }
   return seen;
 }
 
 test('every mapped Lead tool, run as Lead runs it, reaches each RPC it maps on a real boundary, and every op branch and key field of it, or names why not', async () => {
-  const mapped = Object.entries(TOOL_REGISTRY)
-    .filter(([name, tool]) => tool.audiences.includes('lead') && tool.rpc.some((rpc) => !retiring(name, rpc))).map(([name]) => name);
-  expect(Object.keys(PLAN).sort()).toEqual([...mapped].sort());
+  const mapped = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('lead') && tool.rpc.length > 0).map(([name]) => name);
+  expect([...new Set(PLAN.map((step) => step.tool))].sort()).toEqual([...mapped].sort());
   const parity = leadParity();
   const from = reached.length;
   await made(parity);
   const seen = await runPlan(parity);
 
   const listed = new Set([...pairs(DIRECT_BY_DESIGN), ...pairs(KNOWN_PARITY_GAPS)]);
-  const mappedPairs = mapped.flatMap((tool) => (TOOL_REGISTRY[tool]?.rpc ?? []).filter((rpc) => !retiring(tool, rpc)).map((rpc) => ({ pair: `${tool} → ${rpc}`, hit: seen.get(tool)?.has(rpc) === true })));
+  const mappedPairs = mapped.flatMap((tool) => (TOOL_REGISTRY[tool]?.rpc ?? []).map((rpc) => ({ pair: `${tool} → ${rpc}`, hit: seen.get(tool)?.has(rpc) === true })));
   expect({
     unreached: mappedPairs.filter(({ pair, hit }) => !hit && !listed.has(pair)).map(({ pair }) => pair),
     reachedButListed: mappedPairs.filter(({ pair, hit }) => hit && listed.has(pair)).map(({ pair }) => pair),
     namedButNotMapped: [...listed].filter((pair) => !mappedPairs.some((each) => each.pair === pair)),
-    directWithoutProof: Object.keys(DIRECT_BY_DESIGN).filter((tool) => PLAN[tool]?.proves === undefined),
+    directWithoutProof: Object.keys(DIRECT_BY_DESIGN).filter((tool) => !PLAN.some((step) => step.tool === tool && step.proves !== undefined)),
   }).toEqual({ unreached: [], reachedButListed: [], namedButNotMapped: [], directWithoutProof: [] });
 
   // Field and op parity: of each RPC a Lead tool reaches on a boundary, every branch and key field the window can send,
@@ -504,7 +526,7 @@ test('a worker reports, asks and ticks its tasks, and a finished run\'s copies a
   await made(parity);
   const build = sliceRun(parity)(BUILD);
   const runId = (row(parity, 'SELECT run_id AS runId FROM step_dispatches WHERE id = ?', DISPATCH) as { runId: string }).runId;
-  const { taskId } = (await parity.call('task_create', { runId, title: 'Code it', spec: 'Do.' })) as { taskId: string };
+  const { taskId } = (await parity.call('workers', { action: 'create_task', runId, title: 'Code it', spec: 'Do.' })) as { taskId: string };
   parity.conn.prepare("UPDATE step_dispatches SET step_name = ? WHERE id = ?").run(taskId, DISPATCH);
   parity.conn.prepare("UPDATE runs SET pipeline_json = json_set(pipeline_json, '$.tasks[0].state', 'running', '$.tasks[0].dispatchId', ?) WHERE id = ?").run(DISPATCH, runId);
   const worker = parity.server.grant({ role: 'worker', sessionId: WORKER, dispatchId: DISPATCH as never });
@@ -520,7 +542,7 @@ test('a worker reports, asks and ticks its tasks, and a finished run\'s copies a
   expect(await call('report_done', { outcome: 'succeeded', summary: 'Coded.', doesNow: 'It codes.' })).toMatchObject({ ok: true });
   // a second report is refused; the run then finishes with its copies removed
   expect(await call('report_done', { outcome: 'failed', summary: 'Again' })).toMatchObject({ ok: false });
-  await parity.call('run_finish', { runId, outcome: 'completed' });
+  await parity.call('workers', { action: 'finish_run', runId, outcome: 'completed' });
 
   expect({
     checklist: parity.conn.prepare('SELECT position, done FROM slice_checklist WHERE slice_id = ? ORDER BY position').all(S1),
@@ -544,8 +566,8 @@ test('large agent mail bodies (> 3 KB) are stored in BlobStore with body_hash an
   const largeBody = `Start\n${'a'.repeat(3500)}\nEnd`;
   const smallBody = 'Short status update';
 
-  expect(await parity.server.call(worker, 'send', { to: 'coordinator', subject: 'Large report', body: largeBody })).toMatchObject({ ok: true });
-  expect(await parity.server.call(worker, 'send', { to: 'coordinator', subject: 'Small note', body: smallBody })).toMatchObject({ ok: true });
+  expect(await parity.server.call(worker, 'mail', { action: 'send', to: 'coordinator', subject: 'Large report', body: largeBody })).toMatchObject({ ok: true });
+  expect(await parity.server.call(worker, 'mail', { action: 'send', to: 'coordinator', subject: 'Small note', body: smallBody })).toMatchObject({ ok: true });
 
   const rows = parity.conn.prepare('SELECT body, body_hash AS bodyHash FROM agent_mail WHERE recipient_session_id = ? ORDER BY id').all(LEAD) as { body: string; bodyHash: string | null }[];
   expect(rows).toHaveLength(2);

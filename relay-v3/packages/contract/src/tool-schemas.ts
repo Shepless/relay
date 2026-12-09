@@ -1,8 +1,8 @@
 /**
  * Every MCP tool's JSON Schema, as `tools/list` publishes it to runners, and the one check of a call's arguments
- * against it: the schema a runner reads is the schema a call is held to, so the two never drift. Tools a v3 handler
- * serves are written to that handler's arguments; the rest carry v2's arguments (the parity source), with v3's id
- * names (`sliceId`, `milestoneId`).
+ * against it: the schema a runner reads is the schema a call is held to, so the two never drift. A tool of several
+ * actions takes the one it does as `action`, and every id as `<thing>Id`; pure reads are tools of their own, apart
+ * from the tools that change things, so a runner may make read calls side by side.
  */
 import { LIFECYCLE_STATES } from './lifecycle';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
@@ -66,12 +66,43 @@ const tool = (title: string, description: string, required: Fields = {}, optiona
   title, description, inputSchema: { ...obj(required, optional), ...(oneOf === undefined ? {} : { oneOf }) },
 });
 
+/** What one action of a tool does, the fields it must be given (`needs`) and those it may be (`takes`). */
+interface Action {
+  readonly does: string;
+  readonly needs?: readonly string[];
+  readonly takes?: readonly string[];
+}
+
+/** A tool of several actions: every field any of them uses, and each action by its name. */
+interface ActionSet {
+  readonly fields: Fields;
+  readonly actions: Readonly<Record<string, Action>>;
+}
+
+/**
+ * The input schema of `set`'s `allowed` actions: the `action` it is called with (each named with what it needs and
+ * does), then only the fields those actions use; one `oneOf` alternative per action holds a call to that action's needs.
+ */
+function actionsSchema({ fields, actions }: ActionSet, allowed: readonly string[]): ObjectSchema {
+  const chosen = allowed.map((name) => ({ name, does: actions[name]?.does ?? '', needs: actions[name]?.needs ?? [], takes: actions[name]?.takes ?? [] }));
+  const used = new Set(chosen.flatMap(({ needs, takes }) => [...needs, ...takes]));
+  const withNeeds = (needs: readonly string[]): string => (needs.length === 0 ? '' : ` with ${needs.join(', ')}`);
+  const action = choice(allowed, `What to do. ${chosen.map(({ name, does, needs }) => `"${name}"${withNeeds(needs)}: ${does}`).join(' ')}`);
+  const shown = Object.fromEntries(Object.entries(fields).filter(([name]) => used.has(name)));
+  const oneOf = chosen.map(({ name, needs }): JsonSchema => ({
+    type: 'object', description: `action "${name}"${withNeeds(needs)}`,
+    properties: { action: choice([name], `The action ${name}.`) }, required: ['action', ...needs],
+  }));
+  return { ...obj({ action }, shown), oneOf };
+}
+
+const actionTool = (title: string, description: string, set: ActionSet): ToolSchema =>
+  ({ title, description, inputSchema: actionsSchema(set, Object.keys(set.actions)) });
+
 const sliceId = text('The slice id.');
 const milestoneId = text('The milestone id.');
 const runId = text('The run id.');
 const dispatchId = text('The dispatch id.');
-const sliceOrMilestone = { sliceId, milestoneId };
-const ONE_TARGET = exactlyOne('sliceId', 'milestoneId');
 const choiceLabel = str('One choice, as a plain string (never an object).');
 const upload: JsonSchema = { description: 'Let the owner attach files to the answer.', ...obj({}, {
   hint: str('A short plain hint saying which files the owner may attach.'),
@@ -111,7 +142,6 @@ const workflow: JsonSchema = { description: 'The whole workflow saved, every ste
   kind: choice(WORKFLOW_KINDS, 'What the workflow is for.'), usesWorktree: bool('Whether it builds in its own git worktree.'),
   onFailure: choice(FAILURE_POLICIES, 'What happens when a step fails for good.'), steps: { ...list(workflowStep, 'Every step, in order.'), minItems: 1 },
 }) };
-const projectScoped = bool('This project\'s override, not the host\'s own workflow.');
 /** How a subscription's tool is started: run without a shell, and refused shell syntax all the same. */
 const launch: JsonSchema = { description: 'How its tool is started ("add" and "edit"): a custom ACP tool, or a binary already installed.', ...obj({
   command: text('The command run, without a shell.'),
@@ -120,7 +150,7 @@ const launch: JsonSchema = { description: 'How its tool is started ("add" and "e
   env: { type: 'object', description: 'Environment variables it is started with, each a string (default none).' },
 }) };
 
-/** The project's own settings, then the host's: the names `project_setting_set` takes. */
+/** The project's own settings, then the host's: the names `project` `set_setting` takes. */
 const PROJECT_SETTINGS = [
   'check_command', 'release_by_itself', 'merge_pull_requests', 'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days',
   'inline_payload_max_bytes', 'theme', 'highlight', 'notify', 'spillWatermarkPercent', 'leadDefault', 'governorReservedCores',
@@ -128,10 +158,13 @@ const PROJECT_SETTINGS = [
   'notifyEvents.releaseReady', 'notifyEvents.milestoneReleased', 'notifyEvents.sliceCompleted', 'notifyEvents.updateAvailable',
   'notifyEvents.previewFailed', 'notifyEvents.leadReplied',
 ];
+/** What `project` `setup` does to the project's set-up items. */
+const SETUP_ACTS = ['list', 'fix', 'note', 'not_now', 'hide', 'forget'];
 
-/** slice_save's description carries the canonical plan template, so a plan is written right the first time. */
-const SLICE_SAVE_DESCRIPTION = [
-  'Add a slice to a milestone, or change one by its id. Plan format (use "- [ ] " checkboxes, not plain bullets or numbers):',
+/** The `slice` tool's description carries the canonical plan template, so a plan is written right the first time. */
+const SLICE_DESCRIPTION = [
+  'Plan the roadmap\'s slices: save one (add it to a milestone, or change a planned one by sliceId), ask the owner to remove one, or move one. '
+    + 'Plan format (use "- [ ] " checkboxes, not plain bullets or numbers):',
   '## Outcome',
   '<what changes and why>',
   'Simpler because: <what this removes, reuses or replaces>',
@@ -141,35 +174,279 @@ const SLICE_SAVE_DESCRIPTION = [
   '- [ ] <task>',
 ].join('\n');
 
+/**
+ * Every tool of several actions, by its name. An action a role is not given is left out of the schema that role is
+ * shown (`roleSchema` in tools.ts), with the fields only it uses.
+ */
+const ACTION_SETS = {
+  roadmap: {
+    fields: {
+      milestoneId: text('The milestone: only it ("status"), or the one read in full ("milestone").'), sliceId: text('The slice read in full ("slice").'),
+      state: choice(LIFECYCLE_STATES, 'Only slices in this state ("status").'), includeShipped: bool('Also the milestones already released ("status").'),
+    },
+    actions: {
+      status: { does: 'Every unreleased milestone and its slices, each with where it stands and its outcome line.', takes: ['milestoneId', 'state', 'includeShipped'] },
+      slice: { does: 'One slice in full: its plan and where it stands.', needs: ['sliceId'] },
+      milestone: { does: 'One milestone in full: its code, purpose, status, slices and decisions.', needs: ['milestoneId'] },
+    },
+  },
+  milestone: {
+    fields: {
+      milestoneId, title: text('The milestone\'s title ("save").'), purpose: str('What the milestone is for, as the roadmap shows it ("save").'),
+      sentence: text('The decision, in one sentence ("decision").'), reason: text('Why it was decided ("decision").'),
+      decision: choice(['go', 'notYet', 'dismiss'], 'The release decision (default "go"): "go" asks the owner; "notYet" and "dismiss" run at once.'),
+      note: str('Why the release is put off ("notYet" only).'),
+    },
+    actions: {
+      save: { does: 'Add a milestone, or change one by milestoneId.', needs: ['title'], takes: ['milestoneId', 'purpose'] },
+      remove: { does: 'Ask the owner to remove a milestone and its planned slices.', needs: ['milestoneId'] },
+      decision: { does: 'Record a decision on a milestone.', needs: ['milestoneId', 'sentence', 'reason'] },
+      release: { does: 'Ask the owner to release a milestone, or put its release off or dismiss it.', needs: ['milestoneId'], takes: ['decision', 'note'] },
+    },
+  },
+  slice: {
+    fields: {
+      sliceId: text('The slice: the one changed ("save"; none adds one), removed or moved.'), title: text('The slice\'s title.'), plan: text('The plan, in Markdown.'),
+      kind: choice(SLICE_KINDS, 'What kind of change the slice is.'),
+      milestoneId: text('The milestone a new slice belongs to ("save"), or the one it moves to ("move").'),
+      workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
+      deps: texts('The slice ids that must be merged before this one is built.'),
+      afterSliceId: text('The slice it goes after ("move"); none puts it first.'),
+    },
+    actions: {
+      save: { does: 'Add a slice, or change a planned one.', needs: ['title', 'plan'], takes: ['sliceId', 'kind', 'milestoneId', 'workflowSlug', 'deps'] },
+      remove: { does: 'Ask the owner to remove a planned slice never run.', needs: ['sliceId'] },
+      move: { does: 'Move a planned slice to another milestone.', needs: ['sliceId', 'milestoneId'], takes: ['afterSliceId'] },
+    },
+  },
+  slice_run: {
+    fields: {
+      sliceId: text('The slice.'), milestoneId: text('The milestone.'),
+      whenReady: bool('With sliceId: queue it to start once what it depends on is merged. With neither id: build every ready slice of the project.'),
+      reason: text('Why it goes back ("put_back").'),
+      decision: choice(['switch', 'allow', 'approve', 'request_changes'],
+        '"switch" tries another model; "allow" lets one slice carry on past its failure; "approve" or "request_changes" answers one slice\'s gate.'),
+      note: str('The note sent with a gate\'s answer ("approve" or "request_changes").'),
+    },
+    actions: {
+      build: { does: 'Start building a slice (sliceId) or a milestone\'s ready slices (milestoneId); with neither, whenReady: true queues every ready slice.', takes: ['sliceId', 'milestoneId', 'whenReady'] },
+      retry: { does: 'Try a failed slice or milestone again: exactly one of sliceId or milestoneId.', takes: ['sliceId', 'milestoneId'] },
+      put_back: { does: 'Put a slice being built back to Planned.', needs: ['sliceId', 'reason'] },
+      stop: { does: 'Stop a slice being built, or take a queued one out of the queue.', needs: ['sliceId'] },
+      revert: { does: 'Revert a merged slice: adds the slice that reverts it.', needs: ['sliceId'] },
+      settle: { does: 'Ask the owner to settle a failure, or a slice waiting at a gate: exactly one of sliceId or milestoneId.', needs: ['decision'], takes: ['sliceId', 'milestoneId', 'note'] },
+    },
+  },
+  artifact: {
+    fields: {
+      path: text('The file, from the project\'s top folder; "path:line" opens it at that line.'), title: text('The report\'s or mock-up\'s title.'),
+      markdown: text('The report, in Markdown.'), html: text('The mock-up, as one HTML page.'),
+    },
+    actions: {
+      show_file: { does: 'Show the owner a file, as a line in your reply that opens it.', needs: ['path'] },
+      write_report: { does: 'Keep a written report in Relay\'s records.', needs: ['title', 'markdown'] },
+      save_design: { does: 'Keep a mock-up for the owner to look at before a build.', needs: ['title', 'html'] },
+    },
+  },
+  chat: {
+    fields: {
+      chatIds: { ...texts('Chat ids, or the session ids of running workers ("read", "steer", "stop").'), minItems: 1 },
+      text: text('What to send or steer with.'), question: str('Only this question of the chat\'s needs ("dismiss_need"); none dismisses all.'),
+    },
+    actions: {
+      list: { does: 'Every chat not marked done.' },
+      read: { does: 'Each chat\'s latest messages.', needs: ['chatIds'] },
+      send: { does: 'Post a new message to each chat, as the owner\'s message box does.', needs: ['chatIds', 'text'] },
+      steer: { does: 'Redirect each chat\'s or running worker\'s turn in flight.', needs: ['chatIds', 'text'] },
+      stop: { does: 'Stop each chat\'s or running worker\'s turn.', needs: ['chatIds'] },
+      dismiss_need: { does: 'Dismiss what each chat needs from the owner.', needs: ['chatIds'], takes: ['question'] },
+    },
+  },
+  workers: {
+    fields: {
+      objective: text('What the run is to achieve.'), specPath: str('A file holding the run\'s fuller spec, from the project\'s top folder.'),
+      runId, title: text('The task\'s title.'), spec: text('Everything the agent needs to do the task.'),
+      role: choice(['build', 'check', 'review', 'other'], 'What kind of task it is.'), dependsOn: texts('Ids of tasks that must be completed first.'),
+      taskId: text('The task to give.'), agent: text('The agent\'s name or role (any case).'),
+      worktree: choice(['run', 'current', 'new'], 'Where it works: the run\'s worktree, the current folder, or a new worktree (default: run, or current for a look-only task).'),
+      sessionId: str('For a follow-up: the session of a worker that knows the work.'), dispatchId,
+      outcome: choice(['completed', 'failed'], 'How the run ended.'), summary: str('What the run did, in a few lines.'),
+    },
+    actions: {
+      create_run: { does: 'Start a run you will coordinate by giving tasks to other agents.', needs: ['objective'], takes: ['specPath'] },
+      create_task: { does: 'Add a self-contained task to your run.', needs: ['runId', 'title', 'spec'], takes: ['role', 'dependsOn'] },
+      start: { does: 'Give a ready task to an agent; its report arrives later as a message.', needs: ['taskId', 'agent'], takes: ['worktree', 'sessionId'] },
+      stop: { does: 'Stop a worker of yours.', needs: ['dispatchId'] },
+      finish_run: { does: 'Record your run as finished.', needs: ['runId', 'outcome'], takes: ['summary'] },
+    },
+  },
+  mail: {
+    fields: {
+      to: text('A worker\'s dispatch id, or "coordinator".'), subject: text('The message\'s subject.'), body: text('The message, or the answer.'),
+      messageId: text('The message answered.'),
+    },
+    actions: {
+      send: { does: 'Send a message to a worker of yours (by dispatch id) or to "coordinator".', needs: ['to', 'subject', 'body'] },
+      reply: { does: 'Answer a message you received.', needs: ['messageId', 'body'] },
+    },
+  },
+  knowledge_read: {
+    fields: {
+      pack: text('The knowledge pack.'), file: str('One file of the pack, e.g. "pack.md"; none reads the whole pack.'),
+      deep: bool('Also list each pack\'s files.'), check: bool('Also list what changed under each pack.'),
+      refresh: str('Plan a refresh of "all" packs, or of one pack.'),
+    },
+    actions: {
+      pack: { does: 'Read a knowledge pack, or one file of it.', needs: ['pack'], takes: ['file'] },
+      status: { does: 'Every knowledge pack and how it stands, with the proposals waiting for the owner.', takes: ['deep', 'check', 'refresh'] },
+    },
+  },
+  knowledge: {
+    fields: {
+      pack: text('The knowledge pack ("save_pack": none names a new one by its title).'),
+      note: str('The note, added as the last line of the pack\'s notes ("propose").'), file: str('The pack file, e.g. "pack.md".'),
+      summary: str('What the proposed file is, in one line ("propose").'), content: str('The file\'s whole text.'),
+      title: str('The pack\'s display title.'), description: str('What it covers, in one line.'), covers: texts('Path globs it applies to.'),
+      everyone: bool('Whether every agent reads it.'), reviewEvery: str('How often it is reviewed, e.g. "30d".'),
+      minEffort: choice(['none', 'low', 'medium', 'high'], 'The least effort it is read at.'), reviewers: texts('The agents that review it.'),
+      packs: { ...texts('The packs removed.'), minItems: 1 },
+    },
+    actions: {
+      propose: { does: 'Propose a note for a pack\'s notes (note), or a whole pack file (file, summary and content), for the owner to accept.', needs: ['pack'], takes: ['note', 'file', 'summary', 'content'] },
+      save_pack: {
+        does: 'Add a knowledge pack, or change one; with file and content, write one Markdown file of an existing pack (pack.md must keep a head that reads).',
+        takes: ['pack', 'title', 'description', 'covers', 'everyone', 'reviewEvery', 'minEffort', 'reviewers', 'file', 'content'],
+      },
+      remove_packs: { does: 'Ask the owner to remove knowledge packs.', needs: ['packs'] },
+    },
+  },
+  preview_read: {
+    fields: {
+      includeTargets: bool('Also the branches and worktrees it can show (default true).'), service: str('Only this service.'),
+      lines: int('At most this many log lines.', 1), path: str('The page\'s path, e.g. "/settings"; none takes the home page.'),
+    },
+    actions: {
+      status: { does: 'Whether the running product (the preview) runs, where, and its services.', takes: ['includeTargets', 'service'] },
+      logs: { does: 'The product\'s log lines.', takes: ['service', 'lines'] },
+      snapshot: { does: 'A snapshot of one of its pages.', takes: ['path'] },
+    },
+  },
+  preview: {
+    fields: {
+      target: str('The branch or folder to start or restart; none keeps the current one.'), service: text('The service.'), command: text('The command.'),
+      backupId: text('The backup "backup" answered.'),
+    },
+    actions: {
+      start: { does: 'Start the product.', takes: ['target'] }, restart: { does: 'Restart the product.', takes: ['target'] },
+      stop: { does: 'Stop the product.' }, refresh: { does: 'Bring the running product up to date.' },
+      pin: { does: 'Keep it running however long it is idle.' }, unpin: { does: 'Let it stop when idle.' },
+      restart_service: { does: 'Restart one service.', needs: ['service'] },
+      exec: { does: 'Run a command in a service.', needs: ['service', 'command'] },
+      backup: { does: 'Back up the product\'s data now, with its run recipe\'s backup command; answers the backup\'s id.' },
+      restore: { does: 'Ask the owner to restore the product\'s data from a backup.', needs: ['backupId'] },
+    },
+  },
+  recipe: {
+    fields: {
+      start: str('The command that starts it.'), stop: str('The command that stops it.'), url: str('Where it is reached once running.'),
+      content: texts('Paths of content it serves.'), backup: str('The command that backs up its data.'), restore: str('The command that restores a backup.'),
+      prove: bool('Start it now to prove the recipe works.'),
+      install: texts('Commands that install its dependencies.'), test: str('The command that tests it: the project check.'),
+      link: texts('Paths linked into each worktree.'), copy: texts('Paths copied into each worktree.'),
+      ports: list(obj({ name: text('What listens on it.'), port: int('The port number.', 1) }), 'Ports it listens on.'), data: texts('Paths holding its data.'),
+      how: choice(['found', 'tag', 'command', 'registry', 'none'], 'How it is released: "found" saves what the repository suggests.'),
+      command: str('The release command ("command").'), registry: str('The image registry ("registry").'), image: str('The image name ("registry").'),
+      dockerfile: str('The Dockerfile, from the project\'s top folder.'), context: str('The docker build context, a folder in the repository.'),
+    },
+    actions: {
+      run: { does: 'Save how the product is run.', takes: ['start', 'stop', 'url', 'content', 'backup', 'restore', 'prove'] },
+      build: { does: 'Save how the product is built.', takes: ['install', 'test', 'link', 'copy', 'ports', 'data'] },
+      release: { does: 'Save how the project is released.', needs: ['how'], takes: ['command', 'registry', 'image', 'dockerfile', 'context'] },
+    },
+  },
+  project: {
+    fields: {
+      setting: choice(PROJECT_SETTINGS, 'The setting changed.'),
+      value: str('The new value, as text ("set_setting": on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON for leadDefault), '
+        + 'or the fix\'s value or the note ("setup").'),
+      setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: str('The set-up item acted on.'),
+      scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'), content: str('The rules\' whole new text.'), note: str('One rule added as the last line.'),
+      work: choice(['later', 'merge', 'discard'], 'What happens to unmerged work.'), data: choice(['keep', 'delete'], 'Whether its files are kept.'),
+    },
+    actions: {
+      set_setting: { does: 'Set one of the project\'s or the host\'s settings.', needs: ['setting', 'value'] },
+      setup: { does: 'The project\'s set-up items: list them, or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
+      house_rules: { does: 'Read the house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },
+      remove: { does: 'Ask the owner to remove the project.', needs: ['work', 'data'] },
+    },
+  },
+  agent: {
+    fields: {
+      name: text('The agent\'s name.'), new: bool('Add a new agent rather than change one.'),
+      renameTo: str('A new name for a custom agent; built-in agents keep theirs.'), role: str('The slug workflow steps find this agent by.'),
+      instructions: str('Its whole instructions (needed for a new agent).'), knowledge: texts('The knowledge packs it reads.'),
+      names: { ...texts('The agents removed.'), minItems: 1 },
+    },
+    actions: {
+      save: { does: 'Add an agent (new: true), or change one.', needs: ['name'], takes: ['new', 'renameTo', 'role', 'instructions', 'knowledge'] },
+      remove: { does: 'Ask the owner to remove custom agents.', needs: ['names'] },
+      reset: { does: 'Ask the owner to reset a built-in agent to its default.', needs: ['name'] },
+    },
+  },
+  workflow: {
+    fields: { workflow, slug: text('The workflow.'), projectScoped: bool('This project\'s override, not the host\'s own workflow.') },
+    actions: {
+      save: { does: 'Add a workflow, or change one, given whole.', needs: ['workflow'], takes: ['projectScoped'] },
+      reset: { does: 'Reset a built-in workflow to its default.', needs: ['slug'] },
+      remove: { does: 'Ask the owner to remove a custom workflow, or this project\'s override of one.', needs: ['slug'], takes: ['projectScoped'] },
+    },
+  },
+  subscription: {
+    fields: {
+      subscriptionId: text('The subscription; none for every one, where that is allowed.'), label: str('Its display name.'),
+      providerKey: str('The runner it is a subscription of.'), launch, force: bool('Even when the last reading or probe is fresh.'),
+      targetVersion: str('The version to update to; none takes the latest.'), methodId: str('The sign-in method.'),
+    },
+    actions: {
+      add: { does: 'Add a subscription.', needs: ['label', 'providerKey'], takes: ['subscriptionId', 'launch'] },
+      edit: { does: 'Change a subscription.', needs: ['subscriptionId'], takes: ['label', 'providerKey', 'launch'] },
+      remove: { does: 'Remove a subscription.', needs: ['subscriptionId'] },
+      refresh_usage: { does: 'Refresh its usage.', takes: ['subscriptionId', 'force'] },
+      check_updates: { does: 'Check its tool for updates.', takes: ['subscriptionId'] },
+      update: { does: 'Update its tool.', needs: ['subscriptionId'], takes: ['targetVersion'] },
+      carry_on: { does: 'Carry on with the version it has.', takes: ['subscriptionId'] },
+      sign_in: { does: 'Sign in to it.', needs: ['subscriptionId'], takes: ['methodId'] },
+      probe: { does: 'Ask its tool (or every one\'s) which models it offers now.', takes: ['subscriptionId', 'force'] },
+    },
+  },
+  git_tidy: {
+    fields: {
+      stash: str('The stash dropped, as git lists it (e.g. stash@{0}).'), copyId: str('The id of the worktree copy removed (see git_status).'),
+      message: str('The commit message.'),
+    },
+    actions: {
+      drop_stash: { does: 'Drop a stash.', needs: ['stash'] },
+      remove_copy: { does: 'Remove a worktree copy Relay made.', needs: ['copyId'] },
+      commit_first: { does: 'Make the repository\'s first commit.', takes: ['message'] },
+    },
+  },
+} satisfies Readonly<Record<string, ActionSet>>;
+
+type ActionTool = keyof typeof ACTION_SETS;
+
 /** Each tool's schema, by name: the registry in `tools.ts` is keyed by exactly these names. */
 export const TOOL_SCHEMAS = {
-  // An agent's own: reports, designs, verdicts, questions, notes and knowledge
-  show_file: tool('Show file', 'Show the owner a file in Relay, as a line in your reply that opens it.', {
-    path: text('The file, from the project\'s top folder; "path:line" opens it at that line.'),
+  // The roadmap as a plan, and slices in execution
+  roadmap: actionTool('Roadmap', 'Read the roadmap: where it stands, or one slice or milestone in full.', ACTION_SETS.roadmap),
+  milestone: actionTool('Milestone', 'Plan the roadmap\'s milestones: save one, record a decision, ask to remove or release one.', ACTION_SETS.milestone),
+  slice: actionTool('Slice', SLICE_DESCRIPTION, ACTION_SETS.slice),
+  slice_run: actionTool('Run slice', 'Build slices, and act on those being built: retry, put back, stop, revert or settle.', ACTION_SETS.slice_run),
+  tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is; their outputs together are clipped to 16,000 characters (each check run keeps its whole output).', {}, {
+    sliceId, milestoneId,
+    wait: bool('Wait for the checks to end (default true); false answers at once with a jobId, for a long check.'),
+    jobId: str('A job started with wait false: read whether it still runs, or its results.'),
   }),
-  write_report: tool('Write report', 'Keep a written report in Relay\'s records.', {
-    title: text('The report\'s title.'), markdown: text('The report, in Markdown.'),
-  }),
-  save_design: tool('Save design', 'Keep a mock-up in Relay\'s records for the owner to look at before a build.', {
-    title: text('The mock-up\'s title.'), html: text('The mock-up, as one HTML page.'),
-  }),
-  verdict: tool('Give verdict', 'Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS, 'Your verdict on the work.') }, {
-    summary: str('Your review in a few lines.'), findings,
-    checks: list(obj({ checkId: text('The acceptance check\'s id, as the plan gives it.'), met: bool('Whether the work meets it.') }, {
-      reason: str('Why it is met or not.'),
-    }), 'Your ruling on each of the slice\'s acceptance checks, with why.'),
-  }),
-  // The task and dispatch are the caller's own, known from its session: a worker never names them.
-  report_done: tool('Report done', 'Report the end of your task, exactly once, even when you could not do it.', {
-    outcome: choice(['succeeded', 'failed'], 'Whether you did the task.'), summary: text('What you did, or what stopped you.'),
-  }, {
-    files: texts('The files you changed, from the project\'s top folder.'),
-    changes: list(obj({ file: text('The file, from the project\'s top folder.'), why: text('Why it changed.') }), 'Each file you changed, with its reason.'),
-    doesNow: str('What the project does now, in one plain sentence for the owner.'),
-    verdict: choice(['approved', 'approved_with_fixes', 'changes_needed'], 'A review task\'s verdict.'), findings,
-  }),
-  ask: tool('Ask coordinator', 'Ask your coordinator a question; the answer arrives as a new message.', { question: text('What you need to know.') }),
-  task_done: tool('Tick task', 'Tick one of your slice plan\'s tasks as done.', { task: int('The task\'s number in the plan, from 1.', 1) }),
+  // An agent's own: questions, artifacts, chats and mail
   ask_user: tool(
     'Ask owner',
     'Ask the owner 1 to 4 questions as one card in the chat; their answers arrive as your next message. Pass exactly one of '
@@ -185,188 +462,46 @@ export const TOOL_SCHEMAS = {
     },
     exactlyOne('questions', 'question'),
   ),
+  artifact: actionTool('Artifact', 'Show the owner a file, or keep a report or a mock-up in Relay\'s records; each shows on your turn\'s card.', ACTION_SETS.artifact),
   chat_history: tool('Chat history', 'Read back this chat: a page of its latest messages (and `more.before` to page back; a page can begin mid-exchange, and `limit` counts items, so a few very large messages can still make a long page), or the newest matching words.', {}, {
     query: str('Words to search for; none reads the latest.'), limit: int('At most this many, 1 to 200 (default 50).', 1),
     before: int('Only messages before this ordinal: the `more.before` of the page read last, or just past a match\'s ordinal. Not with query.'),
   }),
-  propose_note: tool('Propose note', 'Propose a note for a knowledge pack\'s notes ("note"), or a whole pack file ("file", "summary" and "content").', {
-    pack: text('The knowledge pack it is for.'),
-  }, {
-    note: str('The note, added as the last line of the pack\'s notes.'), file: str('The pack file proposed, e.g. "pack.md".'),
-    summary: str('What the proposed file is, in one line.'), content: str('The proposed file\'s whole text.'),
-  }),
-  knowledge_get: tool('Read knowledge', 'Read a knowledge pack, or one file of it.', { pack: text('The knowledge pack.') }, {
-    file: str('One file of the pack, e.g. "pack.md"; none reads the whole pack.'),
-  }),
-  // Coordination: runs, tasks, workers and mail
-  run_create: tool('Create run', 'Start a run you will coordinate by giving tasks to other agents.', { objective: text('What the run is to achieve.') }, {
-    specPath: str('A file holding the run\'s fuller spec, from the project\'s top folder.'),
-  }),
-  task_create: tool('Create task', 'Add a self-contained task to your run.', {
-    runId, title: text('The task\'s title.'), spec: text('Everything the agent needs to do the task.'),
-  }, {
-    role: choice(['build', 'check', 'review', 'other'], 'What kind of task it is.'), dependsOn: texts('Ids of tasks that must be completed first.'),
-  }),
-  worker_start: tool('Start worker', 'Give a ready task to an agent; its report arrives later as a message.', {
-    taskId: text('The task to give.'), agent: text('The agent\'s name or role (any case).'),
-  }, {
-    worktree: choice(['run', 'current', 'new'], 'Where it works: the run\'s worktree, the current folder, or a new worktree (default: run, or current for a look-only task).'),
-    sessionId: str('For a follow-up: the session of a worker that knows the work.'),
-  }),
-  worker_stop: tool('Stop worker', 'Stop a worker of yours.', { dispatchId }),
-  worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a worker\'s, or a pipeline slice or release step (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
-    limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),
-  }),
-  run_finish: tool('Finish run', 'Record your run as finished.', { runId, outcome: choice(['completed', 'failed'], 'How the run ended.') }, {
-    summary: str('What the run did, in a few lines.'),
-  }),
-  send: tool('Send message', 'Send a message to a worker of yours (by dispatch id) or to "coordinator".', {
-    to: text('A worker\'s dispatch id, or "coordinator".'), subject: text('The message\'s subject.'), body: text('The message.'),
-  }),
-  reply: tool('Reply', 'Answer a message you received.', { messageId: text('The message answered.'), body: text('The answer.') }),
+  chat: actionTool('Chats', 'List the project\'s chats, read, send to or stop them, steer chats and running workers, or dismiss what a chat needs.', ACTION_SETS.chat),
   inbox: tool('Inbox', 'Your messages: the unread ones (oldest first, then marked read), by default. When `more` is `{ repeat: true }`, call again for the next unread ones; with includeRead, `more.before` pages back.', {}, {
     includeRead: bool('Also read messages already read (newest first).'), limit: int('At most this many, 1 to 200 (default 50).', 1),
     before: int('Only messages with a lower id; for includeRead only: the `more.before` of the page read last.'),
     markRead: bool('Mark the unread ones read (default true).'),
   }),
-  // The roadmap as a plan, and slices in execution
-  roadmap_status: tool('Roadmap status', 'The roadmap: its milestones and slices, and where each stands, each slice with its outcome line (roadmap_item reads a plan in full); every unreleased milestone by default.', {}, {
-    milestoneId: str('Only this milestone.'),
-    state: choice(LIFECYCLE_STATES, 'Only slices in this state.'),
-    includeShipped: bool('Also the milestones already released.'),
+  mail: actionTool('Mail', 'Send a message to a worker of yours or your coordinator, or answer one you received.', ACTION_SETS.mail),
+  // Coordination: runs, tasks and workers
+  worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a worker\'s, or a pipeline slice or release step (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
+    limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),
   }),
-  roadmap_item: tool('Roadmap item', 'One slice (target "slice" with sliceId) or milestone (target "milestone" with milestoneId) in full.', {
-    target: choice(['slice', 'milestone'], 'Whether a slice or a milestone is read.'),
-  }, sliceOrMilestone, [
-    { type: 'object', description: 'target "slice" with sliceId', properties: { target: choice(['slice'], 'A slice.') }, required: ['sliceId'] },
-    { type: 'object', description: 'target "milestone" with milestoneId', properties: { target: choice(['milestone'], 'A milestone.') }, required: ['milestoneId'] },
-  ]),
-  milestone_save: tool('Save milestone', 'Add a milestone, or change one by its id.', { title: text('The milestone\'s title.') }, {
-    purpose: str('What the milestone is for, as roadmap_status shows it.'), milestoneId: text('The milestone to change; none adds one.'),
-  }),
-  milestone_remove: tool('Remove milestone', 'Ask the owner to remove a milestone.', { milestoneId }),
-  slice_save: tool('Save slice', SLICE_SAVE_DESCRIPTION, { title: text('The slice\'s title.'), plan: text('The plan, in Markdown.') }, {
-    kind: choice(SLICE_KINDS, 'What kind of change the slice is.'), sliceId: text('The slice to change; none adds one.'),
-    milestoneId: text('The milestone a new slice belongs to.'),
-    workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
-    deps: texts('The slice ids that must be merged before this one is built.'),
-  }),
-  slice_remove: tool('Remove slice', 'Ask the owner to remove a slice.', { sliceId }),
-  slice_build: tool('Build slice', 'Start building a slice (sliceId) or a milestone\'s ready slices (milestoneId); with neither, whenReady: true '
-    + 'queues every ready slice in the project.', {}, {
-    ...sliceOrMilestone, whenReady: bool('With sliceId: queue it to start once what it depends on is merged. With neither id: build every ready slice of the project.'),
-  }),
-  try_again: tool('Try again', 'Try a failed slice or milestone again: give exactly one of sliceId or milestoneId.', {}, sliceOrMilestone, ONE_TARGET),
-  slice_mark: tool('Mark slice', 'Put a slice being built back to Planned.', { sliceId, reason: text('Why it goes back.') }, {
-    as: choice(['not_done'], 'What it is marked; "not_done" (the default) puts it back to Planned.'),
-  }),
-  investigation_save: tool('Save investigation', 'Write a question on a milestone (question), or answer one (investigationId with answer).', { milestoneId }, {
-    question: str('The question asked.'), mode: choice(['look', 'spike'], 'How it is answered: by looking (default), or by a throwaway spike.'),
-    task: str('What to do to answer it.'), investigationId: str('The investigation answered; none writes a new question.'),
-    answer: str('The full answer.'), shortAnswer: str('The answer in one line.'), report: str('A report backing the answer.'),
-  }),
-  decision_save: tool('Save decision', 'Record a decision on a milestone.', {
-    milestoneId, sentence: text('The decision, in one sentence.'), reason: text('Why it was decided.'),
-  }, { investigationId: str('The investigation it settles.') }),
-  slice_stop: tool('Stop slice', 'Stop a slice being built.', { sliceId }),
-  slice_revert: tool('Revert slice', 'Revert a merged slice.', { sliceId }),
-  slice_move: tool('Move slice', 'Move a slice to another milestone.', { sliceId, to: text('The milestone it moves to.') }, {
-    after: text('The slice it goes after; none puts it first.'),
-  }),
-  failure_settle: tool('Settle failure', 'Ask the owner to settle a failure, or a slice waiting at a gate: give exactly one of sliceId or milestoneId.', {
-    action: choice(['switch', 'allow', 'approve', 'request_changes'],
-      '"switch" tries another model; "allow" lets one slice carry on past its failure; "approve" or "request_changes" answers one slice\'s gate.'),
-  }, { ...sliceOrMilestone, note: str('The note sent with a gate\'s answer ("approve" or "request_changes").') }, ONE_TARGET),
-  tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is; their outputs together are clipped to 16,000 characters (each check run keeps its whole output).', {}, {
-    ...sliceOrMilestone,
-    wait: bool('Wait for the checks to end (default true); false answers at once with a jobId, for a long check.'),
-    jobId: str('A job started with wait false: read whether it still runs, or its results.'),
-  }),
+  workers: actionTool('Workers', 'Coordinate a run of your own: create it and its tasks, start and stop workers on them, and finish it.', ACTION_SETS.workers),
+  // Knowledge
+  knowledge_read: actionTool('Read knowledge', 'Read a knowledge pack, or how every pack stands.', ACTION_SETS.knowledge_read),
+  knowledge: actionTool('Knowledge', 'Propose a lasting learning to a knowledge pack, or add, write and remove packs.', ACTION_SETS.knowledge),
   // The running product
-  product_run: tool('Run product', 'The running product: its status and log, start, stop, restart or refresh it, or pin it (keep it running while idle).', {
-    do: choice(['status', 'start', 'stop', 'restart', 'log', 'refresh', 'pin', 'unpin'], 'What to do: "pin" keeps it running however long it is idle; "unpin" lets it stop.'),
-  }, {
-    target: str('The branch or folder to start or restart; none keeps the current one.'),
-    paths: texts('Not taken: refresh brings the whole product up to date.'),
+  preview_read: actionTool('Read preview', 'Look at the running product: its status, its log, or a snapshot of a page.', ACTION_SETS.preview_read),
+  preview: actionTool('Preview', 'Start, stop, restart, refresh or pin the running product, restart or run a command in one of its services, or back up and restore its data.', ACTION_SETS.preview),
+  recipe: actionTool('Recipe', 'Save how the product is run or built, or how the project is released.', ACTION_SETS.recipe),
+  // Settings, set-up and the host's AI tools
+  project: actionTool('Project', 'The project\'s settings, set-up items and house rules, and asking the owner to remove it.', ACTION_SETS.project),
+  ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; its agents, the presets and registry agents a subscription can be added '
+    + 'from, and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores and test slots), only when asked.', {}, {
+    include: list(choice(['subscriptions', 'workflows', 'agents', 'presets', 'registry', 'settings'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
+    agentName: str('One agent to read in full.'),
   }),
-  product_services: tool('Product services', 'The product\'s services: list them, read one\'s log, or restart one.', {
-    do: choice(['list', 'log', 'restart'], 'What to do.'),
-  }, { name: str('The service (needed to restart; none logs them all).') }),
-  product_backup: tool('Product backup', 'Back up the running product\'s data now, with its run recipe\'s backup command; answers the backup\'s id.', {
-    do: choice(['now'], 'What to do: "now" takes a backup at once.'),
-  }),
-  backup_restore: tool('Restore backup', 'Ask the owner to restore the product\'s data from a backup.', { backup: text('The backup id product_backup answered.') }),
-  run_recipe_save: tool('Save run recipe', 'Save how the product is run.', {}, {
-    start: str('The command that starts it.'), stop: str('The command that stops it.'), url: str('Where it is reached once running.'),
-    content: texts('Paths of content it serves.'), backup: str('The command that backs up its data.'), restore: str('The command that restores a backup.'),
-    prove: bool('Start it now to prove the recipe works.'),
-  }),
-  build_recipe_save: tool('Save build recipe', 'Save how the product is built.', {}, {
-    install: texts('Commands that install its dependencies.'), test: str('The command that tests it: the project check.'),
-    link: texts('Paths linked into each worktree.'), copy: texts('Paths copied into each worktree.'),
-    ports: list(obj({ name: text('What listens on it.'), port: int('The port number.', 1) }), 'Ports it listens on.'),
-    data: texts('Paths holding its data.'),
-  }),
-  preview_status: tool('Preview status', 'The preview: whether it runs, and where.', {}, {
-    includeTargets: bool('Also the branches and worktrees it can show (default true).'), service: str('Only this service.'),
-  }),
-  preview_logs: tool('Preview logs', 'The preview\'s log lines.', {}, {
-    service: str('Only this service\'s lines.'), lines: int('At most this many lines.', 1),
-  }),
-  preview_snapshot: tool('Preview snapshot', 'A snapshot of a preview page.', {}, { path: str('The page\'s path, e.g. "/settings"; none takes the home page.') }),
-  preview_exec: tool('Run in preview', 'Run a command in a preview service.', { service: text('The service it runs in.'), command: text('The command.') }),
-  // Settings, releases and set-up
-  project_setting_set: tool('Set setting', 'Set one of the project\'s or the host\'s settings.', {
-    setting: choice(PROJECT_SETTINGS, 'The setting changed.'),
-    value: str('The new value, as text: on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON for leadDefault.'),
-  }),
-  release_go: tool('Release milestone', 'Ask the owner to release a milestone ("go"), or put its release off ("notYet") or dismiss it, which run at once.', { milestoneId }, {
-    decision: choice(['go', 'notYet', 'dismiss'], 'The decision (default "go").'), note: str('Why the release is put off ("notYet" only).'),
-  }),
-  release_recipe_save: tool('Save release recipe', 'Save how the project is released.', {
-    how: choice(['found', 'tag', 'command', 'registry', 'none'], 'How it is released: "found" saves what the repository suggests.'),
-  }, {
-    command: str('The release command ("command").'), registry: str('The image registry ("registry").'), image: str('The image name ("registry").'),
-    dockerfile: str('The Dockerfile, from the project\'s top folder.'), context: str('The docker build context, a folder in the repository.'),
-  }),
-  project_setup: tool('Project setup', 'The project\'s set-up items: list them, or act on one.', {
-    do: choice(['list', 'fix', 'note', 'not_now', 'hide', 'forget'], 'What to do.'),
-  }, {
-    id: str('The set-up item acted on.'), action: str('Not used; "do" says what to do.'), value: str('The fix\'s value ("fix") or the note ("note").'),
-  }),
-  ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents one can be added from, '
-    + 'and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores and test slots), only when asked.', {}, {
-    include: list(choice(['subscriptions', 'workflows', 'presets', 'registry', 'settings'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
-  }),
-  workflow_save: tool('Save workflow', 'Add a workflow or change one (given whole), or reset a built-in one to its default: give exactly one of workflow or reset.', {}, {
-    workflow, reset: text('The slug of a built-in workflow to reset, instead of "workflow".'), projectScoped,
-  }, exactlyOne('workflow', 'reset')),
-  workflow_remove: tool('Remove workflow', 'Ask the owner to remove a custom workflow, or this project\'s override of one.', { slug: text('The workflow.') }, { projectScoped }),
-  subscription_change: tool('Change subscription', 'Add, edit, remove, update or sign in to a subscription, or refresh its usage.', {
-    do: choice(['add', 'edit', 'remove', 'refresh_usage', 'check_updates', 'update', 'carry_on', 'sign_in'], 'What to do.'),
-  }, {
-    id: str('The subscription; none for every one, where that is allowed.'), label: str('Its display name.'), providerKey: str('The runner it is a subscription of.'),
-    launch, force: bool('Refresh even when the last reading is fresh.'), targetVersion: str('The version to update to; none takes the latest.'), methodId: str('The sign-in method.'),
-  }),
-  subscription_probe: tool('Probe subscription', 'Ask a subscription\'s tool (or every one\'s) which models it offers now.', {}, {
-    id: str('The subscription; none probes every one.'), force: bool('Probe even when the last probe is fresh.'),
-  }),
-  house_rules: tool('House rules', 'Read or change the house rules: none of text or note reads them.', {
-    scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'),
-  }, { text: str('The rules\' whole new text.'), note: str('One rule added as the last line.') }),
-  project_remove: tool('Remove project', 'Ask the owner to remove the project.', {
-    work: choice(['later', 'merge', 'discard'], 'What happens to unmerged work.'), data: choice(['keep', 'delete'], 'Whether its files are kept.'),
-  }),
+  agent: actionTool('Agent', 'Add or change an agent, or ask the owner to remove custom agents or reset a built-in one.', ACTION_SETS.agent),
+  workflow: actionTool('Workflow', 'Save or reset a workflow, or ask the owner to remove one.', ACTION_SETS.workflow),
+  subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),
   command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The command.'), summary: text('What it does and why, for the owner.') }, {
     cwd: str('The folder it runs in, from the project\'s top folder.'),
   }),
   // Git, health and efficiency
   git_status: tool('Git status', 'What git holds, for the project or one slice.', {}, { sliceId: text('Only this slice\'s worktree.') }),
-  git_tidy: tool('Tidy git', 'Tidy git: drop a stash, remove a copy, or commit first.', {
-    do: choice(['drop_stash', 'remove_copy', 'commit_first'], 'What to do.'),
-  }, {
-    stash: str('The stash dropped ("drop_stash").'), copy: str('The worktree copy removed ("remove_copy").'), message: str('The commit message ("commit_first").'),
-  }),
+  git_tidy: actionTool('Tidy git', 'Tidy git: drop a stash, remove a copy, or commit first.', ACTION_SETS.git_tidy),
   relay_health: tool('Relay health', 'What Relay noticed going wrong with itself.', {}, { dismiss: bool('Dismiss what it shows now.') }),
   efficiency_report: tool('Efficiency report', 'What the steps cost, ranked by model, how each check command ran, and suggestions for spending less; the last 30 days by default.', {}, {
     workflowSlug: str('Only this workflow.'), workflowKind: choice(WORKFLOW_KINDS, 'Only workflows of this kind.'), stepName: str('Only this step.'),
@@ -374,35 +509,30 @@ export const TOOL_SCHEMAS = {
     since: int('From this time, in epoch milliseconds.', 0), until: int('Until this time, in epoch milliseconds.', 0),
     includeSuggestions: bool('Add suggestions for spending less (default true).'),
   }),
-  // Knowledge topics
-  knowledge_status: tool('Knowledge status', 'The knowledge topics and how each stands.', {}, {
-    refresh: str('Refresh "all" topics, or one topic.'), deep: bool('Also list each topic\'s files.'), check: bool('Also list what changed under each topic.'),
+  // A worker's own: its report, verdict, ticks and questions (the task and dispatch are known from its session: it never names them)
+  verdict: tool('Give verdict', 'Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS, 'Your verdict on the work.') }, {
+    summary: str('Your review in a few lines.'), findings,
+    checks: list(obj({ checkId: text('The acceptance check\'s id, as the plan gives it.'), met: bool('Whether the work meets it.') }, {
+      reason: str('Why it is met or not.'),
+    }), 'Your ruling on each of the slice\'s acceptance checks, with why.'),
   }),
-  topic_save: tool('Save topic', 'Add a knowledge topic, or change one; with "file" and "text", write one Markdown file of an existing topic.', {}, {
-    topic: str('The topic\'s key.'), title: str('Its display title.'), description: str('What it covers, in one line.'),
-    covers: texts('Path globs it applies to.'), everyone: bool('Whether every agent reads it.'), reviewEvery: str('How often it is reviewed, e.g. "30d".'),
-    minEffort: choice(['none', 'low', 'medium', 'high'], 'The least effort it is read at.'), reviewers: texts('The agents that review it.'),
-    file: str('A Markdown (.md) file of the topic to write; pack.md must keep a head that reads.'), text: str('The file\'s whole text.'),
-  }),
-  topic_remove: tool('Remove topics', 'Ask the owner to remove knowledge topics.', { topics: { ...texts('The topics removed.'), minItems: 1 } }),
-  // Agents and chats
-  agent_read: tool('Read agents', 'Every agent (name, role and whether it is custom), or one agent in full.', {}, { name: str('The agent to read in full.') }),
-  agent_save: tool('Save agent', 'Add an agent (new: true), or change one.', { name: text('The agent\'s name.') }, {
-    new: bool('Add a new agent rather than change one.'), renameTo: str('A new name for a custom agent; built-in agents keep theirs.'),
-    role: str('The slug workflow steps find this agent by.'), instructions: str('Its whole instructions (needed for a new agent).'),
-    knowledge: texts('The knowledge packs it reads.'),
-  }),
-  agent_remove: tool('Remove agents', 'Ask the owner to remove custom agents.', { agents: { ...texts('The agents removed.'), minItems: 1 } }),
-  agent_reset: tool('Reset agent', 'Ask the owner to reset a built-in agent to its default.', { name: text('The built-in agent.') }),
-  chat_manage: tool('Manage chats', 'List chats, read, send to or stop chats, or steer chats and running workers.', {
-    do: choice(['list', 'read', 'send', 'steer', 'stop'], 'What to do: "send" posts a new message to a chat, as the owner\'s message box does; "steer" redirects a turn in flight.'),
+  report_done: tool('Report done', 'Report the end of your task, exactly once, even when you could not do it.', {
+    outcome: choice(['succeeded', 'failed'], 'Whether you did the task.'), summary: text('What you did, or what stopped you.'),
   }, {
-    chats: texts('Chat ids, or the session ids of running workers (read, steer, stop).'), text: str('What to send or steer with.'),
+    files: texts('The files you changed, from the project\'s top folder.'),
+    changes: list(obj({ file: text('The file, from the project\'s top folder.'), why: text('Why it changed.') }), 'Each file you changed, with its reason.'),
+    doesNow: str('What the project does now, in one plain sentence for the owner.'),
+    verdict: choice(['approved', 'approved_with_fixes', 'changes_needed'], 'A review task\'s verdict.'), findings,
   }),
-  needs_dismiss: tool('Dismiss need', 'Dismiss what a chat needs from the owner.', { chat: text('The chat.') }, {
-    question: str('Only this question of it; none dismisses all.'),
-  }),
+  ask: tool('Ask coordinator', 'Ask your coordinator a question; the answer arrives as a new message.', { question: text('What you need to know.') }),
+  task_done: tool('Tick task', 'Tick one of your slice plan\'s tasks as done.', { task: int('The task\'s number in the plan, from 1.', 1) }),
 } satisfies Readonly<Record<string, ToolSchema>>;
+
+/** The actions tool `name` takes; none for a tool that has no `action` argument. */
+export const actionsOf = (name: string): readonly string[] => (Object.hasOwn(ACTION_SETS, name) ? Object.keys(ACTION_SETS[name as ActionTool].actions) : []);
+
+/** The input schema of action tool `name` with only its `allowed` actions, and the fields they use. */
+export const actionSchema = (name: string, allowed: readonly string[]): JsonSchema => actionsSchema(ACTION_SETS[name as ActionTool], allowed);
 
 export type ToolName = keyof typeof TOOL_SCHEMAS;
 

@@ -14,6 +14,7 @@ import { commit, sh, tempRepo } from '../git/fixture';
 import { plainConnection } from '../pipeline/fixture';
 import { assemblePrompt, loadPacks, matchPacks } from '../index';
 import { assembleLeadTools } from '../tools/lead-tools';
+import { withLegacyNames } from '../tools/legacy-aliases.fixture';
 import { HostBridge } from '../tools/preview';
 import type { ToolCaller, ToolHandler } from '../tools/server';
 import { rpc, testEngine } from './fixture';
@@ -72,14 +73,14 @@ function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testE
     const output = { content: readFileSync(join(v3, 'rules.md'), 'utf8') };
     queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: 'host.appRules', output } }));
   });
-  return assembleLeadTools({
+  return withLegacyNames(assembleLeadTools({
     conn: engine.conn, blobs: engine.blobs, knowledge: { dir: join(engine.dir, 'knowledge'), repoDir: repo }, recordsDir: join(engine.dir, 'records'),
     post: () => false, snapshots: () => engine.session.snapshots, now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => engine.session.answer(name, input) },
     worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve(), removeForRun: () => Promise.resolve() },
     spawn: () => { throw new Error('no runners here'); }, tools: { get server(): never { throw new Error('no tool server here'); }, url: '', mcpCommand: [] },
     onMail: () => undefined,
-  }).handlers;
+  }).handlers);
 }
 
 test('Lead\'s tools give the imported rules and packs, and a worker prompt is assembled from them after the imported rules, in spec order', async () => {

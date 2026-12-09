@@ -15,6 +15,7 @@ import { rpc, testEngine } from '../views/fixture';
 import { dispatchProject, mockRunner } from './fixture';
 import { tempRepo, testWorktrees } from '../git/fixture';
 import { coordTools } from '../tools/coord-tools';
+import { withLegacyNames } from '../tools/legacy-aliases.fixture';
 import type { ToolCaller } from '../tools/server';
 import type { AcpSessionOptions } from './session';
 
@@ -377,7 +378,7 @@ test('a started worker is given its role, the rules and its role\'s packs, each 
   made.push({ remove: () => coord.drain() });
   const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
   type Ids = Record<'runId' | 'taskId' | 'sessionId', string>;
-  const call = (name: string, args: Record<string, unknown>): Promise<Ids> => Promise.resolve(coord.handlers[name]?.(args, lead)) as Promise<Ids>;
+  const call = (name: string, args: Record<string, unknown>): Promise<Ids> => Promise.resolve(withLegacyNames(coord.handlers)[name]?.(args, lead)) as Promise<Ids>;
 
   const { runId } = await call('run_create', { objective: 'Ship the parser' });
   const { taskId } = await call('task_create', { runId, title: 'Parse', spec: 'Write the parser' });
@@ -590,7 +591,7 @@ test('finishWorker skips sending report mail when the coordinated run is already
   });
   made.push({ remove: () => coord.drain() });
   const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
-  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(coord.handlers[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId', string>>;
+  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(withLegacyNames(coord.handlers)[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId', string>>;
 
   const { runId } = await call('run_create', { objective: 'Close early' });
   const { taskId } = await call('task_create', { runId, title: 'Work', spec: 'Do work' });

@@ -6,9 +6,11 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { SessionRecords } from '../acp/records';
 import { LEAD_CHAT } from '../views/fixture';
+import { composeTools } from './actions';
 import { approvalTools, executeApproval } from './approval-tools';
 import { hostTools } from './host-tools';
 import { settleQuestions } from './lead-tools';
+import { withLegacyNames } from './legacy-aliases.fixture';
 import { HostBridge, PreviewForwarder } from './preview';
 import { ToolServer } from './server';
 
@@ -62,7 +64,7 @@ function lead() {
     }
   });
   const snapshots = { workflows: null, config: null, agents: AGENTS, quota: { subscriptions: SUBSCRIPTIONS } } as never;
-  const server = new ToolServer(hostTools({ conn, bridge, projectId: 'p1', snapshots: () => snapshots, now: () => 5 }));
+  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', snapshots: () => snapshots, now: () => 5 })));
   const token = server.grant({ role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   /** Calls `tool` and answers its value, with what it sent over IPC (the preview command or host call alone). */
   const call = async (tool: string, args: Record<string, unknown>) => {
@@ -169,8 +171,8 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   // the host's live settings are never pushed, so they are read from it only when asked
   expect(await call('ai_tools', { include: ['settings'] })).toEqual({ value: { settings: SETTINGS }, sent: [{ name: 'global.settings.get', input: {} }] });
   await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
-  await expect(call('workflow_save', { workflow: QUICK, reset: 'feature' })).rejects.toThrow('expected exactly one of workflow | reset, got 2');
-  await expect(call('workflow_save', { reset: 'feature', projectScoped: true })).rejects.toThrow('use workflow_remove with projectScoped');
+  await expect(call('workflow', { action: 'save', slug: 'quick' })).rejects.toThrow('arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug, got none');
+  await expect(call('workflow_save', { reset: 'feature', projectScoped: true })).rejects.toThrow('use workflow remove with projectScoped');
   // agent_save refuses before reaching the host: unknown agents, blank roles, built-in or case-only renames, renames onto
   // an agent that is there (ignoring case), and renames of one being added.
   const before = sent.length;
@@ -230,7 +232,7 @@ test('workflow_remove checks the workflow can be removed, asks the owner on a ca
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${calls.length}`, 'question', update), true),
     snapshots: () => ({ workflows: null, quota: null, config: null, agents: [] }),
   };
-  const remove = (args: Record<string, unknown>) => approvalTools(places).workflow_remove?.(args, { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
+  const remove = (args: Record<string, unknown>) => withLegacyNames(approvalTools(places)).workflow_remove?.(args, { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   const approve = async (title: string): Promise<string> => {
     turnId = records.startTurn('user');
     records.item(turnId, `user:${turnId}`, 'user_message', { text: 'answered', answers: { [title]: 'Remove workflow' } });
@@ -239,10 +241,10 @@ test('workflow_remove checks the workflow can be removed, asks the owner on a ca
   };
 
   await expect(remove({ slug: 'nope' })).rejects.toThrow('No workflow nope');
-  await expect(remove({ slug: 'feature' })).rejects.toThrow('Workflow feature is built in: reset it with workflow_save instead');
+  await expect(remove({ slug: 'feature' })).rejects.toThrow('Workflow feature is built in: reset it with workflow reset instead');
   await expect(remove({ slug: 'quick', projectScoped: true })).rejects.toThrow('This project has no override of workflow quick');
   expect(await remove({ slug: 'feature', projectScoped: true })).toMatchObject({ awaitingOwner: true, card: 'Remove this project\'s override of workflow "Feature"?' });
   expect(calls.filter((call) => (call as { name: string }).name === 'global.workflows.change')).toEqual([]);
-  expect(await approve('Remove this project\'s override of workflow "Feature"?')).toBe('The owner approved, and Relay ran:\n- workflow_remove: removed');
+  expect(await approve('Remove this project\'s override of workflow "Feature"?')).toBe('The owner approved, and Relay ran:\n- workflow remove: removed');
   expect(calls.at(-1)).toEqual({ name: 'global.workflows.change', input: { op: 'remove', slug: 'feature', projectId: 'p1' } });
 });

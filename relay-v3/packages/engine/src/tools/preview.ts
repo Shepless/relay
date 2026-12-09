@@ -2,15 +2,6 @@
 // command goes over IPC as a `preview.command` (answered by `preview.answer`/`preview.error`) and a host procedure as a
 // `host.call` (answered by `host.answer`/`host.error`), each paired with its answer by `callId`.
 import { engineToServer, type EngineToServer, type ServerToEngine } from '@relay-v3/contract';
-import type { ToolHandler } from './server';
-
-/** Each `preview_*` tool and the IPC preview command it becomes. */
-const FORWARDED = {
-  preview_status: 'status',
-  preview_logs: 'logs',
-  preview_snapshot: 'snapshot',
-  preview_exec: 'exec',
-} as const;
 
 type PreviewCommand = Extract<EngineToServer, { type: 'preview.command' }>['command'];
 type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
@@ -34,11 +25,6 @@ export class HostBridge {
   private closedBy: Error | null = null;
 
   constructor(private readonly send: (message: EngineToServer) => void) {}
-
-  /** One handler per `preview_*` tool; arguments are checked against the IPC contract before anything is sent. */
-  handlers(): Record<string, ToolHandler> {
-    return Object.fromEntries(Object.entries(FORWARDED).map(([name, tool]) => [name, (input: unknown) => this.preview(tool, input)]));
-  }
 
   /** Runs preview command `tool` on the server; resolves with its output. */
   preview(tool: PreviewTool, input: unknown): Promise<unknown> {

@@ -9,7 +9,7 @@ export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type R
 export { HTTP_ROUTES, type HttpRoute } from './rpc/http';
 export { viewPatch, viewSub, viewUnsub, type ViewPatch, type ViewSub } from './views';
 export { streamDelta, streamSub, streamUnsub, type StreamDelta } from './streams';
-export { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, LEAD_PARITY_EXCEPTIONS, mcpInstructions, TOOL_REGISTRY, type ToolSession } from './tools';
+export { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, LEAD_PARITY_EXCEPTIONS, mcpInstructions, roleSchema, TOOL_REGISTRY, type ToolSession } from './tools';
 export { publishedSchema, validateToolArgs, type JsonSchema } from './tool-schemas';
 export { clientWatching, engineToServer, serverToClient, serverToEngine, type EngineToServer, type ReleaseJobOutput, type ServerToClient, type ServerToEngine } from './ipc';
 export type { AcpConfigValue, RunnerDialect } from './dialect';

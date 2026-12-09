@@ -66,7 +66,7 @@ test('validatePlan rejects each departure from the canonical structure', () => {
   expect(errorsOf(VALID.replace('id: seen', 'id: proofs'))).toEqual(['Check ids must be unique; repeated: proofs.']);
 });
 
-test('slice_save tool description includes the canonical checkbox plan template', () => {
-  const description = TOOL_REGISTRY.slice_save?.description ?? '';
+test('the slice tool\'s description includes the canonical checkbox plan template', () => {
+  const description = TOOL_REGISTRY.slice?.description ?? '';
   expect(validatePlan(description)).toEqual({ ok: true, checks: 1, tasks: 1 });
 });

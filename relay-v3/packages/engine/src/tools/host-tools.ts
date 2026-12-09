@@ -9,6 +9,7 @@ import type { Snapshots } from '../views/session';
 import { agentNamed, sentAgents, type Agent } from './agents';
 import { fail } from './coord-plan';
 import type { HostBridge, HostInput } from './preview';
+import type { ToolParts } from './actions';
 import type { ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
@@ -68,6 +69,9 @@ function text(args: Args, key: string): string {
 }
 
 /** `value` as an on/off switch. */
+/** `args[key]` when given; it must then be a non-empty string. */
+const optionalString = (args: Args, key: string): string | undefined => (args[key] === undefined ? undefined : text(args, key));
+
 function onOff(value: string): boolean {
   if (/^(on|yes|true|1)$/i.test(value.trim())) return true;
   if (/^(off|no|false|0)$/i.test(value.trim())) return false;
@@ -91,7 +95,7 @@ function defined<T extends Record<string, unknown>>(fields: T): { [K in keyof T]
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
 }
 
-/** The agent `agent_save` names, if it is there, refusing a new agent that is or an existing one that is not. */
+/** The agent `agent` `save` names, if it is there, refusing a new agent that is or an existing one that is not. */
 function agentToSave(args: Args, agents: readonly Agent[]): { name: string; existing: Agent | undefined } {
   const name = text(args, 'name').trim();
   const existing = agentNamed(agents, name);
@@ -100,7 +104,7 @@ function agentToSave(args: Args, agents: readonly Agent[]): { name: string; exis
   return existing ? fail(`There is already an agent ${existing.name}`) : { name, existing };
 }
 
-/** The name `agent_save` saves under: `current`, or a custom agent's new name that no other agent has, ignoring case. */
+/** The name `agent` `save` saves under: `current`, or a custom agent's new name that no other agent has, ignoring case. */
 function savedName(args: Args, agents: readonly Agent[], existing: Agent | undefined, current: string): string {
   const renameTo = args.renameTo === undefined ? current : text(args, 'renameTo').trim();
   if (renameTo === current) return renameTo;
@@ -111,7 +115,7 @@ function savedName(args: Args, agents: readonly Agent[], existing: Agent | undef
 }
 
 /**
- * What `agent_save` saves, checked in full before anything is sent: the agent `args` names (`existing`, absent for a new
+ * What `agent` `save` saves, checked in full before anything is sent: the agent `args` names (`existing`, absent for a new
  * one) with what `args` change, under its new name when renamed, and the name to remove once saved. A built-in agent
  * keeps its name, so a rename never leaves a duplicate of it behind.
  */
@@ -128,14 +132,14 @@ function agentSave(args: Args, agents: readonly Agent[]): { save: AgentSave; rep
   return renameTo === current ? { save } : { save, replaces: current };
 }
 
-/** The preview target a `product_run` `target` names, by its branch or its folder. */
+/** The preview target a `preview` `target` names, by its branch or its folder. */
 function targetOf(status: PreviewStatus, target: string): { branch: string | null; path: string } {
   const found = status.targets.find((each) => each.branch === target || each.path === target);
   if (!found) throw new Error(`"${target}" cannot be run. What can: ${status.targets.map((each) => each.branch ?? each.path).join(', ') || 'nothing yet'}`);
   return found;
 }
 
-export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
+export function hostTools(places: HostToolPlaces): ToolParts {
   const { conn, bridge, projectId } = places;
   const now = places.now ?? Date.now;
   const settings = settingsHandlers(conn, places.repoDir);
@@ -168,93 +172,107 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
     return event === undefined ? null : ({ notifyEvents: { [event]: onOff(value) } } as SettingsChanges);
   };
 
+  /** Starts or restarts the product, on `target` (a branch or folder it can show) when given. */
+  const run = (action: 'start' | 'restart'): ToolHandler => async (args) => {
+    const target = optionalString(args, 'target');
+    return bridge.preview('control', { action, ...(target === undefined ? {} : { target: targetOf(await status(), target) }) });
+  };
+
   return {
-    preview_status: async (args) => {
-      const { includeTargets, service } = args as { includeTargets?: boolean; service?: string };
-      const { targets, ...shown } = await status();
-      const services = service === undefined ? shown.services : shown.services.filter((each) => each.name === service);
-      return { ...shown, services, ...(includeTargets === false ? {} : { targets }) };
+    preview_read: {
+      status: async (args) => {
+        const { includeTargets, service } = args as { includeTargets?: boolean; service?: string };
+        const { targets, ...shown } = await status();
+        const services = service === undefined ? shown.services : shown.services.filter((each) => each.name === service);
+        return { ...shown, services, ...(includeTargets === false ? {} : { targets }) };
+      },
+      logs: (args) => bridge.preview('logs', args),
+      snapshot: (args) => bridge.preview('snapshot', args),
     },
-    preview_logs: (args) => bridge.preview('logs', args),
-    preview_snapshot: (args) => bridge.preview('snapshot', args),
-    preview_exec: (args) => bridge.preview('exec', args),
-    product_run: async (args) => {
-      const { do: action, target, paths } = args as { do: string; target?: string; paths?: string[] };
-      if (paths !== undefined) throw new Error('paths are not taken: refresh brings the whole product up to date');
-      if (action === 'status') return status();
-      if (action === 'log') return bridge.preview('logs', {});
-      if (action === 'stop' || action === 'refresh') return bridge.preview('control', { action });
-      if (action === 'pin' || action === 'unpin') return bridge.preview('control', { action: 'pin', pinned: action === 'pin' });
-      const chosen = target === undefined ? {} : { target: targetOf(await status(), target) };
-      return bridge.preview('control', { action, ...chosen });
+    preview: {
+      start: run('start'),
+      restart: run('restart'),
+      stop: () => bridge.preview('control', { action: 'stop' }),
+      refresh: () => bridge.preview('control', { action: 'refresh' }),
+      pin: () => bridge.preview('control', { action: 'pin', pinned: true }),
+      unpin: () => bridge.preview('control', { action: 'pin', pinned: false }),
+      restart_service: (args) => bridge.preview('control', { action: 'restartService', service: text(args, 'service') }),
+      exec: (args) => bridge.preview('exec', args),
+      backup: () => bridge.host('preview.backup', { op: 'backup' }),
     },
-    product_services: async (args) => {
-      const { do: action, name } = args as { do: 'list' | 'log' | 'restart'; name?: string };
-      if (action === 'list') return { services: (await status()).services };
-      if (action === 'log') return bridge.preview('logs', defined({ service: name }));
-      return bridge.preview('control', { action: 'restartService', service: text(args, 'name') });
+    recipe: {
+      /** Keeps the whole run recipe in the project's records and gives the host the command the preview starts with. */
+      run: async (args) => {
+        const { prove, ...given } = args as { prove?: boolean } & Record<string, unknown>;
+        if (Object.keys(given).length === 0) throw new Error('say what changes: start, stop, url, content, backup or restore');
+        const next = { ...recipe(RECIPE.run), ...given };
+        if (typeof next.start !== 'string' || next.start.trim() === '') throw new Error('Relay does not know how to run this project yet, so give its start command');
+        await bridge.host('preview.saveRecipe', { recipe: next.start, startNew: prove === true });
+        keepRecipe(RECIPE.run, 'Run recipe', next);
+        return { saved: Object.keys(given), started: prove === true };
+      },
+      /** Keeps the whole build recipe in the project's records; its test command becomes the project check. */
+      build: async (args) => {
+        if (Object.keys(args).length === 0) throw new Error('say what changes: install, test, link, copy, ports or data');
+        if (args.test !== undefined) await settings['pipeline.tests']({ op: 'set', command: text(args, 'test') });
+        keepRecipe(RECIPE.build, 'Build recipe', { ...recipe(RECIPE.build), ...args });
+        return { saved: Object.keys(args) };
+      },
     },
-    product_backup: () => bridge.host('preview.backup', { op: 'backup' }),
-    /** Keeps the whole run recipe in the project's records and gives the host the command the preview starts with. */
-    run_recipe_save: async (args) => {
-      const { prove, ...given } = args as { prove?: boolean } & Record<string, unknown>;
-      if (Object.keys(given).length === 0) throw new Error('say what changes: start, stop, url, content, backup or restore');
-      const next = { ...recipe(RECIPE.run), ...given };
-      if (typeof next.start !== 'string' || next.start.trim() === '') throw new Error('Relay does not know how to run this project yet, so give its start command');
-      await bridge.host('preview.saveRecipe', { recipe: next.start, startNew: prove === true });
-      keepRecipe(RECIPE.run, 'Run recipe', next);
-      return { saved: Object.keys(given), started: prove === true };
+    project: {
+      set_setting: async (args) => {
+        const setting = text(args, 'setting');
+        const value = args.value as string;
+        if (PROJECT_SETTINGS.has(setting)) return { set: setting, value: await setProject(setting, value) };
+        const changes = hostChanges(setting, value);
+        if (changes === null) throw new Error(`There is no setting "${setting}"`);
+        await bridge.host('global.settings.set', { changes });
+        return { set: setting };
+      },
     },
-    /** Keeps the whole build recipe in the project's records; its test command becomes the project check. */
-    build_recipe_save: async (args) => {
-      if (Object.keys(args).length === 0) throw new Error('say what changes: install, test, link, copy, ports or data');
-      if (args.test !== undefined) await settings['pipeline.tests']({ op: 'set', command: text(args, 'test') });
-      keepRecipe(RECIPE.build, 'Build recipe', { ...recipe(RECIPE.build), ...args });
-      return { saved: Object.keys(args) };
-    },
-    project_setting_set: async (args) => {
-      const setting = text(args, 'setting');
-      const value = args.value as string;
-      if (PROJECT_SETTINGS.has(setting)) return { set: setting, value: await setProject(setting, value) };
-      const changes = hostChanges(setting, value);
-      if (changes === null) throw new Error(`There is no setting "${setting}"`);
-      await bridge.host('global.settings.set', { changes });
-      return { set: setting };
-    },
-    /** Adds an agent or changes one, keeping what it is not told; a rename saves the new name, then removes the old. */
-    agent_save: async (args) => {
-      const { save, replaces } = agentSave(args, sentAgents(places.snapshots().agents));
-      await bridge.host('global.agents.change', { op: 'save', ...save });
-      if (replaces !== undefined) await bridge.host('global.agents.change', { op: 'remove', name: replaces });
-      return { saved: save.name };
+    agent: {
+      /** Adds an agent or changes one, keeping what it is not told; a rename saves the new name, then removes the old. */
+      save: async (args) => {
+        const { save, replaces } = agentSave(args, sentAgents(places.snapshots().agents));
+        await bridge.host('global.agents.change', { op: 'save', ...save });
+        if (replaces !== undefined) await bridge.host('global.agents.change', { op: 'remove', name: replaces });
+        return { saved: save.name };
+      },
     },
     /**
-     * The host's subscriptions and workflows as it last pushed them; what a subscription can be added from, and the host's
-     * live settings (never pushed to engines), only when asked.
+     * The host's subscriptions, workflows and agents as it last pushed them (`agentName`: one agent in full); what a
+     * subscription can be added from, and the host's live settings (never pushed to engines), only when asked.
      */
     ai_tools: async (args) => {
-      const include = (args.include as readonly string[] | undefined) ?? ['subscriptions', 'workflows'];
+      const agentName = optionalString(args, 'agentName');
+      const include = (args.include as readonly string[] | undefined) ?? (agentName === undefined ? ['subscriptions', 'workflows'] : []);
       const fromHost = include.includes('presets') || include.includes('registry') ? await bridge.host('global.subscriptions.registry', {}) : null;
       const hostSettings = include.includes('settings') ? await bridge.host('global.settings.get', {}) : null;
-      const parts: Record<string, unknown> = { ...listed(places.snapshots()), ...fromHost, ...hostSettings };
-      return { ...Object.fromEntries(include.map((part) => [part, parts[part]])), ...(fromHost === null ? {} : { fetchedAt: fromHost.fetchedAt }) };
+      const agents = sentAgents(places.snapshots().agents);
+      const parts: Record<string, unknown> = {
+        ...listed(places.snapshots()), agents: agents.map(({ name, role, custom }) => ({ name, role, custom })), ...fromHost, ...hostSettings,
+      };
+      return {
+        ...Object.fromEntries(include.map((part) => [part, parts[part]])), ...(fromHost === null ? {} : { fetchedAt: fromHost.fetchedAt }),
+        ...(agentName === undefined ? {} : { agent: agentNamed(agents, agentName) ?? fail(`No agent ${agentName.trim()}`) }),
+      };
     },
-    /** Saves a whole workflow, or resets a built-in one: the tool's schema holds a call to exactly one of the two. */
-    workflow_save: async (args) => {
-      const scope = scopeOf(args, projectId);
-      if (args.reset === undefined) {
+    workflow: {
+      /** Saves a whole workflow, held to the efforts its subscriptions offer. */
+      save: async (args) => {
         const workflow = withNulls(args.workflow as Workflow);
         const { quota } = places.snapshots();
         const problems = effortProblems(workflow, quota?.subscriptions ?? []);
         if (problems.length > 0) throw new Error(problems.join('; '));
-        return bridge.host('global.workflows.change', { op: 'save', workflow, ...scope });
-      }
+        return bridge.host('global.workflows.change', { op: 'save', workflow, ...scopeOf(args, projectId) });
+      },
       // Resetting a project override removes it, which only the owner may approve.
-      if (scope.projectId !== undefined) throw new Error('A project override is reset by removing it: use workflow_remove with projectScoped');
-      return bridge.host('global.workflows.change', { op: 'reset', slug: text(args, 'reset') });
+      reset: (args) => {
+        if (args.projectScoped === true) throw new Error('A project override is reset by removing it: use workflow remove with projectScoped');
+        return bridge.host('global.workflows.change', { op: 'reset', slug: text(args, 'slug') });
+      },
     },
-    subscription_change: (args) => subscriptionChange(args, bridge),
-    subscription_probe: (args) => bridge.host('global.subscriptions.probe', defined({ id: args.id as string | undefined, force: args.force as boolean | undefined })),
+    subscription: subscriptionActions(bridge),
   };
 }
 
@@ -286,7 +304,7 @@ function effortProblems(workflow: Workflow, subscriptions: Subscriptions): strin
   }));
 }
 
-/** `subscription_change`'s `launch`, with no arguments or environment by default, refused before it is sent when unsafe to start. */
+/** `subscription`'s `launch`, with no arguments or environment by default, refused before it is sent when unsafe to start. */
 function launchOf(args: Args): LaunchConfig | undefined {
   const given = args.launch as { command: string; args?: string[]; env?: Record<string, string> } | undefined;
   if (given === undefined) return undefined;
@@ -295,20 +313,22 @@ function launchOf(args: Args): LaunchConfig | undefined {
   return problems.length === 0 ? launch : fail(`launch is unsafe to start: ${problems.join('; ')}`);
 }
 
-/** `subscription_change`: one change to a subscription, or signing in to it, over the bridge. */
-function subscriptionChange(args: Args, bridge: HostBridge): Promise<unknown> {
-  const id = args.id as string | undefined;
+/** `subscription`'s actions: one change to a subscription, signing in to it, or probing its models, over the bridge. */
+function subscriptionActions(bridge: HostBridge): Record<string, ToolHandler> {
   const change = (input: Record<string, unknown>) => bridge.host('global.subscriptions.change', defined(input) as SubscriptionChange);
-  switch (args.do) {
-    case 'add': return change({ op: 'add', id, label: text(args, 'label'), providerKey: text(args, 'providerKey'), launch: launchOf(args) });
-    case 'edit': return change({ op: 'edit', id: text(args, 'id'), label: args.label, providerKey: args.providerKey, launch: launchOf(args) });
-    case 'remove': return change({ op: 'remove', id: text(args, 'id') });
-    case 'refresh_usage': return change({ op: 'refreshUsage', id, force: args.force });
-    case 'check_updates': return change({ op: 'checkUpdates', id });
-    case 'update': return change({ op: 'update', id: text(args, 'id'), targetVersion: args.targetVersion });
-    case 'carry_on': return change({ op: 'carryOn', id });
-    default: return bridge.host('global.subscriptions.signIn', { id: text(args, 'id'), ...defined({ methodId: args.methodId as string | undefined }) });
-  }
+  const id = (args: Args): string | undefined => args.subscriptionId as string | undefined;
+  const named = (args: Args): string => text(args, 'subscriptionId');
+  return {
+    add: (args) => change({ op: 'add', id: id(args), label: text(args, 'label'), providerKey: text(args, 'providerKey'), launch: launchOf(args) }),
+    edit: (args) => change({ op: 'edit', id: named(args), label: args.label, providerKey: args.providerKey, launch: launchOf(args) }),
+    remove: (args) => change({ op: 'remove', id: named(args) }),
+    refresh_usage: (args) => change({ op: 'refreshUsage', id: id(args), force: args.force }),
+    check_updates: (args) => change({ op: 'checkUpdates', id: id(args) }),
+    update: (args) => change({ op: 'update', id: named(args), targetVersion: args.targetVersion }),
+    carry_on: (args) => change({ op: 'carryOn', id: id(args) }),
+    sign_in: (args) => bridge.host('global.subscriptions.signIn', { id: named(args), ...defined({ methodId: args.methodId as string | undefined }) }),
+    probe: (args) => bridge.host('global.subscriptions.probe', defined({ id: id(args), force: args.force as boolean | undefined })),
+  };
 }
 
 /** The subscriptions and workflows as the host last pushed them; null for one not pushed yet. */

@@ -8,6 +8,7 @@ import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { EngineSession, MergeQueue, ToolServer, verdictTool, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
+import { withLegacyNames } from '../tools/legacy-aliases.fixture';
 import { opsTools } from '../tools/ops-tools';
 import { pipelineTools } from '../tools/pipeline-tools';
 import { rpc } from '../views/fixture';
@@ -589,10 +590,10 @@ describe('liveAdapters', () => {
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => running(e, 'build'));
     // slice_stop passes actor: 'lead'
-    const pTools = pipelineTools({
+    const pTools = withLegacyNames(pipelineTools({
       conn: e.conn, repoDir: e.repo, blobs: e.blobs, knowledgeDir: join(e.repo, 'k'), pipeline: e.pipeline.handlers,
       chats: {} as never, host: () => Promise.resolve({}),
-    });
+    }));
     const caller = { role: 'lead' as const, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
     await pTools.slice_stop!({ sliceId: ids.s1 }, caller);
     expect(sliceRow(e.conn, ids.s1)).toMatchObject({ hold: { code: 'stopped', reason: 'Stopped by Lead' } });
@@ -618,11 +619,11 @@ describe('liveAdapters', () => {
         ('w-kept', 'r-stopped-kept', 'build', '${dir}', 'relay/s3', 'c0', 'ready', 1),
         ('w-leaked', 'r-ended', 'build', '${join(dir, 'blobs')}', 'relay/x', 'c0', 'ready', 1);
     `);
-    const tools = opsTools({
+    const tools = withLegacyNames(opsTools({
       conn: e.conn, knowledge: { dir: join(dir, 'k'), repoDir: e.repo },
       worktrees: { remove: () => Promise.resolve() }, host: () => Promise.resolve({}),
       snapshots: () => ({ workflows: null }), now: () => now,
-    });
+    }));
     const caller = { role: 'lead' as const, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
     const health = await tools.relay_health!({}, caller) as { openRuns: { id: string; stale: boolean }[]; leakedWorktrees: { id: string; reason: string }[] };
     // A stopped slice's copy waits for its retry; only a copy whose run truly ended is leaked.
@@ -636,10 +637,10 @@ describe('liveAdapters', () => {
   test('pipeline.build keeps the queuing Lead across a restart and mails + wakes it once on slice completion and hold', async () => {
     const leadId = '00000000-0000-4000-8000-00000000000f';
     const dir = project({ s1: 'docs', s2: 'docs' });
-    const tools = (on: Engine) => pipelineTools({
+    const tools = (on: Engine) => withLegacyNames(pipelineTools({
       conn: on.conn, repoDir: on.repo, blobs: on.blobs, knowledgeDir: join(on.repo, 'k'), pipeline: on.pipeline.handlers,
       chats: {} as never, host: () => Promise.resolve({}),
-    });
+    }));
     const caller = { role: 'lead' as const, sessionId: leadId, dispatchId: null };
     // Lead queues s1 on an engine that dies before the slice starts: who queued it must outlive that engine.
     const before = await engine(dir);

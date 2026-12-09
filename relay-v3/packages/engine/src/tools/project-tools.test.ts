@@ -20,6 +20,7 @@ import { ChatReads } from '../views/chat-reads';
 import { ChatWrites } from '../views/chat-writes';
 import type { LeaseClient, Snapshots } from '../views/session';
 import { coordTools } from './coord-tools';
+import { withLegacyNames } from './legacy-aliases.fixture';
 import { opsTools } from './ops-tools';
 import { pipelineTools, type HostCall } from './pipeline-tools';
 import type { ToolCaller, ToolHandler } from './server';
@@ -68,7 +69,7 @@ const call = (tools: Record<string, ToolHandler>, name: string, args: Record<str
   Promise.resolve().then(() => tools[name]?.(args, caller));
 const row = (conn: ReturnType<typeof openProjectDatabase>, sql: string, ...params: string[]): unknown => conn.prepare(sql).get(...params);
 
-test('the 13 pipeline tools work the real pipeline, roadmap, settings, chats and check through their own procedures', async () => {
+test('the pipeline tools work the real pipeline, roadmap, settings, chats and check through their own procedures', async () => {
   const { conn, blobs, repo, knowledgeDir, worktrees } = project();
   const { adapters } = scriptedAdapters({ build: ['hang'] });
   const pipeline = new PipelineCoordinator({
@@ -80,7 +81,7 @@ test('the 13 pipeline tools work the real pipeline, roadmap, settings, chats and
   const queue = new ChatQueue(conn, blobs, () => 5);
   const chats = chatHandlers(new ChatReads(conn, (hash) => blobs.read(hash)), new ChatWrites(conn, queue, () => 5), queue);
   const { call: hostCall, calls } = host();
-  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: pipeline.handlers, chats, host: hostCall, now: () => 7 });
+  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: pipeline.handlers, chats, host: hostCall, now: () => 7 }));
   const sliceState = (id: string) => row(conn, 'SELECT state FROM slices WHERE id = ?', id);
 
   // Building queues the slice; marking it not done puts it back; stopping and trying again reach the coordinator too.
@@ -106,15 +107,6 @@ test('the 13 pipeline tools work the real pipeline, roadmap, settings, chats and
   await call(tools, 'slice_move', { sliceId: S2, to: M2, after: S3 });
   expect(conn.prepare(`SELECT id, position FROM slices WHERE milestone_id = ? ORDER BY position`).all(M2)).toEqual([{ id: S3, position: 1 }, { id: S2, position: 2 }, { id: S1, position: 3 }]);
   await expect(call(tools, 'slice_move', { sliceId: S1, to: M1, after: S3 })).rejects.toThrow('is not in milestone');
-
-  // Investigations take canonical UUID ids, numbered per milestone, and are answered by that id.
-  const first = await call(tools, 'investigation_save', { milestoneId: M1, question: 'Which tables?', mode: 'spike', task: 'Read the schema' }) as { investigationId: string; n: number };
-  const second = await call(tools, 'investigation_save', { milestoneId: M1, question: 'Which index?' }) as { investigationId: string; n: number };
-  expect(first.investigationId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  expect([first.n, second.n]).toEqual([1, 2]);
-  await call(tools, 'investigation_save', { milestoneId: M1, investigationId: first.investigationId, answer: 'Twenty-six', shortAnswer: '26' });
-  expect(row(conn, 'SELECT question, mode, short_answer AS short, answered_at AS at FROM investigations WHERE id = ?', first.investigationId))
-    .toEqual({ question: 'Which tables?\n\nTask: Read the schema', mode: 'spike', short: '26', at: 7 });
 
   // The check runs on the repository (a slice never built runs there too), and the project's run becomes HEAD's baseline.
   const tests = await call(tools, 'tests_run') as { results: { passed: boolean; where: string }[] };
@@ -158,7 +150,7 @@ test('the 13 pipeline tools work the real pipeline, roadmap, settings, chats and
 test('the ops tools keep valid v3 topics, read and tidy real git, advise from the rollups and report Relay\'s health', async () => {
   const { conn, repo, root, knowledgeDir, worktrees } = project();
   const { call: hostCall } = host();
-  const tools = opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => 100 * 86_400_000 });
+  const tools = withLegacyNames(opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => 100 * 86_400_000 }));
 
   // A topic for paths, one for no one in particular (given to Lead), a file written, and a pack.md that would not read refused
   // and put back as it was; a bad file name or a pack.md given both whole and by its fields is refused before anything is written.
@@ -208,7 +200,7 @@ test('the ops tools keep valid v3 topics, read and tidy real git, advise from th
   execFileSync('git', ['init', '--quiet', '-b', 'main'], { cwd: fresh });
   for (const [key, value] of [['user.name', 'Relay Test'], ['user.email', 'test@relay.invalid'], ['commit.gpgsign', 'false']]) sh(fresh, 'config', key as string, value as string);
   writeFileSync(join(fresh, 'a.txt'), 'a\n');
-  const freshTools = opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: fresh }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS });
+  const freshTools = withLegacyNames(opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: fresh }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS }));
   expect(await call(freshTools, 'git_tidy', { do: 'commit_first', message: 'Start' })).toEqual({ commit: sh(fresh, 'rev-parse', 'HEAD') });
 
   // Efficiency: the steps ranked with the slowest step in the window (up to and including now), both narrowed by the same filter;
@@ -284,7 +276,7 @@ function coordinator(places: Pick<ReturnType<typeof project>, 'conn' | 'blobs' |
   });
   const server = new ToolServer(tools.handlers);
   cleanups.push(() => tools.drain());
-  return { ...tools, server };
+  return { ...tools, handlers: withLegacyNames(tools.handlers), server };
 }
 
 test('the coordination tools keep runs, tasks, workers and mail in project.db, bound the inbox and abort workers on drain', async () => {
@@ -481,7 +473,7 @@ test('chat_manage reads, steers mid-turn and stops a worker by its session, from
   const workers = coordinator(places, hang.spawn, () => undefined);
   const queue = new ChatQueue(conn, blobs, () => 5);
   const chats = chatHandlers(new ChatReads(conn, (hash) => blobs.read(hash)), new ChatWrites(conn, queue, () => 5), queue);
-  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats, workers, host: host().call });
+  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats, workers, host: host().call }));
   const { runId } = await call(workers.handlers, 'run_create', { objective: 'Steer' }) as { runId: string };
   const [first, second] = [await call(workers.handlers, 'task_create', { runId, title: 'One', spec: 'One' }), await call(workers.handlers, 'task_create', { runId, title: 'Two', spec: 'Two' })] as { taskId: string }[];
   const manage = async (act: string, session: string, more: Record<string, unknown> = {}) =>
@@ -515,7 +507,7 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
   const at = 100 * 86_400_000;
   const mediaTools = { ffmpeg: true, ffprobe: false, transcriber: 'whisper' };
   const hostCall: HostCall = async () => ({ version: '3.0.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1, mediaTools });
-  const tools = opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => at });
+  const tools = withLegacyNames(opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => at }));
 
   conn.db.exec(`
     UPDATE slices SET title = 'Scheduled active', state = 'active', current_step = 'build' WHERE id = '${S1}';
@@ -595,7 +587,7 @@ test('tests_run keeps the exit code, classification, counts and output of its ru
   const out = join(root, 'vitest.txt');
   writeFileSync(out, VITEST_FAILED);
   conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`cat '${out}'; exit 1`);
-  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 });
+  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 }));
 
   await call(tools, 'tests_run');
 
@@ -636,7 +628,7 @@ test('tests_run runs each check, on the repository and on a slice copy, under a 
     INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES ('wt-1', 'run-1', 'build', '${copy}', 'b', 'c', 'ready', 1);
     UPDATE project_settings SET check_command = 'test "$RELAY_CPU_BUDGET" = 2' WHERE id = 1;`);
   const { leases, requests, released } = fakeLeases();
-  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 });
+  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 }));
 
   expect(await call(tools, 'tests_run')).toMatchObject({ results: [{ where: 'project', passed: true }] });
   expect(await call(tools, 'tests_run', { sliceId: S3 })).toMatchObject({ results: [{ sliceId: S3, where: 'copy', passed: true }] });
@@ -653,7 +645,7 @@ test('tests_run with wait false answers a job id at once, read back by jobId unt
       INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES ('wt-${n}', 'run-${n}', 'build', '${join(root, `copy-${n}`)}', 'b${n}', 'c', 'ready', 1);`);
   }
   conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`node -e "process.stdout.write('x'.repeat(30000))"`);
-  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 });
+  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 }));
 
   const started = await call(tools, 'tests_run', { milestoneId: M1, wait: false }) as { jobId: string; state: string };
   expect(started).toEqual({ jobId: expect.stringMatching(/^[0-9a-f-]{36}$/), state: 'running' });
@@ -673,7 +665,7 @@ test('tests_run fails without spawning the check when its test lease is denied f
   const marker = join(root, 'ran.txt');
   conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`touch '${marker}'`);
   const { leases, requests } = fakeLeases('disk');
-  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 });
+  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 }));
 
   await expect(call(tools, 'tests_run')).rejects.toThrow('Could not acquire test lease (disk)');
   expect(requests).toEqual(['test']);
@@ -685,7 +677,7 @@ test('draining TestsJobs aborts a running wait: false tests_run job without reco
   const { conn, blobs, repo, knowledgeDir } = project();
   conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run('sleep 30');
   const jobs = new TestsJobs();
-  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, jobs, now: () => 7 });
+  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, jobs, now: () => 7 }));
 
   const started = await call(tools, 'tests_run', { wait: false }) as { jobId: string; state: string };
   expect(started.state).toBe('running');

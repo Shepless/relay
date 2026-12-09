@@ -12,6 +12,8 @@ import type { Snapshots } from '../views/session';
 import { agentNamed, sentAgents } from './agents';
 import { scopeOf } from './host-tools';
 import type { HostBridge } from './preview';
+import type { ToolParts } from './actions';
+import { fromLegacy } from './legacy-aliases';
 import type { ToolCaller, ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
@@ -36,9 +38,13 @@ interface ApprovalPlaces {
   readonly now?: () => number;
 }
 
-/** What an approval card keeps beside its question, never shown to the owner: what runs, and on which click. */
+/**
+ * What an approval card keeps beside its question, never shown to the owner: what runs (the tool, its action when it
+ * has several, and the arguments that action was given), and on which click.
+ */
 interface PendingApproval {
   readonly tool: string;
+  readonly action?: string;
   readonly args: Args;
   readonly approveLabel: string;
   /** When the card was claimed to run (or set aside, unapproved); a claimed card is never claimed again. */
@@ -112,21 +118,21 @@ function names(args: Args, key: string): string[] {
 function approvalCard(
   places: Pick<ApprovalPlaces, 'post'>,
   caller: ToolCaller,
-  card: { readonly title: string; readonly approveLabel: string; readonly tool: string; readonly args: Args },
+  card: { readonly title: string; readonly approveLabel: string; readonly key: ApprovalKey; readonly args: Args },
 ): { awaitingOwner: true; card: string; next: string } {
-  const approval: PendingApproval = { tool: card.tool, args: card.args, approveLabel: card.approveLabel };
+  const approval: PendingApproval = { ...card.key, args: card.args, approveLabel: card.approveLabel };
   const posted = places.post(caller.sessionId, {
     sessionUpdate: 'question', title: card.title, questionKind: 'approval', state: 'open', answer: null,
     options: [{ id: '1', label: card.approveLabel }, { id: '2', label: CANCEL }], approval,
   });
-  if (!posted) throw new Error(`${card.tool} is only for a chat turn under way`);
+  if (!posted) throw new Error(`${labelOf(card.key)} is only for a chat turn under way`);
   return { awaitingOwner: true, card: card.title, next: 'End your turn now: the action runs only if the owner clicks to approve it.' };
 }
 
 type SettleAction = 'switch' | 'allow' | 'approve' | 'request_changes';
 const GATE_ANSWERS: ReadonlySet<SettleAction> = new Set(['approve', 'request_changes']);
 
-/** A failure_settle card answering the gate slice `sliceId` waits at. */
+/** A `slice_run` `settle` card answering the gate slice `sliceId` waits at. */
 function gateCard(sliceId: string, slice: { title: string; code: string | null }, action: SettleAction): { title: string; approveLabel: string } {
   if (slice.code !== 'waiting_owner') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
   return action === 'approve'
@@ -134,9 +140,9 @@ function gateCard(sliceId: string, slice: { title: string; code: string | null }
     : { title: `Send "${slice.title}" back from its gate with changes requested?`, approveLabel: 'Request changes' };
 }
 
-/** A failure_settle card: one slice held on a failure or waiting at a gate, or a milestone to try again. */
+/** A `slice_run` `settle` card: one slice held on a failure or waiting at a gate, or a milestone to try again. */
 function failureCard(conn: SqlConnection, args: Args): { title: string; approveLabel: string } {
-  const { action } = args as { action: SettleAction };
+  const action = args.decision as SettleAction;
   const gate = GATE_ANSWERS.has(action);
   if (args.note !== undefined && !gate) throw new Error('a note goes with a gate\'s answer: approve or request_changes');
   if (args.milestoneId !== undefined) {
@@ -184,7 +190,7 @@ async function removeMilestone(places: ApprovalPlaces, project: Pick<RpcHandlerM
 type ReleaseDecision = 'go' | 'notYet' | 'dismiss';
 const RELEASE_OUTCOME: Readonly<Record<ReleaseDecision, string>> = { go: 'releasing', notYet: 'put off', dismiss: 'dismissed' };
 
-/** `release_go`'s decision, "go" when none is given; only "notYet" carries a note. */
+/** A `milestone` `release` decision, "go" when none is given; only "notYet" carries a note. */
 function releaseDecision(args: Args): ReleaseDecision {
   const decision = (args.decision ?? 'go') as ReleaseDecision;
   if (args.note !== undefined && decision !== 'notYet') throw new Error('a note goes with notYet');
@@ -230,7 +236,7 @@ function commandOutcome(command: string, { exitCode, stdout, stderr }: CommandRe
   return `\`${command}\` exited ${exitCode}${streams.length === 0 ? '' : `:\n${streams.join('\n')}`}`;
 }
 
-/** Every approval tool and what it runs, over the places that own each target. */
+/** Every approval and what it runs, keyed `tool.action` (or `tool` alone), over the places that own each target. */
 function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction>> {
   const { conn, bridge, projectId, pipeline } = places;
   const project = projectHandlers(conn, places.now ?? Date.now);
@@ -253,21 +259,21 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     if (missing.length > 0) throw new Error(`No agent ${missing.join(', ')}`);
     const named = known.filter((agent) => wanted.some((name) => agentNamed([agent], name)));
     const wrong = named.filter((agent) => agent.custom !== custom).map((agent) => agent.name);
-    if (wrong.length > 0) throw new Error(`${wrong.join(', ')} ${wrong.length === 1 ? 'is' : 'are'} ${custom ? 'built in: reset it with agent_reset instead' : 'not built in: only a built-in agent has a default'}`);
+    if (wrong.length > 0) throw new Error(`${wrong.join(', ')} ${wrong.length === 1 ? 'is' : 'are'} ${custom ? 'built in: reset it with agent reset instead' : 'not built in: only a built-in agent has a default'}`);
     return named.map((agent) => agent.name);
   };
   /** The host's spelling of built-in agent `name`. */
   const builtIn = (args: Args): string => agents([text(args, 'name')], false).join('');
   const topics = (args: Args): string[] => {
-    const wanted = names(args, 'topics');
+    const wanted = names(args, 'packs');
     const bad = wanted.filter((name) => !PLAIN_NAME.test(name));
-    if (bad.length > 0) throw new Error(`A topic is one plain name, not ${bad.join(', ')}`);
+    if (bad.length > 0) throw new Error(`A pack is one plain name, not ${bad.join(', ')}`);
     const missing = wanted.filter((name) => statSync(join(places.knowledgeDir, name), { throwIfNoEntry: false })?.isDirectory() !== true);
-    if (missing.length > 0) throw new Error(`No knowledge topic ${missing.join(', ')}`);
+    if (missing.length > 0) throw new Error(`No knowledge pack ${missing.join(', ')}`);
     return wanted;
   };
   return {
-    milestone_remove: {
+    'milestone.remove': {
       card: (args) => {
         const id = milestoneIdOf(args);
         const title = titleOf(MILESTONE, 'milestone', id);
@@ -277,14 +283,14 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
       run: (args, sessionId) => removeMilestone(places, project, milestoneIdOf(args), sessionId),
     },
-    slice_remove: {
+    'slice.remove': {
       card: (args) => ({ title: `Remove slice "${removableSlice(sliceIdOf(args))}"?`, approveLabel: 'Remove slice' }),
       run: async (args) => (removableSlice(sliceIdOf(args)), await project['roadmap.remove']({ target: 'slice', sliceId: sliceIdOf(args) }), 'removed'),
     },
-    failure_settle: {
+    'slice_run.settle': {
       card: (args) => failureCard(conn, args),
       run: async (args) => {
-        const action = args.action as SettleAction;
+        const action = args.decision as SettleAction;
         if (GATE_ANSWERS.has(action)) {
           const approve = action === 'approve';
           await pipeline['pipeline.resolve']({ of: 'gate', sliceId: sliceIdOf(args), approve, ...(typeof args.note === 'string' ? { note: args.note } : {}) });
@@ -297,12 +303,12 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
     },
     // the product's own data, by its run recipe's backup command: the host keeps no list of them, so the id is checked on restore
-    backup_restore: {
-      card: (args) => ({ title: `Restore the product's data from backup ${text(args, 'backup')}?`, approveLabel: 'Restore backup' }),
-      run: async (args) => (await bridge.host('preview.backup', { op: 'restore', backupId: text(args, 'backup') }), 'restored'),
+    'preview.restore': {
+      card: (args) => ({ title: `Restore the product's data from backup ${text(args, 'backupId')}?`, approveLabel: 'Restore backup' }),
+      run: async (args) => (await bridge.host('preview.backup', { op: 'restore', backupId: text(args, 'backupId') }), 'restored'),
     },
     // only "go" releases; putting it off or dismissing it changes nothing outside Relay, so those run without a card
-    release_go: {
+    'milestone.release': {
       card: (args) => ({ title: `Release milestone "${titleOf(MILESTONE, 'milestone', milestoneIdOf(args))}"?`, approveLabel: 'Release' }),
       run: async (args) => {
         const decision = releaseDecision(args);
@@ -312,7 +318,7 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
       runsAtOnce: (args) => releaseDecision(args) !== 'go',
     },
-    project_remove: {
+    'project.remove': {
       card: ({ work, data }) => {
         const busy = (conn.prepare(BUSY).get() as { n: number }).n;
         if (busy > 0 && work !== 'discard') throw new Error(`${busy} slices are still queued or being built: stop them first, or remove with work: discard`);
@@ -335,48 +341,84 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return commandOutcome(command, await runCommandLine(command, insideRepo(places.repoDir, args.cwd as string | undefined)));
       },
     },
-    topic_remove: {
-      card: (args) => ({ title: `Remove knowledge topics ${topics(args).join(', ')}?`, approveLabel: 'Remove topics' }),
+    'knowledge.remove_packs': {
+      card: (args) => ({ title: `Remove knowledge packs ${topics(args).join(', ')}?`, approveLabel: 'Remove packs' }),
       run: (args) => {
         const removed = topics(args);
         for (const name of removed) rmSync(join(places.knowledgeDir, name), { recursive: true });
         return Promise.resolve(`removed ${removed.join(', ')}`);
       },
     },
-    agent_remove: {
-      card: (args) => ({ title: `Remove agents ${agents(names(args, 'agents'), true).join(', ')}?`, approveLabel: 'Remove agents' }),
+    'agent.remove': {
+      card: (args) => ({ title: `Remove agents ${agents(names(args, 'names'), true).join(', ')}?`, approveLabel: 'Remove agents' }),
       run: async (args) => {
-        for (const name of agents(names(args, 'agents'), true)) await bridge.host('global.agents.change', { op: 'remove', name });
+        for (const name of agents(names(args, 'names'), true)) await bridge.host('global.agents.change', { op: 'remove', name });
         return 'removed';
       },
     },
-    workflow_remove: {
+    'workflow.remove': {
       card: async (args) => {
         const slug = text(args, 'slug');
         const scope = scopeOf(args, projectId);
         const { workflows } = await bridge.host('global.workflows.list', scope);
         const found = workflows.find((each) => each.workflow.slug === slug && (scope.projectId === undefined || each.scope === 'project'));
         if (!found) throw new Error(scope.projectId === undefined ? `No workflow ${slug}` : `This project has no override of workflow ${slug}`);
-        if (scope.projectId === undefined && found.workflow.builtIn) throw new Error(`Workflow ${slug} is built in: reset it with workflow_save instead`);
+        if (scope.projectId === undefined && found.workflow.builtIn) throw new Error(`Workflow ${slug} is built in: reset it with workflow reset instead`);
         const what = scope.projectId === undefined ? `workflow "${found.workflow.title}"` : `this project's override of workflow "${found.workflow.title}"`;
         return { title: `Remove ${what}?`, approveLabel: 'Remove workflow' };
       },
       run: async (args) => (await bridge.host('global.workflows.change', { op: 'remove', slug: text(args, 'slug'), ...scopeOf(args, projectId) }), 'removed'),
     },
-    agent_reset: {
+    'agent.reset': {
       card: (args) => ({ title: `Reset agent ${builtIn(args)} to its default?`, approveLabel: 'Reset agent' }),
       run: async (args) => (await bridge.host('global.agents.change', { op: 'reset', name: builtIn(args) }), 'reset'),
     },
   };
 }
 
-/** The 11 approval tools: each checks its target, then asks the owner on a card (or runs at once, when it needs no approval). */
-export function approvalTools(places: ApprovalPlaces): Record<string, ToolHandler> {
-  return Object.fromEntries(Object.entries(actions(places)).map(([tool, action]) => [tool, async (args: Args, caller: ToolCaller) => {
-    if (action.runsAtOnce?.(args) === true) return { done: await action.run(args, caller.sessionId) };
-    const { title, approveLabel } = await action.card(args);
-    return approvalCard(places, caller, { title, approveLabel, tool, args });
-  }]));
+/** Which approval an action is: its tool, and its action when the tool has several (`command_run` has one). */
+interface ApprovalKey {
+  readonly tool: string;
+  readonly action?: string;
+}
+
+const keyOf = ({ tool, action }: ApprovalKey): string => (action === undefined ? tool : `${tool}.${action}`);
+const labelOf = ({ tool, action }: ApprovalKey): string => (action === undefined ? tool : `${tool} ${action}`);
+
+/** The tool and action a key of `actions` names. */
+const splitKey = (key: string): ApprovalKey => {
+  const [tool = key, action] = key.split('.');
+  return action === undefined ? { tool } : { tool, action };
+};
+
+/**
+ * The approval actions: each checks its target, then asks the owner on a card (or runs at once, when it needs no
+ * approval), as its tool's handler or one action's.
+ */
+export function approvalTools(places: ApprovalPlaces): ToolParts {
+  const parts: Record<string, ToolHandler | Record<string, ToolHandler>> = {};
+  for (const [name, action] of Object.entries(actions(places))) {
+    const key = splitKey(name);
+    const handler: ToolHandler = async (args, caller) => {
+      if (action.runsAtOnce?.(args) === true) return { done: await action.run(args, caller.sessionId) };
+      const { title, approveLabel } = await action.card(args);
+      return approvalCard(places, caller, { title, approveLabel, key, args });
+    };
+    if (key.action === undefined) parts[key.tool] = handler;
+    else parts[key.tool] = { ...(parts[key.tool] as Record<string, ToolHandler> | undefined), [key.action]: handler };
+  }
+  return parts;
+}
+
+/**
+ * The approval a card kept: a card put up before M46/07 named its legacy tool, translated to the action it now is
+ * (`fromLegacy`, until M46/08).
+ */
+function approvalOf(approval: PendingApproval): { key: ApprovalKey; args: Args } {
+  const legacy = approval.action === undefined ? fromLegacy(approval.tool, approval.args) : null;
+  if (legacy === null) return { key: approval.action === undefined ? { tool: approval.tool } : { tool: approval.tool, action: approval.action }, args: approval.args };
+  const { action, ...args } = legacy.args;
+  return { key: { tool: legacy.name, action: String(action) }, args };
 }
 
 /** What a chat's approved cards did when run: the note Lead is told ('' when nothing ran), and the titles of the cards that ran. */
@@ -400,12 +442,14 @@ export async function executeApproval(places: ApprovalPlaces, sessionId: string,
   const ran: string[] = [];
   for (const { id } of places.conn.prepare(UNCLAIMED).all(sessionId) as { id: number }[]) {
     const approved = claim(payloads, id, now(), only);
-    const action = approved && Object.hasOwn(known, approved.tool) ? known[approved.tool] : undefined;
-    if (!approved || !action) continue;
-    const outcome = await runApproved(action, approved.args, sessionId);
+    if (!approved) continue;
+    const { key, args } = approvalOf(approved);
+    const action = Object.hasOwn(known, keyOf(key)) ? known[keyOf(key)] : undefined;
+    if (!action) continue;
+    const outcome = await runApproved(action, args, sessionId);
     const latest = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
     payloads.write(id, JSON.stringify({ ...latest, answer: `${approved.approveLabel} — ${outcome}` }));
-    notes.push(`${approved.tool}: ${outcome}`);
+    notes.push(`${labelOf(key)}: ${outcome}`);
     ran.push(String(latest.title));
   }
   return { note: notes.length === 0 ? '' : `The owner approved, and Relay ran:\n${notes.map((note) => `- ${note}`).join('\n')}`, ran };

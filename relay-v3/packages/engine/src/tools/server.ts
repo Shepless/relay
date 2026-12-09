@@ -1,8 +1,9 @@
 // The engine's ToolServer: every agent tool call arrives here (through relay-mcp) and is refused unless the contract's
 // default-deny registry gives that tool to the calling session. Sessions are told apart by a token minted for each one
 // when it starts; tokens live only in this process, so a restart invalidates every token an old runner holds.
-import { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, mcpInstructions, publishedSchema, TOOL_REGISTRY, validateToolArgs, type DispatchId, type JsonSchema, type ToolSession } from '@relay-v3/contract';
+import { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, mcpInstructions, publishedSchema, roleSchema, TOOL_REGISTRY, validateToolArgs, type DispatchId, type JsonSchema, type ToolSession } from '@relay-v3/contract';
 import { createHash, randomBytes } from 'node:crypto';
+import { fromLegacy } from './legacy-aliases';
 
 /** The session a token was minted for: its role and the dispatch it runs for. */
 export interface ToolCaller extends ToolSession {
@@ -82,7 +83,7 @@ export class ToolServer {
       const allowed = authorizeTool(name, caller);
       if (!allowed.ok || !shown(this.handlers[name], caller)) return [];
       const { title, description, annotations } = allowed.tool;
-      const inputSchema = publishedSchema(this.schemaFor(name, allowed.tool.inputSchema, caller));
+      const inputSchema = publishedSchema(this.schemaFor(name, caller));
       const listing: ToolListing = { name, description, inputSchema, annotations: { title, ...annotations } };
       return [alwaysLoads(name, caller) ? { ...listing, _meta: ALWAYS_LOAD_META } : listing];
     });
@@ -94,10 +95,14 @@ export class ToolServer {
     return caller ? mcpInstructions(caller) : null;
   }
 
-  /** Calls tool `name` for the token's session, after the registry's default-deny check and its schema's check of `args`. */
-  async call(token: string, name: string, args: unknown): Promise<ToolOutcome> {
+  /**
+   * Calls tool `name` for the token's session, after the registry's default-deny check and its schema's check of `args`.
+   * A legacy tool name is called as the domain tool it became (`fromLegacy`, until M46/08), though never listed.
+   */
+  async call(token: string, called: string, calledWith: unknown): Promise<ToolOutcome> {
     const caller = this.caller(token);
     if (!caller) return { ok: false, error: 'this session is not known to the ToolServer' };
+    const { name, args } = fromLegacy(called, calledWith) ?? { name: called, args: calledWith };
     const allowed = authorizeTool(name, caller);
     if (!allowed.ok) return { ok: false, error: allowed.reason, unknownTool: true };
     const handler = Object.hasOwn(this.handlers, name) ? this.handlers[name] : undefined;
@@ -105,7 +110,7 @@ export class ToolServer {
     if (!shown(handler, caller)) return { ok: false, error: `${name} is not available to this session`, unknownTool: true };
     const given = args ?? {};
     // a call is held to the schema its session is listed, never to fields only another role is shown
-    const invalid = validateToolArgs(name, given, this.schemaFor(name, allowed.tool.inputSchema, caller));
+    const invalid = validateToolArgs(name, given, this.schemaFor(name, caller));
     if (invalid !== null) return { ok: false, error: invalid };
     try {
       return { ok: true, value: await handler(given as Record<string, unknown>, caller) };
@@ -114,8 +119,12 @@ export class ToolServer {
     }
   }
 
-  /** `schema` as `caller` is shown it: report_done keeps its required fields and only the optional ones the caller's work has. */
-  private schemaFor(name: string, schema: JsonSchema, caller: ToolCaller): JsonSchema {
+  /**
+   * Tool `name`'s schema as `caller` is shown it: only the actions its role may call, and report_done with its required
+   * fields and only the optional ones the caller's work has.
+   */
+  private schemaFor(name: string, caller: ToolCaller): JsonSchema {
+    const schema = roleSchema(name, caller);
     if (name !== 'report_done') return schema;
     const isReview = this.reviews(caller);
     const fields = new Set([...(schema.required ?? []), ...(isReview ? REVIEW_REPORT : BUILDER_REPORT)]);

@@ -439,8 +439,8 @@ test('releases are listed and viewed live, recipes are typed by kind, house rule
   const withContext = { kind: 'registry', registry: 'ghcr.io', image: 'relay', dockerfile: 'docker/Dockerfile', context: 'docker' };
   expect(recipe.input.parse({ op: 'save', recipe: withContext })).toEqual({ op: 'save', recipe: withContext });
   expect(recipe.input.safeParse({ op: 'save', recipe: { ...withContext, context: '' } })).toMatchObject({ ok: false, issues: [{ path: '$.recipe.context' }] });
-  expect(validateToolArgs('release_recipe_save', { how: 'registry', registry: 'ghcr.io', image: 'relay', context: 'docker' })).toBeNull();
-  expect(validateToolArgs('release_recipe_save', { how: 'registry', context: 7 })).not.toBeNull();
+  expect(validateToolArgs('recipe', { action: 'release', how: 'registry', registry: 'ghcr.io', image: 'relay', context: 'docker' })).toBeNull();
+  expect(validateToolArgs('recipe', { action: 'release', how: 'registry', context: 7 })).not.toBeNull();
 
   const decide = RPC_CATALOG['release.decide'].input;
   for (const decision of ['go', 'notYet', 'dismiss']) expect(decide.parse({ milestoneId: MILESTONE, decision }), decision).toEqual({ milestoneId: MILESTONE, decision });
@@ -454,8 +454,8 @@ test('releases are listed and viewed live, recipes are typed by kind, house rule
   expect(RPC_CATALOG['roadmap.rules'].input.safeParse({ op: 'set' })).toMatchObject({ ok: false, issues: [{ path: '$.content' }] });
   expect(RPC_CATALOG['global.projects.backups'].input.parse({ op: 'create', projectId: 'p1' })).toEqual({ op: 'create', projectId: 'p1' });
 
-  expect(TOOL_REGISTRY.roadmap_status?.rpc).toContain('release.list');
-  expect(TOOL_REGISTRY.house_rules?.rpc).toEqual(['roadmap.rules']);
+  expect(TOOL_REGISTRY.roadmap?.rpc).toContain('release.list');
+  expect(TOOL_REGISTRY.project?.rpc).toContain('roadmap.rules');
 });
 
 test('readPlan splits a plan into its outcome line, checks by id, tasks and every other section', () => {

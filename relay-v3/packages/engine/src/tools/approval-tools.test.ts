@@ -8,6 +8,7 @@ import { SessionRecords } from '../acp/records';
 import { ChatReads } from '../views/chat-reads';
 import { LEAD_CHAT } from '../views/fixture';
 import { approvalTools, executeApproval } from './approval-tools';
+import { withLegacyNames } from './legacy-aliases.fixture';
 import { settleQuestions } from './lead-tools';
 import { HostBridge } from './preview';
 import type { ToolCaller } from './server';
@@ -60,7 +61,7 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   const cards = () => (conn.prepare("SELECT payload_json AS p FROM items WHERE kind = 'question' ORDER BY ordinal").all() as { p: string }[])
     .map(({ p }) => JSON.parse(p) as { title: string; questionKind: string; state: string; answer: string | null; options: { label: string }[] });
   const chatState = () => (conn.prepare('SELECT state FROM sessions WHERE id = ?').get(LEAD_CHAT) as { state: string }).state;
-  return { dir, conn, places, tools: approvalTools(places), answer, cards, chatState, hostCalls, pipelineCalls };
+  return { dir, conn, places, tools: withLegacyNames(approvalTools(places)), answer, cards, chatState, hostCalls, pipelineCalls };
 }
 
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [], custom: false };
@@ -75,32 +76,33 @@ function seed(conn: ReturnType<typeof openProjectDatabase>, dir: string): void {
   mkdirSync(join(dir, 'repo', 'web'), { recursive: true });
 }
 
-test('each approval tool refuses a missing target, else asks on an approval card, and runs its action on the approve click', async () => {
+test('each approval action refuses a missing target, else asks on an approval card, and runs its action on the approve click', async () => {
   const p = project();
   seed(p.conn, p.dir);
   const cases = [
-    { tool: 'milestone_remove', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Remove milestone' },
-    { tool: 'slice_remove', missing: { sliceId: OTHER }, args: { sliceId: SLICE }, approve: 'Remove slice' },
-    { tool: 'failure_settle', missing: { action: 'allow', sliceId: OTHER }, args: { action: 'allow', sliceId: SLICE }, approve: 'Accept it' },
-    { tool: 'backup_restore', missing: null, args: { backup: 'b1' }, approve: 'Restore backup' },
-    { tool: 'release_go', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release' },
-    { tool: 'project_remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project' },
-    { tool: 'command_run', missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command' },
-    { tool: 'topic_remove', missing: { topics: ['../repo'] }, args: { topics: ['old-notes'] }, approve: 'Remove topics' },
-    { tool: 'agent_remove', missing: { agents: ['Nobody'] }, args: { agents: [' helper', 'Helper'] }, approve: 'Remove agents' },
-    { tool: 'agent_reset', missing: { name: 'Nobody' }, args: { name: 'coder ' }, approve: 'Reset agent' },
+    { tool: 'milestone', action: 'remove', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Remove milestone' },
+    { tool: 'slice', action: 'remove', missing: { sliceId: OTHER }, args: { sliceId: SLICE }, approve: 'Remove slice' },
+    { tool: 'slice_run', action: 'settle', missing: { decision: 'allow', sliceId: OTHER }, args: { decision: 'allow', sliceId: SLICE }, approve: 'Accept it' },
+    { tool: 'preview', action: 'restore', missing: null, args: { backupId: 'b1' }, approve: 'Restore backup' },
+    { tool: 'milestone', action: 'release', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release' },
+    { tool: 'project', action: 'remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project' },
+    { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command' },
+    { tool: 'knowledge', action: 'remove_packs', missing: { packs: ['../repo'] }, args: { packs: ['old-notes'] }, approve: 'Remove packs' },
+    { tool: 'agent', action: 'remove', missing: { names: ['Nobody'] }, args: { names: [' helper', 'Helper'] }, approve: 'Remove agents' },
+    { tool: 'agent', action: 'reset', missing: { name: 'Nobody' }, args: { name: 'coder ' }, approve: 'Reset agent' },
   ];
   // The removals run last, as the slice and its milestone must still be there for the others.
-  for (const { tool, missing, args, approve } of [...cases.slice(2), ...cases.slice(0, 2).reverse()]) {
-    if (missing) await expect(p.tools[tool]?.(missing, LEAD)).rejects.toThrow();
+  for (const { tool, action, missing, args, approve } of [...cases.slice(2), ...cases.slice(0, 2).reverse()]) {
+    const called = (given: Record<string, unknown>) => p.tools[tool]?.(action === undefined ? given : { action, ...given }, LEAD);
+    if (missing) await expect(called(missing)).rejects.toThrow();
     const before = p.cards().length;
-    await p.tools[tool]?.(args, LEAD);
+    await called(args);
     const card = p.cards().at(-1);
     expect({ tool, posted: p.cards().length - before, kind: card?.questionKind, options: card?.options.map((o) => o.label) })
       .toEqual({ tool, posted: 1, kind: 'approval', options: [approve, 'Cancel'] });
     expect(p.chatState()).toBe('open'); // as seeded: the chat waits on the owner once its turn ends (`ChatRunner.idle`), not while the card is asked
     p.answer({ [card?.title ?? '']: approve });
-    expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`${tool}: `);
+    expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`- ${action === undefined ? tool : `${tool} ${action}`}: `);
   }
 
   expect(p.pipelineCalls).toEqual([
@@ -118,6 +120,21 @@ test('each approval tool refuses a missing target, else asks on an approval card
   expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
   expect(existsSync(join(p.dir, 'knowledge', 'old-notes'))).toBe(false);
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
+});
+
+test('a card put up before M46/07 under a legacy tool name runs as the action it became, once, on the approve click', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  const title = 'Remove slice "Board"?';
+  p.places.post(LEAD_CHAT, {
+    sessionUpdate: 'question', title, questionKind: 'approval', state: 'open', answer: null,
+    options: [{ id: '1', label: 'Remove slice' }, { id: '2', label: 'Cancel' }], approval: { tool: 'slice_remove', args: { sliceId: SLICE }, approveLabel: 'Remove slice' },
+  });
+  p.answer({ [title]: 'Remove slice' });
+
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- slice remove: removed');
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('');
+  expect(p.conn.prepare('SELECT count(*) AS n FROM slices WHERE id = ?').get(SLICE)).toEqual({ n: 0 });
 });
 
 test('milestone_remove and slice_remove refuse a slice past planned or ever run (and a milestone a release), before any card is put up', async () => {
@@ -155,7 +172,7 @@ test('an approved slice_remove card whose slice was queued since it went up remo
   p.conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = '${SLICE}'`);
   p.answer({ [card]: 'Remove slice' });
 
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`- slice_remove: failed: Slice ${SLICE} is queued`);
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`- slice remove: failed: Slice ${SLICE} is queued`);
   expect(p.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 1 });
 });
 
@@ -171,7 +188,7 @@ test('milestone_remove takes a milestone with its planned slices and decisions o
   // As in the engine: approvals run as the owner's turn is taken, before its stream opens, so nothing can be posted.
   const settling = { ...p.places, post: () => false };
 
-  expect((await executeApproval(settling, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- milestone_remove: removed with 2 planned slices');
+  expect((await executeApproval(settling, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- milestone remove: removed with 2 planned slices');
   const left = p.conn.prepare('SELECT (SELECT count(*) FROM milestones) AS milestones, (SELECT count(*) FROM slices) AS slices, (SELECT count(*) FROM decisions) AS decisions').get();
   expect(left).toEqual({ milestones: 0, slices: 0, decisions: 0 });
   const transcript = RPC_CATALOG['chat.transcript'].output.parse(new ChatReads(p.conn, (hash) => p.places.blobs.read(hash)).transcript(LEAD_CHAT, undefined));
@@ -197,7 +214,7 @@ test('release_go puts a release off or dismisses it at once, with no card; failu
   const { card } = (await p.tools.failure_settle?.({ action: 'request_changes', sliceId: SLICE, note: 'Tighten the copy' }, LEAD)) as { card: string };
   expect(p.pipelineCalls).toHaveLength(2);
   p.answer({ [card]: 'Request changes' });
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('failure_settle: changes requested');
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('slice_run settle: changes requested');
 
   expect(p.pipelineCalls).toEqual([
     { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'notYet', note: 'After QA' } },
@@ -218,7 +235,7 @@ test('only the exact approve answer runs, once: Cancel, an unanswered card or ot
   // The release card stays open: the owner's message answers other cards and sends nothing for it.
   p.answer({ [slice]: 'Remove slice', [reset]: 'Cancel', [remove]: 'Remove agents please' });
 
-  expect(await executeApproval(p.places, LEAD_CHAT)).toEqual({ note: 'The owner approved, and Relay ran:\n- slice_remove: removed', ran: [slice] });
+  expect(await executeApproval(p.places, LEAD_CHAT)).toEqual({ note: 'The owner approved, and Relay ran:\n- slice remove: removed', ran: [slice] });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('');
   expect(p.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 0 });
   expect({ host: p.hostCalls, pipeline: p.pipelineCalls }).toEqual({ host: [], pipeline: [] });

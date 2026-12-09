@@ -192,10 +192,10 @@ const PERMISSION_CALLS = [
 /** The tools that take no arguments; none does now, and one that did would publish an explicit empty, strict object. */
 const NO_ARGUMENTS: string[] = [];
 
-/** The tools retired in M6/16e and M6/16f: merged into another tool or unused. */
+/** The tools retired in M6/16e, M6/16f and M46/07: merged into another tool or unused. */
 const RETIRED_TOOLS = [
   'consult', 'gate_create', 'gate_resolve', 'check_start', 'status',
-  'topic_merge', 'topic_split', 'topic_write', 'propose_knowledge', 'efficiency_suggestions',
+  'topic_merge', 'topic_split', 'topic_write', 'propose_knowledge', 'efficiency_suggestions', 'investigation_save',
 ];
 
 /** Every tool the registry gives a Lead: the set a Lead session's relay-mcp must list, no more and no fewer. */
@@ -249,11 +249,11 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   // Default-deny still holds for everyone else: a worker gets no chat-only tools.
   const tools = engine.tools();
   const worker = tools.list(tools.grant({ role: 'worker', sessionId: 'w', dispatchId: null }))?.map((tool) => tool.name);
-  const chatOnly = ['slice_save', 'milestone_save', 'decision_save', 'show_file', 'run_create', 'slice_remove', 'command_run', 'agent_save'];
+  const chatOnly = ['slice', 'slice_run', 'milestone', 'workers', 'chat', 'command_run', 'agent', 'project'];
   expect(worker?.filter((name) => chatOnly.includes(name))).toEqual([]);
   const chat = tools.list(tools.grant({ role: 'chat', sessionId: 'c', dispatchId: null }))?.map((tool) => tool.name);
   expect(chat?.filter((name) => TOOL_REGISTRY[name]?.audiences.includes('chat') !== true)).toEqual([]);
-  expect(chat).toEqual(expect.not.arrayContaining(['run_create', 'command_run', 'agent_save']));
+  expect(chat).toEqual(expect.not.arrayContaining(['workers', 'command_run', 'agent']));
   // The tools M6/16e and M6/16f retired are in no session's list (TOOL_SCHEMAS is keyed by the registry's names).
   for (const list of [names, chat, worker]) expect(list?.filter((name) => RETIRED_TOOLS.includes(name))).toEqual([]);
 });
@@ -279,7 +279,7 @@ test('every Lead session, new or loaded, is given relay-mcp with its own token a
     }
     const lines = [...logged.matchAll(/lead session \S+ started on \S+ with relay-mcp tools: (.*)/g)].map((match) => match[1]?.split(', ') ?? []);
     expect(lines).toHaveLength(2);
-    for (const line of lines) expect(line).toEqual(expect.arrayContaining(['ai_tools', 'agent_read', 'ask_user']));
+    for (const line of lines) expect(line).toEqual(expect.arrayContaining(['ai_tools', 'roadmap', 'ask_user']));
     const [first, second] = engine.prompts;
     expect(first).toContain('You are Lead, working with the owner in Relay.');
     expect(first).toContain(`${LEAD_AGENT.instructions}\n\nPlan the views`);
@@ -599,7 +599,7 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
 
   await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [card]: 'Remove slice' } });
   expect(slices()).toEqual([{ id: OTHER }]);
-  expect(engine.prompts[1]).toBe('The owner approved, and Relay ran:\n- slice_remove: removed');
+  expect(engine.prompts[1]).toBe('The owner approved, and Relay ran:\n- slice remove: removed');
   expect(cards()[1]).toEqual({ title: other, state: 'open', settledAt: null });
   // A plain message, sent while that card is open, neither answers nor approves it: it stays open, runs nothing, and the owner's click still runs it.
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'What next?' });
@@ -609,7 +609,7 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
   await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [other]: 'Remove slice' } });
   expect(slices()).toEqual([]);
   expect(cards()[1]).toEqual({ title: other, state: 'answered', settledAt: expect.any(Number) });
-  expect(engine.prompts[3]).toBe('The owner approved, and Relay ran:\n- slice_remove: removed');
+  expect(engine.prompts[3]).toBe('The owner approved, and Relay ran:\n- slice remove: removed');
 
   // A host-backed tool sends its call at once and waits for the server's reply, which the session hands to the bridge by callId.
   const reply = async (type: 'host.call' | 'preview.command', call: () => Promise<unknown>, answer: (callId: number) => unknown): Promise<unknown> => {
@@ -657,7 +657,7 @@ test('a steer while an approved card runs is folded into the turn it approved, w
   await engine.idle();
 
   expect(engine.prompts).toHaveLength(2);
-  expect(engine.prompts[1]).toMatch(/^The owner approved, and Relay ran:\n- project_remove: removed\n\n[\s\S]*Also tidy up/);
+  expect(engine.prompts[1]).toMatch(/^The owner approved, and Relay ran:\n- project remove: removed\n\n[\s\S]*Also tidy up/);
   expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ? ORDER BY ordinal').all(engine.lead)).toEqual([{ state: 'done' }, { state: 'done' }]);
 });
 
@@ -732,7 +732,7 @@ test('owner-input cards (approval, ask_user wizard, decision) are never settled 
   expect(engine.prompts.slice(3)).toHaveLength(2);
   expect(engine.prompts[3]).toBe('And then this');
   const answered = engine.prompts[4] ?? '';
-  expect(answered).toMatch(/^The owner approved, and Relay ran:\n- slice_remove: removed\n\n/);
+  expect(answered).toMatch(/^The owner approved, and Relay ran:\n- slice remove: removed\n\n/);
   expect(answered).toContain(`${retryCard}\nAnswer: Cancel`);
   expect(answered).toContain('Which view?\nAnswer: Needs');
   expect(answered).not.toContain('Anything else?');
@@ -781,8 +781,8 @@ test('one click on duplicate same-title approval cards settles and runs only the
   // chat.send settles the newest card; the answer turn settles again (settleQuestions) and runs approvals (executeApproval).
   await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [title ?? '']: 'Remove slice' } });
   expect(cards().map(({ state, claimed }) => ({ state, claimed }))).toEqual([{ state: 'open', claimed: 0 }, { state: 'answered', claimed: 1 }]);
-  expect(engine.prompts.at(-1)).toMatch(/^The owner approved, and Relay ran:\n- slice_remove: removed/);
-  expect(engine.prompts.join('\n').match(/slice_remove: /g)).toHaveLength(1);
+  expect(engine.prompts.at(-1)).toMatch(/^The owner approved, and Relay ran:\n- slice remove: removed/);
+  expect(engine.prompts.join('\n').match(/slice remove: /g)).toHaveLength(1);
   // An answer message that settled no card runs none.
   await expect(engine.approve(new Set([903]))).resolves.toEqual({ note: '', ran: [] });
 });

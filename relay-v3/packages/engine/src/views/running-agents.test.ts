@@ -5,6 +5,7 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { mockRunner } from '../acp/fixture';
 import { coordTools } from '../tools/coord-tools';
+import { withLegacyNames } from '../tools/legacy-aliases.fixture';
 import { ToolServer, type ToolCaller } from '../tools/server';
 import { ChatReads } from './chat-reads';
 import { rpc, testEngine } from './fixture';
@@ -57,7 +58,7 @@ async function setup() {
   });
   cleanups.push(() => tools.drain());
   await engine.session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });
-  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(tools.handlers[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId' | 'sessionId', string>>;
+  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(withLegacyNames(tools.handlers)[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId' | 'sessionId', string>>;
   /** Settles the oldest held prompt and waits for the mail its ending sends. */
   const settle = async (ok: boolean): Promise<void> => {
     const arrived = new Promise<void>((resolve) => (mailed = resolve));

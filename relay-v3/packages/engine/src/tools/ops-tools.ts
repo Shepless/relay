@@ -16,6 +16,7 @@ import { DEFAULT_IDLE_TIMEOUT_MS, effectiveDeadlines, findExpiredDispatches, isP
 import { projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
 import type { Snapshots } from '../views/session';
 import { optionalId, optionalText, text, type Args, type HostCall } from './pipeline-tools';
+import type { ToolParts } from './actions';
 import type { ToolHandler } from './server';
 
 interface OpsToolPlaces {
@@ -35,7 +36,7 @@ const PLAIN_NAME = /^(?!\.{1,2}$)[A-Za-z0-9._-]+$/;
 const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 /** The fields of v2's topics that v3's `pack.md` has no place for: said back as not kept, never silently dropped. */
 const V2_ONLY = ['reviewEvery', 'minEffort', 'reviewers'];
-/** The `topic_save` fields that change a topic's head, beside the file it may write. */
+/** The `knowledge` `save_pack` fields that change a pack's head, beside the file it may write. */
 const HEAD_FIELDS = ['title', 'description', 'covers', 'everyone', ...V2_ONLY];
 const STASH = /^stash@\{\d+\}$/;
 /** At most this many `git status` lines are answered. */
@@ -124,7 +125,7 @@ function headText(head: Head): string {
 
 const bodyOf = (source: string): string => source.replace(FRONTMATTER, '');
 const headOf = ({ title, paths, roles, everyone, verified }: KnowledgePack): Head => ({ title, paths, roles, everyone, verified });
-/** The head `topic_save` writes: what `args` give, else what the topic says now. */
+/** The head `knowledge` `save_pack` writes: what `args` give, else what the topic says now. */
 function savedHead(args: Args, title: string | undefined, existing: KnowledgePack | null): Head {
   const covers = Array.isArray(args.covers) ? (args.covers as string[]) : undefined;
   const everyone = typeof args.everyone === 'boolean' ? args.everyone : undefined;
@@ -138,7 +139,7 @@ function markdownFile(file: string): void {
   if (!file.endsWith('.md')) throw new Error(`file "${file}" must be a Markdown (.md) file`);
 }
 
-export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
+export function opsTools(places: OpsToolPlaces): ToolParts {
   const { conn, knowledge } = places;
   const now = places.now ?? Date.now;
   const report = projectHandlers(conn, now)['efficiency.report'];
@@ -181,8 +182,8 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
   /** Adds or changes a topic's head; returns its name and whether it is new. */
   const saveHead = async (args: Args): Promise<{ topic: string; created: boolean }> => {
     const title = optionalText(args, 'title');
-    const name = optionalText(args, 'topic') ?? (title === undefined ? undefined : nameOf(title));
-    if (name === undefined) throw new Error('give the topic, or a title to name a new one by');
+    const name = optionalText(args, 'pack') ?? (title === undefined ? undefined : nameOf(title));
+    if (name === undefined) throw new Error('give the pack, or a title to name a new one by');
     const existing = existsSync(join(dir(name), PACK_FILE)) ? topic(name) : null;
     if (!existing && title === undefined) throw new Error(`a new topic needs a title: there is no topic "${name}"`);
     const description = optionalText(args, 'description');
@@ -209,16 +210,16 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
     return { topic: name, file };
   };
 
-  /** A topic's head added or changed, and (`file` with `text`) one file of it written; a file alone leaves the head as it is. */
-  const topicSave: ToolHandler = async (args) => {
+  /** A pack's head added or changed, and (`file` with `content`) one file of it written; a file alone leaves the head as it is. */
+  const packSave: ToolHandler = async (args) => {
     const file = optionalText(args, 'file');
-    if ((file === undefined) !== (args.text === undefined)) throw new Error('file and text are given together: the file and what it says');
+    if ((file === undefined) !== (args.content === undefined)) throw new Error('file and content are given together: the file and what it says');
     const changesHead = file === undefined || HEAD_FIELDS.some((key) => args[key] !== undefined);
     if (file !== undefined) markdownFile(file);
-    if (file === PACK_FILE && changesHead) throw new Error(`${PACK_FILE} is written whole with text, or its head changed by its fields: not both`);
+    if (file === PACK_FILE && changesHead) throw new Error(`${PACK_FILE} is written whole with content, or its head changed by its fields: not both`);
     const saved = changesHead ? { ...await saveHead(args), notKept: V2_ONLY.filter((key) => args[key] !== undefined) } : null;
     if (file === undefined) return saved;
-    return { ...saved, ...await writeTopicFile(saved?.topic ?? text(args, 'topic'), file, text(args, 'text')) };
+    return { ...saved, ...await writeTopicFile(saved?.topic ?? text(args, 'pack'), file, text(args, 'content')) };
   };
 
   const gitStatus: ToolHandler = async (args) => {
@@ -241,7 +242,7 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
     };
   };
 
-  const tidy: Record<string, (args: Args) => Promise<unknown>> = {
+  const tidy: Record<string, ToolHandler> = {
     drop_stash: async (args) => {
       const stash = text(args, 'stash');
       if (!STASH.test(stash)) throw new Error('stash must be named as git lists it, e.g. stash@{0}');
@@ -249,8 +250,8 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
       return { dropped: stash };
     },
     remove_copy: async (args) => {
-      const copy = conn.prepare(COPY).get(text(args, 'copy')) as Worktree | undefined;
-      if (!copy) throw new Error('copy must be the id of a copy Relay made that is still there (see git_status)');
+      const copy = conn.prepare(COPY).get(text(args, 'copyId')) as Worktree | undefined;
+      if (!copy) throw new Error('copyId must be the id of a copy Relay made that is still there (see git_status)');
       if (copy.runId !== null && conn.prepare(RUN_BUSY).get(copy.runId) !== undefined) throw new Error('That copy is being worked in: stop its work first');
       await places.worktrees.remove(copy);
       return { removed: copy.id };
@@ -294,14 +295,10 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
   };
 
   return {
-    knowledge_status: knowledgeStatus,
-    topic_save: topicSave,
+    knowledge_read: { status: knowledgeStatus },
+    knowledge: { save_pack: packSave },
     git_status: gitStatus,
-    git_tidy: (args) => {
-      const act = tidy[text(args, 'do')];
-      if (!act) throw new Error(`do must be one of ${Object.keys(tidy).join(', ')}`);
-      return act(args);
-    },
+    git_tidy: tidy,
     /** The same report as the `efficiency.report` procedure; suggestions unless `includeSuggestions` is false. */
     efficiency_report: (args) => report(RPC_CATALOG['efficiency.report'].input.parse(args) as RpcInput<'efficiency.report'>),
     relay_health: relayHealth,

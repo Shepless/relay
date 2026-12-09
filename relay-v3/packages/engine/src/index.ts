@@ -37,7 +37,6 @@ export { ChatRunner } from './acp/chat-runner';
 export { relayMcpCommand, runnerLaunch, spawnRunner } from './acp/spawn';
 export { ToolServer, type ToolCaller } from './tools/server';
 export { serveLoopback } from './tools/http';
-export { PreviewForwarder } from './tools/preview';
 export { verdictTool } from './tools/verdict';
 export { loadPacks } from './knowledge/packs';
 export { matchPacks } from './knowledge/match';

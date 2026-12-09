@@ -1,10 +1,9 @@
 // Lead's tools over the pipeline and the project's set-up: building, stopping, reverting, putting back, moving and
-// retrying slices (through the coordinator's own procedures, as the Work screen does), investigations, the project
-// check run on a slice's copy or the repository, house rules, the release recipe, set-up items, and chats and their
-// needs (through the chat procedures). Each answers through the procedure or table that already owns its data.
+// retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
+// slice's copy or the repository, house rules, the release recipe, set-up items, and chats and their needs (through
+// the chat procedures). Each answers through the procedure or table that already owns its data.
 import { isId, type EngineToServer, type Id, type MilestoneId, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { randomUUID } from 'node:crypto';
 import type { RoadmapChange } from '../acp/stream';
 import { loadPacks } from '../knowledge/packs';
 import { checkCommand, checkRepository, recordCheck, runCheck, type CheckBlobs } from '../pipeline/project-check';
@@ -12,6 +11,7 @@ import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
 import { leasedBy, type LeaseClient } from '../views/session';
 import { settingsHandlers } from '../views/settings-handlers';
+import type { ToolParts } from './actions';
 import type { ToolHandler } from './server';
 import { clipOutput, TESTS_OUTPUT_CHARS, TestsJobs, type TestsReport } from './tests-jobs';
 
@@ -41,7 +41,7 @@ interface PipelineToolPlaces {
   readonly knowledgeDir: string;
   readonly pipeline: PipelineProcedures;
   readonly chats: ChatProcedures;
-  /** Workers running now, which `chat_manage` steers and stops as it does chats; none where nothing coordinates workers. */
+  /** Workers running now, which `chat` steers and stops as it does chats; none where nothing coordinates workers. */
   readonly workers?: LiveWorkers;
   readonly host: HostCall;
   /** Global concurrency leases: each `tests_run` check runs under a `test` lease, as the pipeline's command step does. */
@@ -62,14 +62,14 @@ export function text(args: Args, key: string): string {
 /** The project's check command, for a tool; refuses, saying how to set one, when none is set. */
 function toolCheckCommand(conn: SqlConnection): string {
   const command = checkCommand(conn);
-  if (command === null) throw new Error('The project has no check command: set it with project_setup (fix check)');
+  if (command === null) throw new Error('The project has no check command: set it with project setup (fix check)');
   return command;
 }
 
 export const optionalText = (args: Args, key: string): string | undefined => (args[key] === undefined ? undefined : text(args, key));
 
 /**
- * `workflowSlug` as `slice_save` takes it: undefined when not given (the slice keeps its own), '' for null or '' (back
+ * `workflowSlug` as `slice` `save` takes it: undefined when not given (the slice keeps its own), '' for null or '' (back
  * to the workflow its kind names), else a workflow the host last sent; refused otherwise.
  */
 export function workflowSlugOf({ workflowSlug }: Args, sent: { readonly workflows: readonly { readonly slug: string }[] } | null): string | undefined {
@@ -127,18 +127,11 @@ function checkPlaces(conn: SqlConnection, repoDir: string, args: Args): CheckPla
   return copies.length > 0 ? copies : [{ sliceId: 'sliceId' in target ? target.sliceId : null, cwd: repoDir }];
 }
 
-const NEXT_INVESTIGATION = 'SELECT coalesce(max(n), 0) + 1 AS n FROM investigations WHERE milestone_id = ?';
-const ADD_INVESTIGATION = `INSERT INTO investigations (id, milestone_id, n, question, mode, created_at) VALUES (?, ?, ?, ?, ?, ?)`;
-const ANSWER_INVESTIGATION = `UPDATE investigations SET answer = coalesce(?, answer), short_answer = coalesce(?, short_answer),
-    report_path = coalesce(?, report_path), answered_at = CASE WHEN ? IS NULL THEN answered_at ELSE ? END
-  WHERE id = ? AND milestone_id = ?`;
-
 const SLICE_PLACE = 'SELECT milestone_id AS milestoneId, position, revision FROM slices WHERE id = ?';
 const LAST_POSITION = 'SELECT coalesce(max(position), 0) AS n FROM slices WHERE milestone_id = ?';
 /** Makes room after `position` in a milestone: one statement, whatever its size. */
 const SHIFT = 'UPDATE slices SET position = position + 1, updated_at = ? WHERE milestone_id = ? AND position > ? AND id <> ? RETURNING id';
 const MOVE = 'UPDATE slices SET milestone_id = ?, position = ?, revision = revision + 1, updated_at = ? WHERE id = ?';
-const MILESTONE = 'SELECT 1 FROM milestones WHERE id = ?';
 const SLICE_STATE = 'SELECT state FROM slices WHERE id = ?';
 /** Whether milestone row `m` is shipped: released, or every one of its slices is. Nothing is moved into or out of it. */
 const SHIPPED = `(${RELEASED('m')} OR (EXISTS (SELECT 1 FROM slices WHERE milestone_id = m.id)
@@ -155,7 +148,7 @@ const FORGET_CONSENT = 'DELETE FROM standing_consents WHERE key = ?';
 const SETUP_ITEMS = { check: 'The project check', release: 'How the project is released', rules: 'House rules', knowledge: 'Knowledge topics' } as const;
 type SetupId = keyof typeof SETUP_ITEMS;
 
-export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHandler> {
+export function pipelineTools(places: PipelineToolPlaces): ToolParts {
   const { conn, repoDir, blobs, pipeline, chats, workers = NO_WORKERS, host, post = () => false } = places;
   const now = places.now ?? Date.now;
   const settings = settingsHandlers(conn, repoDir);
@@ -196,33 +189,6 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
     return args.wait === false ? jobs.start((signal) => runChecks(command, where, signal)) : runChecks(command, where, jobs.signal);
   };
 
-  const investigationSave: ToolHandler = (args) => {
-    const milestoneId = idOf(args, 'milestoneId', 'milestone');
-    const existing = optionalText(args, 'investigationId');
-    const answer = optionalText(args, 'answer') ?? null;
-    if (existing === undefined) {
-      const mode = optionalText(args, 'mode') ?? 'look';
-      const task = optionalText(args, 'task');
-      const question = `${text(args, 'question')}${task === undefined ? '' : `\n\nTask: ${task}`}`;
-      return conn.transaction(() => {
-        if (conn.prepare(MILESTONE).get(milestoneId) === undefined) throw new Error(`No milestone ${milestoneId}`);
-        const investigationId = randomUUID();
-        const { n } = conn.prepare(NEXT_INVESTIGATION).get(milestoneId) as { n: number };
-        conn.prepare(ADD_INVESTIGATION).run(investigationId, milestoneId, n, question, mode, now());
-        conn.changed('investigations', investigationId);
-        return { investigationId, n };
-      });
-    }
-    const at = answer === null ? null : now();
-    return conn.transaction(() => {
-      const changed = conn.prepare(ANSWER_INVESTIGATION)
-        .run(answer, optionalText(args, 'shortAnswer') ?? null, optionalText(args, 'report') ?? null, at, at, existing, milestoneId).changes;
-      if (Number(changed) === 0) throw new Error(`Milestone ${milestoneId} has no investigation ${existing}`);
-      conn.changed('investigations', existing);
-      return { investigationId: existing, answered: answer !== null };
-    });
-  };
-
   /** Slice `sliceId`'s place, when it may move into milestone `to`: it is planned, and neither milestone is shipped. */
   const movable = (sliceId: SliceId, to: MilestoneId): { milestoneId: string } => {
     const slice = conn.prepare(MOVING).get(sliceId) as { milestoneId: string; state: string; shipped: number } | undefined;
@@ -234,11 +200,11 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
     return slice;
   };
 
-  /** Moves a slice into milestone `to`, after slice `after` or last, making room in one statement. */
+  /** Moves a slice into milestone `milestoneId`, after slice `afterSliceId` or last, making room in one statement. */
   const sliceMove: ToolHandler = (args) => {
     const sliceId = idOf(args, 'sliceId', 'slice');
-    const to = idOf(args, 'to', 'milestone');
-    const after = optionalId(args, 'after', 'slice');
+    const to = idOf(args, 'milestoneId', 'milestone');
+    const after = optionalId(args, 'afterSliceId', 'slice');
     return conn.transaction(() => {
       const slice = movable(sliceId, to);
       const anchor = after === undefined ? undefined : conn.prepare(SLICE_PLACE).get(after) as { milestoneId: string; position: number } | undefined;
@@ -259,7 +225,7 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
       scope === 'app' ? ((await host({ name: 'host.appRules', input: { op: 'get' } })) as { content: string }).content : (await settings['roadmap.rules']({ op: 'get' })).content;
     const write = async (content: string): Promise<string> =>
       scope === 'app' ? ((await host({ name: 'host.appRules', input: { op: 'set', content } })) as { content: string }).content : (await settings['roadmap.rules']({ op: 'set', content })).content;
-    const replaced = optionalText(args, 'text');
+    const replaced = optionalText(args, 'content');
     const note = optionalText(args, 'note');
     if (replaced === undefined && note === undefined) return { scope, content: await read() };
     const base = replaced ?? (await read());
@@ -304,13 +270,13 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
     check: (command) => settings['pipeline.tests']({ op: 'set', command }),
     rules: (content) => settings['roadmap.rules']({ op: 'set', content }),
     release: (command) => settings['release.recipe']({ op: 'save', recipe: command === 'tag' ? { kind: 'tag' } : { kind: 'command', command } }),
-    knowledge: () => Promise.reject(new Error('Add a knowledge topic with topic_save')),
+    knowledge: () => Promise.reject(new Error('Add a knowledge pack with knowledge save_pack')),
   };
   const projectSetup: ToolHandler = async (args) => {
-    const action = text(args, 'do');
+    const action = text(args, 'setup');
     if (action === 'list') return { items: await setupItems() };
-    const id = text(args, 'id');
-    if (!Object.hasOwn(SETUP_ITEMS, id)) throw new Error(`id must be one of ${Object.keys(SETUP_ITEMS).join(', ')}`);
+    const id = text(args, 'setupItemId');
+    if (!Object.hasOwn(SETUP_ITEMS, id)) throw new Error(`setupItemId must be one of ${Object.keys(SETUP_ITEMS).join(', ')}`);
     const key = `setup:${id}`;
     if (action === 'fix') await fixes[id as SetupId](text(args, 'value'));
     else if (action === 'forget') conn.transaction(() => (conn.prepare(FORGET_CONSENT).run(key), conn.changed('standing_consents', key)));
@@ -324,67 +290,75 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
   };
 
   return {
-    /** One slice, a milestone's ready slices, or (neither id, whenReady) every ready slice of the project, as Build ready does. */
-    slice_build: (args, caller) => {
-      const lead = isId('session', caller.sessionId) ? { leadSessionId: caller.sessionId } : {};
-      if (args.sliceId === undefined && args.milestoneId === undefined) {
-        if (args.whenReady !== true) throw new Error('give sliceId or milestoneId, or whenReady: true to build every ready slice of the project');
-        return pipeline['pipeline.build']({ target: 'ready', ...lead });
-      }
-      const target = sliceOrMilestone(args);
-      return 'sliceId' in target
-        ? pipeline['pipeline.build']({ target: 'slice', sliceId: target.sliceId, ...(args.whenReady === true ? { whenReady: true } : {}), ...lead })
-        : pipeline['pipeline.build']({ target: 'ready', milestoneId: target.milestoneId, ...lead });
+    slice_run: {
+      /** One slice, a milestone's ready slices, or (neither id, whenReady) every ready slice of the project, as Build ready does. */
+      build: (args, caller) => {
+        const lead = isId('session', caller.sessionId) ? { leadSessionId: caller.sessionId } : {};
+        if (args.sliceId === undefined && args.milestoneId === undefined) {
+          if (args.whenReady !== true) throw new Error('give sliceId or milestoneId, or whenReady: true to build every ready slice of the project');
+          return pipeline['pipeline.build']({ target: 'ready', ...lead });
+        }
+        const target = sliceOrMilestone(args);
+        return 'sliceId' in target
+          ? pipeline['pipeline.build']({ target: 'slice', sliceId: target.sliceId, ...(args.whenReady === true ? { whenReady: true } : {}), ...lead })
+          : pipeline['pipeline.build']({ target: 'ready', milestoneId: target.milestoneId, ...lead });
+      },
+      retry: (args) => {
+        const target = sliceOrMilestone(args);
+        return pipeline['pipeline.retry']('sliceId' in target ? { target: 'slice', sliceId: target.sliceId } : { target: 'milestone', milestoneId: target.milestoneId });
+      },
+      put_back: (args) => pipeline['pipeline.putBack']({ sliceId: idOf(args, 'sliceId', 'slice'), reason: text(args, 'reason') }),
+      /** A slice still waiting in the queue is taken out of it; one being built is stopped. */
+      stop: (args) => {
+        const sliceId = idOf(args, 'sliceId', 'slice');
+        const queued = (conn.prepare(SLICE_STATE).get(sliceId) as { state: string } | undefined)?.state === 'queued';
+        return pipeline['pipeline.stop']({ target: 'slice', sliceId, ...(queued ? { unqueue: true } : {}), actor: 'lead' });
+      },
+      /** Adds the revert slice, shown as a roadmap card in the caller's turn as any slice Lead adds is. */
+      revert: async (args, caller) => {
+        const { sliceId } = await pipeline['pipeline.revert']({ sliceId: idOf(args, 'sliceId', 'slice') });
+        const added = conn.prepare(CARD_SLICE).get(sliceId) as { milestoneId: string; title: string; workflowSlug: string } | undefined;
+        if (added) post(caller.sessionId, { sessionUpdate: 'roadmap_change', entity: 'slice', op: 'created', sliceId, ...added });
+        return { sliceId };
+      },
     },
-    /** A slice still waiting in the queue is taken out of it; one being built is stopped. */
-    slice_stop: (args) => {
-      const sliceId = idOf(args, 'sliceId', 'slice');
-      const queued = (conn.prepare(SLICE_STATE).get(sliceId) as { state: string } | undefined)?.state === 'queued';
-      return pipeline['pipeline.stop']({ target: 'slice', sliceId, ...(queued ? { unqueue: true } : {}), actor: 'lead' });
-    },
-    /** Adds the revert slice, shown as a roadmap card in the caller's turn as any slice Lead adds is. */
-    slice_revert: async (args, caller) => {
-      const { sliceId } = await pipeline['pipeline.revert']({ sliceId: idOf(args, 'sliceId', 'slice') });
-      const added = conn.prepare(CARD_SLICE).get(sliceId) as { milestoneId: string; title: string; workflowSlug: string } | undefined;
-      if (added) post(caller.sessionId, { sessionUpdate: 'roadmap_change', entity: 'slice', op: 'created', sliceId, ...added });
-      return { sliceId };
-    },
-    slice_mark: (args) => pipeline['pipeline.putBack']({ sliceId: idOf(args, 'sliceId', 'slice'), reason: text(args, 'reason') }),
-    try_again: (args) => {
-      const target = sliceOrMilestone(args);
-      return pipeline['pipeline.retry']('sliceId' in target ? { target: 'slice', sliceId: target.sliceId } : { target: 'milestone', milestoneId: target.milestoneId });
-    },
-    slice_move: sliceMove,
-    investigation_save: investigationSave,
+    slice: { move: sliceMove },
     tests_run: testsRun,
-    house_rules: houseRules,
-    release_recipe_save: releaseRecipeSave,
-    project_setup: projectSetup,
-    chat_manage: chatManage(conn, chats, workers),
-    needs_dismiss: async (args) => {
-      const chat = text(args, 'chat');
-      const question = optionalText(args, 'question');
-      const { needs } = await chats['chat.inbox']({ op: 'list' });
-      const dismissed = needs.filter((need) => need.sessionId === chat && (question === undefined || need.title.includes(question)));
-      for (const need of dismissed) await chats['chat.inbox']({ op: 'dismiss', needId: need.id });
-      return { dismissed: dismissed.length };
+    project: { house_rules: houseRules, setup: projectSetup },
+    recipe: { release: releaseRecipeSave },
+    chat: {
+      ...chatActs(conn, chats, workers),
+      dismiss_need: async (args) => {
+        const named = chatIdsOf(args);
+        const question = optionalText(args, 'question');
+        const { needs } = await chats['chat.inbox']({ op: 'list' });
+        const dismissed = needs.filter((need) => named.includes(need.sessionId as SessionId) && (question === undefined || need.title.includes(question)));
+        for (const need of dismissed) await chats['chat.inbox']({ op: 'dismiss', needId: need.id });
+        return { dismissed: dismissed.length };
+      },
     },
   };
 }
 
 type ChatAct = (sessionId: SessionId, args: Args) => Promise<unknown>;
 
-/**
- * `chat_manage`: list the chats, or read, send to, steer or stop each chat named in `chats`, each one chat procedure. A
- * worker's session is steered mid-turn and stopped through its runner (never woken as a chat, so never sent to), and
- * read as any chat is.
- */
-function chatManage(conn: SqlConnection, chats: ChatProcedures, workers: LiveWorkers): ToolHandler {
-  const agentSession = (id: SessionId): boolean => conn.prepare(AGENT_SESSION).get(id) !== undefined;
-  const sessionId = (value: string): SessionId => {
+/** The chats `chatIds` names: one or more chat or worker session ids. */
+function chatIdsOf(args: Args): SessionId[] {
+  const named = Array.isArray(args.chatIds) ? (args.chatIds as string[]) : [];
+  if (named.length === 0) throw new Error('chatIds must name the chats acted on');
+  return named.map((value) => {
     if (!isId('session', value)) throw new Error(`${value} is not a chat id`);
     return value;
-  };
+  });
+}
+
+/**
+ * `chat`'s actions: list the chats, or read, send to, steer or stop each chat `chatIds` names, each one chat procedure.
+ * A worker's session is steered mid-turn and stopped through its runner (never woken as a chat, so never sent to), and
+ * read as any chat is.
+ */
+function chatActs(conn: SqlConnection, chats: ChatProcedures, workers: LiveWorkers): Record<string, ToolHandler> {
+  const agentSession = (id: SessionId): boolean => conn.prepare(AGENT_SESSION).get(id) !== undefined;
   const acts: Record<string, ChatAct> = {
     read: (id) => chats['chat.transcript']({ sessionId: id }),
     stop: async (id) => (agentSession(id) ? { stopped: await workers.stopSession(id) } : chats['chat.end']({ how: 'stop', sessionId: id })),
@@ -397,15 +371,11 @@ function chatManage(conn: SqlConnection, chats: ChatProcedures, workers: LiveWor
       return agentSession(id) ? { steered: await workers.steerSession(id, words) } : chats['chat.send']({ kind: 'steer', sessionId: id, text: words });
     },
   };
-  return async (args) => {
-    const action = text(args, 'do');
-    if (action === 'list') return chats['chat.list']({});
-    const act = acts[action];
-    if (!act) throw new Error(`chat_manage cannot ${action}: it lists, reads, sends, steers and stops`);
-    const named = Array.isArray(args.chats) ? (args.chats as string[]).map(sessionId) : [];
-    if (named.length === 0) throw new Error(`chat_manage ${action} needs the chats it acts on`);
+  /** Acts on each chat named, in turn. */
+  const each = (act: ChatAct): ToolHandler => async (args) => {
     const results = [];
-    for (const id of named) results.push({ chat: id, result: await act(id, args) });
+    for (const id of chatIdsOf(args)) results.push({ chat: id, result: await act(id, args) });
     return { results };
   };
+  return { list: () => chats['chat.list']({}), ...Object.fromEntries(Object.entries(acts).map(([name, act]) => [name, each(act)])) };
 }

@@ -19,6 +19,7 @@ import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import { agentFor, type Agent } from './agents';
 import { idOf, optionalText, text, type LiveWorkers } from './pipeline-tools';
 import { fail, reportOf, runOf, startable, stepFor, taskIn, type Plan, type Task, type TaskState } from './coord-plan';
+import { composeTools } from './actions';
 import type { ToolCaller, ToolHandler } from './server';
 import { limitOf, wholeOf } from './paging';
 import { readDispatch } from './worker-read';
@@ -304,14 +305,14 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     return { stopped: dispatchId, wasRunning: await stop(dispatchId) };
   };
 
-  const handlers: Record<string, ToolHandler> = {
-    run_create: (args, caller) => {
+  const workers: Record<string, ToolHandler> = {
+    create_run: (args, caller) => {
       const runId = randomUUID();
       const plan: Plan = { coordinated: true, specPath: optionalText(args, 'specPath') ?? null, tasks: [] };
       conn.transaction(() => (conn.prepare(ADD_RUN).run(runId, caller.sessionId, text(args, 'objective'), JSON.stringify(plan), now(), now()), conn.changed('runs', runId)));
       return { runId };
     },
-    task_create: (args, caller) => {
+    create_task: (args, caller) => {
       const runId = idOf(args, 'runId', 'run');
       const role = optionalText(args, 'role') ?? 'build';
       const dependsOn = Array.isArray(args.dependsOn) ? (args.dependsOn as string[]) : [];
@@ -322,11 +323,9 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
         return { taskId: task.id };
       });
     },
-    worker_start: workerStart,
-    worker_stop: workerStop,
-    // read-only, any dispatch of this project: a worker of any chat's, or a pipeline slice or release step
-    worker_read: (args) => readDispatch({ conn, blobs: places.blobs, reads }, idOf(args, 'dispatchId', 'dispatch'), args),
-    run_finish: async (args, caller) => {
+    start: workerStart,
+    stop: workerStop,
+    finish_run: async (args, caller) => {
       const runId = idOf(args, 'runId', 'run');
       const outcome = text(args, 'outcome');
       conn.transaction(() => {
@@ -340,6 +339,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       await places.worktrees.removeForRun(runId);
       return { runId, outcome };
     },
+  };
+  const mailActions: Record<string, ToolHandler> = {
     send: (args, caller) => {
       const to = text(args, 'to');
       const body = `${text(args, 'subject')}\n\n${text(args, 'body')}`;
@@ -355,6 +356,12 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       if (row.sender === null) throw new Error('That message came from Relay itself: there is no one to answer');
       return { messageId: mail(row.runId, caller.sessionId, row.sender, 'reply', text(args, 'body')) };
     },
+  };
+  const handlers = composeTools({
+    workers,
+    mail: mailActions,
+    // read-only, any dispatch of this project: a worker of any chat's, or a pipeline slice or release step
+    worker_read: (args) => readDispatch({ conn, blobs: places.blobs, reads }, idOf(args, 'dispatchId', 'dispatch'), args),
     ask: (args, caller) => ({ messageId: toCoordinator(caller, 'question', text(args, 'question')), next: 'End your turn now: the answer arrives as a message.' }),
     report_done: (args, caller) => {
       const { runId, taskId, sliceId } = ownDispatch(caller);
@@ -393,7 +400,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       conn.transaction(() => (conn.prepare(MARK_READ).run(now(), JSON.stringify(unread)), unread.forEach((id) => conn.changed('agent_mail', id))));
       return page;
     },
-  };
+  });
 
   return {
     handlers,

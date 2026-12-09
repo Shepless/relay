@@ -9,6 +9,7 @@ import { addSlice, testProject } from '../pipeline/fixture';
 import type { AgentPrompt, PromptAssembler } from '../knowledge/deliver';
 import type { Snapshots } from '../views/session';
 import { coordTools } from './coord-tools';
+import { withLegacyNames } from './legacy-aliases.fixture';
 import { ToolServer, type ToolCaller, type ToolHandler } from './server';
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
@@ -62,7 +63,7 @@ function setup(then: Then, assemble?: PromptAssembler) {
   });
   const server = new ToolServer(tools.handlers);
   cleanups.push(() => tools.drain());
-  return { conn, tools: tools.handlers, mailed, drain: () => tools.drain(), answers };
+  return { conn, tools: withLegacyNames(tools.handlers), mailed, drain: () => tools.drain(), answers };
 }
 
 const call = (tools: Record<string, ToolHandler>, name: string, args: Record<string, unknown> = {}): Promise<unknown> =>
@@ -152,7 +153,7 @@ function readSetup() {
     snapshots: () => SNAPSHOTS, onMail: () => undefined, now: () => 50,
   });
   cleanups.push(() => tools.drain());
-  return { conn, tools: tools.handlers };
+  return { conn, tools: withLegacyNames(tools.handlers) };
 }
 
 type Read = { kind: string; stepType: string; state: string; items: { ordinal: number }[]; more: { before: number } | null; checkRuns: Record<string, unknown>[] } & Record<string, unknown>;

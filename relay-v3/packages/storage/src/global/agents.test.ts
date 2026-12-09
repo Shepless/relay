@@ -30,14 +30,14 @@ test('every host opens with the 8 built-in agents, each within budget and naming
   expect(store.agents.read('Lead')!.instructions).toContain('never create or edit `.claude/`');
 });
 
-test('every checking or researching built-in ends on how to report, and UIDesigner saves its mock-up as save_design takes it', () => {
+test('every checking or researching built-in ends on how to report, and UIDesigner saves its mock-up as artifact save_design takes it', () => {
   const { store } = openGlobalStore(':memory:');
   const text = (name: string): string => store.agents.read(name)!.instructions;
 
   for (const name of ['Architect', 'Researcher', 'Reviewer', 'Security', 'UIDesigner', 'Writer']) {
     expect(text(name), name).toMatch(/End the way your task says\.[\s\S]*report_done[\s\S]*even when you could not do it\.$/);
   }
-  expect(text('UIDesigner')).toContain('save_design { title, html }');
+  expect(text('UIDesigner')).toContain('artifact "save_design" { title, html }');
   expect(text('UIDesigner')).toContain('shadcn/ui');
   expect(text('Lead')).toContain("anything the owner can do in Relay's screens, you can do with a Relay tool");
 });

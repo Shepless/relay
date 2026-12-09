@@ -2,7 +2,7 @@
 // put to the owner as cards in the chat, the roadmap read and planned, decisions, reports, designs, files shown, knowledge read and proposed, chat
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
-import { isId, readPlan, RPC_CATALOG, SLICE_KINDS, validatePlan, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from '@relay-v3/contract';
+import { isId, readPlan, RPC_CATALOG, SLICE_KINDS, validatePlan, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -17,13 +17,14 @@ import { settleCards } from '../views/chat-queue';
 import { planSource } from '../views/plan';
 import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
-import { agentNamed, sentAgents } from './agents';
+import { agentNamed } from './agents';
+import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
 import { coordTools } from './coord-tools';
 import { hostTools } from './host-tools';
 import { opsTools } from './ops-tools';
 import { limitOf, transcriptPage } from './paging';
-import { optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall } from './pipeline-tools';
+import { idOf, optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall } from './pipeline-tools';
 import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
 import { TestsJobs } from './tests-jobs';
@@ -83,8 +84,8 @@ const SAVE = {
   dropDeps: 'DELETE FROM slice_dependencies WHERE slice_id = ?1 AND depends_on_id NOT IN (SELECT value FROM json_each(?2))',
   addDeps: 'INSERT OR IGNORE INTO slice_dependencies (slice_id, depends_on_id) SELECT ?1, value FROM json_each(?2)',
 } as const;
-const ADD_DECISION = `INSERT INTO decisions (id, milestone_id, n, sentence, reason, investigation_id, created_at)
-  SELECT ?1, ?2, coalesce(max(n), 0) + 1, ?3, ?4, ?5, ?6 FROM decisions WHERE milestone_id = ?2 RETURNING id, n`;
+const ADD_DECISION = `INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at)
+  SELECT ?1, ?2, coalesce(max(n), 0) + 1, ?3, ?4, ?5 FROM decisions WHERE milestone_id = ?2 RETURNING id, n`;
 const DECISIONS = `SELECT id AS decisionId, n, sentence, reason, investigation_id AS investigationId, created_at AS at
   FROM decisions WHERE milestone_id = ? ORDER BY n`;
 const MISSING_SLICES = 'SELECT value AS id FROM json_each(?) WHERE value NOT IN (SELECT id FROM slices)';
@@ -94,7 +95,7 @@ const REACHES = `WITH RECURSIVE reach(id) AS (SELECT value FROM json_each(?1)
 /** The owner's messages in turn `?`, through `items_turn`. */
 const TURN_MESSAGES = "SELECT id FROM items WHERE turn_id = ? AND kind = 'user_message' ORDER BY ordinal";
 
-/** `deps` as `slice_save` takes it: absent, or a list of distinct slice ids. */
+/** `deps` as `slice` `save` takes it: absent, or a list of distinct slice ids. */
 function depsOf({ deps }: Args): string[] | undefined {
   if (deps !== undefined && (!Array.isArray(deps) || !deps.every((dep) => typeof dep === 'string' && isId('slice', dep)))) throw new Error('deps must be a list of slice ids');
   return deps === undefined ? undefined : [...new Set(deps as string[])];
@@ -137,7 +138,7 @@ function questionsOf(args: Args): Update[] {
 export const leadRole = (agentName: string, agents: Snapshots['agents']): string =>
   [LEAD_FRAMING, agentNamed(agents, agentName)?.instructions.trim()].filter(Boolean).join('\n\n');
 
-function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
+function leadTools(places: LeadToolPlaces): ToolParts {
   const { conn, knowledge } = places;
   const now = places.now ?? Date.now;
   const packs = knowledgeHandlers(conn, knowledge, now);
@@ -170,7 +171,9 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
   };
   const proposeFile: ToolHandler = (args, caller) => propose(caller, { pack: text(args, 'pack'), file: text(args, 'file'), summary: text(args, 'summary'), content: text(args, 'content') });
 
+  const roadmap = roadmapTools(conn, places.blobs, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows);
   return {
+    ...roadmap,
     /** Puts the questions to the owner as one card in the chat; the chat waits on them once the turn ends (`ChatRunner.idle`), not while Lead is still replying. */
     ask_user: (args, caller) => {
       const questions = questionsOf(args);
@@ -178,14 +181,16 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       for (const question of questions.slice(1)) places.post(caller.sessionId, question);
       return { asked: questions.length, next: 'End your turn now: the owner\'s answers arrive as your next message.' };
     },
-    show_file: (args, caller) => {
-      const shown = text(args, 'path');
-      const [, path = shown, line] = /^(.+):(\d+)$/.exec(shown) ?? []; // `src/app.ts:42` opens at its line
-      if (!showArtifact(caller, { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) })) throw new Error('show_file is only for a chat turn under way');
-      return { shown };
+    artifact: {
+      show_file: (args, caller) => {
+        const shown = text(args, 'path');
+        const [, path = shown, line] = /^(.+):(\d+)$/.exec(shown) ?? []; // `src/app.ts:42` opens at its line
+        if (!showArtifact(caller, { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) })) throw new Error('show_file is only for a chat turn under way');
+        return { shown };
+      },
+      write_report: (args, caller) => keep('report', args, caller),
+      save_design: (args, caller) => keep('design', args, caller),
     },
-    ...roadmapTools(conn, places.blobs, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows),
-    write_report: (args, caller) => keep('report', args, caller), save_design: (args, caller) => keep('design', args, caller),
     /** A bounded page of this chat, newest last, with the cursor to the page before it; or its newest matches of `query`. */
     chat_history: (args, caller) => {
       const query = optionalText(args, 'query');
@@ -194,25 +199,18 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       if (args.before !== undefined) throw new Error('before pages the latest messages, not a search: read with before set past a match\'s ordinal instead');
       return searchChat(conn, input('chat.search', { sessionId: caller.sessionId, query, limit: limitOf(args) }));
     },
-    knowledge_get: (args) => { const { pack, file } = input('knowledge.read', args); return readPack(pack, file); },
-    /** Proposes a whole pack file (`file`, `summary`, `content`), or the pack's notes with `note` added as their last line. */
-    propose_note: async (args, caller) => {
-      if (args.note === undefined) return proposeFile(args, caller);
-      if (['file', 'summary', 'content'].some((key) => args[key] !== undefined)) throw new Error('propose_note takes a note, or a file with its summary and content: not both');
-      const note = text(args, 'note').trim();
-      // Only a pack that exists is named, so its folder is one `loadPacks` found.
-      const { pack } = await readPack(text(args, 'pack'));
-      const notes = (await notesOf(join(knowledge.dir, pack))).trimEnd();
-      return propose(caller, { pack, file: NOTES_FILE, summary: note, content: `${notes}${notes === '' ? '' : '\n'}- ${note}\n` });
-    },
-    /** Every agent (name, role and whether it is the owner's own), or agent `name` in full. */
-    agent_read: (args) => {
-      const agents = sentAgents(places.snapshots().agents);
-      const name = optionalText(args, 'name');
-      if (name === undefined) return { agents: agents.map(({ name: agent, role, custom }) => ({ name: agent, role, custom })) };
-      const agent = agentNamed(agents, name);
-      if (!agent) throw new Error(`No agent ${name.trim()}`);
-      return agent;
+    knowledge_read: { pack: (args) => { const { pack, file } = input('knowledge.read', args); return readPack(pack, file); } },
+    knowledge: {
+      /** Proposes a whole pack file (`file`, `summary`, `content`), or the pack's notes with `note` added as their last line. */
+      propose: async (args, caller) => {
+        if (args.note === undefined) return proposeFile(args, caller);
+        if (['file', 'summary', 'content'].some((key) => args[key] !== undefined)) throw new Error('propose takes a note, or a file with its summary and content: not both');
+        const note = text(args, 'note').trim();
+        // Only a pack that exists is named, so its folder is one `loadPacks` found.
+        const { pack } = await readPack(text(args, 'pack'));
+        const notes = (await notesOf(join(knowledge.dir, pack))).trimEnd();
+        return propose(caller, { pack, file: NOTES_FILE, summary: note, content: `${notes}${notes === '' ? '' : '\n'}- ${note}\n` });
+      },
     },
   };
 }
@@ -220,7 +218,7 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
 /** The roadmap tools: the plan (filtered as asked), one slice or milestone in full, and milestones, slices and decisions saved. A new milestone takes the next
  * `M<n>` code; a slice's plan must be valid, its workflow one the host has, its `deps` exist and make no cycle, or nothing is written. Each save (by id: an
  * edit) is posted to the caller's turn as a `roadmap_change`: nowhere outside one, the write standing. */
-function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows']): Record<string, ToolHandler> {
+function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows']): ToolParts {
   const roadmap = new RoadmapStore(conn, now);
   const project = projectHandlers(conn, now, blobs);
   const count = (sql: string, ...params: string[]): number => (conn.prepare(sql).get(...params) as { n: number }).n;
@@ -244,73 +242,81 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
   };
 
   return {
-    /** The plan; only milestone `milestoneId`, or only slices in `state`, when asked; released milestones only when asked or named. */
-    roadmap_status: (args) => {
-      const only = optionalId(args, 'milestoneId', 'milestone');
-      const state = optionalText(args, 'state');
-      const found = only === undefined ? planSource(conn).load().milestones : [milestone(only)].filter((each) => each !== undefined);
-      const shown = found
-        .filter((each) => only !== undefined || args.includeShipped === true || each.status !== 'shipped')
-        .map((each) => (state === undefined ? each : { ...each, slices: each.slices.filter((slice) => slice.state === state) }))
-        .filter((each) => state === undefined || each.slices.length > 0);
-      return { milestones: shown };
+    roadmap: {
+      /** The plan; only milestone `milestoneId`, or only slices in `state`, when asked; released milestones only when asked or named. */
+      status: (args) => {
+        const only = optionalId(args, 'milestoneId', 'milestone');
+        const state = optionalText(args, 'state');
+        const found = only === undefined ? planSource(conn).load().milestones : [milestone(only)].filter((each) => each !== undefined);
+        const shown = found
+          .filter((each) => only !== undefined || args.includeShipped === true || each.status !== 'shipped')
+          .map((each) => (state === undefined ? each : { ...each, slices: each.slices.filter((slice) => slice.state === state) }))
+          .filter((each) => state === undefined || each.slices.length > 0);
+        return { milestones: shown };
+      },
+      /** A slice's plan with where it stands. */
+      slice: async (args) => {
+        const { sliceId } = input('roadmap.item', { target: 'slice', sliceId: args.sliceId }) as { sliceId: SliceId };
+        return { ...(await project['roadmap.item']({ target: 'slice', sliceId })), ...(await project['pipeline.slice']({ sliceId })) };
+      },
+      /** A milestone with its code, purpose, status, slices and decisions. */
+      milestone: (args) => {
+        const { milestoneId } = input('roadmap.item', { target: 'milestone', milestoneId: args.milestoneId }) as { milestoneId: string };
+        const found = milestone(milestoneId);
+        if (!found) throw new Error(`No milestone ${milestoneId}`);
+        return { ...found, decisions: conn.prepare(DECISIONS).all(milestoneId) };
+      },
     },
-    /** A slice's plan with where it stands; a milestone with its code, purpose, status, slices and decisions. */
-    roadmap_item: async (args) => {
-      const target = input('roadmap.item', args);
-      if (target.target === 'slice') return { ...(await project['roadmap.item'](target)), ...(await project['pipeline.slice']({ sliceId: target.sliceId })) };
-      const found = milestone(target.milestoneId);
-      if (!found) throw new Error(`No milestone ${target.milestoneId}`);
-      return { ...found, decisions: conn.prepare(DECISIONS).all(target.milestoneId) };
+    milestone: {
+      save: (args, caller) => {
+        const title = text(args, 'title');
+        const goal = optionalText(args, 'purpose');
+        const existing = optionalId(args, 'milestoneId', 'milestone');
+        const milestoneId = existing ?? randomUUID();
+        const was = existing === undefined ? undefined : current('milestone', existing);
+        const code = was ? was.code : `M${count(NEXT_CODE)}`;
+        if (was) roadmap.updateMilestone(milestoneId, was.revision, { title, ...(goal === undefined ? {} : { goal }) });
+        else roadmap.addMilestone({ id: milestoneId, ...(code === null ? {} : { code }), title, position: count(NEXT_MILESTONE), ...(goal === undefined ? {} : { goal }) });
+        changed(caller, { sessionUpdate: 'roadmap_change', entity: 'milestone', milestoneId, op: was ? 'edited' : 'created', code, title });
+        return was ? { milestoneId } : { milestoneId, code };
+      },
+      decision: (args) => {
+        const milestoneId = idOf(args, 'milestoneId', 'milestone');
+        return conn.transaction(() => {
+          const row = conn.prepare(ADD_DECISION).get(randomUUID(), milestoneId, text(args, 'sentence'), text(args, 'reason'), now()) as { id: string; n: number };
+          conn.changed('decisions', row.id);
+          return { decisionId: row.id, n: row.n };
+        });
+      },
     },
-    milestone_save: (args, caller) => {
-      const title = text(args, 'title');
-      const goal = optionalText(args, 'purpose');
-      const existing = optionalId(args, 'milestoneId', 'milestone');
-      const milestoneId = existing ?? randomUUID();
-      const was = existing === undefined ? undefined : current('milestone', existing);
-      const code = was ? was.code : `M${count(NEXT_CODE)}`;
-      if (was) roadmap.updateMilestone(milestoneId, was.revision, { title, ...(goal === undefined ? {} : { goal }) });
-      else roadmap.addMilestone({ id: milestoneId, ...(code === null ? {} : { code }), title, position: count(NEXT_MILESTONE), ...(goal === undefined ? {} : { goal }) });
-      changed(caller, { sessionUpdate: 'roadmap_change', entity: 'milestone', milestoneId, op: was ? 'edited' : 'created', code, title });
-      return was ? { milestoneId } : { milestoneId, code };
-    },
-    /** Saves a planned slice whose plan is valid, with its checks, tasks and deps, or nothing at all. */
-    slice_save: (args, caller) => {
-      const [title, plan] = [text(args, 'title'), text(args, 'plan')];
-      const kind = optionalText(args, 'kind') ?? null;
-      if (kind !== null && !(SLICE_KINDS as readonly string[]).includes(kind)) throw new Error(`kind must be one of ${SLICE_KINDS.join(', ')}`);
-      const valid = validatePlan(plan);
-      if (!valid.ok) throw new Error(`The plan is not saved: ${valid.errors.join(' ')}`);
-      const [{ checkItems, tasks }, deps, workflow] = [readPlan(plan), depsOf(args), workflowSlugOf(args, workflows())];
-      const existing = optionalId(args, 'sliceId', 'slice');
-      const sliceId = existing ?? randomUUID();
-      const { milestoneId, slug } = conn.transaction(() => {
-        const was = existing === undefined ? undefined : current('slice', existing);
-        if (was && was.state !== 'planned') throw new Error(`Slice ${sliceId} is ${was.state}: only a planned slice can be changed; add a new slice that follows it`);
-        const owner = was?.milestoneId ?? optionalId(args, 'milestoneId', 'milestone');
-        if (owner === undefined) throw new Error('a new slice needs the milestoneId it belongs to');
-        if (deps !== undefined) checkDeps(sliceId, deps);
-        const saved = conn.prepare(was ? SAVE.edit : SAVE.add).get(sliceId, owner, title, kind, plan, now(), workflow ?? null) as { slug: string };
-        saveParts('acceptance_checks', sliceId, checkItems, SAVE.dropChecks, SAVE.keepChecks);
-        saveParts('slice_checklist', sliceId, tasks, SAVE.dropTasks, SAVE.addTasks);
-        if (deps !== undefined) saveParts('slice_dependencies', sliceId, deps, SAVE.dropDeps, SAVE.addDeps);
-        conn.changed('slices', sliceId);
-        conn.changed('milestones', owner);
-        return { milestoneId: owner, slug: saved.slug };
-      });
-      changed(caller, { sessionUpdate: 'roadmap_change', entity: 'slice', sliceId, milestoneId, title, op: existing === undefined ? 'created' : 'edited', workflowSlug: slug });
-      return { sliceId, checks: valid.checks, tasks: valid.tasks };
-    },
-    decision_save: (args) => {
-      const milestoneId = optionalId(args, 'milestoneId', 'milestone');
-      if (milestoneId === undefined) throw new Error('milestoneId is needed');
-      const investigationId = optionalText(args, 'investigationId') ?? null;
-      return conn.transaction(() => {
-        const row = conn.prepare(ADD_DECISION).get(randomUUID(), milestoneId, text(args, 'sentence'), text(args, 'reason'), investigationId, now()) as { id: string; n: number };
-        conn.changed('decisions', row.id);
-        return { decisionId: row.id, n: row.n };
-      });
+    slice: {
+      /** Saves a planned slice whose plan is valid, with its checks, tasks and deps, or nothing at all. */
+      save: (args, caller) => {
+        const [title, plan] = [text(args, 'title'), text(args, 'plan')];
+        const kind = optionalText(args, 'kind') ?? null;
+        if (kind !== null && !(SLICE_KINDS as readonly string[]).includes(kind)) throw new Error(`kind must be one of ${SLICE_KINDS.join(', ')}`);
+        const valid = validatePlan(plan);
+        if (!valid.ok) throw new Error(`The plan is not saved: ${valid.errors.join(' ')}`);
+        const [{ checkItems, tasks }, deps, workflow] = [readPlan(plan), depsOf(args), workflowSlugOf(args, workflows())];
+        const existing = optionalId(args, 'sliceId', 'slice');
+        const sliceId = existing ?? randomUUID();
+        const { milestoneId, slug } = conn.transaction(() => {
+          const was = existing === undefined ? undefined : current('slice', existing);
+          if (was && was.state !== 'planned') throw new Error(`Slice ${sliceId} is ${was.state}: only a planned slice can be changed; add a new slice that follows it`);
+          const owner = was?.milestoneId ?? optionalId(args, 'milestoneId', 'milestone');
+          if (owner === undefined) throw new Error('a new slice needs the milestoneId it belongs to');
+          if (deps !== undefined) checkDeps(sliceId, deps);
+          const saved = conn.prepare(was ? SAVE.edit : SAVE.add).get(sliceId, owner, title, kind, plan, now(), workflow ?? null) as { slug: string };
+          saveParts('acceptance_checks', sliceId, checkItems, SAVE.dropChecks, SAVE.keepChecks);
+          saveParts('slice_checklist', sliceId, tasks, SAVE.dropTasks, SAVE.addTasks);
+          if (deps !== undefined) saveParts('slice_dependencies', sliceId, deps, SAVE.dropDeps, SAVE.addDeps);
+          conn.changed('slices', sliceId);
+          conn.changed('milestones', owner);
+          return { milestoneId: owner, slug: saved.slug };
+        });
+        changed(caller, { sessionUpdate: 'roadmap_change', entity: 'slice', sliceId, milestoneId, title, op: existing === undefined ? 'created' : 'edited', workflowSlug: slug });
+        return { sliceId, checks: valid.checks, tasks: valid.tasks };
+      },
     },
   };
 }
@@ -378,14 +384,14 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, snapshots, onMail: places.onMail, ...(places.assemble ? { assemble: places.assemble } : {}), ...(places.leases ? { leases: places.leases } : {}), now });
   const testsJobs = new TestsJobs();
   return {
-    handlers: {
-      ...leadTools(places),
-      ...pipelineTools({ conn, repoDir, blobs, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
-      ...opsTools({ conn, knowledge, worktrees, host, snapshots, now }),
-      ...coord.handlers,
-      ...hostTools({ conn, bridge, projectId, repoDir, snapshots, now }),
-      ...approvalTools(approvals),
-    },
+    handlers: composeTools(
+      leadTools(places),
+      pipelineTools({ conn, repoDir, blobs, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
+      opsTools({ conn, knowledge, worktrees, host, snapshots, now }),
+      coord.handlers,
+      hostTools({ conn, bridge, projectId, repoDir, snapshots, now }),
+      approvalTools(approvals),
+    ),
     drain: async () => { await Promise.all([coord.drain(), testsJobs.drain()]); },
     abortDispatch: (dispatchId, reason) => coord.abortDispatch(dispatchId, reason),
     executeApproval: (sessionId, only) => executeApproval(approvals, sessionId, only),
