@@ -155,7 +155,7 @@ test('a turn that shows a file, keeps a report and a design, and proposes knowle
   await act(async () => opens[2]?.click());
   await settle();
   const frame = dialog()?.querySelector('iframe');
-  expect(frame?.getAttribute('src')).toBe('/api/file/p-a@records/designs/home.html');
+  expect(frame?.hasAttribute('srcdoc')).toBe(true); // read as text, never run under the file route's own CSP
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
   closeDialog();
 

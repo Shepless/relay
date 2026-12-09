@@ -39,6 +39,7 @@ const FILES: Readonly<Record<string, { type: string; body: string }>> = {
   '/api/file/p-a/docs/notes.md': { type: 'text/markdown; charset=utf-8', body: '# Notes\n\nHello **there**' },
   '/api/file/p-a@uploads/shot%20one.png': { type: 'image/png', body: 'png' },
   '/api/file/p-a@uploads/spec%20%E2%80%94%20v2.pdf': { type: 'application/pdf', body: 'pdf' },
+  '/api/file/p-a/page.html': { type: 'text/html; charset=utf-8', body: '<html><head></head><body><script>run()</script></body></html>' },
 };
 const requests: { url: string; method: string }[] = [];
 const writeText = vi.fn(() => Promise.resolve());
@@ -116,7 +117,6 @@ function open(kind: FileKind, path: string, line: number | null = null): Root {
 test('the viewer shows each type in its own view, opens text at its line, and loads pdfjs-dist only when a PDF opens', async () => {
   const views: [FileKind, string, string][] = [
     ['image', 'shot.png', 'img'],
-    ['html', 'page.html', 'iframe[sandbox="allow-scripts"]'],
     ['audio', 'clip.mp3', 'audio[controls]'],
     ['video', 'clip.mp4', 'video[controls]'],
   ];
@@ -125,6 +125,14 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
     expect(dialog()?.querySelector(selector)?.getAttribute('src')).toBe(fileUrl(path)); // streamed from the file route
     act(() => root.unmount());
   }
+  // a page is read as text into a themed srcDoc, never loaded from the file route, whose bare `sandbox` CSP blocks its scripts
+  const page = open('html', 'page.html');
+  await settle();
+  const frame = dialog()?.querySelector('iframe[sandbox="allow-scripts"]');
+  expect(frame?.hasAttribute('src')).toBe(false);
+  expect(frame?.getAttribute('srcdoc')).toMatch(/^<html><head><style data-relay-theme>.*<\/style><\/head><body><script>run\(\)<\/script>/);
+  act(() => page.unmount());
+
   const binary = open('binary', 'data.bin');
   expect(button('Download data.bin', dialog() as HTMLElement)?.getAttribute('href')).toBe(`${fileUrl('data.bin')}?download=1`);
   act(() => binary.unmount());

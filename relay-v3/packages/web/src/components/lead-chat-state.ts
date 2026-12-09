@@ -1,9 +1,10 @@
 import { effectiveUsagePercent, isValidRunnerId, quotaWindowsFor, type RpcOutput, type SessionId, type StreamDelta, type Subscription } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { mayChange, opensExchange } from '../transport/chat-resume';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { mergeItems, type ChatItem, type TurnMeta } from './chat-exchanges';
-import { ChatTailCache, opensExchange, tailOf, type ChatTail } from './chat-tail-cache';
+import { ChatTailCache, tailOf, type ChatTail } from './chat-tail-cache';
 import type { FeedHistory, FeedReads } from './ChatFeed';
 import type { ContextUse } from './ContextMeter';
 import { sameRoute, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
@@ -83,17 +84,6 @@ function advance(live: ChatTail | null, deltas: readonly ChatDelta[]): ChatTail 
   const hasMoreBefore = live?.hasMoreBefore ?? deltas.find((delta) => delta.hasMoreBefore !== undefined)?.hasMoreBefore ?? false;
   return tailOf(mergeItems(live?.items ?? [], deltas), mergeTurns(turnsOf(live?.turnMeta ?? []), deltas), hasMoreBefore);
 }
-
-/**
- * Whether a kept item may still change: being written, a question still open, a proposal still pending, a tool call
- * still running, a model switch whose context is not handed over yet.
- */
-const mayChange = (item: ChatItem): boolean =>
-  item.streaming ||
-  (item.kind === 'question' && item.state === 'open') ||
-  (item.kind === 'notice' && item.state === 'pending') ||
-  (item.kind === 'tool_call' && item.state === 'running') ||
-  (item.kind === 'model_switch' && item.status === 'pending');
 
 /**
  * Where a kept chat's stream resumes: past its furthest item, but just before the earliest one that may still change,

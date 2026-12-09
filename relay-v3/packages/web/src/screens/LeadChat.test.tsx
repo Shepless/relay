@@ -253,7 +253,7 @@ test('a dropped connection keeps the open chat and its feed, resumes its stream 
 
   screen.reopen();
   expect(subs()).toHaveLength(2);
-  expect(subs()[1]?.stream?.after).toBe(2);
+  expect(subs()[1]?.stream?.after).toBe(0); // just before the owner's latest message, whose turn a retry or edit revises
   expect(feedText()).toContain('Planned.');
   await press(box);
   expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Keep this' });

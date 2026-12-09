@@ -187,6 +187,25 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   expect(chat.at(-1)).toMatch(/^end: /);
 });
 
+test('a chat resumes before any item still open, until it settles, and before its latest owner message; one asked first resumes on its tail', () => {
+  const resumedAt = (deltas: readonly (readonly object[])[]) => {
+    const { socket, sent, say, lose, open, wait } = connect();
+    open();
+    socket.subscribeStream(CHAT, { onChunks: () => undefined, onEnd: () => undefined });
+    const subId = sent.at(-1)?.['subId'];
+    deltas.forEach((items, index) => say({ type: 'stream.delta', subId, seq: index + 1, stream: { name: 'chat', chunk: { items, more: false } } }));
+    lose();
+    wait();
+    return sent.at(-1)?.['stream'];
+  };
+  const proposal = (state: string) => ({ kind: 'notice', id: 5, ordinal: 5, turnId: 1, at: 2, streaming: false, noticeKind: 'turn_artifact', text: '{}', state });
+  const asked = (ordinal: number) => ({ kind: 'user_message', id: ordinal, ordinal, turnId: 2, at: 2, streaming: false, text: 'Go', source: 'owner', attachments: [] });
+
+  expect(resumedAt([[proposal('pending'), asked(10), reply(11, 11, false)]])).toEqual({ ...CHAT, after: 4 }); // a settlement while away is resent
+  expect(resumedAt([[proposal('pending'), asked(10), reply(11, 11, false)], [proposal('accepted')]])).toEqual({ ...CHAT, after: 9 }); // so is a retry or edit
+  expect(resumedAt([[asked(0), reply(1, 1, false)]])).toEqual(CHAT); // never a negative `after`
+});
+
 test('a 1,000-chunk-per-second stream reaches its subscriber once a frame, every delta in order, and stops on unsubscribe', () => {
   const { socket, sent, say, tick } = connect();
   const flushes: (readonly StreamChunk[])[] = [];

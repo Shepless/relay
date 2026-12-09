@@ -6,6 +6,7 @@ import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { ChatMarkdown } from './ChatMarkdown';
+import { HtmlFrame } from './InlineHtmlPreview';
 
 /** How a file is shown: decided by the type the file route sends it as, so the server's one MIME table is the only rule. */
 export type FileKind = 'markdown' | 'code' | 'image' | 'pdf' | 'html' | 'audio' | 'video' | 'binary';
@@ -107,7 +108,7 @@ function FileView({ url, name, meta, line }: { readonly url: string; readonly na
     case 'pdf':
       return <PdfView url={url} />;
     case 'html':
-      return <iframe title={name} sandbox="allow-scripts" src={url} className="min-h-0 w-full flex-1 border-0 bg-white" />;
+      return <TextView url={url} size={meta.size}>{(text) => <HtmlFrame html={text} title={name} className="min-h-0 flex-1" />}</TextView>;
     case 'audio':
       return (
         <Centred>

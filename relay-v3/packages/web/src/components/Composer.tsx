@@ -72,8 +72,9 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   }, [editing]);
   const files = useFilePicker(attachments.add);
   const drop = useFileDrop(attachments.add);
-  const typed = text.trim() !== '';
-  const canSend = typed && !attachments.uploading && !sending;
+  // files alone are a message too, so Stop gives way to Queue once one is attached
+  const hasMessage = text.trim() !== '' || attachments.paths.length > 0;
+  const canSend = hasMessage && !attachments.uploading && !sending;
   const submit = (steer: boolean) => {
     if (!canSend) return;
     const message = text.trim();
@@ -139,7 +140,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
                 <Zap /> Steer
               </Button>
             )}
-            {running && !typed ? (
+            {running && !hasMessage ? (
               <Button size="icon" variant="secondary" className="size-8 rounded-full" aria-label="Stop" onClick={onStop}>
                 <Square className="size-3 fill-current" />
               </Button>

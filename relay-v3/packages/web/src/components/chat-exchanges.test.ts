@@ -29,6 +29,14 @@ test('deltas of one frame apply in the order they came, so an item resent whole 
   expect(merged).toEqual([asked, answer('Rewritten whole.', false)]);
 });
 
+test('an item not shown yet that comes below the last ordinal (a steer during a reply) goes in ordinal order; one before the loaded window waits for its page', () => {
+  const steer: ChatItem = { ...asked, id: 8, ordinal: 4, source: 'owner', steered: true, text: 'Also this' };
+  const later = { ...answer('More'), id: 9, ordinal: 5 };
+  const older: ChatItem = { ...asked, id: 1, ordinal: 1 };
+
+  expect(mergeItems([asked, answer('Here '), later], [{ items: [steer, older] }])).toEqual([asked, answer('Here '), steer, later]);
+});
+
 test('each turn\'s roadmap changes gather into one card where its first came, netted per entity; another turn gets its own', async () => {
   const [slice, milestone] = ['00000000-0000-4000-8000-000000000001', '11111111-0000-4000-8000-000000000001'] as const;
   const change = (id: number, turnId: number, op: 'created' | 'edited' | 'removed'): ChatItem => ({

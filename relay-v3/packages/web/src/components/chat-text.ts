@@ -48,8 +48,11 @@ interface ReleaseStat {
   readonly value: string;
 }
 
-/** An opening fence: three or more backticks, then its kind and the rest of its line. */
-const FENCE = /^(`{3,})([^`\s]*)\s*(.*)$/;
+/**
+ * An opening fence: three or more backticks, then its kind and the rest of its line. As in Markdown, that line holds no
+ * other backtick, so a line starting with an inline span (```` ```foo``` ````) stays prose instead of fencing the rest.
+ */
+const FENCE = /^(`{3,})([^`\s]*)\s*([^`]*)$/;
 
 export function parseTurn(text: string): ChatBlock[] {
   const blocks: ChatBlock[] = [];

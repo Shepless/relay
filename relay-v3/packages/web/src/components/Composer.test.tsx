@@ -84,6 +84,18 @@ test('files dropped anywhere on the composer light it up while dragged, upload a
   expect(onSend).toHaveBeenCalledWith('Read this', ['uploads/notes.md'], false);
 });
 
+test('attached files alone are a message: while Lead replies, Stop gives way to Queue, which sends them with no text', async () => {
+  const onSend = vi.fn(async () => undefined);
+  const host = render(<Composer {...BARE} running onSend={onSend} />);
+  expect(host.querySelector('[aria-label="Stop"]')).not.toBeNull();
+
+  drag(host.querySelector('textarea')!, 'drop', [new File(['log'], 'build.log')]);
+  await act(async () => {});
+  expect(host.querySelector('[aria-label="Stop"]')).toBeNull();
+  await act(async () => (host.querySelector('[aria-label="Queue"]') as HTMLButtonElement).click());
+  expect(onSend).toHaveBeenCalledWith('', ['uploads/build.log'], false);
+});
+
 test("a question's built-in Other row opens a written answer that takes dropped files the same way, sending the text with them; text dragged into it is left to the browser", async () => {
   const answer = vi.fn(async () => undefined);
   const host = render(

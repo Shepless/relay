@@ -1,4 +1,5 @@
 import { SchemaError, serverToClient, type clientWatching, type RpcInput, type RpcName, type RpcOutput, type ServerToClient, type SessionId, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
+import { mayChange, opensExchange } from './chat-resume';
 import { animationFrames, FrameBatcher, type FrameScheduler } from './raf-batcher';
 import { RpcClient, RpcFailure, type RpcCallMessage } from './rpc';
 import { Store } from './store';
@@ -29,14 +30,16 @@ interface FollowedStream {
   ref: StreamRef;
   readonly batcher: FrameBatcher<StreamChunk>;
   readonly onEnd: (message: string) => void;
-  /** A chat's items seen so far: how far it reached, and the ordinals of those still being written. */
+  /** A chat's items seen so far: how far it reached, and the ordinals of those that may still change. */
   readonly seen: ChatSeen;
 }
 
 interface ChatSeen {
   furthest: number;
-  /** Each item still being written, by `id`: its ordinal (text appends name the item only by `id`). */
-  readonly writing: Map<number, number>;
+  /** The latest owner's message: a retry or edit of its turn revises the turn's items. */
+  asked: number | null;
+  /** Each item that may still change (`mayChange`), by `id`: its ordinal (text appends name the item only by `id`). */
+  readonly changing: Map<number, number>;
 }
 
 /** One subscribed view as a screen sees it: waiting for its first patch, its latest value, or why it ended. */
@@ -182,7 +185,7 @@ export class RelaySocket {
       ref: stream,
       batcher: new FrameBatcher((chunks) => listener.onChunks(chunks), this.frames),
       onEnd: (message) => listener.onEnd(message),
-      seen: { furthest: stream.name === 'chat' ? (stream.after ?? -1) : -1, writing: new Map() },
+      seen: { furthest: stream.name === 'chat' ? (stream.after ?? -1) : -1, asked: null, changing: new Map() },
     };
     this.streams.set(subId, followed);
     if (this.wire !== undefined) this.send({ type: 'stream.sub', subId, stream });
@@ -362,10 +365,10 @@ export class RelaySocket {
 
 /**
  * A resumable stream's ref moved past what a delta carried: a chat's furthest item (by ordinal: a revised item resent
- * whole may come after newer ones), or the last pipeline event. A chat resumes just before its earliest item still being
- * written, since the server resends only items past `after`: one that went on (or finished) while the connection was
- * down comes again whole and replaces the one shown. An item stops being written when it comes whole or its last text
- * append says so.
+ * whole may come after newer ones), or the last pipeline event. A chat resumes just before its earliest item that may
+ * still change (`mayChange`) and its latest owner's message (a retry or edit revises that turn), since the server
+ * resends only items past `after`: one that changed while the connection was down comes again whole and replaces the
+ * one shown. An item is settled when it comes whole as such, or a text item's last append says it stopped being written.
  */
 function resumedPast(ref: StreamRef, delta: StreamDelta['stream'], seen: ChatSeen): StreamRef {
   if (ref.name === 'chat' && delta.name === 'chat') return chatResumedPast(ref, delta.chunk, seen);
@@ -377,16 +380,25 @@ function resumedPast(ref: StreamRef, delta: StreamDelta['stream'], seen: ChatSee
 }
 
 type ChatRef = Extract<StreamRef, { name: 'chat' }>;
+type ChatChunk = Extract<StreamDelta['stream'], { name: 'chat' }>['chunk'];
+type ChatItem = NonNullable<ChatChunk['items']>[number];
 
-function chatResumedPast(ref: ChatRef, { items = [], appends = [] }: Extract<StreamDelta['stream'], { name: 'chat' }>['chunk'], seen: ChatSeen): ChatRef {
+function chatResumedPast(ref: ChatRef, { items = [], appends = [] }: ChatChunk, seen: ChatSeen): ChatRef {
   if (items.length === 0 && appends.length === 0) return ref;
-  for (const item of items) {
-    seen.furthest = Math.max(seen.furthest, item.ordinal);
-    if (item.streaming) seen.writing.set(item.id, item.ordinal);
-    else seen.writing.delete(item.id);
-  }
-  for (const append of appends) if (!append.streaming) seen.writing.delete(append.id);
-  return { ...ref, after: Math.min(seen.furthest, ...[...seen.writing.values()].map((ordinal) => ordinal - 1)) };
+  for (const item of items) see(seen, item);
+  for (const append of appends) if (!append.streaming) seen.changing.delete(append.id);
+  const after = Math.min(seen.furthest, (seen.asked ?? Infinity) - 1, ...[...seen.changing.values()].map((ordinal) => ordinal - 1));
+  if (after >= 0) return { ...ref, after };
+  // before the chat's very first item no `after` can be said (an ordinal is never negative): the chat's own tail is resent
+  const { name, projectId, sessionId, tail } = ref;
+  return tail === undefined ? { name, projectId, sessionId } : { name, projectId, sessionId, tail };
+}
+
+function see(seen: ChatSeen, item: ChatItem): void {
+  seen.furthest = Math.max(seen.furthest, item.ordinal);
+  if (opensExchange(item)) seen.asked = Math.max(seen.asked ?? item.ordinal, item.ordinal);
+  if (mayChange(item)) seen.changing.set(item.id, item.ordinal);
+  else seen.changing.delete(item.id);
 }
 
 /** A stream the server or the connection ended: the deltas already received are delivered first, then the reason. */

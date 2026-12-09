@@ -115,13 +115,23 @@ export function mergeItems(shown: readonly ChatItem[], deltas: readonly ItemsDel
   return merged;
 }
 
+/**
+ * An item not shown yet may come below the last ordinal (a steer the engine numbered before a reply already streaming),
+ * so it is put in ordinal order rather than dropped; one before the first shown lies in older items not loaded, and waits
+ * for them to be paged in.
+ */
 function replaceOrAdd(merged: ChatItem[], item: ChatItem): void {
   if (item.ordinal > (merged.at(-1)?.ordinal ?? -1)) {
     merged.push(item);
     return;
   }
   const at = merged.findLastIndex((each) => each.id === item.id);
-  if (at !== -1) merged[at] = item;
+  if (at !== -1) {
+    merged[at] = item;
+    return;
+  }
+  if (item.ordinal < (merged[0]?.ordinal ?? 0)) return;
+  merged.splice(merged.findLastIndex((each) => each.ordinal < item.ordinal) + 1, 0, item);
 }
 
 /** Replaces the message or reasoning item `append` names with its text extended from where the append starts. */

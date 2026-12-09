@@ -1,3 +1,4 @@
+import { opensExchange } from '../transport/chat-resume';
 import type { ChatItem, TurnMeta } from './chat-exchanges';
 
 /**
@@ -20,9 +21,6 @@ const PERSISTED = 32;
 const DB = 'relay-chat-tail';
 const STORE = 'tails';
 const BY_SAVED = 'savedAt';
-
-/** Whether `item` opens an exchange (an owner's message), so a cut there never shows an exchange without its prompt. */
-export const opensExchange = (item: ChatItem): boolean => item.kind === 'user_message' && item.source === 'owner';
 
 /**
  * The tail of a chat whose newest items are `items` (in reading order) and whose turns are `turns`: the last

@@ -72,7 +72,7 @@ function Toggles({
 function Body({ html, view, device, fill }: { readonly html: string; readonly view: View; readonly device: Device; readonly fill: boolean }) {
   const fills = 'min-h-0 flex-1';
   return view === 'preview' ? (
-    <Frame html={html} device={device} className={fill ? fills : 'h-80'} />
+    <HtmlFrame html={html} device={device} title="Inline preview" className={fill ? fills : 'h-80'} />
   ) : (
     <CodeBlock lang="html" text={html} className={cn('rounded-none border-0', fill && `${fills} overflow-auto`)} />
   );
@@ -118,12 +118,16 @@ function themedPage(html: string, tokens: ThemeTokens): string {
   return doctype + style + html.slice(doctype.length);
 }
 
-function Frame({ html, device, className }: { readonly html: string; readonly device: Device; readonly className: string }) {
+/**
+ * A page in Relay's theme, run from `srcDoc` in an `<iframe sandbox="allow-scripts">`: its scripts run with an opaque
+ * origin, never under the file route's own `sandbox` CSP (which would block them).
+ */
+export function HtmlFrame({ html, device = 'desktop', title, className }: { readonly html: string; readonly device?: Device; readonly title: string; readonly className: string }) {
   const page = useMemo(() => themedPage(html, readThemeTokens()), [html]);
   return (
     <div className={cn('flex justify-center bg-background', className)}>
       <iframe
-        title="Inline preview"
+        title={title}
         sandbox="allow-scripts"
         srcDoc={page}
         className={cn('h-full border-0 bg-background', device === 'mobile' ? 'w-[390px] max-w-full border-x' : 'w-full')}

@@ -150,7 +150,7 @@ test('lists reports and designs newest first; a report opens as Markdown and a d
   const design = document.querySelector('[role="dialog"]');
   const frame = design?.querySelector('iframe');
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
-  expect(frame?.getAttribute('src')).toBe('/api/file/p-a@records/designs/home.html');
+  expect(frame?.hasAttribute('srcdoc')).toBe(true); // read as text, never run under the file route's own CSP
   expect(design?.querySelector('[aria-label="Open raw"]')).toBeNull(); // never launched outside the sandbox
 });
 
