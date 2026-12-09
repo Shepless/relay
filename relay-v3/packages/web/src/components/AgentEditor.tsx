@@ -1,5 +1,5 @@
 import { TOOL_REGISTRY, type RpcOutput } from '@relay-v3/contract';
-import { ChevronDown, ChevronLeft, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronLeft, RotateCcw, Trash2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -30,20 +30,22 @@ interface AgentEditorProps {
   /** True while the draft is a new custom agent nothing has saved yet. */
   readonly isNew: boolean;
   readonly dirty: boolean;
-  /** What is being sent for this agent, if anything; Save and Delete wait for it. */
-  readonly busy: 'save' | 'delete' | null;
+  /** What is being sent for this agent, if anything; Save, Delete and Reset wait for it. */
+  readonly busy: 'save' | 'delete' | 'reset' | null;
   readonly error: string | null;
   /** Knowledge packs this project has, by name. */
   readonly packs: readonly string[];
   readonly onChange: (draft: AgentDraft) => void;
   readonly onSave: () => void;
   readonly onDelete: () => void;
+  /** Puts a built-in agent back to Relay's default. */
+  readonly onReset: () => void;
   /** Back to the list on a phone, where the list and the editor take turns. */
   readonly onBack: () => void;
 }
 
 /** One agent's role, Relay tools, knowledge packs and instructions, edited as a draft until Save. */
-export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange, onSave, onDelete, onBack }: AgentEditorProps) {
+export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange, onSave, onDelete, onReset, onBack }: AgentEditorProps) {
   const set = (change: Partial<AgentDraft>) => onChange({ ...draft, ...change });
   const roleId = useId();
   const noRole = draft.role.trim() === '';
@@ -56,7 +58,7 @@ export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange,
         <h2 className="min-w-0 truncate text-base font-semibold">{draft.name}</h2>
         {draft.custom ? <Badge className="border-primary/30 bg-primary/15 text-primary">Custom</Badge> : <Badge variant="outline">Built-in</Badge>}
         <span className="flex-1" />
-        {draft.custom && (
+        {draft.custom ? (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button variant="ghost" size="icon" aria-label="Delete agent" className="size-8 text-destructive hover:text-destructive" disabled={busy !== null} onClick={onDelete}>
@@ -64,6 +66,15 @@ export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange,
               </Button>
             </TooltipTrigger>
             <TooltipContent>Delete agent</TooltipContent>
+          </Tooltip>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="Reset to default" className="size-8" disabled={busy !== null} onClick={onReset}>
+                <RotateCcw />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Reset to default</TooltipContent>
           </Tooltip>
         )}
         {dirty && (
@@ -241,7 +252,7 @@ interface ConfirmModalProps {
   readonly onCancel: () => void;
 }
 
-/** Asks before a change that loses something (deleting an agent, dropping unsaved edits); Cancel has the focus first. */
+/** Asks before a change that loses something (deleting or resetting an agent, dropping unsaved edits); Cancel has the focus first. */
 export function ConfirmModal({ open, title, message, action, onConfirm, onCancel }: ConfirmModalProps) {
   return (
     <Modal size="dialog" open={open} onOpenChange={(next) => !next && onCancel()} title={title} description={message}>

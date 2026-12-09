@@ -49,18 +49,21 @@ test('a review is routed away from the family of the run\'s latest build, a repa
   expect(routeOf(conn, 'r1', 'feature', review, [], availability)).toMatchObject({ kind: 'dispatch', route: GEMINI });
 });
 
-test('a review step is prompted with the rules and the packs for the slice\'s lanes, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
+test('a review step is prompted with its host agent (by role, ignoring case), the rules, its assigned packs and the packs for the slice\'s lanes, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'knowledge', 'engine'), { recursive: true });
   writeFileSync(join(dir, 'knowledge', 'engine', 'pack.md'), '---\ntitle: Engine\npaths: [relay-v3/packages/engine/src/**]\n---\nEngine notes.\n');
+  mkdirSync(join(dir, 'knowledge', 'style'));
+  writeFileSync(join(dir, 'knowledge', 'style', 'pack.md'), '---\ntitle: Style\npaths: [docs/**]\n---\nStyle notes.\n');
+  const reviewer = { name: 'Reviewer', role: 'Reviewer', instructions: 'You review.', tools: [], knowledgePacks: ['style'], custom: false };
   const prompts: string[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
     worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: [reviewer], config: null }),
     assemble: promptAssembler(conn, { knowledgeDir: join(dir, 'knowledge'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
     spawn: () => {
       const runner = mockRunner(7, {
@@ -85,10 +88,10 @@ test('a review step is prompted with the rules and the packs for the slice\'s la
 
   expect(result).toMatchObject({ outcome: 'failed', summary: 'The reviewer gave no verdict. Its last words: Two problems found.' });
   expect(prompts).toHaveLength(1);
-  expect(prompts[0]).toMatch(/- Be plain\.[\s\S]*- v3 only\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*relay `verdict` tool/);
-  // The pack given is recorded against the step's own session.
-  expect(conn.prepare('SELECT s.agent_name AS agent, k.pack_name AS pack FROM knowledge_deliveries AS k JOIN sessions AS s ON s.id = k.session_id').all())
-    .toEqual([{ agent: 'reviewer', pack: 'engine' }]);
+  expect(prompts[0]).toMatch(/You review\.[\s\S]*- Be plain\.[\s\S]*- v3 only\.[\s\S]*Engine notes\.[\s\S]*Style notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*relay `verdict` tool/);
+  // The packs given are recorded against the step's own session.
+  expect(conn.prepare('SELECT s.agent_name AS agent, k.pack_name AS pack FROM knowledge_deliveries AS k JOIN sessions AS s ON s.id = k.session_id ORDER BY pack').all())
+    .toEqual([{ agent: 'Reviewer', pack: 'engine' }, { agent: 'Reviewer', pack: 'style' }]);
 });
 
 test('liveAdapters acquires and releases agent leases for model steps and test leases for command checks', async () => {

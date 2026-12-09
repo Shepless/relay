@@ -237,7 +237,7 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   expect(badQuestions).toEqual({ error: 'questions: expected array, got string' });
   // ai_tools answers from the host's pushes alone: the add-from registry is read only when asked for
   expect(hostTools).toEqual({ subscriptions: [CLAUDE], workflows: [DELIVERY] });
-  expect(agents).toEqual({ agents: [{ name: 'Lead', role: 'lead' }] });
+  expect(agents).toEqual({ agents: [{ name: 'Lead', role: 'lead', custom: false }] });
   expect(allowed).toEqual(allowed.map(() => 'yes'));
   expect(otherPermissions).toEqual(PERMISSION_CALLS.map(() => 'yes'));
   expect(badKind).toEqual({ ok: false, error: 'kind: expected one of feature, bugfix, docs, revert, spike, got "hotfix"' });

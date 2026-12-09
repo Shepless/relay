@@ -1,9 +1,10 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionId, type Subscription } from '@relay-v3/contract';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
+import { promptAssembler } from '../knowledge/deliver';
 import { executeApproval } from '../tools/approval-tools';
 import { HostBridge } from '../tools/preview';
 import { rpc, testEngine } from '../views/fixture';
@@ -87,7 +88,7 @@ type Engine = ReturnType<typeof testEngine>;
  * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (given its agents when `agents`, and running
  * approved cards' commands in `repoDir` when given); `engine` is read once it runs.
  */
-function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], agents = false, repoDir?: string, leases?: LeaseClient): ChatRunner {
+function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], agents = false, repoDir?: string, leases?: LeaseClient, knowledgeDir?: string): ChatRunner {
   const approvals = (dir: string) => ({
     conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, knowledgeDir: dir, pipeline: {} as never,
     post: () => false, snapshots: () => engine().session.snapshots,
@@ -96,6 +97,7 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
     ...(agents ? { agents: () => engine().session.snapshots.agents } : {}),
     ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<number>) => executeApproval(approvals(repoDir), sessionId, only) } : {}),
     ...(leases ? { leases } : {}),
+    ...(knowledgeDir ? { assemble: promptAssembler(conn, { knowledgeDir, globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }) } : {}),
     conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     defaultRoute: () => defaultLeadRoute(engine().session.snapshots),
@@ -103,9 +105,9 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
 }
 
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default), running approved commands in `repoDir`. */
-async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', agents = false, repoDir?: string, leases?: LeaseClient) {
+async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', agents = false, repoDir?: string, leases?: LeaseClient, knowledgeDir?: string) {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, agents, repoDir, leases)));
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, agents, repoDir, leases, knowledgeDir)));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
@@ -226,6 +228,41 @@ test('an agent chat reuses its live runner across turns and ACP permissions auto
   await turn([{ instructions: 'Build it well.' }]);
   expect(answers).toEqual(['yes', 'yes', 'yes']);
   expect(live.calls).toHaveLength(1);
+});
+
+test('a fresh chat, Lead or another agent, is first given its instructions, the rules and its assigned and role packs, once; an unknown agent only its message', async () => {
+  const knowledgeDir = mkdtempSync(join(tmpdir(), 'relay-chat-packs-'));
+  made.push({ remove: () => rmSync(knowledgeDir, { recursive: true, force: true }) });
+  for (const [name, head, body] of [['house', 'everyone: true', 'House notes.'], ['web', 'paths: [web/**]', 'Web notes.'], ['coding', 'roles: [coder]', 'Coding notes.']] as const) {
+    mkdirSync(join(knowledgeDir, name));
+    writeFileSync(join(knowledgeDir, name, 'pack.md'), `---\ntitle: ${name}\n${head}\n---\n${body}\n`);
+  }
+  const live = runners(async () => ({ stopReason: 'end_turn' }));
+  const engine = await liveEngine(live.spawn, 'opus', true, undefined, undefined, knowledgeDir);
+  const agent = { tools: [], custom: false };
+  await engine.session.receive({ type: 'snapshot.agents', agents: [
+    { ...agent, name: 'Lead', role: 'lead', instructions: 'Plan it.', knowledgePacks: ['web'] },
+    { ...agent, name: 'Coder', role: 'Coder', instructions: 'You write code.', knowledgePacks: ['web', 'missing'] },
+  ] });
+  const send = async (sessionId: SessionId, text: string): Promise<string> => {
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId, text });
+    await engine.runner.sent(sessionId);
+    return live.prompts.at(-1) ?? '';
+  };
+  const open = async (name: string): Promise<SessionId> => {
+    const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: name });
+    await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
+    return sessionId;
+  };
+  const inOrder = (text: string, parts: string[]): number[] => parts.map((part) => text.indexOf(part));
+  const ascending = (at: number[]) => at.every((position, index) => position >= 0 && position > (at[index - 1] ?? -1));
+
+  expect(inOrder(await send(engine.lead, 'Plan.'), ['Plan it.', '- Be plain.', 'House notes.', 'Web notes.', 'Plan.'])).toSatisfy(ascending);
+  const coder = await open('coder');
+  const first = await send(coder, 'Build.');
+  expect(inOrder(first, ['You write code.', '- Be plain.', '- v3 only.', 'Coding notes.', 'House notes.', 'Web notes.', 'Build.'])).toSatisfy(ascending);
+  expect(await send(coder, 'Again.')).toBe('Again.');
+  expect(await send(await open('Ghost'), 'Hello.')).toBe('Hello.');
 });
 
 test('Retry clears the thread, ends the live runner, and runs again on a fresh runner thread', async () => {

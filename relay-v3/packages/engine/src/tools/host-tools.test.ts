@@ -39,7 +39,8 @@ const subscription = (id: string, efforts: string[]) => ({
 const SUBSCRIPTIONS = [subscription('claude', ['low', 'medium', 'high', 'xhigh', 'max']), subscription('agy', ['low', 'high'])];
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: ['v3'], custom: false };
 /** The host's agents. */
-const AGENTS = [CODER, { ...CODER, name: 'Reviewer' }, { ...CODER, name: 'Fixer', role: 'mender' }, { ...CODER, name: 'Researcher', role: 'researcher' }];
+const AGENTS = [CODER, { ...CODER, name: 'Reviewer' }, { ...CODER, name: 'Fixer', role: 'mender' }, { ...CODER, name: 'Researcher', role: 'researcher' },
+  { ...CODER, name: 'Helper', role: 'helper', custom: true }];
 
 /** The host tools on a fresh project, behind the ToolServer as Lead calls them, with a server that answers every call it is sent. */
 function lead() {
@@ -66,7 +67,7 @@ function lead() {
     if (!outcome.ok) throw new Error(outcome.error);
     return { value: outcome.value, sent: sent.slice(from).map((m) => (m.type === 'host.call' ? m.call : m.type === 'preview.command' ? m.command : m)) };
   };
-  return { conn, call };
+  return { conn, call, sent };
 }
 
 test('HostBridge pairs preview and host answers with their calls by callId, in any order, and close refuses what waits and what comes after', async () => {
@@ -100,7 +101,7 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
 });
 
 test('the host-backed tools reach the host only over the bridge, and keep the project\'s own settings in project.db', async () => {
-  const { conn, call } = lead();
+  const { conn, call, sent } = lead();
   const routes: [string, Record<string, unknown>, unknown[]][] = [
     ['preview_logs', { service: 'web', lines: 5 }, [{ tool: 'logs', input: { service: 'web', lines: 5 } }]],
     ['preview_snapshot', { path: '/board' }, [{ tool: 'snapshot', input: { path: '/board' } }]],
@@ -119,12 +120,12 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['project_setting_set', { setting: 'notifyEvents.failures', value: 'off' }, [
       { name: 'global.settings.set', input: { changes: { notifyEvents: { failures: false } } } },
     ]],
-    ['agent_save', { name: 'Coder', renameTo: 'Builder', role: 'builder', knowledge: ['web'] }, [
+    ['agent_save', { name: 'helper', renameTo: 'Builder', role: ' builder ', knowledge: ['web'] }, [
       { name: 'global.agents.change', input: { op: 'save', name: 'Builder', role: 'builder', instructions: 'Code.', tools: [], knowledgePacks: ['web'] } },
-      { name: 'global.agents.change', input: { op: 'remove', name: 'Coder' } },
+      { name: 'global.agents.change', input: { op: 'remove', name: 'Helper' } },
     ]],
-    ['agent_save', { name: 'Coder', renameTo: ' Coder ' }, [
-      { name: 'global.agents.change', input: { op: 'save', name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: ['v3'] } },
+    ['agent_save', { name: 'coder', renameTo: ' Coder ', role: 'builder' }, [
+      { name: 'global.agents.change', input: { op: 'save', name: 'Coder', role: 'builder', instructions: 'Code.', tools: [], knowledgePacks: ['v3'] } },
     ]],
     ['workflow_save', { workflow: QUICK, projectScoped: true }, [
       { name: 'global.workflows.change', input: { op: 'save', workflow: { ...QUICK, steps: [{ ...STEP, role: null, adapter: null, idle_timeout_ms: null }] }, projectId: 'p1' } },
@@ -150,10 +151,20 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
   await expect(call('workflow_save', { workflow: QUICK, reset: 'feature' })).rejects.toThrow('give either workflow or reset');
   await expect(call('workflow_save', { reset: 'feature', projectScoped: true })).rejects.toThrow('use workflow_remove with projectScoped');
-  await expect(call('agent_save', { name: 'Nobody', instructions: 'x' })).rejects.toThrow('No agent Nobody');
-  // A rename never lands on an agent that is there, nor renames one being added.
-  await expect(call('agent_save', { name: 'Coder', renameTo: 'Reviewer' })).rejects.toThrow('There is already an agent Reviewer');
-  await expect(call('agent_save', { name: 'Tester', new: true, instructions: 'x', renameTo: 'Checker' })).rejects.toThrow('renameTo is for an existing one');
+  // agent_save refuses before reaching the host: unknown agents, blank roles, built-in or case-only renames, renames onto
+  // an agent that is there (ignoring case), and renames of one being added.
+  const before = sent.length;
+  for (const [args, error] of [
+    [{ name: 'Nobody', instructions: 'x' }, 'No agent Nobody'],
+    [{ name: 'Nobody', renameTo: 'Coder' }, 'No agent Nobody'],
+    [{ name: 'Coder', role: '   ' }, 'role must be a non-empty string'],
+    [{ name: 'Coder', renameTo: 'Builder' }, 'Coder is built in, so it cannot be renamed'],
+    [{ name: 'Helper', renameTo: 'HELPER' }, 'Helper cannot be renamed to HELPER: agent names ignore case'],
+    [{ name: 'Helper', renameTo: 'reviewer' }, 'There is already an agent Reviewer'],
+    [{ name: 'Tester', new: true, instructions: 'x', renameTo: 'Tester' }, 'renameTo is for an existing one'],
+    [{ name: 'coder', new: true, instructions: 'x' }, 'There is already an agent Coder'],
+  ] as const) await expect(call('agent_save', args)).rejects.toThrow(error);
+  expect(sent).toHaveLength(before);
   expect(conn.prepare('SELECT check_command AS check_, lead_model AS model FROM project_settings').get()).toEqual({ check_: 'npm test', model: 'opus' });
   expect(conn.prepare("SELECT key, value FROM standing_consents WHERE key LIKE 'recipe:%' ORDER BY key").all()).toEqual([
     { key: 'recipe:build', value: JSON.stringify({ install: ['npm ci'], test: 'npm test' }) },

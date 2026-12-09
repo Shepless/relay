@@ -17,6 +17,7 @@ import { settleCards } from '../views/chat-queue';
 import { planSource } from '../views/plan';
 import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
+import { agentNamed, sentAgents } from './agents';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
 import { coordTools } from './coord-tools';
 import { hostTools } from './host-tools';
@@ -133,10 +134,9 @@ function questionsOf(args: Args): Update[] {
   return questions;
 }
 
-/** Lead's role for a fresh thread (`withLeadRole` puts it before the first prompt): its framing, then agent `agentName`'s own instructions as the host last pushed them (if any). */
+/** Lead's role for a fresh thread: its framing, then agent `agentName`'s own instructions as the host last pushed them (if any). */
 export const leadRole = (agentName: string, agents: Snapshots['agents']): string =>
-  [LEAD_FRAMING, agents?.find((agent) => agent.name.toLowerCase() === agentName.toLowerCase())?.instructions.trim()].filter(Boolean).join('\n\n');
-export const withLeadRole = (prompt: string, agentName: string, agents: Snapshots['agents']): string => `${leadRole(agentName, agents)}\n\n${prompt}`;
+  [LEAD_FRAMING, agentNamed(agents, agentName)?.instructions.trim()].filter(Boolean).join('\n\n');
 
 function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
   const { conn, knowledge } = places;
@@ -206,14 +206,13 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       const notes = (await notesOf(join(knowledge.dir, pack))).trimEnd();
       return propose(caller, { pack, file: NOTES_FILE, summary: note, content: `${notes}${notes === '' ? '' : '\n'}- ${note}\n` });
     },
-    /** Every agent (name and role), or agent `name` in full. */
+    /** Every agent (name, role and whether it is the owner's own), or agent `name` in full. */
     agent_read: (args) => {
-      const agents = places.snapshots().agents;
-      if (agents === null) throw new Error('the host has not sent its agents yet');
+      const agents = sentAgents(places.snapshots().agents);
       const name = optionalText(args, 'name');
-      if (name === undefined) return { agents: agents.map(({ name: agent, role }) => ({ name: agent, role })) };
-      const agent = agents.find((each) => each.name === name);
-      if (!agent) throw new Error(`No agent ${name}`);
+      if (name === undefined) return { agents: agents.map(({ name: agent, role, custom }) => ({ name: agent, role, custom })) };
+      const agent = agentNamed(agents, name);
+      if (!agent) throw new Error(`No agent ${name.trim()}`);
       return agent;
     },
   };

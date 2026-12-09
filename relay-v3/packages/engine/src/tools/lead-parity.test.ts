@@ -87,6 +87,7 @@ const LEAD = '00000000-0000-4000-8000-00000000000f';
 const WORKER = '00000000-0000-4000-8000-00000000000e';
 const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [], custom: false };
+const HELPER = { ...CODER, name: 'Helper', role: 'helper', custom: true };
 const SLOT = { runner: 'claude', model: 'opus' } as const;
 /** The project's effective Feature workflow as the host pushes it, its knowledge step given the model a refresh runs on. */
 const FEATURE: Workflow = {
@@ -156,7 +157,7 @@ function leadParity() {
       .run(sessionId, `question:${ordinal}`, card);
     return true;
   };
-  const snapshots: Snapshots = { workflows: { workflows: [FEATURE], catalog: [] }, agents: [CODER], quota: { subscriptions: [] }, config: null };
+  const snapshots: Snapshots = { workflows: { workflows: [FEATURE], catalog: [] }, agents: [CODER, HELPER], quota: { subscriptions: [] }, config: null };
   const knowledge = { dir: join(root, 'knowledge'), repoDir: repo };
   const blobs = new BlobStore(join(root, 'blobs'));
   const assembled = assembleLeadTools({
@@ -245,11 +246,11 @@ const PLAN: Readonly<Record<string, Plan>> = {
   run_recipe_save: { calls: one({ start: 'npm start' }) },
   ai_tools: { calls: () => [{}, { include: ['presets', 'registry'] }], proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([FEATURE]) },
   agent_read: {
-    calls: () => [{}, { name: 'Coder' }],
-    proves: ([all, coder]) => expect([(all as { agents: { name: string }[] }).agents.map((a) => a.name), coder]).toEqual([['Coder'], CODER]),
+    calls: () => [{}, { name: 'coder' }],
+    proves: ([all, coder]) => expect([all, coder]).toEqual([{ agents: [{ name: 'Coder', role: 'coder', custom: false }, { name: 'Helper', role: 'helper', custom: true }] }, CODER]),
   },
   agent_save: { calls: one({ name: 'Coder', instructions: 'Code well.' }) },
-  agent_remove: { calls: one({ agents: ['Coder'] }) },
+  agent_remove: { calls: one({ agents: ['Helper'] }) },
   agent_reset: { calls: one({ name: 'Coder' }) },
   workflow_save: { calls: () => [{ workflow: CUSTOM }, { reset: 'feature' }] },
   workflow_remove: { calls: one({ slug: 'custom' }) },

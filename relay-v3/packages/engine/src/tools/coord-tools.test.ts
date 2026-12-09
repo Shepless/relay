@@ -6,13 +6,14 @@ import { afterEach, expect, test } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { tempRepo, testWorktrees } from '../git/fixture';
 import { addSlice, testProject } from '../pipeline/fixture';
+import type { AgentPrompt, PromptAssembler } from '../knowledge/deliver';
 import type { Snapshots } from '../views/session';
 import { coordTools } from './coord-tools';
 import { ToolServer, type ToolCaller, type ToolHandler } from './server';
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
 const lead: ToolCaller = { role: 'lead', sessionId: LEAD, dispatchId: null };
-const CODER = { name: 'Coder', role: 'build', instructions: 'You write code.', tools: [], knowledgePacks: [], custom: false };
+const CODER = { name: 'Coder', role: 'build', instructions: 'You write code.', tools: [], knowledgePacks: ['web'], custom: false };
 const SNAPSHOTS: Snapshots = { workflows: null, config: null, quota: null, agents: [CODER] };
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -22,7 +23,7 @@ afterEach(async () => {
 
 type Then = 'reply' | 'report';
 
-function setup(then: Then) {
+function setup(then: Then, assemble?: PromptAssembler) {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const conn = openProjectDatabase(join(root, 'project.db'), () => 1);
@@ -57,7 +58,7 @@ function setup(then: Then) {
   const tools = coordTools({
     conn, blobs: new BlobStore(join(root, 'blobs')), repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn,
     tools: { get server(): ToolServer { return server; }, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => SNAPSHOTS, onMail: () => arrived(), now: () => 50,
+    snapshots: () => SNAPSHOTS, onMail: () => arrived(), now: () => 50, ...(assemble ? { assemble } : {}),
   });
   const server = new ToolServer(tools.handlers);
   cleanups.push(() => tools.drain());
@@ -89,6 +90,23 @@ test('a coordinated worker auto-approves permissions and completes via reply or 
     expect(messages).toHaveLength(1);
     expect(messages[0]?.body).toContain('completed');
   }
+});
+
+test('worker_start finds its agent by name or role ignoring case, refuses an unknown one before writing anything, and gives the worker its packs', async () => {
+  const prompts: AgentPrompt[] = [];
+  const { conn, tools, mailed, drain } = setup('reply', async (input) => (prompts.push(input), input.task));
+  const { runId } = await call(tools, 'run_create', { objective: 'Build' }) as { runId: string };
+  const { taskId } = await call(tools, 'task_create', { runId, title: 'Build', spec: 'Build it' }) as { taskId: string };
+  const written = () => conn.prepare('SELECT (SELECT count(*) FROM step_dispatches) AS dispatches, (SELECT count(*) FROM sessions) AS sessions').get();
+
+  await expect(call(tools, 'worker_start', { taskId, agent: 'Nobody' })).rejects.toThrow('No agent Nobody. Agents: Coder');
+  expect(written()).toEqual({ dispatches: 0, sessions: 1 });
+
+  const { dispatchId } = await call(tools, 'worker_start', { taskId, agent: ' BUILD ' }) as { dispatchId: string };
+  await mailed;
+  await drain();
+  expect(conn.prepare('SELECT agent_name AS agent FROM sessions WHERE dispatch_id = ?').get(dispatchId)).toEqual({ agent: 'Coder' });
+  expect(prompts).toEqual([expect.objectContaining({ role: 'build', instructions: 'You write code.', lanes: [], knowledgePacks: ['web'] })]);
 });
 
 // worker_read: Lead reads any dispatch of the project, read-only; worker_stop and send stay with a worker's own chat.

@@ -16,6 +16,7 @@ import type { ResourceBudget } from '../pipeline/containment';
 import { keepMail as keepOneMail } from '../pipeline/mail';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
+import { agentFor, type Agent } from './agents';
 import { idOf, optionalText, text, type Args, type LiveWorkers } from './pipeline-tools';
 import { fail, reportOf, runOf, startable, stepFor, taskIn, type Plan, type Task, type TaskState } from './coord-plan';
 import type { ToolCaller, ToolHandler } from './server';
@@ -191,16 +192,13 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     if (!row?.model) throw new Error('Your chat has no model yet, so there is none to start an agent on');
     return { runner: row.runner, model: row.model, ...(row.effort ? { effort: row.effort } : {}) };
   };
-  const agentNamed = (agent: string) => places.snapshots().agents?.find((each) => each.name.toLowerCase() === agent.toLowerCase());
-  /** Worker `sessionId`'s prompt: its agent's instructions, the rules and the packs for its role (a coordinated run has no lanes), then `task`. */
-  const promptFor = async (sessionId: string, agent: string, task: string): Promise<string> => {
-    const { instructions = '', role = agent } = agentNamed(agent) ?? {};
-    return places.assemble ? places.assemble({ sessionId, role: role.toLowerCase(), instructions, lanes: [], task }) : [instructions.trim(), task].filter(Boolean).join('\n\n');
-  };
+  /** Worker `sessionId`'s prompt: its agent's instructions, the rules, its assigned packs and the packs for its role (a coordinated run has no lanes), then `task`. */
+  const promptFor = async (sessionId: string, { role, instructions, knowledgePacks }: Agent, task: string): Promise<string> =>
+    places.assemble ? places.assemble({ sessionId, role: role.toLowerCase(), instructions, lanes: [], knowledgePacks, task }) : [instructions.trim(), task].filter(Boolean).join('\n\n');
   /** A worker's route, as the pipeline routes the host's step for its agent's role (a review away from the builder's family); else the caller's. */
-  const routeFor = (agent: string, review: boolean, runId: string, caller: ToolCaller): StepSlotConfig => {
+  const routeFor = (agent: Agent, review: boolean, runId: string, caller: ToolCaller): StepSlotConfig => {
     const snapshots = places.snapshots();
-    const role = (agentNamed(agent)?.role ?? agent).toLowerCase();
+    const role = agent.role.toLowerCase();
     const availability = availabilityOf(snapshots, now());
     const matched = stepFor(snapshots.workflows?.workflows ?? [], role, review);
     if (!availability || !matched) return callerRoute(caller);
@@ -265,7 +263,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
 
   const workerStart: ToolHandler = async (args, caller) => {
     const taskId = text(args, 'taskId');
-    const agent = text(args, 'agent');
+    const agent = agentFor(places.snapshots().agents, text(args, 'agent'));
     const runId = runOf(taskId);
     open();
     const route = routeFor(agent, taskIn(ownRun(runId, caller), taskId).role === 'review', runId, caller);
@@ -281,7 +279,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       startable(plan, task, task.dispatchId !== null && (conn.prepare(DISPATCH_ENDED).get(task.dispatchId) as { endedAt: number | null }).endedAt === null);
       const { n } = conn.prepare(NEXT_ATTEMPT).get(runId, taskId) as { n: number };
       conn.prepare(ADD_DISPATCH).run(dispatchId, runId, taskId, task.role === 'review' ? 'review' : 'agent', task.role, n, route.runner, route.model, route.effort ?? null, at, at, at);
-      if (followUp === undefined) conn.prepare(ADD_SESSION).run(sessionId, agent, route.runner, route.model, route.effort ?? null, dispatchId, caller.sessionId, oneLine(task.title), at, at);
+      if (followUp === undefined) conn.prepare(ADD_SESSION).run(sessionId, agent.name, route.runner, route.model, route.effort ?? null, dispatchId, caller.sessionId, oneLine(task.title), at, at);
       const followed = followUp === undefined ? null : conn.prepare(FOLLOW_UP).get(dispatchId, oneLine(task.title), at, followUp, caller.sessionId) as { thread: string | null } | undefined;
       if (followed === undefined) fail(notFinished);
       const resume = followed?.thread ?? null;
@@ -294,7 +292,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const where = optionalText(args, 'worktree') ?? (isLookTask ? 'current' : 'run');
     track(dispatchId, runId, sessionId, async (signal) => {
       const ended = await Promise.all([cwdFor(where, runId, dispatchId), promptFor(sessionId, agent, `# ${task.title}\n\n${task.spec}`)])
-        .then(([cwd, prompt]) => withLease(places.leases, 'agent', runId, ({ budget }) => runAgent({ sessionId, dispatchId, agent, route, cwd, prompt, resume, ...(isLookTask ? {} : { budget }) }, signal), signal))
+        .then(([cwd, prompt]) => withLease(places.leases, 'agent', runId, ({ budget }) => runAgent({ sessionId, dispatchId, agent: agent.name, route, cwd, prompt, resume, ...(isLookTask ? {} : { budget }) }, signal), signal))
         .catch(failure);
       const timedOut = reaped.get(dispatchId);
       const outcome = timedOut !== undefined ? 'failed' : signal.aborted ? 'stopped' : ended.ok ? 'completed' : 'failed';

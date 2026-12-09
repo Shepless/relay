@@ -5,11 +5,12 @@
 import type { SqlConnection } from '@relay-v3/storage';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
+import { agentNamed, sentAgents, type Agent } from './agents';
+import { fail } from './coord-plan';
 import type { HostBridge, HostInput } from './preview';
 import type { ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
-type Agent = NonNullable<Snapshots['agents']>[number];
 type PreviewStatus = { services: { name: string }[]; targets: { branch: string | null; path: string }[] } & Record<string, unknown>;
 type SettingsChanges = HostInput<'global.settings.set'>['changes'];
 type AgentSave = Omit<Extract<HostInput<'global.agents.change'>, { op: 'save' }>, 'op'>;
@@ -83,18 +84,41 @@ function defined<T extends Record<string, unknown>>(fields: T): { [K in keyof T]
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
 }
 
-/** What `agent_save` saves: `existing` (null for a new agent) with what `args` change, under `saveAs`. */
-function agentSave(args: Args, name: string, existing: Agent | undefined, saveAs: string): AgentSave {
-  if (args.new === true && existing) throw new Error(`There is already an agent ${name}`);
-  if (args.new !== true && !existing) throw new Error(`No agent ${name} (pass new: true to add one)`);
+/** The agent `agent_save` names, if it is there, refusing a new agent that is or an existing one that is not. */
+function agentToSave(args: Args, agents: readonly Agent[]): { name: string; existing: Agent | undefined } {
+  const name = text(args, 'name').trim();
+  const existing = agentNamed(agents, name);
+  if (args.new !== true) return existing ? { name, existing } : fail(`No agent ${name} (pass new: true to add one)`);
+  if (args.renameTo !== undefined) fail('a new agent is added under its name: renameTo is for an existing one');
+  return existing ? fail(`There is already an agent ${existing.name}`) : { name, existing };
+}
+
+/** The name `agent_save` saves under: `current`, or a custom agent's new name that no other agent has, ignoring case. */
+function savedName(args: Args, agents: readonly Agent[], existing: Agent | undefined, current: string): string {
+  const renameTo = args.renameTo === undefined ? current : text(args, 'renameTo').trim();
+  if (renameTo === current) return renameTo;
+  if (existing && !existing.custom) fail(`${existing.name} is built in, so it cannot be renamed`);
+  const taken = agentNamed(agents, renameTo);
+  if (taken && taken === existing) fail(`${current} cannot be renamed to ${renameTo}: agent names ignore case`);
+  return taken ? fail(`There is already an agent ${taken.name}`) : renameTo;
+}
+
+/**
+ * What `agent_save` saves, checked in full before anything is sent: the agent `args` names (`existing`, absent for a new
+ * one) with what `args` change, under its new name when renamed, and the name to remove once saved. A built-in agent
+ * keeps its name, so a rename never leaves a duplicate of it behind.
+ */
+function agentSave(args: Args, agents: readonly Agent[]): { save: AgentSave; replaces?: string } {
+  const { name, existing } = agentToSave(args, agents);
+  const role = args.role === undefined ? undefined : text(args, 'role').trim();
+  const current = existing?.name ?? name;
+  const renameTo = savedName(args, agents, existing, current);
   const instructions = (args.instructions as string | undefined) ?? existing?.instructions;
   if (instructions === undefined) throw new Error('a new agent needs its instructions');
   // Whether an agent is custom is the host's to keep, so it is not sent back.
   const kept = existing && { role: existing.role, tools: existing.tools, knowledgePacks: existing.knowledgePacks };
-  return {
-    ...kept, name: saveAs, instructions,
-    ...defined({ role: args.role as string | undefined, knowledgePacks: args.knowledge as string[] | undefined }),
-  };
+  const save = { ...kept, name: renameTo, instructions, ...defined({ role, knowledgePacks: args.knowledge as string[] | undefined }) };
+  return renameTo === current ? { save } : { save, replaces: current };
 }
 
 /** The preview target a `product_run` `target` names, by its branch or its folder. */
@@ -118,15 +142,6 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
       conn.prepare(WRITE_CONSENT).run(key, label, JSON.stringify(value), now());
       conn.changed('standing_consents', key);
     });
-  };
-  const agentNamed = (name: string): Agent | undefined => {
-    const agents = places.snapshots().agents;
-    if (agents === null) throw new Error('the host has not sent its agents yet');
-    return agents.find((agent) => agent.name === name);
-  };
-  const saveAgent = async (agent: AgentSave): Promise<{ saved: string }> => {
-    await bridge.host('global.agents.change', { op: 'save', ...agent });
-    return { saved: agent.name };
   };
   const setProject = (setting: string, value: string): Promise<unknown> | unknown => {
     if (setting === 'check_command') return settings['pipeline.tests']({ op: 'set', command: text({ value }, 'value') });
@@ -200,13 +215,10 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
     },
     /** Adds an agent or changes one, keeping what it is not told; a rename saves the new name, then removes the old. */
     agent_save: async (args) => {
-      const name = text(args, 'name').trim();
-      const renameTo = args.renameTo === undefined ? name : text(args, 'renameTo').trim();
-      if (renameTo !== name && args.new === true) throw new Error('a new agent is added under its name: renameTo is for an existing one');
-      if (renameTo !== name && agentNamed(renameTo)) throw new Error(`There is already an agent ${renameTo}`);
-      const saved = await saveAgent(agentSave(args, name, agentNamed(name), renameTo));
-      if (renameTo !== name) await bridge.host('global.agents.change', { op: 'remove', name });
-      return saved;
+      const { save, replaces } = agentSave(args, sentAgents(places.snapshots().agents));
+      await bridge.host('global.agents.change', { op: 'save', ...save });
+      if (replaces !== undefined) await bridge.host('global.agents.change', { op: 'remove', name: replaces });
+      return { saved: save.name };
     },
     /** The host's subscriptions and workflows as it last pushed them; what a subscription can be added from only when asked. */
     ai_tools: async (args) => {

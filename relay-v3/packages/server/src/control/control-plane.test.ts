@@ -507,6 +507,34 @@ test("a Lead's workflow_save and workflow_remove host calls persist, push snapsh
   expect(slugsIn(got[2])).toEqual(slugsIn(got[0]));
 });
 
+test('every agents change patches its followers, even one leaving the agent list as it was, while an unchanged workflows view is not re-sent', async () => {
+  const { store, conn } = openGlobalStore(':memory:', () => 1_000);
+  store.workflows.seedDefaults();
+  const engines = fakeEngines([]);
+  const rpc = globalHandlers({ store, engines, subscriptions: new SubscriptionService(store, engines, fakeTools()) });
+  const mux = new Multiplexer({
+    global: rpc, readView: systemViews(store, () => 'active'), project: { rpcs: {}, views: {}, streams: {} },
+    engines: { hold: async () => () => undefined, send: () => undefined },
+  });
+  conn.onChange(({ table }) => {
+    const view = viewOfTable(table);
+    if (view) mux.changed(view);
+  });
+  const got: ViewPatch[] = [];
+  const socket = mux.connect({ send: (text) => void got.push(viewPatch.parse(JSON.parse(text))), close: () => undefined });
+  for (const name of ['agents', 'workflows']) socket.message(JSON.stringify({ type: 'view.sub', subId: name, view: { name } }));
+  const revs = (name: string) => got.filter((patch) => patch.view.name === name).map((patch) => patch.rev);
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  await rpc['global.agents.change']({ op: 'save', name: 'Reviewer', instructions: 'Wave it through.' });
+  await settle();
+  await rpc['global.agents.change']({ op: 'reset', name: 'Reviewer' });
+  await settle();
+  mux.changed('workflows');
+  await settle();
+  expect({ agents: revs('agents'), workflows: revs('workflows') }).toEqual({ agents: [0, 1, 2], workflows: [0] });
+});
+
 test("an engine's host.release.job reaches the updater for its own project only, field by field, and says plainly when no updater is configured", async () => {
   const job = { jobId: 'j1', phase: 'build' as const, status: 'running' as const, image: 'reg:5000/app:1.2.0', digest: null, outputTail: '', error: null, durationMs: null };
   const releases = {

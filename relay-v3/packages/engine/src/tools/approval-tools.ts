@@ -9,6 +9,7 @@ import { realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { projectHandlers } from '../views/project-handlers';
 import type { Snapshots } from '../views/session';
+import { agentNamed, sentAgents } from './agents';
 import { scopeOf } from './host-tools';
 import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
@@ -226,12 +227,18 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     if (slice.removable !== 1) throw new Error(`Slice ${id} is ${slice.state === 'planned' ? 'planned but has run' : slice.state}: only a planned slice never run can be removed`);
     return slice.title;
   };
-  const agents = (wanted: readonly string[]): void => {
-    const known = places.snapshots().agents;
-    if (known === null) throw new Error('the host has not sent its agents yet');
-    const missing = wanted.filter((name) => !known.some((agent) => agent.name === name));
+  /** The host's spellings of agents `wanted` (each once), checked as the card goes up and again as it is approved: all must exist and be custom (`custom`) or built in. */
+  const agents = (wanted: readonly string[], custom: boolean): string[] => {
+    const known = sentAgents(places.snapshots().agents);
+    const missing = wanted.filter((name) => !agentNamed(known, name)).map((name) => name.trim());
     if (missing.length > 0) throw new Error(`No agent ${missing.join(', ')}`);
+    const named = known.filter((agent) => wanted.some((name) => agentNamed([agent], name)));
+    const wrong = named.filter((agent) => agent.custom !== custom).map((agent) => agent.name);
+    if (wrong.length > 0) throw new Error(`${wrong.join(', ')} ${wrong.length === 1 ? 'is' : 'are'} ${custom ? 'built in: reset it with agent_reset instead' : 'not built in: only a built-in agent has a default'}`);
+    return named.map((agent) => agent.name);
   };
+  /** The host's spelling of built-in agent `name`. */
+  const builtIn = (args: Args): string => agents([text(args, 'name')], false).join('');
   const topics = (args: Args): string[] => {
     const wanted = names(args, 'topics');
     const bad = wanted.filter((name) => !PLAIN_NAME.test(name));
@@ -310,9 +317,9 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
     },
     agent_remove: {
-      card: (args) => (agents(names(args, 'agents')), { title: `Remove agents ${names(args, 'agents').join(', ')}?`, approveLabel: 'Remove agents' }),
+      card: (args) => ({ title: `Remove agents ${agents(names(args, 'agents'), true).join(', ')}?`, approveLabel: 'Remove agents' }),
       run: async (args) => {
-        for (const name of names(args, 'agents')) await bridge.host('global.agents.change', { op: 'remove', name });
+        for (const name of agents(names(args, 'agents'), true)) await bridge.host('global.agents.change', { op: 'remove', name });
         return 'removed';
       },
     },
@@ -330,8 +337,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       run: async (args) => (await bridge.host('global.workflows.change', { op: 'remove', slug: text(args, 'slug'), ...scopeOf(args, projectId) }), 'removed'),
     },
     agent_reset: {
-      card: (args) => (agents([text(args, 'name')]), { title: `Reset agent ${text(args, 'name')} to its default?`, approveLabel: 'Reset agent' }),
-      run: async (args) => (await bridge.host('global.agents.change', { op: 'reset', name: text(args, 'name') }), 'reset'),
+      card: (args) => ({ title: `Reset agent ${builtIn(args)} to its default?`, approveLabel: 'Reset agent' }),
+      run: async (args) => (await bridge.host('global.agents.change', { op: 'reset', name: builtIn(args) }), 'reset'),
     },
   };
 }

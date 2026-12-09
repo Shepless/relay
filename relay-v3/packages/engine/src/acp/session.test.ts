@@ -8,7 +8,7 @@ import { dialectFor } from '../dialects/registry';
 import { Cgroup } from '../pipeline/containment';
 import { testClock } from '../pipeline/fixture';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
-import { withLeadRole } from '../tools/lead-tools';
+import { leadRole } from '../tools/lead-tools';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
 
 const PID = 4242;
@@ -153,7 +153,7 @@ test('every session auto-approves session/request_permission (preferring allow_a
 });
 
 test("Lead's framing states its shell rule and what to use instead, and to say plainly when it cannot inspect a video or audio file", () => {
-  const framed = withLeadRole('Go', 'Lead', []);
+  const framed = leadRole('Lead', []);
   expect(framed).toMatch(/diagnostic shell commands[^]*never edit project files directly[^]*tests_run[^]*command_run[^]*a slice/);
   expect(framed).toMatch(/video or audio file has no extracted frames or transcript[^]*say so plainly/);
 });

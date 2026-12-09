@@ -49,7 +49,7 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
     conn, blobs, bridge, projectId: 'p1', repoDir: join(dir, 'repo'), knowledgeDir: join(dir, 'knowledge'), now,
     pipeline: { 'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide') },
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${++segment}`, 'question', update), true),
-    snapshots: () => ({ workflows: null, quota: null, config: null, agents: [{ name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [], custom: false }] }),
+    snapshots: () => ({ workflows: null, quota: null, config: null, agents: AGENTS }),
   };
   /** The owner's next message: `answers` by each question's wording, as their card sends them. */
   const answer = (answers: Record<string, string>): void => {
@@ -63,6 +63,9 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   const chatState = () => (conn.prepare('SELECT state FROM sessions WHERE id = ?').get(LEAD_CHAT) as { state: string }).state;
   return { dir, conn, places, tools: approvalTools(places), answer, cards, chatState, hostCalls, pipelineCalls };
 }
+
+const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [], custom: false };
+const AGENTS = [CODER, { ...CODER, name: 'Helper', role: 'helper', custom: true }];
 
 function seed(conn: ReturnType<typeof openProjectDatabase>, dir: string): void {
   const roadmap = new RoadmapStore(conn, now);
@@ -85,8 +88,8 @@ test('each approval tool refuses a missing target, else asks on an approval card
     { tool: 'project_remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project' },
     { tool: 'command_run', missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command' },
     { tool: 'topic_remove', missing: { topics: ['../repo'] }, args: { topics: ['old-notes'] }, approve: 'Remove topics' },
-    { tool: 'agent_remove', missing: { agents: ['Nobody'] }, args: { agents: ['Coder'] }, approve: 'Remove agents' },
-    { tool: 'agent_reset', missing: { name: 'Nobody' }, args: { name: 'Coder' }, approve: 'Reset agent' },
+    { tool: 'agent_remove', missing: { agents: ['Nobody'] }, args: { agents: [' helper', 'Helper'] }, approve: 'Remove agents' },
+    { tool: 'agent_reset', missing: { name: 'Nobody' }, args: { name: 'coder ' }, approve: 'Reset agent' },
   ];
   // The removals run last, as the slice and its milestone must still be there for the others.
   for (const { tool, missing, args, approve } of [...cases.slice(2), ...cases.slice(0, 2).reverse()]) {
@@ -111,9 +114,10 @@ test('each approval tool refuses a missing target, else asks on an approval card
     { name: 'global.projects.backups', input: { op: 'list', projectId: 'p1' } },
     { name: 'global.projects.backups', input: { op: 'restore', projectId: 'p1', backupId: 'b1' } },
     { name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: false } },
-    { name: 'global.agents.change', input: { op: 'remove', name: 'Coder' } },
+    { name: 'global.agents.change', input: { op: 'remove', name: 'Helper' } },
     { name: 'global.agents.change', input: { op: 'reset', name: 'Coder' } },
   ]);
+  expect(p.cards().filter((card) => card.title.includes('agent')).map((card) => card.title)).toEqual(['Remove agents Helper?', 'Reset agent Coder to its default?']);
   expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
   expect(existsSync(join(p.dir, 'knowledge', 'old-notes'))).toBe(false);
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
@@ -134,6 +138,16 @@ test('milestone_remove and slice_remove refuse a slice past planned or ever run 
   p.conn.db.exec(`DELETE FROM runs; INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
     VALUES ('rel1', '${MILESTONE}', 'k1', 'v1', 'git-tag', 'pending', 1, 1)`);
   await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(0, 1));
+  expect(p.cards()).toEqual([]);
+});
+
+test('agent_remove takes only custom agents and agent_reset only built-in ones: a missing or wrong agent in the list refuses before any card', async () => {
+  const p = project();
+  for (const [tool, args, error] of [
+    ['agent_remove', { agents: ['Helper', 'Coder'] }, 'Coder is built in'],
+    ['agent_remove', { agents: ['Coder', 'Nobody'] }, 'No agent Nobody'],
+    ['agent_reset', { name: 'helper' }, 'Helper is not built in'],
+  ] as const) await expect(p.tools[tool]?.(args, LEAD)).rejects.toThrow(error);
   expect(p.cards()).toEqual([]);
 });
 
@@ -175,7 +189,7 @@ test('only the exact approve answer runs, once: Cancel, an unanswered card or ot
   const p = project();
   seed(p.conn, p.dir);
   const titles: string[] = [];
-  for (const args of [{ sliceId: SLICE }, { name: 'Coder' }, { milestoneId: MILESTONE }, { agents: ['Coder'] }]) {
+  for (const args of [{ sliceId: SLICE }, { name: 'Coder' }, { milestoneId: MILESTONE }, { agents: ['Helper'] }]) {
     const tool = 'sliceId' in args ? 'slice_remove' : 'name' in args ? 'agent_reset' : 'milestoneId' in args ? 'release_go' : 'agent_remove';
     titles.push(((await p.tools[tool]?.(args, LEAD)) as { card: string }).card);
   }

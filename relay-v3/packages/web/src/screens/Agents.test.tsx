@@ -29,13 +29,13 @@ function renderAgents(projectId: string | null = null) {
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: ++rev, view: { name, value } })));
   };
   const calls = (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input);
-  const answer = async (name: string, output: object) => {
-    const call = sent.findLast((message) => message.call?.name === name);
-    await act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: call?.callId, answer: { name, output } })));
+  /** The call named `name` at `at` (from the end when negative), as `Array.at` counts. */
+  const callOf = (name: string, at: number) => sent.filter((message) => message.call?.name === name).at(at);
+  const answer = async (name: string, output: object, at = -1) => {
+    await act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: callOf(name, at)?.callId, answer: { name, output } })));
   };
-  const fail = async (name: string, message: string) => {
-    const call = sent.findLast((each) => each.call?.name === name);
-    await act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId: call?.callId, error: { code: 'failed', message } })));
+  const fail = async (name: string, message: string, at = -1) => {
+    await act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId: callOf(name, at)?.callId, error: { code: 'failed', message } })));
   };
   return { root, show, calls, answer, fail };
 }
@@ -77,7 +77,6 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   expect(screen.calls('global.agents.read')).toEqual([{ name: 'Lead' }, { name: 'Lead' }]);
   await screen.answer('global.agents.read', agent('Lead', { tools: ['show_file'] }));
   expect(document.body.textContent).not.toMatch(/model|tier|effort/i);
-  expect(() => button('Reset')).toThrow(); // no reset for built-ins: the server cannot serve it yet
   expect(() => button('Delete agent')).toThrow(); // built-ins are never deleted
   expect(button('Save').disabled).toBe(true);
 
@@ -106,6 +105,7 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   pick('Zed');
   expect(screen.calls('global.agents.read').at(-1)).toEqual({ name: 'Zed' });
   await screen.answer('global.agents.read', agent('Zed', { custom: true }));
+  expect(() => button('Reset to default')).toThrow(); // a custom agent has no default
   click('Delete agent');
   click('Delete');
   expect(screen.calls('global.agents.change').at(-1)).toEqual({ op: 'remove', name: 'Zed' });
@@ -159,5 +159,111 @@ test('with no agents listed the screen offers to create one instead of loading f
   click('Create');
   expect(options()).toEqual(['Helper']);
   expect(button('Save').disabled).toBe(false);
+  act(() => screen.root.unmount());
+});
+
+const instructions = () => document.querySelector('textarea')?.value;
+const roleField = () => (document.getElementById(Array.from(document.querySelectorAll('label')).find((each) => each.textContent === 'Role')?.htmlFor ?? '') as HTMLInputElement).value;
+const editing = () => document.querySelector('section')?.getAttribute('aria-label') ?? document.body.textContent;
+
+test('a built-in agent resets to its default after confirming, its draft and saved copy both replaced', async () => {
+  const screen = renderAgents();
+  screen.show('agents', LISTED);
+  await screen.answer('global.agents.read', agent('Lead', { role: 'planner', instructions: 'Mine.' }));
+  fill('Role', 'edited');
+  click('Reset to default');
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Lead's role, knowledge packs and instructions go back to Relay's default");
+  click('Cancel');
+  expect(screen.calls('global.agents.change')).toEqual([]);
+
+  click('Reset to default');
+  click('Reset');
+  expect(screen.calls('global.agents.change')).toEqual([{ op: 'reset', name: 'Lead' }]);
+  expect(button('Reset to default').disabled).toBe(true);
+  await screen.answer('global.agents.change', DONE);
+  await screen.answer('global.agents.read', agent('Lead'));
+  expect({ role: roleField(), instructions: instructions(), save: button('Save').disabled }).toEqual({ role: 'lead', instructions: 'Plan.', save: true });
+  act(() => screen.root.unmount());
+});
+
+test('an agents patch from elsewhere re-reads the shown agent: its draft follows unless edited, and only the newest read lands', async () => {
+  const screen = renderAgents();
+  screen.show('agents', LISTED);
+  await screen.answer('global.agents.read', agent('Lead'));
+
+  screen.show('agents', LISTED); // the same list: an instructions-only change elsewhere
+  expect(screen.calls('global.agents.read')).toHaveLength(2);
+  await screen.answer('global.agents.read', agent('Lead', { instructions: 'Theirs.' }));
+  expect({ instructions: instructions(), save: button('Save').disabled }).toEqual({ instructions: 'Theirs.', save: true });
+
+  fill('Role', 'mine');
+  for (let n = 0; n < 3; n += 1) screen.show('agents', LISTED);
+  await screen.answer('global.agents.read', agent('Lead', { instructions: 'Newest.' }));
+  // older reads answering late, either way, change nothing: had this one landed, undoing the edit would leave none
+  await screen.answer('global.agents.read', agent('Lead', { instructions: 'Theirs.' }), -3);
+  await screen.fail('global.agents.read', 'stale failure', -2);
+  // the edited draft stays; its saved copy is the newest, so undoing the edit still leaves a change to save
+  expect({ role: roleField(), instructions: instructions() }).toEqual({ role: 'mine', instructions: 'Theirs.' });
+  fill('Role', 'lead');
+  expect(button('Save').disabled).toBe(false);
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  act(() => screen.root.unmount());
+});
+
+test('a save reads back once despite its own patch, and a failed one still says why and reads a change made elsewhere meanwhile', async () => {
+  const screen = renderAgents();
+  screen.show('agents', LISTED);
+  await screen.answer('global.agents.read', agent('Lead'));
+  fill('Role', 'planner');
+  click('Save');
+  screen.show('agents', LISTED); // the save's own patch
+  expect(screen.calls('global.agents.read')).toHaveLength(1);
+  await screen.answer('global.agents.change', DONE);
+  expect(screen.calls('global.agents.read')).toHaveLength(2);
+  await screen.answer('global.agents.read', agent('Lead', { role: 'planner' }));
+
+  fill('Role', 'again');
+  click('Save');
+  screen.show('agents', LISTED);
+  await screen.fail('global.agents.change', 'refused');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('refused');
+  expect(screen.calls('global.agents.read')).toHaveLength(3);
+  await screen.answer('global.agents.read', agent('Lead', { role: 'planner', instructions: 'Theirs.' }));
+  expect({ role: roleField(), alert: document.querySelector('[role="alert"]')?.textContent }).toEqual({ role: 'again', alert: 'refused' });
+  act(() => screen.root.unmount());
+});
+
+test('switching agents while a save or reset is on its way never stalls the agent switched to', async () => {
+  const screen = renderAgents();
+  screen.show('agents', LISTED);
+  await screen.answer('global.agents.read', agent('Lead'));
+  fill('Role', 'planner');
+  click('Save');
+  pick('Coder');
+  click('Discard');
+  await screen.answer('global.agents.change', DONE);
+  await screen.answer('global.agents.read', agent('Coder'));
+  expect(editing()).toBe('Coder');
+
+  click('Reset to default');
+  click('Reset');
+  pick('Architect');
+  await screen.answer('global.agents.change', DONE, -1);
+  await screen.answer('global.agents.read', agent('Architect'));
+  expect(editing()).toBe('Architect');
+  expect(screen.calls('global.agents.read')).toEqual([{ name: 'Lead' }, { name: 'Coder' }, { name: 'Architect' }]);
+  act(() => screen.root.unmount());
+});
+
+test('the shown agent deleted elsewhere falls back to the first listed, never reading the deleted one', async () => {
+  const screen = renderAgents();
+  screen.show('agents', LISTED);
+  await screen.answer('global.agents.read', agent('Lead'));
+  pick('Zed');
+  await screen.answer('global.agents.read', agent('Zed', { custom: true }));
+  screen.show('agents', { agents: LISTED.agents.filter((each) => each.name !== 'Zed') });
+  expect(screen.calls('global.agents.read')).toEqual([{ name: 'Lead' }, { name: 'Zed' }, { name: 'Lead' }]);
+  await screen.answer('global.agents.read', agent('Lead'));
+  expect(editing()).toBe('Lead');
   act(() => screen.root.unmount());
 });

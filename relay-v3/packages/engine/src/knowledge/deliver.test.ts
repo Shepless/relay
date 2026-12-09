@@ -50,3 +50,18 @@ test('an agent\'s prompt carries both sets of rules and the packs for its role a
     { pack: 'house', hash: sha('House notes.') },
   ]);
 });
+
+test('packs assigned to the agent are given and recorded once each alongside matched ones, skipping names with no pack', async () => {
+  const dir = knowledgeDir({
+    house: { head: ['title: House', 'everyone: true'], body: 'House notes.' },
+    web: { head: ['title: Web', 'paths: [relay-v3/packages/web/**]'], body: 'Web notes.' },
+  });
+  const conn = dispatchProject();
+  const assemble = promptAssembler(conn, { knowledgeDir: dir, globalRules: async () => '', projectRules: async () => '', now: () => 7 });
+
+  const text = await assemble({ sessionId: 'lead', role: 'coder', instructions: 'You are the Coder.', lanes: [], knowledgePacks: ['web', 'house', 'missing'], task: 'Build it.' });
+  expect(text).toContain('Web notes.');
+  expect(text.split('House notes.')).toHaveLength(2);
+  expect(conn.prepare('SELECT pack_name AS pack FROM knowledge_deliveries WHERE session_id = ? ORDER BY pack').all('lead'))
+    .toEqual([{ pack: 'house' }, { pack: 'web' }]);
+});

@@ -1,4 +1,4 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import type { RpcInput, RpcOutput } from '@relay-v3/contract';
 import { Bot, CheckCheck, ChevronLeft, Code, Compass, Layers, Palette, PenLine, Plus, Search, Shield, type LucideIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentEditor, ConfirmModal, NewAgentModal, type AgentDraft, type NewAgent } from '../components/AgentEditor';
@@ -16,9 +16,9 @@ type Summary = RpcOutput<'global.agents.list'>['agents'][number];
 /** The agent being edited: what is saved (null for a new agent nothing has saved yet) and the draft over it. */
 type Edit = { readonly saved: AgentDraft | null; readonly draft: AgentDraft };
 /** What waits on the owner's confirmation. */
-type Pending = { readonly kind: 'switch'; readonly name: string } | { readonly kind: 'back' | 'new' | 'delete' } | null;
-/** A save or delete on its way, and the agent it is for. */
-type Busy = { readonly name: string; readonly kind: 'save' | 'delete' } | null;
+type Pending = { readonly kind: 'switch'; readonly name: string } | { readonly kind: 'back' | 'new' | 'delete' | 'reset' } | null;
+/** A save, delete or reset on its way, and the agent it is for. */
+type Busy = { readonly name: string; readonly kind: 'save' | 'delete' | 'reset' } | null;
 
 const AGENTS = { name: 'agents' } as const;
 const NO_PACKS: readonly string[] = [];
@@ -62,7 +62,12 @@ function derive(listed: readonly Summary[] | null, edit: Edit | null, selected: 
 }
 const isDirty = ({ saved, draft }: Edit): boolean => saved === null || !sameAgent(saved, draft);
 
-/** The screen's state and every action on it; reads the shown agent whenever it changes. */
+/**
+ * The screen's state and every action on it. The shown agent is read whenever it changes, and again whenever the
+ * `agents` view is patched by a change made elsewhere (its saved copy refreshed, and its draft too unless edited).
+ * Reads are numbered so only the newest one lands; a save, reset or delete answers only the agent it was for, and the
+ * patch its own change causes is not read twice.
+ */
 function useAgents() {
   const socket = useTransport();
   const listed = useLastReady(useView(AGENTS))?.agents ?? null;
@@ -73,7 +78,7 @@ function useAgents() {
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
-  /** Bumped to read the shown agent again after a read failed. */
+  /** Bumped to read the shown agent afresh: after a read failed, or a patch came while none had landed. */
   const [attempt, setAttempt] = useState(0);
   const view = useMemo(() => derive(listed, edit, selected), [listed, edit, selected]);
   const { fresh, current, shown, dirty } = view;
@@ -81,6 +86,29 @@ function useAgents() {
   /** The agent shown now, for answers that arrive after the owner may have moved on. */
   const latest = useRef(current);
   latest.current = current;
+  /** The number of the newest `global.agents.read`: an older one's answer is dropped. */
+  const readSeq = useRef(0);
+  /** The agent a save, reset or delete is on its way for, and whether an `agents` patch came meanwhile. */
+  const mutating = useRef<{ readonly name: string; sawPatch: boolean } | null>(null);
+  /** The agent list last seen, so only a new patch counts as one. */
+  const seen = useRef(listed);
+
+  /** Reads agent `name` as saved; its draft is replaced too when `take` says so of the edit then (or there is none). */
+  const reread = (name: string, take: (now: Edit) => boolean, keepError = false): Promise<void> => {
+    const seq = ++readSeq.current;
+    const landed = () => readSeq.current === seq && latest.current === name;
+    return socket.call('global.agents.read', { name }).then(
+      (agent) => {
+        if (!landed()) return;
+        setEdit((now) => (now !== null && now.draft.name === name ? { saved: agent, draft: take(now) ? agent : now.draft } : { saved: agent, draft: agent }));
+        if (!keepError) setError(null);
+      },
+      (failure: unknown) => {
+        if (landed() && !keepError) setError(messageOf(failure));
+      },
+    );
+  };
+
   /** The shown agent while the list carried it: once the list drops it (deleted elsewhere), the screen falls back to the first. */
   const listedAs = useRef<string | null>(null);
   useEffect(() => {
@@ -91,20 +119,48 @@ function useAgents() {
     }
     listedAs.current = there ? current : null;
   }, [listed, current]);
-  const finish = (name: string) => setBusy((now) => (now?.name === name ? null : now));
-  const failFor = (name: string) => (failure: unknown) => latest.current === name && setError(messageOf(failure));
 
   useEffect(() => {
     if (current === null || loaded) return;
-    let live = true;
-    socket.call('global.agents.read', { name: current }).then(
-      (agent) => live && setEdit({ saved: agent, draft: agent }),
-      (failure: unknown) => live && setError(messageOf(failure)),
-    );
-    return () => {
-      live = false;
-    };
+    // `reread` is remade each render: the agent is read again only when it, its loading or `attempt` change.
+    void reread(current, () => true);
   }, [socket, current, loaded, attempt]);
+
+  // Runs after every render, acting only on a list it has not seen: a patch, never a re-render.
+  useEffect(() => {
+    if (listed === null || seen.current === listed) return;
+    const first = seen.current === null;
+    seen.current = listed;
+    if (first || current === null || fresh !== null || !listed.some((agent) => agent.name === current)) return;
+    if (mutating.current?.name === current) return void (mutating.current.sawPatch = true);
+    if (shown === null) setAttempt((count) => count + 1); // nothing landed yet: read afresh, past the read in flight
+    else void reread(current, (now) => !isDirty(now));
+  });
+
+  const begin = (name: string, kind: NonNullable<Busy>['kind']) => {
+    setBusy({ name, kind });
+    setError(null);
+    mutating.current = { name, sawPatch: false };
+  };
+  const finish = (name: string) => {
+    setBusy((now) => (now?.name === name ? null : now));
+    if (mutating.current?.name === name) mutating.current = null;
+  };
+  /** A change to agent `name` failed: said only while it is shown, and a patch from elsewhere meanwhile is still read. */
+  const failed = (name: string) => (failure: unknown) => {
+    if (latest.current !== name) return;
+    setError(messageOf(failure));
+    if (mutating.current?.name === name && mutating.current.sawPatch) void reread(name, (now) => !isDirty(now), true);
+  };
+  /** Sends `change` for agent `name`, then, while it is still shown, reads it back (its draft taken when `take` says). */
+  const change = (name: string, kind: 'save' | 'reset', input: RpcInput<'global.agents.change'>, take: (now: Edit) => boolean) => {
+    begin(name, kind);
+    socket
+      .call('global.agents.change', input)
+      .then(() => (latest.current === name ? reread(name, take) : undefined))
+      .catch(failed(name))
+      .finally(() => finish(name));
+  };
 
   const go = (name: string) => {
     if (name !== current) setEdit(null);
@@ -122,8 +178,7 @@ function useAgents() {
   const remove = (agent: Edit) => {
     if (agent.saved === null) return void (discard(), setOpen(false));
     const { name } = agent.draft;
-    setBusy({ name, kind: 'delete' });
-    setError(null);
+    begin(name, 'delete');
     socket
       .call('global.agents.change', { op: 'remove', name })
       .then(() => {
@@ -131,10 +186,14 @@ function useAgents() {
         setEdit(null);
         setSelected(null);
         setOpen(false);
-      }, failFor(name))
+      }, failed(name))
       .finally(() => finish(name));
   };
-  const after: Readonly<Record<Exclude<NonNullable<Pending>['kind'], 'delete'>, (pending: NonNullable<Pending>) => void>> = {
+  const reset = (agent: Edit) => {
+    const { name } = agent.draft;
+    if (busy === null) change(name, 'reset', { op: 'reset', name }, () => true);
+  };
+  const after: Readonly<Record<Exclude<NonNullable<Pending>['kind'], 'delete' | 'reset'>, (pending: NonNullable<Pending>) => void>> = {
     switch: (pending) => pending.kind === 'switch' && go(pending.name),
     back: () => setOpen(false),
     new: () => setCreating(true),
@@ -147,9 +206,11 @@ function useAgents() {
     back: () => (dirty ? setPending({ kind: 'back' }) : setOpen(false)),
     startNew: () => (dirty ? setPending({ kind: 'new' }) : setCreating(true)),
     askDelete: () => setPending({ kind: 'delete' }),
+    askReset: () => setPending({ kind: 'reset' }),
     cancel: () => setPending(null),
     change: (draft: AgentDraft) => setEdit((now) => (now === null ? now : { saved: now.saved, draft })),
     create: (agent: NewAgent) => {
+      ++readSeq.current;
       setCreating(false);
       setEdit({ saved: null, draft: { ...agent, instructions: '', tools: [], knowledgePacks: [], custom: true } });
       setSelected(agent.name);
@@ -159,19 +220,13 @@ function useAgents() {
     save: () => {
       if (shown === null || busy !== null) return;
       const sent = shown.draft;
-      setBusy({ name: sent.name, kind: 'save' });
-      setError(null);
-      socket
-        .call('global.agents.change', changeOf(sent))
-        .then(() => socket.call('global.agents.read', { name: sent.name }))
-        .then((agent) => setEdit((now) => (now?.draft.name === agent.name ? { saved: agent, draft: now.draft === sent ? agent : now.draft } : now)))
-        .catch(failFor(sent.name))
-        .finally(() => finish(sent.name));
+      change(sent.name, 'save', changeOf(sent), (now) => now.draft === sent);
     },
     confirm: () => {
       setPending(null);
       if (pending === null || shown === null) return;
       if (pending.kind === 'delete') return remove(shown);
+      if (pending.kind === 'reset') return reset(shown);
       discard();
       after[pending.kind](pending);
     },
@@ -179,10 +234,13 @@ function useAgents() {
 }
 
 /** The confirmation's wording for what waits on it. */
-const confirmCopy = (pending: Pending, name: string) =>
-  pending?.kind === 'delete'
-    ? { title: 'Delete agent?', message: `${name} will be deleted. This cannot be undone.`, action: 'Delete' }
-    : { title: 'Discard changes?', message: `Your unsaved changes to ${name} will be lost.`, action: 'Discard' };
+const confirmCopy = (pending: Pending, name: string) => {
+  if (pending?.kind === 'delete') return { title: 'Delete agent?', message: `${name} will be deleted. This cannot be undone.`, action: 'Delete' };
+  if (pending?.kind === 'reset') {
+    return { title: 'Reset agent?', message: `${name}'s role, knowledge packs and instructions go back to Relay's default. Any unsaved changes are lost.`, action: 'Reset' };
+  }
+  return { title: 'Discard changes?', message: `Your unsaved changes to ${name} will be lost.`, action: 'Discard' };
+};
 
 export function Agents({ projectId }: { readonly projectId: string | null }) {
   const [packs, setPacks] = useState<readonly string[]>(NO_PACKS);
@@ -216,6 +274,7 @@ export function Agents({ projectId }: { readonly projectId: string | null }) {
                 onChange={agents.change}
                 onSave={agents.save}
                 onDelete={agents.askDelete}
+                onReset={agents.askReset}
                 onBack={agents.back}
               />
             )}

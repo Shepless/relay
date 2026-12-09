@@ -13,7 +13,8 @@ import { dialectFor } from '../dialects/registry';
 import { addCompacted, compactPrompt, markSwitched, payloadOf, withHandOver } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
 import type { PromptAssembler } from '../knowledge/deliver';
-import { leadRole, settleQuestions, withLeadRole } from '../tools/lead-tools';
+import { agentNamed } from '../tools/agents';
+import { leadRole, settleQuestions } from '../tools/lead-tools';
 import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import { AcpSession, type AcpSessionOptions } from './session';
@@ -30,11 +31,11 @@ interface ChatRunnerOptions {
   readonly tools: AcpSessionOptions['tools'];
   /** The route a chat with no model yet runs on (and keeps), or null when there is none to give it. */
   readonly defaultRoute?: () => StepSlotConfig | null;
-  /** The host's agents (`snapshot.agents`, null until sent): when given, a fresh Lead thread is first told Lead's role and instructions. */
+  /** The host's agents (`snapshot.agents`, null until sent): when given, a fresh thread is first told its agent's role and instructions. */
   readonly agents?: () => Snapshots['agents'];
   /** Runs what chat `sessionId`'s settled approval cards titled in `only` approved, at most once each; answers a note of what ran for the next prompt, and which cards ran. */
   readonly executeApproval?: Parameters<typeof settleQuestions>[5];
-  /** With `agents`: a fresh Lead thread's first prompt is made with the rules and Lead's packs around Lead's role. */
+  /** With `agents`: a fresh thread's first prompt is made with the rules and its agent's packs around its role. */
   readonly assemble?: PromptAssembler;
   /** Told once chat `sessionId` has no turn left to take, so mail kept meanwhile wakes it (`WakeScheduler.notify`). */
   readonly onIdle?: (sessionId: string) => void;
@@ -73,10 +74,20 @@ const HALTED = 'This chat was stopped before it could be compacted';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
-/** `prompt` as chat `sessionId` is sent it: a fresh Lead thread, given the host's `agents`, is first told Lead's role, assembled with the rules and packs when it can be. */
+/** The role, instructions and assigned packs chat `chat` is framed with: Lead's framing for a Lead, an agent's own for any other, none for an unknown agent. */
+function roleOf(chat: ChatRoute, known: Snapshots['agents']): { role: string; instructions: string; knowledgePacks: readonly string[] } | undefined {
+  const agent = agentNamed(known, chat.agent);
+  if (isLead(chat)) return { role: 'lead', instructions: leadRole(chat.agent, known), knowledgePacks: agent?.knowledgePacks ?? [] };
+  return agent && { role: agent.role.toLowerCase(), instructions: agent.instructions, knowledgePacks: agent.knowledgePacks };
+}
+
+/** `prompt` as chat `sessionId` is sent it: a fresh thread, given the host's `agents`, is first told its agent's role, assembled with the rules and packs when it can be. */
 function framed(sessionId: string, chat: ChatRoute, prompt: string, { agents, assemble }: ChatRunnerOptions): Promise<string> | string {
-  if (!agents || chat.thread !== null || !isLead(chat)) return prompt;
-  return assemble ? assemble({ sessionId, role: 'lead', instructions: leadRole(chat.agent, agents()), lanes: [], task: prompt }) : withLeadRole(prompt, chat.agent, agents());
+  if (!agents || chat.thread !== null) return prompt;
+  const framing = roleOf(chat, agents());
+  if (!framing) return prompt;
+  const { role, instructions, knowledgePacks } = framing;
+  return assemble ? assemble({ sessionId, role, instructions, lanes: [], knowledgePacks, task: prompt }) : [instructions.trim(), prompt].filter(Boolean).join('\n\n');
 }
 
 /** The route `chat` runs on, exactly as the owner picked it, or why it cannot run. */

@@ -148,7 +148,7 @@ export const TOOL_SCHEMAS = {
   task_create: tool('Add a self-contained task to your run.', { runId, title: str(), spec: str() }, {
     role: choice(['build', 'check', 'review', 'other']), dependsOn: list(str(), 'Ids of tasks that must be completed first.'),
   }),
-  worker_start: tool('Give a ready task to an agent; its report arrives later as a message.', { taskId: str(), agent: str() }, {
+  worker_start: tool('Give a ready task to an agent; its report arrives later as a message.', { taskId: str(), agent: str('The agent\'s name or role (any case).') }, {
     worktree: choice(['run', 'current', 'new']), sessionId: str('For a follow-up: the session of a worker that knows the work.'),
   }),
   worker_stop: tool('Stop a worker of yours.', { dispatchId }),
@@ -255,12 +255,12 @@ export const TOOL_SCHEMAS = {
   }),
   topic_remove: tool('Ask the owner to remove knowledge topics.', { topics: texts }),
   // Agents and chats
-  agent_read: tool('Every agent (name and role), or one agent in full.', {}, { name: str('The agent to read in full.') }),
+  agent_read: tool('Every agent (name, role and whether it is custom), or one agent in full.', {}, { name: str('The agent to read in full.') }),
   agent_save: tool('Add an agent, or change one.', { name: str() }, {
-    new: bool(), renameTo: str(), role: str('The slug workflow steps find this agent by.'), instructions: str(), knowledge: texts,
+    new: bool(), renameTo: str('A new name for a custom agent; built-in agents keep theirs.'), role: str('The slug workflow steps find this agent by.'), instructions: str(), knowledge: texts,
   }),
-  agent_remove: tool('Ask the owner to remove agents.', { agents: texts }),
-  agent_reset: tool('Ask the owner to reset an agent to its default.', { name: str() }),
+  agent_remove: tool('Ask the owner to remove custom agents.', { agents: texts }),
+  agent_reset: tool('Ask the owner to reset a built-in agent to its default.', { name: str() }),
   chat_manage: tool('List chats, or read, steer or stop chats and running workers.', { do: choice(['list', 'read', 'steer', 'stop']) }, {
     chats: list(str(), 'Chat ids, or the session ids of running workers (read, steer, stop).'), text: str('What to steer with.'),
   }),
