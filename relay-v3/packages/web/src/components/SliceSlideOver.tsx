@@ -49,8 +49,8 @@ export function SliceSlideOver({ sliceId, onClose, ...body }: SliceSlideOverProp
   );
 }
 
-/** About 680px on the right; below 768px a bottom sheet 92% of the screen tall. */
-const SHEET = 'w-[min(680px,92vw)] max-w-full gap-0 sm:max-w-2xl max-md:inset-x-0 max-md:top-auto max-md:bottom-0 max-md:h-[92vh] max-md:w-full max-md:rounded-t-[14px] max-md:border-t max-md:border-l-0 max-md:data-[state=open]:slide-in-from-bottom max-md:data-[state=closed]:slide-out-to-bottom';
+/** About 680px on the right; below 768px the shared bottom sheet, held at a fixed 92% of the screen so it never resizes while closing. */
+const SHEET = 'gap-0 max-md:h-[92vh] md:w-[min(680px,92vw)] md:max-w-2xl';
 
 /** One read made when the component mounts; its answer, or why it failed. */
 function useRead<T>(read: () => Promise<T>): { readonly value: T | null; readonly error: string | null } {

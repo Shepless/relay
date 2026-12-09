@@ -33,7 +33,7 @@ afterEach(() => {
   document.documentElement.removeAttribute('style');
 });
 
-test('slide-overs and the modal share one linear motion: 200 ms open, 150 ms close, none under reduced motion', () => {
+test('slide-overs and the modal share one motion timing: 200 ms open, 150 ms close, none under reduced motion', () => {
   expect(css).toMatch(/--overlay-open:\s*200ms/);
   expect(css).toMatch(/--overlay-close:\s*150ms/);
   const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
@@ -51,13 +51,12 @@ test('slide-overs and the modal share one linear motion: 200 ms open, 150 ms clo
     ),
   );
   const sheet = [document.querySelector('[data-slot="sheet-overlay"]'), document.querySelector('[data-slot="sheet-content"]')];
-  for (const part of sheet) {
-    expect(part?.classList).toContain('overlay-motion');
-    expect(part?.className).not.toMatch(/duration-|ease-in-out/);
-  }
+  expect(sheet[0]?.classList).toContain('motion-fade');
+  expect(sheet[1]?.classList).toContain('motion-sheet');
+  for (const part of sheet) expect(part?.className).not.toMatch(/duration-|ease-in-out|animate-/);
   act(() => root.render(<InlineHtmlPreview html={PAGE} />));
   click(document.querySelector('button[aria-label="Expand"]'));
-  for (const slot of ['modal', 'modal-overlay']) expect(document.querySelector(`[data-slot="${slot}"]`)?.classList).toContain('overlay-motion');
+  for (const slot of ['modal', 'modal-overlay']) expect(document.querySelector(`[data-slot="${slot}"]`)?.classList).toContain('motion-fade');
   act(() => root.unmount());
 });
 

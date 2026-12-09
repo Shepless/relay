@@ -111,8 +111,10 @@ const choose = (text: string) => {
 test('the drawer header says where the slice sits, its title, type and state once, one filled way forward, Put back asking why, the rest behind ⋯', async () => {
   const screen = await open();
   const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
-  expect(dialog.className).toContain('w-[min(680px,92vw)]');
-  expect(dialog.className).toContain('max-md:h-[92vh]'); // the phone's bottom sheet
+  expect(dialog.className).toContain('md:w-[min(680px,92vw)]');
+  expect(dialog.className).toContain('max-md:h-[92vh]'); // the phone's bottom sheet, a fixed height so it never collapses while closing
+  expect(dialog.dataset.side).toBe('right');
+  expect(dialog.className).not.toMatch(/slide-(in|out)/); // no per-screen motion fighting the shared sheet's vertical one
   await screen.show(detail({ state: 'planned' }));
   const header = dialog.querySelector('header') as HTMLElement;
   expect(Array.from(header.querySelectorAll('nav[aria-label="Breadcrumb"] span'), (each) => each.textContent)).toEqual(['M6', '11c']);

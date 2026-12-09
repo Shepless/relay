@@ -11,10 +11,17 @@ export function SheetTrigger(props: ComponentProps<typeof SheetPrimitive.Trigger
   return <SheetPrimitive.Trigger data-slot="sheet-trigger" {...props} />;
 }
 
+/** A bottom sheet: full width, up to 92% of the screen tall, rounded at the top. */
+const BOTTOM_SHEET = 'inset-x-0 bottom-0 top-auto w-full max-h-[92vh] overflow-y-auto rounded-t-[14px] border-t';
+
+/**
+ * Below `md` every side is the one bottom sheet (callers scope their widths to `md:` so they never fight it); from
+ * `md` up, `right` and `left` are side drawers. Motion for each is in tokens.css, keyed on `data-side`.
+ */
 const SIDES = {
-  right: 'inset-y-0 right-0 h-full w-3/4 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-md',
-  left: 'inset-y-0 left-0 h-full w-3/4 border-r data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left sm:max-w-sm',
-  bottom: 'inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto rounded-t-[14px] border-t pb-[max(1rem,env(safe-area-inset-bottom))] data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom',
+  right: 'max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:w-full max-md:max-h-[92vh] max-md:overflow-y-auto max-md:rounded-t-[14px] max-md:border-t max-md:pb-[env(safe-area-inset-bottom)] md:inset-y-0 md:right-0 md:h-full md:w-3/4 md:max-w-md md:border-l',
+  left: 'max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:w-full max-md:max-h-[92vh] max-md:overflow-y-auto max-md:rounded-t-[14px] max-md:border-t max-md:pb-[env(safe-area-inset-bottom)] md:inset-y-0 md:left-0 md:h-full md:w-3/4 md:max-w-sm md:border-r',
+  bottom: `${BOTTOM_SHEET} pb-[max(1rem,env(safe-area-inset-bottom))]`,
 } as const;
 
 export function SheetContent({
@@ -27,12 +34,13 @@ export function SheetContent({
     <SheetPrimitive.Portal>
       <SheetPrimitive.Overlay
         data-slot="sheet-overlay"
-        className="overlay-motion fixed inset-0 z-50 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0"
+        className="motion-fade fixed inset-0 z-50 bg-black/50"
       />
       <SheetPrimitive.Content
         data-slot="sheet-content"
+        data-side={side}
         className={cn(
-          'overlay-motion fixed z-50 flex flex-col gap-4 bg-background shadow-lg data-[state=closed]:animate-out data-[state=open]:animate-in',
+          'motion-sheet fixed z-50 flex flex-col gap-4 bg-background shadow-lg',
           SIDES[side],
           className,
         )}

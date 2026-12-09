@@ -149,3 +149,27 @@ test('every lifecycle status colour reads at WCAG AA on every tint’s card and 
     }
   }
 });
+
+const keyframes = [...css.matchAll(/@keyframes ((?:sheet|overlay)-[a-z-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
+
+test('sheet and overlay motion is compositor-only: translate3d for drawers, opacity for overlays, no filter and no var() in any keyframe', () => {
+  expect(keyframes.map(([, name]) => name)).toEqual([
+    'sheet-in-right', 'sheet-out-right', 'sheet-in-left', 'sheet-out-left', 'sheet-in-bottom', 'sheet-out-bottom', 'overlay-fade-in', 'overlay-fade-out',
+  ]);
+  for (const [, name, body] of keyframes) {
+    expect(body, name).not.toMatch(/filter|var\(/);
+    expect(body, name).toMatch(name!.startsWith('sheet') ? /transform:\s*translate3d/ : /opacity:/);
+    expect(body, name).not.toMatch(name!.startsWith('sheet') ? /opacity/ : /transform/);
+  }
+  expect(css).toMatch(/--ease-drawer-open:\s*cubic-bezier\(0\.32, 0\.72, 0, 1\)/);
+  expect(css).toMatch(/--ease-drawer-close:\s*cubic-bezier\(0\.4, 0, 1, 1\)/);
+  expect(css).toMatch(/\.motion-sheet\s*\{[^}]*will-change:\s*transform;[^}]*contain:\s*layout style;/);
+  expect(css).toMatch(/\.motion-fade\s*\{[^}]*will-change:\s*opacity;/);
+});
+
+test('below md every sheet side slides vertically from the bottom, after the per-side rules so it wins at equal specificity', () => {
+  const mobile = css.slice(css.indexOf('@media (max-width: 767.98px)'));
+  expect(mobile).toMatch(/\[data-state='open'\]\[data-side\]\s*\{\s*animation-name:\s*sheet-in-bottom/);
+  expect(mobile).toMatch(/\[data-state='closed'\]\[data-side\]\s*\{\s*animation-name:\s*sheet-out-bottom/);
+  expect(css.indexOf("[data-side='right'] { animation-name: sheet-in-right")).toBeLessThan(css.indexOf('@media (max-width: 767.98px)'));
+});

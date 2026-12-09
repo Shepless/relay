@@ -53,7 +53,7 @@ interface AgentTranscriptSlideOverProps {
 export function AgentTranscriptSlideOver({ projectId, agent, onClose }: AgentTranscriptSlideOverProps) {
   return (
     <Sheet open={agent !== null} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent side="right" className="w-full gap-0 sm:max-w-xl">
+      <SheetContent side="right" className="gap-0 md:w-full md:max-w-xl">
         {agent !== null && <TranscriptBody key={agent.sessionId} projectId={projectId} agent={agent} />}
       </SheetContent>
     </Sheet>

@@ -37,7 +37,7 @@ export function AppShell({ route, projectSelector, unreadRoutes = NONE, children
                 <Menu />
               </Button>
             </SheetTrigger>
-            <SheetContent side="left" className="w-72 gap-0 bg-sidebar p-0 text-sidebar-foreground">
+            <SheetContent side="left" className="gap-0 bg-sidebar p-0 text-sidebar-foreground md:w-72">
               <SheetTitle className="sr-only">Navigation</SheetTitle>
               <SheetDescription className="sr-only">Projects, their pages and Relay's system pages</SheetDescription>
               <SidebarBody route={route} projectSelector={projectSelector} unreadRoutes={unreadRoutes} onNavigate={() => setDrawerOpen(false)} />

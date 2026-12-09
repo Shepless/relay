@@ -13,7 +13,7 @@ const CONTENT: Readonly<Record<ModalSize, string>> = {
 
 /**
  * A modal: a compact header (title, a screen-reader description, the caller's controls and Close) over a body that
- * fills the rest. Esc or Close dismisses it; it opens and closes with the shared `overlay-motion`.
+ * fills the rest. Esc or Close dismisses it; it fades in and out with the shared opacity-only `motion-fade`.
  */
 export function Modal({
   open,
@@ -37,13 +37,13 @@ export function Modal({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay
           data-slot="modal-overlay"
-          className="overlay-motion fixed inset-0 z-50 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0"
+          className="motion-fade fixed inset-0 z-50 bg-black/50"
         />
         <DialogPrimitive.Content
           data-slot="modal"
           data-size={size}
           className={cn(
-            'overlay-motion fixed z-50 flex flex-col outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0',
+            'motion-fade fixed z-50 flex flex-col outline-none',
             CONTENT[size],
           )}
         >

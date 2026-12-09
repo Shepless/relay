@@ -79,7 +79,7 @@ export function WorkflowDrawer({ workflow, entity, providers, roles, onChange, o
   return (
     <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
       {open && (
-        <SheetContent className="w-full gap-0 overflow-y-auto sm:max-w-sm">
+        <SheetContent className="gap-0 overflow-y-auto md:w-full md:max-w-sm">
           <SheetHeader className="border-b pr-10">
             <SheetTitle className="truncate">{titleOf(workflow, entity, providers)}</SheetTitle>
             <SheetDescription className="sr-only">Edit this item of the workflow.</SheetDescription>

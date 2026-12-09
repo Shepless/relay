@@ -64,7 +64,7 @@ export function LeadRail(props: LeadRailProps) {
   }
   return (
     <Sheet open={rail.open} onOpenChange={rail.setSheet}>
-      <SheetContent side="right" className="w-[85vw] gap-0 sm:max-w-sm">
+      <SheetContent side="right" className="gap-0 md:w-[85vw] md:max-w-sm">
         <SheetHeader>
           <SheetTitle>Lead panel</SheetTitle>
           <SheetDescription className="sr-only">What needs you, live work, working agents and other chats</SheetDescription>
