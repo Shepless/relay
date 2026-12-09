@@ -7,7 +7,7 @@ import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { AcpSessionOptions } from '../acp/session';
+import type { AcpSessionOptions, RelayMcp } from '../acp/session';
 import type { RoadmapChange } from '../acp/stream';
 import type { Worktrees } from '../git/worktrees';
 import { KnowledgeProposals } from '../knowledge/proposals';
@@ -380,7 +380,7 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly procedures: { answer<N extends RpcName>(name: N, input: RpcInput<N>): Promise<RpcOutput<N>> };
   readonly worktrees: Pick<Worktrees, 'createBuild' | 'remove' | 'removeForRun'>;
   readonly spawn: AcpSessionOptions['spawn'];
-  readonly tools: AcpSessionOptions['tools'];
+  readonly tools: RelayMcp;
   /** Told once mail for a session is kept. */
   readonly onMail: (sessionId: string) => void;
   /** Makes each worker's prompt from the rules and packs (`promptAssembler`). */

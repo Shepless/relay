@@ -20,7 +20,7 @@ export interface Stored {
 }
 
 /** How a turn the runner ends is marked, and the notice that says so in the chat. */
-interface Ending {
+export interface Ending {
   readonly state: 'failed' | 'stopped';
   readonly reason: string;
   readonly noticeKind: string;

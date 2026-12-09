@@ -2,7 +2,7 @@
 // handed to the chat runner once it is queued, a steer interrupts the reply in flight, and a stop, close or delete ends
 // the chat's runner. `chat.changes` reads a chat's worktree, which this engine does not hold yet: it stays unanswered;
 // `chat.files` is answered from the repository folder (`chat-files.ts`).
-import type { RpcHandlerMap, RpcOutput } from '@relay-v3/contract';
+import type { RpcHandlerMap, RpcOutput, SessionId } from '@relay-v3/contract';
 import type { ChatQueue } from './chat-queue';
 import type { ChatReads } from './chat-reads';
 import type { ChatWrites, NotifyEvent } from './chat-writes';
@@ -10,7 +10,7 @@ import type { ViewSource, ViewSources } from './hub';
 
 type ChatProcedures = Pick<RpcHandlerMap,
   'chat.list' | 'chat.item' | 'chat.transcript' | 'chat.itemBlob' | 'chat.inbox' | 'chat.open' | 'chat.send' | 'chat.end' | 'chat.update' | 'chat.rewind'
-  | 'chat.sentHistory' | 'chat.queue' | 'chat.compact' | 'chat.retry' | 'chat.edit'>;
+  | 'chat.sentHistory' | 'chat.queue' | 'chat.compact' | 'chat.retry' | 'chat.edit' | 'chat.btw'>;
 
 const DONE = { ok: true } as const;
 
@@ -30,7 +30,16 @@ export interface ChatTurns {
   close(): Promise<void>;
 }
 
-export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQueue, turns?: ChatTurns): ChatProcedures {
+/** What answers the owner's `/btw` side questions (`BtwRunner`): each a hidden one-shot session, stopped like any chat. */
+export interface SideQuestions {
+  /** Starts side question `question` to Lead chat `sessionId`; answers its own session's id at once. */
+  ask(sessionId: string, question: string): SessionId;
+  /** Ends side question `sessionId` if it is one still running. */
+  stop(sessionId: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQueue, turns?: ChatTurns, btw?: SideQuestions): ChatProcedures {
   /** Runs (or steers) the chat's queue in the background: the call answers once the message is kept, not answered. */
   const run = (sessionId: string, steer = false): void => {
     // A chat's failure is its own: it is logged, never left to end the engine.
@@ -64,7 +73,7 @@ export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQu
         writes.assertDeletable(ids);
         writes.halt(ids);
       } else writes.end(input);
-      await Promise.all(ids.map((sessionId) => turns?.stopped(sessionId)));
+      await Promise.all(ids.flatMap((sessionId) => [turns?.stopped(sessionId), btw?.stop(sessionId)]));
       if (input.how === 'delete') writes.end(input);
       return DONE;
     },
@@ -91,6 +100,9 @@ export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQu
       return Promise.resolve(edited);
     },
     'chat.rewind': ({ sessionId, turnId }) => Promise.resolve(queue.remove(sessionId, turnId)),
+    'chat.btw': ({ sessionId, question }) => (btw
+      ? Promise.resolve().then(() => ({ btwSessionId: btw.ask(sessionId, question) }))
+      : Promise.reject(new Error('This engine runs no chats'))),
   };
 }
 

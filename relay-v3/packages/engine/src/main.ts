@@ -6,6 +6,7 @@ import type { EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BtwRunner } from './acp/btw-runner';
 import { currentBranch } from './git/git';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
 import { promptAssembler } from './knowledge/deliver';
@@ -119,6 +120,8 @@ const session: EngineSession = new EngineSession({
   conn,
   blobs,
   runner,
+  // The owner's `/btw` side questions to Lead: hidden one-shot sessions on the Lead chat's route, with no Relay tools.
+  btw: new BtwRunner({ conn, blobs, spawn: spawnRunner, cwd: repoDir, subscriptions: () => session.snapshots.quota?.subscriptions ?? null, leases }),
   pipeline,
   wakes: scheduler,
   handlers: pipeline.handlers,

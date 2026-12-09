@@ -7,7 +7,7 @@ import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/st
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
-import type { AcpSessionOptions } from '../acp/session';
+import type { AcpSessionOptions, RelayMcp } from '../acp/session';
 import { ChatRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
 import { coordTools } from '../tools/coord-tools';
@@ -149,7 +149,7 @@ export function assembleEngine(options: {
     return { ...runner.child, pid: options.runnerPid?.() };
   };
 
-  const mcp: AcpSessionOptions['tools'] = {
+  const mcp: RelayMcp = {
     get server(): ToolServer { return tools; },
     url: 'http://127.0.0.1:1',
     mcpCommand: ['relay-mcp'],

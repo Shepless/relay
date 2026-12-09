@@ -1,0 +1,117 @@
+import type { SessionId } from '@relay-v3/contract';
+import { afterEach, expect, test, vi } from 'vitest';
+import { chatHandlers } from '../views/chat-handlers';
+import { ChatQueue } from '../views/chat-queue';
+import { ChatReads } from '../views/chat-reads';
+import { ChatWrites } from '../views/chat-writes';
+import { LEAD_CHAT, seedMigratedChat, testEngine } from '../views/fixture';
+import { BTW_TIMEOUT_MS, BtwRunner } from './btw-runner';
+import { mockRunner } from './fixture';
+import type { RunnerProcess } from './session';
+
+const made: { remove: () => Promise<void> }[] = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const entry of made.splice(0).reverse()) await entry.remove();
+});
+
+const lead = LEAD_CHAT as SessionId;
+
+/** Lets the in-memory pipes run until `ready` holds (no timers). */
+async function until(ready: () => boolean): Promise<void> {
+  for (let round = 0; round < 200 && !ready(); round += 1) await new Promise(setImmediate);
+  expect(ready()).toBe(true);
+}
+
+/** Runners in memory: each records the MCP servers it was given and its prompt, and answers prompt `n` once `answer(n, text)` streams `text`. */
+function runners() {
+  const mcpServers: unknown[] = [];
+  const prompts: string[] = [];
+  const answers: ((text: string) => void)[] = [];
+  let killed = 0;
+  const spawn = (): RunnerProcess => {
+    const runner = mockRunner(7000 + prompts.length, {
+      notification: () => undefined,
+      request: (method, params) => {
+        const body = params as { mcpServers?: unknown; prompt?: { text: string }[] };
+        if (method === 'session/new') return (mcpServers.push(body.mcpServers), { sessionId: 'btw-thread', configOptions: [{ id: 'model', category: 'model' }] });
+        if (method !== 'session/prompt') return {};
+        prompts.push(body.prompt?.[0]?.text ?? '');
+        return new Promise((resolve) => answers.push((text) => {
+          runner.peer.notify('session/update', { sessionId: 'btw-thread', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+          resolve({ stopReason: 'end_turn' });
+        }));
+      },
+    });
+    return { ...runner.child, kill: () => (killed += 1, runner.child.kill()) };
+  };
+  return { spawn, mcpServers, prompts, answer: (n: number, text: string) => answers[n]?.(text), killed: () => killed };
+}
+
+/** A project whose primary Lead chat is mid-turn on its own runner thread, and a `/btw` runner beside it, reached through the chat procedures. */
+function project() {
+  const engine = testEngine();
+  made.push(engine);
+  const { conn, blobs } = engine;
+  seedMigratedChat(conn, blobs, 'Here is the plan: build the needs view.');
+  conn.db.exec(`UPDATE sessions SET model_id = 'opus', external_thread_id = 'main-thread', state = 'running' WHERE id = '${LEAD_CHAT}';
+    INSERT INTO turns (session_id, ordinal, source, state, created_at, started_at) VALUES ('${LEAD_CHAT}', 2, 'owner', 'running', 50, 50);`);
+  const live = runners();
+  const btw = new BtwRunner({ conn, blobs, spawn: live.spawn, cwd: '/project', subscriptions: () => null, now: () => 60 });
+  const reads = new ChatReads(conn, (hash) => blobs.read(hash));
+  const queue = new ChatQueue(conn, blobs, () => 60);
+  const handlers = chatHandlers(reads, new ChatWrites(conn, queue, () => 60), queue, undefined, btw);
+  const row = (sql: string, id: string): unknown => conn.prepare(sql).get(id);
+  const turn = (id: string) => row('SELECT state, stop_reason AS reason FROM turns WHERE session_id = ?', id);
+  const closed = (id: string): boolean => (row('SELECT state FROM sessions WHERE id = ?', id) as { state: string }).state === 'closed';
+  return { conn, live, btw, reads, handlers, turn, closed, row };
+}
+
+const LEAD_ROW = 'SELECT external_thread_id AS thread, state, updated_at AS updatedAt, (SELECT count(*) FROM turns WHERE session_id = ?1) AS turns FROM sessions WHERE id = ?1';
+
+test('a /btw side question answers beside a running Lead turn in a hidden child session with no relay-mcp, leaving the Lead chat untouched', async () => {
+  const { live, handlers, reads, closed, row } = project();
+  const before = row(LEAD_ROW, lead);
+  const { btwSessionId } = await handlers['chat.btw']({ sessionId: lead, question: ' What does the plan say? ' });
+  await until(() => live.prompts.length === 1);
+  // No relay-mcp: the runner can call no Relay tool. Told the chat's latest messages, then the question.
+  expect(live.mcpServers).toEqual([[]]);
+  expect(live.prompts[0]).toMatch(/Here is the plan: build the needs view\.[\s\S]*\/btw[\s\S]*What does the plan say\?$/u);
+  // Hidden while it runs: no chat in the list, no agent in the Agents rail.
+  const listed = reads.list({});
+  expect(listed.chats.map((chat) => chat.sessionId)).toEqual([lead]);
+  expect(listed.running ?? []).toEqual([]);
+  live.answer(0, 'It says: build the needs view.');
+  await until(() => closed(btwSessionId));
+  const items = reads.transcriptPage(btwSessionId, {}).items ?? [];
+  expect(items.map((item) => [item.kind, 'text' in item ? item.text : null])).toEqual([
+    ['user_message', 'What does the plan say?'], ['assistant_message', 'It says: build the needs view.'],
+  ]);
+  expect(row(LEAD_ROW, lead)).toEqual(before);
+  expect(live.killed()).toBe(1);
+});
+
+test('/btw runs at most 2 at once, each ended by the owner\'s stop, its timeout or the drain', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const { live, btw, handlers, turn, closed } = project();
+  const stopped = btw.ask(lead, 'First?');
+  const timed = btw.ask(lead, 'Second?');
+  expect(() => btw.ask(lead, 'Third?')).toThrow('At most 2 side questions');
+  await until(() => live.prompts.length === 2);
+
+  await handlers['chat.end']({ how: 'stop', sessionId: stopped });
+  expect(turn(stopped)).toMatchObject({ state: 'stopped' });
+  expect(closed(stopped)).toBe(true);
+
+  vi.advanceTimersByTime(BTW_TIMEOUT_MS);
+  await until(() => closed(timed));
+  expect(turn(timed)).toEqual({ state: 'stopped', reason: 'timed out' });
+
+  const drained = btw.ask(lead, 'Fourth?');
+  await until(() => live.prompts.length === 3);
+  await btw.close();
+  expect(turn(drained)).toEqual({ state: 'stopped', reason: 'the engine stopped' });
+  expect(closed(drained)).toBe(true);
+  expect(live.killed()).toBe(3);
+  expect(() => btw.ask(lead, 'Fifth?')).toThrow('draining');
+});

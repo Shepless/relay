@@ -5,7 +5,7 @@
 import type { StepSlotConfig } from '@relay-v3/contract';
 import { RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { AcpSession, type AcpSessionOptions } from '../acp/session';
+import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { runnerLaunch } from '../acp/spawn';
 import { mailBody } from '../acp/wakes';
 import { dialectFor } from '../dialects/registry';
@@ -31,7 +31,7 @@ interface CoordToolPlaces {
   /** A run's shared copy, made the first time a worker of it needs one, and every copy of a run removed when it finishes. */
   readonly worktrees: Pick<Worktrees, 'createBuild' | 'removeForRun'>;
   readonly spawn: AcpSessionOptions['spawn'];
-  readonly tools: AcpSessionOptions['tools'];
+  readonly tools: RelayMcp;
   /** The host's subscriptions (how a runner starts), workflows (what a worker routes over) and agents (their instructions and roles). */
   readonly snapshots: () => Readonly<Snapshots>;
   /** Told once mail for `sessionId` is kept, so its wake is queued (`WakeScheduler.notify`). */

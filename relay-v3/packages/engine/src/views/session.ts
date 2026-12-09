@@ -5,7 +5,7 @@ import { backfillBlobSearch, backfillToolCallSummaries, type BlobStore, type ope
 import { randomUUID } from 'node:crypto';
 import type { LeaseGrant, Leased, ResourceBudget } from '../pipeline/containment';
 import { chatFileHandlers } from './chat-files';
-import { chatHandlers, chatViews, type ChatTurns } from './chat-handlers';
+import { chatHandlers, chatViews, type ChatTurns, type SideQuestions } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
 import { ChatReads, OWNER_HELD, searchChat } from './chat-reads';
 import { ChatStreams } from './chat-stream';
@@ -128,6 +128,8 @@ export interface EngineSessionOptions {
   readonly handlers?: Partial<RpcHandlerMap>;
   /** Runs chats' turns live; without it, an owner's message stays a queued turn. Closed by the drain. */
   readonly runner?: ChatTurns;
+  /** Answers the owner's `/btw` side questions (`chat.btw`); without it they are refused. Closed by the drain, with the chats' runners. */
+  readonly btw?: SideQuestions;
   /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `workRail`, `baseline`, `releases`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
@@ -205,7 +207,7 @@ export class EngineSession {
       'roadmap.get': ({ archived = 'active' }) => Promise.resolve(roadmapPlan(conn, archived, () => this.hub.value({ name: 'plan' }))),
       'pipeline.baseline': () => Promise.resolve(this.hub.value({ name: 'baseline' })),
       'release.list': () => Promise.resolve(this.hub.value({ name: 'releases' })),
-      ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner),
+      ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner, options.btw),
       'chat.search': (input) => Promise.resolve(searchChat(conn, input)),
       ...projectHandlers(conn, this.now, options.blobs),
       ...settingsHandlers(conn, options.knowledge?.repoDir, undefined, {
@@ -339,7 +341,7 @@ export class EngineSession {
     this.options.bridge?.close(new Error('The engine is draining')); // nor are the host's answers
     try {
       try {
-        await this.options.runner?.close();
+        await Promise.all([this.options.runner?.close(), this.options.btw?.close()]);
         await this.options.tools?.drain();
         await this.options.pipeline?.close();
         await Promise.allSettled(this.calls);

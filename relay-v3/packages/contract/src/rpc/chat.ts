@@ -276,6 +276,12 @@ export const CHAT_PROCEDURES = {
     ),
     object({ queued: array(queuedMessage) }),
   ),
+  /**
+   * Asks Lead a side question (`/btw`) without touching the chat's own conversation: answered at once with the hidden
+   * one-shot session that answers it, from the chat's latest messages and with no Relay tools, streamed as a `chat`
+   * stream of `btwSessionId` and stopped with `chat.end` (`stop`).
+   */
+  'chat.btw': procedure(object({ sessionId, question: string(1) }), object({ btwSessionId: sessionId })),
   /** Takes back an owner's message still waiting to be sent: it leaves the chat and its text is given back. */
   'chat.rewind': procedure(object({ sessionId, turnId: count }), object({ text: string() })),
   /** Compacts the chat's context window: by the runner's own `/compact` when it offers one, else a fresh-start handoff. */

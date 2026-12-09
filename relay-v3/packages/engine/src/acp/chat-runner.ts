@@ -17,7 +17,7 @@ import { agentNamed } from '../tools/agents';
 import { leadRole, settleQuestions } from '../tools/lead-tools';
 import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
-import { AcpSession, type AcpSessionOptions } from './session';
+import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
 import { runnerLaunch } from './spawn';
 
 interface ChatRunnerOptions {
@@ -28,7 +28,7 @@ interface ChatRunnerOptions {
   readonly subscriptions: () => readonly Subscription[] | null;
   /** The folder every chat's runner works in: the project's own. */
   readonly cwd: string;
-  readonly tools: AcpSessionOptions['tools'];
+  readonly tools: RelayMcp;
   /** The route a chat with no model yet runs on (and keeps), or null when there is none to give it. */
   readonly defaultRoute?: () => StepSlotConfig | null;
   /** The host's agents (`snapshot.agents`, null until sent): when given, a fresh thread is first told its agent's role and instructions. */
@@ -45,7 +45,7 @@ interface ChatRunnerOptions {
 }
 
 /** The chat a taken turn runs in: its agent, route and conversation. */
-interface ChatRoute { readonly agent: string; readonly primaryLead: number; readonly runner: string; readonly model: string | null; readonly effort: string | null; readonly thread: string | null }
+export interface ChatRoute { readonly agent: string; readonly primaryLead: number; readonly runner: string; readonly model: string | null; readonly effort: string | null; readonly thread: string | null }
 /** A chat's runner, and the route and launch it was started on: a change to either gets a new one. */
 interface Live { readonly acp: AcpSession; readonly route: string }
 /** A chat's one turn in flight, when it settles, and whether its prompt has been sent yet. */
@@ -73,7 +73,7 @@ const STILL_OPEN = "SELECT 1 AS yes FROM sessions WHERE id = ? AND state <> 'clo
 const HALTED = 'This chat was stopped before it could be compacted';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
+export const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
 /** The role and instructions chat `chat` is framed with: Lead's framing for a Lead, an agent's own for any other, none for an unknown agent. */
 function roleOf(chat: ChatRoute, known: Snapshots['agents']): { role: string; instructions: string } | undefined {
   if (isLead(chat)) return { role: 'lead', instructions: leadRole(chat.agent, known) };
@@ -91,7 +91,7 @@ function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boole
 }
 
 /** The route `chat` runs on, exactly as the owner picked it, or why it cannot run. */
-function routeOf({ runner, model, effort }: ChatRoute): StepSlotConfig | string {
+export function routeOf({ runner, model, effort }: ChatRoute): StepSlotConfig | string {
   if (!model) return 'This chat has no model yet: pick one, then send again';
   const route: StepSlotConfig = { runner, model };
   return effort !== null && (EFFORTS as readonly string[]).includes(effort) ? { ...route, effort: effort as NonNullable<StepSlotConfig['effort']> } : route;

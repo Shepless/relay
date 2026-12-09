@@ -7,7 +7,7 @@ import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/s
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { AcpSession, type AcpSessionOptions } from '../acp/session';
+import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
@@ -41,7 +41,7 @@ export interface LiveDeps {
   readonly blobs: BlobStore;
   readonly worktrees: Worktrees;
   readonly spawn: AcpSessionOptions['spawn'];
-  readonly tools: AcpSessionOptions['tools'];
+  readonly tools: RelayMcp;
   /** The host's latest pushes: the workflows' catalog, the subscriptions and the agents. */
   readonly snapshots: () => Snapshots;
   /** The project's release recipe, as `release.recipe` reads it. */

@@ -28,6 +28,9 @@ type SpawnRunner = (
 /** The MCP server name each role registers relay-mcp under: runners keep a server's tool schemas by name, so roles sharing one would clobber each other's. */
 const MCP_SERVER_NAMES: Readonly<Record<ToolCaller['role'], string>> = { lead: 'relay', chat: 'relay-chat', worker: 'relay-worker' };
 
+/** The ToolServer a session's relay-mcp reaches, at `url`, started as `mcpCommand`. */
+export interface RelayMcp { readonly server: ToolServer; readonly url: string; readonly mcpCommand: readonly string[] }
+
 export interface AcpSessionOptions {
   readonly conn: SqlConnection;
   readonly blobs: BlobStore;
@@ -43,8 +46,11 @@ export interface AcpSessionOptions {
   readonly command: readonly string[];
   /** Environment the runner's launch sets, already checked safe (`launchConfigProblems`). */
   readonly env?: Readonly<Record<string, string>>;
-  /** The ToolServer the session's relay-mcp reaches, at `url`, started as `mcpCommand`. */
-  readonly tools: { readonly server: ToolServer; readonly url: string; readonly mcpCommand: readonly string[] };
+  /**
+   * The ToolServer the session's relay-mcp reaches; without it the runner is given no MCP server (and no token), so it
+   * can call no Relay tool (a `/btw` side question).
+   */
+  readonly tools?: RelayMcp;
   /** The runner's own id of a conversation to carry on (`sessions.external_thread_id`), loaded when the runner can. */
   readonly resume?: string | null;
   /** When true, `external_thread_id` is not persisted during `open()` until the caller invokes `saveThread()`. */
@@ -97,7 +103,7 @@ export class AcpSession {
   private readonly records: SessionRecords;
   private readonly runtime: RuntimeStore;
   private readonly now: () => number;
-  private readonly token: string;
+  private readonly token: string | null;
   /** Stops the runner; `exited` resolves once it is gone. */
   readonly kill: () => void;
   private threadId: string | null = null;
@@ -136,7 +142,7 @@ export class AcpSession {
       throw error;
     }
     // Minted only once the runner is up and recorded, so a session that never started holds no token.
-    this.token = options.tools.server.grant(caller);
+    this.token = options.tools?.server.grant(caller) ?? null;
     this.peer = new JsonRpcPeer(child.stdout, child.stdin, {
       request: (method, params) => this.answer(method, params),
       notification: (method, params) => this.notified(method, params),
@@ -146,7 +152,7 @@ export class AcpSession {
         if (done) return;
         done = true;
         this.peer.close(reason);
-        options.tools.server.revoke(this.token);
+        if (this.token !== null) options.tools?.server.revoke(this.token);
         if (pid !== undefined) this.records.processExited(pid);
         resolve();
       };
@@ -171,8 +177,8 @@ export class AcpSession {
       signal?.throwIfAborted();
       // Engine logs show every runner was given relay-mcp and which tools it may call (by name: never its token).
       const { caller, route } = options;
-      const names = options.tools.server.list(session.token)?.map((tool) => tool.name).join(', ') || 'none';
-      console.info(`relay-engine: ${caller.role} session ${caller.sessionId} started on ${route.runner} with relay-mcp tools: ${names}`);
+      const names = session.token === null ? null : options.tools?.server.list(session.token)?.map((tool) => tool.name).join(', ') || 'none';
+      console.info(`relay-engine: ${caller.role} session ${caller.sessionId} started on ${route.runner} ${names === null ? 'without relay-mcp' : `with relay-mcp tools: ${names}`}`);
     } catch (error) {
       session.kill();
       await session.exited;
@@ -263,20 +269,13 @@ export class AcpSession {
   }
 
   private async open(): Promise<void> {
-    const { tools, cwd, resume } = this.options;
+    const { cwd, resume } = this.options;
     const init = (await this.peer.request('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     })) as { agentCapabilities?: { loadSession?: unknown } } | null;
     this.steerable = parseAcpCapabilities(init).steer;
-    const [mcpProgram = '', ...mcpArgs] = tools.mcpCommand;
-    const mcpServers = [{
-      // One name per role: runners that cache a server's tools by name (agy) would otherwise let a worker overwrite Lead's.
-      name: MCP_SERVER_NAMES[this.options.caller.role],
-      command: mcpProgram,
-      args: mcpArgs,
-      env: [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: 'RELAY_TOOL_TOKEN', value: this.token }],
-    }];
+    const mcpServers = this.mcpServers();
     const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers) : null;
     let opened = loaded?.answer;
     if (resume && loaded) {
@@ -315,6 +314,20 @@ export class AcpSession {
       const advertised = parseAcpOptions(updated);
       pending = (advertised.length > 0 ? resolve(advertised) : pending).filter((next) => !sent.has(next.configId));
     }
+  }
+
+  /** The MCP servers the runner starts: relay-mcp, reaching the ToolServer with the session's token, or none without one. */
+  private mcpServers(): unknown[] {
+    const { tools } = this.options;
+    if (!tools || this.token === null) return [];
+    const [command = '', ...args] = tools.mcpCommand;
+    return [{
+      // One name per role: runners that cache a server's tools by name (agy) would otherwise let a worker overwrite Lead's.
+      name: MCP_SERVER_NAMES[this.options.caller.role],
+      command,
+      args,
+      env: [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: 'RELAY_TOOL_TOKEN', value: this.token }],
+    }];
   }
 
   /**

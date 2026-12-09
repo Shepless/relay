@@ -279,7 +279,7 @@ const RECENT_MESSAGES = `SELECT i.kind AS kind, i.payload_json AS payload, b.has
  * messages (but turn `exceptTurn`'s, the one it is about to run, and the one that turn replaces), oldest first, the newest kept first, within
  * HANDOFF_BYTES. Empty when the chat has none.
  */
-function handoffSummary(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null): string {
+export function handoffSummary(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null): string {
   const rows = conn.prepare(RECENT_MESSAGES).all(sessionId, exceptTurn) as unknown as { kind: string; payload: string | null; hash: string | null }[];
   const lines: string[] = [];
   let budget = HANDOFF_BYTES - Buffer.byteLength(HANDOFF_HEADER, 'utf8');
