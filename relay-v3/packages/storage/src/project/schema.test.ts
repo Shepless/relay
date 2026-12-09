@@ -44,6 +44,7 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
     { version: 13, name: 'hot_query_indexes' },
     { version: 14, name: 'reconcile_releases' },
     { version: 15, name: 'governor_and_efficiency' },
+    { version: 16, name: 'archive_milestones_and_chats' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -118,7 +119,7 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   seedProject(db);
   db.exec("UPDATE step_dispatches SET tier = 'deep' WHERE id = 'd1'");
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(14); // 002, then 003 to 015
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 1); // 002 to the latest
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const columns = (table: string): string[] => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
@@ -159,7 +160,7 @@ test('004 carries a 003 project over: cursors, turn provenance and lineage arriv
     (5, 'w', 1, 'i5', 5, 'tool', '{"text":"queue tool"}', 0, 1, 1),
     (6, 'w', 1, 'i6', 6, 'user_message', 'not json', 0, 1, 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(12);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 3);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const indexed = (): number[] => (db.prepare("SELECT rowid FROM items_fts WHERE items_fts MATCH 'queue' ORDER BY rowid").all() as { rowid: number }[]).map((r) => r.rowid);
@@ -241,7 +242,7 @@ test('006 carries a 005 project over: a legacy decision id takes a UUID, keeping
   const canonical = '00000000-0000-4000-8000-0000000000d2';
   db.exec(`INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('${canonical}', 'm27', 2, 'Already new', 'v3', 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(10);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 5);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const decisions = db.prepare('SELECT id, milestone_id AS milestoneId, n FROM decisions ORDER BY milestone_id, n').all() as { id: string; milestoneId: string; n: number }[];
   expect(decisions.map(({ milestoneId, n }) => ({ milestoneId, n }))).toEqual([{ milestoneId: 'm1', n: 1 }, { milestoneId: 'm27', n: 1 }, { milestoneId: 'm27', n: 2 }]);
@@ -274,7 +275,7 @@ test('007 carries a 006 project over: every legacy hold becomes one checked hold
   db.exec(legacy.map(([id, state, hold], i) => `INSERT INTO slices (id, milestone_id, title, position, state, hold_kind, hold_reason, created_at, updated_at)
     VALUES ('${id}', 'm1', '${id}', ${i + 10}, '${state}', ${hold}, 1, ${i + 100});`).join('\n'));
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(9);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 6);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const rows = db.prepare(`SELECT id, state, hold_code AS code, hold_message AS message, hold_since AS since, hold_detail_json ->> '$.code' AS detail
@@ -318,7 +319,7 @@ test('008 carries a 007 project over: provenance columns arrive unknown, counts 
   const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 7));
   seedProject(db);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(8); // 008 to 015
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 7); // 008 to the latest
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(db.prepare('SELECT exit_code, classification, counts_known FROM check_runs WHERE id = 1').get())
@@ -343,7 +344,7 @@ test('015 carries a 014 project over: governor and efficiency columns arrive unk
   const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 14));
   seedProject(db);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 14);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(db.prepare(`SELECT lease_wait_ms, cpu_budget, cpu_ms, peak_rss_mb, peak_procs, host_load_before, host_load_peak
@@ -369,6 +370,46 @@ test('015 carries a 014 project over: governor and efficiency columns arrive unk
   const sql = (db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'step_dispatches'").get() as { sql: string }).sql;
   const listed = /failure_kind TEXT CHECK \(failure_kind IS NULL OR failure_kind IN \(([^)]*)\)\)/.exec(sql)?.[1] ?? '';
   expect(listed.split(',').map((kind) => kind.trim().slice(1, -1)).filter((kind) => kind !== 'tool_blocked_blank')).toEqual([...FAILURE_KINDS]);
+  db.close();
+});
+
+/**
+ * The archived/visible lists 016 serves, each read in its partial index's order with no scan of the table and no sort.
+ * The chat and done lists name their index, as the engine's chat list does: the planner otherwise seeks an equality index
+ * (`sessions_parent`, `slices_active`) and sorts.
+ */
+const ARCHIVE_READS: readonly (readonly [sql: string, index: string])[] = [
+  ['SELECT id FROM milestones WHERE archived_at IS NULL ORDER BY position, id', 'milestones_active_position'],
+  ['SELECT id FROM milestones WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id DESC LIMIT 50', 'milestones_archived'],
+  ['SELECT id FROM sessions INDEXED BY sessions_top_active WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 50', 'sessions_top_active'],
+  ['SELECT id FROM sessions INDEXED BY sessions_top_archived WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND archived_at IS NOT NULL ORDER BY archived_at DESC, updated_at DESC LIMIT 50', 'sessions_top_archived'],
+  ["SELECT id FROM slices INDEXED BY slices_done_recent WHERE state IN ('completed', 'released') ORDER BY updated_at DESC, id DESC LIMIT 50", 'slices_done_recent'],
+];
+
+test('016 carries a 015 project over: nothing arrives archived, and each archive list reads its own partial index with no scan or sort', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 15));
+  seedProject(db);
+
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(count(db, 'milestones', 'archived_at IS NOT NULL') + count(db, 'sessions', 'archived_at IS NOT NULL')).toBe(0);
+
+  // A realistic spread, analyzed: most sessions are workers', few chats are archived or ended, most slices are finished.
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+    INSERT INTO sessions (id, agent_name, runner_kind, parent_session_id, state, created_at, updated_at, ended_at, archived_at)
+      SELECT 'x' || i, 'Coder', 'codex', CASE WHEN i % 20 = 0 THEN NULL ELSE 'w' END, 'done', i, i,
+        CASE WHEN i % 60 = 0 THEN i END, CASE WHEN i % 100 = 0 THEN i END FROM n;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+    INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at)
+      SELECT 'y' || i, 'm1', 'Y', i + 10, CASE WHEN i % 10 = 0 THEN 'planned' WHEN i % 2 = 0 THEN 'completed' ELSE 'released' END, i, i FROM n;
+    ANALYZE;`);
+
+  for (const [sql, index] of ARCHIVE_READS) {
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
+    expect(plan, sql).toMatch(new RegExp(`^(SEARCH|SCAN) \\w+ USING (COVERING )?INDEX ${index}\\b`));
+    expect(plan, sql).not.toMatch(/^SCAN \w+$|TEMP B-TREE|AUTOMATIC/m);
+  }
   db.close();
 });
 

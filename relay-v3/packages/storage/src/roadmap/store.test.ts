@@ -100,3 +100,39 @@ test('editing one slice of 300 is one indexed statement in its transaction and t
   }));
   expect(elapsed).toBeLessThan(10);
 });
+
+test('archiving a milestone is refused while a slice is queued or active or a release is open, and sets or clears archived_at otherwise', async () => {
+  const db = roadmapDb();
+  const store = new RoadmapStore(plainConnection(db), () => 9);
+  const archivedAt = (id: string): unknown => (db.prepare('SELECT archived_at FROM milestones WHERE id = ?').get(id) as { archived_at: unknown }).archived_at;
+  const release = (id: string, milestoneId: string, state: string): void => {
+    db.prepare(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
+      VALUES (?, ?, ?, 'R', 'main', ?, 1, 1)`).run(id, milestoneId, id, state);
+  };
+
+  // m01 has an active slice, m02 a queued one: neither archives, and nothing is written.
+  db.exec("UPDATE slices SET state = 'active' WHERE id = 's001'; UPDATE slices SET state = 'queued' WHERE id = 's002'");
+  expect(() => store.archiveMilestone('m01', 1, true)).toThrow(/1 queued or active slices and 0 open releases/);
+  expect(() => store.archiveMilestone('m02', 1, true)).toThrow(/1 queued or active slices/);
+  // m03..m05 each have an open release.
+  for (const [i, state] of ['awaiting_gate', 'running', 'held'].entries()) {
+    release(`r${i}`, `m0${i + 3}`, state);
+    expect(() => store.archiveMilestone(`m0${i + 3}`, 1, true), state).toThrow(/0 queued or active slices and 1 open releases/);
+  }
+  expect(db.prepare('SELECT count(*) AS n, max(revision) AS revision FROM milestones WHERE archived_at IS NOT NULL OR revision > 1').get())
+    .toEqual({ n: 0, revision: null });
+
+  // m06 shipped (released slices, a released release) and m07 is all planned: both archive with one indexed guard read.
+  db.exec("UPDATE slices SET state = 'released' WHERE milestone_id = 'm06'");
+  release('r6', 'm06', 'released');
+  await withinBudget(db, { maxQueries: 4 }, (counted) => {
+    expect(new RoadmapStore(plainConnection(counted), () => 9).archiveMilestone('m06', 1, true)).toBe(2);
+  });
+  expect(store.archiveMilestone('m07', 1, true)).toBe(2);
+  expect([archivedAt('m06'), archivedAt('m07')]).toEqual([9, 9]);
+
+  // Bringing one back is never refused and clears archived_at; a stale revision is a typed conflict.
+  expect(store.archiveMilestone('m07', 2, false)).toBe(3);
+  expect(archivedAt('m07')).toBeNull();
+  expect(() => store.archiveMilestone('m07', 2, true)).toThrow(RevisionConflict);
+});

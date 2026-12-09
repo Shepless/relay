@@ -103,6 +103,11 @@ const MILESTONE_SLICES = `SELECT s.id, s.title, (s.state <> 'planned' OR EXISTS 
 /** Slices of other milestones depending on one of milestone `?1`'s: those dependencies go with it, so they change too. */
 const OUTSIDE_DEPENDENTS = `SELECT DISTINCT d.slice_id AS id FROM slices AS s JOIN slice_dependencies AS d ON d.depends_on_id = s.id
   JOIN slices AS dependent ON dependent.id = d.slice_id WHERE s.milestone_id = ?1 AND dependent.milestone_id <> ?1`;
+/** What keeps milestone `?1` from being archived: its queued or active slices, and its releases not yet shipped. */
+const MILESTONE_IN_FLIGHT = `SELECT title,
+  (SELECT count(*) FROM slices WHERE milestone_id = ?1 AND state IN ('queued', 'active')) AS slices,
+  (SELECT count(*) FROM releases WHERE milestone_id = ?1 AND state IN ('awaiting_gate', 'running', 'held')) AS releases
+  FROM milestones WHERE id = ?1`;
 /** The decisions and investigations a milestone's removal takes by cascade. */
 const MILESTONE_RECORDS = `SELECT 'decisions' AS tableName, id FROM decisions WHERE milestone_id = ?1
   UNION ALL SELECT 'investigations', id FROM investigations WHERE milestone_id = ?1`;
@@ -137,6 +142,25 @@ export class RoadmapStore {
   updateMilestone(id: string, revision: number, patch: MilestonePatch): number {
     return this.conn.transaction(() => {
       const next = this.bump('milestones', id, revision, assignments(patch, MILESTONE_COLUMNS)).revision;
+      this.conn.changed('milestones', id);
+      return next;
+    });
+  }
+
+  /**
+   * Archives milestone `id` (sets `archived_at`), or brings it back when `archived` is false; returns its new revision.
+   * Archiving is refused, saying why, while work of the milestone is in flight: a queued or active slice, or a release
+   * still open. Bringing a milestone back is never refused.
+   */
+  archiveMilestone(id: string, revision: number, archived: boolean): number {
+    return this.conn.transaction(() => {
+      if (archived) {
+        const busy = this.conn.prepare(MILESTONE_IN_FLIGHT).get(id) as { title: string; slices: number; releases: number } | undefined;
+        if (busy && (busy.slices > 0 || busy.releases > 0)) {
+          throw new Error(`Milestone "${busy.title}" has ${busy.slices} queued or active slices and ${busy.releases} open releases: only a milestone with no work in flight can be archived`);
+        }
+      }
+      const next = this.bump('milestones', id, revision, [['archived_at', archived ? this.now() : null]]).revision;
       this.conn.changed('milestones', id);
       return next;
     });
