@@ -1,6 +1,6 @@
 // OS containment: the wrapper line, strict budget checks, concurrency hints, the escape hatch and the delegated cgroup.
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { getPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { allowedCpus, Cgroup, checkBudget, concurrencyHints, contain, cpuListOf, parseCpuSet, systemBinary, type ResourceBudget } from './containment';
@@ -205,7 +205,8 @@ test.skipIf(!realLinux)('a real command runs pinned, niced and hinted, without a
   });
   expect(result.passed).toBe(true);
   expect(result.output).toMatch(new RegExp(`Cpus_allowed_list:\\s+${cpu}\\n`));
-  expect(result.output).toMatch(/^7$/m);
+  // `nice -n 7` is relative to this process's niceness (5 under a live 'test' lease), capped at 19.
+  expect(result.output).toMatch(new RegExp(`^${Math.min(19, getPriority() + 7)}$`, 'm'));
   expect(result.output).toContain('workers=1');
   expect(result.telemetry).toMatchObject({ leaseWaitMs: 12, cpuBudget: 1 });
 });
