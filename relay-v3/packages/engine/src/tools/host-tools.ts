@@ -55,8 +55,6 @@ const HOST_SETTINGS: Readonly<Record<string, (value: string) => SettingsChanges>
 /** Every setting the project keeps in `project_settings`. */
 const PROJECT_SETTINGS = new Set(['check_command', 'release_by_itself', 'merge_pull_requests', ...Object.keys(PROJECT_COLUMNS)]);
 const NOTIFY_EVENT = /^notifyEvents\.(\w+)$/;
-/** What `agent_save` takes that a v3 agent does not have: it runs on its workflow step's model, so it has no tier or effort. */
-const NOT_AGENT_FIELDS = ['description', 'icon', 'effort', 'tier', 'handoffs', 'maxRounds', 'default'] as const;
 
 function text(args: Args, key: string): string {
   const value = args[key];
@@ -87,15 +85,15 @@ function defined<T extends Record<string, unknown>>(fields: T): { [K in keyof T]
 
 /** What `agent_save` saves: `existing` (null for a new agent) with what `args` change, under `saveAs`. */
 function agentSave(args: Args, name: string, existing: Agent | undefined, saveAs: string): AgentSave {
-  const unknown = NOT_AGENT_FIELDS.filter((field) => args[field] !== undefined);
-  if (unknown.length > 0) throw new Error(`An agent has no ${unknown.join(', ')}: it has instructions and knowledge`);
   if (args.new === true && existing) throw new Error(`There is already an agent ${name}`);
   if (args.new !== true && !existing) throw new Error(`No agent ${name} (pass new: true to add one)`);
   const instructions = (args.instructions as string | undefined) ?? existing?.instructions;
   if (instructions === undefined) throw new Error('a new agent needs its instructions');
+  // Whether an agent is custom is the host's to keep, so it is not sent back.
+  const kept = existing && { role: existing.role, tools: existing.tools, knowledgePacks: existing.knowledgePacks };
   return {
-    ...existing, name: saveAs, instructions,
-    ...defined({ knowledgePacks: args.knowledge as string[] | undefined }),
+    ...kept, name: saveAs, instructions,
+    ...defined({ role: args.role as string | undefined, knowledgePacks: args.knowledge as string[] | undefined }),
   };
 }
 

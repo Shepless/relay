@@ -114,7 +114,7 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     { type: 'quota.carryOn', subscriptionId: 'claude-work' },
     { type: 'quota.carryOn' },
     { type: 'snapshot.workflows', workflows: [{ ...feature, id: 'w1' }], catalog: [{ runner: 'agy', model: 'gemini', available: false }] },
-    { type: 'snapshot.agents', agents: [{ name: 'Coder', role: 'coder', instructions: 'Build it.', tools: ['ask'], knowledgePacks: [] }] },
+    { type: 'snapshot.agents', agents: [{ name: 'Coder', role: 'coder', instructions: 'Build it.', tools: ['ask'], knowledgePacks: [], custom: false }] },
     { type: 'lease.grant', requestId: 'r1', leaseId: 'l1' },
     { type: 'lease.deny', requestId: 'r2', reason: 'memory' },
     { type: 'lease.deny', requestId: 'r3', reason: 'expired' },

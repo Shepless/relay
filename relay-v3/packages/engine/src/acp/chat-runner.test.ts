@@ -215,7 +215,7 @@ test('an agent chat reuses its live runner across turns and ACP permissions auto
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
   const turn = async (agents: { instructions: string }[]): Promise<void> => {
-    const defined = agents.map(({ instructions }) => ({ name: 'Coder', role: 'coder', instructions, tools: [], knowledgePacks: [] }));
+    const defined = agents.map(({ instructions }) => ({ name: 'Coder', role: 'coder', instructions, tools: [], knowledgePacks: [], custom: false }));
     await engine.session.receive({ type: 'snapshot.agents', agents: defined });
     await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Edit plan.ts' });
     await engine.runner.sent(sessionId as SessionId);

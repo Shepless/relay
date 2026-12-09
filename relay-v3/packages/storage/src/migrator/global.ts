@@ -4,7 +4,6 @@ import { launchConfigProblems, RPC_CATALOG, type LaunchConfig } from '@relay-v3/
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { DEFAULT_AGENTS } from '../global/default-agents';
 import { openGlobalStore, type GlobalStore } from '../global/store';
 import { builtInSubscription, type QuotaWindowInput, type SubscriptionInput } from '../global/subscriptions';
 import { groupBy } from '../group-by';
@@ -96,12 +95,14 @@ function saveAgent(store: GlobalStore, { meta, instructions }: AgentFile, report
   }
   const stripped = ROUTING_KEYS.filter((key) => key in meta);
   if (stripped.length > 0) report.strippedAgentKeys[name] = stripped;
-  const role = listOf(meta['description'])[0] || name;
+  // A role is the slug workflow steps find their worker by; v2's `description` is prose and never one.
+  const shipped = store.agents.defaultFor(name);
+  const role = shipped?.role ?? (listOf(meta['role'])[0]?.trim() || slugOf(name) || name);
   store.agents.save({
     name, role, instructions,
     tools: listOf(meta['tools']),
     knowledgePacks: listOf(meta['knowledge']),
-    custom: !Object.hasOwn(DEFAULT_AGENTS, name),
+    custom: shipped === undefined,
   });
 }
 
@@ -124,7 +125,7 @@ const V2_DEFAULT_TOOLS: Readonly<Record<string, LaunchConfig>> = {
 
 const MAX_ID = 64;
 
-/** A v2 tool's display name as a runner slug: lower-cased, every other character a dash, at most 64 long. */
+/** A v2 display name (a tool's or a custom agent's) as a slug: lower-cased, every other character a dash, at most 64 long. */
 const slugOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|-+$/g, '').slice(0, MAX_ID);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);

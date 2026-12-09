@@ -26,6 +26,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 5, name: 'lead_readonly_workspace' },
     { version: 6, name: 'verdict_carries_findings' },
     { version: 7, name: 'drop_agent_read_only' },
+    { version: 8, name: 'repair_builtin_agent_roles' },
   ]);
   // a fresh host seeds the built-ins with no retired read_only column
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -156,7 +157,7 @@ test('007 rebuilds agents without read_only while preserving all existing rows a
     ('Coder', 'coder', 'Build.', 0, '["read"]', '["arch"]', 0, 10),
     ('Helper', 'helper', 'Help.', 1, '[]', '[]', 1, 20)`);
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 7))).toBe(1);
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
   expect(db.prepare('SELECT name, role, instructions, tools_json, knowledge_packs_json, custom, updated_at FROM agents ORDER BY name').all()).toEqual([
     { name: 'Coder', role: 'coder', instructions: 'Build.', tools_json: '["read"]', knowledge_packs_json: '["arch"]', custom: 0, updated_at: 10 },
@@ -164,4 +165,22 @@ test('007 rebuilds agents without read_only while preserving all existing rows a
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('008 puts each built-in agent back on its shipped role slug, keeping its text and leaving custom agents alone', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 7));
+  db.exec(`INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES
+    ('Coder', 'Builds features', 'My Coder.', 0, 10), ('UIDesigner', 'Designs screens', 'Design.', 0, 10),
+    ('Lead', 'lead', 'Plan.', 0, 10), ('Auditor', 'Audits data flows', 'Audit.', 1, 10)`);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(db.prepare('SELECT name, role, instructions, updated_at FROM agents ORDER BY name').all()).toEqual([
+    { name: 'Auditor', role: 'Audits data flows', instructions: 'Audit.', updated_at: 10 },
+    { name: 'Coder', role: DEFAULT_AGENTS.Coder!.role, instructions: 'My Coder.', updated_at: 10 },
+    { name: 'Lead', role: 'lead', instructions: 'Plan.', updated_at: 10 },
+    { name: 'UIDesigner', role: DEFAULT_AGENTS.UIDesigner!.role, instructions: 'Design.', updated_at: 10 },
+  ]);
+  // the frozen slugs are exactly what a fresh host seeds
+  const migration = GLOBAL_MIGRATIONS[7]!.sql;
+  for (const { name, role } of Object.values(DEFAULT_AGENTS)) expect(migration).toContain(`('${name}', '${role}')`);
 });

@@ -34,11 +34,7 @@ export function pushQuota(store: GlobalStore, engines: ActiveEngines): void {
 /** Pushes every active engine the host's agent definitions, read once however many engines run. */
 export function pushAgents(store: GlobalStore, engines: ActiveEngines): void {
   if (engines.active().length === 0) return;
-  // TODO(storage): one `Agents.all()` query replaces list + read once the storage lane allows it
-  const agents = store.agents.list().flatMap(({ name }) => {
-    const agent = store.agents.read(name);
-    return agent ? [{ name, role: agent.role, instructions: agent.instructions, tools: agent.tools, knowledgePacks: agent.knowledgePacks }] : [];
-  });
+  const agents = store.agents.all();
   pushTo(engines, undefined, () => ({ type: 'snapshot.agents', agents }));
 }
 

@@ -23,6 +23,25 @@ const UPSERT = `${INSERT} ON CONFLICT (name) DO UPDATE SET role = excluded.role,
   tools_json = excluded.tools_json, knowledge_packs_json = excluded.knowledge_packs_json,
   custom = excluded.custom, updated_at = excluded.updated_at`;
 const INSERT_MISSING = `${INSERT} ON CONFLICT (name) DO NOTHING`;
+const COLUMNS = 'name, role, instructions, tools_json, knowledge_packs_json, custom';
+// The agent named the same ignoring case (by the `lower(name)` index), the exactly named one first.
+const SAME_NAME_ANY_CASE = 'SELECT name FROM agents WHERE lower(name) = lower(?) ORDER BY name = ? DESC LIMIT 1';
+
+const agentOf = (row: AgentRow): Agent => ({
+  name: row.name,
+  role: row.role,
+  instructions: row.instructions,
+  tools: JSON.parse(row.tools_json) as string[],
+  knowledgePacks: JSON.parse(row.knowledge_packs_json) as string[],
+  custom: row.custom === 1,
+});
+
+/** `value` without its surrounding spaces; refused when nothing is left. */
+function trimmed(field: 'name' | 'role', value: string): string {
+  const kept = value.trim();
+  if (kept === '') throw new Error(`An agent's ${field} cannot be blank`);
+  return kept;
+}
 
 /** The `agents` table: global agent definitions, keyed by name. */
 export class Agents {
@@ -41,24 +60,26 @@ export class Agents {
   }
 
   read(name: string): Agent | undefined {
-    const row = this.conn
-      .prepare('SELECT name, role, instructions, tools_json, knowledge_packs_json, custom FROM agents WHERE name = ?')
-      .get(name) as AgentRow | undefined;
-    return (
-      row && {
-        name: row.name,
-        role: row.role,
-        instructions: row.instructions,
-        tools: JSON.parse(row.tools_json) as string[],
-        knowledgePacks: JSON.parse(row.knowledge_packs_json) as string[],
-        custom: row.custom === 1,
-      }
-    );
+    const row = this.conn.prepare(`SELECT ${COLUMNS} FROM agents WHERE name = ?`).get(name) as AgentRow | undefined;
+    return row && agentOf(row);
   }
 
-  /** Creates the agent or replaces its definition. */
+  /** Every agent in full by name, in one query: what engines are pushed. */
+  all(): Agent[] {
+    return (this.conn.prepare(`SELECT ${COLUMNS} FROM agents ORDER BY name`).all() as unknown as AgentRow[]).map(agentOf);
+  }
+
+  /**
+   * Creates the agent or replaces its definition, with its name and role trimmed. Refuses a blank name or role, and a
+   * new agent whose name differs from one already there only in case.
+   */
   save(agent: Agent): void {
-    this.conn.transaction(() => this.write(UPSERT, agent));
+    const saved = { ...agent, name: trimmed('name', agent.name), role: trimmed('role', agent.role) };
+    this.conn.transaction(() => {
+      const found = this.conn.prepare(SAME_NAME_ANY_CASE).get(saved.name, saved.name) as { name: string } | undefined;
+      if (found && found.name !== saved.name) throw new Error(`There is already an agent ${found.name}`);
+      this.write(UPSERT, saved);
+    });
   }
 
   /** Adds each built-in agent the host does not have yet, in one transaction; never touches one it has. Returns how many it added. */

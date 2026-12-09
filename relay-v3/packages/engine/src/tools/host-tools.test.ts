@@ -37,7 +37,7 @@ const subscription = (id: string, efforts: string[]) => ({
   id, options: [{ id: 'effort', category: 'thought_level', label: 'Effort', current: null, values: efforts.map((effort) => ({ id: effort, label: effort })) }],
 });
 const SUBSCRIPTIONS = [subscription('claude', ['low', 'medium', 'high', 'xhigh', 'max']), subscription('agy', ['low', 'high'])];
-const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: ['v3'] };
+const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: ['v3'], custom: false };
 /** The host's agents. */
 const AGENTS = [CODER, { ...CODER, name: 'Reviewer' }, { ...CODER, name: 'Fixer', role: 'mender' }, { ...CODER, name: 'Researcher', role: 'researcher' }];
 
@@ -119,8 +119,8 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['project_setting_set', { setting: 'notifyEvents.failures', value: 'off' }, [
       { name: 'global.settings.set', input: { changes: { notifyEvents: { failures: false } } } },
     ]],
-    ['agent_save', { name: 'Coder', renameTo: 'Builder', knowledge: ['web'] }, [
-      { name: 'global.agents.change', input: { op: 'save', ...CODER, name: 'Builder', knowledgePacks: ['web'] } },
+    ['agent_save', { name: 'Coder', renameTo: 'Builder', role: 'builder', knowledge: ['web'] }, [
+      { name: 'global.agents.change', input: { op: 'save', name: 'Builder', role: 'builder', instructions: 'Code.', tools: [], knowledgePacks: ['web'] } },
       { name: 'global.agents.change', input: { op: 'remove', name: 'Coder' } },
     ]],
     ['workflow_save', { workflow: QUICK, projectScoped: true }, [

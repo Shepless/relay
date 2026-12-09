@@ -184,17 +184,19 @@ test('agent changes push snapshot.agents to active engines only; reset restores 
   const { store, engines, rpc } = plane(['p-a']);
   const shipped = await rpc['global.agents.read']({ name: 'Reviewer' });
 
-  await rpc['global.agents.change']({ op: 'save', name: 'Scout', instructions: 'Look around.' });
-  await rpc['global.agents.change']({ op: 'save', name: 'Reviewer', instructions: 'Wave it through.' });
+  await rpc['global.agents.change']({ op: 'save', name: ' Scout ', role: ' scout ', instructions: 'Look around.' });
+  await rpc['global.agents.change']({ op: 'save', name: 'Reviewer ', instructions: 'Wave it through.' });
+  await expect(rpc['global.agents.change']({ op: 'save', name: 'scout', instructions: 'x' })).rejects.toThrow('There is already an agent Scout');
   await rpc['global.agents.change']({ op: 'reset', name: 'Reviewer' });
   await expect(rpc['global.agents.change']({ op: 'reset', name: 'Scout' })).rejects.toThrow('cannot be reset');
 
   await expect(rpc['global.agents.read']({ name: 'Reviewer' })).resolves.toEqual(shipped);
-  await expect(rpc['global.agents.read']({ name: 'Scout' })).resolves.toMatchObject({ instructions: 'Look around.' });
+  // a name and role are stored trimmed, so a padded built-in name changes the built-in rather than adding an agent
+  await expect(rpc['global.agents.read']({ name: 'Scout' })).resolves.toMatchObject({ role: 'scout', instructions: 'Look around.', custom: true });
   expect(engines.sent.map(([projectId, message]) => [projectId, serverToEngine.parse(message).type])).toEqual(Array(3).fill(['p-a', 'snapshot.agents']));
   const last = serverToEngine.parse(engines.sent.at(-1)![1]);
   expect(last.type === 'snapshot.agents' && last.agents.map(({ name }) => name)).toEqual(store.agents.list().map(({ name }) => name));
-  expect(last.type === 'snapshot.agents' && last.agents.find(({ name }) => name === 'Reviewer')?.instructions).toBe(shipped.instructions);
+  expect(last.type === 'snapshot.agents' && last.agents.find(({ name }) => name === 'Reviewer')).toEqual(shipped);
 });
 
 test('the first successful probe fills every empty built-in model step, never one the owner filled', async () => {

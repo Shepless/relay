@@ -257,8 +257,7 @@ export const TOOL_SCHEMAS = {
   // Agents and chats
   agent_read: tool('Every agent (name and role), or one agent in full.', {}, { name: str('The agent to read in full.') }),
   agent_save: tool('Add an agent, or change one.', { name: str() }, {
-    new: bool(), renameTo: str(), instructions: str(), description: str(), icon: str(), effort: str(),
-    tier: str(), handoffs: texts, knowledge: texts, maxRounds: int(), default: bool(),
+    new: bool(), renameTo: str(), role: str('The slug workflow steps find this agent by.'), instructions: str(), knowledge: texts,
   }),
   agent_remove: tool('Ask the owner to remove agents.', { agents: texts }),
   agent_reset: tool('Ask the owner to reset an agent to its default.', { name: str() }),

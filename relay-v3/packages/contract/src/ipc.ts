@@ -1,6 +1,6 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 import { agentBehavior, count, modelAvailability, name, pressureLevel, runId, sessionId, workflowSchema } from './rpc/common';
-import { array, discriminated, literal, nullable, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
 
@@ -182,7 +182,7 @@ export const serverToEngine = discriminated(
   object({ type: literal('quota.carryOn'), subscriptionId: optional(name) }),
   /** The project's effective workflows (its overrides over the host's), with the host's model catalog for preflight. */
   object({ type: literal('snapshot.workflows'), workflows: array(workflowSchema), catalog: array(modelAvailability) }),
-  object({ type: literal('snapshot.agents'), agents: array(object({ name, ...agentBehavior })) }),
+  object({ type: literal('snapshot.agents'), agents: array(object({ name, ...agentBehavior, custom: boolean() })) }),
   /** `resourceBudget`: what the job may use, when the server's governor sized it. */
   object({ type: literal('lease.grant'), requestId: name, leaseId: name, resourceBudget: optional(resourceBudget) }),
   /**

@@ -49,7 +49,7 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
     conn, blobs, bridge, projectId: 'p1', repoDir: join(dir, 'repo'), knowledgeDir: join(dir, 'knowledge'), now,
     pipeline: { 'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide') },
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${++segment}`, 'question', update), true),
-    snapshots: () => ({ workflows: null, quota: null, config: null, agents: [{ name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [] }] }),
+    snapshots: () => ({ workflows: null, quota: null, config: null, agents: [{ name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [], custom: false }] }),
   };
   /** The owner's next message: `answers` by each question's wording, as their card sends them. */
   const answer = (answers: Record<string, string>): void => {

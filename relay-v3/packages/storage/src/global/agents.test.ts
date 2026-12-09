@@ -3,8 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { GLOBAL_MIGRATIONS, migrate, openGlobalStore } from '../index';
-import { migratedGlobalDb, plainConnection } from './fixture';
+import { openGlobalStore } from '../index';
 
 const BUILT_IN = ['Architect', 'Coder', 'Lead', 'Researcher', 'Reviewer', 'Security', 'UIDesigner', 'Writer'];
 /** The engine's own estimate of a prompt's tokens (`knowledge/prompt.ts`). */
@@ -29,6 +28,18 @@ test('every host opens with the 8 built-in agents, each within budget and naming
     }
   }
   expect(store.agents.read('Lead')!.instructions).toContain('never create or edit `.claude/`');
+});
+
+test('every checking or researching built-in ends on how to report, and UIDesigner saves its mock-up as save_design takes it', () => {
+  const { store } = openGlobalStore(':memory:');
+  const text = (name: string): string => store.agents.read(name)!.instructions;
+
+  for (const name of ['Architect', 'Researcher', 'Reviewer', 'Security', 'UIDesigner', 'Writer']) {
+    expect(text(name), name).toMatch(/End the way your task says\.[\s\S]*report_done[\s\S]*even when you could not do it\.$/);
+  }
+  expect(text('UIDesigner')).toContain('save_design { title, html }');
+  expect(text('UIDesigner')).toContain('shadcn/ui');
+  expect(text('Lead')).toContain("anything the owner can do in Relay's screens, you can do with a Relay tool");
 });
 
 test('Lead charts data natively, keeps mermaid for diagrams and themes HTML previews with Relay variables', () => {
@@ -76,20 +87,16 @@ test('a built-in agent resets to its shipped definition; a custom agent has none
   expect(store.agents.defaultFor('constructor')).toBeUndefined();
 });
 
-test('007 carries a 006 global.db over: agents drops read_only and its CHECK while preserving every row and column', () => {
-  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 6));
-  db.exec(`INSERT INTO agents (name, role, instructions, read_only, tools_json, knowledge_packs_json, custom, updated_at) VALUES
-    ('Lead', 'lead', 'Coordinate.', 1, '[]', '["v3"]', 0, 10),
-    ('Scout', 'scout', 'Explore.', 0, '["ask"]', '[]', 1, 20)`);
+test('an agent is saved with its name and role trimmed; a blank one, or a new name differing only in case, is refused', () => {
+  const { store } = openGlobalStore(':memory:');
+  const scout = { name: ' Scout ', role: ' scout\t', instructions: 'Look around.', tools: [], knowledgePacks: [], custom: true };
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
-  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
-  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-  const columns = (db.prepare("SELECT name FROM pragma_table_info('agents')").all() as { name: string }[]).map((c) => c.name);
-  expect(columns).not.toContain('read_only');
-  expect(db.prepare('SELECT name, role, instructions, tools_json, knowledge_packs_json, custom, updated_at FROM agents ORDER BY name').all()).toEqual([
-    { name: 'Lead', role: 'lead', instructions: 'Coordinate.', tools_json: '[]', knowledge_packs_json: '["v3"]', custom: 0, updated_at: 10 },
-    { name: 'Scout', role: 'scout', instructions: 'Explore.', tools_json: '["ask"]', knowledge_packs_json: '[]', custom: 1, updated_at: 20 },
-  ]);
-  db.close();
+  store.agents.save(scout);
+  store.agents.save({ ...scout, name: 'Scout', instructions: 'Look further.' }); // the same agent changes
+
+  expect(store.agents.read('Scout')).toMatchObject({ name: 'Scout', role: 'scout', instructions: 'Look further.' });
+  expect(() => store.agents.save({ ...scout, name: '  ' })).toThrow("An agent's name cannot be blank");
+  expect(() => store.agents.save({ ...scout, role: '\n' })).toThrow("An agent's role cannot be blank");
+  expect(() => store.agents.save({ ...scout, name: 'CODER' })).toThrow('There is already an agent Coder');
+  expect(store.agents.all().map(({ name }) => name)).toEqual(store.agents.list().map(({ name }) => name));
 });

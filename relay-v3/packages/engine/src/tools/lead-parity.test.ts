@@ -86,7 +86,7 @@ const [S1, S2] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-80
 const LEAD = '00000000-0000-4000-8000-00000000000f';
 const WORKER = '00000000-0000-4000-8000-00000000000e';
 const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
-const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [] };
+const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [], custom: false };
 const SLOT = { runner: 'claude', model: 'opus' } as const;
 /** The project's effective Feature workflow as the host pushes it, its knowledge step given the model a refresh runs on. */
 const FEATURE: Workflow = {

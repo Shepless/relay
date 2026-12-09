@@ -50,7 +50,11 @@ test('look-only tools declare readOnlyHint: true, and access goes by registry an
   }
   for (const name of ['slice_save', 'save_design', 'write_report']) expect(authorizeTool(name, lead), name).toMatchObject({ ok: true, tool: TOOL_REGISTRY[name] });
   for (const name of ['verdict', 'report_done', 'tests_run', 'preview_exec']) expect(authorizeTool(name, worker), name).toMatchObject({ ok: true });
-  expect(validateToolArgs('agent_save', { name: 'Coder', access: 'read-only' })).toBe('access: unknown field');
+  // v2's retired agent fields are unknown; role is how an agent is found by workflow steps
+  for (const field of ['access', 'default', 'description', 'effort', 'handoffs', 'icon', 'maxRounds', 'tier']) {
+    expect(validateToolArgs('agent_save', { name: 'Coder', [field]: 'x' }), field).toBe(`${field}: unknown field`);
+  }
+  expect(validateToolArgs('agent_save', { name: 'Coder', role: 'coder' })).toBeNull();
   expect(validateToolArgs('project_setting_set', { setting: 'theme', value: 'carbon', agent: 'Coder' })).toBe('agent: unknown field');
 });
 

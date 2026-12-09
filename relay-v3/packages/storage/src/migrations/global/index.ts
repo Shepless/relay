@@ -6,6 +6,7 @@ import subscriptions from './004_subscriptions';
 import leadReadonlyWorkspace from './005_lead_readonly_workspace';
 import verdictCarriesFindings from './006_verdict_carries_findings';
 import dropAgentReadOnly from './007_drop_agent_read_only';
+import repairBuiltinAgentRoles from './008_repair_builtin_agent_roles';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -16,4 +17,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 5, name: 'lead_readonly_workspace', sql: leadReadonlyWorkspace },
   { version: 6, name: 'verdict_carries_findings', sql: verdictCarriesFindings },
   { version: 7, name: 'drop_agent_read_only', sql: dropAgentReadOnly },
+  { version: 8, name: 'repair_builtin_agent_roles', sql: repairBuiltinAgentRoles },
 ];

@@ -219,10 +219,12 @@ function agentHandlers({ store, engines }: ControlPlane) {
       return agent;
     },
     'global.agents.change': async (input: RpcInput<'global.agents.change'>) => {
-      const stored = store.agents.read(input.name);
-      if (input.op === 'save') store.agents.save(agentToSave(input, stored));
-      else if (input.op === 'remove') removeAgent(store, input.name, stored);
-      else resetAgent(store, input.name);
+      // An agent is saved under its trimmed name, so it is found, removed and reset by that name too.
+      const name = input.name.trim();
+      const stored = store.agents.read(name);
+      if (input.op === 'save') store.agents.save(agentToSave({ ...input, name }, stored));
+      else if (input.op === 'remove') removeAgent(store, name, stored);
+      else resetAgent(store, name);
       pushAgents(store, engines);
       return DONE;
     },
