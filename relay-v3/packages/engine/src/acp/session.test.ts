@@ -481,28 +481,35 @@ test('no plan reaches the spawn when no sandbox is detected or the host is on th
   }
 });
 
-test.runIf(typeof process.getgid === 'function')('Option B: a builder in a worktree under AGENT_WORK_ROOT runs as relay-agent with its own home and a shared token file; anywhere else it does not', async () => {
+test.runIf(typeof process.getgid === 'function')('Option B: a builder in a worktree under AGENT_WORK_ROOT runs as relay-agent with its own home and a shared token file; anywhere else it stays on Relay\'s UID under builder Landlock', async () => {
   const fullHost = LANDLOCK_HOST({ status: { mode: 'os-full', landlockAbi: 4, unrestrictedExecute: true, reasons: [] }, optionB: true });
   const runtimeRoot = join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'shared');
   const inWork = await sandboxedTurn(() => fullHost, false, { looksOnly: false, cwd: `${AGENT_WORK_ROOT}/p/build/1`, runtimeRoot });
   const [, , , env, , plan] = inWork.spawned[0] as [string, string[], string, Record<string, string>, unknown, SandboxPlan];
-  expect(plan).toEqual({ helper: '/usr/local/bin/relay-sandbox', config: null, optionB: true, agentGid: process.getgid!() });
+  expect(plan).toMatchObject({
+    helper: '/usr/local/bin/relay-sandbox', optionB: true, agentGid: process.getgid!(),
+    config: { readOnly: expect.arrayContaining(['/']), readWrite: expect.arrayContaining([`${AGENT_WORK_ROOT}/p/build/1`, dirname(env.TMPDIR!), '/dev/null']) },
+  });
+  expect(plan.config!.tcpConnect).toBeUndefined();
   expect(env.HOME).toBe(AGENT_HOME);
   // Claude gets a session config it can write, copied in as relay-agent (`agentFiles`)
   expect(dirname(env.CLAUDE_CONFIG_DIR!)).toBe(dirname(env.TMPDIR!));
   // the bridge trusts a shared token file only when owned by the engine's own UID
   expect(inWork.mcpEnv).toEqual(expect.arrayContaining([{ name: TOOL_TOKEN_SHARED_VAR, value: String(process.getuid!()) }]));
 
+  const landlockOnly = (cwd: string) => ({ helper: '/usr/local/bin/relay-sandbox', optionB: false, config: { readOnly: expect.arrayContaining(['/']), readWrite: expect.arrayContaining([cwd, '/dev/null']) } });
   const elsewhere = await sandboxedTurn(() => fullHost, false, { looksOnly: false, cwd: '/home/relay/project' });
-  expect(elsewhere.spawned[0]?.[5]).toBeNull();
+  expect(elsewhere.spawned[0]![5]).toMatchObject(landlockOnly('/home/relay/project'));
+  expect((elsewhere.spawned[0]![5] as SandboxPlan).agentGid).toBeUndefined();
   expect((elsewhere.mcpEnv as { name: string }[]).map(({ name }) => name)).not.toContain(TOOL_TOKEN_SHARED_VAR);
-  // not opted in: Relay's own UID, whatever the folder
+  // not opted in: Relay's own UID under builder Landlock, whatever the folder
   const notOptedIn = await sandboxedTurn(() => ({ ...fullHost, optionB: false }), false, { looksOnly: false, cwd: `${AGENT_WORK_ROOT}/p/build/1` });
-  expect(notOptedIn.spawned[0]?.[5]).toBeNull();
-  // relay-agent's group unknown: no Option B at all, so no handed-over folder, no agent HOME, no shared token
+  expect(notOptedIn.spawned[0]![5]).toMatchObject(landlockOnly(`${AGENT_WORK_ROOT}/p/build/1`));
+  // relay-agent's group unknown: no Option B at all, so no handed-over folder, no agent HOME, no shared token (still Landlock-confined)
   const noGid = await sandboxedTurn(() => ({ ...fullHost, agentGid: null }), false, { looksOnly: false, cwd: `${AGENT_WORK_ROOT}/p/build/1` });
-  const [, , , noGidEnv, , noGidPlan] = noGid.spawned[0] as [string, string[], string, Record<string, string>, unknown, SandboxPlan | null];
-  expect(noGidPlan).toBeNull();
+  const [, , , noGidEnv, , noGidPlan] = noGid.spawned[0] as [string, string[], string, Record<string, string>, unknown, SandboxPlan];
+  expect(noGidPlan).toMatchObject(landlockOnly(`${AGENT_WORK_ROOT}/p/build/1`));
+  expect(noGidPlan.agentGid).toBeUndefined();
   expect(noGidEnv.HOME).not.toBe(AGENT_HOME);
   expect((noGid.mcpEnv as { name: string }[]).map(({ name }) => name)).not.toContain(TOOL_TOKEN_SHARED_VAR);
 });
