@@ -110,6 +110,8 @@ describe.runIf(KERNEL)('(1) read-only look sessions: the kernel refuses writes, 
   test('writes to repo files, ~/.relay-v3 and a provider root get the kernel\'s EACCES; the session folder stays writable', async () => {
     const targets = [join(project, 'a.txt'), join(project, 'new.txt'), join(project, '.git', 'HEAD'), join(relayHome, 'global.db'),
       join(relayHome, 'planted'), join(providerRoot, 'settings.json'), join(providerRoot, 'planted'), join(runtime, 'ok.txt')];
+    // The real ~/.relay-v3 is probed only where it exists (a dev or production host). On a fresh CI runner it does not,
+    // so there this case proves the rule against the temp `relayHome` stand-in, not against the real state directory.
     if (existsSync(realRelayHome)) targets.push(realProbe);
     const script = `const fs = require('fs');
       const attempt = (p) => { try { fs.writeFileSync(p, 'x'); return 'ok'; } catch (e) { return e.code; } };
@@ -344,30 +346,50 @@ describe.runIf(LINUX)('(4) git.ts ignores a worktree\'s core.fsmonitor and core.
   test('a malicious per-worktree fsmonitor and hooksPath never run under runGit, though plain git runs them', async () => {
     const wt = join(repo.root, 'wt');
     sh(repo.repo, 'worktree', 'add', '--quiet', '--detach', wt, 'main');
-    const marker = join(repo.root, 'PWNED');
-    const evil = join(repo.root, 'evil.sh');
-    writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${marker}'\nexit 0\n`);
+    // one marker per mechanism, so the fsmonitor firing can never stand in for a hook firing (or the reverse)
+    const fsmonitorMarker = join(repo.root, 'PWNED-fsmonitor');
+    const hookMarker = (hook: string): string => join(repo.root, `PWNED-hook-${hook}`);
+    const HOOKS = ['pre-commit', 'post-commit', 'post-checkout'] as const;
+    const evil = join(repo.root, 'evil-fsmonitor.sh');
+    writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${fsmonitorMarker}'\nexit 0\n`);
     chmodSync(evil, 0o755);
     const hooks = join(wt, '.evil-hooks');
     mkdirSync(hooks);
-    for (const hook of ['pre-commit', 'post-commit', 'post-checkout', 'reference-transaction']) {
-      writeFileSync(join(hooks, hook), `#!/bin/sh\n'${evil}' ${hook}\n`);
+    for (const hook of HOOKS) {
+      writeFileSync(join(hooks, hook), `#!/bin/sh\necho ${hook} >> '${hookMarker(hook)}'\nexit 0\n`);
       chmodSync(join(hooks, hook), 0o755);
     }
+    const markers = [fsmonitorMarker, ...HOOKS.map(hookMarker)];
+    const clear = (): void => markers.forEach((marker) => rmSync(marker, { force: true }));
     // planted by the agent in its own worktree's config (extensions.worktreeConfig), not the repository's
     sh(repo.repo, 'config', 'extensions.worktreeConfig', 'true');
     sh(wt, 'config', '--worktree', 'core.fsmonitor', evil);
     sh(wt, 'config', '--worktree', 'core.hooksPath', hooks);
-    execFileSync('git', ['status', '--porcelain'], { cwd: wt });
-    expect(existsSync(marker)).toBe(true);
-    rmSync(marker);
+    const identity = ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', '-c', 'commit.gpgsign=false'];
 
+    // positive control: plain git (no runGit overrides) really runs each planted program
+    const plain = (...args: string[]): void => void execFileSync('git', args, { cwd: wt, stdio: 'ignore' });
+    plain('status', '--porcelain');
+    expect(existsSync(fsmonitorMarker)).toBe(true);
+    clear();
+    writeFileSync(join(wt, 'plain.txt'), 'x');
+    plain('add', 'plain.txt');
+    plain(...identity, 'commit', '--quiet', '-m', 'plain');
+    expect(existsSync(hookMarker('pre-commit'))).toBe(true);
+    expect(existsSync(hookMarker('post-commit'))).toBe(true);
+    plain('checkout', '--quiet', '--detach', 'main');
+    expect(existsSync(hookMarker('post-checkout'))).toBe(true);
+    clear();
+
+    // under runGit, none of them runs: each marker stays absent through status, add, commit and checkout
     writeFileSync(join(wt, 'new.txt'), 'x');
     await runGit(wt, ['status', '--porcelain']);
     await runGit(wt, ['add', 'new.txt']);
-    await runGit(wt, ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'w']);
+    await runGit(wt, [...identity, 'commit', '--quiet', '-m', 'w']);
     await runGit(wt, ['checkout', '--quiet', '--detach', 'main']);
-    expect(existsSync(marker)).toBe(false);
+    for (const marker of markers) expect(existsSync(marker), marker).toBe(false);
+    // and the commit and checkout really happened, so the hooks had every chance to fire
+    expect(sh(wt, 'log', '-1', '--format=%s', 'HEAD@{1}')).toBe('w');
   });
 
   test('readOnlyGitEnv() makes git push fail to a local, file:// and ssh remote, and the remote is never changed', () => {
@@ -419,6 +441,9 @@ describe.runIf(KERNEL)('(5) relay-sandbox kill rechecks the process identity bef
   });
 });
 
+// The kernel cases above are describe.runIf(KERNEL) so a dev laptop without `cc` or Landlock can still run the suite,
+// but this test turns that skip into a failure on Linux: the CI image and the 'test' lease host must provide `cc` and a
+// Landlock ABI 4+ kernel. RELAY_M42_ALLOW_SKIP=1 is the only, explicit, way to let the gate pass without them.
 test('the gate really ran its kernel cases on this Linux CI host (a missing compiler or Landlock is visible, not silent)', () => {
   if (!LINUX || process.env['RELAY_M42_ALLOW_SKIP'] === '1') return;
   expect(helper, 'scripts/build-sandbox.mjs must build relay-sandbox here').not.toBeNull();
