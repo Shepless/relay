@@ -1,5 +1,4 @@
-import type { MilestoneId } from '@relay-v3/contract';
-import { History, Loader2, RefreshCw, Rocket, Timer, Zap } from 'lucide-react';
+import { History, RefreshCw, Timer, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -65,7 +64,7 @@ export function InlineCard({ icon, badge, tone = 'secondary', children, settled 
 }
 
 /** A settled outcome told quietly: a card offered earlier, or a choice that needs no success mark. */
-const pastOutcome = (text: string): ReactNode => (
+export const pastOutcome = (text: string): ReactNode => (
   <>
     <History className="text-muted-foreground" />
     <span className="text-muted-foreground">{text}</span>
@@ -131,54 +130,6 @@ interface ResolvableProps<T extends ChatCard['type']> {
   /** What the owner just chose on this card, kept by the feed so a row scrolled away and back still shows it. */
   readonly resolved: string | undefined;
   readonly onResolved: (choice: string) => void;
-}
-
-export function ReleaseCard({ card, live, resolved, onResolved, release }: ResolvableProps<'release'> & { readonly release: (milestoneId: MilestoneId) => Promise<unknown> }) {
-  const action = useCardAction();
-  const released = resolved === 'released';
-  const offered = live && !released;
-  const tone: CardTone = released ? 'success' : action.error !== null ? 'destructive' : offered ? 'highlight' : 'secondary';
-  const settled = released ? (
-    <>
-      <Rocket className="text-success" />
-      <span>Release started for {card.title}</span>
-    </>
-  ) : offered ? undefined : (
-    pastOutcome('Offered earlier in this chat.')
-  );
-  return (
-    <InlineCard
-      icon={<Rocket />}
-      {...cardHead(tone, released ? 'Released' : 'Release ready')}
-      settled={settled}
-    >
-      <span className="font-semibold">{card.title}</span>
-      <ReleaseStats stats={card.stats} />
-      {offered && (
-        <div>
-          <Button size="sm" disabled={action.pending} onClick={() => action.run(() => release(card.milestoneId), () => onResolved('released'))}>
-            {action.pending ? <Loader2 className="animate-spin" /> : <Rocket />}
-            {action.pending ? 'Releasing…' : 'Release'}
-          </Button>
-        </div>
-      )}
-      <CardError error={action.error} />
-    </InlineCard>
-  );
-}
-
-function ReleaseStats({ stats }: { readonly stats: Of<'release'>['stats'] }) {
-  if (stats.length === 0) return null;
-  return (
-    <dl className="flex flex-wrap gap-px overflow-hidden rounded-md border bg-border text-sm">
-      {stats.map((stat) => (
-        <div key={stat.label} className="flex min-w-0 grow basis-[6.5rem] flex-col gap-0.5 bg-card px-3 py-2">
-          <dt className="text-xs break-words text-muted-foreground">{stat.label}</dt>
-          <dd className="font-medium break-words">{stat.value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
 }
 
 const routeLabel = (route: ModelRoute): string => `${route.runner} · ${route.model}`;

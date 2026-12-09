@@ -12,11 +12,11 @@ import { useChatItems } from './lead-chat-state';
 
 /** Each release card drawn, by its title, and whether it was offered: what the feed redrew. */
 const releases: { readonly title: string; readonly live: boolean }[] = [];
-vi.mock('./InlineCard', async (load) => {
-  const real = await load<typeof import('./InlineCard')>();
+vi.mock('./ChatReleaseCard', async (load) => {
+  const real = await load<typeof import('./ChatReleaseCard')>();
   return {
     ...real,
-    ReleaseCard: (props: Parameters<typeof real.ReleaseCard>[0]) => (releases.push({ title: props.card.title, live: props.live }), real.ReleaseCard(props)),
+    ChatReleaseCard: (props: Parameters<typeof real.ChatReleaseCard>[0]) => (releases.push({ title: props.title, live: props.live === true }), real.ChatReleaseCard(props)),
   };
 });
 
@@ -555,6 +555,19 @@ test('when one approval of a stepped card is answered and another skipped, the s
   expect(document.body.textContent).not.toContain('1 of 2');
   await click(byText('Remove slice'));
   expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove Board?': 'Remove slice' });
+  act(() => root.unmount());
+});
+
+test('an approval the engine settled because its target changed elsewhere reads as muted history (Settled, its outcome), never as an answer or a live ask', () => {
+  const settled = (id: number, title: string, outcome: string): ChatItem => ({ ...(question(id, title, ['Remove slice', 'Cancel'], 'approval') as Extract<ChatItem, { kind: 'question' }>), state: 'settled', answer: outcome });
+  const root = render([owner(1, 'Tidy up'), settled(2, 'Remove Board?', 'Already removed')]);
+  const frame = byText('Remove Board?', '[data-slot="card"]');
+  expect(frame.querySelector('[data-slot="badge"]')?.textContent).toBe('Settled');
+  expect(frame.querySelector('[data-slot="badge"]')?.className).toContain('bg-secondary');
+  expect(frame.querySelector('[data-slot="settled"]')?.textContent).toBe('Already removed');
+  expect(frame.querySelector('[data-slot="settled"] .text-success')).toBeNull();
+  expect(frame.textContent).not.toMatch(/You chose|Needs your answer/);
+  expect(frame.querySelectorAll('button')).toHaveLength(0);
   act(() => root.unmount());
 });
 

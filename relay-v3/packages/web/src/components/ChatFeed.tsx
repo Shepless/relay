@@ -13,11 +13,12 @@ import { mentionSpans, type Mention } from './composer-trigger';
 import { groupExchanges, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
+import { ChatReleaseCard } from './ChatReleaseCard';
 import { ActivityDivider, WorkGroup } from './ChatWork';
 import { CopyButton } from './CodeBlock';
 import { useFileMeta } from './FileCard';
 import { FileViewerModal } from './FileViewerModal';
-import { HandoffCard, ReleaseCard, ReplanCard } from './InlineCard';
+import { HandoffCard, ReplanCard } from './InlineCard';
 import { LiveRoadmapCard } from './LiveRoadmapCard';
 import { ModelSwitchDivider } from './ModelSwitchDivider';
 import { ReplyFooter } from './ReplyFooter';
@@ -735,10 +736,13 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
   const answered = items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [shownAnswer(questions[index], item.answer)])).join(' · ');
   // Once the server settles the card (and updates it with an approval's execution outcome), prefer the authoritative answer over the optimistic local click hint.
   const resolved = !open && answered !== '' ? answered : (context.resolved[resolveKey] ?? (open ? undefined : answered));
+  // the engine settled every question because its target changed elsewhere: the card says how, as history
+  const settledExternally = items.every((item) => item.state === 'settled');
   return (
     <ApprovalCard
       questions={questions}
       open={open}
+      settledExternally={settledExternally}
       resolved={resolved}
       onResolved={(summary) => context.onResolve(resolveKey, summary)}
       answer={context.actions.answer}
@@ -769,7 +773,17 @@ function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: 
     case 'replan':
       return <ReplanCard card={card} />;
     case 'release':
-      return <ReleaseCard card={card} live={live} resolved={resolved} onResolved={onResolved} release={actions.release} />;
+      return (
+        <ChatReleaseCard
+          milestoneId={card.milestoneId}
+          title={card.title}
+          stats={card.stats}
+          live={live}
+          resolved={resolved}
+          onResolved={onResolved}
+          fallbackRelease={actions.release}
+        />
+      );
     case 'handoff':
       return <HandoffCard card={card} live={live} resolved={resolved} onResolved={onResolved} move={actions.move} />;
   }

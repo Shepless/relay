@@ -6,7 +6,7 @@ import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Attachments, type Upload } from './attachments';
 import type { DecisionOption } from './chat-text';
-import { CardError, cardHead, InlineCard, useCardAction } from './InlineCard';
+import { CardError, cardHead, InlineCard, pastOutcome, useCardAction } from './InlineCard';
 
 /**
  * How a question is answered: one option or a written answer (`choice`), several options and a written one (`multi`),
@@ -40,6 +40,8 @@ interface ApprovalCardProps {
   /** Sends the answers to Lead (`chat.send { kind: 'answer' }`). */
   readonly answer: (answers: Readonly<Record<string, string>>) => Promise<unknown>;
   readonly upload: Upload;
+  /** The chat settled these questions itself because their target changed elsewhere: `resolved` says how, as history, not a choice. */
+  readonly settledExternally?: boolean;
 }
 
 /** How many options a number key picks. */
@@ -54,16 +56,16 @@ const SHORTCUTS = 4;
  * opens its written answer at once; an `approval` step offers only its options. Each step has one Next (or Send)
  * button, which sends what the step shows: its ticks, written answer and files.
  */
-export function ApprovalCard({ questions, open, resolved, onResolved, answer, upload }: ApprovalCardProps) {
+export function ApprovalCard({ questions, open, resolved, onResolved, answer, upload, settledExternally = false }: ApprovalCardProps) {
   const wizard = useWizard(questions, open, answer, onResolved, upload);
   const { question, step } = wizard;
-  const decided = resolved !== undefined || open === false;
+  const decided = settledExternally || resolved !== undefined || open === false;
   const closed = decided || question === undefined;
   return (
     <InlineCard
       icon={<CircleHelp />}
-      {...(decided ? cardHead(resolved === undefined ? 'secondary' : 'success', 'Answered') : cardHead('warning', 'Needs your answer', questions.length > 1 ? `${step + 1} of ${questions.length}` : undefined))}
-      settled={closed ? <Answered summary={resolved} /> : undefined}
+      {...headOf(decided, settledExternally, resolved, questions.length > 1 ? `${step + 1} of ${questions.length}` : undefined)}
+      settled={closed ? settledExternally ? pastOutcome(resolved || 'Settled elsewhere.') : <Answered summary={resolved} /> : undefined}
     >
       {closed ? (
         questions.map((each) => (
@@ -77,6 +79,13 @@ export function ApprovalCard({ questions, open, resolved, onResolved, answer, up
       <CardError error={wizard.action.error} />
     </InlineCard>
   );
+}
+
+/** The card's head: settled elsewhere (history), answered, or still asking (with its step, for a wizard). */
+function headOf(decided: boolean, settledExternally: boolean, resolved: string | undefined, step: string | undefined) {
+  if (settledExternally) return cardHead('secondary', 'Settled');
+  if (decided) return cardHead(resolved === undefined ? 'secondary' : 'success', 'Answered');
+  return cardHead('warning', 'Needs your answer', step);
 }
 
 /** What the owner has done on one step so far, kept across Back: its ticked options, written answer and whether Other is open. */
