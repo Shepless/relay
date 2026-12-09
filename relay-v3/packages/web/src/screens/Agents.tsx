@@ -47,9 +47,9 @@ const sameList = (a: readonly string[], b: readonly string[]): boolean => {
   return a.length === b.length && a.every((each) => members.has(each));
 };
 const sameAgent = (a: AgentDraft, b: AgentDraft): boolean =>
-  a.role === b.role && a.instructions === b.instructions && a.readOnly === b.readOnly && sameList(a.knowledgePacks, b.knowledgePacks);
+  a.role === b.role && a.instructions === b.instructions && sameList(a.knowledgePacks, b.knowledgePacks);
 
-const changeOf = ({ name, role, instructions, readOnly, knowledgePacks }: AgentDraft) => ({ op: 'save' as const, name, role: role.trim(), instructions, readOnly, knowledgePacks });
+const changeOf = ({ name, role, instructions, knowledgePacks }: AgentDraft) => ({ op: 'save' as const, name, role: role.trim(), instructions, knowledgePacks });
 
 /** Which agent the screen shows: the chosen one, else the first listed; and its edit, once read, with whether it changed. */
 function derive(listed: readonly Summary[] | null, edit: Edit | null, selected: string | null) {
@@ -260,10 +260,10 @@ interface AgentRowProps {
   readonly onSelect: () => void;
 }
 
-/** One agent in the list: its icon, name, and a cue only when it is custom or read-only. */
+/** One agent in the list: its icon, name, and a cue only when it is custom. */
 function AgentRow({ agent, selected, dirty, onSelect }: AgentRowProps) {
   const Icon = BUILT_IN_ICONS.get(agent.name) ?? Bot;
-  const cue = agent.custom ? 'Custom' : agent.readOnly ? 'Read-only' : null;
+  const cue = agent.custom ? 'Custom' : null;
   return (
     <button
       type="button"

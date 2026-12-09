@@ -9,7 +9,7 @@ import { mockRunner } from '../acp/fixture';
 import { sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { Worktrees } from '../git/worktrees';
 import { subscription } from '../routing/fixture';
-import { ToolServer, type ToolCaller } from '../tools/server';
+import { ToolServer } from '../tools/server';
 import { liveAdapters } from './adapters';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { holdOf, writeMove } from './fsm';
@@ -30,7 +30,7 @@ const REVIEWER_SLOT = { runner: 'claude', model: 'gemini' } as const;
 function liveSteps(
   conn: SqlConnection, clock: ReturnType<typeof testClock>, worktrees: Worktrees, flow: Workflow,
   { server = new ToolServer({}), blobs = new BlobStore('/nonexistent/relay-blobs'), agents = [], onPrompt = () => undefined }:
-    { server?: ToolServer; blobs?: BlobStore; agents?: { name: string; role: string; instructions: string; readOnly: boolean; tools: never[]; knowledgePacks: never[] }[]; onPrompt?: (cwd: string, prompt: string) => void },
+    { server?: ToolServer; blobs?: BlobStore; agents?: { name: string; role: string; instructions: string; tools: never[]; knowledgePacks: never[] }[]; onPrompt?: (cwd: string, prompt: string) => void },
 ) {
   return liveAdapters({
     conn, blobs, worktrees, now: clock.now, recipe: () => Promise.resolve({ kind: 'none' }),
@@ -145,36 +145,32 @@ describe('workflow shapes', () => {
 });
 
 describe('live model steps', () => {
-  test('a spike may change its own isolated worktree, with a read-only agent as with an edit-capable one; without one, a read-only agent only looks', async () => {
+  test('a spike runs in its isolated worktree when usesWorktree is set, and in the project repo otherwise', async () => {
     const conn = testProject();
     const clock = testClock();
-    const server = new ToolServer({});
-    const granted: ToolCaller[] = [];
-    const grant = server.grant.bind(server);
-    server.grant = (caller) => (granted.push(caller), grant(caller));
-    const agent = (name: string, role: string, readOnly: boolean) => ({ name, role, instructions: '', readOnly, tools: [] as never[], knowledgePacks: [] as never[] });
+    const cwds: string[] = [];
+    const agent = (name: string, role: string) => ({ name, role, instructions: '', tools: [] as never[], knowledgePacks: [] as never[] });
     // Spike works in a worktree; its report step is handed to the Coder here.
     const flow = workflow('spike', {}, { report: { role: 'coder' } });
     const worktrees = { project: { repoDir: '/repo' }, buildFor: () => ({ path: '/wt' }) } as unknown as Worktrees;
-    const live = liveSteps(conn, clock, worktrees, flow, { server, agents: [agent('Researcher', 'researcher', true), agent('Coder', 'coder', false)] });
+    const live = liveSteps(conn, clock, worktrees, flow, { agents: [agent('Researcher', 'researcher'), agent('Coder', 'coder')], onPrompt: (cwd) => cwds.push(cwd) });
     const runner = testRunner(conn, live.steps, clock);
     addSlice(conn, 's1');
     runner.start('s1', flow);
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+    expect(cwds).toEqual(['/wt', '/wt']);
 
-    expect(granted.map(({ readOnly }) => readOnly)).toEqual([false, false]);
-
-    // the same thinking run with no isolated worktree works in the project itself: nothing may change it
-    granted.length = 0;
+    // the same thinking run with no isolated worktree runs in the project repository itself
+    cwds.length = 0;
     const inPlace = workflow('spike', { usesWorktree: false }, { report: { role: 'coder' } });
-    const looking = liveSteps(conn, clock, worktrees, inPlace, { server, agents: [agent('Researcher', 'researcher', true), agent('Coder', 'coder', false)] });
+    const looking = liveSteps(conn, clock, worktrees, inPlace, { agents: [agent('Researcher', 'researcher'), agent('Coder', 'coder')], onPrompt: (cwd) => cwds.push(cwd) });
     const lookingRunner = testRunner(conn, looking.steps, clock);
     addSlice(conn, 's2');
     lookingRunner.start('s2', inPlace);
 
     expect(await drive(lookingRunner, clock, 's2')).toEqual({ status: 'done' });
-    expect(granted.map(({ readOnly }) => readOnly)).toEqual([true, true]);
+    expect(cwds).toEqual(['/repo', '/repo']);
   });
 });
 
@@ -309,13 +305,13 @@ describe('live delivery steps', () => {
 describe('review execution failures', () => {
   const GPT = { runner: 'codex', model: 'gpt-5' } as const;
   const GEMINI = { runner: 'agy', model: 'gemini-3-pro' } as const;
-  const abort = (route: { runner: string; model: string }, failureKind: 'no_verdict' | 'runner_error' | 'tool_blocked_blank') =>
+  const abort = (route: { runner: string; model: string }, failureKind: 'no_verdict' | 'runner_error') =>
     ({ outcome: 'failed' as const, route, summary: 'The reviewer gave no verdict', failureKind });
 
   test('switch at once to the next reviewer, marked executionFailed, never repairing or replanning working code', async () => {
     const conn = testProject();
     const clock = testClock();
-    const { adapters, calls, contexts } = scriptedAdapters({ review: [abort(GPT, 'runner_error'), abort(GEMINI, 'tool_blocked_blank'), 'approve'] });
+    const { adapters, calls, contexts } = scriptedAdapters({ review: [abort(GPT, 'runner_error'), abort(GEMINI, 'no_verdict'), 'approve'] });
     const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
@@ -331,7 +327,7 @@ describe('review execution failures', () => {
       { step: 'review', route: GPT, executionFailed: true }, { step: 'review', route: GEMINI, executionFailed: true },
     ]));
     expect(conn.prepare("SELECT failure_kind AS kind FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
-      .toEqual([{ kind: 'runner_error' }, { kind: 'tool_blocked_blank' }, { kind: null }]);
+      .toEqual([{ kind: 'runner_error' }, { kind: 'no_verdict' }, { kind: null }]);
     expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0 });
     expect(conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE kind = 'review_switch'").get()).toEqual({ n: 2 });
   });

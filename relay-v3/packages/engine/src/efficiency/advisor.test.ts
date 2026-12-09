@@ -20,7 +20,7 @@ const check = (command: string, over: Partial<CheckStat> = {}): CheckStat => ({
   peakRssMb: 512, peakProcs: 4, avgHostLoadBefore: 1, maxHostLoadPeak: 2, ...over,
 });
 const aborts = (runner: string, model: string | null, dispatches: number, aborted: number): RunnerAbort => ({
-  runner, model, dispatches, aborts: aborted, noVerdict: aborted, runnerError: 0, toolBlockedBlank: 0, abortRate: aborted / dispatches,
+  runner, model, dispatches, aborts: aborted, noVerdict: aborted, runnerError: 0, abortRate: aborted / dispatches,
 });
 
 const advise = (checkStats: CheckStat[], runnerAborts: RunnerAbort[] = []) =>

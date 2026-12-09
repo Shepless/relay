@@ -185,7 +185,7 @@ test('agent changes push snapshot.agents to active engines only; reset restores 
   const shipped = await rpc['global.agents.read']({ name: 'Reviewer' });
 
   await rpc['global.agents.change']({ op: 'save', name: 'Scout', instructions: 'Look around.' });
-  await rpc['global.agents.change']({ op: 'save', name: 'Reviewer', instructions: 'Wave it through.', readOnly: false });
+  await rpc['global.agents.change']({ op: 'save', name: 'Reviewer', instructions: 'Wave it through.' });
   await rpc['global.agents.change']({ op: 'reset', name: 'Reviewer' });
   await expect(rpc['global.agents.change']({ op: 'reset', name: 'Scout' })).rejects.toThrow('cannot be reset');
 

@@ -63,7 +63,7 @@ function renderWorkflows(workflows: readonly object[]) {
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name, value } })));
   };
   show('subscriptions', { subscriptions: [CLAUDE] });
-  show('agents', { agents: [{ name: 'Coder', role: 'coder', readOnly: false, custom: false }] });
+  show('agents', { agents: [{ name: 'Coder', role: 'coder', custom: false }] });
   show('workflows', { workflows: workflows.map(row) });
   const calls = (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input);
   const answer = async (name: string, output: object) => {
@@ -274,14 +274,4 @@ test("Lead's effort change on the workflow in view reaches the open canvas and d
     screen.showWorkflows([withEffort(next)]);
     expect([caption(), effort()]).toEqual([expect.stringContaining(next), shown]);
   }
-});
-
-test('a write-capable role in a workflow without a worktree shows a calm warning that never blocks saving', () => {
-  // Research runs without a worktree; its step given the coder role would write straight to the main checkout.
-  renderWorkflows([{ ...RESEARCH, steps: RESEARCH.steps.map((step) => ({ ...step, role: 'coder' })) }]);
-  const warning = document.querySelector<HTMLElement>('section[aria-label="Worktree warning"]');
-  expect(warning?.textContent).toContain('investigate: coder changes files, but this workflow has no worktree');
-  expect(banner('alert')).toBeNull();
-  click(byLabel('Add Test / Check'));
-  expect((byText('Save') as HTMLButtonElement).disabled).toBe(false);
 });

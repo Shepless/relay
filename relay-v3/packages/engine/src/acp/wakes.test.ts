@@ -268,7 +268,7 @@ test('a started worker is given its role, the rules and its role\'s packs, each 
   const woken: string[] = [];
   const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: async (_session, prompt) => void woken.push(prompt) }, { read: () => '' });
   const worker = heldRunner();
-  const coder = { name: 'Coder', role: 'Build', readOnly: false, instructions: 'You write code.', tools: [], knowledgePacks: [] };
+  const coder = { name: 'Coder', role: 'Build', instructions: 'You write code.', tools: [], knowledgePacks: [] };
   const coord = coordTools({
     conn, blobs: new BlobStore(join(root, 'blobs')), repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn: worker.spawn,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -276,7 +276,7 @@ test('a started worker is given its role, the rules and its role\'s packs, each 
     assemble: promptAssembler(conn, { knowledgeDir, globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
   });
   made.push({ remove: () => coord.drain() });
-  const lead: ToolCaller = { role: 'lead', readOnly: false, sessionId: 'lead', dispatchId: null };
+  const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
   type Ids = Record<'runId' | 'taskId' | 'sessionId', string>;
   const call = (name: string, args: Record<string, unknown>): Promise<Ids> => Promise.resolve(coord.handlers[name]?.(args, lead)) as Promise<Ids>;
 
@@ -483,14 +483,14 @@ test('finishWorker skips sending report mail when the coordinated run is already
   const woken: string[] = [];
   const worker = heldRunner();
   worker.state.held = true;
-  const coder = { name: 'Coder', role: 'Build', readOnly: false, instructions: 'You write code.', tools: [], knowledgePacks: [] };
+  const coder = { name: 'Coder', role: 'Build', instructions: 'You write code.', tools: [], knowledgePacks: [] };
   const coord = coordTools({
     conn, blobs: new BlobStore(join(root, 'blobs')), repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn: worker.spawn,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: null, config: null, quota: null, agents: [coder] }), onMail: (sessionId) => void woken.push(sessionId), now: () => 50,
   });
   made.push({ remove: () => coord.drain() });
-  const lead: ToolCaller = { role: 'lead', readOnly: false, sessionId: 'lead', dispatchId: null };
+  const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
   const call = (name: string, args: Record<string, unknown>) => Promise.resolve(coord.handlers[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId', string>>;
 
   const { runId } = await call('run_create', { objective: 'Close early' });

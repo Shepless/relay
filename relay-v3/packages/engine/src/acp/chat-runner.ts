@@ -73,9 +73,6 @@ const HALTED = 'This chat was stopped before it could be compacted';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
-/** Whether `chat`'s ToolServer caller is read-only: Lead always (it delegates), else as its agent is defined, unknown ones read-only. */
-const isReadOnly = (chat: ChatRoute, agents?: () => Snapshots['agents']): boolean =>
-  isLead(chat) || (agents?.()?.find(({ name }) => name.toLowerCase() === chat.agent.toLowerCase())?.readOnly ?? true);
 /** `prompt` as chat `sessionId` is sent it: a fresh Lead thread, given the host's `agents`, is first told Lead's role, assembled with the rules and packs when it can be. */
 function framed(sessionId: string, chat: ChatRoute, prompt: string, { agents, assemble }: ChatRunnerOptions): Promise<string> | string {
   if (!agents || chat.thread !== null || !isLead(chat)) return prompt;
@@ -356,9 +353,9 @@ export class ChatRunner {
     const runner = runnerLaunch(route.runner, this.options.subscriptions());
     const live = this.live.get(sessionId);
     if (typeof runner === 'string') { if (live) await this.retire(sessionId, live.acp); throw new Error(runner); }
-    const { launch, providerKey } = runner, readOnly = isReadOnly(chat, this.options.agents);
+    const { launch, providerKey } = runner;
     const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
-    const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, env, readOnly]);
+    const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, env]);
     if (live?.route === key && chat.thread !== null) return live.acp;
     const starting = new AbortController();
     this.starting.set(sessionId, starting);
@@ -368,7 +365,7 @@ export class ChatRunner {
       const acp = await AcpSession.start({
         conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, deferThreadSave, env: launch.env,
         dialect: dialectFor(providerKey), agentName: chat.agent, command: [launch.command, ...launch.args],
-        caller: { role: isLead(chat) ? 'lead' : 'chat', readOnly, sessionId, dispatchId: null },
+        caller: { role: isLead(chat) ? 'lead' : 'chat', sessionId, dispatchId: null },
       }, starting.signal);
       this.live.set(sessionId, { acp, route: key });
       void acp.exited.then(() => { if (this.live.get(sessionId)?.acp === acp) this.live.delete(sessionId); });

@@ -29,7 +29,7 @@ interface CoordToolPlaces {
   readonly worktrees: Pick<Worktrees, 'createBuild' | 'removeForRun'>;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: AcpSessionOptions['tools'];
-  /** The host's subscriptions (how a runner starts), workflows (what a worker routes over) and agents (their instructions and access). */
+  /** The host's subscriptions (how a runner starts), workflows (what a worker routes over) and agents (their instructions and roles). */
   readonly snapshots: () => Readonly<Snapshots>;
   /** Told once mail for `sessionId` is kept, so its wake is queued (`WakeScheduler.notify`). */
   readonly onMail: (sessionId: string) => void;
@@ -50,8 +50,8 @@ interface CoordTools extends LiveWorkers {
 /** One agent turn to run: whose session, for which dispatch, on what route, where, and what it is asked. */
 interface AgentTurn {
   readonly sessionId: string; readonly dispatchId: string; readonly agent: string; readonly route: StepSlotConfig;
-  readonly readOnly: boolean; readonly cwd: string; readonly prompt: string; readonly resume: string | null;
-  /** The `agent` lease's budget: a writable worker's runner is contained by it. */
+  readonly cwd: string; readonly prompt: string; readonly resume: string | null;
+  /** The `agent` lease's budget: a build worker's runner is contained by it. */
   readonly budget?: ResourceBudget | undefined;
 }
 const MAIL_PAGE = 50;
@@ -166,8 +166,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const acp = await AcpSession.start({
       conn, blobs: places.blobs, spawn: places.spawn, tools: places.tools, route: spec.route, cwd: spec.cwd, env: runner.launch.env, now,
       dialect: dialectFor(runner.providerKey), agentName: spec.agent, command: [runner.launch.command, ...runner.launch.args], resume: spec.resume,
-      ...(spec.readOnly ? {} : { budget: spec.budget }),
-      caller: { role: 'worker', readOnly: spec.readOnly, sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
+      ...(spec.budget ? { budget: spec.budget } : {}),
+      caller: { role: 'worker', sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
     }, signal);
     const kill = (): void => void acp.kill();
     signal.addEventListener('abort', kill, { once: true });
@@ -290,12 +290,11 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       for (const [table, id] of [['step_dispatches', dispatchId], ['sessions', sessionId]] as const) conn.changed(table, id);
       return { task: { ...task }, resume };
     });
-    // ToolServer access: a read-only worker still reports, asks and ticks by role.
-    const readOnly = agentNamed(agent)?.readOnly === true || task.role === 'review' || task.role === 'check';
-    const where = optionalText(args, 'worktree') ?? (readOnly ? 'current' : 'run');
+    const isLookTask = task.role === 'review' || task.role === 'check';
+    const where = optionalText(args, 'worktree') ?? (isLookTask ? 'current' : 'run');
     track(dispatchId, runId, sessionId, async (signal) => {
       const ended = await Promise.all([cwdFor(where, runId, dispatchId), promptFor(sessionId, agent, `# ${task.title}\n\n${task.spec}`)])
-        .then(([cwd, prompt]) => withLease(places.leases, 'agent', runId, ({ budget }) => runAgent({ sessionId, dispatchId, agent, route, readOnly, cwd, prompt, resume, budget }, signal), signal))
+        .then(([cwd, prompt]) => withLease(places.leases, 'agent', runId, ({ budget }) => runAgent({ sessionId, dispatchId, agent, route, cwd, prompt, resume, ...(isLookTask ? {} : { budget }) }, signal), signal))
         .catch(failure);
       const timedOut = reaped.get(dispatchId);
       const outcome = timedOut !== undefined ? 'failed' : signal.aborted ? 'stopped' : ended.ok ? 'completed' : 'failed';

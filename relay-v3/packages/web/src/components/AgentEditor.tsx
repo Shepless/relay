@@ -3,7 +3,6 @@ import { ChevronDown, ChevronLeft, Trash2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
 import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
@@ -13,13 +12,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 
 /** One global agent exactly as `global.agents.read` answers it and `global.agents.change` saves it: no model, tier or effort. */
 export type AgentDraft = RpcOutput<'global.agents.read'>;
-type Access = 'read' | 'write';
 /** The session context whose Relay tools an agent is given: Lead's own, or a worker's for every other agent. */
 type ToolContext = 'lead' | 'worker';
-
-const WORKSPACE_HINT = 'Whether the agent may edit project files and run shell commands. Relay tools are not affected.';
-const ACCESS_OPTIONS = [{ value: 'read', label: 'Read-only' }, { value: 'write', label: 'Read & Write' }] as const;
-const accessOf = (readOnly: boolean): Access => (readOnly ? 'read' : 'write');
 
 /** Adds `item` to the list, or takes it out when it is there. */
 const toggled = (list: readonly string[], item: string): string[] => (list.includes(item) ? list.filter((each) => each !== item) : [...list, item]);
@@ -48,7 +42,7 @@ interface AgentEditorProps {
   readonly onBack: () => void;
 }
 
-/** One agent's role, workspace access, Relay tools, knowledge packs and instructions, edited as a draft until Save. */
+/** One agent's role, Relay tools, knowledge packs and instructions, edited as a draft until Save. */
 export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange, onSave, onDelete, onBack }: AgentEditorProps) {
   const set = (change: Partial<AgentDraft>) => onChange({ ...draft, ...change });
   const roleId = useId();
@@ -88,20 +82,13 @@ export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange,
         </p>
       )}
       <div className="flex min-h-0 flex-1 flex-col gap-[18px] overflow-y-auto p-4">
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:gap-6">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor={roleId}>
-              <Label>Role</Label>
-            </label>
-            <Input id={roleId} value={draft.role} aria-invalid={noRole} onChange={(event) => set({ role: event.target.value })} className="font-mono md:w-[200px]" />
-            {noRole && <p className="text-xs text-destructive">Give the agent a role.</p>}
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label>Workspace access</Label>
-            <ButtonGroup label="Workspace access" options={ACCESS_OPTIONS} value={accessOf(draft.readOnly)} onChange={(access) => set({ readOnly: access === 'read' })} />
-          </div>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor={roleId}>
+            <Label>Role</Label>
+          </label>
+          <Input id={roleId} value={draft.role} aria-invalid={noRole} onChange={(event) => set({ role: event.target.value })} className="font-mono md:w-[200px]" />
+          {noRole && <p className="text-xs text-destructive">Give the agent a role.</p>}
         </div>
-        <p className="-mt-2 text-xs text-muted-foreground">{WORKSPACE_HINT}</p>
         <RelayToolsField context={draft.name === 'Lead' ? 'lead' : 'worker'} />
         <PacksField packs={packs} chosen={draft.knowledgePacks} onChange={(knowledgePacks) => set({ knowledgePacks })} />
         <InstructionsField value={draft.instructions} autoFocus={isNew} onChange={(instructions) => set({ instructions })} />
@@ -192,8 +179,8 @@ function InstructionsField({ value, autoFocus, onChange }: { readonly value: str
 
 // ── Modals ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** What the New agent modal gives: a name nothing uses yet, its role, and whether it may write. */
-export type NewAgent = Pick<AgentDraft, 'name' | 'role' | 'readOnly'>;
+/** What the New agent modal gives: a name nothing uses yet and its role. */
+export type NewAgent = Pick<AgentDraft, 'name' | 'role'>;
 
 interface NewAgentModalProps {
   readonly open: boolean;
@@ -203,10 +190,10 @@ interface NewAgentModalProps {
   readonly onCreate: (agent: NewAgent) => void;
 }
 
-/** Names a new custom agent and sets its role and access; nothing is sent until the editor saves it. */
+/** Names a new custom agent and sets its role; nothing is sent until the editor saves it. */
 export function NewAgentModal({ open, onOpenChange, taken, onCreate }: NewAgentModalProps) {
   return (
-    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title="New agent" description="A custom agent: its name, role and workspace access.">
+    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title="New agent" description="A custom agent: its name and role.">
       {open && <NewAgentForm taken={taken} onCreate={onCreate} onCancel={() => onOpenChange(false)} />}
     </Modal>
   );
@@ -215,7 +202,6 @@ export function NewAgentModal({ open, onOpenChange, taken, onCreate }: NewAgentM
 function NewAgentForm({ taken, onCreate, onCancel }: Pick<NewAgentModalProps, 'taken' | 'onCreate'> & { readonly onCancel: () => void }) {
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
-  const [access, setAccess] = useState<Access>('read');
   const [tried, setTried] = useState(false);
   const nameId = useId();
   const roleId = useId();
@@ -223,7 +209,7 @@ function NewAgentForm({ taken, onCreate, onCancel }: Pick<NewAgentModalProps, 't
   const problem = trimmed === '' ? 'Give the agent a name.' : taken.some((each) => each.toLowerCase() === trimmed.toLowerCase()) ? `An agent called ${trimmed} already exists.` : null;
   const create = () => {
     setTried(true);
-    if (problem === null) onCreate({ name: trimmed, role: role.trim() === '' ? trimmed : role.trim(), readOnly: access === 'read' });
+    if (problem === null) onCreate({ name: trimmed, role: role.trim() === '' ? trimmed : role.trim() });
   };
   const showProblem = problem !== null && (tried || trimmed !== '');
   return (
@@ -236,11 +222,6 @@ function NewAgentForm({ taken, onCreate, onCancel }: Pick<NewAgentModalProps, 't
       <div className="flex flex-col gap-1.5">
         <label htmlFor={roleId}><Label>Role</Label></label>
         <Input id={roleId} value={role} onChange={(event) => setRole(event.target.value)} className="font-mono" />
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <Label>Workspace access</Label>
-        <ButtonGroup label="Workspace access" options={ACCESS_OPTIONS} value={access} onChange={setAccess} />
-        <p className="text-xs text-muted-foreground">{WORKSPACE_HINT}</p>
       </div>
       <Separator />
       <div className="flex justify-end gap-2">

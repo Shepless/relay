@@ -16,7 +16,7 @@ const MILESTONE = '00000000-0000-4000-8000-0000000000a1';
 const SLICE = '00000000-0000-4000-8000-0000000000b1';
 const OTHER = '00000000-0000-4000-8000-0000000000b9';
 const DECISION = '00000000-0000-4000-8000-0000000000d1';
-const LEAD: ToolCaller = { role: 'lead', readOnly: false, sessionId: LEAD_CHAT, dispatchId: null };
+const LEAD: ToolCaller = { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null };
 const now = (): number => 42;
 
 const dirs: string[] = [];
@@ -49,7 +49,7 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
     conn, blobs, bridge, projectId: 'p1', repoDir: join(dir, 'repo'), knowledgeDir: join(dir, 'knowledge'), now,
     pipeline: { 'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide') },
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${++segment}`, 'question', update), true),
-    snapshots: () => ({ workflows: null, quota: null, config: null, agents: [{ name: 'Coder', role: 'coder', instructions: 'Code.', readOnly: false, tools: [], knowledgePacks: [] }] }),
+    snapshots: () => ({ workflows: null, quota: null, config: null, agents: [{ name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [] }] }),
   };
   /** The owner's next message: `answers` by each question's wording, as their card sends them. */
   const answer = (answers: Record<string, string>): void => {

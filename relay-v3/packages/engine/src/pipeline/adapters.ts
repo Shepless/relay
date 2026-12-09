@@ -364,23 +364,21 @@ function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext
   return { source, route: routed.route, launch, fallback: routed.fallback === true };
 }
 
-/** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a writable one is contained by `budget`. */
+/** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a worktree build step is contained by `budget`. */
 async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch, fallback }: Routed, budget?: ResourceBudget, conflicted?: readonly string[]): Promise<StepResult> {
   const place = await workplace(deps, context, source);
   const agent = agentFor(deps.snapshots(), context);
   const sessionId = randomUUID();
-  const writable = mayWrite(source, place, agent);
   const acp = await AcpSession.start({
     conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
     dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
-    // ToolServer access: a read-only reviewer still records its verdict through the ToolServer, which goes by role.
-    // Only a writable runner is contained by the `agent` lease's budget; a read-only one runs uncontained.
-    caller: { role: 'worker', readOnly: !writable, sessionId, dispatchId: context.dispatchId }, ...(writable && budget ? { budget } : {}),
+    // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
+    caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),
   }, context.signal);
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });
   try {
-    const builds = source.workflowKind === 'delivery' && !place.readOnly && !agent.readOnly ? place.build : undefined;
+    const builds = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
     const buildFiles = builds && !conflicted ? await repairScope(builds, context) : [];
     const ask = conflicted ? resolveTask(conflicted) : stepTask(deps.conn, context, builds !== undefined, buildFiles);
     const task = `# Slice: ${source.title}\n\n${source.plan.trim()}\n\n# Step\n\n${ask}`;
@@ -416,23 +414,19 @@ function withLastWords<T extends Pick<StepResult, 'outcome' | 'summary'>>(result
   return { ...result, summary: result.outcome === 'failed' ? `${result.summary ?? 'Failed'}. Its last words: ${said}` : result.summary ?? said };
 }
 
-/** The host's agent for the step's role, or the role itself, edit-capable with no instructions, when the host has none. */
-function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; role: string; instructions: string; readOnly: boolean } {
+/** The host's agent for the step's role, or the role itself with no instructions when the host has none. */
+function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; role: string; instructions: string } {
   const role = step.role ?? step.step_name;
   const agent = snapshots.agents?.find((candidate) => candidate.role === step.role);
-  return agent ? { ...agent, role } : { name: role, role, instructions: '', readOnly: false };
+  return agent ? { ...agent, role } : { name: role, role, instructions: '' };
 }
 
-/** Where a model step works, the build worktree it works in, and whether it is read-only. */
-async function workplace({ worktrees }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; readOnly: boolean; build?: Worktree }> {
-  if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, readOnly: true };
+/** Where a model step works, the build worktree it works in, and whether it is a build/repair step that writes in the worktree. */
+async function workplace({ worktrees }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; writable: boolean; build?: Worktree }> {
+  if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, writable: false };
   const build = worktrees.buildFor(context.runId) ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`);
-  return { cwd: build.path, readOnly: context.step.step_type === 'review' || context.step.step_name === REPLAN, build };
+  return { cwd: build.path, writable: context.step.step_type !== 'review' && context.step.step_name !== REPLAN, build };
 }
-
-/** Whether the step may change files: never for read-only steps; a read-only agent only in a thinking run's own isolated worktree (a spike). */
-const mayWrite = ({ workflowKind }: StepSource, { readOnly: stepReadOnly, build }: { readOnly: boolean; build?: Worktree }, { readOnly }: { readOnly: boolean }): boolean =>
-  !stepReadOnly && (!readOnly || (workflowKind === 'thinking' && build !== undefined));
 
 /** A delivery build or repair: refused when it changed nothing, else its work committed, so the branch tip is what it built. */
 async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, step }: StepContext, title: string): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId'>> {

@@ -25,9 +25,13 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 4, name: 'subscriptions' },
     { version: 5, name: 'lead_readonly_workspace' },
     { version: 6, name: 'verdict_carries_findings' },
+    { version: 7, name: 'drop_agent_read_only' },
   ]);
-  // a fresh host seeds the built-ins: only Coder and Writer may edit the project's files
-  expect(db.prepare('SELECT name FROM agents WHERE read_only = 0 ORDER BY name').all()).toEqual([{ name: 'Coder' }, { name: 'Writer' }]);
+  // a fresh host seeds the built-ins with no retired read_only column
+  expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
+  expect(db.prepare('SELECT name FROM agents ORDER BY name').all()).toEqual(
+    Object.keys(DEFAULT_AGENTS).sort().map((name) => ({ name })),
+  );
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
@@ -70,7 +74,7 @@ test('002 and 003 carry a 001 database over: agents keep their definitions, sett
   expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 3))).toBe(2);
   const store = storeAt(db, { now: 2 });
   expect(store.agents.read('Coder')).toEqual({
-    name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly: false, tools: [], knowledgePacks: [], custom: false,
+    name: 'Coder', role: 'coder', instructions: 'Build it.', tools: [], knowledgePacks: [], custom: false,
   });
   expect(store.settings.get()).toMatchObject({ theme: 'carbon', highlight: 'tint', leadDefault: null, spillWatermarkPercent: 80 });
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'model_pools'").all()).toEqual([]);
@@ -138,10 +142,26 @@ even when you could not do it.`;
   insert.run('Helper', 'helper', old, 1);
   insert.run('Writer', 'writer', 'My own words.', 0);
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 6))).toBe(1);
   const text = (name: string): string => (db.prepare('SELECT instructions FROM agents WHERE name = ?').get(name) as { instructions: string }).instructions;
   const reviewer = DEFAULT_AGENTS.Reviewer!.instructions; // the new paragraph is exactly what a fresh host seeds
   expect(text('Reviewer')).toBe(`Review.\n\n${reviewer.slice(reviewer.indexOf('End the way your task says.'))}`);
   expect(text('Helper')).toBe(old);
   expect(text('Writer')).toBe('My own words.');
+});
+
+test('007 rebuilds agents without read_only while preserving all existing rows and columns', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 6));
+  db.exec(`INSERT INTO agents (name, role, instructions, read_only, tools_json, knowledge_packs_json, custom, updated_at) VALUES
+    ('Coder', 'coder', 'Build.', 0, '["read"]', '["arch"]', 0, 10),
+    ('Helper', 'helper', 'Help.', 1, '[]', '[]', 1, 20)`);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
+  expect(db.prepare('SELECT name, role, instructions, tools_json, knowledge_packs_json, custom, updated_at FROM agents ORDER BY name').all()).toEqual([
+    { name: 'Coder', role: 'coder', instructions: 'Build.', tools_json: '["read"]', knowledge_packs_json: '["arch"]', custom: 0, updated_at: 10 },
+    { name: 'Helper', role: 'helper', instructions: 'Help.', tools_json: '[]', knowledge_packs_json: '[]', custom: 1, updated_at: 20 },
+  ]);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

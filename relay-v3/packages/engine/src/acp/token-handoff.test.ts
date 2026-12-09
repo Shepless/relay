@@ -76,7 +76,7 @@ test('AcpSession passes RELAY_TOOL_TOKEN directly to relay-mcp, which authentica
   const session = await AcpSession.start({
     conn: dispatchProject(), blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('codex'), route: { runner: 'codex', model: 'gpt' },
     agentName: 'worker', cwd: dir, command: [process.execPath, script], env: { PROBE_FILE: probe },
-    caller: { role: 'worker', readOnly: true, sessionId: 'w1', dispatchId: null }, tools, spawn: spawnRunner,
+    caller: { role: 'worker', sessionId: 'w1', dispatchId: null }, tools, spawn: spawnRunner,
   });
   try {
     const seen = JSON.parse(readFileSync(probe, 'utf8')) as { envNames: string[]; tools: unknown };

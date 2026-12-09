@@ -7,7 +7,7 @@ import { httpToolClient, runBridge } from './bridge';
 test('relay-mcp passes an agent\'s MCP calls to the loopback ToolServer under its session token, which still denies by default', async () => {
   const tools = new ToolServer({ knowledge_get: () => ({ text: '# v3' }) });
   const listening = await serveLoopback(tools);
-  const token = tools.grant({ role: 'worker', readOnly: true, sessionId: 'w', dispatchId: null });
+  const token = tools.grant({ role: 'worker', sessionId: 'w', dispatchId: null });
   const toBridge = new PassThrough();
   const fromBridge = new PassThrough();
   runBridge(httpToolClient(listening.url, token), toBridge, fromBridge);

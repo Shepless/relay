@@ -15,7 +15,7 @@ const WINDOW = { since: 4_000, until: 5_000 };
 /**
  * 10,000 check runs over 4 commands, one created each millisecond: every 25th did not run, every other 10th timed out, every
  * other one measured (CPU, memory, load and lease wait); and 10,000 finished dispatches over 2 runners (every 5th
- * on no runner: a `command` step). Of each 40 codex ones, one aborted with no verdict and one was blocked blank; of
+ * on no runner: a `command` step). Of each 40 codex ones, one aborted with no verdict and one errored; of
  * each 50 claude ones, one errored (an abort) and one failed its tests (not an abort).
  */
 function bigProject(): DatabaseSync {
@@ -46,7 +46,7 @@ function bigProject(): DatabaseSync {
         CASE WHEN i % 5 = 0 THEN NULL WHEN i % 2 = 0 THEN 'codex' ELSE 'claude' END,
         CASE WHEN i % 5 = 0 THEN NULL WHEN i % 2 = 0 THEN 'gpt-5' ELSE 'opus' END,
         'ended',
-        CASE i % 40 WHEN 2 THEN 'no_verdict' WHEN 4 THEN 'tool_blocked_blank' END,
+        CASE i % 40 WHEN 2 THEN 'no_verdict' WHEN 4 THEN 'runner_error' END,
         i, i, i + 1
       FROM n;
     UPDATE step_dispatches SET failure_kind = 'runner_error' WHERE created_at % 50 = 1;
@@ -111,8 +111,8 @@ test('runnerAbortStats() reads only the window through step_dispatches_efficienc
 
   // In [4000, 5000): 800 dispatches ran on a runner, 400 each; 25 + 25 codex ones aborted, 20 claude ones errored.
   expect(rows).toEqual([
-    { runner: 'codex', model: 'gpt-5', dispatches: 400, aborts: 50, noVerdict: 25, runnerError: 0, toolBlockedBlank: 25, abortRate: 50 / 400 },
-    { runner: 'claude', model: 'opus', dispatches: 400, aborts: 20, noVerdict: 0, runnerError: 20, toolBlockedBlank: 0, abortRate: 20 / 400 },
+    { runner: 'codex', model: 'gpt-5', dispatches: 400, aborts: 50, noVerdict: 25, runnerError: 25, abortRate: 50 / 400 },
+    { runner: 'claude', model: 'opus', dispatches: 400, aborts: 20, noVerdict: 0, runnerError: 20, abortRate: 20 / 400 },
   ]);
 
   const counted = await withinBudget(db, { maxQueries: 1 }, (budgeted) => new EfficiencyStore(plainConnection(budgeted)).runnerAbortStats(WINDOW));

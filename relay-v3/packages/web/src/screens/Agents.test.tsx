@@ -40,9 +40,9 @@ function renderAgents(projectId: string | null = null) {
   return { root, show, calls, answer, fail };
 }
 
-const summary = (name: string, extra: object = {}) => ({ name, role: name.toLowerCase(), readOnly: false, custom: false, ...extra });
+const summary = (name: string, extra: object = {}) => ({ name, role: name.toLowerCase(), custom: false, ...extra });
 const agent = (name: string, extra: object = {}) => ({ ...summary(name), instructions: 'Plan.', tools: [], knowledgePacks: [], ...extra });
-const LISTED = { agents: [summary('Coder'), summary('Zed', { custom: true }), summary('Lead', { readOnly: true }), summary('Alpha', { custom: true }), summary('Architect')] };
+const LISTED = { agents: [summary('Coder'), summary('Zed', { custom: true }), summary('Lead'), summary('Alpha', { custom: true }), summary('Architect')] };
 const DONE = { ok: true };
 
 const button = (text: string) => {
@@ -75,7 +75,7 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   await screen.fail('global.agents.read', 'unreadable');
   click('Retry'); // a failed read is read again
   expect(screen.calls('global.agents.read')).toEqual([{ name: 'Lead' }, { name: 'Lead' }]);
-  await screen.answer('global.agents.read', agent('Lead', { readOnly: true, tools: ['show_file'] }));
+  await screen.answer('global.agents.read', agent('Lead', { tools: ['show_file'] }));
   expect(document.body.textContent).not.toMatch(/model|tier|effort/i);
   expect(() => button('Reset')).toThrow(); // no reset for built-ins: the server cannot serve it yet
   expect(() => button('Delete agent')).toThrow(); // built-ins are never deleted
@@ -84,9 +84,8 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   fill('Role', '  ');
   expect(button('Save').disabled).toBe(true); // a blank role is never sent
   fill('Role', ' planner ');
-  click('Read & Write');
   click('Save');
-  expect(screen.calls('global.agents.change')).toEqual([{ op: 'save', name: 'Lead', role: 'planner', instructions: 'Plan.', readOnly: false, knowledgePacks: [] }]);
+  expect(screen.calls('global.agents.change')).toEqual([{ op: 'save', name: 'Lead', role: 'planner', instructions: 'Plan.', knowledgePacks: [] }]);
   await screen.answer('global.agents.change', DONE);
   await screen.answer('global.agents.read', agent('Lead', { role: 'planner', tools: ['show_file'] }));
   expect(button('Save').disabled).toBe(true); // the re-read draft is the saved agent
@@ -100,9 +99,9 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   expect(options()).toEqual(['Lead', 'Architect', 'Coder', 'Alpha', 'Helper', 'Zed']);
   expect(screen.calls('global.agents.change')).toHaveLength(1); // a new agent is only a draft until Save
   click('Save');
-  expect(screen.calls('global.agents.change').at(-1)).toEqual({ op: 'save', name: 'Helper', role: 'Helper', instructions: '', readOnly: true, knowledgePacks: [] });
+  expect(screen.calls('global.agents.change').at(-1)).toEqual({ op: 'save', name: 'Helper', role: 'Helper', instructions: '', knowledgePacks: [] });
   await screen.answer('global.agents.change', DONE);
-  await screen.answer('global.agents.read', agent('Helper', { custom: true, instructions: '', readOnly: true }));
+  await screen.answer('global.agents.read', agent('Helper', { custom: true, instructions: '' }));
 
   pick('Zed');
   expect(screen.calls('global.agents.read').at(-1)).toEqual({ name: 'Zed' });
@@ -113,7 +112,7 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   act(() => screen.root.unmount());
 });
 
-test('Relay tools is a read-only summary of the context\'s real tools, Workspace access is a highlighted group, and leaving unsaved edits asks first', async () => {
+test('Relay tools is a read-only summary of the context\'s real tools, workspace access is gone, and leaving unsaved edits asks first', async () => {
   const screen = renderAgents('p1');
   screen.show('agents', LISTED);
   screen.show('knowledge', { packs: [{ pack: 'ui-kit', title: 'UI kit', standing: 'fresh', files: [] }] });
@@ -130,10 +129,8 @@ test('Relay tools is a read-only summary of the context\'s real tools, Workspace
   expect(Array.from(document.querySelectorAll('ul[aria-label="Relay tools"] li')).map((each) => each.textContent)).toEqual(lead);
   expect(document.querySelector('ul[aria-label="Relay tools"] button')).toBeNull(); // nothing in it can be removed
 
-  const chosen = document.querySelector('[role="radiogroup"][aria-label="Workspace access"] [aria-checked="true"]');
-  expect(chosen?.textContent).toBe('Read & Write');
-  expect(chosen?.className).toContain('bg-primary');
-  expect(document.body.textContent).toContain('edit project files and run shell commands');
+  expect(document.querySelector('[aria-label="Workspace access"]')).toBeNull();
+  expect(document.body.textContent).not.toContain('Workspace access');
 
   act(() => packPills()[0]?.click());
   expect(button('Save').disabled).toBe(false);

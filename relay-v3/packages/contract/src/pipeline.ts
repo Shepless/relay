@@ -32,20 +32,18 @@ export const FAILURE_POLICIES = ['repair_then_replan', 'repair_only', 'pause_own
 type FailurePolicy = (typeof FAILURE_POLICIES)[number];
 
 /**
- * How a failed dispatch failed, as `step_dispatches.failure_kind` records it (project.db 015 checks exactly these):
+ * How a failed dispatch failed, as `step_dispatches.failure_kind` records it:
  * a check that failed, did not run or timed out; a merge that conflicted or found nothing to build; a repair that
- * strayed out of scope; and a runner that ended with no verdict or errored (`tool_blocked_blank` is legacy-only for
- * historic pre-M44 rows and no longer emitted; removed from the contract in M44/02). The last three are runner aborts:
+ * strayed out of scope; and a runner that ended with no verdict or errored. The last two are runner aborts:
  * they say nothing of the code, so a review that ends that way switches route instead of repairing.
  */
 export const FAILURE_KINDS = [
   'tests_failed', 'did_not_run', 'timed_out', 'merge_conflict', 'empty_build', 'scope_violation',
   'no_verdict', 'runner_error',
-  'tool_blocked_blank', // legacy-only (no longer emitted after M44/01; removed in M44/02)
 ] as const;
 export type StepFailureKind = (typeof FAILURE_KINDS)[number];
-/** The failure kinds that are a runner aborting, not a verdict on the work (`tool_blocked_blank` is legacy-only). */
-export const RUNNER_ABORT_KINDS = ['no_verdict', 'runner_error', 'tool_blocked_blank'] as const satisfies readonly StepFailureKind[];
+/** The failure kinds that are a runner aborting, not a verdict on the work. */
+export const RUNNER_ABORT_KINDS = ['no_verdict', 'runner_error'] as const satisfies readonly StepFailureKind[];
 
 /** Slice kinds, 1:1 with the built-in slice-capable workflow slugs (four delivery workflows and `spike`). */
 export const SLICE_KINDS = ['feature', 'bugfix', 'docs', 'revert', 'spike'] as const;
@@ -286,30 +284,6 @@ const KIND_PROBLEMS: Readonly<Record<WorkflowKind, (workflow: WorkflowDefinition
   thinking: thinkingProblems,
   release: releaseProblems,
 };
-
-/** What a warning needs to know of an agent: whether it may change files. */
-interface AgentAccess {
-  readonly name: string;
-  readonly role?: string;
-  readonly readOnly: boolean;
-}
-
-/** Whether a step's `role` may change files: the `coder` role, or an agent of that name or role that is not read-only. */
-function writes(role: string, agents: readonly AgentAccess[]): boolean {
-  const key = role.trim().toLowerCase();
-  return key === 'coder' || agents.some((agent) => !agent.readOnly && (agent.name.toLowerCase() === key || agent.role?.toLowerCase() === key));
-}
-
-/**
- * What is allowed but probably wrong with a valid workflow, as plain messages: an enabled model step whose role writes
- * files in a workflow without a worktree, which would write straight to the main checkout.
- */
-export function workflowWarnings(workflow: Pick<WorkflowDefinition, 'usesWorktree' | 'steps'>, agents: readonly AgentAccess[] = []): string[] {
-  if (workflow.usesWorktree) return [];
-  return workflow.steps.flatMap((step) => (step.enabled && isModelStepType(step.step_type) && step.role !== null && writes(step.role, agents)
-    ? [`${step.step_name}: ${step.role} changes files, but this workflow has no worktree, so it would write to the main checkout`]
-    : []));
-}
 
 /** What is wrong with a workflow, as plain messages; empty when it is valid. */
 export function workflowProblems(workflow: WorkflowDefinition): string[] {

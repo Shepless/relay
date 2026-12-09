@@ -25,10 +25,10 @@ test('the global store reads back what it writes in every table (subscriptions i
     expect(store.previews.get('p2')?.pinned).toBe(true);
     expect(store.previews.idle(600)).toEqual(['p1']);
 
-    const coder = { name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly: false, tools: [], knowledgePacks: [], custom: false };
+    const coder = { name: 'Coder', role: 'coder', instructions: 'Build it.', tools: [], knowledgePacks: [], custom: false };
     store.agents.save(coder);
-    store.agents.save({ ...coder, instructions: 'Build it well.', readOnly: true, tools: ['ask'], knowledgePacks: ['v3'], custom: true });
-    expect(store.agents.read('Coder')).toEqual({ ...coder, instructions: 'Build it well.', readOnly: true, tools: ['ask'], knowledgePacks: ['v3'], custom: true });
+    store.agents.save({ ...coder, instructions: 'Build it well.', tools: ['ask'], knowledgePacks: ['v3'], custom: true });
+    expect(store.agents.read('Coder')).toEqual({ ...coder, instructions: 'Build it well.', tools: ['ask'], knowledgePacks: ['v3'], custom: true });
 
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k1', auth: 'a1' });
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' });
@@ -59,7 +59,7 @@ test('the global store reads back what it writes in every table (subscriptions i
     (counted) => {
       const store = storeAt(counted, clock);
       expect(store.projects.list().map((project) => project.id)).toEqual(['p1', 'p2']);
-      expect(store.agents.list()).toEqual([{ name: 'Coder', role: 'coder', readOnly: true, custom: true }]);
+      expect(store.agents.list()).toEqual([{ name: 'Coder', role: 'coder', custom: true }]);
       expect(store.pushSubscriptions.list()).toEqual([{ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' }]);
       expect(store.settings.get()).toMatchObject({
         theme: 'carbon', highlight: 'rose', notify: false, notifyEvents: { failures: false, questions: true },

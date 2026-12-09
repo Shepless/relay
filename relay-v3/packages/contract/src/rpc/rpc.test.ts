@@ -45,7 +45,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
   expectTypeOf<{ [N in RpcName]: HasAny<RpcInput<N>> | HasAny<RpcOutput<N>> }[RpcName]>().toEqualTypeOf<false>();
   expectTypeOf<RpcHandlerMap['chat.transcript']>().parameter(0).toEqualTypeOf<RpcInput<'chat.transcript'>>();
 
-  const listAgents: RpcHandler<'global.agents.list'> = async () => ({ agents: [{ name: 'coder', role: 'coder', readOnly: false, custom: false }] });
+  const listAgents: RpcHandler<'global.agents.list'> = async () => ({ agents: [{ name: 'coder', role: 'coder', custom: false }] });
   // @ts-expect-error an answer missing a field the output schema requires
   const broken: RpcHandler<'global.agents.list'> = async () => ({ agents: [{ name: 'coder' }] });
   // @ts-expect-error an input field the procedure does not take
@@ -341,11 +341,11 @@ test('settings and agents carry no model tier, effort or background knowledge up
   for (const [field, value] of [['modelTiers', {}], ['checkSources', true], ['deepPerDay', 1], ['spillWatermarkPercent', 0]] as const) {
     expect(settings.safeParse({ changes: { [field]: value } }), field).toMatchObject({ ok: false, issues: [{ path: `$.changes.${field}` }] });
   }
-  const agent = { name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly: true, tools: ['ask'], knowledgePacks: ['v3'], custom: false };
+  const agent = { name: 'Coder', role: 'coder', instructions: 'Build it.', tools: ['ask'], knowledgePacks: ['v3'], custom: false };
   expect(RPC_CATALOG['global.agents.read'].output.parse(agent)).toEqual(agent);
-  for (const field of ['model', 'tier', 'effort']) {
-    expect(RPC_CATALOG['global.agents.read'].output.safeParse({ ...agent, [field]: 'deep' }), field).toMatchObject({ ok: false });
-    expect(RPC_CATALOG['global.agents.change'].input.safeParse({ op: 'save', name: 'Coder', instructions: '', [field]: 'deep' }), field).toMatchObject({ ok: false });
+  for (const field of ['model', 'tier', 'effort', 'readOnly']) {
+    expect(RPC_CATALOG['global.agents.read'].output.safeParse({ ...agent, [field]: field === 'readOnly' ? true : 'deep' }), field).toMatchObject({ ok: false });
+    expect(RPC_CATALOG['global.agents.change'].input.safeParse({ op: 'save', name: 'Coder', instructions: '', [field]: field === 'readOnly' ? true : 'deep' }), field).toMatchObject({ ok: false });
   }
 });
 

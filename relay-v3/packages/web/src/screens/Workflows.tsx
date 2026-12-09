@@ -1,4 +1,4 @@
-import { workflowProblems, workflowWarnings, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { workflowProblems, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { AlertTriangle, PanelLeft, Plus, Replace } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ComponentProps } from 'react';
 import { useProviders } from '../components/lead-chat-state';
@@ -138,7 +138,6 @@ const POLICIES: readonly { readonly value: Policy; readonly label: string; reado
 
 type Entry = ReturnType<typeof useDrafts>['entries'][number];
 type Roles = ComponentProps<typeof WorkflowDrawer>['roles'];
-type Agents = NonNullable<Parameters<typeof workflowWarnings>[1]>;
 
 export function Workflows() {
   const rows = useLastReady(useView(WORKFLOWS))?.workflows ?? null;
@@ -161,7 +160,7 @@ export function Workflows() {
   // Keyed by workflow: switching one drops the other's selection, Undo, open dialog and panel with it.
   return (
     <WorkflowEditor
-      key={current.workflow.slug} {...drafts} {...calls} current={current} saved={globalRows} roles={roles} agents={agents} providers={providers} onSwitch={setSlug}
+      key={current.workflow.slug} {...drafts} {...calls} current={current} saved={globalRows} roles={roles} providers={providers} onSwitch={setSlug}
     />
   );
 }
@@ -174,8 +173,6 @@ interface WorkflowEditorProps extends Calls {
   /** The saved workflows, as Replace model changes them. */
   readonly saved: readonly WorkflowDefinition[];
   readonly roles: Roles;
-  /** Which roles change files, for the no-worktree warning. */
-  readonly agents: Agents;
   /** Read once for the screen, so switching workflows keeps the subscriptions view. */
   readonly providers: ReturnType<typeof useProviders>;
   readonly put: (workflow: WorkflowDefinition) => void;
@@ -185,7 +182,7 @@ interface WorkflowEditorProps extends Calls {
 
 /** One workflow being edited: its panel, header, notices, canvas, drawer and dialogs. */
 function WorkflowEditor(props: WorkflowEditorProps) {
-  const { entries, current, saved, roles, agents, providers: { providers, onOpenChange: askProviders }, put, drop, onSwitch, socket, busy, error, run } = props;
+  const { entries, current, saved, roles, providers: { providers, onOpenChange: askProviders }, put, drop, onSwitch, socket, busy, error, run } = props;
   const [selection, setSelection] = useState<Selection | null>(null);
   const [undo, setUndo] = useState<{ readonly workflow: WorkflowDefinition; readonly text: string } | null>(null);
   const [dialog, setDialog] = useState<'replace' | 'new' | 'confirm' | null>(null);
@@ -237,7 +234,6 @@ function WorkflowEditor(props: WorkflowEditorProps) {
         />
         {error !== null && <p role="alert" className="mx-2 mt-2 break-words text-sm text-destructive">{error}</p>}
         <ProblemBanner notices={problems} onFix={fix} />
-        <WorktreeBanner warnings={workflowWarnings(workflow, agents)} />
         <ModelBanner steps={stepsNeedingModel(workflow)} label={label} onPick={(step) => select(stepSelection(label, step))} />
         <div className="relative min-h-80 flex-1">
           <WorkflowCanvas
@@ -364,22 +360,6 @@ function ModelBanner({ steps, label, onPick }: { readonly steps: readonly Workfl
         </Button>
       ))}
       <span className="text-muted-foreground">It pauses for the owner before running. Saving is still allowed.</span>
-    </section>
-  );
-}
-
-/** Steps whose role changes files in a workflow with no worktree: allowed, so a calm note, never a save error. */
-function WorktreeBanner({ warnings }: { readonly warnings: readonly string[] }) {
-  if (warnings.length === 0) return null;
-  return (
-    <section role="note" aria-label="Worktree warning" className="mx-2 mt-2 flex flex-col gap-1 rounded-md border border-warning/28 bg-[color-mix(in_oklab,var(--warning)_7%,var(--card))] px-3 py-2 text-[13px]">
-      <Badge variant="warning" className="w-fit rounded-full text-[11px]">
-        <AlertTriangle /> {plural(warnings.length, 'warning', 'warnings')}
-      </Badge>
-      <ul className="flex flex-col gap-0.5">
-        {warnings.map((warning) => <li key={warning} className="min-w-0 break-words">{warning}</li>)}
-      </ul>
-      <span className="text-muted-foreground">Saving is still allowed.</span>
     </section>
   );
 }

@@ -148,14 +148,14 @@ test('an externalized tool call keeps a clipped summary inline while read return
   addItem(db, 10, 'w', null, 'tool_call');
   addItem(db, 11, 'w');
   const payloads = new ItemPayloads(plainConnection(db), blobs);
-  const blocked = JSON.stringify({ callId: 'c12', title: 'git push', toolKind: 'execute', state: 'failed', relayBlockedReason: 'Blocked by Relay.',
+  const contentCall = JSON.stringify({ callId: 'c12', title: 'git push', toolKind: 'execute', state: 'failed',
     content: [{ type: 'content', content: { type: 'text', text: 'refused '.repeat(700) } }] });
 
   payloads.write(10, LONG_CALL);
   payloads.write(11, LARGE);
   expect([inlineOf(db, 10), inlineOf(db, 11), payloads.read(10)]).toEqual([LONG_CALL_SUMMARY, null, LONG_CALL]);
-  payloads.write(10, blocked);
-  expect(inlineOf(db, 10)).toEqual({ callId: 'c12', title: 'git push', toolKind: 'execute', state: 'failed', relayBlockedReason: 'Blocked by Relay.',
+  payloads.write(10, contentCall);
+  expect(inlineOf(db, 10)).toEqual({ callId: 'c12', title: 'git push', toolKind: 'execute', state: 'failed',
     rawOutput: 'refused '.repeat(64) });
   payloads.write(10, '{"toolCallId":"c9","status":"completed"}'); // small again: the payload itself is inline
   expect([inlineOf(db, 10), count(db, 'item_blobs', 'item_id = 10')]).toEqual([{ toolCallId: 'c9', status: 'completed' }, 0]);

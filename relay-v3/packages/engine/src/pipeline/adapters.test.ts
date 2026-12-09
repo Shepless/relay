@@ -330,7 +330,7 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
 
   await adapters.steps.review.run(context(review));
   await adapters.steps.agent.run(context(build));
-  // The reviewer only looks: uncontained. The builder writes in its worktree: contained by the agent lease's budget.
+  // The review step runs uncontained; the worktree build step is contained by the agent lease's budget.
   expect(spawned).toEqual([{ budget: undefined }, { budget }]);
 
   expect(await adapters.steps.command.run(context(steps.find((s) => s.step_type === 'command') as WorkflowStep))).toMatchObject({ outcome: 'succeeded' });

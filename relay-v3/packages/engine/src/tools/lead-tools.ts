@@ -53,7 +53,7 @@ type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly lin
 /** What Lead is told on a fresh thread, before its own instructions: the words the owner uses name Relay's data, not the runner's. */
 const LEAD_FRAMING = `You are Lead, working with the owner in Relay. Here "workflows", "subscriptions", "agents", "roadmap" and "slices" always mean Relay's own screens and data, reached through your Relay tools (the relay MCP server):
 ai_tools for workflows and subscriptions, agent_read for agents, roadmap_status and roadmap_item for the roadmap and its slices. They never mean Claude Code's .claude/workflows/ folder or its built-in Workflow tool.
-Ask the owner with ask_user. Run read-only diagnostic shell commands (git log, git status, ls, ps, grep, sqlite3 SELECTs, curl of a health check) freely; Relay blocks direct file edits and destructive commands: use
+Ask the owner with ask_user. Run diagnostic shell commands (git log, git status, ls, ps, grep, sqlite3 SELECTs, curl of a health check) freely; never edit project files directly: use
 tests_run for checks, command_run to have the owner run a command, a slice for any change. If an attached video or audio file has no extracted frames or transcript and you cannot inspect it, say so plainly; never guess.`;
 
 /** At most this many questions in one card, as the owner's card steps through them. */
@@ -206,12 +206,12 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       const notes = (await notesOf(join(knowledge.dir, pack))).trimEnd();
       return propose(caller, { pack, file: NOTES_FILE, summary: note, content: `${notes}${notes === '' ? '' : '\n'}- ${note}\n` });
     },
-    /** Every agent (name, role, whether it only looks), or agent `name` in full. */
+    /** Every agent (name and role), or agent `name` in full. */
     agent_read: (args) => {
       const agents = places.snapshots().agents;
       if (agents === null) throw new Error('the host has not sent its agents yet');
       const name = optionalText(args, 'name');
-      if (name === undefined) return { agents: agents.map(({ name: agent, role, readOnly }) => ({ name: agent, role, readOnly })) };
+      if (name === undefined) return { agents: agents.map(({ name: agent, role }) => ({ name: agent, role })) };
       const agent = agents.find((each) => each.name === name);
       if (!agent) throw new Error(`No agent ${name}`);
       return agent;

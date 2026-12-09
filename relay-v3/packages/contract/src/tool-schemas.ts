@@ -211,7 +211,7 @@ export const TOOL_SCHEMAS = {
   preview_snapshot: tool('A snapshot of a preview page.', {}, { path: str() }),
   preview_exec: tool('Run a command in a preview service.', { service: str(), command: str() }),
   // Settings, releases and set-up
-  project_setting_set: tool('Set one of the project\'s settings.', { setting: str(), value: str() }, { agent: str() }),
+  project_setting_set: tool('Set one of the project\'s settings.', { setting: str(), value: str() }),
   release_go: tool('Ask the owner to release a milestone.', { milestoneId }),
   release_recipe_save: tool('Save how the project is released.', { how: choice(['found', 'tag', 'command', 'registry', 'none']) }, {
     command: str(), registry: str(), image: str(), dockerfile: str(), context: str('The docker build context, a folder in the repository.'),
@@ -255,10 +255,10 @@ export const TOOL_SCHEMAS = {
   }),
   topic_remove: tool('Ask the owner to remove knowledge topics.', { topics: texts }),
   // Agents and chats
-  agent_read: tool('Every agent (name, role, whether it only looks), or one agent in full.', {}, { name: str('The agent to read in full.') }),
+  agent_read: tool('Every agent (name and role), or one agent in full.', {}, { name: str('The agent to read in full.') }),
   agent_save: tool('Add an agent, or change one.', { name: str() }, {
     new: bool(), renameTo: str(), instructions: str(), description: str(), icon: str(), effort: str(),
-    access: choice(['read-only', 'auto', 'asks']), tier: str(), handoffs: texts, knowledge: texts, maxRounds: int(), default: bool(),
+    tier: str(), handoffs: texts, knowledge: texts, maxRounds: int(), default: bool(),
   }),
   agent_remove: tool('Ask the owner to remove agents.', { agents: texts }),
   agent_reset: tool('Ask the owner to reset an agent to its default.', { name: str() }),

@@ -11,7 +11,7 @@ import { rpc, testEngine } from './fixture';
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
 const SIDE = '00000000-0000-4000-8000-0000000000c1';
-const lead: ToolCaller = { role: 'lead', readOnly: false, sessionId: LEAD, dispatchId: null };
+const lead: ToolCaller = { role: 'lead', sessionId: LEAD, dispatchId: null };
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {

@@ -86,7 +86,7 @@ const [S1, S2] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-80
 const LEAD = '00000000-0000-4000-8000-00000000000f';
 const WORKER = '00000000-0000-4000-8000-00000000000e';
 const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
-const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', readOnly: false, tools: [], knowledgePacks: [] };
+const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [] };
 const SLOT = { runner: 'claude', model: 'opus' } as const;
 /** The project's effective Feature workflow as the host pushes it, its knowledge step given the model a refresh runs on. */
 const FEATURE: Workflow = {
@@ -172,7 +172,7 @@ function leadParity() {
   const removed: string[] = [];
   // as main.ts serves them: every Lead tool, and the verdict
   const server = new ToolServer({ ...assembled.handlers, verdict: verdictTool(conn, () => 42) });
-  const token = server.grant({ role: 'lead', readOnly: false, sessionId: LEAD, dispatchId: null });
+  const token = server.grant({ role: 'lead', sessionId: LEAD, dispatchId: null });
   const call = async (tool: string, args: Readonly<Record<string, unknown>>): Promise<unknown> => {
     const outcome = await server.call(token, tool, args);
     if (!outcome.ok) throw new Error(`${tool} ${JSON.stringify(args)}: ${outcome.error}`);
@@ -332,7 +332,7 @@ function sliceRun(parity: Parity): (dispatchId: string) => (tool: string, args: 
     INSERT INTO slice_checklist (slice_id, position, text) VALUES ('${S1}', 1, 'Write it'), ('${S1}', 2, 'Test it');
     INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES ('${S1}', 'proved', 1, 'Proved', 'tests'), ('${S1}', 'seen', 2, 'Seen', 'in the product');`);
   return (dispatchId) => {
-    const token = parity.server.grant({ role: 'worker', readOnly: true, sessionId: WORKER, dispatchId: dispatchId as never });
+    const token = parity.server.grant({ role: 'worker', sessionId: WORKER, dispatchId: dispatchId as never });
     return (tool, args) => parity.server.call(token, tool, args);
   };
 }
@@ -342,15 +342,15 @@ test('every worker tool is live in the assembled ToolServer, the verdict only on
   const parity = leadParity();
   await made(parity);
   sliceRun(parity);
-  const listing = (dispatchId: string, readOnly = true) =>
-    parity.server.list(parity.server.grant({ role: 'worker', readOnly, sessionId: WORKER, dispatchId: dispatchId as never })) ?? [];
+  const listing = (dispatchId: string) =>
+    parity.server.list(parity.server.grant({ role: 'worker', sessionId: WORKER, dispatchId: dispatchId as never })) ?? [];
   const listed = (dispatchId: string): string[] => listing(dispatchId).map((tool) => tool.name).sort();
   expect([listed(REVIEW), listed(BUILD)]).toEqual([WORKER_TOOLS, WORKER_TOOLS.filter((name) => name !== 'verdict')]);
   // report_done shows each worker only its own fields: never ids, a builder's files, a review's verdict
-  const reports = (dispatchId: string, readOnly?: boolean): string[] =>
-    Object.keys(listing(dispatchId, readOnly).find(({ name }) => name === 'report_done')?.inputSchema.properties ?? {}).sort();
-  expect({ looks: reports(BUILD), builds: reports(BUILD, false), reviews: reports(REVIEW) }).toEqual({
-    looks: ['outcome', 'summary'], builds: ['changes', 'doesNow', 'files', 'outcome', 'summary'], reviews: ['findings', 'outcome', 'summary', 'verdict'],
+  const reports = (dispatchId: string): string[] =>
+    Object.keys(listing(dispatchId).find(({ name }) => name === 'report_done')?.inputSchema.properties ?? {}).sort();
+  expect({ builds: reports(BUILD), reviews: reports(REVIEW) }).toEqual({
+    builds: ['changes', 'doesNow', 'files', 'outcome', 'summary'], reviews: ['findings', 'outcome', 'summary', 'verdict'],
   });
 });
 
@@ -384,7 +384,7 @@ test('a worker reports, asks and ticks its tasks, and a finished run\'s copies a
   const { taskId } = (await parity.call('task_create', { runId, title: 'Code it', spec: 'Do.' })) as { taskId: string };
   parity.conn.prepare("UPDATE step_dispatches SET step_name = ? WHERE id = ?").run(taskId, DISPATCH);
   parity.conn.prepare("UPDATE runs SET pipeline_json = json_set(pipeline_json, '$.tasks[0].state', 'running', '$.tasks[0].dispatchId', ?) WHERE id = ?").run(DISPATCH, runId);
-  const worker = parity.server.grant({ role: 'worker', readOnly: false, sessionId: WORKER, dispatchId: DISPATCH as never });
+  const worker = parity.server.grant({ role: 'worker', sessionId: WORKER, dispatchId: DISPATCH as never });
   const call = (tool: string, args: Readonly<Record<string, unknown>>) => parity.server.call(worker, tool, args);
   const mail = 'SELECT group_concat(kind || \': \' || body, \' | \') AS mail FROM agent_mail WHERE recipient_session_id = ?';
 
@@ -417,7 +417,7 @@ test('a worker reports, asks and ticks its tasks, and a finished run\'s copies a
 test('large agent mail bodies (> 3 KB) are stored in BlobStore with body_hash and resolved in full by inbox', async () => {
   const parity = leadParity();
   await made(parity);
-  const worker = parity.server.grant({ role: 'worker', readOnly: false, sessionId: WORKER, dispatchId: DISPATCH as never });
+  const worker = parity.server.grant({ role: 'worker', sessionId: WORKER, dispatchId: DISPATCH as never });
   const largeBody = `Start\n${'a'.repeat(3500)}\nEnd`;
   const smallBody = 'Short status update';
 

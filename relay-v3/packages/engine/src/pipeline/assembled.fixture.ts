@@ -23,7 +23,7 @@ import { workflow } from './fixture';
 export const OPUS = { runner: 'claude', model: 'opus' } as const;
 const GEMINI = { runner: 'claude', model: 'gemini' } as const;
 const CATALOG = [OPUS, GEMINI].map((slot) => ({ ...slot, available: true }));
-const LEAD_CALLER: ToolCaller = { role: 'lead', readOnly: false, sessionId: 'lead', dispatchId: null };
+const LEAD_CALLER: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
 
 interface TurnContext {
   readonly cwd: string;
@@ -119,7 +119,7 @@ export function assembleEngine(options: {
   const snapshots = (): Snapshots => ({
     workflows: { workflows: flows, catalog: CATALOG },
     quota: { subscriptions: [subscription('claude', 0)] },
-    agents: [{ name: 'Researcher', role: 'researcher', instructions: '', readOnly: true, tools: [], knowledgePacks: [] }],
+    agents: [{ name: 'Researcher', role: 'researcher', instructions: '', tools: [], knowledgePacks: [] }],
     config: null,
   });
 

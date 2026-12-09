@@ -37,9 +37,9 @@ const subscription = (id: string, efforts: string[]) => ({
   id, options: [{ id: 'effort', category: 'thought_level', label: 'Effort', current: null, values: efforts.map((effort) => ({ id: effort, label: effort })) }],
 });
 const SUBSCRIPTIONS = [subscription('claude', ['low', 'medium', 'high', 'xhigh', 'max']), subscription('agy', ['low', 'high'])];
-const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', readOnly: false, tools: [], knowledgePacks: ['v3'] };
-/** The host's agents: two writers (one only by its own role) and a read-only one. */
-const AGENTS = [CODER, { ...CODER, name: 'Reviewer' }, { ...CODER, name: 'Fixer', role: 'mender' }, { ...CODER, name: 'Researcher', role: 'researcher', readOnly: true }];
+const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: ['v3'] };
+/** The host's agents. */
+const AGENTS = [CODER, { ...CODER, name: 'Reviewer' }, { ...CODER, name: 'Fixer', role: 'mender' }, { ...CODER, name: 'Researcher', role: 'researcher' }];
 
 /** The host tools on a fresh project, behind the ToolServer as Lead calls them, with a server that answers every call it is sent. */
 function lead() {
@@ -58,7 +58,7 @@ function lead() {
   });
   const snapshots = { workflows: null, config: null, agents: AGENTS, quota: { subscriptions: SUBSCRIPTIONS } } as never;
   const server = new ToolServer(hostTools({ conn, bridge, projectId: 'p1', snapshots: () => snapshots, now: () => 5 }));
-  const token = server.grant({ role: 'lead', readOnly: false, sessionId: LEAD_CHAT, dispatchId: null });
+  const token = server.grant({ role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   /** Calls `tool` and answers its value, with what it sent over IPC (the preview command or host call alone). */
   const call = async (tool: string, args: Record<string, unknown>) => {
     const from = sent.length;
@@ -119,9 +119,6 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['project_setting_set', { setting: 'notifyEvents.failures', value: 'off' }, [
       { name: 'global.settings.set', input: { changes: { notifyEvents: { failures: false } } } },
     ]],
-    ['project_setting_set', { setting: 'access', agent: 'Coder', value: 'read-only' }, [
-      { name: 'global.agents.change', input: { op: 'save', ...CODER, readOnly: true } },
-    ]],
     ['agent_save', { name: 'Coder', renameTo: 'Builder', knowledge: ['web'] }, [
       { name: 'global.agents.change', input: { op: 'save', ...CODER, name: 'Builder', knowledgePacks: ['web'] } },
       { name: 'global.agents.change', input: { op: 'remove', name: 'Coder' } },
@@ -161,7 +158,7 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   ]);
 });
 
-test('workflow_save holds each model\'s effort to what its subscription advertises, and warns when a writer has no worktree', async () => {
+test('workflow_save holds each model\'s effort to what its subscription advertises', async () => {
   const { call } = lead();
   const slot = (runner: string, effort?: string) => ({ runner, model: 'm', ...(effort === undefined ? {} : { effort }) });
   const withModels = (models: unknown[]) => ({ ...QUICK, steps: [{ ...STEP, models }] });
@@ -174,16 +171,6 @@ test('workflow_save holds each model\'s effort to what its subscription advertis
   expect(saved.input.workflow.steps[0]?.models).toEqual([slot('agy'), slot('agy', 'low')]);
   await expect(call('workflow_save', { workflow: withModels([slot('claude', 'low'), slot('agy', 'max')]) }))
     .rejects.toThrow('build model 1: agy offers effort low, high, not max');
-
-  const research = { slug: 'look', title: 'Look', kind: 'thinking', usesWorktree: false, onFailure: 'pause_owner' };
-  const step = (step_name: string, role: string, enabled = true) => ({ ...STEP, step_name, role, enabled });
-  const steps = [step('build', 'coder'), step('reviewing', 'Reviewer'), step('off', 'Coder', false), step('reading', 'researcher'), step('mending', 'mender')];
-  expect((await call('workflow_save', { workflow: { ...research, steps } })).value).toEqual({ ok: true, warnings: [
-    'build: coder changes files, but this workflow has no worktree, so it would write to the main checkout',
-    'reviewing: Reviewer changes files, but this workflow has no worktree, so it would write to the main checkout',
-    'mending: mender changes files, but this workflow has no worktree, so it would write to the main checkout',
-  ] });
-  expect((await call('workflow_save', { workflow: { ...research, usesWorktree: true, steps } })).value).toEqual({ ok: true });
 });
 
 test('workflow_remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {
@@ -206,7 +193,7 @@ test('workflow_remove checks the workflow can be removed, asks the owner on a ca
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${calls.length}`, 'question', update), true),
     snapshots: () => ({ workflows: null, quota: null, config: null, agents: [] }),
   };
-  const remove = (args: Record<string, unknown>) => approvalTools(places).workflow_remove?.(args, { role: 'lead', readOnly: false, sessionId: LEAD_CHAT, dispatchId: null });
+  const remove = (args: Record<string, unknown>) => approvalTools(places).workflow_remove?.(args, { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   const approve = async (title: string): Promise<string> => {
     turnId = records.startTurn('user');
     records.item(turnId, `user:${turnId}`, 'user_message', { text: 'answered', answers: { [title]: 'Remove workflow' } });

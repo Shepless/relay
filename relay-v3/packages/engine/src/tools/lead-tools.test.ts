@@ -157,7 +157,7 @@ const mcpCall = async (mcp: JsonRpcPeer, name: string, args: Readonly<Record<str
   return answer.isError ? { error: answer.content[0]?.text } : JSON.parse(answer.content[0]?.text ?? 'null');
 };
 
-const LEAD_AGENT = { name: 'Lead', role: 'lead', instructions: 'Plan in slices.', readOnly: false, tools: [], knowledgePacks: [] };
+const LEAD_AGENT = { name: 'Lead', role: 'lead', instructions: 'Plan in slices.', tools: [], knowledgePacks: [] };
 const CLAUDE: Subscription = {
   id: 'claude', label: 'Claude', providerKey: 'claude', launch: { command: 'claude-code-acp', args: [], env: {} }, status: 'ready',
   lastError: null, lastProbedAt: null, auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },
@@ -237,22 +237,21 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   expect(badQuestions).toEqual({ error: 'questions: expected array, got string' });
   // ai_tools answers from the host's pushes alone: the add-from registry is read only when asked for
   expect(hostTools).toEqual({ subscriptions: [CLAUDE], workflows: [DELIVERY] });
-  expect(agents).toEqual({ agents: [{ name: 'Lead', role: 'lead', readOnly: false }] });
+  expect(agents).toEqual({ agents: [{ name: 'Lead', role: 'lead' }] });
   expect(allowed).toEqual(allowed.map(() => 'yes'));
   expect(otherPermissions).toEqual(PERMISSION_CALLS.map(() => 'yes'));
   expect(badKind).toEqual({ ok: false, error: 'kind: expected one of feature, bugfix, docs, revert, spike, got "hotfix"' });
   expect(single).toEqual({ ok: true, value: expect.objectContaining({ asked: 1 }) });
-  // Default-deny still holds for everyone else: a worker gets no chat-only tools, and workspace access never narrows its Relay tools.
+  // Default-deny still holds for everyone else: a worker gets no chat-only tools.
   const tools = engine.tools();
-  const worker = (readOnly: boolean) => tools.list(tools.grant({ role: 'worker', readOnly, sessionId: 'w', dispatchId: null }))?.map((tool) => tool.name);
+  const worker = tools.list(tools.grant({ role: 'worker', sessionId: 'w', dispatchId: null }))?.map((tool) => tool.name);
   const chatOnly = ['slice_save', 'milestone_save', 'decision_save', 'show_file', 'run_create', 'slice_remove', 'command_run', 'agent_save'];
-  expect(worker(false)?.filter((name) => chatOnly.includes(name))).toEqual([]);
-  expect(worker(true)).toEqual(worker(false));
-  const chat = tools.list(tools.grant({ role: 'chat', readOnly: false, sessionId: 'c', dispatchId: null }))?.map((tool) => tool.name);
+  expect(worker?.filter((name) => chatOnly.includes(name))).toEqual([]);
+  const chat = tools.list(tools.grant({ role: 'chat', sessionId: 'c', dispatchId: null }))?.map((tool) => tool.name);
   expect(chat?.filter((name) => TOOL_REGISTRY[name]?.audiences.includes('chat') !== true)).toEqual([]);
   expect(chat).toEqual(expect.not.arrayContaining(['run_create', 'command_run', 'agent_save']));
   // The tools M6/16e and M6/16f retired are in no session's list (TOOL_SCHEMAS is keyed by the registry's names).
-  for (const list of [names, chat, worker(false)]) expect(list?.filter((name) => RETIRED_TOOLS.includes(name))).toEqual([]);
+  for (const list of [names, chat, worker]) expect(list?.filter((name) => RETIRED_TOOLS.includes(name))).toEqual([]);
 });
 
 test('every Lead session, new or loaded, is given relay-mcp with its own token and logs its Relay tools without it; only the fresh thread is told Lead\'s role', async () => {
@@ -344,7 +343,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 /** Calls tool `name` as Lead does through the ToolServer; answers its value, or throws its error. */
 async function asLead(engine: Awaited<ReturnType<typeof leadEngine>>, name: string, args: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
   const tools = engine.tools();
-  const outcome = await tools.call(tools.grant({ role: 'lead', readOnly: false, sessionId: engine.lead, dispatchId: null }), name, args);
+  const outcome = await tools.call(tools.grant({ role: 'lead', sessionId: engine.lead, dispatchId: null }), name, args);
   if (!outcome.ok) throw new Error(outcome.error);
   return outcome.value as Record<string, unknown>;
 }

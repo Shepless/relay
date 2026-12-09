@@ -446,7 +446,7 @@ describe('Work mutations run live through relay-engine', () => {
 });
 
 describe('liveAdapters', () => {
-  test('a bugfix slice is built in its worktree, its check recorded in check_runs, approved by a look-only reviewer on another family, and landed on main', async () => {
+  test('a bugfix slice is built in its worktree, its check recorded in check_runs, approved by a reviewer on another family, and landed on main', async () => {
     const e = await engine(project({ s1: 'bugfix' }), {}, { kind: 'none' });
     e.conn.prepare("UPDATE project_settings SET check_command = 'test -f feature.txt' WHERE id = 1").run();
     await e.connect();
@@ -528,7 +528,7 @@ describe('liveAdapters', () => {
       conn: e.conn, repoDir: e.repo, blobs: e.blobs, knowledgeDir: join(e.repo, 'k'), pipeline: e.pipeline.handlers,
       chats: {} as never, host: () => Promise.resolve({}),
     });
-    const caller = { role: 'lead' as const, readOnly: false, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
+    const caller = { role: 'lead' as const, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
     await pTools.slice_stop!({ sliceId: ids.s1 }, caller);
     expect(sliceRow(e.conn, ids.s1)).toMatchObject({ hold: { code: 'stopped', reason: 'Stopped by Lead' } });
   });
@@ -558,7 +558,7 @@ describe('liveAdapters', () => {
       worktrees: { remove: () => Promise.resolve() }, host: () => Promise.resolve({}),
       snapshots: () => ({ workflows: null }), now: () => now,
     });
-    const caller = { role: 'lead' as const, readOnly: false, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
+    const caller = { role: 'lead' as const, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
     const health = await tools.relay_health!({}, caller) as { openRuns: { id: string; stale: boolean }[]; leakedWorktrees: { id: string; reason: string }[] };
     // A stopped slice's copy waits for its retry; only a copy whose run truly ended is leaked.
     expect(health.leakedWorktrees.map(({ id, reason }) => ({ id, reason }))).toEqual([{ id: 'w-leaked', reason: 'ended_run' }]);
@@ -575,7 +575,7 @@ describe('liveAdapters', () => {
       conn: on.conn, repoDir: on.repo, blobs: on.blobs, knowledgeDir: join(on.repo, 'k'), pipeline: on.pipeline.handlers,
       chats: {} as never, host: () => Promise.resolve({}),
     });
-    const caller = { role: 'lead' as const, readOnly: false, sessionId: leadId, dispatchId: null };
+    const caller = { role: 'lead' as const, sessionId: leadId, dispatchId: null };
     // Lead queues s1 on an engine that dies before the slice starts: who queued it must outlive that engine.
     const before = await engine(dir);
     before.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('${leadId}', 'Lead', 'claude', 'opus', 'idle', 1, 1)`);

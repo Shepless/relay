@@ -191,7 +191,7 @@ function runnerAbortRate(aborts: readonly RunnerAbortStat[]): Suggestion[] {
     .sort((a, b) => b.abortRate - a.abortRate || b.dispatches - a.dispatches || compareText(label(a), label(b)))
     .map((row) => ({
       kind: 'runner_abort_rate', workflowSlug: null, stepName: null, route: label(row), instead: null, command: null,
-      detail: `Aborted ${row.aborts} of ${row.dispatches} dispatches (${percent(row.abortRate)}: ${row.noVerdict} without a verdict, ${row.runnerError} runner errors, ${row.toolBlockedBlank} blocked blank): move it down the step's slot list or check its connector`,
+      detail: `Aborted ${row.aborts} of ${row.dispatches} dispatches (${percent(row.abortRate)}: ${row.noVerdict} without a verdict, ${row.runnerError} runner errors): move it down the step's slot list or check its connector`,
     }));
 }
 

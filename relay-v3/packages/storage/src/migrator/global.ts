@@ -97,9 +97,8 @@ function saveAgent(store: GlobalStore, { meta, instructions }: AgentFile, report
   const stripped = ROUTING_KEYS.filter((key) => key in meta);
   if (stripped.length > 0) report.strippedAgentKeys[name] = stripped;
   const role = listOf(meta['description'])[0] || name;
-  const readOnly = meta['access'] === 'read-only' || meta['read-only'] === 'true';
   store.agents.save({
-    name, role, instructions, readOnly,
+    name, role, instructions,
     tools: listOf(meta['tools']),
     knowledgePacks: listOf(meta['knowledge']),
     custom: !Object.hasOwn(DEFAULT_AGENTS, name),

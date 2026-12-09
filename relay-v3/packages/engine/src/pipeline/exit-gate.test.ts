@@ -427,8 +427,8 @@ test('worker report_done wakes an idle Lead immediately and a busy Lead once its
   expect(w1.ok).toBe(true);
   await waitUntil(() => leadPrompts.length === 1 && unreadLeadMail() === 0 && !engine.chat.busy('lead'));
   expect(leadPrompts[0]).toContain('Task 1 finished cleanly');
-  // a read-only worker is shown neither a builder's report fields, nor a review's verdict, nor any id
-  expect(reportFields.sort()).toEqual(['outcome', 'summary']);
+  // a non-review worker is shown the standard report_done fields, never a review's verdict nor any id
+  expect(reportFields.sort()).toEqual(['changes', 'doesNow', 'files', 'outcome', 'summary']);
   expect(unreadLeadMail()).toBe(0);
 
   // Case B: Lead is busy -> report_done queues unread mail, wakes Lead only after its turn ends.

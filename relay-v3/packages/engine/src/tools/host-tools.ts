@@ -2,7 +2,6 @@
 // recipes, its settings (the project's own in `project.db`, the host's over the bridge), the host's agents, and the
 // host's AI tools and workflows. Reads of what the host last pushed come from the snapshots at once; everything else
 // goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
-import { workflowWarnings } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
@@ -86,26 +85,17 @@ function defined<T extends Record<string, unknown>>(fields: T): { [K in keyof T]
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
 }
 
-/** Agent `name` (as the host last pushed it) with the `access` given. */
-function withAccess(agent: Agent | undefined, name: string, access: string): AgentSave {
-  if (!agent) throw new Error(`No agent ${name}`);
-  const level = access.trim().toLowerCase();
-  if (!['read-only', 'auto', 'asks'].includes(level)) throw new Error(`access is read-only, auto or asks, not "${access}"`);
-  return { ...agent, readOnly: level === 'read-only' };
-}
-
 /** What `agent_save` saves: `existing` (null for a new agent) with what `args` change, under `saveAs`. */
 function agentSave(args: Args, name: string, existing: Agent | undefined, saveAs: string): AgentSave {
   const unknown = NOT_AGENT_FIELDS.filter((field) => args[field] !== undefined);
-  if (unknown.length > 0) throw new Error(`An agent has no ${unknown.join(', ')}: it has instructions, access and knowledge`);
+  if (unknown.length > 0) throw new Error(`An agent has no ${unknown.join(', ')}: it has instructions and knowledge`);
   if (args.new === true && existing) throw new Error(`There is already an agent ${name}`);
   if (args.new !== true && !existing) throw new Error(`No agent ${name} (pass new: true to add one)`);
   const instructions = (args.instructions as string | undefined) ?? existing?.instructions;
   if (instructions === undefined) throw new Error('a new agent needs its instructions');
-  const access = args.access as string | undefined;
   return {
     ...existing, name: saveAs, instructions,
-    ...defined({ readOnly: access === undefined ? undefined : access === 'read-only', knowledgePacks: args.knowledge as string[] | undefined }),
+    ...defined({ knowledgePacks: args.knowledge as string[] | undefined }),
   };
 }
 
@@ -204,8 +194,6 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
     project_setting_set: async (args) => {
       const setting = text(args, 'setting');
       const value = args.value as string;
-      if (setting === 'access') return saveAgent(withAccess(agentNamed(text(args, 'agent')), text(args, 'agent'), value));
-      if (args.agent !== undefined) throw new Error(`${setting} is not an agent's own setting: only access is`);
       if (PROJECT_SETTINGS.has(setting)) return { set: setting, value: await setProject(setting, value) };
       const changes = hostChanges(setting, value);
       if (changes === null) throw new Error(`There is no setting "${setting}"`);
@@ -229,18 +217,16 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
       const parts: Record<string, unknown> = { ...listed(places.snapshots()), ...fromHost };
       return { ...Object.fromEntries(include.map((part) => [part, parts[part]])), ...(fromHost === null ? {} : { fetchedAt: fromHost.fetchedAt }) };
     },
-    /** Saves a whole workflow, or resets a built-in one: exactly one of the two. A save answers what looks wrong in it. */
+    /** Saves a whole workflow, or resets a built-in one: exactly one of the two. */
     workflow_save: async (args) => {
       if ((args.workflow === undefined) === (args.reset === undefined)) throw new Error('give either workflow or reset');
       const scope = scopeOf(args, projectId);
       if (args.reset === undefined) {
         const workflow = withNulls(args.workflow as Workflow);
-        const { quota, agents } = places.snapshots();
+        const { quota } = places.snapshots();
         const problems = effortProblems(workflow, quota?.subscriptions ?? []);
         if (problems.length > 0) throw new Error(problems.join('; '));
-        const saved = await bridge.host('global.workflows.change', { op: 'save', workflow, ...scope });
-        const warnings = workflowWarnings(workflow, agents ?? []);
-        return warnings.length === 0 ? saved : { ...saved, warnings };
+        return bridge.host('global.workflows.change', { op: 'save', workflow, ...scope });
       }
       // Resetting a project override removes it, which only the owner may approve.
       if (scope.projectId !== undefined) throw new Error('A project override is reset by removing it: use workflow_remove with projectScoped');

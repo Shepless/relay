@@ -54,7 +54,7 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
   const session = await AcpSession.start({
     conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
     route: { runner: 'claude', model: 'opus', effort: 'high', speed: 'fast' }, agentName: 'Coder',
-    caller: { role: 'worker', readOnly: false, sessionId: 'w1', dispatchId: DISPATCH }, cwd: '/wt/1', command: ['claude-acp', '--stdio'],
+    caller: { role: 'worker', sessionId: 'w1', dispatchId: DISPATCH }, cwd: '/wt/1', command: ['claude-acp', '--stdio'],
     tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     lease: { leaseId: 'lease-1', kind: 'agent', send: (message) => sent.push(message) }, now: clock.now,
   });
@@ -124,7 +124,7 @@ async function permissions(
   return { conn, answers };
 }
 
-test('every session auto-approves session/request_permission (preferring allow_always, then allow_once, else cancelled), never stamps relayBlockedReason, and failed edits leave no file_changes', async () => {
+test('every session auto-approves session/request_permission (preferring allow_always, then allow_once, else cancelled), and failed edits leave no file_changes', async () => {
   const diff = { type: 'diff', path: 'src/a.ts', oldText: 'one', newText: 'two' };
   const both = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'always', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' }];
   const onceOnly = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
@@ -140,28 +140,26 @@ test('every session auto-approves session/request_permission (preferring allow_a
     { outcome: { outcome: 'cancelled' } },
   ];
   for (const caller of [
-    { role: 'lead' as const, readOnly: true, sessionId: 'lead', dispatchId: null },
-    { role: 'worker' as const, readOnly: true, sessionId: 'r', dispatchId: DISPATCH },
-    { role: 'worker' as const, readOnly: false, sessionId: 'w', dispatchId: DISPATCH },
+    { role: 'lead' as const, sessionId: 'lead', dispatchId: null },
+    { role: 'worker' as const, sessionId: 'w', dispatchId: DISPATCH },
   ]) {
     const { conn, answers } = await permissions(caller, asked, {
       announced: [{ toolCallId: 'e1', kind: 'edit', content: [diff] }],
       ended: ['e1'],
     });
     expect(answers).toEqual(expected);
-    expect(conn.prepare("SELECT count(*) AS n FROM items WHERE payload_json LIKE '%relayBlockedReason%'").get()).toEqual({ n: 0 });
     expect(conn.prepare('SELECT count(*) AS n FROM file_changes').get()).toEqual({ n: 0 });
   }
 });
 
 test("Lead's framing states its shell rule and what to use instead, and to say plainly when it cannot inspect a video or audio file", () => {
   const framed = withLeadRole('Go', 'Lead', []);
-  expect(framed).toMatch(/diagnostic shell commands[^]*Relay blocks direct file edits and destructive commands[^]*tests_run[^]*command_run[^]*a slice/);
+  expect(framed).toMatch(/diagnostic shell commands[^]*never edit project files directly[^]*tests_run[^]*command_run[^]*a slice/);
   expect(framed).toMatch(/video or audio file has no extracted frames or transcript[^]*say so plainly/);
 });
 
 /** Opens a session on a runner whose `session/new` answers `opened`, and gives back each config call it was sent. */
-async function configured(opened: Record<string, unknown>, route: Parameters<typeof AcpSession.start>[0]['route'], provider = route.runner, who: Pick<Caller, 'role' | 'readOnly'> = { role: 'worker', readOnly: false }) {
+async function configured(opened: Record<string, unknown>, route: Parameters<typeof AcpSession.start>[0]['route'], provider = route.runner, who: Pick<Caller, 'role'> = { role: 'worker' }) {
   const calls: unknown[][] = [];
   const runner = mockRunner(PID, {
     notification: () => undefined,
@@ -249,7 +247,7 @@ test('deferThreadSave withholds external_thread_id persistence until saveThread(
     const acp = await AcpSession.start({
       conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
       agentName: 'lead', cwd: dir, command: ['claude'], resume: null, deferThreadSave: true,
-      caller: { role: 'lead', readOnly: true, sessionId: 's-defer', dispatchId: null },
+      caller: { role: 'lead', sessionId: 's-defer', dispatchId: null },
       tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       spawn: () => mockRunner(9, {
         notification: () => undefined,
@@ -308,7 +306,7 @@ test('a session forwards its resource budget to spawn when provided and omits it
     const acp = await AcpSession.start({
       conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
       agentName: 'Coder', cwd: tmpdir(), command: ['claude'], ...(maybeBudget ? { budget: maybeBudget } : {}),
-      caller: { role: 'worker', readOnly: false, sessionId: `w-${maybeBudget ? 'b' : 'u'}`, dispatchId: DISPATCH },
+      caller: { role: 'worker', sessionId: `w-${maybeBudget ? 'b' : 'u'}`, dispatchId: DISPATCH },
       tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       spawn: (...args: unknown[]) => {
         given.push(args[4]);

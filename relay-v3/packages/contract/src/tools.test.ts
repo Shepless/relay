@@ -36,24 +36,22 @@ test('every RPC the owner\'s screens use is reachable by a Lead tool, or is a st
 test('look-only tools declare readOnlyHint: true, and access goes by registry and role alone, denied by default', () => {
   expect(tools.filter(([, tool]) => tool.annotations.readOnlyHint).map(([name]) => name).sort()).toEqual(LOOK_ONLY);
 
-  const lead: ToolSession = { role: 'lead', readOnly: false };
-  const lookingLead: ToolSession = { role: 'lead', readOnly: true };
-  const worker: ToolSession = { role: 'worker', readOnly: false };
+  const lead: ToolSession = { role: 'lead' };
+  const worker: ToolSession = { role: 'worker' };
   for (const unknown of ['', 'nope', '__proto__', 'toString', 'constructor']) {
     expect(authorizeTool(unknown, lead), unknown).toMatchObject({ ok: false });
   }
   expect(authorizeTool('slice_build', worker)).toEqual({ ok: false, reason: 'slice_build is not given to a worker' });
   expect(authorizeTool('report_done', lead)).toMatchObject({ ok: false });
-  // workspace access never narrows Relay tools: a session gets exactly its role's audience, read-only or not
   for (const role of ['lead', 'chat', 'worker'] as const) {
     for (const [name, tool] of tools) {
-      const given = tool.audiences.includes(role);
-      for (const readOnly of [true, false]) expect(authorizeTool(name, { role, readOnly }).ok, `${role} ${readOnly} ${name}`).toBe(given);
+      expect(authorizeTool(name, { role }).ok, `${role} ${name}`).toBe(tool.audiences.includes(role));
     }
   }
-  for (const name of ['slice_save', 'save_design', 'write_report']) expect(authorizeTool(name, lookingLead), name).toMatchObject({ ok: true, tool: TOOL_REGISTRY[name] });
-  for (const name of ['verdict', 'report_done', 'tests_run', 'preview_exec']) expect(authorizeTool(name, { role: 'worker', readOnly: true }), name).toMatchObject({ ok: true });
-  expect(authorizeTool('slice_save', lead)).toMatchObject({ ok: true });
+  for (const name of ['slice_save', 'save_design', 'write_report']) expect(authorizeTool(name, lead), name).toMatchObject({ ok: true, tool: TOOL_REGISTRY[name] });
+  for (const name of ['verdict', 'report_done', 'tests_run', 'preview_exec']) expect(authorizeTool(name, worker), name).toMatchObject({ ok: true });
+  expect(validateToolArgs('agent_save', { name: 'Coder', access: 'read-only' })).toBe('access: unknown field');
+  expect(validateToolArgs('project_setting_set', { setting: 'theme', value: 'carbon', agent: 'Coder' })).toBe('agent: unknown field');
 });
 
 test('removing a milestone, slice, topic, agent or project, and the other owner cards, need the owner\'s click', () => {

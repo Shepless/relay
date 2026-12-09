@@ -202,7 +202,7 @@ test('an approved command_run tells Lead only the command, its exit code and its
   expect(live.prompts[2]).toBe(`The owner approved, and Relay ran:\n- command_run: \`printf ${big}\` exited 0:\n${big}`);
 });
 
-test("a change to an agent's readOnly access starts a fresh runner on its next turn, and ACP permissions auto-approve", async () => {
+test('an agent chat reuses its live runner across turns and ACP permissions auto-approve', async () => {
   const options = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
   const toolCall = { toolCallId: 'e1', kind: 'edit', title: 'Edit plan.ts' };
   const answers: unknown[] = [];
@@ -214,19 +214,18 @@ test("a change to an agent's readOnly access starts a fresh runner on its next t
   const engine = await liveEngine(live.spawn, 'opus', true);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
-  const turn = async (agents: { readOnly: boolean }[]): Promise<void> => {
-    const defined = agents.map(({ readOnly }) => ({ name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly, tools: [], knowledgePacks: [] }));
+  const turn = async (agents: { instructions: string }[]): Promise<void> => {
+    const defined = agents.map(({ instructions }) => ({ name: 'Coder', role: 'coder', instructions, tools: [], knowledgePacks: [] }));
     await engine.session.receive({ type: 'snapshot.agents', agents: defined });
     await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Edit plan.ts' });
     await engine.runner.sent(sessionId as SessionId);
   };
 
-  await turn([]); // Coder is not defined: ToolServer caller defaults to readOnly
-  await turn([{ readOnly: false }]);
-  await turn([{ readOnly: false }]);
-  await turn([{ readOnly: true }]);
-  expect(answers).toEqual(['yes', 'yes', 'yes', 'yes']);
-  expect(live.calls).toHaveLength(3); // each change of access started a fresh runner; the same access kept it
+  await turn([]);
+  await turn([{ instructions: 'Build it.' }]);
+  await turn([{ instructions: 'Build it well.' }]);
+  expect(answers).toEqual(['yes', 'yes', 'yes']);
+  expect(live.calls).toHaveLength(1);
 });
 
 test('Retry clears the thread, ends the live runner, and runs again on a fresh runner thread', async () => {

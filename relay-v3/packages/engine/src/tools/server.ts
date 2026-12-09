@@ -4,7 +4,7 @@
 import { authorizeTool, TOOL_REGISTRY, validateToolArgs, type DispatchId, type JsonSchema, type ToolSession } from '@relay-v3/contract';
 import { createHash, randomBytes } from 'node:crypto';
 
-/** The session a token was minted for: its role, whether it may only look, and the dispatch it runs for. */
+/** The session a token was minted for: its role and the dispatch it runs for. */
 export interface ToolCaller extends ToolSession {
   readonly sessionId: string;
   readonly dispatchId: DispatchId | null;
@@ -30,7 +30,7 @@ export interface ToolListing {
 }
 
 const TOKEN_BYTES = 32;
-/** report_done's optional fields by who reports: a builder (one that may edit) its files and what the project does now; a review its verdict. */
+/** report_done's optional fields by who reports: a review its verdict; any other worker its files and what the project does now. */
 const BUILDER_REPORT = ['files', 'changes', 'doesNow'];
 const REVIEW_REPORT = ['verdict', 'findings'];
 
@@ -99,7 +99,8 @@ export class ToolServer {
   /** `schema` as `caller` is shown it: report_done keeps its required fields and only the optional ones the caller's work has. */
   private schemaFor(name: string, schema: JsonSchema, caller: ToolCaller): JsonSchema {
     if (name !== 'report_done') return schema;
-    const fields = new Set([...(schema.required ?? []), ...(caller.readOnly ? [] : BUILDER_REPORT), ...(this.reviews(caller) ? REVIEW_REPORT : [])]);
+    const isReview = this.reviews(caller);
+    const fields = new Set([...(schema.required ?? []), ...(isReview ? REVIEW_REPORT : BUILDER_REPORT)]);
     return { ...schema, properties: Object.fromEntries(Object.entries(schema.properties ?? {}).filter(([field]) => fields.has(field))) };
   }
 

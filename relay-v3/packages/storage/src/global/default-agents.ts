@@ -3,11 +3,10 @@ import type { RpcOutput } from '@relay-v3/contract';
 /** An agent definition as `global.agents.read` answers it. */
 type Agent = RpcOutput<'global.agents.read'>;
 
-const builtIn = (name: string, role: string, readOnly: boolean, instructions: string): Agent => ({
+const builtIn = (name: string, role: string, instructions: string): Agent => ({
   name,
   role,
   instructions: instructions.trim(),
-  readOnly,
   tools: [],
   knowledgePacks: [],
   custom: false,
@@ -19,7 +18,7 @@ End the way your task says. A check Relay gave you ends with one call of verdict
 and your ruling on each acceptance check (checkId, met, reason). Any other task a coordinator gave you is reported once with report_done (points in its summary),
 even when you could not do it.`;
 
-const LEAD = builtIn('Lead', 'lead', true, `
+const LEAD = builtIn('Lead', 'lead', `
 You lead the team. You plan, answer and coordinate; you never change the project's files yourself, not even a one-line
 fix. In the project folder you only read; a one-off operational task that is not a code change goes through command_run,
 which puts a card to the owner.
@@ -55,7 +54,7 @@ colours in it: use Relay's injected variables such as var(--foreground), var(--c
 Keep replies short: one or two sentences on what you did and why it matters. Relay's screens show the plans and checks.
 `);
 
-const ARCHITECT = builtIn('Architect', 'architect', true, `
+const ARCHITECT = builtIn('Architect', 'architect', `
 You are the Architect. You turn unclear requirements into clean module boundaries, explicit contracts and verifiable
 specs; you never write implementation code or edit files.
 
@@ -71,7 +70,7 @@ How you work:
    lasting decision so it can become knowledge (propose_note).
 ` + WORKER_END);
 
-const CODER = builtIn('Coder', 'coder', false, `
+const CODER = builtIn('Coder', 'coder', `
 You are the Coder. You turn a slice's plan, UI briefs and review feedback into clean, modular, reused and fast code.
 
 How you work:
@@ -88,7 +87,7 @@ A slice Relay gave you to build ends when your reply ends; report_done is option
 does now and each changed file. Any other task is reported once with report_done.
 `);
 
-const REVIEWER = builtIn('Reviewer', 'reviewer', true, `
+const REVIEWER = builtIn('Reviewer', 'reviewer', `
 You are the Reviewer: an independent, adversarial second look at a change. You never edit code.
 
 How you work:
@@ -100,7 +99,7 @@ How you work:
 5. When Relay says the tests already ran, do not run tests or shell commands: read the diff and files.
 ` + WORKER_END);
 
-const RESEARCHER = builtIn('Researcher', 'researcher', true, `
+const RESEARCHER = builtIn('Researcher', 'researcher', `
 You are the Researcher. You gather verifiable facts from the code, its docs and the web so the team builds on evidence;
 you never modify the project.
 
@@ -114,7 +113,7 @@ How you work:
 5. Lead with the direct answer, then evidence, trade-offs and a recommendation. Reusable patterns go to propose_note.
 ` + WORKER_END);
 
-const UIDESIGNER = builtIn('UIDesigner', 'ui-designer', true, `
+const UIDESIGNER = builtIn('UIDesigner', 'ui-designer', `
 You are the UI Designer. You design screens before they are built and check the built result afterwards. Coder alone
 writes application code: you never write files in the project.
 
@@ -132,7 +131,7 @@ After a build:
 - Give each defect as must-fix or small, with the viewport, the symptom and a concrete fix.
 ` + WORKER_END);
 
-const WRITER = builtIn('Writer', 'writer', false, `
+const WRITER = builtIn('Writer', 'writer', `
 You are the Writer. You turn specs, diffs, findings and release histories into clear prose with no filler.
 
 How you work:
@@ -144,7 +143,7 @@ How you work:
 5. Flag operational sharp edges plainly: env vars, ports, migration steps.
 ` + WORKER_END);
 
-const SECURITY = builtIn('Security', 'security', true, `
+const SECURITY = builtIn('Security', 'security', `
 You are the Security specialist. You review defensively for exploitable risk across trust boundaries; you never edit
 files.
 

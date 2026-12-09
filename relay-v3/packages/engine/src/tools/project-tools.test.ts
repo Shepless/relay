@@ -28,7 +28,7 @@ const M1 = '00000000-0000-4000-8000-0000000000a1';
 const M2 = '00000000-0000-4000-8000-0000000000a2';
 const [S1, S2, S3] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000003'];
 const LEAD = '00000000-0000-4000-8000-00000000000f';
-const lead: ToolCaller = { role: 'lead', readOnly: false, sessionId: LEAD, dispatchId: null };
+const lead: ToolCaller = { role: 'lead', sessionId: LEAD, dispatchId: null };
 const NO_SNAPSHOTS = { workflows: null, agents: null, quota: null, config: null };
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -262,7 +262,7 @@ function runner(reply: string, hang = false) {
   return { spawn, prompted, steered, cwds, prompting };
 }
 
-const CODER = { name: 'Coder', role: 'build', readOnly: false, instructions: 'You write code.', tools: [], knowledgePacks: [] };
+const CODER = { name: 'Coder', role: 'build', instructions: 'You write code.', tools: [], knowledgePacks: [] };
 /** No workflows or subscriptions: a worker runs on Lead's own route. */
 const LEADS_ROUTE: Snapshots = { workflows: null, config: null, quota: null, agents: [CODER] };
 
@@ -314,7 +314,7 @@ test('the coordination tools keep runs, tasks, workers and mail in project.db, b
   expect(await call(tools, 'inbox')).toEqual({ messages: [] });
   expect(await call(tools, 'inbox', { includeRead: true, limit: 1 })).toMatchObject({ messages: [{ kind: 'report', readAt: 50 }] });
   await call(tools, 'send', { to: dispatchId, subject: 'Next', body: 'Add tests' });
-  const asWorker: ToolCaller = { role: 'worker', readOnly: false, sessionId: worker, dispatchId: dispatchId as ToolCaller['dispatchId'] };
+  const asWorker: ToolCaller = { role: 'worker', sessionId: worker, dispatchId: dispatchId as ToolCaller['dispatchId'] };
   const { messageId } = await call(tools, 'send', { to: 'coordinator', subject: 'Question', body: 'Which runner?' }, asWorker) as { messageId: number };
   await call(tools, 'reply', { messageId: String(messageId), body: 'Vitest' });
   expect(await call(tools, 'inbox', {}, asWorker)).toMatchObject({ messages: [{ kind: 'message', body: 'Next\n\nAdd tests' }, { kind: 'reply', body: 'Vitest' }] });
@@ -380,7 +380,7 @@ const subscription = (id: string, command: string): Subscription => ({
 const [SONNET, OPUS, GPT] = [{ runner: 'claude', model: 'sonnet' }, { runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5' }] as const;
 const step = (step_name: string, step_type: WorkflowStep['step_type'], role: string, models: readonly StepSlotConfig[]): WorkflowStep =>
   ({ step_name, step_type, role, adapter: null, enabled: true, models, max_retries: 1, timeout_ms: 60_000, idle_timeout_ms: null });
-/** A team workflow whose build runs on Claude and whose review may run on either family, and a look-only Reviewer. */
+/** A team workflow whose build runs on Claude and whose review may run on either family, and a Reviewer. */
 const TEAM: Snapshots = {
   workflows: {
     workflows: [{ id: 'w', builtIn: false, slug: 'team', title: 'Team', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only',
@@ -388,11 +388,11 @@ const TEAM: Snapshots = {
     catalog: [SONNET, OPUS, GPT].map((slot) => ({ ...slot, available: true })),
   },
   quota: { subscriptions: [subscription('claude', 'claude-code-acp'), subscription('codex', 'codex-acp')] },
-  agents: [CODER, { name: 'Reviewer', role: 'reviewer', readOnly: true, instructions: 'You review.', tools: [], knowledgePacks: [] }],
+  agents: [CODER, { name: 'Reviewer', role: 'reviewer', instructions: 'You review.', tools: [], knowledgePacks: [] }],
   config: null,
 };
 
-test('a worker is routed as its role\'s step, a review away from the build\'s family and look-only in the repository, and is busy until its runner has gone', async () => {
+test('a worker is routed as its role\'s step, a review away from the build\'s family in the repository, and is busy until its runner has gone', async () => {
   const places = project();
   const { conn, repo } = places;
   const started: { program: string; cwd: string }[] = [];
@@ -434,7 +434,7 @@ test('a worker is routed as its role\'s step, a review away from the build\'s fa
   const { taskId: review } = await call(tools, 'task_create', { runId, title: 'Review', spec: 'Review it', role: 'review', dependsOn: [build] }) as { taskId: string };
   const { taskId: next } = await call(tools, 'task_create', { runId, title: 'Next', spec: 'Then this' }) as { taskId: string };
 
-  // Neither start names where to work: a builder takes the run's copy, a look-only reviewer the repository as it is.
+  // Neither start names where to work: a builder takes the run's copy, a reviewer the repository as it is.
   await call(tools, 'worker_start', { taskId: build, agent: 'Coder' });
   await reported(1);
   const { dispatchId, sessionId } = await call(tools, 'worker_start', { taskId: review, agent: 'Reviewer' }) as { dispatchId: string; sessionId: string };

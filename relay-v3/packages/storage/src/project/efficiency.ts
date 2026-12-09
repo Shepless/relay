@@ -13,7 +13,7 @@ interface Window {
   readonly until: number;
 }
 
-/** How often one runner and model ended a finished dispatch by aborting (no verdict, an error, or legacy blocked-blank). */
+/** How often one runner and model ended a finished dispatch by aborting (no verdict or a runner error). */
 interface RunnerAbortStat {
   readonly runner: string;
   /** Null for a dispatch that ran on a runner but recorded no model. */
@@ -22,8 +22,6 @@ interface RunnerAbortStat {
   readonly aborts: number;
   readonly noVerdict: number;
   readonly runnerError: number;
-  /** Legacy-only counter for historic pre-M44 rows (no longer emitted; removed in M44/02). */
-  readonly toolBlockedBlank: number;
   /** `aborts / dispatches`. */
   readonly abortRate: number;
 }
@@ -186,14 +184,12 @@ const ABORTED = `failure_kind IN (${RUNNER_ABORT_KINDS.map((kind) => `'${kind}'`
 /**
  * Each runner and model's finished dispatches in a window and how many of them aborted, read through
  * `step_dispatches_efficiency_time` (every row it holds ran on a runner). Highest abort rate first.
- * `toolBlockedBlank` is legacy-only for historic pre-M44 rows (no longer emitted; removed in M44/02).
  */
 const SELECT_RUNNER_ABORTS = `SELECT runner_kind AS runner, model_id AS model,
     count(*) AS dispatches,
     count(CASE WHEN ${ABORTED} THEN 1 END) AS aborts,
     count(CASE WHEN failure_kind = 'no_verdict' THEN 1 END) AS noVerdict,
     count(CASE WHEN failure_kind = 'runner_error' THEN 1 END) AS runnerError,
-    count(CASE WHEN failure_kind = 'tool_blocked_blank' THEN 1 END) AS toolBlockedBlank,
     CAST(count(CASE WHEN ${ABORTED} THEN 1 END) AS REAL) / count(*) AS abortRate
   FROM ${RANKED_BY_TIME}
   WHERE ended_at IS NOT NULL AND runner_kind IS NOT NULL AND created_at >= ? AND created_at < ?

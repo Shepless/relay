@@ -137,12 +137,9 @@ export function messageOf(raw: string | null): { text: string; attachments: stri
 
 /**
  * What an ACP tool call returned, escape codes kept verbatim: its `rawOutput` (a string, or an object's `output`), else
- * the text of its `content` blocks; nothing when it returned no text. Legacy `relayBlockedReason` is kept only to
- * render historic pre-M44 rows until M44/02 removes it.
+ * the text of its `content` blocks; nothing when it returned no text.
  */
 function toolOutput(p: Payload): { output?: string } {
-  // Legacy-only: nothing writes `relayBlockedReason` now; kept only to render historic rows until M44/02 drops it.
-  if (typeof p.relayBlockedReason === 'string' && p.relayBlockedReason !== '') return { output: p.relayBlockedReason };
   const output = toolCallOutput(p);
   return output === null ? {} : { output };
 }
@@ -196,7 +193,7 @@ type ToolCall = Extract<Fields, { kind: 'tool_call' }>;
 /**
  * A tool call whose payload in `blobs/` is past LAZY_BYTES (its output is what makes it long), named by `outputBlobHash`
  * for `chat.itemBlob` to read in full when opened. It shows the summary kept inline beside it (its call id, title, kind,
- * state, any legacy `relayBlockedReason` on historic rows, and a short preview of its output as `rawOutput`) without reading the blob; one
+ * state, and a short preview of its output as `rawOutput`) without reading the blob; one
  * written before summaries were kept has none, so its blob is read once more, its output cut to the same preview.
  */
 function lazyToolCall(summary: string | null, hash: string, readBlob: ReadBlob): Fields {

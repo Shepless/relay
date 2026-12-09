@@ -365,10 +365,10 @@ test('015 carries a 014 project over: governor and efficiency columns arrive unk
   expect(() => db.exec('UPDATE check_runs SET cpu_ms = 1.5 WHERE id = 1')).toThrow(/cannot store REAL value in INTEGER column/);
   expect(() => db.exec("UPDATE pipeline_runtime SET conflict_resolutions = -1 WHERE slice_id = 's1'")).toThrow(/CHECK/);
 
-  // The CHECK lists the contract's kinds, in its order, so the two can never drift apart.
+  // The frozen 015 CHECK still lists retired `tool_blocked_blank` alongside the contract's kinds, in order, so the two can never drift apart.
   const sql = (db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'step_dispatches'").get() as { sql: string }).sql;
   const listed = /failure_kind TEXT CHECK \(failure_kind IS NULL OR failure_kind IN \(([^)]*)\)\)/.exec(sql)?.[1] ?? '';
-  expect(listed.split(',').map((kind) => kind.trim().slice(1, -1))).toEqual([...FAILURE_KINDS]);
+  expect(listed.split(',').map((kind) => kind.trim().slice(1, -1)).filter((kind) => kind !== 'tool_blocked_blank')).toEqual([...FAILURE_KINDS]);
   db.close();
 });
 

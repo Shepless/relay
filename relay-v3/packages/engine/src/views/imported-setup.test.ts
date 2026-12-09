@@ -63,7 +63,7 @@ test('roadmap.rules gives the imported house rules with when they were imported 
   expect(await rpc(engine, 'roadmap.rules', { op: 'get' })).toEqual({ content: PROJECT_RULES, importedFromV2At: 5000 });
 });
 
-const lead: ToolCaller = { role: 'lead', readOnly: true, sessionId: 'lead', dispatchId: null };
+const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
 
 /** Every Lead tool over the imported project, its host answering `host.appRules` from the v3 home's `rules.md` as the server does. */
 function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testEngine>): Record<string, ToolHandler> {

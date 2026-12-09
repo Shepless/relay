@@ -12,7 +12,7 @@ const failure = (step: string, patch: Partial<Failure> = {}): Failure => ({
   findings: [], retriesUsed: 0, repairsUsed: 0, replanUsed: false, ...patch,
 });
 
-test.each(['no_verdict', 'runner_error', 'tool_blocked_blank'] as const)('a review that ended %s switches reviewer at once: never a repair or a replan', (failureKind) => {
+test.each(['no_verdict', 'runner_error'] as const)('a review that ended %s switches reviewer at once: never a repair or a replan', (failureKind) => {
   expect(onFailure(failure('review', { failureKind }))).toEqual({ kind: 'switch' });
   // however much recovery the slice has spent
   expect(onFailure(failure('review', { failureKind, retriesUsed: 9, repairsUsed: 9, replanUsed: true }))).toEqual({ kind: 'switch' });

@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { openGlobalStore } from '../index';
+import { GLOBAL_MIGRATIONS, migrate, openGlobalStore } from '../index';
+import { migratedGlobalDb, plainConnection } from './fixture';
 
 const BUILT_IN = ['Architect', 'Coder', 'Lead', 'Researcher', 'Reviewer', 'Security', 'UIDesigner', 'Writer'];
 /** The engine's own estimate of a prompt's tokens (`knowledge/prompt.ts`). */
@@ -65,12 +66,30 @@ test('reopening seeds nothing again and never overwrites an owner-edited built-i
 test('a built-in agent resets to its shipped definition; a custom agent has none', () => {
   const { store } = openGlobalStore(':memory:');
   const shipped = store.agents.read('Reviewer')!;
-  store.agents.save({ ...shipped, instructions: 'Wave it through.', readOnly: false, tools: ['ask'] });
-  store.agents.save({ name: 'Scout', role: 'Scout', instructions: 'Look around.', readOnly: false, tools: [], knowledgePacks: [], custom: true });
+  store.agents.save({ ...shipped, instructions: 'Wave it through.', tools: ['ask'] });
+  store.agents.save({ name: 'Scout', role: 'Scout', instructions: 'Look around.', tools: [], knowledgePacks: [], custom: true });
 
   store.agents.save(store.agents.defaultFor('Reviewer')!);
 
   expect(store.agents.read('Reviewer')).toEqual(shipped);
   expect(store.agents.defaultFor('Scout')).toBeUndefined();
   expect(store.agents.defaultFor('constructor')).toBeUndefined();
+});
+
+test('007 carries a 006 global.db over: agents drops read_only and its CHECK while preserving every row and column', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 6));
+  db.exec(`INSERT INTO agents (name, role, instructions, read_only, tools_json, knowledge_packs_json, custom, updated_at) VALUES
+    ('Lead', 'lead', 'Coordinate.', 1, '[]', '["v3"]', 0, 10),
+    ('Scout', 'scout', 'Explore.', 0, '["ask"]', '[]', 1, 20)`);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const columns = (db.prepare("SELECT name FROM pragma_table_info('agents')").all() as { name: string }[]).map((c) => c.name);
+  expect(columns).not.toContain('read_only');
+  expect(db.prepare('SELECT name, role, instructions, tools_json, knowledge_packs_json, custom, updated_at FROM agents ORDER BY name').all()).toEqual([
+    { name: 'Lead', role: 'lead', instructions: 'Coordinate.', tools_json: '[]', knowledge_packs_json: '["v3"]', custom: 0, updated_at: 10 },
+    { name: 'Scout', role: 'scout', instructions: 'Explore.', tools_json: '["ask"]', knowledge_packs_json: '[]', custom: 1, updated_at: 20 },
+  ]);
+  db.close();
 });

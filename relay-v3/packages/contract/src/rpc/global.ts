@@ -65,7 +65,7 @@ const scope = { projectId: optional(name) };
 export const GLOBAL_PROCEDURES = {
   'global.agents.list': procedure(
     none,
-    object({ agents: array(object({ name, role: name, readOnly: boolean(), custom: boolean() })) }),
+    object({ agents: array(object({ name, role: name, custom: boolean() })) }),
   ),
   'global.agents.read': procedure(object({ name }), object({ name, ...agentBehavior, custom: boolean() })),
   'global.agents.change': procedure(
@@ -76,7 +76,6 @@ export const GLOBAL_PROCEDURES = {
         name,
         role: optional(name),
         instructions: string(),
-        readOnly: optional(boolean()),
         tools: optional(array(name)),
         knowledgePacks: optional(array(name)),
       }),
