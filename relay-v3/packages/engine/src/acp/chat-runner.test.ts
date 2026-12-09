@@ -231,7 +231,7 @@ test('an agent chat reuses its live runner across turns and ACP permissions auto
   expect(live.calls).toHaveLength(1);
 });
 
-test('a fresh chat, Lead or another agent, is first given its instructions, the rules and its assigned and role packs, once; an unknown agent only its message', async () => {
+test('a fresh chat, Lead or another agent, is first given its instructions, the rules and the packs its frontmatter matches (never one merely assigned), once; an unknown agent only its message', async () => {
   const knowledgeDir = mkdtempSync(join(tmpdir(), 'relay-chat-packs-'));
   made.push({ remove: () => rmSync(knowledgeDir, { recursive: true, force: true }) });
   for (const [name, head, body] of [['house', 'everyone: true', 'House notes.'], ['web', 'paths: [web/**]', 'Web notes.'], ['coding', 'roles: [coder]', 'Coding notes.']] as const) {
@@ -258,10 +258,13 @@ test('a fresh chat, Lead or another agent, is first given its instructions, the 
   const inOrder = (text: string, parts: string[]): number[] => parts.map((part) => text.indexOf(part));
   const ascending = (at: number[]) => at.every((position, index) => position >= 0 && position > (at[index - 1] ?? -1));
 
-  expect(inOrder(await send(engine.lead, 'Plan.'), ['Plan it.', '- Be plain.', 'House notes.', 'Web notes.', 'Plan.'])).toSatisfy(ascending);
+  const lead = await send(engine.lead, 'Plan.');
+  expect(inOrder(lead, ['Plan it.', '- Be plain.', 'House notes.', 'Plan.'])).toSatisfy(ascending);
+  expect(lead).not.toContain('Web notes.');
   const coder = await open('coder');
   const first = await send(coder, 'Build.');
-  expect(inOrder(first, ['You write code.', '- Be plain.', '- v3 only.', 'Coding notes.', 'House notes.', 'Web notes.', 'Build.'])).toSatisfy(ascending);
+  expect(inOrder(first, ['You write code.', '- Be plain.', '- v3 only.', 'Coding notes.', 'House notes.', 'Build.'])).toSatisfy(ascending);
+  expect(first).not.toContain('Web notes.');
   expect(await send(coder, 'Again.')).toBe('Again.');
   expect(await send(await open('Ghost'), 'Hello.')).toBe('Hello.');
 });

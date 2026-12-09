@@ -24,7 +24,7 @@ function repoWithPacks(packs: Record<string, { head: string[]; body: string; ext
   return repo;
 }
 
-test('packs are matched by lanes, role and assignment, given alphabetically within the token cap, and the prompt head is cache-stable', () => {
+test('packs are matched only by their frontmatter (everyone, roles, paths against lanes), given alphabetically within the token cap, and the prompt head is cache-stable', () => {
   const repo = repoWithPacks({
     zeta: { head: ['title: Engine', 'paths:', '  - relay-v3/packages/engine/src/**'], body: 'Engine notes.', extra: { 'b.md': 'Second.', 'a.md': 'First.' } },
     alpha: { head: ['title: Storage', 'paths: [relay-v3/packages/storage/src/**]'], body: 'Storage notes.' },
@@ -39,9 +39,9 @@ test('packs are matched by lanes, role and assignment, given alphabetically with
 
   const matched = matchPacks(packs, { lanes: ['relay-v3/packages/engine/src/knowledge/**', 'relay-v3/packages/storage/src/index.ts'], role: 'coder' });
   expect(matched.map((pack) => pack.name)).toEqual(['alpha', 'big', 'house', 'zeta']);
-  // Assigned packs join once alongside everyone/role/lane packs, unknown names are skipped, and roles ignore case.
-  const assigned = matchPacks(packs, { lanes: ['relay-v3/packages/storage/src/index.ts'], role: ' Coder ', knowledgePacks: ['web', 'house', 'big', 'alpha', 'missing'] });
-  expect(assigned.map((pack) => pack.name)).toEqual(['alpha', 'big', 'house', 'web']);
+  // Roles ignore case and surrounding space; a pack whose frontmatter names neither the role nor a lane is never given.
+  const byRole = matchPacks(packs, { lanes: ['relay-v3/packages/storage/src/index.ts'], role: ' Coder ' });
+  expect(byRole.map((pack) => pack.name)).toEqual(['alpha', 'big', 'house']);
 
   const prompt = (task: string) => assemblePrompt({ role: 'You are the Coder.', globalRules: 'G', projectRules: 'P', packs, matched, task });
   const first = prompt('Build slice one');

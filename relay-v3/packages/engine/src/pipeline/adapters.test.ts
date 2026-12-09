@@ -52,7 +52,7 @@ test('a review is routed away from the family of the run\'s latest build, a repa
 test.each([
   { how: 'by role', name: 'Critic', role: 'Reviewer' },
   { how: 'by name', name: 'Reviewer', role: 'Critic' },
-])('a review step is prompted with its host agent ($how, ignoring case), the rules, its assigned packs and the packs for the slice\'s lanes, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async ({ name, role }) => {
+])('a review step is prompted with its host agent ($how, ignoring case), the rules and the packs for the slice\'s lanes (never one merely assigned to the agent), recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async ({ name, role }) => {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -91,10 +91,11 @@ test.each([
 
   expect(result).toMatchObject({ outcome: 'failed', summary: 'The reviewer gave no verdict. Its last words: Two problems found.' });
   expect(prompts).toHaveLength(1);
-  expect(prompts[0]).toMatch(/You review\.[\s\S]*- Be plain\.[\s\S]*- v3 only\.[\s\S]*Engine notes\.[\s\S]*Style notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*relay `verdict` tool/);
+  expect(prompts[0]).toMatch(/You review\.[\s\S]*- Be plain\.[\s\S]*- v3 only\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*relay `verdict` tool/);
+  expect(prompts[0]).not.toContain('Style notes.');
   // The packs given are recorded against the step's own session.
   expect(conn.prepare('SELECT s.agent_name AS agent, k.pack_name AS pack FROM knowledge_deliveries AS k JOIN sessions AS s ON s.id = k.session_id ORDER BY pack').all())
-    .toEqual([{ agent: name, pack: 'engine' }, { agent: name, pack: 'style' }]);
+    .toEqual([{ agent: name, pack: 'engine' }]);
 });
 
 test('liveAdapters acquires and releases agent leases for model steps and test leases for command checks', async () => {

@@ -13,7 +13,7 @@ import { Agents } from './Agents';
 type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
 
 /** The Agents page on a socket over a fake wire: `show` pushes a view, `calls` reads calls' inputs, `answer` answers the last call. */
-function renderAgents(projectId: string | null = null) {
+function renderAgents() {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -22,7 +22,7 @@ function renderAgents(projectId: string | null = null) {
   });
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><Agents projectId={projectId} /></TooltipProvider></TransportProvider>));
+  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><Agents /></TooltipProvider></TransportProvider>));
   let rev = 0;
   const show = (name: string, value: object) => {
     const subId = sent.find((message) => message.view?.name === name)?.subId;
@@ -37,7 +37,8 @@ function renderAgents(projectId: string | null = null) {
   const fail = async (name: string, message: string, at = -1) => {
     await act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId: callOf(name, at)?.callId, error: { code: 'failed', message } })));
   };
-  return { root, show, calls, answer, fail };
+  const subscribed = () => sent.flatMap((message) => (message.view === undefined ? [] : [message.view.name]));
+  return { root, show, calls, answer, fail, subscribed };
 }
 
 const summary = (name: string, extra: object = {}) => ({ name, role: name.toLowerCase(), custom: false, ...extra });
@@ -84,7 +85,7 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   expect(button('Save').disabled).toBe(true); // a blank role is never sent
   fill('Role', ' planner ');
   click('Save');
-  expect(screen.calls('global.agents.change')).toEqual([{ op: 'save', name: 'Lead', role: 'planner', instructions: 'Plan.', knowledgePacks: [] }]);
+  expect(screen.calls('global.agents.change')).toEqual([{ op: 'save', name: 'Lead', role: 'planner', instructions: 'Plan.' }]);
   await screen.answer('global.agents.change', DONE);
   await screen.answer('global.agents.read', agent('Lead', { role: 'planner', tools: ['artifact'] }));
   expect(button('Save').disabled).toBe(true); // the re-read draft is the saved agent
@@ -98,7 +99,7 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   expect(options()).toEqual(['Lead', 'Architect', 'Coder', 'Alpha', 'Helper', 'Zed']);
   expect(screen.calls('global.agents.change')).toHaveLength(1); // a new agent is only a draft until Save
   click('Save');
-  expect(screen.calls('global.agents.change').at(-1)).toEqual({ op: 'save', name: 'Helper', role: 'Helper', instructions: '', knowledgePacks: [] });
+  expect(screen.calls('global.agents.change').at(-1)).toEqual({ op: 'save', name: 'Helper', role: 'Helper', instructions: '' });
   await screen.answer('global.agents.change', DONE);
   await screen.answer('global.agents.read', agent('Helper', { custom: true, instructions: '' }));
 
@@ -112,13 +113,14 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   act(() => screen.root.unmount());
 });
 
-test('Relay tools is a read-only summary of the context\'s real tools, workspace access is gone, and leaving unsaved edits asks first', async () => {
-  const screen = renderAgents('p1');
+test('Relay tools is a read-only summary of the context\'s real tools, packs and workspace access are gone, and leaving unsaved edits asks first', async () => {
+  const screen = renderAgents();
   screen.show('agents', LISTED);
-  screen.show('knowledge', { packs: [{ pack: 'ui-kit', title: 'UI kit', standing: 'fresh', files: [] }] });
   await screen.answer('global.agents.read', agent('Lead', { knowledgePacks: ['legacy'] }));
-  const packPills = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-pressed][class*="rounded-[13px]"]'));
-  expect(packPills().map((pill) => pill.textContent)).toEqual(['ui-kit', 'legacy']);
+  // knowledge is project-scoped: no project view is read here, no pack is offered, only a pointer to the Knowledge screen
+  expect(screen.subscribed()).toEqual(['agents']);
+  expect(document.body.textContent).not.toContain('legacy');
+  expect(document.querySelector('a[href="#/knowledge"]')?.textContent).toBe('Knowledge');
 
   // the dead editable picker is gone; Lead's summary counts the tools its context really has, never the stored empty list
   for (const gone of ['Add tool', 'All tools']) expect(() => button(gone)).toThrow();
@@ -132,12 +134,12 @@ test('Relay tools is a read-only summary of the context\'s real tools, workspace
   expect(document.querySelector('[aria-label="Workspace access"]')).toBeNull();
   expect(document.body.textContent).not.toContain('Workspace access');
 
-  act(() => packPills()[0]?.click());
+  fill('Role', 'planner');
   expect(button('Save').disabled).toBe(false);
   act(() => (document.querySelectorAll<HTMLButtonElement>('[role="option"]')[2]?.click(), undefined));
   expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('Your unsaved changes to Lead will be lost.');
   click('Cancel');
-  expect(packPills()[0]?.getAttribute('aria-pressed')).toBe('true'); // cancelling keeps the draft
+  expect(roleField()).toBe('planner'); // cancelling keeps the draft
   expect(screen.calls('global.agents.read')).toEqual([{ name: 'Lead' }]);
   act(() => (document.querySelectorAll<HTMLButtonElement>('[role="option"]')[2]?.click(), undefined));
   click('Discard');
@@ -172,7 +174,7 @@ test('a built-in agent resets to its default after confirming, its draft and sav
   await screen.answer('global.agents.read', agent('Lead', { role: 'planner', instructions: 'Mine.' }));
   fill('Role', 'edited');
   click('Reset to default');
-  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Lead's role, knowledge packs and instructions go back to Relay's default");
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Lead's role and instructions go back to Relay's default");
   click('Cancel');
   expect(screen.calls('global.agents.change')).toEqual([]);
 

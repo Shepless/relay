@@ -190,9 +190,9 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     if (!row?.model) throw new Error('Your chat has no model yet, so there is none to start an agent on');
     return { runner: row.runner, model: row.model, ...(row.effort ? { effort: row.effort } : {}) };
   };
-  /** Worker `sessionId`'s prompt: its agent's instructions, the rules, its assigned packs and the packs for its role (a coordinated run has no lanes), then `task`. */
-  const promptFor = async (sessionId: string, { role, instructions, knowledgePacks }: Agent, task: string): Promise<string> =>
-    places.assemble ? places.assemble({ sessionId, role: role.toLowerCase(), instructions, lanes: [], knowledgePacks, task }) : [instructions.trim(), task].filter(Boolean).join('\n\n');
+  /** Worker `sessionId`'s prompt: its agent's instructions, the rules and the packs for its role (a coordinated run has no lanes), then `task`. */
+  const promptFor = async (sessionId: string, { role, instructions }: Agent, task: string): Promise<string> =>
+    places.assemble ? places.assemble({ sessionId, role: role.toLowerCase(), instructions, lanes: [], task }) : [instructions.trim(), task].filter(Boolean).join('\n\n');
   /** A worker's route, as the pipeline routes the host's step for its agent's role (a review away from the builder's family); else the caller's. */
   const routeFor = (agent: Agent, review: boolean, runId: string, caller: ToolCaller): StepSlotConfig => {
     const snapshots = places.snapshots();

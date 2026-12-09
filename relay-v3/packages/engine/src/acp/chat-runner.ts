@@ -74,11 +74,11 @@ const HALTED = 'This chat was stopped before it could be compacted';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
-/** The role, instructions and assigned packs chat `chat` is framed with: Lead's framing for a Lead, an agent's own for any other, none for an unknown agent. */
-function roleOf(chat: ChatRoute, known: Snapshots['agents']): { role: string; instructions: string; knowledgePacks: readonly string[] } | undefined {
+/** The role and instructions chat `chat` is framed with: Lead's framing for a Lead, an agent's own for any other, none for an unknown agent. */
+function roleOf(chat: ChatRoute, known: Snapshots['agents']): { role: string; instructions: string } | undefined {
+  if (isLead(chat)) return { role: 'lead', instructions: leadRole(chat.agent, known) };
   const agent = agentNamed(known, chat.agent);
-  if (isLead(chat)) return { role: 'lead', instructions: leadRole(chat.agent, known), knowledgePacks: agent?.knowledgePacks ?? [] };
-  return agent && { role: agent.role.toLowerCase(), instructions: agent.instructions, knowledgePacks: agent.knowledgePacks };
+  return agent && { role: agent.role.toLowerCase(), instructions: agent.instructions };
 }
 
 /** `prompt` as chat `sessionId` is sent it: a fresh thread (`fresh`), given the host's `agents`, is first told its agent's role, assembled with the rules and packs when it can be. */
@@ -86,8 +86,8 @@ function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boole
   if (!agents || !fresh) return prompt;
   const framing = roleOf(chat, agents());
   if (!framing) return prompt;
-  const { role, instructions, knowledgePacks } = framing;
-  return assemble ? assemble({ sessionId, role, instructions, lanes: [], knowledgePacks, task: prompt }) : [instructions.trim(), prompt].filter(Boolean).join('\n\n');
+  const { role, instructions } = framing;
+  return assemble ? assemble({ sessionId, role, instructions, lanes: [], task: prompt }) : [instructions.trim(), prompt].filter(Boolean).join('\n\n');
 }
 
 /** The route `chat` runs on, exactly as the owner picked it, or why it cannot run. */

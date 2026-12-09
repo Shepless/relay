@@ -107,7 +107,7 @@ test('workers start finds its agent by name or role ignoring case, refuses an un
   await mailed;
   await drain();
   expect(conn.prepare('SELECT agent_name AS agent FROM sessions WHERE dispatch_id = ?').get(dispatchId)).toEqual({ agent: 'Coder' });
-  expect(prompts).toEqual([expect.objectContaining({ role: 'build', instructions: 'You write code.', lanes: [], knowledgePacks: ['web'] })]);
+  expect(prompts).toEqual([expect.objectContaining({ role: 'build', instructions: 'You write code.', lanes: [] })]);
 });
 
 // worker_read: Lead reads any dispatch of the project, read-only; workers stop and mail send stay with a worker's own chat.

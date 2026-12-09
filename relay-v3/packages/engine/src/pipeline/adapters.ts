@@ -403,7 +403,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     const scope = await buildScope(context, place.build, builds, conflicted !== undefined);
     const ask = conflicted ? resolveTask(conflicted) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed);
     const task = `# Slice: ${source.title}\n\n${source.plan.trim()}\n\n# Step\n\n${ask}`;
-    const end = await acp.prompt(await promptOf(deps, { sessionId, role: agent.role, instructions: agent.instructions, lanes: JSON.parse(source.lanes) as string[], knowledgePacks: agent.knowledgePacks, task }), 'step');
+    const end = await acp.prompt(await promptOf(deps, { sessionId, role: agent.role, instructions: agent.instructions, lanes: JSON.parse(source.lanes) as string[], task }), 'step');
     const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
     const ran = { route, usage, ...(fallback ? { fallback: true as const } : {}) };
     if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
@@ -435,11 +435,11 @@ function withLastWords<T extends Pick<StepResult, 'outcome' | 'summary'>>(result
   return { ...result, summary: result.outcome === 'failed' ? `${result.summary ?? 'Failed'}. Its last words: ${said}` : result.summary ?? said };
 }
 
-/** The host's agent the step names or whose role it plays (ignoring case), or the role itself with no instructions or packs when the host has none. */
-function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; role: string; instructions: string; knowledgePacks: readonly string[] } {
+/** The host's agent the step names or whose role it plays (ignoring case), or the role itself with no instructions when the host has none. */
+function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; role: string; instructions: string } {
   const role = step.role ?? step.step_name;
   const agent = step.role === null ? undefined : agentNamed(snapshots.agents, step.role) ?? agentWithRole(snapshots.agents, step.role);
-  return agent ? { ...agent, role } : { name: role, role, instructions: '', knowledgePacks: [] };
+  return { name: agent?.name ?? role, role, instructions: agent?.instructions ?? '' };
 }
 
 /** Where a model step works, the build worktree it works in, and whether it is a build/repair step that writes in the worktree. */

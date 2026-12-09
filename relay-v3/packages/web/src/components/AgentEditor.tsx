@@ -1,6 +1,7 @@
 import { TOOL_REGISTRY, type RpcOutput } from '@relay-v3/contract';
-import { ChevronDown, ChevronLeft, RotateCcw, Trash2 } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronLeft, RotateCcw, Trash2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
+import { hrefOf } from '../layouts/nav';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
@@ -15,15 +16,7 @@ export type AgentDraft = RpcOutput<'global.agents.read'>;
 /** The session context whose Relay tools an agent is given: Lead's own, or a worker's for every other agent. */
 type ToolContext = 'lead' | 'worker';
 
-/** Adds `item` to the list, or takes it out when it is there. */
-const toggled = (list: readonly string[], item: string): string[] => (list.includes(item) ? list.filter((each) => each !== item) : [...list, item]);
-
-const Label = ({ children, count }: { readonly children: ReactNode; readonly count?: number }) => (
-  <span className="text-xs font-medium text-muted-foreground">
-    {children}
-    {count !== undefined && <span className="ml-1.5 font-normal opacity-70">{count}</span>}
-  </span>
-);
+const Label = ({ children }: { readonly children: ReactNode }) => <span className="text-xs font-medium text-muted-foreground">{children}</span>;
 
 interface AgentEditorProps {
   readonly draft: AgentDraft;
@@ -33,8 +26,6 @@ interface AgentEditorProps {
   /** What is being sent for this agent, if anything; Save, Delete and Reset wait for it. */
   readonly busy: 'save' | 'delete' | 'reset' | null;
   readonly error: string | null;
-  /** Knowledge packs this project has, by name. */
-  readonly packs: readonly string[];
   readonly onChange: (draft: AgentDraft) => void;
   readonly onSave: () => void;
   readonly onDelete: () => void;
@@ -44,8 +35,8 @@ interface AgentEditorProps {
   readonly onBack: () => void;
 }
 
-/** One agent's role, Relay tools, knowledge packs and instructions, edited as a draft until Save. */
-export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange, onSave, onDelete, onReset, onBack }: AgentEditorProps) {
+/** One agent's role, Relay tools and instructions, edited as a draft until Save. */
+export function AgentEditor({ draft, isNew, dirty, busy, error, onChange, onSave, onDelete, onReset, onBack }: AgentEditorProps) {
   const set = (change: Partial<AgentDraft>) => onChange({ ...draft, ...change });
   const roleId = useId();
   const noRole = draft.role.trim() === '';
@@ -101,14 +92,12 @@ export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange,
           {noRole && <p className="text-xs text-destructive">Give the agent a role.</p>}
         </div>
         <RelayToolsField context={draft.name === 'Lead' ? 'lead' : 'worker'} />
-        <PacksField packs={packs} chosen={draft.knowledgePacks} onChange={(knowledgePacks) => set({ knowledgePacks })} />
+        <KnowledgeNote />
         <InstructionsField value={draft.instructions} autoFocus={isNew} onChange={(instructions) => set({ instructions })} />
       </div>
     </section>
   );
 }
-
-const PILL = 'inline-flex h-[26px] items-center gap-1 rounded-[13px] border px-2.5 text-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50';
 
 /** The Relay tools each session context is given, read once from the one registry, by name. */
 const toolsFor = (context: ToolContext): readonly string[] =>
@@ -137,27 +126,19 @@ function RelayToolsField({ context }: { readonly context: ToolContext }) {
   );
 }
 
-/** Every pack this project has, plus any the agent already carries, as toggle pills. */
-function PacksField({ packs, chosen, onChange }: { readonly packs: readonly string[]; readonly chosen: readonly string[]; readonly onChange: (packs: string[]) => void }) {
-  const options = [...packs, ...chosen.filter((pack) => !packs.includes(pack))];
+/** Where knowledge packs are chosen: a project's own pack frontmatter names the roles that read it, never a global agent. */
+function KnowledgeNote() {
   return (
-    <div className="flex flex-col gap-2">
-      <Label count={chosen.length}>Knowledge packs</Label>
-      {options.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No knowledge packs to give.</p>
-      ) : (
-        <div className="flex flex-wrap gap-1.5">
-          {options.map((pack) => {
-            const on = chosen.includes(pack);
-            return (
-              <button key={pack} type="button" aria-pressed={on} className={cn(PILL, on ? 'border-primary/55 bg-primary/16 text-foreground' : 'text-muted-foreground hover:text-foreground')} onClick={() => onChange(toggled(chosen, pack))}>
-                {pack}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
+    <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+      <BookOpen aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span>
+        Knowledge packs are chosen per project: each pack on a project’s{' '}
+        <Button variant="link" asChild className="h-auto p-0 text-xs">
+          <a href={hrefOf('knowledge')}>Knowledge</a>
+        </Button>{' '}
+        screen names the roles that read it.
+      </span>
+    </p>
   );
 }
 

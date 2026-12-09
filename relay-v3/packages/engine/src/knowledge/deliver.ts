@@ -18,14 +18,12 @@ interface PromptSources {
   readonly now?: () => number;
 }
 
-/** One agent's prompt to make: whose session it starts, its role, that role's instructions, its lanes, packs and task. */
+/** One agent's prompt to make: whose session it starts, its role, that role's instructions, its lanes and task. */
 export interface AgentPrompt {
   readonly sessionId: string;
   readonly role: string;
   readonly instructions: string;
   readonly lanes: readonly string[];
-  /** Packs assigned to the agent itself, given alongside the matched ones. */
-  readonly knowledgePacks?: readonly string[];
   readonly task: string;
 }
 
@@ -38,11 +36,11 @@ const hashOf = (text: string): string => createHash('sha256').update(text).diges
 
 export function promptAssembler(conn: Pick<SqlConnection, 'prepare' | 'transaction'>, sources: PromptSources): PromptAssembler {
   const now = sources.now ?? Date.now;
-  return async ({ sessionId, role, instructions, lanes, knowledgePacks, task }) => {
+  return async ({ sessionId, role, instructions, lanes, task }) => {
     const [globalRules, projectRules] = await Promise.all([sources.globalRules(), sources.projectRules()]);
     const { packs } = loadPacks(sources.knowledgeDir);
     const prompt = assemblePrompt({ role: instructions, globalRules, projectRules, packs, task,
-      matched: matchPacks(packs, { lanes, role, ...(knowledgePacks === undefined ? {} : { knowledgePacks }) }) });
+      matched: matchPacks(packs, { lanes, role }) });
     const given = new Set(prompt.included);
     if (given.size === 0) return prompt.text;
     const at = now();

@@ -21,7 +21,6 @@ type Pending = { readonly kind: 'switch'; readonly name: string } | { readonly k
 type Busy = { readonly name: string; readonly kind: 'save' | 'delete' | 'reset' } | null;
 
 const AGENTS = { name: 'agents' } as const;
-const NO_PACKS: readonly string[] = [];
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** The built-in agents in the order the list shows them, each with its icon. */
@@ -41,15 +40,9 @@ function orderAgents(listed: readonly Summary[], fresh: AgentDraft | null) {
   return { builtIns, customs };
 }
 
-/** The same members in any order: a pack list is a set. */
-const sameList = (a: readonly string[], b: readonly string[]): boolean => {
-  const members = new Set(b);
-  return a.length === b.length && a.every((each) => members.has(each));
-};
-const sameAgent = (a: AgentDraft, b: AgentDraft): boolean =>
-  a.role === b.role && a.instructions === b.instructions && sameList(a.knowledgePacks, b.knowledgePacks);
+const sameAgent = (a: AgentDraft, b: AgentDraft): boolean => a.role === b.role && a.instructions === b.instructions;
 
-const changeOf = ({ name, role, instructions, knowledgePacks }: AgentDraft) => ({ op: 'save' as const, name, role: role.trim(), instructions, knowledgePacks });
+const changeOf = ({ name, role, instructions }: AgentDraft) => ({ op: 'save' as const, name, role: role.trim(), instructions });
 
 /** Which agent the screen shows: the chosen one, else the first listed; and its edit, once read, with whether it changed. */
 function derive(listed: readonly Summary[] | null, edit: Edit | null, selected: string | null) {
@@ -237,19 +230,17 @@ function useAgents() {
 const confirmCopy = (pending: Pending, name: string) => {
   if (pending?.kind === 'delete') return { title: 'Delete agent?', message: `${name} will be deleted. This cannot be undone.`, action: 'Delete' };
   if (pending?.kind === 'reset') {
-    return { title: 'Reset agent?', message: `${name}'s role, knowledge packs and instructions go back to Relay's default. Any unsaved changes are lost.`, action: 'Reset' };
+    return { title: 'Reset agent?', message: `${name}'s role and instructions go back to Relay's default. Any unsaved changes are lost.`, action: 'Reset' };
   }
   return { title: 'Discard changes?', message: `Your unsaved changes to ${name} will be lost.`, action: 'Discard' };
 };
 
-export function Agents({ projectId }: { readonly projectId: string | null }) {
-  const [packs, setPacks] = useState<readonly string[]>(NO_PACKS);
+export function Agents() {
   const agents = useAgents();
   const { builtIns, customs, current, shown, open, pending } = agents;
   const empty = !agents.loading && current === null;
   return (
     <div className="flex h-full min-h-0 w-full min-w-0">
-      {projectId !== null && <ProjectPacks key={projectId} projectId={projectId} onChange={setPacks} />}
       {empty ? (
         <NoAgents onNew={agents.startNew} />
       ) : (
@@ -270,7 +261,6 @@ export function Agents({ projectId }: { readonly projectId: string | null }) {
                 dirty={agents.dirty}
                 busy={agents.busy}
                 error={agents.error}
-                packs={packs}
                 onChange={agents.change}
                 onSave={agents.save}
                 onDelete={agents.askDelete}
@@ -376,13 +366,4 @@ function EditorFallback({ error, onBack, onRetry }: { readonly error: string | n
       )}
     </div>
   );
-}
-
-/** Reports the knowledge packs the chosen project has, from its `knowledge` view, as pack names. */
-function ProjectPacks({ projectId, onChange }: { readonly projectId: string; readonly onChange: (packs: readonly string[]) => void }) {
-  const knowledge = useLastReady(useView({ name: 'knowledge', projectId }));
-  const names = useMemo(() => knowledge?.packs.map((pack) => pack.pack) ?? NO_PACKS, [knowledge]);
-  useEffect(() => onChange(names), [onChange, names]);
-  useEffect(() => () => onChange(NO_PACKS), [onChange]);
-  return null;
 }
