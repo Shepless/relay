@@ -142,10 +142,20 @@ function Said({ alert = false, children }: { readonly alert?: boolean; readonly 
 // Uncosted turns (unpriced models, Lead chat), cache stats and recorded wait time are all real activity, so each counts.
 const isEmpty = (report: Report): boolean => {
   const { spend } = report;
-  return report.rows.length === 0 && report.checkStats.length === 0 && report.releases.length === 0 && report.failures.length === 0
-    && report.verdicts.length === 0 && report.cacheByModel.length === 0 && (report.suggestions ?? []).length === 0
-    && spend.totalCostUsd === 0 && spend.uncostedTurns === 0 && spend.categories.length === 0 && spend.phases.length === 0
-    && Object.values(report.timeSplit).every((ms) => ms === 0);
+  return [
+    report.rows.length,
+    report.checkStats.length,
+    report.releases.length,
+    report.failures.length,
+    report.verdicts.length,
+    report.cacheByModel.length,
+    (report.suggestions ?? []).length,
+    spend.totalCostUsd,
+    spend.uncostedTurns,
+    spend.categories.length,
+    spend.phases.length,
+    ...Object.values(report.timeSplit),
+  ].every((value) => value === 0);
 };
 
 /** Where the drill-down stands: a release's slices, then (from it) one slice's waterfall; closing either returns to the overview. */
