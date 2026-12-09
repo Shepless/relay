@@ -1,6 +1,6 @@
 import { ArrowUp, Paperclip, Pencil, Square, X, Zap } from 'lucide-react';
 import type { SessionId } from '@relay-v3/contract';
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { RelaySocket } from '../transport/ws';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -8,13 +8,18 @@ import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Upload } from './attachments';
+import { insertMention, mentionSpans, mentionsIn, mentionTrigger, type Mention, type MentionSpan } from './composer-trigger';
 import type { QueuedMessage } from './lead-chat-state';
+import { MentionPicker, useMentionIds, useMentionPicker, type MentionSource } from './MentionPicker';
 
 interface ComposerProps {
   /** Lead is replying: Enter queues what is typed, Steer interrupts the reply with it, and with nothing typed Stop takes Queue's place. */
   readonly running: boolean;
-  /** Sends the message, as a steer or not; the box and its files are cleared only once it resolves, and kept if it fails. */
-  readonly onSend: (text: string, attachments: readonly string[], steer: boolean) => Promise<unknown>;
+  /**
+   * Sends the message, as a steer or not, with the roadmap items it still `@`-names; the box, its files and mentions are
+   * cleared only once it resolves, and kept if it fails.
+   */
+  readonly onSend: (text: string, attachments: readonly string[], steer: boolean, mentions: readonly Mention[]) => Promise<unknown>;
   readonly onStop: () => void;
   readonly upload: Upload;
   /** The model and effort pill, in the toolbar. */
@@ -38,6 +43,8 @@ interface ComposerProps {
   readonly provider?: string;
   /** Its tool advertises steering: Steer joins the running reply rather than interrupting it. */
   readonly canSteer?: boolean;
+  /** Where `@` searches the roadmap; without one, `@` is plain text. */
+  readonly mentionSource?: MentionSource;
 }
 
 /** The owner's last message put back in the box to be sent edited; a new object for each Edit. */
@@ -45,29 +52,36 @@ export interface EditingMessage {
   readonly text: string;
   /** The files it carried, sent again with the edited text. */
   readonly attachments: readonly string[];
+  /** The roadmap items it `@`-named, kept while their labels stay in the text. */
+  readonly mentions: readonly Mention[];
 }
 
 /**
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, provider, canSteer = false }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, provider, canSteer = false, mentionSource }: ComposerProps) {
   const [text, setText] = useState('');
   const attachments = useAttachments(upload);
   const recall = useRecall(history, text, setText);
   const [sending, setSending] = useState(false);
+  const mentions = useMentions(text, mentionSource);
   useKeptDraft(chat, savedDraft, sending, setText, () => {
     attachments.clear();
     recall.reset();
+    mentions.clear();
   });
   // Edit puts its message in the box (as typed, so it is kept as the draft too)
-  const change = (next: string) => {
+  const change = (next: string, caret = next.length) => {
     setText(next);
+    mentions.moveCaret(caret);
     recall.reset();
     onDraft(next);
   };
   useEffect(() => {
-    if (editing !== null) change(editing.text);
+    if (editing === null) return;
+    change(editing.text);
+    mentions.restore(editing.mentions);
     // only a new Edit puts its message in the box
   }, [editing]);
   const files = useFilePicker(attachments.add);
@@ -80,11 +94,13 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
     const message = text.trim();
     recall.reset();
     setSending(true);
-    onSend(message, attachments.paths, steer).then(
+    // a mention whose label was deleted or edited away is not sent
+    onSend(message, attachments.paths, steer, mentionsIn(message, mentions.picked)).then(
       () => {
         setSending(false);
         setText((now) => (now.trim() === message ? '' : now));
         attachments.clear();
+        mentions.clear();
       },
       () => setSending(false), // the screen says why; what was typed and attached stays for another try
     );
@@ -109,19 +125,28 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
             />
           )}
           <AttachmentChips attachments={attachments} className="px-3 pt-3" />
-          <Textarea
-            aria-label="Message Lead"
-            placeholder={running ? 'Queue a message for Lead…' : 'Message Lead…'}
-            rows={1}
-            value={text}
-            onChange={(event) => change(event.target.value)}
-            onKeyDown={(event) => {
-              if (recall.onKey(event) || event.key !== 'Enter' || event.shiftKey) return;
-              event.preventDefault();
-              submit(false);
-            }}
-            className="max-h-48 min-h-12 resize-none border-0 bg-transparent px-3.5 pt-3 shadow-none focus-visible:ring-0"
-          />
+          <MentionPicker source={mentionSource} picker={mentions.picker} ids={mentions.ids} onPick={(mention) => mentions.pick(mention, change)} onDismiss={mentions.dismiss}>
+            <div className="relative">
+              <MentionHighlight spans={mentions.spans} scrollTop={mentions.scrollTop} />
+              <Textarea
+                ref={mentions.box}
+                aria-label="Message Lead"
+                placeholder={running ? 'Queue a message for Lead…' : 'Message Lead…'}
+                rows={1}
+                value={text}
+                {...mentions.aria}
+                onChange={(event) => change(event.target.value, event.target.selectionStart)}
+                onSelect={(event) => mentions.moveCaret(event.currentTarget.selectionStart)}
+                onScroll={(event) => mentions.setScrollTop(event.currentTarget.scrollTop)}
+                onKeyDown={(event) => {
+                  if (mentions.onKey(event, change) || recall.onKey(event) || event.key !== 'Enter' || event.shiftKey) return;
+                  event.preventDefault();
+                  submit(false);
+                }}
+                className={cn(BOX_TEXT, 'relative max-h-48 min-h-12 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0')}
+              />
+            </div>
+          </MentionPicker>
           <div className="flex flex-wrap items-center gap-1 p-2">
             {files.element}
             <Tooltip>
@@ -157,12 +182,82 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   );
 }
 
+/** The box's text metrics, shared by the box and the highlight drawn behind it so the two lay out the same. */
+const BOX_TEXT = 'px-3.5 pt-3 pb-2 text-[16px] md:text-sm';
+
+/**
+ * The `@` mentions of the message box: what the owner picked, the picker for the one being typed (opened by an `@` at the
+ * caret, closed by Escape until that `@` is gone), and the box's caret, kept to place both.
+ */
+function useMentions(text: string, source: MentionSource | undefined) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  const [caret, setCaret] = useState(0);
+  const [picked, setPicked] = useState<readonly Mention[]>([]);
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  // where the caret goes once a pick's text is in the box
+  const placeCaret = useRef<number | null>(null);
+  const typed = source === undefined ? null : mentionTrigger(text, caret);
+  if (typed === null && dismissedAt !== null) setDismissedAt(null);
+  const trigger = typed !== null && typed.from !== dismissedAt ? typed : null;
+  const picker = useMentionPicker(source, trigger?.query ?? null);
+  const ids = useMentionIds();
+  useLayoutEffect(() => {
+    const at = placeCaret.current;
+    if (at === null || box.current === null) return;
+    placeCaret.current = null;
+    box.current.setSelectionRange(at, at);
+  }, [text]);
+  const dismiss = () => typed !== null && setDismissedAt(typed.from);
+  const pick = (mention: Mention, change: (text: string, caret: number) => void) => {
+    if (trigger === null) return;
+    const next = insertMention(text, trigger, mention);
+    setPicked((now) => [...now, mention]);
+    placeCaret.current = next.caret;
+    change(next.text, next.caret);
+  };
+  return {
+    box,
+    ids,
+    picker,
+    picked,
+    spans: picked.length === 0 ? null : mentionSpans(text, picked),
+    scrollTop,
+    setScrollTop,
+    moveCaret: setCaret,
+    dismiss,
+    pick,
+    restore: setPicked,
+    clear: () => setPicked([]),
+    onKey: (event: KeyboardEvent, change: (text: string, caret: number) => void) => picker.onKey(event, (mention) => pick(mention, change), dismiss),
+    /** The box as a combobox while the picker is open, naming the row reached. */
+    aria: picker.open
+      ? { role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': true, 'aria-controls': ids.listbox, ...(picker.options.length > 0 ? { 'aria-activedescendant': ids.option(picker.index) } : {}) } as const
+      : {},
+  };
+}
+
+/**
+ * Behind the box (whose own text stays as typed), a wash under each `@` label that names a picked mention, laid out
+ * exactly as the box lays out its text and scrolled with it.
+ */
+function MentionHighlight({ spans, scrollTop }: { readonly spans: readonly MentionSpan[] | null; readonly scrollTop: number }) {
+  if (spans === null || spans.every((span) => typeof span === 'string')) return null;
+  return (
+    <div aria-hidden className={cn(BOX_TEXT, 'pointer-events-none absolute inset-0 overflow-hidden break-words whitespace-pre-wrap text-transparent')}>
+      <div style={{ transform: `translateY(${-scrollTop}px)` }}>
+        {spans.map((span, index) => (typeof span === 'string' ? span : <mark key={index} data-mention className="rounded-sm bg-primary/20 text-transparent">{span.label}</mark>))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Under the box: the keys, and while Lead replies what Steer does to the chat's subscription, as its tool advertised
  * (shown at every width, the keys only on wider screens).
  */
 function ComposerHint({ running, provider = 'Lead', canSteer }: { readonly running: boolean; readonly provider: string | undefined; readonly canSteer: boolean }) {
-  if (!running) return <p className="hidden px-1 text-xs text-muted-foreground sm:block">Enter to send · Shift + Enter for a new line</p>;
+  if (!running) return <p className="hidden px-1 text-xs text-muted-foreground sm:block">Enter to send · Shift + Enter for a new line · @ to mention</p>;
   return (
     <p className="flex items-center gap-1 px-1 text-xs text-muted-foreground">
       <span className="hidden sm:inline">Enter to queue ·</span>

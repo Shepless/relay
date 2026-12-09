@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { SessionId } from '@relay-v3/contract';
+import type { MilestoneId, SessionId, SliceId } from '@relay-v3/contract';
 import { act, createRef, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -663,5 +663,24 @@ test("a new answer redraws only the exchange holding Lead's newest answer and th
 
   // another exchange: only the one that held the newest answer settles; M1 and M2 never redraw again
   expect(feed([...third, ask(8), ready(9, 'M5')])).toEqual([{ title: 'M3', live: false }, { title: 'M4', live: false }, { title: 'M5', live: true }]);
+  act(() => root.unmount());
+});
+
+test("the owner's @ labels backed by mentions are pills titled in full: a slice opens its slide-over, a milestone the Roadmap; read-only they only name", async () => {
+  const slice = { kind: 'slice', sliceId: SLICE as SliceId, milestoneId: MILESTONE as MilestoneId, code: 'M36/01', title: 'Slash commands' } as const;
+  const milestone = { kind: 'milestone', milestoneId: MILESTONE as MilestoneId, code: 'M36', title: 'Lead Chat Power Tools' } as const;
+  const items = [{ ...owner(1, 'Is @M36/01 blocking @M36? Not @M99.'), mentions: [slice, milestone] }, answer(2, 'No.')] as ChatItem[];
+  const roadmap = { projectId: 'p', openSlice: vi.fn(), openRoadmap: vi.fn() };
+  const root = render(items, fakeActions(), undefined, { roadmap });
+  const pills = Array.from(document.querySelectorAll<HTMLButtonElement>('button[title]')).filter((pill) => pill.textContent?.startsWith('@'));
+  expect(pills.map((pill) => [pill.textContent, pill.title])).toEqual([['@M36/01', 'Slice · Slash commands'], ['@M36', 'Milestone · Lead Chat Power Tools']]);
+  await click(pills[0]!);
+  expect(roadmap.openSlice).toHaveBeenCalledWith(SLICE);
+  await click(pills[1]!);
+  expect(roadmap.openRoadmap).toHaveBeenCalledWith({ sliceIds: [], milestoneIds: [MILESTONE] });
+
+  render(items, fakeActions(), root, { readOnly: true }); // a read-only transcript opens nothing
+  expect(document.querySelectorAll('button[title^="Slice"]')).toHaveLength(0);
+  expect(byText('@M36/01', 'span[title]').title).toBe('Slice · Slash commands');
   act(() => root.unmount());
 });

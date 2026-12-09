@@ -6,6 +6,8 @@ import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import { ChatSearchBar } from '../components/ChatSearchBar';
 import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
+import type { Mention } from '../components/composer-trigger';
+import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
@@ -67,16 +69,17 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   useWatchPresence(socket, projectId, thread, fail);
 
   // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply; an edit replaces the last message
-  const send = async (text: string, attachments: readonly string[], steer: boolean) => {
+  const send = async (text: string, attachments: readonly string[], steer: boolean, mentions: readonly Mention[]) => {
     setError(null);
     const withFiles = attachments.length > 0 ? { attachments: [...attachments] } : {};
+    const withMentions = mentions.length > 0 ? { mentions: [...mentions] } : {};
     // sending clears the chat's draft on the server, so one still waiting to be saved is dropped first
     draft.drop();
     try {
       const sessionId = await sessionFor();
       const edit = editing.shown;
-      if (edit === null) await socket.call('chat.send', { kind: steer ? 'steer' : 'message', sessionId, text, ...withFiles }, projectId);
-      else await socket.call('chat.edit', { sessionId, turnId: edit.turnId, text, attachments: [...edit.attachments, ...attachments] }, projectId);
+      if (edit === null) await socket.call('chat.send', { kind: steer ? 'steer' : 'message', sessionId, text, ...withFiles, ...withMentions }, projectId);
+      else await socket.call('chat.edit', { sessionId, turnId: edit.turnId, text, attachments: [...edit.attachments, ...attachments], ...withMentions }, projectId);
       editing.cancel();
       history.add(sessionId, text);
     } catch (failure) {
@@ -102,6 +105,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const slice = useSliceOpener(projectId);
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
+  const mentionSource = useMentionSource(socket, projectId);
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -129,6 +133,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           editing={editing.shown}
           onCancelEdit={editing.cancel}
           {...steeringOf(providers, picked.route.runner)}
+          mentionSource={mentionSource}
         />
       </div>
       <LeadRail
@@ -190,8 +195,8 @@ function useEditing(opened: SessionId | null, turns: ReadonlyMap<number, TurnMet
   const [editing, setEditing] = useState<(EditingMessage & { readonly chat: SessionId; readonly turnId: number }) | null>(null);
   if (editing !== null && (editing.chat !== opened || turns.get(editing.turnId)?.replacedKind != null)) setEditing(null);
   const start = useCallback(
-    (turnId: number, prompt: { readonly text: string; readonly attachments: readonly string[] }) => {
-      if (opened !== null) setEditing({ chat: opened, turnId, text: prompt.text, attachments: prompt.attachments });
+    (turnId: number, prompt: { readonly text: string; readonly attachments: readonly string[]; readonly mentions?: readonly Mention[] }) => {
+      if (opened !== null) setEditing({ chat: opened, turnId, text: prompt.text, attachments: prompt.attachments, mentions: prompt.mentions ?? [] });
     },
     [opened],
   );
@@ -351,6 +356,14 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
  * The one slice shown in the live slice slide-over, opened from the feed's cards and the rail alike; and the Roadmap,
  * opened on exactly the items a card names.
  */
+/** The composer's `@` picker searching this project's roadmap. */
+function useMentionSource(socket: RelaySocket, projectId: string): MentionSource {
+  return useMemo(
+    () => ({ projectId, search: (query: string) => socket.call('roadmap.search', { query }, projectId).then(({ candidates }) => candidates) }),
+    [socket, projectId],
+  );
+}
+
 function useSliceOpener(projectId: string) {
   const [shown, setShown] = useState<SliceId | null>(null);
   const close = useCallback(() => setShown(null), []);

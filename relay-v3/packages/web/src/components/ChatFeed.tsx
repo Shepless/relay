@@ -9,6 +9,7 @@ import { RelayLoader } from '../ui/relay-logo';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
 import { attachmentUrl, SentAttachments, type Upload } from './attachments';
+import { mentionSpans, type Mention } from './composer-trigger';
 import { groupExchanges, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
@@ -53,7 +54,7 @@ export interface TurnActions {
   /** Runs turn `turnId` again as a new turn (`chat.retry`); the old reply stays, marked "Retried". */
   readonly retry: (turnId: number) => void;
   /** Puts the owner's message of turn `turnId` in the composer, to be sent edited (`chat.edit`). */
-  readonly edit: (turnId: number, prompt: { readonly text: string; readonly attachments: readonly string[] }) => void;
+  readonly edit: (turnId: number, prompt: { readonly text: string; readonly attachments: readonly string[]; readonly mentions?: readonly Mention[] }) => void;
 }
 
 /** What a turn's live roadmap card opens, given by the screen that holds the slice slide-over and knows the project. */
@@ -467,6 +468,8 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
         <Prompt
           text={prompt.text}
           attachments={prompt.attachments}
+          mentions={prompt.mentions}
+          roadmap={context.roadmap}
           fileUrl={context.actions.fileUrl}
           onOpenAttachment={context.openAttachment}
           edited={edited}
@@ -561,6 +564,10 @@ function QuietAction({ label, icon, onClick }: { readonly label: string; readonl
 interface PromptProps {
   readonly text: string;
   readonly attachments: readonly string[];
+  /** The roadmap items it `@`-named: their labels in the text are pills. */
+  readonly mentions: readonly Mention[] | undefined;
+  /** What a pill opens; null where the feed opens nothing (a read-only transcript), whose pills only name. */
+  readonly roadmap: RoadmapOpens | null;
   readonly fileUrl: (path: string) => string;
   readonly onOpenAttachment: (path: string) => void;
   /** Replaced by an edited message: kept, muted and marked. */
@@ -572,10 +579,14 @@ interface PromptProps {
 }
 
 /** The owner's message: right-aligned, with the files it carried, and Edit while it is the newest. */
-function Prompt({ text, attachments, fileUrl, onOpenAttachment, edited, steered, highlighted, onEdit }: PromptProps) {
+function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachment, edited, steered, highlighted, onEdit }: PromptProps) {
   return (
     <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
-      <div className={cn('max-w-[85%] min-w-0 rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>{text}</div>
+      <div className={cn('max-w-[85%] min-w-0 rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>
+        {mentions === undefined || mentions.length === 0
+          ? text
+          : mentionSpans(text, mentions).map((span, index) => (typeof span === 'string' ? span : <MentionPill key={index} mention={span.mention} label={span.label} roadmap={roadmap} />))}
+      </div>
       {attachments.length > 0 && <SentAttachments paths={attachments} fileUrl={fileUrl} onOpen={onOpenAttachment} className="max-w-[85%] justify-end" />}
       {edited && <Badge variant="secondary">Edited</Badge>}
       {steered && (
@@ -585,6 +596,30 @@ function Prompt({ text, attachments, fileUrl, onOpenAttachment, edited, steered,
       )}
       {onEdit !== null && <QuietAction label="Edit" icon={<Pencil />} onClick={onEdit} />}
     </div>
+  );
+}
+
+/**
+ * An `@` label the message named a roadmap item by, titled in full: a slice opens in the slide-over, a milestone on the
+ * Roadmap; read-only, it only names.
+ */
+function MentionPill({ mention, label, roadmap }: { readonly mention: Mention; readonly label: string; readonly roadmap: RoadmapOpens | null }) {
+  const title = `${mention.kind === 'slice' ? 'Slice' : 'Milestone'} · ${mention.title}`;
+  const pill = 'mx-px align-baseline font-mono text-xs';
+  if (roadmap === null) {
+    return (
+      <Badge variant="outline" title={title} className={pill}>
+        {label}
+      </Badge>
+    );
+  }
+  const open = () => (mention.kind === 'slice' ? roadmap.openSlice(mention.sliceId) : roadmap.openRoadmap({ sliceIds: [], milestoneIds: [mention.milestoneId] }));
+  return (
+    <Badge asChild variant="outline" className={cn(pill, 'cursor-pointer outline-none hover:border-primary/60 hover:bg-primary/10')}>
+      <button type="button" title={title} aria-label={`${label.slice(1)} · ${mention.title}`} onClick={open}>
+        {label}
+      </button>
+    </Badge>
   );
 }
 

@@ -1,3 +1,4 @@
+import { Slot } from '@radix-ui/react-slot';
 import { cva, type VariantProps } from 'class-variance-authority';
 import type { ComponentProps } from 'react';
 import { cn } from './cn';
@@ -32,6 +33,8 @@ const badgeVariants = cva(
 
 export type BadgeVariant = NonNullable<VariantProps<typeof badgeVariants>['variant']>;
 
-export function Badge({ className, variant, size, shape, ...props }: ComponentProps<'span'> & VariantProps<typeof badgeVariants>) {
-  return <span data-slot="badge" className={cn(badgeVariants({ variant, size, shape }), className)} {...props} />;
+/** `asChild` lends the badge's look to its one child, such as a button that opens what the badge names. */
+export function Badge({ className, variant, size, shape, asChild = false, ...props }: ComponentProps<'span'> & VariantProps<typeof badgeVariants> & { readonly asChild?: boolean }) {
+  const Comp = asChild ? Slot : 'span';
+  return <Comp data-slot="badge" className={cn(badgeVariants({ variant, size, shape }), className)} {...props} />;
 }

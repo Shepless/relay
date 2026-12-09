@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { SessionId } from '@relay-v3/contract';
+import type { MilestoneId, SessionId, SliceId } from '@relay-v3/contract';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -65,7 +65,7 @@ test('files dropped anywhere on the composer light it up while dragged, upload a
   const onSend = vi.fn(async () => undefined);
   const host = render(<Composer {...BARE} onSend={onSend} />);
   const box = host.querySelector('textarea')!;
-  const card = box.parentElement!;
+  const card = box.parentElement!.parentElement!; // the box sits in its mention highlight's frame
   const attach = host.querySelector('[aria-label="Attach files"]')!;
   const file = new File(['notes'], 'notes.md');
 
@@ -81,7 +81,7 @@ test('files dropped anywhere on the composer light it up while dragged, upload a
 
   type(box, 'Read this');
   await act(async () => (host.querySelector('[aria-label="Send"]') as HTMLButtonElement).click());
-  expect(onSend).toHaveBeenCalledWith('Read this', ['uploads/notes.md'], false);
+  expect(onSend).toHaveBeenCalledWith('Read this', ['uploads/notes.md'], false, []);
 });
 
 test('attached files alone are a message: while Lead replies, Stop gives way to Queue, which sends them with no text', async () => {
@@ -93,7 +93,7 @@ test('attached files alone are a message: while Lead replies, Stop gives way to 
   await act(async () => {});
   expect(host.querySelector('[aria-label="Stop"]')).toBeNull();
   await act(async () => (host.querySelector('[aria-label="Queue"]') as HTMLButtonElement).click());
-  expect(onSend).toHaveBeenCalledWith('', ['uploads/build.log'], false);
+  expect(onSend).toHaveBeenCalledWith('', ['uploads/build.log'], false, []);
 });
 
 test("a question's built-in Other row opens a written answer that takes dropped files the same way, sending the text with them; text dragged into it is left to the browser", async () => {
@@ -340,4 +340,19 @@ test('a choice step moves on at one tap; a multi step says "Pick any", stays put
   expect(answer).toHaveBeenCalledTimes(1);
   expect(answer).toHaveBeenCalledWith({ where: 'Here', checks: '- Types, lint\n- Tests' });
   expect(onResolved).toHaveBeenCalledWith('Where? Here · Which checks? Types, lint, Tests');
+});
+
+test('an edited message keeps its mentions, and a mention whose label was deleted is not sent', async () => {
+  const M36 = '11111111-0000-4000-8000-000000000036' as MilestoneId;
+  const milestone = { kind: 'milestone', milestoneId: M36, code: 'M36', title: 'Lead Chat Power Tools' } as const;
+  const slice = { kind: 'slice', sliceId: '00000000-0000-4000-8000-000000000001' as SliceId, milestoneId: M36, code: 'M36/01', title: 'Slash commands' } as const;
+  const onSend = vi.fn(async () => undefined);
+  const host = render(<Composer {...BARE} onSend={onSend} editing={{ text: 'Is @M36/01 blocking @M36?', attachments: [], mentions: [milestone, slice] }} />);
+  const box = host.querySelector('textarea')!;
+  expect(Array.from(host.querySelectorAll('mark[data-mention]')).map((mark) => mark.textContent)).toEqual(['@M36/01', '@M36']);
+
+  type(box, 'Is @M36/01 blocking M36?');
+  press(box, 'Enter');
+  await act(async () => {});
+  expect(onSend).toHaveBeenCalledWith('Is @M36/01 blocking M36?', [], false, [slice]);
 });
