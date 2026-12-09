@@ -1,7 +1,7 @@
 import { FAILURE_KINDS, REVIEW_VERDICTS, type CostSource, type ReviewVerdict, type StepFailureKind } from '@relay-v3/contract';
 
 /** Shown where a figure is unknown, so a missing number is never mistaken for zero. */
-const DASH = '—';
+export const DASH = '—';
 
 /** Dollars to the cent, or to the tenth of a cent under $1, where cheap dispatches would otherwise all read `$0.00`. */
 export const dollars = (usd: number): string => `$${usd < 1 ? usd.toFixed(3) : usd.toFixed(2)}`;

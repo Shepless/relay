@@ -1,25 +1,39 @@
-import type { RpcOutput } from '@relay-v3/contract';
-import { useEffect, useState, type ReactNode } from 'react';
+import type { RpcOutput, SliceId } from '@relay-v3/contract';
+import { RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { BreakdownSection } from '../components/efficiency/BreakdownSection';
+import { DiagnosticsSection } from '../components/efficiency/DiagnosticsSection';
+import { DASH, checkRunPhaseLabel, span } from '../components/efficiency/format';
+import { ReleaseDrilldownSheet } from '../components/efficiency/ReleaseDrilldownSheet';
+import { ReleaseTrendsSection } from '../components/efficiency/ReleaseTrendsSection';
+import { SliceWaterfallSheet } from '../components/efficiency/SliceWaterfallSheet';
+import { StepComparisonSection } from '../components/efficiency/StepComparisonSection';
+import { messageOf } from '../components/release-parts';
 import { useTransport } from '../transport/react';
 import { Badge, type BadgeVariant } from '../ui/badge';
+import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { cn } from '../ui/cn';
+import { RelayLoader } from '../ui/relay-logo';
 
 type Report = RpcOutput<'efficiency.report'>;
-type Ranking = Report['rows'][number];
 type CheckStat = Report['checkStats'][number];
 type Suggestion = NonNullable<Report['suggestions']>[number];
-type Window = '1d' | '7d' | '30d';
-type Loaded = { readonly status: 'loading' } | { readonly status: 'ready'; readonly report: Report } | { readonly status: 'failed'; readonly error: string };
+type Window = '1d' | '7d' | '30d' | '90d';
+type Loaded =
+  | { readonly status: 'loading' }
+  | { readonly status: 'ready'; readonly report: Report; readonly window: Window; readonly refreshing: boolean }
+  | { readonly status: 'failed'; readonly error: string };
 
 const DAY_MS = 86_400_000;
 const WINDOWS: readonly { readonly value: Window; readonly label: string }[] = [
   { value: '1d', label: '24 hours' },
   { value: '7d', label: '7 days' },
   { value: '30d', label: '30 days' },
+  { value: '90d', label: '90 days' },
 ];
-const WINDOW_MS: Readonly<Record<Window, number>> = { '1d': DAY_MS, '7d': 7 * DAY_MS, '30d': 30 * DAY_MS };
+const WINDOW_DAYS: Readonly<Record<Window, number>> = { '1d': 1, '7d': 7, '30d': 30, '90d': 90 };
 
 /** Each advisor rule's title and how loud its card is: the bad-actor check rules warn, the route rules inform. */
 const SUGGESTION: Readonly<Record<Suggestion['kind'], { readonly title: string; readonly variant: BadgeVariant }>> = {
@@ -36,30 +50,13 @@ const SUGGESTION: Readonly<Record<Suggestion['kind'], { readonly title: string; 
   runner_abort_rate: { title: 'Runner aborts', variant: 'destructive' },
 };
 
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const DASH = '—';
-const percent = (rate: number | null): string => (rate === null ? DASH : `${Math.round(rate * 100)}%`);
-const dollars = (usd: number): string => `$${usd < 1 ? usd.toFixed(3) : usd.toFixed(2)}`;
-/** Milliseconds as the shortest readable span: `850 ms`, `12.3 s`, `4.5 min`. */
-function span(ms: number | null): string {
-  if (ms === null) return DASH;
-  if (ms < 1_000) return `${Math.round(ms)} ms`;
-  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)} s`;
-  return `${(ms / 60_000).toFixed(1)} min`;
-}
-const fixed = (value: number | null, digits = 1): string => (value === null ? DASH : value.toFixed(digits));
-/** How much the host's load rose while the check ran: its peak over its average before; unknown when either is. */
-function loadDelta(stat: CheckStat): string {
-  if (stat.avgHostLoadBefore === null || stat.maxHostLoadPeak === null) return DASH;
-  const delta = stat.maxHostLoadPeak - stat.avgHostLoadBefore;
-  return `${delta >= 0 ? '+' : ''}${delta.toFixed(2)}`;
-}
-const routeOf = (row: Ranking): string => `${row.runner}/${row.model}${row.effort === null ? '' : `@${row.effort}`}${row.speed === null ? '' : `:${row.speed}`}`;
+const fixed = (value: number | null): string => (value === null ? DASH : value.toFixed(1));
 
 /**
  * Efficiency (`#/efficiency`): the project's `efficiency.report` over a chosen window, the same report the Lead's
- * tool reads: how each model ranks on each workflow step, how each check command ran and what it cost the host, and the
- * advisor's deterministic suggestions.
+ * tool reads: releases and what they cost, where spend and time went, failure and cache diagnostics, how each model
+ * ranks on each workflow step, how each check ran, and the advisor's deterministic suggestions. Pull-based: read on
+ * open, on a window change and on Refresh, never on a timer.
  */
 export function Efficiency({ projectId }: { readonly projectId: string | null }) {
   if (projectId === null) {
@@ -77,58 +74,119 @@ export function Efficiency({ projectId }: { readonly projectId: string | null })
   return <ProjectEfficiency key={projectId} projectId={projectId} />;
 }
 
-/** The report over the window, read again when the window changes; only the latest read's answer is shown. */
-function useReport(projectId: string, window: Window): Loaded {
+/**
+ * The report over the window, read again when the window changes or `reload` is called; only the latest read's answer
+ * is shown. A reload keeps the report on screen (`refreshing`); a new window never shows another window's figures.
+ */
+function useReport(projectId: string, window: Window) {
   const socket = useTransport();
+  const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
   useEffect(() => {
     let live = true;
-    setLoaded({ status: 'loading' });
+    setLoaded((now) => (now.status === 'ready' && now.window === window ? { ...now, refreshing: true } : { status: 'loading' }));
     const until = Date.now();
-    socket.call('efficiency.report', { since: until - WINDOW_MS[window], until }, projectId).then(
-      (report) => live && setLoaded({ status: 'ready', report }),
+    socket.call('efficiency.report', { since: until - WINDOW_DAYS[window] * DAY_MS, until }, projectId).then(
+      (report) => live && setLoaded({ status: 'ready', report, window, refreshing: false }),
       (error: unknown) => live && setLoaded({ status: 'failed', error: messageOf(error) }),
     );
     return () => void (live = false);
-  }, [socket, projectId, window]);
-  return loaded;
+  }, [socket, projectId, window, attempt]);
+  const reload = useCallback(() => setAttempt((now) => now + 1), []);
+  return { loaded: loaded.status === 'ready' && loaded.window !== window ? ({ status: 'loading' } as const) : loaded, reload };
 }
 
 function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
   const [window, setWindow] = useState<Window>('30d');
-  const loaded = useReport(projectId, window);
+  const { loaded, reload } = useReport(projectId, window);
+  const busy = loaded.status === 'loading' || (loaded.status === 'ready' && loaded.refreshing);
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 py-4 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-semibold">Efficiency</h1>
-        <ButtonGroup label="Window" options={WINDOWS} value={window} onChange={setWindow} />
+        <div className="flex flex-wrap items-center gap-2">
+          <ButtonGroup label="Window" options={WINDOWS} value={window} onChange={setWindow} />
+          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={reload}>
+            <RefreshCw aria-hidden className={cn(busy && 'animate-spin')} />Refresh
+          </Button>
+        </div>
       </div>
-      {loaded.status === 'loading' && <Said>Reading the efficiency report…</Said>}
-      {loaded.status === 'failed' && <Said alert>{`The efficiency report could not be read: ${loaded.error}`}</Said>}
-      {loaded.status === 'ready' && <ReportView report={loaded.report} />}
+      {loaded.status === 'loading' && <Loading />}
+      {loaded.status === 'failed' && (
+        <Said alert>
+          <span>{`The efficiency report could not be read: ${loaded.error}`}</span>
+          <Button type="button" variant="outline" size="sm" onClick={reload}>Retry</Button>
+        </Said>
+      )}
+      {loaded.status === 'ready' && <ReportView projectId={projectId} report={loaded.report} refreshing={loaded.refreshing} window={window} onShowLonger={() => setWindow('30d')} />}
     </div>
   );
 }
 
-function ReportView({ report }: { readonly report: Report }) {
-  const suggestions = report.suggestions ?? [];
-  if (report.rows.length === 0 && report.checkStats.length === 0 && suggestions.length === 0) {
-    return <Said>Nothing ran in this window yet: rankings, check telemetry and recommendations appear once work does.</Said>;
-  }
+function Loading() {
   return (
-    <>
-      <Recommendations suggestions={suggestions} />
-      <Rankings rows={report.rows} />
-      <Checks stats={report.checkStats} />
-    </>
+    <p role="status" className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+      <RelayLoader className="size-4" />Reading the efficiency report…
+    </p>
   );
 }
 
 function Said({ alert = false, children }: { readonly alert?: boolean; readonly children: ReactNode }) {
   return (
-    <p role={alert ? 'alert' : 'status'} className={cn('py-4 text-sm', alert ? 'text-destructive' : 'text-muted-foreground')}>
+    <div role={alert ? 'alert' : 'status'} className={cn('flex flex-wrap items-center gap-3 py-4 text-sm', alert ? 'text-destructive' : 'text-muted-foreground')}>
       {children}
-    </p>
+    </div>
+  );
+}
+
+const isEmpty = (report: Report): boolean =>
+  report.rows.length === 0 && report.checkStats.length === 0 && report.releases.length === 0 && report.failures.length === 0 && report.verdicts.length === 0
+  && report.spend.totalCostUsd === 0 && (report.suggestions ?? []).length === 0;
+
+/** Where the drill-down stands: a release's slices, then (from it) one slice's waterfall; closing either returns to the overview. */
+interface Drill {
+  readonly releaseId: string | null;
+  readonly sliceId: SliceId | null;
+}
+const CLOSED: Drill = { releaseId: null, sliceId: null };
+
+function ReportView({ projectId, report, refreshing, window, onShowLonger }: {
+  readonly projectId: string;
+  readonly report: Report;
+  readonly refreshing: boolean;
+  readonly window: Window;
+  readonly onShowLonger: () => void;
+}) {
+  const [drill, setDrill] = useState<Drill>(CLOSED);
+  if (isEmpty(report)) {
+    return (
+      <Said>
+        <span>Nothing ran in this window yet: releases, spend, step comparisons and check telemetry appear once work does.</span>
+        {window !== '30d' && window !== '90d' && <Button type="button" variant="outline" size="sm" onClick={onShowLonger}>Show 30 days</Button>}
+      </Said>
+    );
+  }
+  return (
+    <div aria-busy={refreshing} className={cn('flex flex-col gap-4 transition-opacity', refreshing && 'opacity-60')}>
+      <ReleaseTrendsSection report={report} onSelectRelease={(releaseId) => setDrill({ releaseId, sliceId: null })} />
+      <BreakdownSection spend={report.spend} timeSplit={report.timeSplit} />
+      <DiagnosticsSection failures={report.failures} verdicts={report.verdicts} cacheByModel={report.cacheByModel} />
+      <StepComparisonSection rows={report.rows} />
+      <Checks stats={report.checkStats} />
+      <Recommendations suggestions={report.suggestions ?? []} />
+      <ReleaseDrilldownSheet
+        projectId={projectId}
+        releaseId={drill.sliceId === null ? drill.releaseId : null}
+        onClose={() => setDrill(CLOSED)}
+        onSelectSlice={(sliceId) => setDrill((now) => ({ ...now, sliceId }))}
+      />
+      <SliceWaterfallSheet
+        projectId={projectId}
+        sliceId={drill.sliceId}
+        onBack={() => setDrill((now) => ({ ...now, sliceId: null }))}
+        onClose={() => setDrill(CLOSED)}
+      />
+    </div>
   );
 }
 
@@ -166,58 +224,23 @@ function RecommendationCard({ suggestion }: { readonly suggestion: Suggestion })
   );
 }
 
-/** A plain table that scrolls sideways on a phone. */
-function Table({ label, head, children }: { readonly label: string; readonly head: readonly string[]; readonly children: ReactNode }) {
-  return (
-    <div className="overflow-x-auto border-t">
-      <table aria-label={label} className="w-full border-collapse text-left text-xs">
-        <thead>
-          <tr className="text-muted-foreground">
-            {head.map((cell) => <th key={cell} scope="col" className="px-3 py-2 font-medium whitespace-nowrap first:pl-3.5 sm:first:pl-5">{cell}</th>)}
-          </tr>
-        </thead>
-        <tbody className="font-mono tabular-nums">{children}</tbody>
-      </table>
-    </div>
-  );
-}
-
+const CHECK_HEAD = ['Command', 'Phase', 'Runs', 'Passed', 'Failed', 'Timed out', 'Duration', 'Max', 'Lease wait', 'CPU budget', 'Parallelism', 'Peak RSS', 'Peak procs'];
 const Cell = ({ children }: { readonly children: ReactNode }) => <td className="border-t px-3 py-2 whitespace-nowrap first:pl-3.5 sm:first:pl-5">{children}</td>;
 
-const RANKING_HEAD = ['Step', 'Route', 'Dispatches', 'First pass', 'Repairs', 'Avg cost', 'Total cost', 'Avg active', 'Cache hit'];
-
-/** Each model on each step: model, command and merge steps alike, as the report orders them. */
-function Rankings({ rows }: { readonly rows: readonly Ranking[] }) {
-  return (
-    <Section title="Step rankings" empty={rows.length === 0 ? 'No step dispatches in this window.' : null}>
-      <Table label="Step rankings" head={RANKING_HEAD}>
-        {rows.map((row) => (
-          <tr key={`${row.workflowSlug}/${row.stepName}/${routeOf(row)}`}>
-            <Cell>{`${row.workflowSlug} · ${row.stepName}`}</Cell>
-            <Cell>{routeOf(row)}</Cell>
-            <Cell>{row.dispatches}</Cell>
-            <Cell>{percent(row.firstPassRate)}</Cell>
-            <Cell>{percent(row.repairRate)}</Cell>
-            <Cell>{dollars(row.avgCostUsd)}</Cell>
-            <Cell>{dollars(row.totalCostUsd)}</Cell>
-            <Cell>{span(row.avgActiveMs)}</Cell>
-            <Cell>{percent(row.cacheHitRate)}</Cell>
-          </tr>
-        ))}
-      </Table>
-    </Section>
-  );
-}
-
-const CHECK_HEAD = ['Command', 'Runs', 'Passed', 'Failed', 'Timed out', 'Duration', 'Max', 'Lease wait', 'CPU budget', 'Parallelism', 'Peak RSS', 'Peak procs', 'Load delta'];
-
-/** Each check command's runs, outcomes and resource telemetry. */
+/** Each check command's runs, outcomes and resource telemetry, one row per phase: merge retests are told apart from initial runs and baselines. */
 function Checks({ stats }: { readonly stats: readonly CheckStat[] }) {
   return (
     <Section title="Check telemetry" empty={stats.length === 0 ? 'No check runs in this window.' : null}>
-      <Table label="Check telemetry" head={CHECK_HEAD}>
-        {stats.map((stat) => <CheckRow key={`${stat.command}/${stat.phase}`} stat={stat} />)}
-      </Table>
+      <div className="overflow-x-auto border-t">
+        <table aria-label="Check telemetry" className="w-full border-collapse text-left text-xs">
+          <thead>
+            <tr className="text-muted-foreground">
+              {CHECK_HEAD.map((cell) => <th key={cell} scope="col" className="px-3 py-2 font-medium whitespace-nowrap first:pl-3.5 sm:first:pl-5">{cell}</th>)}
+            </tr>
+          </thead>
+          <tbody className="font-mono tabular-nums">{stats.map((stat) => <CheckRow key={`${stat.command}/${stat.phase}`} stat={stat} />)}</tbody>
+        </table>
+      </div>
     </Section>
   );
 }
@@ -226,6 +249,7 @@ function CheckRow({ stat }: { readonly stat: CheckStat }) {
   return (
     <tr>
       <Cell>{stat.command}</Cell>
+      <Cell><Badge variant="outline" size="xs" className="font-sans">{checkRunPhaseLabel(stat.phase)}</Badge></Cell>
       <Cell>{stat.runs}</Cell>
       <Cell>{stat.passed}</Cell>
       <Cell>{stat.failed}</Cell>
@@ -237,7 +261,6 @@ function CheckRow({ stat }: { readonly stat: CheckStat }) {
       <Cell>{fixed(stat.cpuParallelism)}</Cell>
       <Cell>{stat.peakRssMb === null ? DASH : `${stat.peakRssMb} MB`}</Cell>
       <Cell>{stat.peakProcs ?? DASH}</Cell>
-      <Cell>{loadDelta(stat)}</Cell>
     </tr>
   );
 }

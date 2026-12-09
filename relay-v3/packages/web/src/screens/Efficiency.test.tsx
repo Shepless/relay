@@ -43,6 +43,8 @@ afterEach(() => {
 
 const DAY = 86_400_000;
 const NOW = 100 * DAY;
+const MIN = 60_000;
+const SLICE = '11111111-1111-4111-8111-111111111111';
 
 const RANKING = {
   workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
@@ -54,81 +56,173 @@ const CHECK = {
   measuredRuns: 4, avgLeaseWaitMs: 4_200, maxLeaseWaitMs: 9_000, avgCpuBudget: 2, cpuMs: 900_000, cpuParallelism: 3.5, peakRssMb: 2048, peakProcs: 17,
   avgHostLoadBefore: 1.25, maxHostLoadPeak: 4,
 };
-/** Overview rollups this screen does not show yet, empty. */
-const OVERVIEW = {
-  releases: [],
-  spend: { totalCostUsd: 0, reportedCostUsd: 0, estimatedCostUsd: 0, costSource: 'unknown', uncostedTurns: 0, categories: [], phases: [] },
-  timeSplit: { llmActiveMs: 0, llmWaitMs: 0, initialCheckMs: 0, mergeRetestMs: 0, baselineCheckMs: 0, checkLeaseWaitMs: 0, queueWaitMs: 0, holdWaitMs: 0 },
-  failures: [], verdicts: [], cacheByModel: [],
+const RELEASE = {
+  releaseId: 'rel-1', version: '3.1.0', title: 'Login release', milestoneCode: 'M40', milestoneTitle: 'Login', state: 'released', createdAt: 1, releasedAt: Date.UTC(2026, 11, 8),
+  sliceCount: 4, costedSliceCount: 4, measuredSliceCount: 4, totalCostUsd: 4, costPerSliceUsd: 1, reportedCostUsd: 4, estimatedCostUsd: 0, costSource: 'reported',
+  avgDeliveryMs: 20 * MIN, medianDeliveryMs: 18 * MIN, firstPassRate: 0.75, reworkRate: 0.25, repairDispatches: 1,
 };
-const REPORT = {
-  since: NOW - 30 * DAY, until: NOW, rows: [RANKING], checkStats: [CHECK], ...OVERVIEW,
+const EMPTY_SPEND = { totalCostUsd: 0, reportedCostUsd: 0, estimatedCostUsd: 0, costSource: 'unknown', uncostedTurns: 0, categories: [], phases: [] };
+const TIME = { llmActiveMs: 30 * MIN, llmWaitMs: 0, initialCheckMs: 6 * MIN, mergeRetestMs: 3 * MIN, baselineCheckMs: 0, checkLeaseWaitMs: MIN, queueWaitMs: 12 * MIN, holdWaitMs: 2 * MIN };
+const EMPTY = {
+  rows: [], checkStats: [], releases: [], spend: EMPTY_SPEND,
+  timeSplit: { ...TIME, llmActiveMs: 0, initialCheckMs: 0, mergeRetestMs: 0, checkLeaseWaitMs: 0, queueWaitMs: 0, holdWaitMs: 0 },
+  failures: [], verdicts: [], cacheByModel: [], suggestions: [],
+};
+const SPEND = {
+  totalCostUsd: 4.5, reportedCostUsd: 4.5, estimatedCostUsd: 0, costSource: 'reported', uncostedTurns: 0,
+  categories: [{ category: 'delivery', dispatches: 5, turns: 9, costUsd: 4.5, reportedCostUsd: 4.5, estimatedCostUsd: 0, costSource: 'reported', activeMs: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null }],
+  phases: [{ phase: 'build', dispatches: 5, costUsd: 4.5, reportedCostUsd: 4.5, estimatedCostUsd: 0, costSource: 'reported', activeMs: 1 }],
+};
+const reportOf = (over: object = {}) => ({
+  ...EMPTY, since: NOW - 30 * DAY, until: NOW, rows: [RANKING], checkStats: [CHECK, { ...CHECK, phase: 'merge_retest', runs: 2 }], releases: [RELEASE], spend: SPEND, timeSplit: TIME,
+  failures: [{ failureKind: 'tests_failed', count: 2, timeLostMs: MIN, costLostUsd: 0.5 }],
+  verdicts: [{ verdict: 'approve', count: 3, totalActiveMs: MIN, totalCostUsd: 1 }],
+  cacheByModel: [{ runner: 'claude', model: 'opus', dispatches: 2, inputTokens: 100, outputTokens: 10, cacheReadTokens: 300, cacheWriteTokens: 0, thoughtTokens: 0, totalCostUsd: 1, reportedCostUsd: 1, estimatedCostUsd: 0, costSource: 'reported', cacheHitRate: 0.75 }],
   suggestions: [
     { kind: 'check_oversubscribed', workflowSlug: null, stepName: null, route: null, instead: null, command: 'npm test', detail: 'npm test runs 3.5x parallel on a 2-core budget.' },
     { kind: 'over_provisioned', workflowSlug: 'feature', stepName: 'build', route: 'claude/opus@high', instead: 'claude/sonnet@medium', detail: 'A cheaper model passes as often.' },
   ],
+  ...over,
+});
+const RELEASE_SLICES = {
+  releaseId: 'rel-1', version: '3.1.0', title: 'Login release', totalSlices: 1, truncated: false,
+  slices: [{ sliceId: SLICE, title: 'Add login', sliceKind: 'feature', state: 'completed', hold: null, workflowSlug: 'feature', deliveryMs: 5 * MIN, activeMs: 4 * MIN, costUsd: 1.5, costSource: 'reported', dispatches: 3, repairs: 1, firstPass: false, finalVerdict: 'approve' }],
+};
+const WATERFALL = {
+  sliceId: SLICE, title: 'Add login', sliceKind: 'feature', state: 'completed', hold: null, releaseId: 'rel-1', runId: null, runs: [],
+  summary: { deliveryMs: 8 * MIN, queueWaitMs: 0, holdWaitMs: 0, llmActiveMs: 3 * MIN, checkDurationMs: 0, checkLeaseWaitMs: 0, costUsd: 0.5, reportedCostUsd: 0.5, estimatedCostUsd: 0, costSource: 'reported', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, cacheHitRate: null },
+  steps: [], events: [], truncated: false,
 };
 
-const rows = (table: string) =>
-  Array.from(document.querySelectorAll(`table[aria-label="${table}"] tbody tr`)).map((row) => Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent));
+const body = (selector: string) => Array.from(document.body.querySelectorAll<HTMLElement>(selector));
+const text = () => document.body.textContent ?? '';
+const click = (node: Element | null | undefined) => act(() => void node?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+const button = (label: string) => body('button, [role="radio"]').find((node) => node.textContent === label);
+const region = (title: string) => document.querySelector(`[role="region"][aria-label="${title}"]`);
+const checkRows = () => body('table[aria-label="Check telemetry"] tbody tr').map((row) => Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent));
 
-test('the screen reads the 30-day report for the project and shows recommendations, step rankings and check telemetry', async () => {
+test('the screen reads the 30-day report and composes every analytics section, with each check row told apart by phase', async () => {
   vi.useFakeTimers({ now: NOW });
   onTestFinished(() => void vi.useRealTimers());
   const screen = renderPage();
   expect(document.querySelector('[role="status"]')?.textContent).toBe('Reading the efficiency report…');
   expect(screen.calls('efficiency.report')).toEqual([{ since: NOW - 30 * DAY, until: NOW }]);
-  await screen.answer('efficiency.report', REPORT);
+  await screen.answer('efficiency.report', reportOf());
+
+  expect(body('[aria-label="Release trends"], [aria-label="Breakdown"], [aria-label="Diagnostics"], [aria-label="Step model comparison"]')).toHaveLength(4);
+  expect(body('[aria-label="Releases, newest first"] li')[0]?.textContent).toContain('3.1.0');
+  expect(text()).toContain('Spend by category and phase');
+  expect(text()).toContain('Failure reasons');
+  expect(body('[aria-label="Step model comparison"] li')[0]?.textContent).toContain('claude/opus@high');
+
+  expect(checkRows().map((row) => row.slice(0, 3))).toEqual([['npm test', 'Initial', '5'], ['npm test', 'Merge retest', '2']]);
+  expect(checkRows()[0]).toEqual(['npm test', 'Initial', '5', '3', '1', '1', '1.0 min', '1.6 min', '4.2 s', '2.0', '3.5', '2048 MB', '17']);
+  expect(body('table[aria-label="Check telemetry"] [data-slot="badge"]').map((badge) => badge.textContent)).toEqual(['Initial', 'Merge retest']);
 
   const cards = Array.from(document.querySelectorAll('[role="region"][aria-label="Recommendations"] [role="article"]'));
   expect(cards.map((card) => card.getAttribute('aria-label'))).toEqual(['Check oversubscribed', 'Over-provisioned']);
-  expect(cards[0]?.textContent).toContain('npm test');
   expect(cards[0]?.querySelector('[data-slot="badge"]')?.className).toContain('text-warning');
-  expect(cards[1]?.textContent).toContain('claude/opus@high');
   expect(cards[1]?.textContent).toContain('Instead: claude/sonnet@medium');
-
-  expect(rows('Step rankings')).toEqual([['feature · build', 'claude/opus@high', '4', '75%', '25%', '$0.600', '$2.40', '2.0 min', '—']]);
-  expect(rows('Check telemetry')).toEqual([['npm test', '5', '3', '1', '1', '1.0 min', '1.6 min', '4.2 s', '2.0', '3.5', '2048 MB', '17', '+2.75']]);
 });
 
-test('the window selector reads the report again over the chosen window and shows only the latest answer', async () => {
+test('the window selector offers 24 hours to 90 days, reads again over the chosen window and shows only the latest answer', async () => {
   vi.useFakeTimers({ now: NOW });
   onTestFinished(() => void vi.useRealTimers());
   const screen = renderPage();
-  const pick = (label: string) => act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Window"] [role="radio"]')).find((each) => each.textContent === label)?.click());
-  pick('24 hours');
-  pick('7 days');
+  expect(body('[role="radiogroup"][aria-label="Window"] [role="radio"]').map((radio) => radio.textContent)).toEqual(['24 hours', '7 days', '30 days', '90 days']);
+  click(button('24 hours'));
+  click(button('7 days'));
+  click(button('90 days'));
   expect(screen.calls('efficiency.report')).toEqual([
     { since: NOW - 30 * DAY, until: NOW },
     { since: NOW - DAY, until: NOW },
     { since: NOW - 7 * DAY, until: NOW },
+    { since: NOW - 90 * DAY, until: NOW },
   ]);
   // an older read answering late is never shown
-  await screen.answer('efficiency.report', REPORT, 1);
+  await screen.answer('efficiency.report', reportOf(), 2);
   expect(document.querySelector('table')).toBeNull();
-  await screen.answer('efficiency.report', { since: NOW - 7 * DAY, until: NOW, rows: [], checkStats: [], ...OVERVIEW, suggestions: [] });
-  expect(document.querySelector('[role="status"]')?.textContent).toContain('Nothing ran in this window yet');
+  await screen.answer('efficiency.report', reportOf({ rows: [], checkStats: [], releases: [] }));
+  expect(checkRows()).toEqual([]);
+  expect(region('Check telemetry')?.textContent).toContain('No check runs in this window.');
 });
 
-test('a section with nothing in it says so, a report without suggestions has none, and a failed read says why', async () => {
+test('Refresh reads again keeping the report on screen, and Retry reads again after a failure', async () => {
   const screen = renderPage();
-  await screen.answer('efficiency.report', { since: 0, until: 1, rows: [RANKING], checkStats: [], ...OVERVIEW });
-  const region = (title: string) => document.querySelector(`[role="region"][aria-label="${title}"]`);
+  await screen.answer('efficiency.report', reportOf());
+  expect(button('Refresh')?.hasAttribute('disabled')).toBe(false);
+
+  click(button('Refresh'));
+  expect(screen.calls('efficiency.report')).toHaveLength(2);
+  expect(button('Refresh')?.hasAttribute('disabled')).toBe(true);
+  expect(body('[aria-busy="true"]').length).toBeGreaterThan(0);
+  expect(checkRows()).toHaveLength(2);
+  await screen.answer('efficiency.report', reportOf({ checkStats: [CHECK] }));
+  expect(checkRows()).toHaveLength(1);
+  expect(button('Refresh')?.hasAttribute('disabled')).toBe(false);
+
+  click(button('Refresh'));
+  await screen.fail('efficiency.report', 'engine asleep');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('The efficiency report could not be read: engine asleep');
+  expect(document.querySelector('table')).toBeNull();
+  click(button('Retry'));
+  expect(screen.calls('efficiency.report')).toHaveLength(4);
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await screen.answer('efficiency.report', reportOf());
+  expect(checkRows()).toHaveLength(2);
+});
+
+test('choosing a release opens its slices, choosing a slice its waterfall, and closing returns to the overview without reading the report again', async () => {
+  const screen = renderPage();
+  await screen.answer('efficiency.report', reportOf());
+  click(body('[aria-label="Releases, newest first"] button')[0]);
+  expect(screen.calls('efficiency.releaseSlices')).toEqual([{ releaseId: 'rel-1' }]);
+  await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
+  expect(text()).toContain('Login release · 1 slice');
+
+  click(body('[aria-label="Slices"] button')[0]);
+  expect(screen.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE }]);
+  expect(body('[aria-label="Slices"]')).toEqual([]);
+  await screen.answer('efficiency.sliceWaterfall', WATERFALL);
+  expect(text()).toContain('Back to release');
+
+  click(button('Back to release'));
+  await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
+  expect(body('[aria-label="Slices"] > li')).toHaveLength(1);
+
+  click(button('Close'));
+  expect(body('[role="dialog"]')).toEqual([]);
+  expect(checkRows()).toHaveLength(2);
+  expect(screen.calls('efficiency.report')).toHaveLength(1);
+});
+
+test('an empty window says so and offers a longer one', async () => {
+  const screen = renderPage();
+  click(button('7 days'));
+  await screen.answer('efficiency.report', reportOf(EMPTY));
+  expect(document.querySelector('[role="status"]')?.textContent).toContain('Nothing ran in this window yet');
+  click(button('Show 30 days'));
+  expect(screen.calls('efficiency.report')).toHaveLength(3);
+  expect(button('30 days')?.getAttribute('aria-checked')).toBe('true');
+});
+
+test('a section with nothing in it says so', async () => {
+  const screen = renderPage();
+  await screen.answer('efficiency.report', reportOf({ checkStats: [], suggestions: undefined }));
   expect(region('Recommendations')?.textContent).toContain('No recommendations');
   expect(region('Check telemetry')?.textContent).toContain('No check runs in this window.');
-  expect(rows('Step rankings')).toHaveLength(1);
-
-  act(() => roots.splice(0).forEach((root) => root.unmount()));
-  const failing = renderPage();
-  await failing.fail('efficiency.report', 'engine asleep');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('The efficiency report could not be read: engine asleep');
 });
 
-test('the app opens Efficiency at #/efficiency in place of its placeholder', async () => {
+test('without a project the screen asks for one, and the app opens Efficiency at #/efficiency', async () => {
+  renderPage(() => <Efficiency projectId={null} />);
+  expect(text()).toContain('Choose a project in the sidebar to see how its models and checks perform.');
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+
   localStorage.clear();
   window.location.hash = '#/efficiency';
   renderPage((socket) => <App socket={socket} themePreference={new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket })} />);
   await act(() => import('./Efficiency'));
-  expect(document.body.textContent).toContain('Choose a project in the sidebar to see how its models and checks perform.');
-  expect(document.body.textContent).not.toContain('arrives with its own screen');
+  expect(text()).toContain('Choose a project in the sidebar to see how its models and checks perform.');
+  expect(text()).not.toContain('arrives with its own screen');
 });
