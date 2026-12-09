@@ -2,6 +2,7 @@ import { Menu } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
+import { RelayLogo } from '../ui/relay-logo';
 import { Separator } from '../ui/separator';
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '../ui/sheet';
 import { hrefOf, PROJECT_NAV, SYSTEM_NAV, type RouteId } from './nav';
@@ -42,7 +43,8 @@ export function AppShell({ route, projectSelector, unreadRoutes = NONE, children
               <SidebarBody route={route} projectSelector={projectSelector} unreadRoutes={unreadRoutes} onNavigate={() => setDrawerOpen(false)} />
             </SheetContent>
           </Sheet>
-          <a href={hrefOf('home')} className="font-semibold">
+          <a href={hrefOf('home')} className="flex items-center gap-2 font-semibold">
+            <RelayLogo />
             Relay
           </a>
         </header>
@@ -62,7 +64,8 @@ interface SidebarBodyProps {
 function SidebarBody({ route, projectSelector, unreadRoutes, onNavigate }: SidebarBodyProps) {
   return (
     <div className="flex h-full w-full flex-col gap-2 overflow-y-auto p-3">
-      <a href={hrefOf('home')} onClick={onNavigate} className="px-2 py-1 text-base font-semibold tracking-tight">
+      <a href={hrefOf('home')} onClick={onNavigate} className="flex items-center gap-2 px-2 py-1 text-base font-semibold tracking-tight">
+        <RelayLogo />
         Relay
       </a>
       {projectSelector}

@@ -19,6 +19,10 @@
   --provider-claude: #d97757;
   --provider-agy: #4c8df6;
   --provider-codex: #10a37f;
+  /* Relay's own brand mark (ui/relay-logo.tsx, public/favicon.svg): three arcs and dots, the same on every tint. */
+  --brand-violet: #9b7bff;
+  --brand-amber: #f59e1b;
+  --brand-cyan: #2cb5f6;
   /*
    * Chart series, the same on every tint and highlight and never a status colour: each reads at >= 4.5:1 on every
    * tint's `--card`, and every pair stays apart under deuteranopia, protanopia and tritanopia (checked by tokens.test.ts).
@@ -65,6 +69,71 @@
   :root {
     --overlay-open: 0ms;
     --overlay-close: 0ms;
+  }
+}
+
+/*
+ * RelayLoader's two comets: the fast one slingshots dot to dot (a third of a turn each, easing in and out at every
+ * dot); the slow one orbits steadily half a turn behind. `calm` and reduced motion slow both rather than stop them,
+ * so a working indicator still reads as working.
+ */
+@keyframes relay-slingshot {
+  0% {
+    transform: rotate(0deg);
+    animation-timing-function: cubic-bezier(0.76, 0, 0.22, 1);
+  }
+  33.33% {
+    transform: rotate(120deg);
+    animation-timing-function: cubic-bezier(0.76, 0, 0.22, 1);
+  }
+  66.66% {
+    transform: rotate(240deg);
+    animation-timing-function: cubic-bezier(0.76, 0, 0.22, 1);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes relay-orbit {
+  from {
+    transform: rotate(180deg);
+  }
+  to {
+    transform: rotate(540deg);
+  }
+}
+
+.relay-loader .comet-fast,
+.relay-loader .comet-slow {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+}
+
+.relay-loader .comet-fast {
+  animation: relay-slingshot 1.1s infinite;
+}
+
+.relay-loader .comet-slow {
+  animation: relay-orbit 1.78s linear infinite;
+}
+
+.relay-loader.calm .comet-fast {
+  animation-duration: 1.75s;
+}
+
+.relay-loader.calm .comet-slow {
+  animation-duration: 2.85s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .relay-loader .comet-fast,
+  .relay-loader.calm .comet-fast {
+    animation-duration: 3.6s;
+  }
+  .relay-loader .comet-slow,
+  .relay-loader.calm .comet-slow {
+    animation-duration: 5.8s;
   }
 }
 

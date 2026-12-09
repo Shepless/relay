@@ -77,3 +77,9 @@ test('the shell has one left sidebar with the project and system nav, a drawer b
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => root.unmount());
 });
+
+test('the Relay brand mark sits beside the name in both the sidebar and the phone top bar', () => {
+  renderShell();
+  const homeLinks = links(document).filter((link) => link.textContent === 'Relay');
+  expect(homeLinks.map((link) => link.querySelector('svg[aria-hidden="true"]') !== null)).toEqual([true, true]);
+});

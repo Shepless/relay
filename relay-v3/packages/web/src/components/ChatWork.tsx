@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
+import { RelayLoader } from '../ui/relay-logo';
 import { TerminalOutput } from './ansi';
 import { activityOf, toolSummary, workSummary, type ActivityItem, type WorkItem } from './chat-exchanges';
 
@@ -106,7 +107,7 @@ export function WorkGroup({ items, live, loadOutput }: { readonly items: readonl
     <Expandable
       open={open}
       onToggle={setPinned}
-      icon={live ? <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" /> : <CircleDot className="size-3.5 shrink-0" />}
+      icon={live ? <RelayLoader className="size-3.5" /> : <CircleDot className="size-3.5 shrink-0" />}
       title={<span className="truncate">{live ? 'Working…' : workSummary(items)}</span>}
     >
       <div className="flex flex-col gap-0.5">

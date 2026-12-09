@@ -5,6 +5,7 @@ import type { WorkTarget } from '../layouts/nav';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
+import { RelayLoader } from '../ui/relay-logo';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
 import { attachmentUrl, SentAttachments, type Upload } from './attachments';
@@ -521,7 +522,7 @@ function ReplyView({ replaced, author, live, meta, entries, entryView, onRetry }
           <Sparkles className="size-3" />
         </span>
         <span className="font-medium text-foreground">{author}</span>
-        {live && <Loader2 aria-label="Replying" className="size-3 animate-spin" />}
+        {live && <RelayLoader label="Replying" className="size-3.5" />}
         {replaced === 'retried' && <Badge variant="secondary">Retried</Badge>}
       </div>
       {entries.map(entryView)}
