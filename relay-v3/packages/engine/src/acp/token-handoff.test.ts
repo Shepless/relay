@@ -3,7 +3,7 @@
 import { BlobStore } from '@relay-v3/storage';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { afterEach, beforeAll, expect, test } from 'vitest';
@@ -101,13 +101,14 @@ test.runIf(LINUX)('neither the runner nor its relay-mcp has the tool token or th
         expect(environ).not.toContain(leaked);
       }
     }
-    // relay-mcp was told only where the token is: a file in the session's own runtime folder, unlinked once read
+    // relay-mcp was told only where the token is: a file in the session's own `token/` folder, unlinked once read
     const mcpEnv = environOf(seen.mcpPid).split('\0');
     const file = mcpEnv.find((entry) => entry.startsWith('RELAY_TOOL_TOKEN_FILE='))?.slice('RELAY_TOOL_TOKEN_FILE='.length) ?? '';
     expect(file.startsWith(runtimeRoot)).toBe(true);
     expect(existsSync(file)).toBe(false);
+    expect(basename(dirname(file))).toBe('token');
     // the runner writes temp files only in its session's folder
-    expect(environOf(seen.runnerPid).split('\0')).toContain(`TMPDIR=${dirname(file)}/tmp`);
+    expect(environOf(seen.runnerPid).split('\0')).toContain(`TMPDIR=${dirname(dirname(file))}/tmp`);
   } finally {
     session.kill();
     await session.exited;

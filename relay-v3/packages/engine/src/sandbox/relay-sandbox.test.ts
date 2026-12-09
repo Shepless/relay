@@ -83,9 +83,14 @@ async function terminateProcess(child: ChildProcess): Promise<void> {
 describe('build pipeline (scripts/build-sandbox.mjs, scripts/build.mjs, deploy/Dockerfile)', () => {
   test('build-sandbox.mjs compiles with strict warning and hardening flags including -U_FORTIFY_SOURCE', () => {
     const source = readFileSync(BUILD_SANDBOX_SCRIPT, 'utf8');
-    for (const flag of ['-Wall', '-Wextra', '-Werror', '-O2', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=2', '-fstack-protector-strong']) {
+    for (const flag of ['-Wall', '-Wextra', '-Werror', '-O2', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=2', '-fstack-protector-strong', '-Wl,-z,relro,-z,now']) {
       expect(source).toContain(flag);
     }
+  });
+
+  test.skipIf(!binary || !existsSync('/usr/bin/readelf'))('the built helper has full RELRO (GNU_RELRO segment and BIND_NOW)', () => {
+    expect(execFileSync('/usr/bin/readelf', ['-lW', helper], { encoding: 'utf8' })).toContain('GNU_RELRO');
+    expect(execFileSync('/usr/bin/readelf', ['-dW', helper], { encoding: 'utf8' })).toMatch(/BIND_NOW|FLAGS_1.*NOW/);
   });
 
   test('buildSandbox(outDir) builds a runnable executable and skips cleanly off Linux or without a compiler', async () => {
@@ -135,6 +140,46 @@ test('the config is the magic line then NUL-delimited key/value pairs, and bad p
   expect(() => encodeSandboxConfig({ readOnly: ['relative'], readWrite: [] })).toThrow(/absolute/);
   expect(() => encodeSandboxConfig({ readOnly: ['/a\0b'], readWrite: [] })).toThrow(/NUL/);
   expect(() => encodeSandboxConfig({ readOnly: [], readWrite: [], tcpConnect: [70000] })).toThrow(/port/);
+});
+
+test('strip_env fails closed (EXIT_SETUP) when strndup cannot copy an LD_* name, never reaching execvp', () => {
+  const source = readFileSync(join(V3_ROOT, 'native/relay-sandbox.c'), 'utf8');
+  expect(source).toMatch(/char \*name = strndup\(environ\[i\], len\);\s*\n\s*if \(!name\) return fail\("strndup"/);
+  expect(source).toContain('if (strip_env() != 0) return EXIT_SETUP;');
+});
+
+test('probeSandbox believes enforcement only from a clean exit that printed enforced=1', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-probe-'));
+  const fake = (body: string, code: number): string => {
+    const file = join(dir, `probe-${code}-${body.length}`);
+    writeFileSync(file, `#!/bin/sh\necho '${body}'\nexit ${code}\n`, { mode: 0o755 });
+    return file;
+  };
+  expect(await probeSandbox(fake('abi=4 enforced=1 dumpable=0 no_new_privs=1', 0))).toMatchObject({ abi: 4, enforced: true });
+  expect(await probeSandbox(fake('abi=4 enforced=1 dumpable=0 no_new_privs=1', 125))).toMatchObject({ abi: 4, enforced: false });
+  expect(await probeSandbox(fake('abi=4 enforced=0', 0))).toMatchObject({ enforced: false });
+  expect(await probeSandbox(fake('abi=4', 0))).toMatchObject({ enforced: false });
+  await expect(probeSandbox(fake('nothing', 1))).rejects.toThrow();
+});
+
+test.skipIf(!binary)('kill refuses a starttime with a leading minus, plus or whitespace (strtoull would accept or wrap it)', async () => {
+  const victim = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
+  const closed = new Promise((r) => victim.on('close', r));
+  try {
+    const identity = processIdentity(victim.pid ?? 0);
+    expect(identity).not.toBeNull();
+    if (!identity) return;
+    const wrapped = (BigInt('18446744073709551616') - BigInt(identity.starttime)).toString();
+    for (const starttime of [` ${identity.starttime}`, `\t${identity.starttime}`, `-${wrapped}`, `+${identity.starttime}`, '-1', '']) {
+      const run = (): string => execFileSync(helper, ['kill', String(identity.pid), String(identity.pgid), starttime, '9'], { stdio: 'pipe', encoding: 'utf8' });
+      expect(run, JSON.stringify(starttime)).toThrow(expect.objectContaining({ status: 2 }));
+    }
+    expect(victim.exitCode).toBeNull();
+    expect(processIdentity(identity.pid)).not.toBeNull();
+  } finally {
+    victim.kill('SIGKILL');
+    await closed;
+  }
 });
 
 test('the helper is looked for at fixed paths only, never on PATH', () => {

@@ -52,7 +52,7 @@ interface WorktreeSpec {
 }
 
 /**
- * Where a project's worktrees go: under `AGENT_WORK_ROOT/<project>` when Option B would hold their builders (handed
+ * Where a project's worktrees go: under `AGENT_WORK_ROOT/<project>/worktrees` when Option B would hold their builders (handed
  * over to `relay-agent`'s group once made), else in the project's own folder; the other root is the inactive one,
  * where worktrees left from before a switch are only warned about.
  */
@@ -66,7 +66,9 @@ export interface WorktreePlacement {
 /** The placement for project `projectId` (data folder `projectDir`) on `host`, as `optionBWorktrees` decides it. */
 export function placeWorktrees(projectDir: string, projectId: string, host: SandboxHostState | null): WorktreePlacement {
   const own = join(projectDir, 'worktrees');
-  const agent = join(host?.agentWorkRoot ?? AGENT_WORK_ROOT, projectId);
+  // The `worktrees` folder is what `git.ts`'s managed-worktree match keys on: without it an Option B build's `.git`
+  // could be replaced by a folder git would trust (relay-agent UID writing a config Relay's UID then runs).
+  const agent = join(host?.agentWorkRoot ?? AGENT_WORK_ROOT, projectId, 'worktrees');
   return optionBWorktrees(host) ? { worktreeRoot: agent, agentShared: true, inactiveRoot: own } : { worktreeRoot: own, agentShared: false, inactiveRoot: agent };
 }
 

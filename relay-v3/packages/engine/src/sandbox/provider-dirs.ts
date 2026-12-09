@@ -11,7 +11,8 @@
 //     codex/                        CODEX_HOME (Codex): its sign-in (`auth.json`), `config.toml` and `models_cache.json`
 //                                   copied in, never linked, so Codex's sqlite state, history, logs and tmp files stay in
 //                                   the session folder; only its transcripts (`sessions/`) are linked from the real root
-//     tool-token-<random>           0600: the session's ToolServer token, read once and unlinked by relay-mcp
+//     token/                        0700 (Option B 2730): holds only the token file, so its bridge may unlink it
+//       tool-token-<random>         0600: the session's ToolServer token, read once and unlinked by relay-mcp
 //
 // Nothing the runner can write reaches the real root except its transcripts (`projects/` or `sessions/`, the one narrow
 // writable subfolder it keeps there, for resume) and a refreshed sign-in, which the engine itself copies back on disposal
@@ -23,7 +24,8 @@
 // (`handoff`, group `relay-agent`, under a root both UIDs reach, `RELAY_RUNTIME_DIR` or `AGENT_WORK_ROOT/.runtime`):
 // the root and the session folder are 2710 (the group may pass through but never list them, so no runner can find a
 // sibling session's folder or token file), what the runner writes in (tmp/, cache/, claude/, codex/) is 2770, and the
-// token file 0640 under an unguessable name. relay-mcp then trusts a 0640 token file only of its own group and owned by
+// token file 0640 under an unguessable name in `token/`, 2730: the group may unlink it there (relay-mcp, as
+// `relay-agent`, removes the token once read) but never list the folder. relay-mcp then trusts a 0640 token file only of its own group and owned by
 // the engine's UID it is told (`RELAY_TOOL_TOKEN_SHARED=<uid>`). Claude and Codex still get session config dirs
 // (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), writable copies of `relay-agent`'s own sign-in, state and settings made as
 // `relay-agent` (`agentFiles`: the engine's UID cannot read that home), and a refreshed sign-in goes back the same way;
@@ -235,10 +237,38 @@ function isJsonObject(bytes: Buffer): boolean {
   }
 }
 
-/** The refreshed sign-in bytes when `copy` is still a regular file, changed from `original`, and a JSON object; else null. */
+/** The most a sign-in file may be before it is copied back: anything larger is not a sign-in. */
+const MAX_SIGN_IN_BYTES = 256 * 1024;
+
+/**
+ * `copy`'s bytes, opened without following a link and checked on the open descriptor (so a swap after the check
+ * changes nothing): a regular file with one link (never a hard link to another file) of at most `MAX_SIGN_IN_BYTES`;
+ * else null.
+ */
+function readSignInCopy(copy: string): Buffer | null {
+  let fd: number;
+  try {
+    fd = openSync(copy, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_SIGN_IN_BYTES) return null;
+    const buffer = Buffer.alloc(stat.size);
+    const read = readSync(fd, buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, read);
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The refreshed sign-in bytes when `copy` is still a safe regular file, changed from `original`, and a JSON object; else null. */
 function readRefreshedSignIn(copy: string, original: Buffer | null): Buffer | null {
   if (original === null) return null;
-  const now = lstatSync(copy, { throwIfNoEntry: false })?.isFile() ? readOrNull(copy) : null;
+  const now = readSignInCopy(copy);
   return now !== null && !now.equals(original) && isJsonObject(now) ? now : null;
 }
 
@@ -375,6 +405,11 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
       env[isolated.envVar] = config;
     }
     const granted = { readOnly: [...new Set([...readOnly, ...paths.readOnly])], readWrite: [...readWrite, ...paths.readWrite] };
+    // the token's own folder: under Option B the bridge (`relay-agent`) must unlink the file, which needs write on its
+    // folder; 2730 lets the group remove (and pass) but never list, and nothing else of the session sits beside it
+    const tokenDir = join(dir, 'token');
+    mkdirSync(tokenDir, { mode: 0o700 });
+    handOver(tokenDir, handoff, 0o2730);
     let tokenFile: string | null = null;
     return {
       dir, env, ...granted, dispose,
@@ -382,7 +417,7 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
         // a fresh file each time, under a new unguessable name (under Option B the folder is unlistable to the
         // runners' group, so only the bridge told the name finds it): one left unread by an earlier bridge is removed
         if (tokenFile !== null) rmSync(tokenFile, { force: true });
-        const file = join(dir, `tool-token-${randomBytes(16).toString('hex')}`);
+        const file = join(tokenDir, `tool-token-${randomBytes(16).toString('hex')}`);
         tokenFile = file;
         writeFileSync(file, token, { mode: 0o600, flag: 'wx' });
         handOver(file, handoff, 0o640);

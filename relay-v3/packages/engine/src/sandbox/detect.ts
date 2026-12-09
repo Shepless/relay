@@ -35,7 +35,7 @@ export interface SandboxFacts {
   readonly probe: SandboxProbe | null;
   /** The Docker sockets Relay's UID can reach (or whose reach could not be ruled out). */
   readonly dockerSockets: readonly string[];
-  /** `DOCKER_HOST` names a daemon that is not a local socket (tcp://, ssh://, ...): its reach cannot be ruled out. */
+  /** `DOCKER_HOST` is set at all (any scheme, socket present or not): a runner could reach whatever it names, so it fails closed. */
   readonly dockerRemote: string | null;
   /** The server lets in whoever reaches it from this machine (`localProvider()`), so a runner could act as the owner. */
   readonly localProvider: boolean;
@@ -57,7 +57,7 @@ function blockers(facts: SandboxFacts): string[] {
   else if (!probe.enforced) reasons.push(`Landlock ABI ${probe.abi} probe was not enforced`);
   else if (probe.abi < EXECUTE_ABI) reasons.push(abiTooLow(probe.abi));
   for (const socket of facts.dockerSockets) reasons.push(`Docker socket reachable at ${socket}: bash stays on the allowlist`);
-  if (facts.dockerRemote !== null) reasons.push(`DOCKER_HOST points at ${facts.dockerRemote}: bash stays on the allowlist`);
+  if (facts.dockerRemote !== null) reasons.push(`DOCKER_HOST is set (points at ${facts.dockerRemote}): bash stays on the allowlist`);
   if (facts.localProvider) reasons.push('Local sign-in (localProvider) is active: bash stays on the allowlist');
   return reasons;
 }
@@ -137,26 +137,35 @@ export interface SandboxHost {
 const NOT_THERE = new Set(['ENOENT', 'ENOTDIR']);
 const REFUSED = new Set(['EACCES', 'EPERM', 'EROFS']);
 
+/**
+ * Whether Relay's UID may connect to the Unix socket at `path`: connect(2) needs only write permission on a socket, so
+ * `W_OK` alone decides (a `0220` socket is reachable though unreadable). False only when it is surely absent or refused.
+ */
+export async function socketReachable(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.W_OK);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? '';
+    return !NOT_THERE.has(code) && !REFUSED.has(code); // an unexplained error cannot rule the socket out
+  }
+}
+
+/** sudo at its fixed path: never PATH. */
+const SUDO = '/usr/bin/sudo';
+
 function nodeSandboxHost(): SandboxHost {
   return {
     platform: process.platform,
     dockerHost: process.env['DOCKER_HOST'],
     locate: () => locateSandbox(),
     probe: probeSandbox,
-    reaches: async (path) => {
-      try {
-        await access(path, constants.R_OK | constants.W_OK);
-        return true;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code ?? '';
-        return !NOT_THERE.has(code) && !REFUSED.has(code); // an unexplained error cannot rule the socket out
-      }
-    },
+    reaches: socketReachable,
     mountinfo: () => readFile('/proc/self/mountinfo', 'utf8').catch(() => null),
     isDirectory: (path) => stat(path).then((entry) => entry.isDirectory(), () => false),
     isExecutable: (path) => access(path, constants.X_OK).then(() => stat(path)).then((entry) => entry.isFile(), () => false),
     sudoAgent: () => new Promise((resolve) => {
-      execFile('sudo', ['-n', '-u', 'relay-agent', 'true'], { timeout: 5_000 }, (error) => resolve(error === null));
+      execFile(SUDO, ['-n', '-u', 'relay-agent', 'true'], { timeout: 5_000 }, (error) => resolve(error === null));
     }),
   };
 }
@@ -175,7 +184,10 @@ async function sandboxFacts(localProvider: boolean, host: SandboxHost = nodeSand
   const helper = linux ? safe(() => host.locate(), null) : null;
   const dockerHost = dockerHostOf(host.dockerHost);
   const sockets = dockerHost !== null && 'socket' in dockerHost && !DOCKER_SOCKETS.includes(dockerHost.socket) ? [...DOCKER_SOCKETS, dockerHost.socket] : DOCKER_SOCKETS;
-  const dockerRemote = dockerHost !== null && 'remote' in dockerHost ? dockerHost.remote : null;
+  // Any non-empty DOCKER_HOST fails closed, whatever its scheme and whether its socket exists now: a runner inheriting
+  // it (or a socket created later) could reach a daemon, so it is never taken as ruled out.
+  const named = host.dockerHost?.trim() ?? '';
+  const dockerRemote = named === '' ? null : named;
   const [probe, dockerSockets, agentHome, sudoAgent, systemRunner] = await Promise.all([
     helper === null ? null : host.probe(helper).catch(() => null),
     Promise.all(sockets.map(async (path) => ((await host.reaches(path).catch(() => true)) ? [path] : []))).then((found) => found.flat()),

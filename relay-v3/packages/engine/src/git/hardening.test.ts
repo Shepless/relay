@@ -7,7 +7,9 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import { addSlice, testProject, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
-import { gitStatus, gitTest, readOnlyGitEnv, revParse, runGit, UntrustedGitDirError } from './git';
+import { gitStatus, gitTest, readOnlyGitEnv, revParse, runGit, UntrustedGitDirError, withNoExtDiff } from './git';
+import { placeWorktrees, Worktrees } from './worktrees';
+import type { SandboxHostState } from '../sandbox/launch';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
@@ -139,6 +141,58 @@ test('a planted .git directory (with diff.external) or missing .git in a managed
   // Deleting .git altogether in a managed worktree is refused too (cannot walk up to another .git).
   rmSync(join(build.path, '.git'), { recursive: true, force: true });
   await expect(runGit(build.path, ['status'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+});
+
+test('an Option B build worktree (under the agent work root) whose .git is replaced by a folder is refused', async () => {
+  const host: SandboxHostState = {
+    status: { mode: 'os-full', landlockAbi: 4, unrestrictedExecute: true, reasons: [] }, helper: '/usr/local/bin/relay-sandbox',
+    optionB: true, agentWorkRoot: join(repo.root, 'agent-work'), agentGid: 1001,
+  };
+  const placement = placeWorktrees(join(repo.root, 'data'), 'p1', host);
+  expect(placement).toMatchObject({ agentShared: true, worktreeRoot: join(repo.root, 'agent-work', 'p1', 'worktrees') });
+  const conn = testProject();
+  addSlice(conn, 's1');
+  const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
+  const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: placement.worktreeRoot }, () => 1);
+  const build = await worktrees.createBuild(runId, 'relay/optb');
+  expect(build.path.startsWith(join(repo.root, 'agent-work', 'p1', 'worktrees', 'build'))).toBe(true);
+  expect(await revParse(build.path, 'HEAD')).toBe(sh(repo.repo, 'rev-parse', 'main'));
+
+  // relay-agent (UID 1001) replaces .git with a repository it controls, whose config names programs Relay's UID would run.
+  const marker = join(repo.root, 'OPTB_PWNED');
+  const evil = join(repo.root, 'optb-evil.sh');
+  writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${marker}'\nexit 0\n`);
+  chmodSync(evil, 0o755);
+  rmSync(join(build.path, '.git'));
+  execFileSync('git', ['init', '--quiet', build.path]);
+  execFileSync('git', ['-C', build.path, 'config', 'core.pager', evil]);
+  execFileSync('git', ['-C', build.path, 'config', 'diff.external', evil]);
+  await expect(runGit(build.path, ['status'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(runGit(join(build.path, 'src'), ['diff'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitStatus(build.path, ['diff', '--check'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  await expect(gitTest(build.path, ['diff', '--quiet'])).rejects.toBeInstanceOf(UntrustedGitDirError);
+  expect(existsSync(marker)).toBe(false);
+});
+
+test('a diff.external in the repository config never runs: diff, log and show get --no-ext-diff', async () => {
+  const { wt, marker, evil } = linkedWorktree();
+  sh(repo.repo, 'config', 'diff.external', evil);
+  writeFileSync(join(wt, 'shared.txt'), 'changed\n');
+  execFileSync('git', ['diff'], { cwd: wt });
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+  const patch = await runGit(wt, ['diff']);
+  expect(patch).toContain('+changed');
+  await runGit(wt, ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '--quiet', '-am', 'w']);
+  expect(await runGit(wt, ['show', 'HEAD'])).toContain('+changed');
+  expect(await runGit(wt, ['log', '-p', '-1'])).toContain('+changed');
+  expect(await gitTest(wt, ['diff', '--quiet', 'HEAD~1', 'HEAD'])).toBe(false);
+  expect(existsSync(marker)).toBe(false);
+
+  expect(withNoExtDiff(['diff', '--name-only', '--', 'a'])).toEqual(['diff', '--no-ext-diff', '--name-only', '--', 'a']);
+  expect(withNoExtDiff(['-c', 'a=b', 'log', '-p'])).toEqual(['-c', 'a=b', 'log', '--no-ext-diff', '-p']);
+  expect(withNoExtDiff(['show', '--no-ext-diff'])).toEqual(['show', '--no-ext-diff']);
+  expect(withNoExtDiff(['status', '--', 'diff'])).toEqual(['status', '--', 'diff']);
 });
 
 test('a genuine linked worktree runs with its own git dir, and the main repository runs as before', async () => {

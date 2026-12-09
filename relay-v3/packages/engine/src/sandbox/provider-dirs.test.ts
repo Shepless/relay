@@ -82,6 +82,33 @@ test('a sign-in refreshed in the session (even by an atomic rename) is copied ba
   expect(readdirSync(root).filter((name) => name.includes('.relay-'))).toEqual([]);
 });
 
+test('syncBack never copies back a sign-in swapped for a symlink, a hard link, or one over 256 KB', () => {
+  const { home, root } = claudeHome();
+  const runtimeRoot = mkdtempSync(join(tmpdir(), 'relay-rt-'));
+  const elsewhere = mkdtempSync(join(tmpdir(), 'relay-elsewhere-'));
+  const secret = join(elsewhere, 'secret.json');
+  writeFileSync(secret, '{"stolen":"yes"}', { mode: 0o600 });
+  const swap = (sessionId: string, plant: (copy: string) => void): void => {
+    const runtime = provisionProviderRuntime({ root: runtimeRoot, sessionId, providerKey: 'claude', hostEnv: { HOME: home }, home });
+    const copy = join(runtime.env.CLAUDE_CONFIG_DIR!, '.credentials.json');
+    rmSync(copy);
+    plant(copy);
+    runtime.dispose();
+    expect(readFileSync(join(root, '.credentials.json'), 'utf8')).toBe('{"oauth":"x"}');
+  };
+  swap('link', (copy) => symlinkSync(secret, copy));
+  swap('hard', (copy) => linkSync(secret, copy));
+  swap('big', (copy) => writeFileSync(copy, JSON.stringify({ oauth: 'x'.repeat(256 * 1024) })));
+  expect(readdirSync(root).filter((name) => name.includes('.relay-'))).toEqual([]);
+  // exactly at the cap is still a sign-in
+  const runtime = provisionProviderRuntime({ root: runtimeRoot, sessionId: 'cap', providerKey: 'claude', hostEnv: { HOME: home }, home });
+  const body = JSON.stringify({ oauth: '' });
+  const atCap = JSON.stringify({ oauth: 'y'.repeat(256 * 1024 - body.length) });
+  writeFileSync(join(runtime.env.CLAUDE_CONFIG_DIR!, '.credentials.json'), atCap);
+  runtime.dispose();
+  expect(readFileSync(join(root, '.credentials.json'), 'utf8')).toBe(atCap);
+});
+
 test('an explicit CLAUDE_CONFIG_DIR in the launch is the root its .claude.json is copied from', () => {
   const alt = mkdtempSync(join(tmpdir(), 'relay-claude-alt-'));
   writeFileSync(join(alt, '.claude.json'), '{"account":"work"}', { mode: 0o600 });
@@ -344,6 +371,22 @@ test.runIf(typeof process.getgid === 'function')('Option B: a refreshed sign-in 
   runtime.dispose();
   expect(files.calls.some(([kind]) => kind === 'replace')).toBe(false);
   expect(readFileSync(join(claudeRoot, '.credentials.json'), 'utf8')).toBe('{"oauth":"x"}');
+});
+
+test.runIf(typeof process.getgid === 'function')('Option B: a sign-in swapped for a symlink or hard link never goes back', () => {
+  const { home, root: claudeRoot } = claudeHome();
+  const secret = join(mkdtempSync(join(tmpdir(), 'relay-elsewhere-')), 'secret.json');
+  writeFileSync(secret, '{"stolen":"yes"}', { mode: 0o600 });
+  for (const plant of [symlinkSync, linkSync]) {
+    const files = fakeAgentFiles();
+    const runtime = provisionProviderRuntime({ root: join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'shared'), sessionId: 's', providerKey: 'claude', hostEnv: {}, home, handoff: { gid: process.getgid!(), agentFiles: files } });
+    const copy = join(runtime.env.CLAUDE_CONFIG_DIR!, '.credentials.json');
+    rmSync(copy);
+    plant(secret, copy);
+    runtime.dispose();
+    expect(files.calls.some(([kind]) => kind === 'replace')).toBe(false);
+    expect(readFileSync(join(claudeRoot, '.credentials.json'), 'utf8')).toBe('{"oauth":"x"}');
+  }
 });
 
 test.runIf(typeof process.getgid === 'function')('Option B: a Codex session gets its own CODEX_HOME, copied in as relay-agent, and a refreshed auth.json goes back as relay-agent', () => {

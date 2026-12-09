@@ -68,13 +68,16 @@ export interface SandboxProbe {
   readonly noNewPrivs: number;
 }
 
-/** Runs `relay-sandbox probe`; a missing Landlock reports `abi: 0, enforced: false` rather than throwing. */
+/**
+ * Runs `relay-sandbox probe`; a missing Landlock reports `abi: 0, enforced: false` rather than throwing. Enforcement is
+ * believed only from a probe that exited cleanly and printed `enforced=1`: a failing exit never counts as enforced.
+ */
 export function probeSandbox(binary: string): Promise<SandboxProbe> {
   return new Promise((resolve, reject) => {
     execFile(binary, ['probe'], { timeout: 10_000 }, (error, stdout) => {
       const fields = Object.fromEntries([...stdout.matchAll(/(\w+)=(\d+)/g)].map((m) => [m[1], Number(m[2])]));
       if (fields.abi === undefined) return reject(error ?? new Error(`relay-sandbox probe printed nothing usable: ${stdout}`));
-      resolve({ abi: fields.abi, enforced: fields.enforced === 1, dumpable: fields.dumpable ?? 1, noNewPrivs: fields.no_new_privs ?? 0 });
+      resolve({ abi: fields.abi, enforced: error === null && fields.enforced === 1, dumpable: fields.dumpable ?? 1, noNewPrivs: fields.no_new_privs ?? 0 });
     });
   });
 }

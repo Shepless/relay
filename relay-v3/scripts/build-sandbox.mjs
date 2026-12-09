@@ -19,6 +19,8 @@ const FLAGS = [
   '-U_FORTIFY_SOURCE',
   '-D_FORTIFY_SOURCE=2',
   '-fstack-protector-strong',
+  // full RELRO: the GOT is resolved at load and then made read-only
+  '-Wl,-z,relro,-z,now',
 ];
 // Fixed folders, so a compiler earlier on PATH is never picked up by accident.
 const COMPILER_DIRS = ['/usr/bin', '/usr/local/bin', '/bin'];

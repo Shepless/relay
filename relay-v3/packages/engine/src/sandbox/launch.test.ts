@@ -70,16 +70,40 @@ test('Option B is decided once: no helper or no known relay-agent group means no
 
 test('agentFileOps moves files as relay-agent through sudo, argv only', () => {
   const calls: string[][] = [];
-  const ops = agentFileOps(((file: string, args: string[]) => { calls.push([file, ...args]); return Buffer.alloc(0); }) as never);
+  const ops = agentFileOps(((file: string, args: string[]) => { calls.push([file, ...args]); return args.includes('/usr/bin/stat') ? 'regular file\n' : Buffer.alloc(0); }) as never);
   expect(ops.copyIn('/home/relay-agent/.claude.json', '/rt/s/claude/.claude.json')).toBe(true);
-  expect(calls[0]).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/install', '-m', '0660', '-T', '--', '/home/relay-agent/.claude.json', '/rt/s/claude/.claude.json']);
+  expect(calls[0]).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/stat', '-c', '%F', '--', '/home/relay-agent/.claude.json']);
+  expect(calls[1]).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/install', '-m', '0660', '-T', '--', '/home/relay-agent/.claude.json', '/rt/s/claude/.claude.json']);
   expect(ops.replace('/rt/.sync-1', '/home/relay-agent/.claude/.credentials.json')).toBe(true);
-  expect(calls[1]?.slice(0, 9)).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/install', '-m', '0600', '-T']);
-  expect(calls[2]?.slice(0, 8)).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/mv', '-f', '-T']);
-  expect(calls[2]?.at(-1)).toBe('/home/relay-agent/.claude/.credentials.json');
+  expect(calls[2]?.slice(0, 9)).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/install', '-m', '0600', '-T']);
+  expect(calls[3]?.slice(0, 8)).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/mv', '-f', '-T']);
+  expect(calls[3]?.at(-1)).toBe('/home/relay-agent/.claude/.credentials.json');
+  expect(calls).toHaveLength(4);
   const failing = agentFileOps((() => { throw new Error('no such file'); }) as never);
   expect(failing.copyIn('/missing', '/rt/x')).toBe(false);
   expect(failing.replace('/rt/.sync-1', '/x')).toBe(false);
+});
+
+test('agentFileOps.copyIn never copies a symlink (or anything but a regular file) in', () => {
+  for (const kind of ['symbolic link', 'directory', 'fifo', '']) {
+    const calls: string[][] = [];
+    const ops = agentFileOps(((file: string, args: string[]) => { calls.push([file, ...args]); return args.includes('/usr/bin/stat') ? `${kind}\n` : Buffer.alloc(0); }) as never);
+    expect(ops.copyIn('/home/relay-agent/.claude/.credentials.json', '/rt/s/claude/.credentials.json')).toBe(false);
+    expect(calls.some((call) => call.includes('/usr/bin/install'))).toBe(false);
+  }
+});
+
+test('agentFileOps.replace removes its staged temp file when mv fails', () => {
+  const calls: string[][] = [];
+  const ops = agentFileOps(((file: string, args: string[]) => {
+    calls.push([file, ...args]);
+    if (args.includes('/usr/bin/mv')) throw new Error('mv: cannot move');
+    return Buffer.alloc(0);
+  }) as never);
+  expect(ops.replace('/rt/.sync-1', '/home/relay-agent/.claude/.credentials.json')).toBe(false);
+  const temp = calls[0]?.at(-1);
+  expect(temp).toMatch(/^\/home\/relay-agent\/\.claude\/\.credentials\.json\.relay-[0-9a-f]{12}$/);
+  expect(calls[2]).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/rm', '-f', '--', temp]);
 });
 
 test('Option B is gated: os-full AND unrestrictedExecute AND RELAY_OPTION_B=1 AND a worktree under AGENT_WORK_ROOT', () => {

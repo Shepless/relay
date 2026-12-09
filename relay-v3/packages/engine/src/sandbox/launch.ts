@@ -209,6 +209,8 @@ function asAgent(file: string, args: readonly string[]): { file: string; args: s
 /** coreutils at fixed paths, never PATH: what `agentFileOps` runs as `relay-agent`. */
 const INSTALL = '/usr/bin/install';
 const MV = '/usr/bin/mv';
+const RM = '/usr/bin/rm';
+const STAT = '/usr/bin/stat';
 
 /** Runs `command` as `relay-agent`; false when it fails (a missing file, sudo refusing). */
 function runAsAgent(file: string, args: readonly string[], run: typeof execFileSync): boolean {
@@ -222,16 +224,34 @@ function runAsAgent(file: string, args: readonly string[], run: typeof execFileS
 }
 
 /**
+ * Whether `path` is a regular file itself, as `relay-agent` sees it (`stat` without following a link): `install` follows
+ * a symlink, so a link in `relay-agent`'s home would copy whatever it points at into the session.
+ */
+function agentRegularFile(path: string, run: typeof execFileSync): boolean {
+  const command = asAgent(STAT, ['-c', '%F', '--', path]);
+  try {
+    const out = run(command.file, command.args, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, encoding: 'utf8' });
+    return String(out).trim() === 'regular file';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Option B's file moves in `relay-agent`'s home, which the engine's UID cannot read: run as `relay-agent` through sudo
- * (`install -m`, `mv -T`, argv only, never a shell). Used for Claude's session config copy (`provider-dirs.ts`).
+ * (`stat`, `install -m`, `mv -T`, `rm -f`, argv only, never a shell). Used for Claude's session config copy
+ * (`provider-dirs.ts`). A source that is not a regular file (a symlink above all) is never copied in, and a staged
+ * temp file a failed `mv` leaves is removed.
  */
 export function agentFileOps(run: typeof execFileSync = execFileSync): AgentFiles {
   return {
-    copyIn: (source, dest) => runAsAgent(INSTALL, ['-m', '0660', '-T', '--', source, dest], run),
+    copyIn: (source, dest) => agentRegularFile(source, run) && runAsAgent(INSTALL, ['-m', '0660', '-T', '--', source, dest], run),
     replace: (staged, dest) => {
       const temp = `${dest}.relay-${randomBytes(6).toString('hex')}`;
       if (!runAsAgent(INSTALL, ['-m', '0600', '-T', '--', staged, temp], run)) return false;
-      return runAsAgent(MV, ['-f', '-T', '--', temp, dest], run);
+      if (runAsAgent(MV, ['-f', '-T', '--', temp, dest], run)) return true;
+      runAsAgent(RM, ['-f', '--', temp], run);
+      return false;
     },
   };
 }

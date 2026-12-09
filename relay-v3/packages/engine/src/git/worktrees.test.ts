@@ -192,11 +192,11 @@ const sandboxHost = (mode: 'os-full' | 'os-landlock', optionB: boolean): Sandbox
 });
 
 test('build worktrees go under AGENT_WORK_ROOT/<project> only when Option B is active; the other root is the inactive one', () => {
-  expect(placeWorktrees('/data/p1', 'p1', sandboxHost('os-full', true))).toEqual({ worktreeRoot: '/srv/agent-work/p1', agentShared: true, inactiveRoot: '/data/p1/worktrees' });
+  expect(placeWorktrees('/data/p1', 'p1', sandboxHost('os-full', true))).toEqual({ worktreeRoot: '/srv/agent-work/p1/worktrees', agentShared: true, inactiveRoot: '/data/p1/worktrees' });
   for (const host of [sandboxHost('os-full', false), sandboxHost('os-landlock', true), null]) {
     expect(placeWorktrees('/data/p1', 'p1', host)).toMatchObject({ worktreeRoot: '/data/p1/worktrees', agentShared: false });
   }
-  expect(placeWorktrees('/data/p1', 'p1', null).inactiveRoot).toBe(join(AGENT_WORK_ROOT, 'p1'));
+  expect(placeWorktrees('/data/p1', 'p1', null).inactiveRoot).toBe(join(AGENT_WORK_ROOT, 'p1', 'worktrees'));
 });
 
 test('an Option B build worktree is handed over group-writable, except a hard-linked node_modules\' read-only files', async () => {

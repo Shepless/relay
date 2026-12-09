@@ -32,6 +32,7 @@
  *       recycled pid is never signalled. Exit 0 signalled, 3 identity mismatch, 4 no such process, 2 usage, 1 error.
  */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -310,23 +311,24 @@ static int add_port_rules(int ruleset, const struct config *config) {
  * NODE_OPTIONS is intentionally left intact because the M43 resource governor passes the heap cap there;
  * the permanent fix is the strict environment allowlist from M42 Decision #1.
  */
-static void strip_env(void) {
+static int strip_env(void) {
   for (int i = 0; ENV_DENYLIST[i]; i++) unsetenv(ENV_DENYLIST[i]);
-  if (!environ) return;
+  if (!environ) return 0;
   for (size_t i = 0; environ[i];) {
     if (strncmp(environ[i], "LD_", 3) == 0) {
       const char *eq = strchr(environ[i], '=');
       size_t len = eq ? (size_t)(eq - environ[i]) : strlen(environ[i]);
-      char *name = len > 0 ? strndup(environ[i], len) : NULL;
-      if (name) {
-        const char *before = environ[i];
-        unsetenv(name);
-        free(name);
-        if (environ[i] != before) continue; /* unsetenv compacted environ in place */
-      }
+      /* fail closed: an LD_* override that cannot be removed must never reach execvp() */
+      char *name = strndup(environ[i], len);
+      if (!name) return fail("strndup", strerror(errno));
+      const char *before = environ[i];
+      unsetenv(name);
+      free(name);
+      if (environ[i] != before) continue; /* unsetenv compacted environ in place */
     }
     i++;
   }
+  return 0;
 }
 
 static int apply_sandbox(const struct config *config) {
@@ -361,7 +363,7 @@ static int cmd_exec(int argc, char **argv) {
   if (length < 0) return fail("cannot read config", strerror(errno));
   close((int)config_fd);
   if (parse_config(buffer, (size_t)length, &config) != 0) return fail("malformed config", NULL);
-  strip_env();
+  if (strip_env() != 0) return EXIT_SETUP;
   int status = apply_sandbox(&config);
   if (status != 0) return status;
   execvp(argv[at + 1], argv + at + 1);
@@ -404,10 +406,15 @@ static int cmd_kill(int argc, char **argv) {
     fprintf(stderr, "relay-sandbox: usage: kill <pid> <pgid> <starttime> [signal]\n");
     return 2;
   }
+  /* strtoull() skips leading whitespace and wraps a leading '-': only a plain run of digits is a starttime */
+  if (!isdigit((unsigned char)argv[4][0])) {
+    fprintf(stderr, "relay-sandbox: bad starttime or signal\n");
+    return 2;
+  }
   char *end = NULL;
   errno = 0;
   unsigned long long expected = strtoull(argv[4], &end, 10);
-  if (errno || *end || !*argv[4] || (argc == 6 && parse_int(argv[5], 1, 64, &sig))) {
+  if (errno || *end || (argc == 6 && parse_int(argv[5], 1, 64, &sig))) {
     fprintf(stderr, "relay-sandbox: bad starttime or signal\n");
     return 2;
   }

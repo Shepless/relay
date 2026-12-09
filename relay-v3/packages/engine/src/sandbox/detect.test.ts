@@ -1,5 +1,8 @@
-import { describe, expect, test } from 'vitest';
-import { AGENT_HOME, decideSandbox, detectSandbox, dockerHostOf, mountKind, SYSTEM_RUNNER, type SandboxFacts, type SandboxHost } from './detect';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { AGENT_HOME, decideSandbox, detectSandbox, dockerHostOf, mountKind, socketReachable, SYSTEM_RUNNER, type SandboxFacts, type SandboxHost } from './detect';
 
 const FULL: SandboxFacts = {
   linux: true, helper: '/usr/local/bin/relay-sandbox', probe: { abi: 4, enforced: true, dumpable: 0, noNewPrivs: 1 },
@@ -27,7 +30,7 @@ describe('decideSandbox', () => {
     ['no Landlock in the kernel', { probe: { abi: 0, enforced: false, dumpable: 0, noNewPrivs: 1 } }, /no Landlock/],
     ['probe not enforced', { probe: { abi: 4, enforced: false, dumpable: 0, noNewPrivs: 1 } }, /not enforced/],
     ['not Linux', { linux: false, helper: null, probe: null }, /Not Linux/],
-    ['DOCKER_HOST over TCP', { dockerRemote: 'tcp://10.0.0.1:2375' }, /DOCKER_HOST points at tcp:\/\/10\.0\.0\.1:2375/],
+    ['DOCKER_HOST over TCP', { dockerRemote: 'tcp://10.0.0.1:2375' }, /DOCKER_HOST is set \(points at tcp:\/\/10\.0\.0\.1:2375/],
     ['Landlock ABI 1', { probe: { abi: 1, enforced: true, dumpable: 0, noNewPrivs: 1 } }, /ABI 1 cannot refuse truncate/],
     ['Landlock ABI 2', { probe: { abi: 2, enforced: true, dumpable: 0, noNewPrivs: 1 } }, /ABI 2 cannot refuse truncate/],
     ['Landlock ABI 3', { probe: { abi: 3, enforced: true, dumpable: 0, noNewPrivs: 1 } }, /ABI 3 cannot restrict loopback TCP/],
@@ -104,6 +107,27 @@ describe('mountKind', () => {
   });
 });
 
+describe('socketReachable checks connect(2) permission: write only', () => {
+  let dir: string;
+  beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'relay-detect-'))));
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  test('a 0220 docker.sock (writable, unreadable) is reachable', async () => {
+    const sock = join(dir, 'docker.sock');
+    writeFileSync(sock, '');
+    chmodSync(sock, 0o220);
+    expect(await socketReachable(sock)).toBe(true);
+  });
+
+  test('a missing socket is not reachable; a 0440 one is refused unless the UID is root', async () => {
+    expect(await socketReachable(join(dir, 'missing.sock'))).toBe(false);
+    const sock = join(dir, 'ro.sock');
+    writeFileSync(sock, '');
+    chmodSync(sock, 0o440);
+    expect(await socketReachable(sock)).toBe(process.getuid?.() === 0);
+  });
+});
+
 describe('detectSandbox reads the host fail-closed', () => {
   const host = (changes: Partial<SandboxHost> = {}): SandboxHost => ({
     platform: 'linux',
@@ -143,6 +167,21 @@ describe('detectSandbox reads the host fail-closed', () => {
     expect(await detectSandbox(false, host({ dockerHost: 'tcp://127.0.0.1:2375' }))).toMatchObject({ mode: 'fallback', unrestrictedExecute: false });
     expect(await detectSandbox(false, host({ dockerHost: 'ssh://me@box' }))).toMatchObject({ mode: 'fallback' });
     expect(await detectSandbox(false, host({ dockerHost: '' }))).toMatchObject({ mode: 'os-full' });
+  });
+
+  test('any non-empty DOCKER_HOST fails closed, even a unix socket that does not exist or an empty unix://', async () => {
+    for (const dockerHost of ['unix:///nonexistent.sock', 'unix://', ' unix:///var/run/docker.sock ', '/nope.sock', 'npipe:////./pipe/docker']) {
+      const status = await detectSandbox(false, host({ dockerHost, reaches: async () => false }));
+      expect(status, dockerHost).toMatchObject({ mode: 'fallback', unrestrictedExecute: false });
+      expect(status.reasons.some((line) => line.startsWith('DOCKER_HOST is set'))).toBe(true);
+    }
+    expect(await detectSandbox(false, host({ dockerHost: '   ' }))).toMatchObject({ mode: 'os-full' });
+  });
+
+  test('sudo is run from its fixed path, never PATH', () => {
+    const source = readFileSync(new URL('./detect.ts', import.meta.url), 'utf8');
+    expect(source).toContain("const SUDO = '/usr/bin/sudo'");
+    expect(source).not.toMatch(/execFile\('sudo'/);
   });
 
   test('a missing helper, a throwing locate or a failed probe keeps the fallback', async () => {
