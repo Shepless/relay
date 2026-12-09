@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTransport } from '../transport/react';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
+import { StatusBadge } from '../ui/status-badge';
+import { StatusDot } from '../ui/status-dot';
 import { ChatFeed } from './ChatFeed';
 import { feedReads, useChatItems, type RunningAgent } from './lead-chat-state';
 import { duration } from './SliceStepTrack';
@@ -27,11 +28,11 @@ export const elapsedOf = (agent: RunningAgent, now: number): string => duration(
 
 /** How an agent stands: a pulsing dot while it runs, else `done` or `failed`. */
 export function AgentStateCue({ state }: { readonly state: RunningAgent['state'] }) {
-  if (state === 'running') return <span aria-label="Running" className="size-1.5 shrink-0 animate-pulse rounded-full bg-success" />;
+  if (state === 'running') return <StatusDot tone="building" size="xs" label="Running" />;
   return (
-    <Badge variant={state === 'done' ? 'success' : 'destructive'} className="px-1.5 py-0 text-[10px]">
+    <StatusBadge tone={state === 'done' ? 'completed' : 'failed'} size="xs">
       {state}
-    </Badge>
+    </StatusBadge>
   );
 }
 

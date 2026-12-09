@@ -7,7 +7,8 @@ import { cn } from '../ui/cn';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
 import { AgentStateCue, elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import type { RunningAgent } from './lead-chat-state';
-import { SLICE_STATUS_DOT, SliceStatusBadge } from './WorkTypeBadge';
+import { SliceStatusBadge } from '../ui/status-badge';
+import { SliceStatusDot } from '../ui/status-dot';
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
@@ -121,7 +122,7 @@ function RailBody({ projectId, needs, leadChats, runningAgents, opened, onOpenCh
           <Row key={need.id} icon={<CircleAlert className="text-warning" />} label={need.title} onClick={openNeed(need)} />
         ))}
         {ownerSlices.map(({ slice, status }) => (
-          <Row key={slice.sliceId} icon={<CircleAlert className="text-warning" />} label={slice.title} status={<SliceStatusBadge status={status} className={CUE} />} onClick={openSlice(slice.sliceId)} />
+          <Row key={slice.sliceId} icon={<CircleAlert className="text-warning" />} label={slice.title} status={<SliceStatusBadge status={status} size="xs" />} onClick={openSlice(slice.sliceId)} />
         ))}
       </Section>
       <Section title="Active" count={slices.active.length} empty={plan === null ? 'Loading…' : 'No slice is being built'}>
@@ -137,7 +138,7 @@ function RailBody({ projectId, needs, leadChats, runningAgents, opened, onOpenCh
               icon={<CirclePause />}
               label={slice.title}
               detail={heldReason(status)}
-              status={<SliceStatusBadge status={status} className={CUE} />}
+              status={<SliceStatusBadge status={status} size="xs" />}
               onClick={openSlice(slice.sliceId)}
             />
           ))}
@@ -167,13 +168,10 @@ function heldReason(status: SliceStatus): ReactNode {
   return reason && reason !== status.label ? <span className="min-w-0 truncate">{reason}</span> : undefined;
 }
 
-/** A status badge sized for a rail row. */
-const CUE = 'px-1.5 py-0 text-[10px]';
-
 /** An in-flight slice's cue: a pulsing dot while it is built, a calm badge while it waits to retry. */
 function ActiveCue({ status }: { readonly status: SliceStatus }) {
-  if (status.kind === 'building') return <span aria-label={status.label} className={cn('size-1.5 shrink-0 rounded-full', SLICE_STATUS_DOT.building)} />;
-  return <SliceStatusBadge status={status} className={CUE} />;
+  if (status.kind === 'building') return <SliceStatusDot kind="building" size="xs" label={status.label} />;
+  return <SliceStatusBadge status={status} size="xs" />;
 }
 
 /** The agents working for Lead (workers, consults, side chats), each opening its transcript; slice builds show under Active. */

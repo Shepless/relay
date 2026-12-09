@@ -3,7 +3,8 @@ import { useMemo, useState } from 'react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { duration } from './SliceStepTrack';
-import { SliceStatusBadge, WorkTypeBadge } from './WorkTypeBadge';
+import { SliceStatusBadge } from '../ui/status-badge';
+import { WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * The Board: every slice of the roadmap in one vertical swimlane by its status (`Needs you`, only while something

@@ -250,10 +250,8 @@ test('rows read where each slice stands from its hold and retry: stopped, at gat
   });
   const row = (n: number) => document.querySelector<HTMLElement>(`[data-slice="${sid(n)}"]`);
   const badge = (n: number) => row(n)?.querySelector('[data-slot="badge"]:last-child')?.textContent;
-  const dot = (n: number) => row(n)?.querySelector('span.rounded-full')?.className ?? '';
+  const dot = (n: number) => row(n)?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone');
   expect([1, 2, 3, 4, 5].map(badge)).toEqual(['Stopped', 'At gate', 'Retrying', 'Waiting for quota', 'Merged']);
-  expect([dot(1), dot(2), dot(3), dot(4), dot(5)].map((cls) => /bg-(muted-foreground|warning|success)/.exec(cls)?.[1])).toEqual([
-    'muted-foreground', 'warning', 'muted-foreground', 'muted-foreground', 'success',
-  ]);
+  expect([1, 2, 3, 4, 5].map(dot)).toEqual(['archived', 'needs_user', 'retrying', 'held', 'completed']);
   expect(text()).toContain('1 of 5 merged');
 });

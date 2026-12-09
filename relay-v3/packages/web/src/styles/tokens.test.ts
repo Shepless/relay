@@ -127,3 +127,25 @@ test('tinted badges sit on a 12% wash of their own colour, and the highlight bad
     expect(classesOf(variant).split(' ')).toEqual(expect.arrayContaining([`bg-${colour}/12`, `text-${colour}`]));
   }
 });
+
+const LIFECYCLE = ['planned', 'queued', 'building', 'retrying', 'review', 'needs-user', 'held', 'completed', 'released', 'failed', 'archived'];
+
+test('every lifecycle status colour reads at WCAG AA on every tint’s card and stays apart from every other status', () => {
+  for (const tint of TINTS) {
+    const block = tintBlock(tint);
+    // a status either names a hex on :root or aliases one of the tint's own colours
+    const colourOf = (name: string): string => {
+      const alias = rootBlock.match(new RegExp(String.raw`--status-${name}:\s*var\(--([a-z-]+)\)`))?.[1];
+      return (alias === undefined ? token(rootBlock, `status-${name}`) : token(block, alias))!;
+    };
+    const card = token(block, 'card')!;
+    const colours = LIFECYCLE.map(colourOf);
+    for (const [index, colour] of colours.entries()) {
+      expect(colour, `${tint} --status-${LIFECYCLE[index]}`).toBeDefined();
+      expect(contrast(colour, card), `${tint} --status-${LIFECYCLE[index]}`).toBeGreaterThanOrEqual(4.5);
+      for (let other = index + 1; other < colours.length; other++) {
+        expect(deltaE(seenAs(colour, 'typical'), seenAs(colours[other]!, 'typical')), `${tint} ${LIFECYCLE[index]} vs ${LIFECYCLE[other]}`).toBeGreaterThanOrEqual(15);
+      }
+    }
+  }
+});

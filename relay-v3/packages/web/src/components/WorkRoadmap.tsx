@@ -9,7 +9,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { RoadmapGraph } from './RoadmapGraph';
 import { CueText, PILL, cueOf, isReady, openDepsOf, statusOf, type Entry, type Milestone, type Plan, type PlanIndex } from './WorkBoard';
 import { messageOf } from './WorkReleases';
-import { SLICE_STATUS_DOT, SliceStatusBadge, WorkTypeBadge } from './WorkTypeBadge';
+import { SliceStatusBadge } from '../ui/status-badge';
+import { SliceStatusDot } from '../ui/status-dot';
+import { WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * The Roadmap: milestones in a tinted rail on the left (a picker below `md`), the chosen one's slices on the right as
@@ -230,7 +232,7 @@ function SliceRow({ projectId, entry, index, onOpen, highlighted }: Omit<RowsPro
       )}
     >
       <span className="flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap">
-        <span aria-hidden className={cn('size-2 shrink-0 rounded-full', SLICE_STATUS_DOT[status.kind])} />
+        <SliceStatusDot kind={status.kind} />
         <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{code}</span>
         <span className="min-w-0 flex-1 text-[13.5px] font-semibold max-md:basis-[60%] max-md:break-words md:truncate">{slice.title}</span>
         <WorkTypeBadge slug={slice.workflowSlug} />
@@ -268,7 +270,7 @@ function DepPills({ deps, here, onOpen }: { readonly deps: readonly Entry[]; rea
           onClick={(event) => { inside(event); onOpen(dep.slice.sliceId); }}
           className={cn(PILL, 'flex cursor-pointer items-center gap-1 hover:border-muted-foreground/60')}
         >
-          <span aria-hidden className={cn('size-1.5 rounded-full', SLICE_STATUS_DOT[dep.status.kind])} />
+          <SliceStatusDot kind={dep.status.kind} size="xs" />
           {dep.milestone.milestoneId === here.milestoneId ? dep.code : dep.place}
         </button>
       ))}

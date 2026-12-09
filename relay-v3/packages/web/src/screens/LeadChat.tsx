@@ -17,9 +17,10 @@ import { useTransport } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import type { RelaySocket } from '../transport/ws';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
+import { StatusBadge } from '../ui/status-badge';
+import { StatusDot } from '../ui/status-dot';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 
 /** The Lead chat of the chosen project; with none chosen, it says to choose one. */
@@ -440,14 +441,16 @@ function ChatHeader({ title, railOpen, onToggleRail, onNewChat, onSearch }: Chat
   const socket = useTransport();
   const connection = useStore(socket.connection, whole);
   const online = connection === 'open';
+  const connectionTone = online ? 'completed' : 'retrying';
+  const connectionWord = online ? 'Connected' : 'Reconnecting';
   return (
     <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:px-4">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <h1 className="truncate text-sm font-semibold">{title}</h1>
-        <Badge variant={online ? 'success' : 'warning'} className="hidden sm:inline-flex">
-          <span className={online ? 'size-1.5 rounded-full bg-success' : 'size-1.5 rounded-full bg-warning'} /> {online ? 'Connected' : 'Reconnecting'}
-        </Badge>
-        <span className={online ? 'size-2 shrink-0 rounded-full bg-success sm:hidden' : 'size-2 shrink-0 rounded-full bg-warning sm:hidden'} aria-label={online ? 'Connected' : 'Reconnecting'} />
+        <StatusBadge tone={connectionTone} dot className="hidden sm:inline-flex">
+          {connectionWord}
+        </StatusBadge>
+        <StatusDot tone={connectionTone} label={connectionWord} className="sm:hidden" />
       </div>
       {onSearch !== null && (
         <Tooltip>

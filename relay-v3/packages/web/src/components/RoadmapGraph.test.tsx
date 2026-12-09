@@ -81,7 +81,7 @@ test('the graph draws one node per slice with its status and an edge per depende
   expect([C, D, E].map((each) => look(each, '[role="button"]').includes('border-primary/60'))).toEqual([true, true, false]);
   // the shared colour code: work type as its badge tint, status as its dot, and a pointer on what opens
   expect([look(A, '[data-slot="badge"]'), look(D, '[data-slot="badge"]')].map((tint) => /bg-(primary|info)\/12/.exec(tint)?.[1])).toEqual(['primary', 'info']);
-  expect([look(A, 'span[aria-hidden]'), look(B, 'span[aria-hidden]')].map((dot) => /bg-(success|primary)\b/.exec(dot)?.[1])).toEqual(['success', 'primary']);
+  expect([A, B].map((each) => node(each)?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone'))).toEqual(['completed', 'building']);
   expect(look(A, '[role="button"]')).toContain('cursor-pointer');
   // by dependency depth: each slice one column right of what it waits on
   const x = (sliceId: SliceId) => Number(/translate\(([-\d.]+)px/.exec(node(sliceId)?.style.transform ?? '')?.[1]);

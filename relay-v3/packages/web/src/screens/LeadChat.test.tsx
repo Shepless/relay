@@ -488,7 +488,7 @@ test('on a wide screen the Lead rail is docked open beside the chat, sorts slice
   expect(rows('Needs you')).toEqual(['Pick a theme', 'Approve the gate', 'Merge oneMerge failed']);
   // only the slice being built pulses; a retry waits calmly; a stopped slice is never active
   expect(rows('Active')).toEqual(['Composer', 'Retry oneRetrying']);
-  expect(Array.from(rail()?.querySelectorAll('.animate-pulse') ?? []).map((dot) => dot.closest('li')?.textContent)).toEqual(['Composer']);
+  expect(Array.from(rail()?.querySelectorAll('[data-tone="building"]') ?? []).map((dot) => dot.closest('li')?.textContent)).toEqual(['Composer']);
   expect(rows('Held')).toEqual(['Stopped oneStopped by the ownerStopped', 'Quota oneOut of quota until 3pmWaiting for quota']);
   expect(rail()?.textContent).not.toContain('Done one');
   act(() => button('Lead panel').click());

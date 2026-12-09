@@ -10,7 +10,7 @@ import { cn } from '../ui/cn';
 import { ChatMarkdown } from './ChatMarkdown';
 import { duration } from './SliceStepTrack';
 import { messageOf } from './WorkReleases';
-import { SliceStatusBadge } from './WorkTypeBadge';
+import { SliceStatusBadge } from '../ui/status-badge';
 
 /**
  * A slice's body in three tabs: Overview (outcome, the facts strip, tasks, the rest of the plan), Checks & Evidence

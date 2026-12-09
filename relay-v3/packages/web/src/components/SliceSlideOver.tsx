@@ -8,7 +8,8 @@ import { Textarea } from '../ui/textarea';
 import { SliceStepTrack } from './SliceStepTrack';
 import { FailureTail, SliceTabs, type Run, type SliceDep } from './SliceTabs';
 import { NoteAction, messageOf } from './WorkReleases';
-import { SliceStatusBadge, WorkTypeBadge } from './WorkTypeBadge';
+import { SliceStatusBadge } from '../ui/status-badge';
+import { WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * One slice in the contextual slide-over: a header that stays put (its title, work type, state, place and the actions

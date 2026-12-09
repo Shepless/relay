@@ -4,7 +4,9 @@ import '@xyflow/react/dist/base.css';
 import { createContext, useContext, useMemo, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react';
 import { cn } from '../ui/cn';
 import { statusOf } from './WorkBoard';
-import { SLICE_STATUS_DOT, SliceStatusBadge, WorkTypeBadge } from './WorkTypeBadge';
+import { SliceStatusBadge } from '../ui/status-badge';
+import { SliceStatusDot } from '../ui/status-dot';
+import { WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * A milestone's slices as a read-only dependency graph on `@xyflow/react`: laid out by dependency depth (left→right,
@@ -119,7 +121,7 @@ function SliceGraphNode({ data }: NodeProps<SliceNode>) {
       )}
     >
       <Handle type="target" id="in" position={vertical ? Position.Top : Position.Left} isConnectable={false} className="size-px border-0 opacity-0" style={HANDLE} />
-      <span aria-hidden className={cn('size-2 shrink-0 rounded-full', SLICE_STATUS_DOT[status.kind])} />
+      <SliceStatusDot kind={status.kind} />
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-[13px] font-medium text-foreground">{slice.title}</span>
         <span className="flex min-w-0 items-center gap-1.5">

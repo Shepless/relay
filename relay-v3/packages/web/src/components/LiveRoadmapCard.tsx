@@ -5,13 +5,15 @@ import { useLastReady, useView } from '../transport/react';
 import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
+import { MILESTONE_STATUS_STYLE, SliceStatusBadge, StatusBadge } from '../ui/status-badge';
+import { SliceStatusDot, STEP_STATUS_TONE, StatusDot } from '../ui/status-dot';
 import type { RoadmapItem } from './chat-exchanges';
 import { cardHead, InlineCard } from './InlineCard';
 import {
   cardGroups, cardMode, checksLine, mergedLine, netChanges, scopeIds, stateBreakdown, stepLabel, summaryLine, timingLine,
   type CardMode, type Changes, type Group, type Mark, type Row, type ScopeSlice,
 } from './roadmap-card-model';
-import { SLICE_STATUS_DOT, SliceStatusBadge, WorkTypeBadge } from './WorkTypeBadge';
+import { WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * What one Lead exchange did to the roadmap, live: one card, in one of four modes by how much changed (a slice's full
@@ -152,15 +154,6 @@ function SliceLive({ slice, status, onOpen }: { readonly slice: ScopeSlice; read
   );
 }
 
-const STEP_DOT: Readonly<Record<ScopeSlice['steps'][number]['status'], string>> = {
-  pending: 'border border-muted-foreground bg-transparent',
-  running: 'bg-primary motion-safe:animate-pulse',
-  succeeded: 'bg-success',
-  failed: 'bg-destructive',
-  waiting: 'bg-warning',
-  skipped: 'bg-muted-foreground/40',
-};
-
 /** The slice's workflow steps as they stand; a repair step only once it has run. It wraps rather than scroll sideways. */
 function Stepper({ steps }: { readonly steps: ScopeSlice['steps'] }) {
   const shown = steps.filter((step) => !(step.type === 'repair' && step.status === 'pending'));
@@ -170,7 +163,7 @@ function Stepper({ steps }: { readonly steps: ScopeSlice['steps'] }) {
       {shown.map((step, at) => (
         <li key={step.name} data-step={step.name} data-status={step.status} className="flex items-center gap-1.5">
           {at > 0 && <ChevronRight aria-hidden className="size-3 text-muted-foreground" />}
-          <span aria-hidden className={cn('size-2 shrink-0 rounded-full', STEP_DOT[step.status])} />
+          <StatusDot tone={STEP_STATUS_TONE[step.status]} />
           <span className={cn(step.status === 'running' ? 'font-medium text-foreground' : 'text-muted-foreground')}>{stepLabel(step.name)}</span>
         </li>
       ))}
@@ -184,7 +177,7 @@ function SliceRow({ row, onOpenSlice }: { readonly row: Row; readonly onOpenSlic
   const body = (
     <>
       <MarkBadge mark={row.mark} />
-      {status !== null && <span aria-hidden className={cn('size-2 shrink-0 rounded-full', SLICE_STATUS_DOT[status.kind])} />}
+      {status !== null && <SliceStatusDot kind={status.kind} />}
       {row.code !== null && <span className="shrink-0 font-mono text-xs text-muted-foreground">{row.code}</span>}
       <Title text={row.title} removed={row.mark === '−'} className="flex-1" />
       {status !== null && <SliceStatusBadge status={status} className="shrink-0" />}
@@ -280,16 +273,10 @@ function MilestoneGroup({ group, onOpenSlice }: { readonly group: Group; readonl
   );
 }
 
-const MILESTONE_STATUS: Readonly<Record<NonNullable<Group['live']>['status'], { readonly word: string; readonly variant: BadgeVariant }>> = {
-  scoped: { word: 'Scoped', variant: 'outline' },
-  active: { word: 'Active', variant: 'highlight' },
-  shipped: { word: 'Shipped', variant: 'success' },
-};
-
 function MilestoneStatus({ live }: { readonly live: Group['live'] }) {
   if (live === null) return null;
-  const { word, variant } = MILESTONE_STATUS[live.status];
-  return <Badge variant={variant} className="shrink-0">{word}</Badge>;
+  const { word, tone } = MILESTONE_STATUS_STYLE[live.status];
+  return <StatusBadge tone={tone} className="shrink-0">{word}</StatusBadge>;
 }
 
 /** A milestone alone: its status and how its slices stand now. */
@@ -309,7 +296,7 @@ function MilestoneModeCard({ group, onOpenRoadmap }: { readonly group: Group; re
             ? 'No slices yet'
             : stateBreakdown(live.stateCounts).map((part) => (
                 <span key={part.label} className="flex items-center gap-1.5">
-                  <span aria-hidden className={cn('size-2 rounded-full', SLICE_STATUS_DOT[part.kind])} />
+                  <SliceStatusDot kind={part.kind} />
                   {part.label}
                 </span>
               ))}

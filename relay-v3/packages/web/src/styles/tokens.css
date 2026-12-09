@@ -31,6 +31,22 @@
   --series-6: #b4e2bc;
   --series-7: #8b9a5e;
   --series-8: #d9db7f;
+  /*
+   * Lifecycle status colours: one per status, each reading at >= 4.5:1 on every tint's `--card` and every pair at
+   * delta E >= 15 (checked by tokens.test.ts). Five alias the tint's own muted status colours; the rest are fixed here.
+   * Shape tells them apart too (ui/status-dot.tsx), so colour is never the only cue.
+   */
+  --status-planned: var(--muted-foreground);
+  --status-queued: var(--info);
+  --status-building: #b18cf0;
+  --status-retrying: #e0915a;
+  --status-review: #d77fc0;
+  --status-needs-user: var(--warning);
+  --status-held: #a8a07a;
+  --status-completed: var(--success);
+  --status-released: #4fc3c9;
+  --status-failed: var(--destructive);
+  --status-archived: #c49a8a;
 }
 
 /* Reduced motion: overlays appear and go at once, with no slide or fade. */
@@ -204,6 +220,17 @@
   --color-warning: var(--warning);
   --color-success: var(--success);
   --color-info: var(--info);
+  --color-status-planned: var(--status-planned);
+  --color-status-queued: var(--status-queued);
+  --color-status-building: var(--status-building);
+  --color-status-retrying: var(--status-retrying);
+  --color-status-review: var(--status-review);
+  --color-status-needs-user: var(--status-needs-user);
+  --color-status-held: var(--status-held);
+  --color-status-completed: var(--status-completed);
+  --color-status-released: var(--status-released);
+  --color-status-failed: var(--status-failed);
+  --color-status-archived: var(--status-archived);
   --color-provider-claude: var(--provider-claude);
   --color-provider-agy: var(--provider-agy);
   --color-provider-codex: var(--provider-codex);
