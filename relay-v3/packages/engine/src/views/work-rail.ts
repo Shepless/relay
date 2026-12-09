@@ -52,18 +52,24 @@ interface RailRow extends HoldColumns {
   readonly updatedAt: number;
 }
 
-const railSlice = (row: RailRow): RailSlice => ({
-  sliceId: row.sliceId, milestoneId: row.milestoneId, milestoneCode: row.milestoneCode, milestoneTitle: row.milestoneTitle, title: row.title,
-  state: row.state, hold: holdOf(row), nextRetryAt: row.nextRetryAt, currentStep: row.currentStep, workflowSlug: row.workflowSlug,
-  queuedSeq: row.queuedSeq, updatedAt: row.updatedAt,
-});
+/**
+ * A row's arm and the slice it shows: its stored columns pass through untouched, but for its hold columns, folded into
+ * one hold.
+ */
+const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice] => {
+  const { arm, unifiedCode, holdMessage, holdSince, ...shown } = row;
+  return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }) }];
+};
 
-const sameHold = (a: RailSlice['hold'], b: RailSlice['hold']): boolean =>
-  a === b || (a !== null && b !== null && a.code === b.code && a.reason === b.reason && a.since === b.since);
+/** Whether two field values show the same: equal, or flat objects (a hold) with equal fields. */
+const sameValue = (a: unknown, b: unknown): boolean =>
+  a === b || (typeof a === 'object' && typeof b === 'object' && a !== null && b !== null
+    && Object.keys(a).length === Object.keys(b).length
+    && Object.entries(a).every(([key, value]) => (b as Record<string, unknown>)[key] === value));
 
-/** Whether two rail slices show the same: every field but the hold is a primitive. */
+/** Whether two rail slices show the same field for field. */
 const sameSlice = (a: RailSlice, b: RailSlice): boolean =>
-  sameHold(a.hold, b.hold) && (Object.keys(a) as (keyof RailSlice)[]).every((key) => key === 'hold' || a[key] === b[key]);
+  (Object.keys(a) as (keyof RailSlice)[]).every((key) => sameValue(a[key], b[key]));
 
 // Ties break by id in code-point order, as SQLite's BINARY collation orders them.
 const byId = (a: RailSlice, b: RailSlice): number => (a.sliceId < b.sliceId ? -1 : a.sliceId > b.sliceId ? 1 : 0);
@@ -114,9 +120,9 @@ class WorkRailSource implements ViewSource<WorkRail> {
     this.shownSlices.clear();
     this.shownMilestones.clear();
     for (const row of rows) {
-      const next = railSlice(row);
+      const [arm, next] = railEntry(row);
       const kept = before.get(next.sliceId);
-      arms[row.arm].push(kept && sameSlice(kept, next) ? kept : next);
+      arms[arm].push(kept && sameSlice(kept, next) ? kept : next);
       this.shownSlices.add(row.sliceId);
       this.shownMilestones.add(row.milestoneId);
     }
