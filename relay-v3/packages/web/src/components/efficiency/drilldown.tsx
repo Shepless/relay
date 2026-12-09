@@ -25,10 +25,10 @@ export function useDrilldown<N extends DrillName>(name: N, input: RpcInput<N>, p
   const socket = useTransport();
   const [attempt, setAttempt] = useState(0);
   const [settled, setSettled] = useState<Settled<RpcOutput<N>> | null>(null);
-  const key = JSON.stringify([attempt, input]);
+  const key = JSON.stringify([attempt, projectId, input]);
   useEffect(() => {
     let live = true;
-    const [, wanted] = JSON.parse(key) as [number, RpcInput<N>];
+    const [, , wanted] = JSON.parse(key) as [number, string, RpcInput<N>];
     socket.call(name, wanted, projectId).then(
       (value) => live && setSettled({ key, value, error: null }),
       (error: unknown) => live && setSettled({ key, value: null, error: messageOf(error) }),

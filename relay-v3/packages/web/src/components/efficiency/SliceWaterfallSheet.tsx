@@ -57,7 +57,8 @@ function layout(steps: readonly Step[]): { readonly bars: readonly Bar[]; readon
   };
 }
 
-const failed = (step: Step): boolean => step.failureKind !== null;
+// Not every failure carries a kind: step exceptions, a failed report_done, timeouts and migrated rows record only the outcome.
+const failed = (step: Step): boolean => step.failureKind !== null || step.outcome === 'failed' || step.outcome === 'timed_out';
 
 function Fact({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
@@ -167,7 +168,7 @@ function Timeline({ steps, truncated }: { readonly steps: readonly Step[]; reado
       <ul className="divide-y">
         {steps.map((step, at) => <StepRow key={step.dispatchId} step={step} bar={bars[at] ?? { left: 0, width: 0, active: 1 }} />)}
       </ul>
-      {truncated && <p className="pt-1 text-xs text-muted-foreground">{`Showing the first ${steps.length} steps; the summary counts every step.`}</p>}
+      {truncated && <p className="pt-1 text-xs text-muted-foreground">Some history for this slice was trimmed; the summary counts every step.</p>}
     </section>
   );
 }

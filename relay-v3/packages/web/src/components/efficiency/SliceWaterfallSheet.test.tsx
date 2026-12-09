@@ -200,6 +200,13 @@ test('the run switcher appears only with more than one run, and the answer to th
   expect(body('[role="radiogroup"]')).toHaveLength(1); // the first sheet's only
 });
 
+test('a step whose outcome failed or timed out is marked failed even without a failure kind', async () => {
+  const sheet = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} onClose={() => undefined} />);
+  await sheet.answer('efficiency.sliceWaterfall', waterfall({ steps: [step({ outcome: 'failed' }), step({ dispatchId: 'd2', outcome: 'timed_out', createdAt: MIN, endedAt: 2 * MIN })] }));
+  expect(stepBars().map((bar) => bar.className.includes('ring-destructive'))).toEqual([true, true]);
+  expect(body('[aria-label="Step waterfall"] > ul > li').map((row) => row.querySelector('button')?.textContent)).toEqual(['buildFailed', 'buildFailed']);
+});
+
 test('the waterfall says when its read failed or the slice has no steps, and marks a cut step list', async () => {
   const sheet = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} onBack={() => undefined} onClose={() => undefined} />);
   await sheet.fail('efficiency.sliceWaterfall', 'no such slice');
@@ -210,5 +217,5 @@ test('the waterfall says when its read failed or the slice has no steps, and mar
 
   const cut = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_B} onClose={() => undefined} />);
   await cut.answer('efficiency.sliceWaterfall', waterfall({ truncated: true }));
-  expect(text()).toContain('Showing the first 2 steps; the summary counts every step.');
+  expect(text()).toContain('Some history for this slice was trimmed; the summary counts every step.');
 });
