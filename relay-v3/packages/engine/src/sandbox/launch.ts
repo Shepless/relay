@@ -12,20 +12,30 @@
 //   the provider's narrow runtime paths `provider-dirs.ts` grants when they exist, and `/dev/null`;
 // - TCP connect only to the ToolServer's loopback port, HTTPS/HTTP and any configured proxy's port; TCP bind refused.
 //
-// A builder session (`looksOnly === false`, M42/08) is held the same way, its worktree (`cwd`) writable beside its runtime
-// folders: `HOME`, `~/.relay-v3` (the engine's databases, sibling worktrees), every provider root and `~/.bashrc` stay
-// read-only, so a builder can no longer plant a hook in `~/.claude/settings.json`, poison another slice's worktree or
-// rewrite Relay's state. It gets no TCP rule: builds and tests bind and connect to loopback ports of their own, and every
-// loopback service it could reach (the ToolServer, relay-updater) wants a token it cannot read.
+// A builder session (`looksOnly === false`, M42/08) gets an explicit read-only set rather than `/` — system roots,
+// Node and the toolchain on `PATH`, the engine's bundle folder, the repository's `.git`, its provider roots and user
+// git/npm config — and writes only its worktree (`cwd`), its runtime folders, `/dev/null` and `/dev/shm`. `HOME`,
+// `~/.relay-v3` (databases, sibling worktrees), `/tmp`, `/run` and `/var` are neither writable nor readable, so a
+// builder cannot plant a hook in `~/.claude/settings.json`, read or poison another project or worktree, or read a
+// mounted secret file. Untrusted worktree commands (`commandSandbox`: project checks and recipe installs) use the same
+// narrowed base without any provider roots at all.
+//
+// Neither builders nor confined checks add a Landlock TCP rule: Landlock ABI v4's network handling is a strict port
+// allowlist that also blocks `bind(2)` (`relay-sandbox.c`), which breaks builds and test suites that bind ephemeral
+// local servers, and blocking selected ports only would need changes to the native helper. Loopback services stay
+// closed all the same: `detect.ts` forces `fallback` whenever `localProvider` loopback auth is active (so no Landlock
+// host trusts loopback as the owner), `relay-updater` demands `X-Updater-Token`, and every `ToolServer` demands its
+// per-session bearer token.
 //
 // `/proc` stays readable as a tree: Node's `process.memoryUsage()`, `os.cpus()` and vitest's workers read their own
 // `/proc/<pid>` files, and a Landlock rule cannot name "the reader's own pid" for the children a runner starts (the
 // `/proc/<pid>` inodes are per process), so a narrower grant hangs ordinary test runs. Another process's
 // `/proc/<pid>/environ` and `mem` are refused all the same: the kernel checks ptrace-read access for them, which Landlock
 // scopes to the sandbox's own domain, so a confined runner or check gets EACCES on the server's or the engine's
-// environment even as the same UID (proved against the real kernel in `m42-sandbox.test.ts`). The server also reads
-// `RELAY_UPDATER_TOKEN` from `RELAY_UPDATER_TOKEN_FILE` when given, so the token need never sit in its environment, and
-// strips it before forking engines.
+// environment even as the same UID (proved against the real kernel in `m42-sandbox.test.ts`). `engineEnv` withholds
+// `RELAY_UPDATER_TOKEN` from engines, and when `RELAY_UPDATER_TOKEN_FILE` is used instead, `relay-server` consumes and
+// unlinks that one-shot file before any engine is forked (a persistent `relay`-readable file would be weaker than the
+// environment variable because look-only sessions still read `/`).
 //
 // Every path handed to the helper is resolved first (`landlockPaths`): the helper refuses a path with a symlink in any
 // component (`RESOLVE_NO_SYMLINKS`), so a symlinked `$HOME` or `$TMPDIR` is granted by its real path, and a path that is
@@ -37,8 +47,10 @@
 // where its sign-ins are, so no AI login breaks.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { concurrencyHints } from '../pipeline/containment';
 import { AGENT_HOME, type SandboxStatus } from './detect';
 import type { AgentFiles } from './provider-dirs';
@@ -170,19 +182,181 @@ export function landlockPaths(paths: readonly string[]): string[] {
   return out;
 }
 
+/** System directories granted read-only to confined builders and worktree commands (never `/`, `/tmp`, `/run` or `/var`). */
+const SYSTEM_READ_ROOTS: readonly string[] = [
+  '/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/proc', '/sys', '/dev',
+];
+/** Broad roots an automatic toolchain or `RELAY_SANDBOX_READ` entry may never open up. */
+const BROAD_ROOTS = new Set(['/', '/home', '/root', '/tmp', '/var', '/run']);
+/** Provider directories under `$HOME`: readable to their own runner via `runtime.readOnly`, never to worktree checks/installs. */
+const PROVIDER_HOME_DIRS: readonly string[] = ['.claude', '.codex', '.gemini', '.antigravity', '.agy'];
+
+/** `realpathSync(path)`, or null when `path` does not exist or cannot be resolved. */
+function realOrNull(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `path` exists as a real directory (after resolving symlinks). */
+function isExistingDir(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Existing non-symlink entries from `candidates` (the helper refuses symlinks and missing paths). */
+function existingNonSymlinks(candidates: readonly string[]): string[] {
+  return candidates.filter((path) => {
+    try {
+      return !lstatSync(path).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Whether `relay-agent` (another UID) can traverse every ancestor of `path` and read `path` itself. */
+export function agentReadable(path: string): boolean {
+  if (isUnder(path, AGENT_HOME)) return true;
+  try {
+    if ((statSync(path).mode & 0o004) === 0) return false;
+    for (let dir = dirname(path); ; dir = dirname(dir)) {
+      if ((statSync(dir).mode & 0o001) === 0) return false;
+      if (dir === dirname(dir)) return true;
+    }
+  } catch {
+    return false;
+  }
+}
+
+/** Whether an auto-discovered read root `real` is narrow enough to grant (never `/`, `HOME`, `~/.relay-v3`, or provider roots for checks). */
+function allowedAutoRead(real: string, home: string, allowProviders: boolean): boolean {
+  if (BROAD_ROOTS.has(real) || real === home || isUnder(real, join(home, '.relay-v3'))) return false;
+  if (!allowProviders && PROVIDER_HOME_DIRS.some((name) => isUnder(real, join(home, name)))) return false;
+  return true;
+}
+
+/** The engine's own bundle or package root, so `relay-mcp` and built helpers stay readable without granting `HOME` or `/`. */
+function engineReadRoots(home: string): string[] {
+  const here = realOrNull(dirname(fileURLToPath(import.meta.url)));
+  if (here === null) return [];
+  const root = here.endsWith('/packages/engine/src/sandbox') ? resolve(here, '../..') : here;
+  return allowedAutoRead(root, home, true) ? [root] : [];
+}
+
+/** Toolchain directories from Node's prefix, `PATH` (with sibling `lib/` for `.../bin`) and `RELAY_SANDBOX_READ`. */
+function toolchainReadRoots(pathVar: string | undefined, home: string, allowProviders: boolean): string[] {
+  const nodeExec = realOrNull(process.execPath);
+  const nodePrefix = nodeExec === null ? [] : [dirname(dirname(nodeExec))];
+  const fromPath = (pathVar ?? process.env['PATH'] ?? '').split(':').filter((entry) => entry.startsWith('/'));
+  const extra = (process.env['RELAY_SANDBOX_READ'] ?? '').split(':').filter((entry) => entry.startsWith('/'));
+  const out: string[] = [];
+  for (const candidate of [...nodePrefix, ...fromPath, ...extra]) {
+    const real = realOrNull(candidate);
+    if (real === null || !allowedAutoRead(real, home, allowProviders)) continue;
+    out.push(real);
+    const siblingLib = basename(real) === 'bin' ? realOrNull(join(dirname(real), 'lib')) : null;
+    if (siblingLib !== null && isExistingDir(siblingLib) && allowedAutoRead(siblingLib, home, allowProviders)) {
+      out.push(siblingLib);
+    }
+  }
+  return out;
+}
+
+/** The worktree's common `.git` directory from `join(gitDir, 'commondir')`, or null when absent. */
+function commonGitDirOf(gitDir: string): string | null {
+  const commonFile = join(gitDir, 'commondir');
+  if (!lstatSync(commonFile, { throwIfNoEntry: false })?.isFile()) return null;
+  const resolved = realOrNull(resolve(gitDir, readFileSync(commonFile, 'utf8').trim()));
+  return resolved !== null && isExistingDir(resolved) ? resolved : null;
+}
+
+/** Resolves a worktree `.git` file's `gitdir` and `commondir` (or a repository's `.git` folder) so `git` can read objects and refs. */
+function gitDirsFromDotGit(dir: string, dotGit: string): string[] {
+  const stat = lstatSync(dotGit, { throwIfNoEntry: false });
+  if (stat?.isDirectory()) return [realOrNull(dotGit) ?? dotGit];
+  if (!stat?.isFile()) return [];
+  const first = readFileSync(dotGit, 'utf8').split('\n')[0] ?? '';
+  if (!first.startsWith('gitdir:')) return [];
+  const gitDir = realOrNull(resolve(dir, first.slice('gitdir:'.length).trim()));
+  if (gitDir === null || !isExistingDir(gitDir)) return [];
+  const commonDir = commonGitDirOf(gitDir);
+  return commonDir === null ? [gitDir] : [gitDir, commonDir];
+}
+
+/** Walks up from `cwd` to find its `.git` folder and any worktree common `.git` folder, stopping at `home` or `worktrees`. */
+function gitReadRoots(cwd: string, home: string): string[] {
+  const relayRoot = join(home, '.relay-v3');
+  for (let dir = realCwd(cwd); ; dir = dirname(dir)) {
+    if (dir === home || dir === relayRoot || basename(dir) === 'worktrees') return [];
+    try {
+      const found = gitDirsFromDotGit(dir, join(dir, '.git'));
+      if (found.length > 0) return found;
+    } catch {
+      return [];
+    }
+    if (dir === dirname(dir)) return [];
+  }
+}
+
+/** Shared read-only base for builders and worktree commands: system roots, `/etc/resolv.conf` target, toolchain, engine, and `.git`. */
+function confinedBaseReadOnly(cwd: string, pathVar: string | undefined, optionB: boolean, allowProviders: boolean): string[] {
+  const home = realOrNull(homedir()) ?? homedir();
+  const resolv = realOrNull('/etc/resolv.conf');
+  const system = [...existingNonSymlinks(SYSTEM_READ_ROOTS), ...(resolv !== null ? [resolv] : [])];
+  const auto = [
+    ...engineReadRoots(home),
+    ...toolchainReadRoots(pathVar, home, allowProviders),
+    ...gitReadRoots(cwd, home),
+  ];
+  const reachable = optionB
+    ? auto.filter((path) => (home === AGENT_HOME || !isUnder(path, home)) && agentReadable(path))
+    : auto;
+  return [...system, ...reachable];
+}
+
+/** Extra read-only files/folders for a builder runner (never for checks/installs): user git/npm config and this project's `uploads/`. */
+function builderRunnerExtras(cwd: string, optionB: boolean): string[] {
+  if (optionB) return [];
+  const home = realOrNull(homedir()) ?? homedir();
+  const configs = existingNonSymlinks([join(home, '.gitconfig'), join(home, '.config', 'git'), join(home, '.npmrc')]);
+  const worktreesDir = resolve(realCwd(cwd), '../..');
+  const uploads = basename(worktreesDir) === 'worktrees' ? resolve(worktreesDir, '../uploads') : null;
+  return uploads !== null && isExistingDir(uploads) ? [...configs, uploads] : configs;
+}
+
+/** Device paths builders and checks may write: `/dev/null` and, when present on Linux, `/dev/shm` (POSIX shared memory / soak). */
+const writableDevices = (): string[] => (isExistingDir('/dev/shm') ? ['/dev/null', '/dev/shm'] : ['/dev/null']);
+
 /** The Landlock config of a look-only session: `/` and the provider roots read-only, only its narrow folders writable. */
 export function readOnlyConfig(request: LaunchRequest): SandboxConfig {
   const readWrite = landlockPaths([...request.runtime.readWrite, '/dev/null']);
   return { readOnly: landlockPaths(['/', ...request.runtime.readOnly]), readWrite, tcpConnect: allowedPorts(request.toolUrl, request.env) };
 }
 
+/** Options `builderConfig` reads beyond `cwd` and `runtime`: `env` (for `PATH`) and whether Option B runs as `relay-agent`. */
+export interface BuilderConfigRequest extends Pick<LaunchRequest, 'cwd' | 'runtime'> {
+  readonly env?: Readonly<Record<string, string>>;
+  readonly optionB?: boolean;
+}
+
 /**
- * The Landlock config of a builder session (`looksOnly === false`): `/` and the provider roots read-only, writable only
- * its worktree (`cwd`), its runtime folders and `/dev/null`. `HOME`, `~/.relay-v3`, the provider roots and every sibling
- * worktree stay read-only; no TCP rule (its tests bind and connect to their own loopback ports).
+ * The Landlock config of a builder session (`looksOnly === false`): explicit system/toolchain/repo `.git` roots, user
+ * git/npm configs, project uploads and the session's provider roots read-only; writable only its worktree (`cwd`), its
+ * runtime folders, `/dev/null` and `/dev/shm`. `HOME`, `~/.relay-v3`, sibling worktrees, `/tmp`, `/run` and `/var` are
+ * unreadable and unwritable; no TCP rule (tests bind ephemeral loopback ports, and `localProvider` hosts stay on `fallback`).
  */
-export function builderConfig(request: Pick<LaunchRequest, 'cwd' | 'runtime'>): SandboxConfig {
-  return { readOnly: landlockPaths(['/', ...request.runtime.readOnly]), readWrite: landlockPaths([realCwd(request.cwd), ...request.runtime.readWrite, '/dev/null']) };
+export function builderConfig(request: BuilderConfigRequest): SandboxConfig {
+  const optionB = request.optionB === true;
+  const base = confinedBaseReadOnly(request.cwd, request.env?.['PATH'], optionB, true);
+  const readOnly = landlockPaths([...base, ...builderRunnerExtras(request.cwd, optionB), ...request.runtime.readOnly]);
+  const readWrite = landlockPaths([realCwd(request.cwd), ...request.runtime.readWrite, ...writableDevices()]);
+  return { readOnly, readWrite };
 }
 
 /** The folder a session works in, fully resolved: the engine chose it, so a symlink to it is followed (and only that one). */
@@ -202,13 +376,16 @@ export interface CommandSandbox {
 
 /**
  * How a shell command in worktree `cwd` is confined on `host` (`run-command.ts`), or null when Landlock cannot hold it
- * (the same fail-closed gate as runners: no live detection, no helper, a `fallback` host). `/` read-only, writable only
- * `cwd`, its own `scratch` folders (TMPDIR, caches) and `/dev/null`: never `~/.relay-v3`, a provider root or `HOME`. No
- * TCP rule: an install reaches its registry, a test its own loopback server.
+ * (the same fail-closed gate as runners: no live detection, no helper, a `fallback` host). Explicit system/toolchain
+ * roots and the repository's `.git` read-only (no provider roots at all, no `HOME`, no `~/.relay-v3`, no `/tmp` or
+ * `/run`), writable only `cwd`, its own `scratch` folders, `/dev/null` and `/dev/shm`. No TCP rule: installs reach
+ * registries and tests bind ephemeral loopback servers; `localProvider` hosts are always `fallback`.
  */
 export function commandSandbox(host: SandboxHostState | null | undefined, cwd: string, scratch: readonly string[]): CommandSandbox | null {
   if (!landlockReady(host)) return null;
-  return { helper: host.helper, config: builderConfig({ cwd, runtime: { readOnly: [], readWrite: scratch } }) };
+  const readOnly = landlockPaths(confinedBaseReadOnly(cwd, undefined, false, false));
+  const readWrite = landlockPaths([realCwd(cwd), ...scratch, ...writableDevices()]);
+  return { helper: host.helper, config: { readOnly, readWrite } };
 }
 
 /**
@@ -234,7 +411,7 @@ export function launchGate(host: SandboxHostState | null | undefined, cwd: strin
  */
 export function planLaunch(host: SandboxHostState | null | undefined, request: LaunchRequest, gate: LaunchGate = launchGate(host, request.cwd)): SandboxPlan | null {
   if (!landlockReady(host)) return null;
-  const config = request.looksOnly ? readOnlyConfig(request) : builderConfig(request);
+  const config = request.looksOnly ? readOnlyConfig(request) : builderConfig({ ...request, optionB: gate.optionB !== null });
   return gate.optionB === null ? { helper: host.helper, config, optionB: false } : { helper: host.helper, config, optionB: true, agentGid: gate.optionB.gid };
 }
 

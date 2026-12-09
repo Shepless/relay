@@ -488,8 +488,9 @@ test.runIf(typeof process.getgid === 'function')('Option B: a builder in a workt
   const [, , , env, , plan] = inWork.spawned[0] as [string, string[], string, Record<string, string>, unknown, SandboxPlan];
   expect(plan).toMatchObject({
     helper: '/usr/local/bin/relay-sandbox', optionB: true, agentGid: process.getgid!(),
-    config: { readOnly: expect.arrayContaining(['/']), readWrite: expect.arrayContaining([`${AGENT_WORK_ROOT}/p/build/1`, dirname(env.TMPDIR!), '/dev/null']) },
+    config: { readOnly: expect.arrayContaining(['/usr']), readWrite: expect.arrayContaining([`${AGENT_WORK_ROOT}/p/build/1`, dirname(env.TMPDIR!), '/dev/null']) },
   });
+  expect(plan.config!.readOnly).not.toContain('/');
   expect(plan.config!.tcpConnect).toBeUndefined();
   expect(env.HOME).toBe(AGENT_HOME);
   // Claude gets a session config it can write, copied in as relay-agent (`agentFiles`)
@@ -497,7 +498,7 @@ test.runIf(typeof process.getgid === 'function')('Option B: a builder in a workt
   // the bridge trusts a shared token file only when owned by the engine's own UID
   expect(inWork.mcpEnv).toEqual(expect.arrayContaining([{ name: TOOL_TOKEN_SHARED_VAR, value: String(process.getuid!()) }]));
 
-  const landlockOnly = (cwd: string) => ({ helper: '/usr/local/bin/relay-sandbox', optionB: false, config: { readOnly: expect.arrayContaining(['/']), readWrite: expect.arrayContaining([cwd, '/dev/null']) } });
+  const landlockOnly = (cwd: string) => ({ helper: '/usr/local/bin/relay-sandbox', optionB: false, config: { readOnly: expect.arrayContaining(['/usr']), readWrite: expect.arrayContaining([cwd, '/dev/null']) } });
   const elsewhere = await sandboxedTurn(() => fullHost, false, { looksOnly: false, cwd: '/home/relay/project' });
   expect(elsewhere.spawned[0]![5]).toMatchObject(landlockOnly('/home/relay/project'));
   expect((elsewhere.spawned[0]![5] as SandboxPlan).agentGid).toBeUndefined();

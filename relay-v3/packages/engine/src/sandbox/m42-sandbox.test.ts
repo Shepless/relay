@@ -449,6 +449,8 @@ describe.runIf(KERNEL)('(6) M42/08: builders and worktree checks are held by Lan
   const sibling = join(root, 'b-home', 'wt', 'sibling');
   const relayHome = join(home, '.relay-v3');
   const providerRoot = join(home, '.claude');
+  const secretsDir = join(root, 'secrets');
+  const tokenFile = join(secretsDir, 'updater-token');
   const realClaudeSettings = join(homedir(), '.claude', 'settings.json');
   const realRelayHome = join(homedir(), '.relay-v3');
   const realProbe = join(realRelayHome, `.m42-08-${process.pid}`);
@@ -456,24 +458,28 @@ describe.runIf(KERNEL)('(6) M42/08: builders and worktree checks are held by Lan
   const SCRIPT = `const fs = require('fs');
     const write = (p) => { try { fs.closeSync(fs.openSync(p, fs.existsSync(p) ? 'r+' : 'wx')); return 'ok'; } catch (e) { return e.code; } };
     const read = (p) => { try { fs.readFileSync(p); return 'ok'; } catch (e) { return e.code; } };
-    const [writes, reads] = JSON.parse(process.argv[1]);
+    const [writes, reads] = JSON.parse(process.argv[1] || fs.readFileSync(0, 'utf8'));
     console.log(JSON.stringify({ writes: writes.map(write), reads: reads.map(read), rss: process.memoryUsage().rss > 0 }));`;
 
   beforeAll(() => {
     // `home` is a symlink to `realHome`: every path below crosses it, as a symlinked $HOME or $TMPDIR would
-    for (const dir of [join(realHome, 'wt', 'build'), join(realHome, 'wt', 'sibling'), join(realHome, '.relay-v3'), join(realHome, '.claude'), join(realHome, 'tmp')]) mkdirSync(dir, { recursive: true });
+    for (const dir of [join(realHome, 'wt', 'build'), join(realHome, 'wt', 'sibling'), join(realHome, '.relay-v3'), join(realHome, '.claude'), join(realHome, 'tmp'), secretsDir]) {
+      mkdirSync(dir, { recursive: true });
+    }
     symlinkSync(realHome, home);
     writeFileSync(join(sibling, 'a.txt'), 'sibling');
     writeFileSync(join(relayHome, 'global.db'), 'db');
     writeFileSync(join(providerRoot, 'settings.json'), '{}');
+    writeFileSync(join(providerRoot, '.credentials.json'), '{"secret":"oauth"}', { mode: 0o600 });
     writeFileSync(join(home, '.bashrc'), '# rc');
+    writeFileSync(tokenFile, 'updater-token-secret\n', { mode: 0o600 });
   });
   afterAll(() => rmSync(realProbe, { force: true }));
 
   /** The writes that must be refused, the real ones only where this host has them. */
   const refused = (): string[] => {
     const paths = [join(sibling, 'a.txt'), join(sibling, 'new.txt'), join(relayHome, 'global.db'), join(relayHome, 'planted'),
-      join(providerRoot, 'settings.json'), join(providerRoot, 'planted'), join(home, '.bashrc'), join(home, 'planted')];
+      join(providerRoot, 'settings.json'), join(providerRoot, 'planted'), join(home, '.bashrc'), join(home, 'planted'), tokenFile];
     if (existsSync(realClaudeSettings)) paths.push(realClaudeSettings);
     if (existsSync(realRelayHome)) paths.push(realProbe);
     return paths;
@@ -481,7 +487,7 @@ describe.runIf(KERNEL)('(6) M42/08: builders and worktree checks are held by Lan
   /** The "server": this test process, whose environment holds the updater's token for the length of a case. */
   const serverEnviron = `/proc/${process.pid}/environ`;
 
-  test('a sandboxed builder writes its worktree and runtime only: never a sibling, ~/.relay-v3, a provider root, ~/.bashrc or the server\'s environ', async () => {
+  test('a sandboxed builder writes its worktree and runtime only, and gets EACCES reading the updater token file, ~/.relay-v3, sibling worktrees, ~/.bashrc and the server\'s environ', async () => {
     Object.assign(process.env, SECRETS);
     try {
       expect(readFileSync(serverEnviron, 'utf8').length).toBeGreaterThan(0); // unconfined, the same UID reads it
@@ -489,9 +495,14 @@ describe.runIf(KERNEL)('(6) M42/08: builders and worktree checks are held by Lan
       const plan = planLaunch(readyHost(), { looksOnly: false, cwd: worktree, runtime: { readOnly: [providerRoot], readWrite: [runtime] }, env: {}, toolUrl: 'http://127.0.0.1:1' });
       expect(plan?.config).not.toBeNull();
       expect(plan?.config?.readWrite).toContain(join(realHome, 'wt', 'build')); // resolved past the symlinked home
-      const targets = [[join(worktree, 'built.txt'), join(runtime, 'scratch.txt'), ...refused()], [serverEnviron, '/proc/self/status', '/proc/meminfo']];
-      const child = spawnRunner(process.execPath, ['-e', SCRIPT, JSON.stringify(targets)], worktree, {}, undefined, plan);
-      child.stdin.end();
+      const reads = [
+        serverEnviron, tokenFile, join(relayHome, 'global.db'), join(sibling, 'a.txt'), join(home, '.bashrc'),
+        join(providerRoot, 'settings.json'), '/proc/self/status', '/proc/meminfo',
+      ];
+      const targets = [[join(worktree, 'built.txt'), join(runtime, 'scratch.txt'), ...refused()], reads];
+      // Targets go over stdin so deeply nested $TMPDIR paths under confined checks never exceed launchConfigProblems' 1024-char arg cap.
+      const child = spawnRunner(process.execPath, ['-e', SCRIPT], worktree, {}, undefined, plan);
+      child.stdin.end(JSON.stringify(targets));
       let out = '';
       child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
       const code = await new Promise<number | null>((resolve) => child.once('exit', ((c: number | null) => resolve(c)) as () => void));
@@ -500,7 +511,7 @@ describe.runIf(KERNEL)('(6) M42/08: builders and worktree checks are held by Lan
       const seen = JSON.parse(out) as { writes: string[]; reads: string[]; rss: boolean };
       expect(seen.writes.slice(0, 2)).toEqual(['ok', 'ok']);
       expect(seen.writes.slice(2)).toEqual(refused().map(() => 'EACCES'));
-      expect(seen.reads).toEqual(['EACCES', 'ok', 'ok']);
+      expect(seen.reads).toEqual(['EACCES', 'EACCES', 'EACCES', 'EACCES', 'EACCES', 'ok', 'ok', 'ok']);
       expect(seen.rss).toBe(true);
       expect(readFileSync(join(relayHome, 'global.db'), 'utf8')).toBe('db');
       expect(existsSync(realProbe)).toBe(false);
@@ -509,17 +520,22 @@ describe.runIf(KERNEL)('(6) M42/08: builders and worktree checks are held by Lan
     }
   });
 
-  test('a worktree check (runCommand + commandSandbox) writes its worktree and scratch only, and gets EACCES on the server\'s environ', async () => {
+  test('a worktree check (runCommand + commandSandbox) writes only its worktree and scratch HOME/TMPDIR, and gets EACCES reading the updater token file, provider credentials, ~/.relay-v3 and the server\'s environ', async () => {
     Object.assign(process.env, SECRETS);
     try {
-      const targets = [[join(worktree, 'checked.txt'), ...refused()], [serverEnviron, '/proc/self/status']];
-      const command = `"${process.execPath}" -e "$SCRIPT" '${JSON.stringify(targets)}' && touch "$TMPDIR/ok" && echo tmp-ok`;
+      const deniedReads = [
+        serverEnviron, tokenFile, join(relayHome, 'global.db'), join(sibling, 'a.txt'),
+        join(providerRoot, 'settings.json'), join(providerRoot, '.credentials.json'),
+        ...(existsSync(realClaudeSettings) ? [realClaudeSettings] : []),
+      ];
+      const targets = [[join(worktree, 'checked.txt'), ...refused()], [...deniedReads, '/proc/self/status']];
+      const command = `"${process.execPath}" -e "$SCRIPT" '${JSON.stringify(targets)}' && mkdir -p "$HOME/.cache" && touch "$HOME/.cache/ok" "$TMPDIR/ok" && echo tmp-ok`;
       const ran = await runCommand({ command, cwd: worktree, env: { SCRIPT }, confine: (cwd, scratch) => commandSandbox(readyHost(), cwd, scratch) });
       expect(ran.classification, ran.output).toBe('passed');
       const seen = JSON.parse(ran.output.split('\n').find((line) => line.startsWith('{'))!) as { writes: string[]; reads: string[] };
       expect(seen.writes[0]).toBe('ok');
       expect(seen.writes.slice(1)).toEqual(refused().map(() => 'EACCES'));
-      expect(seen.reads).toEqual(['EACCES', 'ok']);
+      expect(seen.reads).toEqual([...deniedReads.map(() => 'EACCES'), 'ok']);
       expect(ran.output).toContain('tmp-ok');
       expect(existsSync(realProbe)).toBe(false);
     } finally {

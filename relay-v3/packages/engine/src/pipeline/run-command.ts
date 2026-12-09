@@ -7,9 +7,9 @@
 // M43 wrappers): writable only its worktree, a scratch folder of its own (TMPDIR and caches, removed when it ends) and
 // `/dev/null`, so a planted test or install script can never write `~/.relay-v3`, a provider root or `HOME`.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { CommandSandbox } from '../sandbox/launch';
 import { encodeSandboxConfig } from '../sandbox/relay-sandbox';
 import { checkBudget, contain, type ContainmentEnvironment, type ResourceBudget } from './containment';
@@ -90,6 +90,8 @@ const MISSING_MODULE = /Cannot find (?:module|package) '([^']+)'/g;
 const OWN_SOURCE = /^(?:\.{1,2}\/|src\/|packages\/|\/(?!.*\/node_modules\/))/;
 const ANSI = /\u001b\[[0-9;]*m/g;
 const VITEST_TESTS_LINE = /^\s*Tests\s+(.*)$/gm;
+/** Prefix `relay-sandbox` prints to stderr on every setup failure (`EXIT_SETUP`, 125) before `execvp`. */
+const HELPER_SETUP_ERROR = /(?:^|\n)relay-sandbox: /;
 
 /** Runs `command` and resolves however it ends; it never rejects. */
 export function runCommand(options: CommandOptions): Promise<CommandResult> {
@@ -137,8 +139,12 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     armIdle();
     options.onOutput?.(chunk);
   };
+  let stderrHead = '';
   child.stdout?.setEncoding('utf8').on('data', take);
-  child.stderr?.setEncoding('utf8').on('data', take);
+  child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+    if (stderrHead.length < 512) stderrHead += chunk.slice(0, 512 - stderrHead.length);
+    take(chunk);
+  });
   child.once('error', (error: NodeJS.ErrnoException) => {
     spawnError = error;
   });
@@ -155,8 +161,10 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     options.signal?.removeEventListener('abort', onAbort);
     if (spawnError !== null) output.add(`\n${spawnError.message}`);
     const text = output.text();
-    // the helper's own exit 125: the sandbox could not be set up, so the command never ran
-    const classification = confined.payload !== null && exit.code === 125 && ended === null ? 'did_not_run' : classify(exit.code, ended, spawnError, text);
+    // Only the helper's own exit 125 (paired with its `relay-sandbox: ` line on stderr) means setup failed before exec;
+    // a check command exiting 125 on its own is judged as a normal non-zero exit (`tests_failed`).
+    const helperFailed = confined.payload !== null && exit.code === 125 && ended === null && HELPER_SETUP_ERROR.test(stderrHead);
+    const classification = helperFailed ? 'did_not_run' : classify(exit.code, ended, spawnError, text);
     const durationMs = Date.now() - started;
     void sampler.stop().then((metrics) => {
       contained.cgroup?.release();
@@ -189,6 +197,19 @@ interface Confined {
   readonly dispose: () => void;
 }
 
+/** Copies regular user git/npm config files into a confined check's scratch `HOME` (never following symlinks). */
+function seedScratchHome(scratchHome: string): void {
+  const realHome = homedir();
+  for (const rel of ['.gitconfig', '.npmrc', join('.config', 'git', 'config'), join('.config', 'git', 'ignore')]) {
+    const source = join(realHome, rel);
+    if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) continue;
+    const dest = join(scratchHome, rel);
+    mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+    copyFileSync(source, dest, constants.COPYFILE_EXCL);
+    chmodSync(dest, 0o600);
+  }
+}
+
 function confinement(options: Pick<CommandOptions, 'command' | 'cwd' | 'confine'>): Confined {
   const shell = ['-c', options.command];
   const bare: Confined = { file: 'sh', args: shell, env: {}, payload: null, dispose: () => undefined };
@@ -197,15 +218,20 @@ function confinement(options: Pick<CommandOptions, 'command' | 'cwd' | 'confine'
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'relay-check-')));
   const dispose = (): void => rmSync(scratch, { recursive: true, force: true });
   try {
-    const tmp = join(scratch, 'tmp');
-    const cache = join(scratch, 'cache');
-    for (const dir of [tmp, join(cache, 'npm')]) mkdirSync(dir, { recursive: true });
     const sandbox = options.confine(options.cwd, [scratch]);
     if (sandbox === null) {
       dispose();
       return bare;
     }
-    const env = { TMPDIR: tmp, TMP: tmp, TEMP: tmp, XDG_CACHE_HOME: cache, npm_config_cache: join(cache, 'npm') };
+    const home = join(scratch, 'home');
+    const tmp = join(scratch, 'tmp');
+    const cache = join(scratch, 'cache');
+    for (const dir of [join(home, '.config'), tmp, join(cache, 'npm')]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    seedScratchHome(home);
+    const env = {
+      HOME: home, XDG_CONFIG_HOME: join(home, '.config'),
+      TMPDIR: tmp, TMP: tmp, TEMP: tmp, XDG_CACHE_HOME: cache, npm_config_cache: join(cache, 'npm'),
+    };
     const args = ['exec', '--config-fd', String(CONFIG_FD), '--', 'sh', ...shell];
     return { file: sandbox.helper, args, env, payload: encodeSandboxConfig(sandbox.config), dispose };
   } catch (error) {

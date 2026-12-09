@@ -3,7 +3,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
-import { mkdirSync, readFileSync, realpathSync, statfsSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, statfsSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -100,19 +100,48 @@ export function resolveServerEnv(vars: EnvVars) {
   };
 }
 
+/** System roots confined builders and checks can read: a secret handoff file must never sit under one. */
+const SYSTEM_READ_ROOTS = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/proc', '/sys', '/dev'];
+
+const underSystemReadRoot = (path: string): boolean =>
+  SYSTEM_READ_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
+
+/** Reads at most 4 KB from a single-link regular file (`O_NOFOLLOW`) outside system roots, then unlinks it. */
+function consumeOneShotTokenFile(file: string): string {
+  const parent = realpathSync(dirname(resolve(file)));
+  if (underSystemReadRoot(parent)) throw new Error('must not live under a system read-only directory');
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let text = '';
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096) {
+      throw new Error('must be a regular single-link file of at most 4096 bytes');
+    }
+    const buffer = Buffer.alloc(stat.size);
+    const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+    text = buffer.subarray(0, bytes).toString('utf8').trim();
+  } finally {
+    closeSync(fd);
+  }
+  unlinkSync(file);
+  return text;
+}
+
 /**
- * The sidecar's token: read from the file `RELAY_UPDATER_TOKEN_FILE` names when it is set (a mounted secret, so the
- * token never sits in this process's `/proc/<pid>/environ`, which the kernel keeps as it was at exec whatever the server
- * later deletes), else `RELAY_UPDATER_TOKEN` as before. A named file that cannot be read gives no token (the sidecar
- * then refuses every call) rather than falling back to the environment; its trailing newline is dropped.
+ * The sidecar's token: `RELAY_UPDATER_TOKEN` (protected in `/proc/<pid>/environ` from every Landlock-confined same-UID
+ * runner or check by Landlock's ptrace domain scoping, and withheld from engines by `engineEnv`), or a one-shot startup
+ * file `RELAY_UPDATER_TOKEN_FILE` names. Because look-only sessions read `/` and fallback hosts run without Landlock, a
+ * persistent `relay`-readable file on disk would be less safe than the environment variable: the server reads only a
+ * single-link regular file outside system roots (`O_NOFOLLOW`, `nlink === 1`) and unlinks it before any engine is
+ * forked, giving no token (never falling back to the environment) if it cannot read or unlink it.
  */
-export function updaterTokenOf(vars: EnvVars, read: (path: string) => string = (path) => readFileSync(path, 'utf8')): string {
+export function updaterTokenOf(vars: EnvVars): string {
   const file = vars['RELAY_UPDATER_TOKEN_FILE']?.trim();
   if (!file) return vars['RELAY_UPDATER_TOKEN'] ?? '';
   try {
-    return read(file).trim();
+    return consumeOneShotTokenFile(file);
   } catch (error) {
-    process.stderr.write(`relay-server: cannot read RELAY_UPDATER_TOKEN_FILE ${file}: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(`relay-server: cannot consume RELAY_UPDATER_TOKEN_FILE ${file}: ${error instanceof Error ? error.message : String(error)}\n`);
     return '';
   }
 }
