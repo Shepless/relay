@@ -22,9 +22,11 @@ import { approvalTools, executeApproval, type ApprovalsRun } from './approval-to
 import { coordTools } from './coord-tools';
 import { hostTools } from './host-tools';
 import { opsTools } from './ops-tools';
+import { limitOf, transcriptPage } from './paging';
 import { optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall } from './pipeline-tools';
 import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
+import { TestsJobs } from './tests-jobs';
 
 type Milestone = RpcOutput<'roadmap.get'>['milestones'][number];
 /** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
@@ -184,12 +186,13 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
     },
     ...roadmapTools(conn, places.blobs, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows),
     write_report: (args, caller) => keep('report', args, caller), save_design: (args, caller) => keep('design', args, caller),
+    /** A bounded page of this chat, newest last, with the cursor to the page before it; or its newest matches of `query`. */
     chat_history: (args, caller) => {
       const query = optionalText(args, 'query');
-      const limit = args.limit as number | undefined;
-      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) throw new Error('limit must be a whole number of at least 1');
-      if (query === undefined) return reads.transcript(caller.sessionId, undefined, limit);
-      return searchChat(conn, input('chat.search', { sessionId: caller.sessionId, query, ...(limit === undefined ? {} : { limit }) }));
+      if (query === undefined) return transcriptPage(reads, caller.sessionId, args);
+      // A match names its ordinal: reading with `before` just past it shows its context.
+      if (args.before !== undefined) throw new Error('before pages the latest messages, not a search: read with before set past a match\'s ordinal instead');
+      return searchChat(conn, input('chat.search', { sessionId: caller.sessionId, query, limit: limitOf(args) }));
     },
     knowledge_get: (args) => { const { pack, file } = input('knowledge.read', args); return readPack(pack, file); },
     /** Proposes a whole pack file (`file`, `summary`, `content`), or the pack's notes with `note` added as their last line. */
@@ -373,16 +376,17 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
   const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, snapshots, now };
   const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, snapshots, onMail: places.onMail, ...(places.assemble ? { assemble: places.assemble } : {}), ...(places.leases ? { leases: places.leases } : {}), now });
+  const testsJobs = new TestsJobs();
   return {
     handlers: {
       ...leadTools(places),
-      ...pipelineTools({ conn, repoDir, blobs, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, post: places.post, ...(places.leases ? { leases: places.leases } : {}), now }),
+      ...pipelineTools({ conn, repoDir, blobs, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
       ...opsTools({ conn, knowledge, worktrees, host, snapshots, now }),
       ...coord.handlers,
       ...hostTools({ conn, bridge, projectId, repoDir, snapshots, now }),
       ...approvalTools(approvals),
     },
-    drain: () => coord.drain(),
+    drain: async () => { await Promise.all([coord.drain(), testsJobs.drain()]); },
     abortDispatch: (dispatchId, reason) => coord.abortDispatch(dispatchId, reason),
     executeApproval: (sessionId, only) => executeApproval(approvals, sessionId, only),
   };

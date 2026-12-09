@@ -8,10 +8,12 @@ import { randomUUID } from 'node:crypto';
 import type { RoadmapChange } from '../acp/stream';
 import { loadPacks } from '../knowledge/packs';
 import { checkCommand, checkRepository, recordCheck, runCheck, type CheckBlobs } from '../pipeline/project-check';
+import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
 import { leasedBy, type LeaseClient } from '../views/session';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolHandler } from './server';
+import { clipOutput, TESTS_OUTPUT_CHARS, TestsJobs, type TestsReport } from './tests-jobs';
 
 export type Args = Readonly<Record<string, unknown>>;
 /** One call the engine may make of its host (`host.call`), answered by the host's own procedure. */
@@ -44,6 +46,8 @@ interface PipelineToolPlaces {
   readonly host: HostCall;
   /** Global concurrency leases: each `tests_run` check runs under a `test` lease, as the pipeline's command step does. */
   readonly leases?: LeaseClient;
+  /** Tracks background `tests_run` jobs so the engine's drain aborts and awaits them before closing `project.db`. */
+  readonly jobs?: TestsJobs;
   /** Writes `update` into chat `sessionId`'s turn in flight (false when it has none): a roadmap change shows there as a card. */
   readonly post?: (sessionId: string, update: RoadmapChange) => boolean;
   readonly now?: () => number;
@@ -110,8 +114,10 @@ const COPY_OF = `SELECT s.id AS sliceId, (SELECT w.path FROM runs AS r JOIN work
 const SLICE_COPY = `${COPY_OF} WHERE s.id = ?`;
 const MILESTONE_COPIES = `${COPY_OF} WHERE s.milestone_id = ? ORDER BY s.position`;
 
+interface CheckPlace { readonly sliceId: string | null; readonly cwd: string }
+
 /** Where `tests_run` runs: each slice's live copy, else (merged, or never built) the repository it lands in. */
-function checkPlaces(conn: SqlConnection, repoDir: string, args: Args): { sliceId: string | null; cwd: string }[] {
+function checkPlaces(conn: SqlConnection, repoDir: string, args: Args): CheckPlace[] {
   if (args.sliceId === undefined && args.milestoneId === undefined) return [{ sliceId: null, cwd: repoDir }];
   const target = sliceOrMilestone(args);
   const rows = ('sliceId' in target ? conn.prepare(SLICE_COPY).all(target.sliceId) : conn.prepare(MILESTONE_COPIES).all(target.milestoneId)) as
@@ -154,16 +160,40 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
   const now = places.now ?? Date.now;
   const settings = settingsHandlers(conn, repoDir);
 
-  const testsRun: ToolHandler = async (args) => {
-    const command = toolCheckCommand(conn);
-    const results = [];
+  const jobs = places.jobs ?? new TestsJobs();
+  const checkAborted = (signal?: AbortSignal): void => {
+    if (signal?.aborted === true) throw new Error('The check was stopped before it finished');
+  };
+
+  /** Runs the check in a slice's copy, kept as a check run of that slice. */
+  const checkCopy = async (command: string, sliceId: string | null, cwd: string, lease: Leased, signal?: AbortSignal) => {
+    checkAborted(signal);
+    const result = await runCheck(command, cwd, signal, lease);
+    checkAborted(signal);
+    return { ...result, checkRunId: recordCheck(conn, blobs, { sliceId, command, result, at: now() }) };
+  };
+  /** Runs the check in each place in turn, each kept in `check_runs`; the outputs together stay within `TESTS_OUTPUT_CHARS`. */
+  const runChecks = async (command: string, where: readonly CheckPlace[], signal?: AbortSignal): Promise<TestsReport> => {
+    const ran = [];
     const lease = leasedBy(places.leases, 'test');
-    for (const { sliceId, cwd } of checkPlaces(conn, repoDir, args)) {
-      const result = cwd === repoDir ? await checkRepository(conn, repoDir, command, { sliceId, now, blobs, lease }) : await runCheck(command, cwd, undefined, lease);
-      if (cwd !== repoDir) recordCheck(conn, blobs, { sliceId, command, result, at: now() });
-      results.push({ sliceId, where: cwd === repoDir ? 'project' : 'copy', passed: result.passed, durationMs: result.durationMs, output: result.output });
+    for (const { sliceId, cwd } of where) {
+      checkAborted(signal);
+      const { checkRunId, ...result } = cwd === repoDir
+        ? await checkRepository(conn, repoDir, command, { sliceId, now, blobs, lease, ...(signal ? { signal } : {}) })
+        : await checkCopy(command, sliceId, cwd, lease, signal);
+      ran.push({ sliceId, where: cwd === repoDir ? 'project' : 'copy', checkRunId, passed: result.passed, durationMs: result.durationMs, output: result.output });
     }
-    return { command, results };
+    const room = Math.floor(TESTS_OUTPUT_CHARS / Math.max(1, ran.length));
+    return { command, results: ran.map((result) => ({ ...result, output: clipOutput(result.output, room, result.checkRunId) })) };
+  };
+
+  /** Runs the check and answers with its report; with `wait: false` answers at once with a job id, read back by `jobId`. */
+  const testsRun: ToolHandler = (args) => {
+    const jobId = optionalText(args, 'jobId');
+    if (jobId !== undefined) return jobs.read(jobId);
+    const command = toolCheckCommand(conn);
+    const where = checkPlaces(conn, repoDir, args);
+    return args.wait === false ? jobs.start((signal) => runChecks(command, where, signal)) : runChecks(command, where, jobs.signal);
   };
 
   const investigationSave: ToolHandler = (args) => {

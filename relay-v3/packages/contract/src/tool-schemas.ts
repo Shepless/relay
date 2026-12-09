@@ -185,8 +185,9 @@ export const TOOL_SCHEMAS = {
     },
     exactlyOne('questions', 'question'),
   ),
-  chat_history: tool('Chat history', 'Read back this chat: its latest messages, or those matching words.', {}, {
-    query: str('Words to search for; none reads the latest.'), limit: int('At most this many.', 1),
+  chat_history: tool('Chat history', 'Read back this chat: a page of its latest messages (and `more.before` to page back; a page can begin mid-exchange, and `limit` counts items, so a few very large messages can still make a long page), or the newest matching words.', {}, {
+    query: str('Words to search for; none reads the latest.'), limit: int('At most this many, 1 to 200 (default 50).', 1),
+    before: int('Only messages before this ordinal: the `more.before` of the page read last, or just past a match\'s ordinal. Not with query.'),
   }),
   propose_note: tool('Propose note', 'Propose a note for a knowledge pack\'s notes ("note"), or a whole pack file ("file", "summary" and "content").', {
     pack: text('The knowledge pack it is for.'),
@@ -223,12 +224,13 @@ export const TOOL_SCHEMAS = {
     to: text('A worker\'s dispatch id, or "coordinator".'), subject: text('The message\'s subject.'), body: text('The message.'),
   }),
   reply: tool('Reply', 'Answer a message you received.', { messageId: text('The message answered.'), body: text('The answer.') }),
-  inbox: tool('Inbox', 'Your messages: the unread ones, by default.', {}, {
-    includeRead: bool('Also read messages already read.'), limit: int('At most this many (default 50).', 1),
+  inbox: tool('Inbox', 'Your messages: the unread ones (oldest first, then marked read), by default. When `more` is `{ repeat: true }`, call again for the next unread ones; with includeRead, `more.before` pages back.', {}, {
+    includeRead: bool('Also read messages already read (newest first).'), limit: int('At most this many, 1 to 200 (default 50).', 1),
+    before: int('Only messages with a lower id; for includeRead only: the `more.before` of the page read last.'),
     markRead: bool('Mark the unread ones read (default true).'),
   }),
   // The roadmap as a plan, and slices in execution
-  roadmap_status: tool('Roadmap status', 'The roadmap: its milestones and slices, and where each stands; the whole of it by default.', {}, {
+  roadmap_status: tool('Roadmap status', 'The roadmap: its milestones and slices, and where each stands, each slice with its outcome line (roadmap_item reads a plan in full); every unreleased milestone by default.', {}, {
     milestoneId: str('Only this milestone.'),
     state: choice(LIFECYCLE_STATES, 'Only slices in this state.'),
     includeShipped: bool('Also the milestones already released.'),
@@ -275,7 +277,11 @@ export const TOOL_SCHEMAS = {
     action: choice(['switch', 'allow', 'approve', 'request_changes'],
       '"switch" tries another model; "allow" lets one slice carry on past its failure; "approve" or "request_changes" answers one slice\'s gate.'),
   }, { ...sliceOrMilestone, note: str('The note sent with a gate\'s answer ("approve" or "request_changes").') }, ONE_TARGET),
-  tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is.', {}, sliceOrMilestone),
+  tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is; their outputs together are clipped to 16,000 characters (each check run keeps its whole output).', {}, {
+    ...sliceOrMilestone,
+    wait: bool('Wait for the checks to end (default true); false answers at once with a jobId, for a long check.'),
+    jobId: str('A job started with wait false: read whether it still runs, or its results.'),
+  }),
   // The running product
   product_run: tool('Run product', 'The running product: its status and log, start, stop, restart or refresh it, or pin it (keep it running while idle).', {
     do: choice(['status', 'start', 'stop', 'restart', 'log', 'refresh', 'pin', 'unpin'], 'What to do: "pin" keeps it running however long it is idle; "unpin" lets it stop.'),

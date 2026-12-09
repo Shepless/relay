@@ -5,7 +5,7 @@ import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { MergeQueue, ToolServer } from '../index';
@@ -23,6 +23,7 @@ import { coordTools } from './coord-tools';
 import { opsTools } from './ops-tools';
 import { pipelineTools, type HostCall } from './pipeline-tools';
 import type { ToolCaller, ToolHandler } from './server';
+import { TestsJobs } from './tests-jobs';
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
 const M2 = '00000000-0000-4000-8000-0000000000a2';
@@ -319,7 +320,7 @@ test('the coordination tools keep runs, tasks, workers and mail in project.db, b
   const inbox = await call(tools, 'inbox') as { messages: { id: number; kind: string; body: string }[] };
   expect(inbox.messages).toMatchObject([{ kind: 'report', body: expect.stringContaining(`Task ${parse} "Parse" completed`) }]);
   expect(inbox.messages[0]?.body).toContain('Built it.');
-  expect(await call(tools, 'inbox')).toEqual({ messages: [] });
+  expect(await call(tools, 'inbox')).toEqual({ messages: [], more: null });
   expect(await call(tools, 'inbox', { includeRead: true, limit: 1 })).toMatchObject({ messages: [{ kind: 'report', readAt: 50 }] });
   await call(tools, 'send', { to: dispatchId, subject: 'Next', body: 'Add tests' });
   const asWorker: ToolCaller = { role: 'worker', sessionId: worker, dispatchId: dispatchId as ToolCaller['dispatchId'] };
@@ -327,6 +328,15 @@ test('the coordination tools keep runs, tasks, workers and mail in project.db, b
   await call(tools, 'reply', { messageId: String(messageId), body: 'Vitest' });
   expect(await call(tools, 'inbox', {}, asWorker)).toMatchObject({ messages: [{ kind: 'message', body: 'Next\n\nAdd tests' }, { kind: 'reply', body: 'Vitest' }] });
   expect(mailed).toEqual([LEAD, worker, LEAD, worker]);
+
+  // Read mail pages newest first, `before` the last id of the page read last; a limit past 200 is clamped, not refused.
+  const newest = await call(tools, 'inbox', { includeRead: true, limit: 1 }, asWorker) as { messages: { id: number }[] };
+  expect(newest).toMatchObject({ messages: [{ body: 'Vitest' }], more: { before: newest.messages[0]?.id } });
+  expect(await call(tools, 'inbox', { includeRead: true, before: newest.messages[0]?.id }, asWorker)).toMatchObject({ messages: [{ body: 'Next\n\nAdd tests' }], more: null });
+  conn.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 201)
+    INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) SELECT ?, 'message', 'note ' || i, 60 FROM n`).run(worker);
+  const capped = await call(tools, 'inbox', { limit: 10_000, markRead: false }, asWorker) as { messages: unknown[]; more: unknown };
+  expect([capped.messages.length, capped.more]).toEqual([200, { repeat: true }]);
 
   // A worker that never ends is stopped; one still running when the engine drains is aborted, and both are recorded; the
   // run and its tasks live in project.db, so a new instance takes them up.
@@ -635,6 +645,29 @@ test('tests_run runs each check, on the repository and on a slice copy, under a 
   expect(conn.prepare('SELECT cpu_budget AS cpuBudget FROM check_runs ORDER BY id').all()).toEqual([{ cpuBudget: 2 }, { cpuBudget: 2 }]);
 });
 
+test('tests_run with wait false answers a job id at once, read back by jobId until its report, whose outputs share one bound, is kept', async () => {
+  const { root, conn, blobs, repo, knowledgeDir } = project();
+  for (const [n, sliceId] of [[1, S1], [2, S2]] as const) {
+    mkdirSync(join(root, `copy-${n}`));
+    conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run-${n}', '${sliceId}', 'x', '{}', 'running', 1, 1);
+      INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES ('wt-${n}', 'run-${n}', 'build', '${join(root, `copy-${n}`)}', 'b${n}', 'c', 'ready', 1);`);
+  }
+  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`node -e "process.stdout.write('x'.repeat(30000))"`);
+  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 });
+
+  const started = await call(tools, 'tests_run', { milestoneId: M1, wait: false }) as { jobId: string; state: string };
+  expect(started).toEqual({ jobId: expect.stringMatching(/^[0-9a-f-]{36}$/), state: 'running' });
+  const done = await vi.waitFor(async () => {
+    const job = await call(tools, 'tests_run', { jobId: started.jobId }) as { state: string; results: { checkRunId: number; output: string }[] };
+    expect(job.state).toBe('done');
+    return job;
+  });
+  const ids = (conn.prepare('SELECT id FROM check_runs ORDER BY id').all() as { id: number }[]).map((each) => each.id);
+  expect(done.results).toMatchObject(ids.map((checkRunId, i) => ({ sliceId: [S1, S2][i], where: 'copy', passed: true, checkRunId })));
+  expect(done.results.map((result) => [result.output.length, result.output.includes(`check run ${result.checkRunId} keeps the whole output`)])).toEqual([[8_000, true], [8_000, true]]);
+  await expect(call(tools, 'tests_run', { jobId: 'gone' })).rejects.toThrow('No tests_run job gone');
+});
+
 test('tests_run fails without spawning the check when its test lease is denied for disk', async () => {
   const { root, conn, blobs, repo, knowledgeDir } = project();
   const marker = join(root, 'ran.txt');
@@ -646,4 +679,21 @@ test('tests_run fails without spawning the check when its test lease is denied f
   expect(requests).toEqual(['test']);
   expect(existsSync(marker)).toBe(false);
   expect(row(conn, 'SELECT count(*) AS n FROM check_runs')).toEqual({ n: 0 });
+});
+
+test('draining TestsJobs aborts a running wait: false tests_run job without recording a check run', async () => {
+  const { conn, blobs, repo, knowledgeDir } = project();
+  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run('sleep 30');
+  const jobs = new TestsJobs();
+  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, jobs, now: () => 7 });
+
+  const started = await call(tools, 'tests_run', { wait: false }) as { jobId: string; state: string };
+  expect(started.state).toBe('running');
+  await jobs.drain();
+
+  expect(await call(tools, 'tests_run', { jobId: started.jobId })).toEqual({
+    jobId: started.jobId, state: 'failed', error: 'The check was stopped before it finished',
+  });
+  expect(row(conn, 'SELECT count(*) AS n FROM check_runs')).toEqual({ n: 0 });
+  await expect(call(tools, 'tests_run', { wait: false })).rejects.toThrow('draining');
 });

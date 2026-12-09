@@ -395,6 +395,29 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   expect(await codes({ milestoneId: OLD })).toEqual(['M7']);
   expect(await codes({ state: 'released', includeShipped: true })).toEqual(['M7']);
   expect(await codes({ state: 'planned' })).toEqual(['M8']);
+  // Compact: each slice carries its outcome line, never its plan, which roadmap_item reads in full.
+  const status = JSON.stringify(await asLead(engine, 'roadmap_status', {}));
+  expect([status.includes('It works.'), status.includes('## Acceptance'), status.includes('Build it')]).toEqual([true, false, false]);
+});
+
+test('chat_history pages the chat newest last under a limit clamped to 200, back through more.before, and refuses a cursor on a search', async () => {
+  const engine = await leadEngine(async () => undefined);
+  const add = engine.conn.db.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, ?, ?, 'assistant_message', ?, 1, 1)`);
+  engine.conn.transaction(() => { for (let n = 1; n <= 205; n += 1) add.run(engine.lead, `k${n}`, n, JSON.stringify({ text: `m${n}` })); });
+  type Page = { items: { ordinal: number }[]; more: { before: number } | null };
+  const page = async (args: Record<string, unknown>) => {
+    const { items, more } = await asLead(engine, 'chat_history', args) as unknown as Page;
+    return { ordinals: items.map((item) => item.ordinal), more };
+  };
+
+  const latest = await page({});
+  expect([latest.ordinals.length, latest.ordinals.at(-1), latest.more]).toEqual([50, 205, { before: 156 }]);
+  const capped = await page({ limit: 10_000 });
+  expect([capped.ordinals.length, capped.more]).toEqual([200, { before: 6 }]);
+  expect(await page({ limit: 3, before: 6 })).toEqual({ ordinals: [3, 4, 5], more: { before: 3 } });
+  expect(await page({ before: 3 })).toEqual({ ordinals: [1, 2], more: null });
+  await expect(asLead(engine, 'chat_history', { query: 'm1', before: 6 })).rejects.toThrow('not a search');
 });
 
 test('slice_save keeps only a valid plan of a planned slice, syncing its checks (by key) and tasks with it in one write', async () => {

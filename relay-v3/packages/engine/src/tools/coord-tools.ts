@@ -17,9 +17,10 @@ import { keepMail as keepOneMail } from '../pipeline/mail';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import { agentFor, type Agent } from './agents';
-import { idOf, optionalText, text, type Args, type LiveWorkers } from './pipeline-tools';
+import { idOf, optionalText, text, type LiveWorkers } from './pipeline-tools';
 import { fail, reportOf, runOf, startable, stepFor, taskIn, type Plan, type Task, type TaskState } from './coord-plan';
 import type { ToolCaller, ToolHandler } from './server';
+import { limitOf, wholeOf } from './paging';
 import { readDispatch } from './worker-read';
 
 interface CoordToolPlaces {
@@ -55,7 +56,6 @@ interface AgentTurn {
   /** The `agent` lease's budget: a build worker's runner is contained by it. */
   readonly budget?: ResourceBudget | undefined;
 }
-const MAIL_PAGE = 50;
 
 const ADD_RUN = "INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'running', ?, ?)";
 const RUN = 'SELECT lead_session_id AS lead, pipeline_json AS plan, ended_at AS endedAt FROM runs WHERE id = ? AND slice_id IS NULL';
@@ -88,17 +88,14 @@ const WORKER = `SELECT s.id AS sessionId, d.run_id AS runId, d.ended_at AS ended
   JOIN step_dispatches AS d ON d.id = s.dispatch_id WHERE s.dispatch_id = ? AND s.parent_session_id = ?`;
 const PARENT = 'SELECT s.parent_session_id AS parent, d.run_id AS runId FROM sessions AS s LEFT JOIN step_dispatches AS d ON d.id = s.dispatch_id WHERE s.id = ?';
 const MAIL = 'SELECT run_id AS runId, sender_session_id AS sender FROM agent_mail WHERE id = ? AND recipient_session_id = ?';
-/** The caller's unread mail through `agent_mail_unread`, or all of it newest first through `agent_mail_recipient`: each O(limit). */
-const UNREAD = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id AS sender, created_at AS at FROM agent_mail WHERE recipient_session_id = ? AND read_at IS NULL ORDER BY id LIMIT ?';
-const ALL_MAIL = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id AS sender, created_at AS at, read_at AS readAt FROM agent_mail WHERE recipient_session_id = ? ORDER BY id DESC LIMIT ?';
+/** A page of the caller's mail below id `before`, through `agent_mail_unread` / `agent_mail_recipient`: unread oldest first, all newest first. */
+const UNREAD = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id AS sender, created_at AS at FROM agent_mail WHERE recipient_session_id = ? AND read_at IS NULL AND id < ? ORDER BY id LIMIT ?';
+const ALL_MAIL = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id AS sender, created_at AS at, read_at AS readAt FROM agent_mail WHERE recipient_session_id = ? AND id < ? ORDER BY id DESC LIMIT ?';
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
 
 const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim();
 /** A turn that never ran, and why. */
 const failure = (error: unknown): { ok: false; reason: string } => ({ ok: false, reason: error instanceof Error ? error.message : String(error) });
-/** `limit` (an integer, as its schema checks), which must be at least 1. */
-const limitOf = ({ limit = MAIL_PAGE }: Args): number => (Number(limit) >= 1 ? Number(limit) : fail('limit must be at least 1'));
-
 /** The branch of run `runId`'s shared copy. */
 const sharedBranch = (runId: string): string => `relay/run-${runId.slice(0, 8)}`;
 
@@ -383,12 +380,18 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     },
     inbox: (args, caller) => {
       const limit = limitOf(args);
-      const rows = (args.includeRead === true ? conn.prepare(ALL_MAIL) : conn.prepare(UNREAD)).all(caller.sessionId, limit) as { id: number; body: string; bodyHash: string | null; readAt?: number | null }[];
-      const messages = rows.map(({ bodyHash, ...message }) => ({ ...message, body: mailBody({ body: message.body, bodyHash }, places.blobs) }));
+      const before = wholeOf(args, 'before', undefined) ?? Number.MAX_SAFE_INTEGER;
+      const rows = (args.includeRead === true ? conn.prepare(ALL_MAIL) : conn.prepare(UNREAD)).all(caller.sessionId, before, limit + 1) as { id: number; body: string; bodyHash: string | null; readAt?: number | null }[];
+      // The extra row only says more remain; its body is never read.
+      const messages = rows.slice(0, limit).map(({ bodyHash, ...message }) => ({ ...message, body: mailBody({ body: message.body, bodyHash }, places.blobs) }));
+      // Read mail pages newest first, so `before` the last id reaches the rest; unread mail is read oldest first and marked read, so
+      // repeating the call (not `before`) reaches the rest of it.
+      const more = rows.length <= limit ? null : args.includeRead === true ? { before: messages[messages.length - 1]?.id ?? null } : { repeat: true };
+      const page = { messages, more };
       const unread = messages.filter((message) => (message.readAt ?? null) === null).map((message) => message.id);
-      if (args.markRead === false || unread.length === 0) return { messages };
+      if (args.markRead === false || unread.length === 0) return page;
       conn.transaction(() => (conn.prepare(MARK_READ).run(now(), JSON.stringify(unread)), unread.forEach((id) => conn.changed('agent_mail', id))));
-      return { messages };
+      return page;
     },
   };
 

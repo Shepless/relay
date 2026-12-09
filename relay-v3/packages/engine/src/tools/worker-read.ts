@@ -4,11 +4,9 @@
 // newest check runs through `check_runs_dispatch`. Nothing here writes: stopping and messaging stay with a worker's owner.
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { ChatReads } from '../views/chat-reads';
+import { limitOf, transcriptPage } from './paging';
 import type { Args } from './pipeline-tools';
 
-/** How many items a page holds when the caller names no `limit`, and at most how many it ever holds. */
-const WORKER_READ_PAGE = 50;
-const WORKER_READ_MAX = 200;
 /** At most how many check runs a read shows, newest first, and how much of each one's output it ends with. */
 const CHECK_RUNS = 5;
 const OUTPUT_TAIL = 4_096;
@@ -34,17 +32,6 @@ interface DispatchRow {
   readonly lastError: string | null; readonly summary: string | null; readonly findings: string | null;
 }
 type CheckRow = Record<string, unknown> & { readonly countsKnown: number; readonly outputHash: string | null };
-
-/** A whole number of at least 1 under `key`, or `fallback` when it is not given. */
-function wholeOf(args: Args, key: string, fallback: number | undefined): number | undefined {
-  const value = args[key];
-  if (value === undefined || value === null) return fallback;
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) throw new Error(`${key} must be a whole number of at least 1`);
-  return value;
-}
-
-/** `limit` as asked, at most `WORKER_READ_MAX`. */
-const readLimitOf = (args: Args): number => Math.min(wholeOf(args, 'limit', WORKER_READ_PAGE) ?? WORKER_READ_PAGE, WORKER_READ_MAX);
 
 /** A findings column as it was kept; text that is not JSON as it is. */
 function findingsOf(json: string | null): unknown {
@@ -72,14 +59,6 @@ interface WorkerReadPlaces {
   readonly reads: Pick<ChatReads, 'transcript'>;
 }
 
-/** A page of session `sessionId`'s transcript before `before` (the newest without it), and the cursor to the page before it. */
-function pageOf(reads: WorkerReadPlaces['reads'], sessionId: string | undefined, args: Args) {
-  if (sessionId === undefined) return { items: [], more: null };
-  // `before` past every ordinal reads the newest page exactly, never more than `limit` items
-  const page = reads.transcript(sessionId, wholeOf(args, 'before', undefined) ?? Number.MAX_SAFE_INTEGER, readLimitOf(args));
-  return { items: page.items ?? [], more: page.more ? { before: page.oldestOrdinal ?? null } : null };
-}
-
 /** The dispatch's newest check runs, each with the end of its output and what it took. */
 function checkRunsOf({ conn, blobs }: WorkerReadPlaces, dispatchId: string) {
   return (conn.prepare(CHECKS).all(dispatchId) as CheckRow[]).map(({ outputHash, countsKnown, ...check }) => ({
@@ -89,7 +68,7 @@ function checkRunsOf({ conn, blobs }: WorkerReadPlaces, dispatchId: string) {
 
 /** Dispatch `dispatchId` of this project as Lead reads it: what it is, how it ended, a page of its transcript and its checks. */
 export function readDispatch(places: WorkerReadPlaces, dispatchId: string, args: Args) {
-  readLimitOf(args); // a bad limit is refused even when there is no transcript to page
+  limitOf(args); // a bad limit is refused even when there is no transcript to page
   const row = places.conn.prepare(DISPATCH).get(dispatchId) as DispatchRow | undefined;
   if (!row) throw new Error(`No dispatch ${dispatchId} in this project`);
   const session = places.conn.prepare(SESSION).get(dispatchId) as { id: string; parent: string | null } | undefined;
@@ -101,7 +80,7 @@ export function readDispatch(places: WorkerReadPlaces, dispatchId: string, args:
     route: runner === null && model === null ? null : { runner, model, effort },
     state: endedAt === null ? 'running' : outcome ?? dispatchState,
     findings: findingsOf(findings),
-    ...pageOf(places.reads, session?.id, args),
+    ...(session === undefined ? { items: [], more: null } : transcriptPage(places.reads, session.id, args)),
     checkRuns: checkRunsOf(places, dispatchId),
   };
 }
