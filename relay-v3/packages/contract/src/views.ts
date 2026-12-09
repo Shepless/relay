@@ -68,20 +68,33 @@ const roadmapScope = projectView(
   'roadmapScope', { sliceIds: array(sliceId), milestoneIds: array(milestoneId) },
   object({ milestones: array(scopeMilestone), slices: array(scopeSlice) }),
 );
+/** One slice on Lead Chat's work rail, with its milestone's code and title so the rail names where it belongs. */
+const workRailSlice = object({
+  sliceId, milestoneId, milestoneCode: nullable(name), milestoneTitle: string(), title: string(), state: lifecycleState,
+  hold: nullable(sliceHold), nextRetryAt: nullable(timestamp), currentStep: nullable(name), workflowSlug: name,
+  queuedSeq: nullable(count), updatedAt: timestamp,
+});
+/**
+ * The work Lead Chat's rail shows, bounded whatever the roadmap's size: every running slice and every held one not yet
+ * finished (`active`, least recently changed first), the first 50 unheld queued slices in queue order (`queued`), and
+ * the 4 most recently finished (`recent`, newest first). An unheld planned slice is never on it.
+ */
+const workRail = projectView('workRail', {}, object({ active: array(workRailSlice), queued: array(workRailSlice), recent: array(workRailSlice) }));
 /** Served by the server's preview manager, yet scoped by project: each project's preview runs on its own. */
 const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output);
 
 /** Which view a subscription asks for, with what it is scoped to. */
 const viewRef = discriminated(
   'name',
-  plan.ref, slice.ref, roadmapScope.ref, chats.ref, needs.ref, git.ref, knowledge.ref, baseline.ref, releases.ref, preview.ref,
+  plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, git.ref, knowledge.ref, baseline.ref, releases.ref, preview.ref,
   all.ref, agents.ref, workflows.ref, subscriptions.ref, health.ref, server.ref,
 );
 
 /** A view's name with its current value. */
 const viewValue = discriminated(
   'name',
-  plan.value, slice.value, roadmapScope.value, chats.value, needs.value, git.value, knowledge.value, baseline.value, releases.value, preview.value,
+  plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, git.value, knowledge.value, baseline.value, releases.value,
+  preview.value,
   all.value, agents.value, workflows.value, subscriptions.value, health.value, server.value,
 );
 

@@ -297,6 +297,18 @@ test('every slice read requires the unified hold, its structured detail and next
   expect(viewPatch.safeParse(patchOf({ ...counts, held: -1 }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.milestones[0].stateCounts.held' }] });
 });
 
+test('the workRail view is a project view of three bounded slice lists, each slice naming its milestone', () => {
+  const MILESTONE = '44444444-5555-4666-8777-888888888888';
+  expect(viewSub.parse({ type: 'view.sub', subId: 's', view: { name: 'workRail', projectId: 'p' } }).view.name).toBe('workRail');
+  const railSlice = { sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M47', milestoneTitle: 'Rail', title: 'S', state: 'queued', hold: null,
+    nextRetryAt: null, currentStep: null, workflowSlug: 'feature', queuedSeq: 3, updatedAt: 1 };
+  const patchOf = (slice: object) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [], queued: [slice], recent: [] } } });
+  expect(viewPatch.parse(patchOf(railSlice))).toEqual(patchOf(railSlice));
+  expect(viewPatch.safeParse(patchOf(omit(railSlice, 'milestoneTitle')))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.queued[0].milestoneTitle' }] });
+  expect(viewPatch.safeParse({ ...patchOf(railSlice), view: { name: 'workRail', value: { active: [], queued: [] } } }))
+    .toMatchObject({ ok: false, issues: [{ path: '$.view.value.recent' }] });
+});
+
 test('M43: a slice step names its dispatch, the server status carries the governor when it has one, and efficiency_report reaches efficiency.report', () => {
   const slice = RPC_CATALOG['pipeline.slice'].output;
   const base = { sliceId: SLICE, state: 'active', hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: 'review', checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };

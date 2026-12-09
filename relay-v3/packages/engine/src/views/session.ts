@@ -15,6 +15,7 @@ import { planSource } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
 import { knowledgeHandlers, projectHandlers, releasesSource, sliceSource, type KnowledgePlaces } from './project-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
+import { workRailSource } from './work-rail';
 
 type ProjectConnection = ReturnType<typeof openProjectDatabase>;
 type Snapshot<T extends ServerToEngine['type']> = Omit<Extract<ServerToEngine, { type: T }>, 'type'>;
@@ -127,7 +128,7 @@ export interface EngineSessionOptions {
   readonly handlers?: Partial<RpcHandlerMap>;
   /** Runs chats' turns live; without it, an owner's message stays a queued turn. Closed by the drain. */
   readonly runner?: ChatTurns;
-  /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `baseline`, `releases`, `chats` and `needs`. */
+  /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `workRail`, `baseline`, `releases`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
   /**
@@ -193,6 +194,7 @@ export class EngineSession {
       plan: () => planSource(conn),
       slice: ({ sliceId }) => sliceSource(conn, sliceId, options.blobs),
       roadmapScope: (scope) => roadmapScopeSource(conn, scope, () => this.snapshots.workflows?.workflows ?? null),
+      workRail: () => workRailSource(conn),
       baseline: () => baselineSource(conn),
       releases: () => releasesSource(conn),
       ...chatViews(reads),
