@@ -11,11 +11,11 @@ const SEARCH_LIMIT = 20;
 
 /**
  * `?1`: a code prefix pattern, `?2`: a title substring pattern, `?3`: the row cap. A slice's code is its milestone's
- * code and its place in the milestone (`M36/07`), as the Work board numbers it. Code hits come first, then roadmap order,
- * each milestone ahead of its own slices.
+ * code and its place in the milestone (`M36/07`), as the Work board numbers it; a blank code counts as none. Code hits come
+ * first (an empty query has none, so it answers plain roadmap order), then roadmap order, each milestone ahead of its own slices.
  */
 const SEARCH = `WITH live AS (
-    SELECT id, code, title, position FROM milestones INDEXED BY milestones_active_position WHERE archived_at IS NULL
+    SELECT id, nullif(code, '') AS code, title, position FROM milestones INDEXED BY milestones_active_position WHERE archived_at IS NULL
   ),
   found AS (
     SELECT 'milestone' AS kind, NULL AS sliceId, id AS milestoneId, code, title, position AS milestonePlace, -1 AS slicePlace FROM live
@@ -24,9 +24,9 @@ const SEARCH = `WITH live AS (
       s.title, m.position, s.position
     FROM live AS m JOIN slices AS s INDEXED BY slices_milestone ON s.milestone_id = m.id
   )
-  SELECT kind, sliceId, milestoneId, code, title, coalesce(code LIKE ?1 ESCAPE '\\', 0) AS codeHit FROM found
+  SELECT kind, sliceId, milestoneId, code, title, CASE WHEN ?1 = '%' THEN 0 ELSE coalesce(code LIKE ?1 ESCAPE '\\', 0) END AS codeHit FROM found
   WHERE code LIKE ?1 ESCAPE '\\' OR title LIKE ?2 ESCAPE '\\'
-  ORDER BY codeHit DESC, milestonePlace, milestoneId, slicePlace
+  ORDER BY codeHit DESC, milestonePlace, milestoneId, slicePlace, sliceId
   LIMIT ?3`;
 
 interface Row {

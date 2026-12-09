@@ -17,13 +17,13 @@ const allowScans = {
   found: 'the live candidates just numbered, filtered once',
 };
 
-/** `LIVE` (M36) holds 30 slices; `NO_CODE`, ahead of it, one; `ARCHIVED` (M35) one titled like the live ones. */
+/** `LIVE` (M36) holds 30 slices; `NO_CODE` (a blank code), ahead of it, one; `ARCHIVED` (M35) one titled like the live ones. */
 function seeded(): ReturnType<typeof testEngine> {
   const engine = testEngine();
   made.push(engine);
   const slices = Array.from({ length: 30 }, (_, i) => `('${slice(i + 1)}', '${LIVE}', 'Mention ${i + 1}', ${i + 1}, 'x', 1, 1)`);
   engine.conn.db.exec(`INSERT INTO milestones (id, code, title, position, archived_at, created_at, updated_at) VALUES
-      ('${LIVE}', 'M36', 'Chat mentions', 2, NULL, 1, 1), ('${NO_CODE}', NULL, 'Follow M36/30 up 100%', 0, NULL, 1, 1), ('${ARCHIVED}', 'M35', 'Old mentions', 1, 5, 1, 1);
+      ('${LIVE}', 'M36', 'Chat mentions', 2, NULL, 1, 1), ('${NO_CODE}', '', 'Follow M36/30 up 100%', 0, NULL, 1, 1), ('${ARCHIVED}', 'M35', 'Old mentions', 1, 5, 1, 1);
     INSERT INTO slices (id, milestone_id, title, position, spec_markdown, created_at, updated_at) VALUES ${slices.join(', ')},
       ('${slice(99)}', '${NO_CODE}', 'Unnumbered', 1, 'x', 1, 1), ('${slice(98)}', '${ARCHIVED}', 'Mention gone', 1, 'x', 1, 1);`);
   return engine;
@@ -50,6 +50,8 @@ test('a search answers at most 20 rows in one statement through milestones_activ
   const { candidates } = await withinBudget(engine.conn.db, { maxQueries: 1, allowScans }, (db) =>
     searchRoadmap({ prepare: (sql) => db.prepare(sql) }, { query: '', limit: 500 }));
   expect(candidates).toHaveLength(20);
+  // An empty query is plain roadmap order: the uncoded milestone and its slice lead, with no code made from a blank one.
+  expect(candidates.slice(0, 3).map((c) => [c.milestoneId, c.code])).toEqual([[NO_CODE, null], [NO_CODE, null], [LIVE, 'M36']]);
 
   const statements: string[] = [];
   searchRoadmap({ prepare: (text) => { statements.push(text); return engine.conn.db.prepare(text); } }, { query: 'x' });
