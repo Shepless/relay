@@ -222,6 +222,8 @@ interface ReleaseSliceRow {
   readonly estimatedDispatches: number;
   readonly mixedDispatches: number;
   readonly measuredDispatches: number;
+  readonly firstAttempts: number;
+  readonly firstPasses: number;
   readonly reworkDispatches: number;
   readonly repairDispatches: number;
   readonly finalVerdict: string | null;
@@ -258,7 +260,7 @@ interface ReleaseSlice {
   readonly dispatches: number;
   /** Repair steps run, one per repair cycle. */
   readonly repairs: number;
-  /** True when no model dispatch needed rework; null when no model dispatch was measured. */
+  /** True when every measured model dispatch passed on the first attempt with no rework; null when none was measured. */
   readonly firstPass: boolean | null;
   readonly finalVerdict: string | null;
 }
@@ -285,7 +287,7 @@ export function readReleaseSlices(conn: SqlConnection, releaseId: string, limit 
       workflowSlug: row.workflowSlug, deliveryMs: row.deliveryMs, activeMs: row.activeMs,
       costUsd: costSource === 'unknown' ? null : row.reportedUsd + row.estimatedUsd,
       costSource, dispatches: row.dispatches, repairs: row.repairDispatches,
-      firstPass: row.measuredDispatches > 0 ? row.reworkDispatches === 0 : null,
+      firstPass: row.measuredDispatches > 0 ? row.reworkDispatches === 0 && row.firstPasses === row.firstAttempts : null,
       finalVerdict: row.finalVerdict,
     };
   });

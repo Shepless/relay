@@ -132,6 +132,21 @@ test('release slices: one row per slice in plan order, costs null when uncosted,
   expect(found(readReleaseSlices(conn, 'rel-new', 2)).slices.map((s) => s.sliceId)).toEqual(['a', 'b']);
   expect(found(readReleaseSlices(conn, 'rel-v2')).slices[0]).toMatchObject({ sliceId: 'v', costUsd: null, costSource: 'unknown', deliveryMs: null, dispatches: 1 });
   expect(readReleaseSlices(conn, 'nope')).toBeNull();
+
+  // A failed attempt=1 dispatch with required_repair=0 has reworkDispatches=0, but must still report firstPass=false.
+  const failedDb = smallProject();
+  failedDb.exec(`
+    INSERT INTO slices (id, milestone_id, title, position, state, release_id, created_at, updated_at)
+      VALUES ('f', 'm1', 'Failed first run', 5, 'released', 'rel-new', 1, 1);
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at)
+      VALUES ('rf1', 'f', 'Try 1', '[]', 'failed', 100, 200), ('rf2', 'f', 'Try 2', '[]', 'done', 300, 400);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, runner_kind, model_id, state, outcome,
+        required_repair, cost_usd, cost_source, active_ms, created_at, updated_at, ended_at)
+      VALUES ('f-b1', 'rf1', 'build', 'agent', 1, 'claude', 'opus', 'done', 'failed', 0, 0.4, 'reported', 200, 110, 111, 120),
+             ('f-b2', 'rf2', 'build', 'agent', 1, 'claude', 'opus', 'done', 'succeeded', 0, 0.5, 'reported', 250, 310, 311, 320);
+  `);
+  const failedSlice = found(readReleaseSlices(plainConnection(failedDb), 'rel-new')).slices.find((s) => s.sliceId === 'f');
+  expect(failedSlice).toMatchObject({ sliceId: 'f', dispatches: 2, repairs: 0, firstPass: false });
 });
 
 /** A waterfall project: slice `w` with two runs; the newest has a long summary, a step with 25 check runs and a merge retest. */
