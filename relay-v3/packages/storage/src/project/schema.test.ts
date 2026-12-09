@@ -47,6 +47,7 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
     { version: 15, name: 'governor_and_efficiency' },
     { version: 16, name: 'archive_milestones_and_chats' },
     { version: 17, name: 'efficiency_telemetry' },
+    { version: 18, name: 'open_questions_index' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -467,6 +468,42 @@ test('017 carries a 016 project over: costs are attributed truthfully, zero-toke
       SELECT 'rel' || (i + 1), 'm1', 'k' || i, 'v', 'git-tag', 'done', i, i, CASE WHEN i % 3 = 0 THEN i + 1 END FROM n;
     ANALYZE;`);
   for (const [sql, index] of TELEMETRY_READS) expectIndexedRead(db, sql, index);
+  db.close();
+});
+
+/** Open chat cards, project-wide and in one chat, spelling the index's predicate so the planner may use the partial index. */
+const OPEN_QUESTION = `kind = 'question' AND (payload_json IS NULL OR NOT json_valid(payload_json)
+  OR json_extract(payload_json, '$.state') IS NULL OR json_extract(payload_json, '$.state') = 'open')`;
+const OPEN_QUESTION_READS: readonly (readonly [sql: string, index: string])[] = [
+  [`SELECT id, session_id FROM items WHERE ${OPEN_QUESTION}`, 'items_open_questions'],
+  [`SELECT id FROM items WHERE ${OPEN_QUESTION} AND session_id = 'w'`, 'items_open_questions'],
+];
+
+test('018 carries a 017 project over: open cards (settled ones excluded, non-JSON payloads tolerated) are read by seeking the partial index', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 17));
+  seedProject(db);
+  // 2: a legacy non-JSON payload, present before the index exists; 3: settled; 4: open with its payload in a blob (NULL).
+  db.exec(`INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES
+    (2, 'w', 'q2', 2, 'question', 'not json', 2, 2),
+    (3, 'w', 'q3', 3, 'question', '{"state":"settled"}', 3, 3),
+    (4, 'w', 'q4', 4, 'question', NULL, 4, 4)`);
+
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 17);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  // Writes after the index exists never fail on a non-JSON payload, and settling a card takes it out of the index.
+  db.exec(`INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES
+    (5, 'w', 'q5', 5, 'question', '{broken', 5, 5), (6, 'lead', 'q6', 1, 'question', '{"state":"open"}', 6, 6),
+    (7, 'lead', 'q7', 2, 'question', '{"title":"no state yet"}', 7, 7)`);
+  db.exec(`UPDATE items SET payload_json = '{"state":"answered"}' WHERE id = 6`);
+  expect(db.prepare(`SELECT id FROM items WHERE ${OPEN_QUESTION} ORDER BY id`).all()).toEqual([2, 4, 5, 7].map((id) => ({ id })));
+
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+    INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      SELECT 'w', 'bulk' || i, i + 100, CASE WHEN i % 3 = 0 THEN 'question' ELSE 'assistant_message' END, '{"state":"settled"}', i, i FROM n;
+    ANALYZE;`);
+  for (const [sql, index] of OPEN_QUESTION_READS) expectIndexedRead(db, sql, index);
   db.close();
 });
 
