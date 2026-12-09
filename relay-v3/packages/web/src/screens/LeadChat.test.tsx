@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type MilestoneId, type SessionId, type SliceId } from '@relay-v3/contract';
+import { DEFAULT_VERSION, DEFAULT_WORKFLOW_TEMPLATES, EMPTY_CAPABILITIES, type MilestoneId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
@@ -1217,5 +1217,119 @@ test('the Archived shelf pages: a full page says "Archived N+" and Load more rea
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'archived', sessionId: SHELVED, archived: false });
   await screen.answer('chat.update', { ok: true });
   expect(document.querySelector('[role="status"]')?.textContent).toContain('Restored “Shelved”');
+  act(() => screen.root.unmount());
+});
+
+const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+const chosen = () => options().find((option) => option.getAttribute('aria-selected') === 'true')?.textContent ?? '';
+const key = (box: HTMLTextAreaElement, name: string) => act(async () => void box.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })));
+const listed = (workflow: (typeof DEFAULT_WORKFLOW_TEMPLATES)[keyof typeof DEFAULT_WORKFLOW_TEMPLATES]) => ({ workflow: { id: `w-${workflow.slug}`, ...workflow }, scope: 'global', overridden: false });
+
+test('/ at column 0 opens the command menu: /compact is disabled and skipped while Lead replies, /workflow picks a thinking playbook under a live hint and runs it on its brief; a path is sent as text and an unknown command says so inline', async () => {
+  const screen = renderLeadChat();
+  const { sent, callOf, say, subOf } = screen;
+  await openChat(screen);
+  screen.chats('running', 2);
+  say({
+    type: 'view.patch', subId: subOf('workflows'), rev: 1,
+    view: { name: 'workflows', value: { workflows: [listed(DEFAULT_WORKFLOW_TEMPLATES.feature), listed(DEFAULT_WORKFLOW_TEMPLATES.research), listed(DEFAULT_WORKFLOW_TEMPLATES.architecture)] } },
+  });
+
+  const box = type('/');
+  expect(document.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('Commands');
+  expect(options().map((option) => option.textContent?.split(/[[A-Z]/)[0])).toEqual(['/workflow', '/btw', '/status', '/compact', '/preview', '/new']);
+  const compact = options()[3]!;
+  expect(compact.getAttribute('aria-disabled')).toBe('true');
+  expect(compact.textContent).toContain('Lead is replying — compact once it finishes');
+  await key(box, 'ArrowDown');
+  await key(box, 'ArrowDown');
+  await key(box, 'ArrowDown'); // past the disabled /compact
+  expect(chosen()).toContain('/preview');
+  expect(box.getAttribute('aria-activedescendant')).toBe(options()[4]!.id);
+  await key(box, 'Escape');
+  expect(document.querySelector('[role="listbox"]')).toBeNull();
+
+  type('/w');
+  expect(document.querySelector('[role="listbox"]')).toBeNull(); // closed until its / is gone
+  type('');
+  type('/wo');
+  await key(box, 'Tab');
+  expect(box.value).toBe('/workflow ');
+  expect(document.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('Playbooks');
+  expect(options().map((option) => option.textContent)).toEqual(['Researchresearchinvestigate1 step', 'Architecturearchitecturedesign1 step']);
+  expect(options()[0]!.querySelector('[data-slot="work-type-icon"]')?.getAttribute('aria-label')).toBe('Research');
+  expect(Array.from(document.querySelectorAll('[data-slash-hint] [data-state]')).map((arg) => arg.getAttribute('data-state'))).toEqual(['current', 'todo']);
+  await key(box, 'Enter');
+  expect(box.value).toBe('/workflow research ');
+  type('/workflow research Design @M36 cleanly');
+  expect(Array.from(document.querySelectorAll('[data-slash-hint] [data-state]')).map((arg) => arg.getAttribute('data-state'))).toEqual(['done', 'current']);
+  await press(box);
+  expect(callOf('pipeline.runWorkflow')?.call?.input).toEqual({ slug: 'research', objective: 'Design @M36 cleanly', sessionId: CHAT, initiatedBy: 'owner' });
+  await screen.answer('pipeline.runWorkflow', { runId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' });
+  expect(box.value).toBe('');
+
+  await press(type('/home/me/notes.md is broken'));
+  expect(callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: '/home/me/notes.md is broken' });
+  await screen.answer('chat.send', { ok: true });
+  const sends = sent.filter((message) => message.call?.name === 'chat.send').length;
+  await press(type('/deploy now'));
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('No command /deploy. Type / to see the commands.');
+  expect(sent.filter((message) => message.call?.name === 'chat.send')).toHaveLength(sends);
+  act(() => screen.root.unmount());
+});
+
+test('/btw streams a side answer into a dashed card off the thread, with Stop, Copy and Esc; /status shows a live snapshot with Quick Compact and writes nothing; /preview and /new run at once', async () => {
+  const BTW = '22222222-3333-4444-8555-666666666666';
+  const screen = renderLeadChat();
+  const { sent, callOf, say, subOf, flush } = screen;
+  await openChat(screen);
+  const box = await (async () => {
+    const typed = type('/btw why is CI slow?');
+    await press(typed);
+    return typed;
+  })();
+  expect(callOf('chat.btw')?.call?.input).toEqual({ sessionId: CHAT, question: 'why is CI slow?' });
+  await screen.answer('chat.btw', { btwSessionId: BTW });
+  expect(box.value).toBe('');
+  const card = () => document.querySelector('section[aria-label="Side question"]');
+  expect(card()?.textContent).toContain('Not added to this thread’s context');
+  const btwSub = sent.findLast((message) => message.type === 'stream.sub');
+  expect(btwSub).toMatchObject({ stream: { name: 'chat', sessionId: BTW } });
+  const answer = (seq: number, streaming: boolean) => {
+    say({ type: 'stream.delta', subId: btwSub?.subId, seq, stream: { name: 'chat', chunk: { items: [{ ...item(1, 'assistant_message', 'The cache is cold.'), streaming }], more: false } } });
+    flush();
+  };
+  answer(1, true);
+  expect(card()?.textContent).toContain('The cache is cold.');
+  act(() => button('Stop').click());
+  expect(callOf('chat.end')?.call?.input).toEqual({ how: 'stop', sessionId: BTW });
+  answer(2, false);
+  expect(document.querySelector('button[aria-label="Stop"]')).toBeNull();
+  expect(button('Copy the answer')).toBeDefined();
+  await key(box, 'Escape');
+  expect(card()).toBeNull();
+  expect(sent.filter((message) => message.call?.name === 'chat.end')).toHaveLength(1); // a finished answer is left as it ended
+
+  const calls = sent.filter((message) => message.call !== undefined).length;
+  type('/status');
+  await press(box); // typed out whole, Enter runs it rather than choosing it again
+  const status = () => document.querySelector('section[aria-label="Status"]');
+  const running = { sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'M6', title: 'Composer', state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature', queuedSeq: null, updatedAt: 0 };
+  say({ type: 'view.patch', subId: subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [running], queued: [], recent: [] } } });
+  say({ type: 'view.patch', subId: subOf('baseline'), rev: 1, view: { name: 'baseline', value: { standing: 'failing', checkedAt: null } } });
+  expect(status()?.textContent).toContain('1 running · 0 need you · 0 queued');
+  expect(status()?.textContent).toContain('Main failing');
+  expect(sent.filter((message) => message.call !== undefined)).toHaveLength(calls);
+  act(() => textButton('Quick Compact').click());
+  expect(callOf('chat.compact')?.call?.input).toEqual({ sessionId: CHAT });
+  act(() => button('Dismiss (Esc)').click());
+  expect(status()).toBeNull();
+
+  await press(type('/preview'));
+  expect(window.location.hash).toBe('#/preview');
+  window.location.hash = '';
+  await press(type('/new'));
+  await press(type('Hello'));
+  expect(callOf('chat.open')).toBeDefined();
   act(() => screen.root.unmount());
 });

@@ -69,7 +69,7 @@ const effortFor = (efforts: readonly AcpOptionValue[], effort: string): string =
   efforts.find((value) => value.id === effort)?.id ?? efforts.find((value) => value.id === 'medium')?.id ?? efforts[0]?.id ?? effort;
 
 /** A route as the owner reads it: its model's and effort's labels as its subscription advertised them. */
-function routeLabels(providers: readonly Provider[], route: LeadRoute): { readonly model: string; readonly effort: string } {
+export function routeLabels(providers: readonly Provider[], route: LeadRoute): { readonly model: string; readonly effort: string } {
   const provider = providers.find((each) => each.runner === route.runner);
   return {
     model: route.model === '' ? 'Choose a model' : labelOf(provider?.models ?? [], route.model),

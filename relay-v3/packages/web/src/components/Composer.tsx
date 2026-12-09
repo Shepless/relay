@@ -11,6 +11,8 @@ import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Uploa
 import { insertMention, mentionSpans, mentionsIn, mentionTrigger, type Mention, type MentionSpan } from './composer-trigger';
 import type { QueuedMessage } from './lead-chat-state';
 import { MentionPicker, useMentionIds, useMentionPicker, type MentionSource } from './MentionPicker';
+import { insertCommand, insertPlaybook, readSlash, slashHint } from './slash-commands';
+import { SlashCommandMenu, SlashHint, useSlashMenu, type SlashOption, type SlashSource } from './SlashCommandMenu';
 
 interface ComposerProps {
   /** Lead is replying: Enter queues what is typed, Steer interrupts the reply with it, and with nothing typed Stop takes Queue's place. */
@@ -45,6 +47,12 @@ interface ComposerProps {
   readonly canSteer?: boolean;
   /** Where `@` searches the roadmap; without one, `@` is plain text. */
   readonly mentionSource?: MentionSource;
+  /** What the `/` commands run on; without it, a leading `/` is plain text. */
+  readonly slash?: SlashSource;
+  /** Above the queued messages: the cards a command opened (a `/btw` answer, a `/status` summary). */
+  readonly cards?: ReactNode;
+  /** Escape in the box with no menu open: closes what `cards` shows. */
+  readonly onEscape?: () => void;
 }
 
 /** The owner's last message put back in the box to be sent edited; a new object for each Edit. */
@@ -60,23 +68,43 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, provider, canSteer = false, mentionSource }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, provider, canSteer = false, mentionSource, slash, cards, onEscape }: ComposerProps) {
   const [text, setText] = useState('');
+  // the text as now typed, for a command that resolves after the owner typed on
+  const typed = useRef(text);
+  typed.current = text;
   const attachments = useAttachments(upload);
   const recall = useRecall(history, text, setText);
   const [sending, setSending] = useState(false);
-  const mentions = useMentions(text, mentionSource);
+  // why the command typed cannot run, until the text changes
+  const [commandError, setCommandError] = useState<string | null>(null);
+  const caret = useCaret(text);
+  const mentions = useMentions(text, mentionSource, caret);
+  const commands = useSlashMenu(slash, text, caret.at, running);
   useKeptDraft(chat, savedDraft, sending, setText, () => {
     attachments.clear();
     recall.reset();
     mentions.clear();
   });
   // Edit puts its message in the box (as typed, so it is kept as the draft too)
-  const change = (next: string, caret = next.length) => {
+  const change = (next: string, at = next.length) => {
     setText(next);
-    mentions.moveCaret(caret);
+    setCommandError(null);
+    caret.move(at);
     recall.reset();
     onDraft(next);
+  };
+  const pickCommand = (option: SlashOption) => {
+    const { trigger } = commands;
+    const next = option.kind === 'command' ? insertCommand(text, option.spec.name) : trigger?.kind === 'playbook' ? insertPlaybook(text, trigger, option.playbook.slug) : null;
+    if (next === null) return;
+    caret.place(next.caret);
+    change(next.text, next.caret);
+  };
+  const backToCommands = () => {
+    const next = `/${text.replace(/^\/workflow\s+\S*\s?/, '')}`;
+    caret.place(1);
+    change(next, 1);
   };
   useEffect(() => {
     if (editing === null) return;
@@ -93,8 +121,24 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   const submit = (steer: boolean) => {
     if (!canSend) return;
     const message = text.trim();
+    const command = slash === undefined ? null : readSlash(message, running);
+    if (command !== null && !command.ok) {
+      setCommandError(command.error);
+      return;
+    }
     recall.reset();
     setSending(true);
+    if (command !== null) {
+      slash?.run(command.command).then(
+        () => {
+          setSending(false);
+          mentions.clear();
+          if (typed.current.trim() === message) change('');
+        },
+        () => setSending(false), // the screen says why; the command stays in the box for another try
+      );
+      return;
+    }
     // a mention whose label was deleted or edited away is not sent
     onSend(message, attachments.paths, steer, mentionsIn(message, mentions.picked)).then(
       () => {
@@ -106,9 +150,11 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       () => setSending(false), // the screen says why; what was typed and attached stays for another try
     );
   };
+  const hint = slash === undefined ? null : slashHint(text);
   return (
     <div {...drop.handlers} className="shrink-0 px-3 pb-3 md:px-6 md:pb-5">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5">
+        {cards}
         {queued}
         <div
           className={cn(
@@ -127,21 +173,24 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
             />
           )}
           <AttachmentChips attachments={attachments} className="px-3 pt-3" />
+          <SlashCommandMenu menu={commands} anchor={caret.box} onPick={pickCommand} onBack={backToCommands} />
           <MentionPicker source={mentionSource} picker={mentions.picker} ids={mentions.ids} onPick={(mention) => mentions.pick(mention, change)} onDismiss={mentions.dismiss}>
             <div className="relative">
               <MentionHighlight spans={mentions.spans} scrollTop={mentions.scrollTop} />
               <Textarea
-                ref={mentions.box}
+                ref={caret.box}
                 aria-label="Message Lead"
                 placeholder={running ? 'Queue a message for Lead…' : 'Message Lead…'}
                 rows={1}
                 value={text}
-                {...mentions.aria}
+                {...(commands.aria ?? mentions.aria)}
                 onChange={(event) => change(event.target.value, event.target.selectionStart)}
-                onSelect={(event) => mentions.moveCaret(event.currentTarget.selectionStart)}
+                onSelect={(event) => caret.move(event.currentTarget.selectionStart)}
                 onScroll={(event) => mentions.setScrollTop(event.currentTarget.scrollTop)}
                 onKeyDown={(event) => {
-                  if (mentions.onKey(event, change) || recall.onKey(event) || event.key !== 'Enter' || event.shiftKey) return;
+                  if (commands.onKey(event, pickCommand) || mentions.onKey(event, change) || recall.onKey(event)) return;
+                  if (event.key === 'Escape') onEscape?.();
+                  if (event.key !== 'Enter' || event.shiftKey) return;
                   event.preventDefault();
                   submit(false);
                 }}
@@ -178,7 +227,15 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
             )}
           </div>
         </div>
-        <ComposerHint running={running} provider={provider} canSteer={canSteer} />
+        {commandError !== null ? (
+          <p role="alert" className="px-1 text-xs text-destructive">
+            {commandError}
+          </p>
+        ) : hint !== null ? (
+          <SlashHint hint={hint} />
+        ) : (
+          <ComposerHint running={running} provider={provider} canSteer={canSteer} commands={slash !== undefined} />
+        )}
       </div>
     </div>
   );
@@ -188,45 +245,52 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
 const BOX_TEXT = 'px-3.5 pt-3 pb-2 text-[16px] md:text-sm';
 
 /**
- * The `@` mentions of the message box: what the owner picked, the picker for the one being typed (opened by an `@` at the
- * caret, closed by Escape until that `@` is gone), and the box's caret, kept to place both.
+ * The message box and its caret, kept to place the `@` and `/` menus; `place` puts the caret at `at` once the text a
+ * pick wrote is in the box.
  */
-function useMentions(text: string, source: MentionSource | undefined) {
+function useCaret(text: string) {
   const box = useRef<HTMLTextAreaElement>(null);
-  const [caret, setCaret] = useState(0);
+  const [at, setAt] = useState(0);
+  const placed = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const next = placed.current;
+    if (next === null || box.current === null) return;
+    placed.current = null;
+    box.current.setSelectionRange(next, next);
+  }, [text]);
+  return { box, at, move: setAt, place: (next: number) => void (placed.current = next) };
+}
+
+type Caret = ReturnType<typeof useCaret>;
+
+/**
+ * The `@` mentions of the message box: what the owner picked, and the picker for the one being typed (opened by an `@`
+ * at the caret, closed by Escape until that `@` is gone).
+ */
+function useMentions(text: string, source: MentionSource | undefined, caret: Caret) {
   const [picked, setPicked] = useState<readonly Mention[]>([]);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
-  // where the caret goes once a pick's text is in the box
-  const placeCaret = useRef<number | null>(null);
-  const typed = source === undefined ? null : mentionTrigger(text, caret);
+  const typed = source === undefined ? null : mentionTrigger(text, caret.at);
   if (typed === null && dismissedAt !== null) setDismissedAt(null);
   const trigger = typed !== null && typed.from !== dismissedAt ? typed : null;
   const picker = useMentionPicker(source, trigger?.query ?? null);
   const ids = useMentionIds();
-  useLayoutEffect(() => {
-    const at = placeCaret.current;
-    if (at === null || box.current === null) return;
-    placeCaret.current = null;
-    box.current.setSelectionRange(at, at);
-  }, [text]);
   const dismiss = () => typed !== null && setDismissedAt(typed.from);
   const pick = (mention: Mention, change: (text: string, caret: number) => void) => {
     if (trigger === null) return;
     const next = insertMention(text, trigger, mention);
     setPicked((now) => [...now, mention]);
-    placeCaret.current = next.caret;
+    caret.place(next.caret);
     change(next.text, next.caret);
   };
   return {
-    box,
     ids,
     picker,
     picked,
     spans: picked.length === 0 ? null : mentionSpans(text, picked),
     scrollTop,
     setScrollTop,
-    moveCaret: setCaret,
     dismiss,
     pick,
     restore: setPicked,
@@ -258,8 +322,8 @@ function MentionHighlight({ spans, scrollTop }: { readonly spans: readonly Menti
  * Under the box: the keys, and while Lead replies what Steer does to the chat's subscription, as its tool advertised
  * (shown at every width, the keys only on wider screens).
  */
-function ComposerHint({ running, provider = 'Lead', canSteer }: { readonly running: boolean; readonly provider: string | undefined; readonly canSteer: boolean }) {
-  if (!running) return <p className="hidden px-1 text-xs text-muted-foreground sm:block">Enter to send · Shift + Enter for a new line · @ to mention</p>;
+function ComposerHint({ running, provider = 'Lead', canSteer, commands }: { readonly running: boolean; readonly provider: string | undefined; readonly canSteer: boolean; readonly commands: boolean }) {
+  if (!running) return <p className="hidden px-1 text-xs text-muted-foreground sm:block">Enter to send · Shift + Enter for a new line · {commands && '/ for commands · '}@ to mention</p>;
   return (
     <p className="flex items-center gap-1 px-1 text-xs text-muted-foreground">
       <span className="hidden sm:inline">Enter to queue ·</span>

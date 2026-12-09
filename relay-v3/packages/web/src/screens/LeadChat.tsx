@@ -3,6 +3,7 @@ import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
+import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import { ChatSearchBar } from '../components/ChatSearchBar';
 import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
@@ -13,10 +14,13 @@ import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLea
 import { LeadRail, useLeadRail } from '../components/LeadRail';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import type { PlaybookActions } from '../components/PlaybookRunCard';
+import type { SlashCommand } from '../components/slash-commands';
+import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { SliceSlideOver } from '../components/SliceSlideOver';
+import { StatusCard } from '../components/StatusCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
-import { workHref } from '../layouts/nav';
-import { useTransport } from '../transport/react';
+import { hrefOf, workHref } from '../layouts/nav';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import type { RelaySocket } from '../transport/ws';
@@ -106,6 +110,17 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
   const mentionSource = useMentionSource(socket, projectId);
+  const cards = useComposerCards(socket, projectId, fail);
+  const slash = useSlashSource(socket, projectId, opened, cards, {
+    // a command clears the box like a send, so a draft of it still waiting to be saved is dropped first
+    before: () => {
+      setError(null);
+      draft.drop();
+    },
+    sessionFor,
+    newChat,
+    fail,
+  });
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -134,6 +149,24 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           onCancelEdit={editing.cancel}
           {...steeringOf(providers, picked.route.runner)}
           mentionSource={mentionSource}
+          slash={slash}
+          onEscape={cards.close}
+          cards={
+            <>
+              {cards.btw !== null && <BtwCard key={cards.btw.sessionId} btw={cards.btw} answer={cards.answer} onStop={cards.stopBtw} onDismiss={cards.closeBtw} />}
+              {cards.status && (
+                <StatusCard
+                  projectId={projectId}
+                  context={context}
+                  running={running}
+                  providers={providers}
+                  route={picked.route}
+                  onCompact={opened === null ? null : compact}
+                  onDismiss={cards.closeStatus}
+                />
+              )}
+            </>
+          }
         />
       </div>
       <LeadRail
@@ -356,6 +389,107 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
  * The one slice shown in the live slice slide-over, opened from the feed's cards and the rail alike; and the Roadmap,
  * opened on exactly the items a card names.
  */
+/**
+ * The cards a command opens above the composer: one `/btw` answer (a new question stops the one still being answered)
+ * and the `/status` summary, each until dismissed. Closing an answer still being written stops it; one finished is left
+ * as it ended.
+ */
+function useComposerCards(socket: RelaySocket, projectId: string, fail: (failure: unknown) => void) {
+  const [btw, setBtw] = useState<BtwQuestion | null>(null);
+  const [status, setStatus] = useState(false);
+  const answer = useBtwAnswer(projectId, btw?.sessionId ?? null);
+  const stopBtw = () => {
+    if (btw !== null) socket.call('chat.end', { how: 'stop', sessionId: btw.sessionId }, projectId).catch(fail);
+  };
+  const closeBtw = () => {
+    if (answer.answering) stopBtw();
+    setBtw(null);
+  };
+  return {
+    btw,
+    answer,
+    status,
+    stopBtw,
+    closeBtw,
+    openBtw: (next: BtwQuestion) => {
+      if (answer.answering) stopBtw();
+      setBtw(next);
+    },
+    showStatus: () => setStatus(true),
+    closeStatus: () => setStatus(false),
+    close: () => {
+      setStatus(false);
+      closeBtw();
+    },
+  };
+}
+
+/** The project's thinking workflows as `/workflow` offers them; null until read. */
+function usePlaybooks(): readonly Playbook[] | null {
+  const read = useLastReady(useView({ name: 'workflows' }));
+  return useMemo(
+    () =>
+      read?.workflows.flatMap(({ workflow }) => {
+        if (workflow.kind !== 'thinking') return [];
+        const steps = workflow.steps.filter((step) => step.enabled);
+        return [{ slug: workflow.slug, title: workflow.title, kind: workflow.kind, steps: steps.length, description: steps.map((step) => step.step_name).join(' → ') }];
+      }) ?? null,
+    [read],
+  );
+}
+
+interface SlashRuns {
+  readonly before: () => void;
+  readonly sessionFor: () => Promise<SessionId>;
+  readonly newChat: () => void;
+  readonly fail: (failure: unknown) => void;
+}
+
+/**
+ * The `/` commands in this chat: a playbook run once on its brief into the chat (opening it, if new), a side question,
+ * the status card, Compact, the Preview screen and a new chat. A failure is shown, and keeps the command in the box.
+ */
+function useSlashSource(socket: RelaySocket, projectId: string, opened: SessionId | null, cards: ReturnType<typeof useComposerCards>, runs: SlashRuns): SlashSource {
+  const playbooks = usePlaybooks();
+  const started = (what: string): SessionId => {
+    if (opened === null) throw new Error(`This chat has not started yet: ${what}`);
+    return opened;
+  };
+  const run = async (command: SlashCommand): Promise<void> => {
+    runs.before();
+    try {
+      switch (command.name) {
+        case 'workflow': {
+          const sessionId = await runs.sessionFor();
+          await socket.call('pipeline.runWorkflow', { slug: command.slug, objective: command.objective, sessionId, initiatedBy: 'owner' }, projectId);
+          return;
+        }
+        case 'btw': {
+          const sessionId = started('/btw asks about its conversation');
+          const { btwSessionId } = await socket.call('chat.btw', { sessionId, question: command.question }, projectId);
+          cards.openBtw({ sessionId: btwSessionId, question: command.question });
+          return;
+        }
+        case 'compact':
+          await socket.call('chat.compact', { sessionId: started('there is nothing to compact') }, projectId);
+          return;
+        case 'status':
+          cards.showStatus();
+          return;
+        case 'preview':
+          window.location.hash = hrefOf('preview');
+          return;
+        case 'new':
+          runs.newChat();
+      }
+    } catch (failure) {
+      runs.fail(failure);
+      throw failure;
+    }
+  };
+  return { playbooks, run };
+}
+
 /** The composer's `@` picker searching this project's roadmap. */
 function useMentionSource(socket: RelaySocket, projectId: string): MentionSource {
   return useMemo(
