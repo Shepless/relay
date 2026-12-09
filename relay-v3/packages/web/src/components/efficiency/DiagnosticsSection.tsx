@@ -31,7 +31,7 @@ function Line({ label, figures, retired = false }: { readonly label: string; rea
 export function DiagnosticsSection({ failures, verdicts, cacheByModel }: Pick<Report, 'failures' | 'verdicts' | 'cacheByModel'>) {
   return (
     <section aria-label="Diagnostics" className="grid gap-4 md:grid-cols-3">
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Failure reasons</CardTitle>
           <CardDescription>Why steps failed, with the time and money they cost.</CardDescription>
@@ -51,7 +51,7 @@ export function DiagnosticsSection({ failures, verdicts, cacheByModel }: Pick<Re
           )}
         </CardContent>
       </Card>
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Review verdicts</CardTitle>
           <CardDescription>How reviews ended, and what they took.</CardDescription>
@@ -66,7 +66,7 @@ export function DiagnosticsSection({ failures, verdicts, cacheByModel }: Pick<Re
           )}
         </CardContent>
       </Card>
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Prompt cache</CardTitle>
           <CardDescription>Share of input served from each model's cache.</CardDescription>
@@ -80,7 +80,7 @@ export function DiagnosticsSection({ failures, verdicts, cacheByModel }: Pick<Re
                   <li key={name} className="flex flex-col gap-1.5">
                     <div className="flex items-baseline justify-between gap-4 text-sm">
                       <span className="min-w-0 truncate">{name}</span>
-                      <span className="text-xs text-muted-foreground tabular-nums">{stat.cacheHitRate === null ? 'Not reported' : percent(stat.cacheHitRate)}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{stat.cacheHitRate === null ? 'Not reported' : percent(stat.cacheHitRate)}</span>
                     </div>
                     {stat.cacheHitRate !== null && <Progress value={stat.cacheHitRate * 100} aria-label={`${name} cache hit rate`} />}
                   </li>

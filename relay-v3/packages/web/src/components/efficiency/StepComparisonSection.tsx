@@ -37,7 +37,7 @@ function RouteRow({ row }: { readonly row: Row }) {
         <span className="text-xs text-muted-foreground tabular-nums">n = {row.dispatches}</span>
         {row.dispatches < LOW_SAMPLE_BELOW && <Badge variant="secondary" size="xs">Low sample</Badge>}
       </div>
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-6">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
         <Figure label="First pass">{percent(row.firstPassRate)}</Figure>
         <Figure label="Repair">{percent(row.repairRate)}</Figure>
         <Figure label="Avg cost">{dollars(row.avgCostUsd)}</Figure>
