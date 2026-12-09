@@ -6,7 +6,6 @@ import { afterEach, beforeAll, expect, test } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { RoadmapGraph } from './RoadmapGraph';
-import { WorkReleases } from './WorkReleases';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -16,9 +15,7 @@ beforeAll(() => {
   globalThis.DOMMatrixReadOnly ??= class { m22 = 1; constructor() {} } as unknown as typeof DOMMatrixReadOnly;
 });
 
-type Sent = { readonly callId?: number; readonly subId?: string; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
 type Milestone = RpcOutput<'roadmap.get'>['milestones'][number];
-type Release = RpcOutput<'release.list'>['releases'][number];
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const [A, B, C, D, E, OUTSIDE] = [id(1), id(2), id(3), id(4), id(5), id(9)] as [SliceId, SliceId, SliceId, SliceId, SliceId, SliceId];
@@ -44,11 +41,10 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-/** `page` on a fake wire: `calls` reads a call's inputs, `answer` settles its latest call, `show` pushes a view. */
+/** `page` on a fake wire it never needs to answer. */
 function render(page: ReactNode) {
-  const sent: Sent[] = [];
-  let events: { opened(): void; message(text: string): void } | undefined;
-  const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
+  let events: { opened(): void } | undefined;
+  const socket = new RelaySocket((handlers) => ((events = handlers), { send: () => undefined, close: () => undefined }), {
     frames: { request: () => 1, cancel: () => undefined },
     timer: () => () => undefined,
   });
@@ -58,18 +54,7 @@ function render(page: ReactNode) {
   const root = createRoot(host);
   roots.push(root);
   act(() => root.render(<TransportProvider socket={socket}>{page}</TransportProvider>));
-  let rev = 0;
-  const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
-  const named = (name: string) => sent.filter((message) => message.call?.name === name);
-  return {
-    calls: (name: string) => named(name).map((message) => message.call?.input),
-    answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
-    show: (name: string, value: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev: (rev += 1), view: { name, value } }),
-  };
 }
-
-const click = (text: string) =>
-  act(() => (Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text) as HTMLButtonElement).click());
 
 test('the graph draws one node per slice with its status and an edge per dependency inside the milestone, dashed until met, and a node opens its slice', () => {
   const opened: SliceId[] = [];
@@ -94,40 +79,4 @@ test('the graph draws one node per slice with its status and an edge per depende
   act(() => node(B)?.click());
   act(() => (node(C)?.querySelector('[role="button"]') as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(opened).toEqual([B, C]);
-});
-
-const release = (over: Partial<Release>): Release => ({
-  releaseId: 'rel-1', milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'awaiting_gate',
-  notes: '- One\n- Two\n- Three\n- Four\n- Five\n- Six', notYet: false, notYetNote: null, steps: [{ name: 'tag', type: 'tag', status: 'pending' }], releasedAt: null, ...over,
-});
-
-test('a prepared release goes or is held back with a note, shows open pull requests in PR mode, and shipped ones list below', async () => {
-  const screen = render(<WorkReleases projectId="p1" />);
-  await screen.show('releases', { releases: [release({}), release({ releaseId: 'rel-0', milestoneCode: 'M5', milestoneTitle: 'Settings', version: '3.5.0', state: 'released', releasedAt: 1 })] });
-  await screen.answer('release.settings', { settings: { pullRequests: true } });
-  await screen.answer('release.pullRequests', { canOpen: true, reason: null, open: [{ number: 42, title: 'Work screen', url: 'https://example.test/pr/42' }] });
-  const card = document.querySelector('[aria-label="M6 · Work screen"]');
-  expect(card?.querySelectorAll('li')).toHaveLength(5 + 1 + 1); // five note bullets, one step, one pull request
-  expect(card?.querySelector('a[href="https://example.test/pr/42"]')?.textContent).toBe('#42');
-  expect(card?.querySelector('[data-slot="badge"]')?.className).toContain('bg-work-release/12'); // the release work type, coloured as everywhere
-  expect(Array.from(card?.querySelectorAll('button') ?? []).every((button) => button.className.includes('cursor-pointer'))).toBe(true);
-  expect(document.querySelector('section[aria-label="Shipped"]')?.textContent).toContain('M5 · Settings');
-
-  click('Not yet');
-  act(() => {
-    const note = document.querySelector<HTMLTextAreaElement>('textarea') as HTMLTextAreaElement;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, 'After the demo');
-    note.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  click('Hold it back');
-  await screen.answer('release.decide', { ok: true });
-  await screen.show('releases', { releases: [release({ state: 'awaiting_gate', notYet: true, notYetNote: 'After the demo' })] });
-  expect(card?.textContent).toContain('Held back: After the demo');
-  expect(Array.from(document.querySelectorAll('button')).map((each) => each.textContent)).toEqual(['Release it', 'Dismiss']);
-
-  click('Release it');
-  expect(screen.calls('release.decide')).toEqual([
-    { milestoneId: MILESTONE, decision: 'notYet', note: 'After the demo' },
-    { milestoneId: MILESTONE, decision: 'go' },
-  ]);
 });

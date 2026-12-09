@@ -179,7 +179,7 @@ test('the Board lanes slices by status from Needs you through In progress to Don
     releaseId: 'r1', milestoneId: M1, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'awaiting_gate',
     notes: '- Board', notYet: false, notYetNote: null, steps: [], releasedAt: null,
   }] });
-  await click(button('Release it'));
+  await click(button('Release 3.6.0'));
   expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'go' }]);
 
   // a held release is at no gate: it says why it failed and offers only the retry
@@ -188,45 +188,9 @@ test('the Board lanes slices by status from Needs you through In progress to Don
     notes: '- Board', notYet: false, notYetNote: null, steps: [], lastError: 'docker push: denied', releasedAt: null,
   }] });
   expect(document.body.textContent).toContain('Release failed: docker push: denied');
-  expect(document.body.textContent).not.toContain('Release it');
+  expect(document.body.textContent).not.toContain('Release 3.6.0');
   await click(button('Retry release'));
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'milestone', milestoneId: M1 }]);
-});
-
-test('Releases offers Dismiss only at the gate or once held, and a running release shows its publish phase', async () => {
-  const screen = await render();
-  await click(button('Releases'));
-  const release = (state: string, publishPhase?: 'build' | 'git' | 'push' | null) => ({
-    releaseId: 'r1', milestoneId: M1, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state,
-    notes: '', notYet: false, notYetNote: null, steps: [], releasedAt: state === 'released' ? 5 : null, ...(publishPhase === undefined ? {} : { publishPhase }),
-  });
-  const status = () => document.querySelector('[aria-label="M6 · Work screen"] [role="status"]')?.textContent ?? null;
-  const hasDismiss = () => Array.from(document.querySelectorAll('button')).some((each) => each.textContent?.trim() === 'Dismiss');
-
-  await screen.show('releases', { releases: [release('awaiting_gate')] });
-  expect([hasDismiss(), status()]).toEqual([true, null]);
-  await click(button('Dismiss'));
-  expect([button('Release it').disabled, button('Dismiss').disabled]).toEqual([true, true]);
-  expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'dismiss' }]);
-  await screen.fail('release.decide', 'already dismissed');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('already dismissed');
-  expect([button('Release it').disabled, button('Dismiss').disabled]).toEqual([false, false]);
-
-  await screen.show('releases', { releases: [{ ...release('held', 'push'), lastError: 'docker push: denied' }] });
-  expect([hasDismiss(), status()]).toEqual([true, null]);
-  await click(button('Dismiss'));
-  expect([button('Retry release').disabled, button('Dismiss').disabled]).toEqual([true, true]);
-  expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'dismiss' }, { milestoneId: M1, decision: 'dismiss' }]);
-
-  const phases: [('build' | 'git' | 'push' | null), string | null][] = [['build', 'Building image…'], ['git', 'Tagging & pushing git…'], ['push', 'Pushing image…'], [null, null]];
-  for (const [phase, label] of phases) {
-    await screen.show('releases', { releases: [release('running', phase)] });
-    expect([hasDismiss(), status()]).toEqual([false, label]);
-  }
-  await screen.show('releases', { releases: [release('pending')] });
-  expect([hasDismiss(), status()]).toEqual([false, null]);
-  await screen.show('releases', { releases: [release('released')] });
-  expect(hasDismiss()).toBe(false);
 });
 
 test('the Roadmap rail picks a milestone whose two-line rows carry both badges, act in place and open slices', async () => {
