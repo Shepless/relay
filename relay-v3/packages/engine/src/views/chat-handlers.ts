@@ -57,11 +57,13 @@ export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQu
       return Promise.resolve(DONE);
     },
     'chat.end': async (input) => {
-      // A chat stopped keeps its queue until the owner writes again; a closed one has none left; a deleted one's runners
-      // end before its rows go, so their process rows go with them.
+      // A chat stopped keeps its queue until the owner writes again; a closed one has none left; a deleted one is refused
+      // before anything stops when it may not go, and its runners end before its rows go, so their process rows go with them.
       const ids = input.how === 'delete' ? input.sessionIds : [input.sessionId];
-      if (input.how === 'delete') writes.halt(ids);
-      else writes.end(input);
+      if (input.how === 'delete') {
+        writes.assertDeletable(ids);
+        writes.halt(ids);
+      } else writes.end(input);
       await Promise.all(ids.map((sessionId) => turns?.stopped(sessionId)));
       if (input.how === 'delete') writes.end(input);
       return DONE;

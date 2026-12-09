@@ -67,6 +67,29 @@ const SET_DRAFT = 'UPDATE sessions SET draft_text = ? WHERE id = ?';
 const AUTO_TITLE = "UPDATE sessions SET title = ? WHERE id = ? AND title = '' AND is_primary_lead = 0";
 const TITLE_CHARS = 120;
 /** Read up to ordinal `?2`, or up to what was last notified: never back, so an old receipt cannot hide a newer reply. */
+/**
+ * Archives chat `?3` at `?2` (keeping the first archive time) or, `?1` false, brings it back; never its `updated_at`, so
+ * a chat brought back takes its old place in the list.
+ */
+const SET_ARCHIVED = 'UPDATE sessions SET archived_at = CASE WHEN ?1 THEN coalesce(archived_at, ?2) ELSE NULL END WHERE id = ?3';
+/**
+ * What keeps each of chats `?` (a JSON array) from being archived or deleted: being the primary Lead chat, being a
+ * worker's or a consult's session, or replying now (the session marked running, or a turn running through `turns_active`).
+ */
+const GUARDS = `SELECT s.id, s.is_primary_lead AS lead, (s.dispatch_id IS NOT NULL OR s.parent_session_id IS NOT NULL) AS worker,
+    (s.state = 'running' OR EXISTS (SELECT 1 FROM turns WHERE session_id = s.id AND state = 'running')) AS running
+  FROM sessions AS s WHERE s.id IN (SELECT value FROM json_each(?))`;
+/** The blobs chats `?` hold (their items' and the mail sent to them), read before they go so the sweep can test each. */
+const HELD_BLOBS = `SELECT b.hash FROM items AS i JOIN item_blobs AS b ON b.item_id = i.id WHERE i.session_id IN (SELECT value FROM json_each(?1))
+  UNION SELECT body_hash FROM agent_mail WHERE recipient_session_id IN (SELECT value FROM json_each(?1)) AND body_hash IS NOT NULL`;
+/** The blobs of chats `?`'s messages still queued, through `turns_active`: read before those turns are dropped. */
+const QUEUED_BLOBS = `SELECT b.hash FROM turns AS t JOIN items AS i ON i.turn_id = t.id JOIN item_blobs AS b ON b.item_id = i.id
+  WHERE t.session_id IN (SELECT value FROM json_each(?)) AND t.state = 'queued'`;
+/**
+ * Chats `?` go; `ON DELETE CASCADE` takes their turns, items (and with them `item_blobs` and, by trigger, `items_fts`)
+ * and the mail sent to them in the same statement.
+ */
+const DELETE_CHATS = 'DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?)) RETURNING id';
 const MARK_READ = `UPDATE sessions SET last_read_ordinal = max(last_read_ordinal, coalesce(?2, last_notify_ordinal)) WHERE id = ?1
   RETURNING last_read_ordinal`;
 
@@ -82,6 +105,25 @@ const REPLIED = `SELECT coalesce(nullif(s.title, ''), s.agent_name) AS title, i.
     AND (i.kind IN ('assistant_message', 'agent_message_chunk')
       OR (i.kind = 'question' AND coalesce(json_extract(i.payload_json, '$.state'), 'open') = 'open'))
   ORDER BY (i.kind = 'question' AND coalesce(json_extract(i.payload_json, '$.state'), 'open') = 'open') DESC, i.ordinal DESC LIMIT 1`;
+interface Guard {
+  readonly id: string;
+  readonly lead: number;
+  readonly worker: number;
+  readonly running: number;
+}
+
+/**
+ * Throws unless every one of chats `sessionIds` may be deleted: never the primary Lead chat, a worker's or consult's
+ * session (its run owns it), or a chat replying now (stop it first). An unknown chat is no obstacle: there is nothing to delete.
+ */
+function assertDeletableChats(conn: Pick<SqlConnection, 'prepare'>, sessionIds: readonly string[]): void {
+  for (const guard of conn.prepare(GUARDS).all(JSON.stringify(sessionIds)) as unknown as Guard[]) {
+    if (guard.lead === 1) throw new Error('The Lead chat cannot be deleted');
+    if (guard.worker === 1) throw new Error(`Chat ${guard.id} belongs to a worker or consult and goes with its run`);
+    if (guard.running === 1) throw new Error(`Chat ${guard.id} is replying; stop it before deleting it`);
+  }
+}
+
 const NOTIFIED = 'UPDATE sessions SET last_notify_ordinal = ?2 WHERE id = ?1 AND last_notify_ordinal < ?2';
 /** How much of a reply a notification carries. */
 const BODY_CHARS = 200;
@@ -198,40 +240,59 @@ export class ChatWrites {
   }
 
   end(input: End): void {
+    if (input.how === 'delete') return this.delete(input.sessionIds);
     // A closed chat drops its queued card answers, so the cards they settled are opened again first (each card is its own write, as when answered).
     if (input.how === 'close') this.queue.reopenQueuedAnswers(input.sessionId);
-    this.conn.transaction(() => {
-      if (input.how === 'delete') {
-        const deleted = this.conn.prepare('DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?)) RETURNING id')
-          .all(JSON.stringify(input.sessionIds)) as { id: string }[];
-        for (const { id } of deleted) this.conn.changed('sessions', id);
-        return;
-      }
+    const dropped = this.conn.transaction(() => {
       const now = this.now();
       // A stopped chat keeps its queue, still editable, taken once the owner writes again; a closed one drops it.
-      this.stopTurns([input.sessionId], now, input.how === 'close');
+      const hashes = this.stopTurns([input.sessionId], now, input.how === 'close');
       if (input.how === 'stop') {
         // Nothing wakes a chat the owner stopped, nor takes its queue, until they write to it again (`WakeScheduler`, `ChatQueue.take`).
         this.setSession(input.sessionId, "state = 'idle', stopped_by_owner = 1", []);
       } else {
         this.setSession(input.sessionId, "state = 'closed', ended_at = coalesce(ended_at, ?)", [now]);
       }
+      return hashes;
     });
+    this.queue.sweepBlobs(dropped);
+  }
+
+  /** Throws unless every one of chats `sessionIds` may be deleted (`assertDeletableChats`). */
+  assertDeletable(sessionIds: readonly string[]): void {
+    assertDeletableChats(this.conn, sessionIds);
+  }
+
+  /**
+   * Deletes chats `sessionIds` and all they hold in one transaction, guarded again inside it (`assertDeletableChats`), then,
+   * once committed, removes the blobs they alone referenced: a blob swept before the commit could be read by a rollback.
+   */
+  private delete(sessionIds: readonly string[]): void {
+    const ids = JSON.stringify(sessionIds);
+    const held = this.conn.transaction(() => {
+      assertDeletableChats(this.conn, sessionIds);
+      const hashes = (this.conn.prepare(HELD_BLOBS).all(ids) as { hash: string }[]).map(({ hash }) => hash);
+      for (const { id } of this.conn.prepare(DELETE_CHATS).all(ids) as { id: string }[]) this.conn.changed('sessions', id);
+      return hashes;
+    });
+    this.queue.sweepBlobs(held);
   }
 
   /**
    * Ends the turns of chats `sessionIds`, about to be deleted, not yet answered, so none is taken.
    */
   halt(sessionIds: readonly string[]): void {
-    this.conn.transaction(() => this.stopTurns(sessionIds, this.now(), true));
+    this.queue.sweepBlobs(this.conn.transaction(() => this.stopTurns(sessionIds, this.now(), true)));
   }
 
   /**
    * Marks the turn in flight of chats `sessionIds` stopped (the runner ends it); with `drop`, messages still queued go
-   * too, items and all: they were never sent, so they never reach the transcript.
+   * too, items and all: they were never sent, so they never reach the transcript. Gives the blobs the dropped messages
+   * held, for the caller to sweep once committed.
    */
-  private stopTurns(sessionIds: readonly string[], now: number, drop: boolean): void {
+  private stopTurns(sessionIds: readonly string[], now: number, drop: boolean): string[] {
     const ids = JSON.stringify(sessionIds);
+    const held = drop ? (this.conn.prepare(QUEUED_BLOBS).all(ids) as { hash: string }[]).map(({ hash }) => hash) : [];
     const dropped = drop
       ? this.conn.prepare(`DELETE FROM turns WHERE session_id IN (SELECT value FROM json_each(?)) AND state = 'queued' RETURNING id`).all(ids) as { id: number }[]
       : [];
@@ -239,15 +300,18 @@ export class ChatWrites {
       WHERE session_id IN (SELECT value FROM json_each(?)) AND state = 'running' RETURNING id`)
       .all(now, ids) as { id: number }[];
     for (const { id } of [...dropped, ...stopped]) this.conn.changed('turns', id);
+    return held;
   }
 
   update(input: Update): void {
     this.conn.transaction(() => {
       switch (input.set) {
         case 'title':
-          return this.setSession(input.sessionId, 'title = ?', [input.title]);
+          return this.retitle(input.sessionId, input.title);
+        case 'archived':
+          return this.archive(input.sessionId, input.archived);
         case 'done':
-          return this.setSession(input.sessionId, input.done ? 'ended_at = coalesce(ended_at, ?)' : 'ended_at = NULL', input.done ? [this.now()] : []);
+          return input.done ? this.setSession(input.sessionId, 'ended_at = coalesce(ended_at, ?)', [this.now()]) : this.setSession(input.sessionId, 'ended_at = NULL', []);
         case 'option': {
           const column = Object.hasOwn(RUN_OPTIONS, input.key) ? RUN_OPTIONS[input.key] : undefined;
           if (column === undefined) throw new Error(`A chat has no option "${input.key}"`);
@@ -322,6 +386,24 @@ export class ChatWrites {
     addModelSwitch(this.conn, input.sessionId, {
       fromRunner: from.runner, fromModel: from.model, toRunner: to.runner, toModel: to.model, reason: input.reason ?? 'you_chose', status: 'pending',
     }, this.now());
+  }
+
+  /** Names chat `sessionId` `title`, trimmed and cut as an automatic title is; a blank one is refused. */
+  private retitle(sessionId: string, title: string): void {
+    const trimmed = title.trim().slice(0, TITLE_CHARS);
+    if (trimmed === '') throw new Error('A chat title cannot be blank');
+    this.setSession(sessionId, 'title = ?', [trimmed]);
+  }
+
+  /** Archives chat `sessionId` or brings it back; the primary Lead chat and a chat replying now are never archived. */
+  private archive(sessionId: string, archived: boolean): void {
+    if (archived) {
+      const guard = this.conn.prepare(GUARDS).get(JSON.stringify([sessionId])) as Guard | undefined;
+      if (guard?.lead === 1) throw new Error('The Lead chat cannot be archived');
+      if (guard?.running === 1) throw new Error('Wait until this chat has finished replying before archiving it');
+    }
+    this.known(sessionId, this.conn.prepare(SET_ARCHIVED).run(archived ? 1 : 0, this.now(), sessionId).changes);
+    this.conn.changed('sessions', sessionId);
   }
 
   /** Marks chat `sessionId` read up to `upTo` (all of it when absent), announcing it only when that moved its cursor. */

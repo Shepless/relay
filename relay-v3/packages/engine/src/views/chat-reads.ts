@@ -42,7 +42,8 @@ const SUMMARY_COLUMNS = `id AS sessionId, coalesce(nullif(title, ''), agent_name
   CASE WHEN is_primary_lead = 1 OR lower(agent_name) = 'lead' THEN 'lead' ELSE agent_name END AS role,
   CASE WHEN state = 'closed' THEN 'closed' WHEN state = 'running' THEN 'running' WHEN state = 'needs_user' THEN 'waiting'
     ELSE 'idle' END AS state,
-  ended_at IS NOT NULL AS done, NULL AS folder, updated_at AS updatedAt, last_notify_ordinal > last_read_ordinal AS unread`;
+  ended_at IS NOT NULL AS done, NULL AS folder, updated_at AS updatedAt, last_notify_ordinal > last_read_ordinal AS unread,
+  archived_at AS archivedAt, is_primary_lead AS isPrimaryLead`;
 
 /** A chat is a session nobody dispatched and no other chat started. */
 const TOP = 'parent_session_id IS NULL AND dispatch_id IS NULL';
@@ -50,10 +51,24 @@ const TOP = 'parent_session_id IS NULL AND dispatch_id IS NULL';
 /**
  * Open chats come newest first through the open-sessions index. With done ones too, chats come newest first through
  * `sessions_top_updated`, named outright: left to choose, SQLite seeks `dispatch_id IS NULL` on `sessions_dispatch`
- * (nearly unique, so it guesses one row) and then sorts every top-level chat.
+ * (nearly unique, so it guesses one row) and then sorts every top-level chat. Open unarchived chats come through
+ * `sessions_top_active`, which holds only them; archived ones, newest archived first, through `sessions_top_archived`.
  */
-const LIST_OPEN = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions`, `ended_at IS NULL AND ${TOP}`, 'updated_at', 'ORDER BY updated_at DESC LIMIT ?');
-const LIST_ALL = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions INDEXED BY sessions_top_updated`, TOP, 'updated_at', 'ORDER BY updated_at DESC LIMIT ?');
+const NEWEST = 'ORDER BY updated_at DESC LIMIT ?';
+const LIST_OPEN = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions`, `ended_at IS NULL AND ${TOP}`, 'updated_at', NEWEST);
+const LIST_ALL = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions INDEXED BY sessions_top_updated`, TOP, 'updated_at', NEWEST);
+const LIST_ACTIVE = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions INDEXED BY sessions_top_active`,
+  `${TOP} AND ended_at IS NULL AND archived_at IS NULL`, 'updated_at', NEWEST);
+const LIST_UNARCHIVED = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions INDEXED BY sessions_top_updated`, `${TOP} AND archived_at IS NULL`, 'updated_at', NEWEST);
+const LIST_ARCHIVED = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions INDEXED BY sessions_top_archived`,
+  `${TOP} AND archived_at IS NOT NULL`, 'archived_at', 'ORDER BY archived_at DESC, updated_at DESC LIMIT ?');
+/** The list query for each `archived` filter, without and with done chats. */
+const LISTS: Readonly<Record<NonNullable<RpcInput<'chat.list'>['archived']>, readonly [open: Paged, withDone: Paged]>> = {
+  active: [LIST_ACTIVE, LIST_UNARCHIVED],
+  // An archive keeps every chat put in it, done or not.
+  only: [LIST_ARCHIVED, LIST_ARCHIVED],
+  all: [LIST_OPEN, LIST_ALL],
+};
 const ONE = `SELECT ${SUMMARY_COLUMNS}, runner_kind AS runner, model_id AS model, effort, draft_text AS draftText FROM sessions WHERE id = ?`;
 
 const ITEM_SELECT = `SELECT ${ITEM_COLUMNS}`;
@@ -135,17 +150,19 @@ export const OWNER_HELD = `hold_code IN (${OWNER_HOLD_CODES.map((code) => `'${co
  * (through the held-slices index). The id says which, so `chat.inbox` dismisses the right one.
  */
 const NEEDS = `SELECT 'chat:' || id AS id, id AS sessionId, NULL AS sliceId, coalesce(nullif(title, ''), agent_name) AS title,
-    updated_at AS at FROM sessions WHERE ended_at IS NULL AND state = 'needs_user'
+    updated_at AS at FROM sessions WHERE ended_at IS NULL AND state = 'needs_user' AND archived_at IS NULL
   UNION ALL
   SELECT 'slice:' || id, NULL, id, title, updated_at FROM slices WHERE ${OWNER_HELD}
   ORDER BY at DESC, id`;
 
-interface SummaryRow extends Omit<ChatSummary, 'done' | 'unread'> {
+interface SummaryRow extends Omit<ChatSummary, 'done' | 'unread' | 'isPrimaryLead'> {
   readonly done: number;
   readonly unread: number;
+  readonly isPrimaryLead: number;
 }
 
-const summary = ({ done, unread, ...row }: SummaryRow): ChatSummary => ({ ...row, done: done === 1, unread: unread === 1 });
+const summary = ({ done, unread, isPrimaryLead, ...row }: SummaryRow): ChatSummary =>
+  ({ ...row, done: done === 1, unread: unread === 1, isPrimaryLead: isPrimaryLead === 1 });
 
 /** Where a transcript page lies: before, after or centred on an ordinal (the newest page without any), and its size. */
 type Cursor = { readonly [K in 'before' | 'after' | 'around' | 'limit']?: RpcInput<'chat.transcript'>[K] | undefined };
@@ -178,13 +195,14 @@ export class ChatReads {
   ) {}
 
   /**
-   * A page of chats, newest first (`before` an update time), the first page with the live agent sessions when any. Chats are not
-   * filed in folders here, so a folder holds none.
+   * A page of chats, newest first (`before` an update time, or an archive time for archived ones), the first page with the live agent
+   * sessions when any. Chats are not filed in folders here, so a folder holds none.
    */
   list(input: RpcInput<'chat.list'>): RpcOutput<'chat.list'> {
     if (input.folder !== undefined) return { chats: [], folders: [], more: false };
     const limit = input.limit ?? PAGE;
-    const rows = page(this.conn, input.includeDone ? LIST_ALL : LIST_OPEN, [], input.before, limit) as unknown as SummaryRow[];
+    const [open, withDone] = LISTS[input.archived ?? 'active'];
+    const rows = page(this.conn, input.includeDone ? withDone : open, [], input.before, limit) as unknown as SummaryRow[];
     const chats = { chats: rows.slice(0, limit).map(summary), folders: [], more: rows.length > limit };
     const running = input.before === undefined ? this.conn.prepare(RUNNING).all(PAGE) as unknown as RunningAgent[] : [];
     return running.length > 0 ? { ...chats, running } : chats;

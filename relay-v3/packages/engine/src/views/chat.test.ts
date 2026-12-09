@@ -39,7 +39,9 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   await session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });
   await session.receive({ type: 'view.sub', subId: 'needs', view: { name: 'needs', projectId: 'p1' } });
 
-  const summary = { sessionId: lead, title: 'Plan the views', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 20, unread: false };
+  const summary = {
+    sessionId: lead, title: 'Plan the views', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 20, unread: false, archivedAt: null, isPrimaryLead: true,
+  };
   expect(patches(sent, 'chats')).toEqual([{ type: 'view.patch', subId: 'chats', rev: 1, view: { name: 'chats', value: { chats: [summary], folders: [], more: false } } }]);
   expect(patches(sent, 'needs')[0]?.view).toEqual({ name: 'needs', value: { needs: [] } });
   expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' }, draftText: '', context: null });
@@ -593,4 +595,76 @@ test('a chat with no title takes the first non-empty line of its first message, 
   const { sessionId: lead } = await rpc(engine, 'chat.open', { kind: 'lead' });
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Plan the views' });
   expect(title(lead)).toBe('');
+});
+
+test('archiving hides a chat from the list and Needs You through the archive indexes, never the Lead chat nor one replying; titles are trimmed', async () => {
+  const engine = migrated();
+  const { conn } = engine;
+  const { sessionId: coder } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
+  const setState = (state: string) => conn.prepare('UPDATE sessions SET state = ? WHERE id = ?').run(state, coder);
+
+  await rpc(engine, 'chat.update', { set: 'title', sessionId: coder, title: `  ${'Fix it '.repeat(30)}  ` });
+  expect((await rpc(engine, 'chat.item', { sessionId: coder })).chat.title).toBe('Fix it '.repeat(30).trim().slice(0, 120));
+  await expect(rpc(engine, 'chat.update', { set: 'title', sessionId: coder, title: '   ' })).rejects.toThrow('cannot be blank');
+
+  await expect(rpc(engine, 'chat.update', { set: 'archived', sessionId: lead, archived: true })).rejects.toThrow('Lead chat cannot be archived');
+  setState('running');
+  await expect(rpc(engine, 'chat.update', { set: 'archived', sessionId: coder, archived: true })).rejects.toThrow('finished replying');
+  setState('needs_user');
+  await rpc(engine, 'chat.update', { set: 'archived', sessionId: coder, archived: true });
+
+  const ids = async (archived?: 'active' | 'only' | 'all') => (await rpc(engine, 'chat.list', archived ? { archived } : {})).chats.map((chat) => chat.sessionId);
+  expect(await ids()).toEqual([lead]);
+  expect(await ids('all')).toEqual([coder, lead]);
+  expect((await rpc(engine, 'chat.list', { archived: 'only' })).chats).toMatchObject([{ sessionId: coder, archivedAt: 42, isPrimaryLead: false }]);
+  expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toEqual([]);
+
+  // Each list seeks only its own rows: the open unarchived ones, or the archived ones newest archived first.
+  const seen: string[] = [];
+  const reads = new ChatReads({ prepare: (sql) => (seen.push(sql), conn.prepare(sql)) }, () => '');
+  for (const archived of ['active', 'only'] as const) {
+    seen.length = 0;
+    reads.list({ archived });
+    const plan = conn.db.prepare(`EXPLAIN QUERY PLAN ${seen[0] ?? ''}`).all(0).map((row) => String(row.detail));
+    // A walk of the partial index (which holds only the rows listed) in order, stopping at the page's limit.
+    expect(plan).toEqual([expect.stringMatching(new RegExp(`^(SCAN|SEARCH) sessions USING INDEX sessions_top_${archived === 'only' ? 'archived' : 'active'}\\b`))]);
+  }
+
+  await rpc(engine, 'chat.update', { set: 'archived', sessionId: coder, archived: false });
+  expect(await ids()).toEqual([coder, lead]); // back in its old place: archiving never touched its update time
+  expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toMatchObject([{ sessionId: coder }]);
+});
+
+test('deleting chats refuses the Lead chat, a worker\'s or consult\'s session and one replying, and otherwise removes every row and the blobs only they held', async () => {
+  const engine = migrated();
+  const { conn, blobs } = engine;
+  const long = (word: string) => `${word} ${'z'.repeat(5000)}`;
+  const open = async (prompt: string) => (await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder', prompt })).sessionId;
+  const queued = await open(long('queued')); // its message still queued: dropped before the chat goes
+  const answered = await open(long('shared'));
+  const keeper = await open(long('shared')); // the same text, so the same blob, kept by this chat
+  conn.prepare("UPDATE turns SET state = 'done' WHERE session_id IN (?, ?)").run(answered, keeper);
+  const mail = blobs.put(long('mail'));
+  conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, body_hash, created_at) VALUES (?, 'report', 'Report', ?, 1)").run(answered, mail.hash);
+  const consult = '00000000-0000-4000-8000-0000000000c1';
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, parent_session_id, state, created_at, updated_at) VALUES (?, 'Reviewer', 'claude', ?, 'idle', 1, 1)").run(consult, keeper);
+  const held = (id: string) => (conn.prepare('SELECT b.hash FROM items AS i JOIN item_blobs AS b ON b.item_id = i.id WHERE i.session_id = ?').get(id) as { hash: string }).hash;
+  const [queuedBlob, sharedBlob] = [held(queued), held(answered)];
+
+  const remove = (...sessionIds: SessionId[]) => rpc(engine, 'chat.end', { how: 'delete', sessionIds });
+  await expect(remove(queued, lead)).rejects.toThrow('Lead chat cannot be deleted');
+  await expect(remove(consult as SessionId)).rejects.toThrow('worker or consult');
+  conn.prepare("UPDATE sessions SET state = 'running' WHERE id = ?").run(answered);
+  await expect(remove(queued, answered)).rejects.toThrow('stop it before deleting');
+  conn.prepare("UPDATE sessions SET state = 'idle' WHERE id = ?").run(answered);
+  expect(conn.prepare('SELECT count(*) AS n FROM turns WHERE session_id = ?').get(queued)).toEqual({ n: 1 }); // a refusal stops nothing
+
+  await remove(queued, answered);
+  const left = (table: string, column: string) =>
+    (conn.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${column} IN (?, ?)`).get(queued, answered) as { n: number }).n;
+  expect([left('sessions', 'id'), left('turns', 'session_id'), left('items', 'session_id'), left('items_fts', 'session_id'), left('agent_mail', 'recipient_session_id')])
+    .toEqual([0, 0, 0, 0, 0]);
+  expect(conn.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(blobs.list().sort()).toEqual([sharedBlob, held(lead)].sort()); // the queued message's and the mail's blobs went; the shared one stays
+  expect(blobs.list()).not.toContain(queuedBlob);
 });

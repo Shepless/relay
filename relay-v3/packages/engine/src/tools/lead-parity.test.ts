@@ -104,6 +104,7 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'release.settings#op=get': 'Reading the project\'s release settings (release_by_itself, merge_pull_requests).',
   'global.subscriptions.registry#refresh': 'ai_tools reads the cached presets and registry; the window can refetch them.',
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
+  'chat.list#archived': 'chat list answers the unarchived chats; browsing the archive is the chat rail\'s.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
   'chat.end#how=delete': 'Deleting chats.',

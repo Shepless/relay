@@ -4,7 +4,7 @@
 // and the chat runner takes them, folds a steer into the turn in flight or ends a turn it interrupted. Each write is one
 // `BEGIN IMMEDIATE` transaction announcing what it changed and the chat itself, so the `chat` stream sends the queue.
 import type { RpcOutput } from '@relay-v3/contract';
-import { ItemPayloads, upsertItemSearch, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { ItemPayloads, sweepOrphanBlobs, upsertItemSearch, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -266,6 +266,11 @@ export class ChatQueue {
     const payload = JSON.stringify({ ...message, source, ...(steered ? { steered: true } : {}) });
     const { limitBytes } = this.conn.prepare(INLINE_LIMIT).get() as { limitBytes: number };
     return { payload, blob: Buffer.byteLength(payload, 'utf8') > limitBytes ? this.blobs.put(payload) : null };
+  }
+
+  /** Removes from `blobs/` those of `hashes` nothing references any more (`sweepOrphanBlobs`): called once their rows' delete has committed. */
+  sweepBlobs(hashes: readonly string[]): void {
+    sweepOrphanBlobs(this.conn, this.blobs, hashes);
   }
 
   /**

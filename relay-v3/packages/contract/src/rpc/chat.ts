@@ -11,6 +11,10 @@ const chatSummary = object({
   updatedAt: timestamp,
   /** True when the chat has news the owner has not read; optional until every reader fills it. */
   unread: optional(boolean()),
+  /** When the owner archived the chat; null while it is not. Optional until every reader fills it. */
+  archivedAt: optional(nullable(timestamp)),
+  /** True for the project's one primary Lead chat, which is never archived or deleted. Optional until every reader fills it. */
+  isPrimaryLead: optional(boolean()),
 });
 
 /**
@@ -133,10 +137,11 @@ const queuedMessage = object({ turnId: count, text: string(), attachments: array
 export const CHAT_PROCEDURES = {
   /**
    * The latest chats, newest first (`before` an update time), and the folders they are filed in; the first page also
-   * says which agent sessions are live (`running`).
+   * says which agent sessions are live (`running`). `archived` picks unarchived chats (`active`, the default), archived
+   * ones only (`only`, newest archived first, `before` an archive time) or both (`all`).
    */
   'chat.list': procedure(
-    object({ folder: optional(name), includeDone: optional(boolean()), ...page }),
+    object({ folder: optional(name), includeDone: optional(boolean()), archived: optional(oneOf(['active', 'only', 'all'])), ...page }),
     object({ chats: array(chatSummary), folders: array(name), more: boolean(), running: optional(array(runningAgent)) }),
   ),
   /** One chat: its summary, picker options, the owner's unsent draft, and how full its context window is when known. */
@@ -228,7 +233,7 @@ export const CHAT_PROCEDURES = {
     done,
   ),
   /**
-   * Changes a chat: its title, done, a picker option, moves it to another AI tool (and model and effort) where it carries
+   * Changes a chat: its title, done, archived (never the primary Lead chat nor one replying), a picker option, moves it to another AI tool (and model and effort) where it carries
    * on, keeps the owner's unsent `draft`, or marks it `read` (up to an item's ordinal, or all of it).
    */
   'chat.update': procedure(
@@ -236,6 +241,7 @@ export const CHAT_PROCEDURES = {
       'set',
       object({ set: literal('title'), sessionId, title: name }),
       object({ set: literal('done'), sessionId, done: boolean() }),
+      object({ set: literal('archived'), sessionId, archived: boolean() }),
       object({ set: literal('option'), sessionId, key: name, value: string() }),
       object({
         set: literal('move'), sessionId, runner, model: optional(name), effort: optional(name),
