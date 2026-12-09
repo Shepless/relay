@@ -292,10 +292,12 @@ function slot<K>(folds: Map<K, Fold>, key: K): Fold {
   return created;
 }
 
-const totalsOf = (sum: Fold): Totals => ({
+const costTotalsOf = (sum: Fold): Omit<Totals, 'activeMs'> => ({
   costUsd: sum.reportedUsd + sum.estimatedUsd, reportedCostUsd: sum.reportedUsd, estimatedCostUsd: sum.estimatedUsd,
-  costSource: sourceOf(sum.reportedUsd, sum.estimatedUsd), activeMs: sum.activeMs,
+  costSource: sourceOf(sum.reportedUsd, sum.estimatedUsd),
 });
+
+const totalsOf = (sum: Fold): Totals => ({ ...costTotalsOf(sum), activeMs: sum.activeMs });
 
 const byCostThen = <T extends { readonly costUsd: number }>(key: (row: T) => string) => (a: T, b: T): number =>
   b.costUsd - a.costUsd || key(a).localeCompare(key(b));
@@ -335,7 +337,7 @@ export function readSpendBreakdown(conn: SqlConnection, window: Window): SpendBr
   for (const group of chat) add('lead_chat', 'lead_chat', group, group.model, { dispatches: 0, turns: group.units });
 
   return {
-    ...totalsOf(all), uncostedTurns,
+    ...costTotalsOf(all), uncostedTurns,
     categories: [...categories].map(([category, sum]): SpendCategoryRow => ({
       category, ...totalsOf(sum), dispatches: sum.dispatches, turns: sum.turns,
       inputTokens: sum.inputTokens, outputTokens: sum.outputTokens, cacheReadTokens: sum.cacheReadTokens, cacheWriteTokens: sum.cacheWriteTokens,

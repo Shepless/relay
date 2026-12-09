@@ -73,6 +73,7 @@ test('readSpendBreakdown() counts every category and splits reported from estima
 
   // Reported: d1 $1, d5's turn $0.5, the chat turn $0.2. Estimated: d2 $0.5, d5's rest $3, d6 $1, d7 and the neon chat turn $3 each.
   expect(rounded([spend], ['costUsd', 'reportedCostUsd', 'estimatedCostUsd', 'costSource', 'uncostedTurns'])).toEqual([[12.2, 1.7, 10.5, 'mixed', 1]]);
+  expect(spend).not.toHaveProperty('activeMs');
   expect(rounded(spend.categories, ['category', 'dispatches', 'turns', 'costUsd', 'reportedCostUsd', 'estimatedCostUsd', 'costSource'])).toEqual([
     ['playbook', 1, 2, 3.5, 0.5, 3, 'mixed'],
     ['lead_chat', 0, 3, 3.2, 0.2, 3, 'mixed'],
