@@ -70,7 +70,7 @@ export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQu
     },
     'chat.update': (input) => Promise.resolve(writes.update(input)).then(() => DONE),
     'chat.queue': (input) => {
-      if (input.op === 'edit') queue.edit(input.sessionId, input.turnId, { text: input.text, attachments: input.attachments });
+      if (input.op === 'edit') queue.edit(input.sessionId, input.turnId, { text: input.text, attachments: input.attachments, mentions: input.mentions });
       else if (input.op === 'remove') queue.remove(input.sessionId, input.turnId);
       else if (input.op === 'steerNow') {
         queue.steerNow(input.sessionId, input.turnId);

@@ -1,4 +1,4 @@
-import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type RpcOutput, type SessionId, type StreamDelta } from '@relay-v3/contract';
+import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type MilestoneId, type RpcOutput, type SessionId, type SliceId, type StreamDelta } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
@@ -472,6 +472,32 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
   await expect(rpc(engine, 'chat.edit', { sessionId, turnId: edited.turnId + 1, text: 'x', attachments: [] })).rejects.toThrow('Only the latest message can be retried or edited');
   const again = await rpc(engine, 'chat.retry', { sessionId, turnId: edited.turnId });
   expect(turn(again.turnId)).toMatchObject({ source: 'retry', supersedes: edited.turnId });
+});
+
+test('mentions are kept beside the message text through send, queue edit and Edit, and give the agent their canonical ids', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const { conn } = engine;
+  const milestone = { kind: 'milestone', milestoneId: '00000000-0000-4000-8003-000000000036' as MilestoneId, code: 'M36', title: 'Chat mentions' } as const;
+  const slice = { kind: 'slice', sliceId: '00000000-0000-4000-8001-000000000007' as SliceId, milestoneId: milestone.milestoneId, code: 'M36/07', title: 'Backend' } as const;
+  const prompt = (turnId: number): string => new ChatQueue(conn, engine.blobs, Date.now).prompt(turnId);
+  const milestoneLine = '- Milestone M36 "Chat mentions" (milestoneId: 00000000-0000-4000-8003-000000000036)';
+  const sliceLine = '- Slice M36/07 "Backend" (sliceId: 00000000-0000-4000-8001-000000000007, milestoneId: 00000000-0000-4000-8003-000000000036)';
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Build @M36/07', mentions: [milestone, slice] });
+  const [queued] = (await rpc(engine, 'chat.queue', { op: 'list', sessionId })).queued;
+  expect(queued).toMatchObject({ text: 'Build @M36/07', mentions: [milestone, slice] });
+  // A queue edit naming no mentions keeps them; the transcript's message carries them and its search text stays the owner's.
+  await rpc(engine, 'chat.queue', { op: 'edit', sessionId, turnId: queued?.turnId ?? 0, text: 'Build @M36/07 now' });
+  expect(prompt(queued?.turnId ?? 0)).toBe(`Build @M36/07 now\n\nReferenced roadmap items:\n${milestoneLine}\n${sliceLine}`);
+  conn.prepare("UPDATE turns SET state = 'done' WHERE session_id = ?").run(sessionId);
+  const [said] = (await rpc(engine, 'chat.transcript', { sessionId })).items ?? [];
+  expect(said).toMatchObject({ kind: 'user_message', text: 'Build @M36/07 now', mentions: [milestone, slice] });
+  expect(conn.prepare('SELECT body FROM items_fts WHERE session_id = ?').all(sessionId)).toEqual([{ body: 'Build @M36/07 now' }]);
+
+  const edited = await rpc(engine, 'chat.edit', { sessionId, turnId: queued?.turnId ?? 0, text: 'Only the milestone', mentions: [milestone] });
+  expect(prompt(edited.turnId)).toBe(`Only the milestone\n\nReferenced roadmap items:\n${milestoneLine}`);
 });
 
 test('a draft is kept quietly until the owner sends, and sent history reads one chat in one indexed query', async () => {

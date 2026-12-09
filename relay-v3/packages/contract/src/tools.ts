@@ -170,6 +170,7 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   },
   { rpc: 'global.server.act', reason: 'Server restart, update, backup and Docker prune are the owner\'s, on their host.' },
   { rpc: 'roadmap.answers', reason: 'The owner\'s own answers to questions: an agent never edits or removes them.' },
+  { rpc: 'roadmap.search', reason: 'The message box\'s `@` picker: Lead reads the roadmap, with every id, through roadmap.' },
   { rpc: 'roadmap.tick', reason: 'The owner\'s tick on a plan\'s task list; the agent building the slice ticks through task_done.' },
   { rpc: 'chat.item', reason: 'One chat\'s header in the window; Lead lists chats with chat list.' },
   { rpc: 'chat.changes', reason: 'A chat\'s own changes are kept or undone by the owner from its copy on the Work screen.' },

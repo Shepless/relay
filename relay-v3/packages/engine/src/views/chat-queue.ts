@@ -8,7 +8,7 @@ import { ItemPayloads, sweepOrphanBlobs, upsertItemSearch, type BlobStore, type 
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { messageOf, payloadOf, type ReadBlob } from './chat-items';
+import { messageOf, payloadOf, type Mention, type ReadBlob } from './chat-items';
 
 type Blobs = BlobStore;
 type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
@@ -185,19 +185,32 @@ function answersWithout(stored: string | null, omit: ReadonlySet<string>): strin
   return kept.length === entries.length ? null : formatAnswers(Object.fromEntries(kept));
 }
 
+/** One mentioned milestone or slice as the agent reads it: its code and title, then its exact ids to pass to Relay's tools. */
+function mentionLine(mention: Mention): string {
+  const named = `${mention.code === null ? '' : `${mention.code} `}"${mention.title}"`;
+  return mention.kind === 'milestone'
+    ? `- Milestone ${named} (milestoneId: ${mention.milestoneId})`
+    : `- Slice ${named} (sliceId: ${mention.sliceId}, milestoneId: ${mention.milestoneId})`;
+}
+
 /**
- * The prompt messages make together: each one's text, and the files attached to it with what was extracted from them;
- * an answer card's answers to the questions in `omit` are left out, and the card with them when nothing else is left.
+ * The prompt messages make together: each one's text, the files attached to it with what was extracted from them, and
+ * the roadmap items it mentions with their canonical ids; an answer card's answers to the questions in `omit` are left
+ * out, and the card with them when nothing else is left.
  */
 function promptOf(rows: readonly Row[], blobs: ReadBlob, omit: ReadonlySet<string> = new Set()): string {
   return rows.flatMap((row) => {
     const stored = raw(blobs, row);
-    const { text, attachments } = messageOf(stored);
+    const { text, attachments, mentions = [] } = messageOf(stored);
     const kept = omit.size === 0 ? null : answersWithout(stored, omit);
-    if (kept === '' && attachments.length === 0) return [];
+    if (kept === '' && attachments.length === 0 && mentions.length === 0) return [];
     const said = kept ?? text;
     const files = attachments.flatMap((path) => [path, ...mediaLines(path)]);
-    return [attachments.length === 0 ? said : `${said === '' ? '' : `${said}\n\n`}Attached files:\n${files.join('\n')}`];
+    const sidecars = [
+      ...(files.length === 0 ? [] : [`Attached files:\n${files.join('\n')}`]),
+      ...(mentions.length === 0 ? [] : [`Referenced roadmap items:\n${mentions.map(mentionLine).join('\n')}`]),
+    ];
+    return [[...(said === '' ? [] : [said]), ...sidecars].join('\n\n')];
   }).join('\n\n');
 }
 
@@ -313,13 +326,17 @@ export class ChatQueue {
   }
 
   /**
-   * Rewrites queued message `turnId` before it is taken; its attachments stay as they were unless new ones are given,
-   * and a steer stays steered.
+   * Rewrites queued message `turnId` before it is taken; its attachments and mentions each stay as they were unless new
+   * ones are given, and a steer stays steered.
    */
-  edit(sessionId: string, turnId: number, { text, attachments }: { text: string; attachments?: readonly string[] | undefined }): void {
+  edit(sessionId: string, turnId: number, edited: { text: string; attachments?: readonly string[] | undefined; mentions?: readonly Mention[] | undefined }): void {
     const row = this.queued(sessionId, turnId);
-    const kept = attachments ?? messageOf(raw(this.readBlob, row)).attachments;
-    const stored = this.store(kept.length === 0 ? { text } : { text, attachments: kept }, row.steer === 1);
+    const was = messageOf(raw(this.readBlob, row));
+    const attachments = edited.attachments ?? was.attachments;
+    const mentions = edited.mentions ?? was.mentions ?? [];
+    const stored = this.store({
+      text: edited.text, ...(attachments.length === 0 ? {} : { attachments }), ...(mentions.length === 0 ? {} : { mentions }),
+    }, row.steer === 1);
     this.conn.transaction(() => this.rewrite(sessionId, turnId, stored));
   }
 

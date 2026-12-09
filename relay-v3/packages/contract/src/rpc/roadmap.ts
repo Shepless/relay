@@ -1,5 +1,15 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { count, done, lifecycleState, milestoneId, name, procedure, sliceHold, sliceId, sliceOrMilestone, timestamp } from './common';
+import { count, done, lifecycleState, limit, milestoneId, name, procedure, sliceHold, sliceId, sliceOrMilestone, timestamp } from './common';
+
+/**
+ * A live milestone or slice named exactly: its id, its code (a milestone's own, a slice's `<milestone code>/<NN>` by its
+ * place in the milestone; null under a milestone without one) and title. What the `@` picker offers and a message keeps.
+ */
+export const mentionCandidate = discriminated(
+  'kind',
+  object({ kind: literal('milestone'), milestoneId, code: nullable(name), title: string() }),
+  object({ kind: literal('slice'), sliceId, milestoneId, code: nullable(name), title: string() }),
+);
 
 /** The roadmap as a plan: milestones, slices, their plans and set-up. */
 export const ROADMAP_PROCEDURES = {
@@ -43,6 +53,11 @@ export const ROADMAP_PROCEDURES = {
       ),
     }),
   ),
+  /**
+   * Live (unarchived) milestones and slices whose code starts with `query` or whose title holds it, code matches first,
+   * then roadmap order; at most `limit` (20 by default and at most) of them. Plans are never read.
+   */
+  'roadmap.search': procedure(object({ query: string(), limit: optional(limit) }), object({ candidates: array(mentionCandidate) })),
   'roadmap.item': procedure(sliceOrMilestone, object({ title: string(), plan: string() })),
   'roadmap.remove': procedure(sliceOrMilestone, done),
   /** Archives a milestone (refused while a slice of it is queued or active or a release of it is open), or brings it back. */

@@ -10,6 +10,7 @@ import { KnowledgeProposals } from '../knowledge/proposals';
 import { checkPacks } from '../knowledge/upkeep';
 import type { Changes, ViewSource } from './hub';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
+import { searchRoadmap } from './roadmap-search';
 
 type Target = RpcInput<'roadmap.item'>;
 /** Where a check run's output is kept; without it a failed check shows the failure its step recorded. */
@@ -79,7 +80,7 @@ function eventDetail({ data, toState }: Pick<EventRow, 'data' | 'toState'>): str
   return parts.length > 0 ? parts.join(' · ') : toState ?? '';
 }
 
-type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.item' | 'roadmap.remove' | 'roadmap.archiveMilestone' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
+type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.search' | 'roadmap.item' | 'roadmap.remove' | 'roadmap.archiveMilestone' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
   | 'efficiency.stepRankings' | 'efficiency.runMeasures' | 'efficiency.report'>;
 
 export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: Blobs): ProjectProcedures {
@@ -92,6 +93,7 @@ export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: 
     return row;
   };
   return {
+    'roadmap.search': (input) => Promise.resolve(searchRoadmap(conn, input)),
     'roadmap.item': (target) => { const { title, plan } = item(target); return Promise.resolve({ title, plan }); },
     'roadmap.remove': (target) => {
       const { revision } = item(target);

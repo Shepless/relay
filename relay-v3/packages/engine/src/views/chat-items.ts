@@ -43,11 +43,14 @@ type Fields = ChatItem extends infer I ? (I extends ChatItem ? Omit<I, Base> : n
 const REASONS = ['rate_limit', 'you_chose', 'compacted'] as const;
 const ROADMAP_OPS = ['created', 'edited', 'removed'] as const;
 const named = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
+const id = <K extends 'milestone' | 'slice'>(kind: K, value: unknown): value is Id<K> => typeof value === 'string' && isId(kind, value);
+
+/** A milestone or slice the owner `@`-named in a message, as `roadmap.search` offered it. */
+export type Mention = RpcOutput<'roadmap.search'>['candidates'][number];
 
 /** A turn's roadmap changes, each kept only when it names a real id and op, so a stored payload never breaks the contract. */
 function roadmapChanges(p: Payload): Fields {
   const opOf = (change: Payload) => ROADMAP_OPS.find((op) => op === change.op);
-  const id = <K extends 'milestone' | 'slice'>(kind: K, value: unknown): value is Id<K> => typeof value === 'string' && isId(kind, value);
   const milestones = records(p.milestones).flatMap((m) => {
     const op = opOf(m);
     return op && id('milestone', m.milestoneId) ? [{ milestoneId: m.milestoneId, op, code: named(m.code), title: text(m.title) }] : [];
@@ -118,11 +121,27 @@ export function markSwitched(conn: Pick<SqlConnection, 'prepare' | 'changed'>, s
 
 const message = (kind: 'assistant_message' | 'reasoning') => (p: Payload): Fields => ({ kind, text: text(p.text) });
 
-/** What a message payload says: its text and the files attached to it. */
-const messageFields = (p: Payload): { text: string; attachments: string[] } => ({
-  text: text(p.text),
-  attachments: Array.isArray(p.attachments) ? p.attachments.filter((path): path is string => typeof path === 'string' && path !== '') : [],
-});
+/** The mentions a message payload keeps, each only when it names real ids, so a stored payload never breaks the contract. */
+function mentionsOf(value: unknown): Mention[] {
+  return records(value).flatMap((m): Mention[] => {
+    const [code, title] = [named(m.code), text(m.title)];
+    if (m.kind === 'milestone' && id('milestone', m.milestoneId)) return [{ kind: 'milestone', milestoneId: m.milestoneId, code, title }];
+    if (m.kind === 'slice' && id('slice', m.sliceId) && id('milestone', m.milestoneId)) {
+      return [{ kind: 'slice', sliceId: m.sliceId, milestoneId: m.milestoneId, code, title }];
+    }
+    return [];
+  });
+}
+
+/** What a message payload says: its text, the files attached to it and the roadmap items it mentions (absent when none). */
+const messageFields = (p: Payload): { text: string; attachments: string[]; mentions?: Mention[] } => {
+  const mentions = mentionsOf(p.mentions);
+  return {
+    text: text(p.text),
+    attachments: Array.isArray(p.attachments) ? p.attachments.filter((path): path is string => typeof path === 'string' && path !== '') : [],
+    ...(mentions.length > 0 ? { mentions } : {}),
+  };
+};
 
 /** A payload as stored (inline JSON, or null for none), as an object: empty when it is none or not one. */
 export function payloadOf(raw: string | null): Payload {
@@ -130,8 +149,8 @@ export function payloadOf(raw: string | null): Payload {
   return typeof parsed === 'object' && parsed !== null ? parsed as Payload : {};
 }
 
-/** The text and attachments of a `user_message` payload as stored (inline JSON, or null for none). */
-export function messageOf(raw: string | null): { text: string; attachments: string[] } {
+/** The text, attachments and mentions of a `user_message` payload as stored (inline JSON, or null for none). */
+export function messageOf(raw: string | null): ReturnType<typeof messageFields> {
   return messageFields(payloadOf(raw));
 }
 

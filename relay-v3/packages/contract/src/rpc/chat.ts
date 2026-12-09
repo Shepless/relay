@@ -1,5 +1,6 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string } from '../schema';
 import { count, done, fileChange, limit, milestoneId, name, page, procedure, runner, sessionId, sliceId, timestamp } from './common';
+import { mentionCandidate } from './roadmap';
 
 const chatSummary = object({
   sessionId,
@@ -53,7 +54,11 @@ const roadmapSliceChange = object({ sliceId, milestoneId, op: roadmapOp, title: 
 const chatItem = discriminated(
   'kind',
   /** `steered`: sent as a steer or promoted with Steer Now; absent on every other message. */
-  object({ kind: literal('user_message'), ...itemBase, text, source: oneOf(['owner', 'system']), attachments: array(name), steered: optional(boolean()) }),
+  /** `mentions`: the roadmap items the owner `@`-named, absent when none. */
+  object({
+    kind: literal('user_message'), ...itemBase, text, source: oneOf(['owner', 'system']), attachments: array(name),
+    mentions: optional(array(mentionCandidate)), steered: optional(boolean()),
+  }),
   object({ kind: literal('assistant_message'), ...itemBase, text }),
   object({ kind: literal('reasoning'), ...itemBase, text }),
   /**
@@ -126,12 +131,17 @@ const need = object({ id: name, sessionId: nullable(sessionId), sliceId: nullabl
 
 /** Files attached to a message, by their uploaded path. */
 const attachments = optional(array(name));
+/**
+ * The milestones and slices the owner `@`-named in a message, kept beside its text (never in it) so the agent is given
+ * their exact ids.
+ */
+const mentions = optional(array(mentionCandidate));
 
 /**
  * An owner message waiting while the chat's agent replies: kept in `project.db`, out of the transcript's `items` until
  * it is taken. `steer` ones are taken first; the rest are taken together, in order, as one next turn.
  */
-const queuedMessage = object({ turnId: count, text: string(), attachments: array(name), at: timestamp, steer: boolean() });
+const queuedMessage = object({ turnId: count, text: string(), attachments: array(name), mentions, at: timestamp, steer: boolean() });
 
 /** Chats: Lead and agent sessions, their transcripts, the owner's inbox of needs, and files read from a chat. */
 export const CHAT_PROCEDURES = {
@@ -217,9 +227,9 @@ export const CHAT_PROCEDURES = {
   'chat.send': procedure(
     discriminated(
       'kind',
-      object({ kind: literal('message'), sessionId, text: string(), attachments }),
+      object({ kind: literal('message'), sessionId, text: string(), attachments, mentions }),
       object({ kind: literal('answer'), sessionId, answers: record(string()) }),
-      object({ kind: literal('steer'), sessionId, text: string(), attachments }),
+      object({ kind: literal('steer'), sessionId, text: string(), attachments, mentions }),
     ),
     done,
   ),
@@ -260,7 +270,7 @@ export const CHAT_PROCEDURES = {
     discriminated(
       'op',
       object({ op: literal('list'), sessionId }),
-      object({ op: literal('edit'), sessionId, turnId: count, text: string(), attachments }),
+      object({ op: literal('edit'), sessionId, turnId: count, text: string(), attachments, mentions }),
       object({ op: literal('remove'), sessionId, turnId: count }),
       object({ op: literal('steerNow'), sessionId, turnId: count }),
     ),
@@ -281,5 +291,5 @@ export const CHAT_PROCEDURES = {
   /** Runs the latest owner turn again as a new turn; the old reply stays, marked retried. */
   'chat.retry': procedure(object({ sessionId, turnId: count }), object({ turnId: count })),
   /** Replaces the latest owner message with edited text and runs it as a new turn; the old one stays, marked edited. */
-  'chat.edit': procedure(object({ sessionId, turnId: count, text: string(), attachments }), object({ turnId: count })),
+  'chat.edit': procedure(object({ sessionId, turnId: count, text: string(), attachments, mentions }), object({ turnId: count })),
 } as const;

@@ -15,14 +15,16 @@ type Update = RpcInput<'chat.update'>;
 type Move = Extract<Update, { set: 'move' }>;
 type Retry = RpcInput<'chat.retry'>;
 type Edit = RpcInput<'chat.edit'>;
-/** Messages taken together as one turn (payloads as stored), as one message: their texts, attachments and answers, in order. */
+/** Messages taken together as one turn (payloads as stored), as one message: their texts, attachments, mentions and answers, in order. */
 function asOne(stored: readonly (string | null)[]): Record<string, unknown> {
   const messages = stored.map((raw) => ({ ...messageOf(raw), answers: payloadOf(raw).answers }));
   const attachments = messages.flatMap((m) => m.attachments);
+  const mentions = messages.flatMap((m) => m.mentions ?? []);
   const answers = Object.assign({}, ...messages.map((m) => (typeof m.answers === 'object' && m.answers !== null ? m.answers : {}))) as Record<string, unknown>;
   return {
     text: messages.map((m) => m.text).filter((text) => text !== '').join('\n\n'),
     ...(attachments.length > 0 ? { attachments } : {}),
+    ...(mentions.length > 0 ? { mentions } : {}),
     ...(Object.keys(answers).length > 0 ? { answers } : {}),
   };
 }
@@ -230,7 +232,7 @@ export class ChatWrites {
       this.queue.settle(input.sessionId, input.answers, itemId);
       return;
     }
-    const stored = this.queue.store({ text: input.text, attachments: input.attachments }, input.kind === 'steer');
+    const stored = this.queue.store({ text: input.text, attachments: input.attachments, mentions: input.mentions }, input.kind === 'steer');
     const title = input.text.split('\n').map((line) => line.trim()).find((line) => line !== '')?.slice(0, TITLE_CHARS);
     this.conn.transaction(() => {
       this.append(input.sessionId, stored, input.kind === 'steer');
@@ -344,8 +346,8 @@ export class ChatWrites {
   }
 
   /** Runs the owner's edited latest message as a new turn; the old message and its reply stay, marked edited. */
-  edit({ sessionId, turnId, text, attachments }: Edit): { turnId: number } {
-    const stored = this.queue.store({ text, attachments });
+  edit({ sessionId, turnId, text, attachments, mentions }: Edit): { turnId: number } {
+    const stored = this.queue.store({ text, attachments, mentions });
     return this.conn.transaction(() => this.replace(sessionId, turnId, 'edited', stored));
   }
 
