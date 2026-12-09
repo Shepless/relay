@@ -429,7 +429,7 @@ async function sandboxedTurn(sandbox: () => SandboxHostState | null, sandboxed: 
   const session = await AcpSession.start({
     conn: dispatchProject(), blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), dialect: dialectFor('claude'),
     spawn: (...args: unknown[]) => { spawned.push(args); return sandboxed === undefined ? runner.child : { ...runner.child, sandboxed }; },
-    route: { runner: 'claude', model: 'opus' }, agentName: 'Reviewer', looksOnly, sandbox,
+    route: { runner: 'claude', model: 'opus' }, agentName: 'Reviewer', looksOnly, sandbox, agentFiles: { copyIn: () => false, replace: () => false },
     caller: { role: 'worker', readOnly: looksOnly, sessionId: 'r', dispatchId: DISPATCH }, cwd: over.cwd ?? '/wt/1', command: ['claude-acp'],
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:4321', mcpCommand: ['relay-mcp'] },
     ...(over.runtimeRoot ? { runtimeRoot: over.runtimeRoot } : {}),
@@ -486,10 +486,12 @@ test.runIf(typeof process.getgid === 'function')('Option B: a builder in a workt
   const runtimeRoot = join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'shared');
   const inWork = await sandboxedTurn(() => fullHost, false, { looksOnly: false, cwd: `${AGENT_WORK_ROOT}/p/build/1`, runtimeRoot });
   const [, , , env, , plan] = inWork.spawned[0] as [string, string[], string, Record<string, string>, unknown, SandboxPlan];
-  expect(plan).toEqual({ helper: '/usr/local/bin/relay-sandbox', config: null, optionB: true });
+  expect(plan).toEqual({ helper: '/usr/local/bin/relay-sandbox', config: null, optionB: true, agentGid: process.getgid!() });
   expect(env.HOME).toBe(AGENT_HOME);
-  expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
-  expect(inWork.mcpEnv).toEqual(expect.arrayContaining([{ name: TOOL_TOKEN_SHARED_VAR, value: '1' }]));
+  // Claude gets a session config it can write, copied in as relay-agent (`agentFiles`)
+  expect(dirname(env.CLAUDE_CONFIG_DIR!)).toBe(dirname(env.TMPDIR!));
+  // the bridge trusts a shared token file only when owned by the engine's own UID
+  expect(inWork.mcpEnv).toEqual(expect.arrayContaining([{ name: TOOL_TOKEN_SHARED_VAR, value: String(process.getuid!()) }]));
 
   const elsewhere = await sandboxedTurn(() => fullHost, false, { looksOnly: false, cwd: '/home/relay/project' });
   expect(elsewhere.spawned[0]?.[5]).toBeNull();
@@ -497,4 +499,10 @@ test.runIf(typeof process.getgid === 'function')('Option B: a builder in a workt
   // not opted in: Relay's own UID, whatever the folder
   const notOptedIn = await sandboxedTurn(() => ({ ...fullHost, optionB: false }), false, { looksOnly: false, cwd: `${AGENT_WORK_ROOT}/p/build/1` });
   expect(notOptedIn.spawned[0]?.[5]).toBeNull();
+  // relay-agent's group unknown: no Option B at all, so no handed-over folder, no agent HOME, no shared token
+  const noGid = await sandboxedTurn(() => ({ ...fullHost, agentGid: null }), false, { looksOnly: false, cwd: `${AGENT_WORK_ROOT}/p/build/1` });
+  const [, , , noGidEnv, , noGidPlan] = noGid.spawned[0] as [string, string[], string, Record<string, string>, unknown, SandboxPlan | null];
+  expect(noGidPlan).toBeNull();
+  expect(noGidEnv.HOME).not.toBe(AGENT_HOME);
+  expect((noGid.mcpEnv as { name: string }[]).map(({ name }) => name)).not.toContain(TOOL_TOKEN_SHARED_VAR);
 });

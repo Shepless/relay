@@ -8,7 +8,7 @@
 //     claude/                       CLAUDE_CONFIG_DIR (Claude only): its mutable `.claude.json`, its sign-in
 //                                   (`.credentials.json`) and its `settings.json` / `CLAUDE.md` copied in, never linked;
 //                                   only its transcripts (`projects/`) are linked from the real root
-//     tool-token                    0600: the session's ToolServer token, read once and unlinked by relay-mcp
+//     tool-token-<random>           0600: the session's ToolServer token, read once and unlinked by relay-mcp
 //
 // Nothing the runner can write reaches the real root except its transcripts (`projects/`, the one narrow writable
 // subfolder it keeps there, for resume) and a refreshed sign-in, which the engine itself copies back on disposal
@@ -17,20 +17,27 @@
 // write through it into the real root (hook or settings poisoning, a look-only to builder escalation).
 //
 // Option B (runners as `relay-agent`, `launch.ts`): the session folder is handed over through the shared group
-// (`handoff`: folders 2770 and files 0640, group `relay-agent`, under a root both UIDs reach, `RELAY_RUNTIME_DIR` or
-// `AGENT_WORK_ROOT/.runtime`), and Claude keeps its own sign-in in `relay-agent`'s home rather than a copy here, which
-// the engine's UID could not read. relay-mcp then trusts a 0640 token file of its own group (`RELAY_TOOL_TOKEN_SHARED`).
+// (`handoff`, group `relay-agent`, under a root both UIDs reach, `RELAY_RUNTIME_DIR` or `AGENT_WORK_ROOT/.runtime`):
+// the root and the session folder are 2710 (the group may pass through but never list them, so no runner can find a
+// sibling session's folder or token file), what the runner writes in (tmp/, cache/, claude/) is 2770, and the token
+// file 0640 under an unguessable name. relay-mcp then trusts a 0640 token file only of its own group and owned by the
+// engine's UID it is told (`RELAY_TOOL_TOKEN_SHARED=<uid>`). Claude still gets a session `CLAUDE_CONFIG_DIR`, a writable
+// copy of `relay-agent`'s own sign-in, state and settings made as `relay-agent` (`agentFiles`: the engine's UID cannot
+// read that home), and a refreshed sign-in goes back the same way; Landlock keeps `relay-agent`'s real roots read-only.
 //
 // Besides its own folder, a session may write only a provider's narrow runtime paths (`PROVIDER_RUNTIME_PATHS`), each
 // granted only when it already exists: the rest of every provider root (`PROVIDER_ROOTS`) stays read-only under Landlock.
 import { randomBytes } from 'node:crypto';
 import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, constants, type Stats } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 /** The variable relay-mcp finds the session's token file in. */
 export const TOOL_TOKEN_FILE_VAR = 'RELAY_TOOL_TOKEN_FILE';
-/** Set (to `1`) for a relay-mcp that runs as another UID than the engine (Option B): it trusts a 0640 file of its group. */
+/**
+ * Set to the engine's UID for a relay-mcp that runs as another UID (Option B): it then trusts a 0640 file of its own
+ * group owned by exactly that UID.
+ */
 export const TOOL_TOKEN_SHARED_VAR = 'RELAY_TOOL_TOKEN_SHARED';
 
 /** Each provider's roots under the home (or `CLAUDE_CONFIG_DIR`): read-only to its runner, where they exist. */
@@ -73,7 +80,18 @@ export interface ProviderRuntimeOptions {
    * Option B: the runner runs as another UID of group `gid`. The session folder is handed over (folders 2770, files
    * 0640, group `gid`), and Claude keeps its own config in its home: no `CLAUDE_CONFIG_DIR` copy is made.
    */
-  readonly handoff?: { readonly gid: number };
+  readonly handoff?: { readonly gid: number; readonly agentFiles?: AgentFiles };
+}
+
+/**
+ * File moves made as the runner's own user (Option B: `relay-agent`, through sudo, `launch.ts` `agentFileOps`), for its
+ * home the engine's UID cannot read or write.
+ */
+export interface AgentFiles {
+  /** Copies `source` (the runner's own) to the new file `dest` in a handed-over folder, mode 0660; false when it cannot. */
+  copyIn(source: string, dest: string): boolean;
+  /** Replaces the runner's own `dest` atomically with the bytes of the engine's `staged` (mode 0600); false on failure. */
+  replace(staged: string, dest: string): boolean;
 }
 
 export interface ProviderRuntime {
@@ -102,18 +120,18 @@ export function defaultRuntimeRoot(env: NodeJS.ProcessEnv = process.env): string
 }
 
 /**
- * `root`, made 0700 when missing (2770 of group `handoff.gid` under Option B); refused when it is a symlink, another
- * user's folder, or open to others (to its group too, unless handed over).
+ * `root`, made 0700 when missing (2710 of group `handoff.gid` under Option B); refused when it is a symlink, another
+ * user's folder, or open to others (or readable or writable by its group: under Option B it may only pass through).
  */
 function ensureRoot(root: string, handoff: ProviderRuntimeOptions['handoff']): void {
-  const existed = existsSync(root);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const stat = lstatSync(root);
   if (!stat.isDirectory()) throw new Error(`runtime root ${root} is not a folder`);
   const uid = process.getuid?.();
   if (uid !== undefined && stat.uid !== uid) throw new Error(`runtime root ${root} belongs to another user`);
-  if (handoff && !existed) handOver(root, handoff, 0o2770);
-  const open = handoff ? 0o007 : 0o077;
+  // passable but never listable by the group: no runner can find another session's folder in it
+  if (handoff) handOver(root, handoff, 0o2710);
+  const open = handoff ? 0o067 : 0o077;
   const mode = lstatSync(root).mode;
   if ((mode & open) !== 0) throw new Error(`runtime root ${root} is open to other users (mode ${(mode & 0o777).toString(8)})`);
 }
@@ -218,6 +236,36 @@ function provisionClaude(dir: string, root: string, state: string): { readWrite:
 }
 
 /**
+ * Option B's `CLAUDE_CONFIG_DIR` in `dir`: `relay-agent`'s own state, sign-in and settings copied in as `relay-agent`
+ * (`files.copyIn`, mode 0660 so the engine, of its group, can read them back), transcripts kept in the session (resume
+ * starts anew), and `syncBack` replacing its real sign-in with a refreshed one (a JSON object), as `relay-agent` again.
+ */
+function provisionAgentClaude(dir: string, root: string, state: string, handoff: NonNullable<ProviderRuntimeOptions['handoff']>): { syncBack: () => void } {
+  makeDir(dir, handoff);
+  const files = handoff.agentFiles;
+  if (!files) return { syncBack: () => undefined };
+  files.copyIn(state, join(dir, '.claude.json'));
+  for (const name of CLAUDE_COPIED) files.copyIn(join(root, name), join(dir, name));
+  const copy = join(dir, CLAUDE_SYNCED);
+  const original = readOrNull(copy);
+  const syncBack = (): void => {
+    if (original === null) return;
+    const now = lstatSync(copy, { throwIfNoEntry: false })?.isFile() ? readOrNull(copy) : null;
+    if (now === null || now.equals(original) || !isJsonObject(now)) return;
+    // the checked bytes, never the runner's file itself, go back: staged by the engine where relay-agent may read them
+    const staged = join(dirname(dir), `.sync-${randomBytes(6).toString('hex')}`);
+    try {
+      writeFileSync(staged, now, { mode: 0o600, flag: 'wx' });
+      handOver(staged, handoff, 0o640);
+      files.replace(staged, join(root, CLAUDE_SYNCED));
+    } finally {
+      rmSync(staged, { force: true });
+    }
+  };
+  return { syncBack };
+}
+
+/**
  * Makes session `sessionId`'s runtime folder under `root`. Throws when it cannot be made safely; whatever was made is
  * removed first.
  */
@@ -243,7 +291,7 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
     }
   };
   try {
-    handOver(dir, handoff, 0o2770);
+    handOver(dir, handoff, 0o2710);
     const tmp = join(dir, 'tmp');
     const cache = join(dir, 'cache');
     const npmCache = join(cache, 'npm');
@@ -253,7 +301,13 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
     const paths = providerPaths(providerKey, home);
     const readOnly: string[] = [];
     const readWrite: string[] = [dir];
-    if (providerKey === 'claude' && !handoff) {
+    if (providerKey === 'claude' && handoff) {
+      // the runner's own config: its launch's CLAUDE_CONFIG_DIR, else its home's, never the engine's
+      const { root: claudeRoot, state } = claudeRoots(launchEnv, {}, home);
+      const config = join(dir, 'claude');
+      syncBack = provisionAgentClaude(config, claudeRoot, state, handoff).syncBack;
+      env.CLAUDE_CONFIG_DIR = config;
+    } else if (providerKey === 'claude') {
       const { root: claudeRoot, state } = claudeRoots(launchEnv, hostEnv, home);
       const config = join(dir, 'claude');
       const claude = provisionClaude(config, claudeRoot, state);
@@ -263,15 +317,18 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
       env.CLAUDE_CONFIG_DIR = config;
     }
     const granted = { readOnly: [...new Set([...readOnly, ...paths.readOnly])], readWrite: [...readWrite, ...paths.readWrite] };
-    const tokenFile = join(dir, 'tool-token');
+    let tokenFile: string | null = null;
     return {
       dir, env, ...granted, dispose,
       writeToolToken(token: string): string {
-        // a fresh file each time: one left unread by an earlier bridge is replaced, never written through
-        rmSync(tokenFile, { force: true });
-        writeFileSync(tokenFile, token, { mode: 0o600, flag: 'wx' });
-        handOver(tokenFile, handoff, 0o640);
-        return tokenFile;
+        // a fresh file each time, under a new unguessable name (under Option B the folder is unlistable to the
+        // runners' group, so only the bridge told the name finds it): one left unread by an earlier bridge is removed
+        if (tokenFile !== null) rmSync(tokenFile, { force: true });
+        const file = join(dir, `tool-token-${randomBytes(16).toString('hex')}`);
+        tokenFile = file;
+        writeFileSync(file, token, { mode: 0o600, flag: 'wx' });
+        handOver(file, handoff, 0o640);
+        return file;
       },
     };
   } catch (error) {
@@ -287,32 +344,39 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
  * by hand or in a test). Null when there is no usable token.
  *
  * What this does and does not protect: the token is never in `/proc/<pid>/environ` (Gate 2), and it is on disk only
- * between the engine writing it and the bridge starting. Within that window any process of the same UID may still
- * read the file (the session folder is 0700, so no other user can). A runner that restarts its bridge mid-session
- * finds no token and its relay tools fail until the session is started again; the engine re-grants the file only
- * before the requests it knows start a bridge (`session/new`, `session/load`).
+ * between the engine writing it and the bridge starting. Within that window a process of the engine's UID may still
+ * read it (the session folder is 0700, so no other user can). Under Option B every runner is `relay-agent`: the root
+ * and session folders are 2710 (the group cannot list them) and the file's name is random, so a sibling session's
+ * runner cannot find it, and a bridge trusts only a 0640 file owned by the engine's UID it is given. A runner that
+ * restarts its bridge mid-session finds no token and its relay tools fail until the session is started again; the
+ * engine re-grants the file only before the requests it knows start a bridge (`session/new`, `session/load`).
  */
 export function readToolToken(env: NodeJS.ProcessEnv): string | null {
   const file = env[TOOL_TOKEN_FILE_VAR];
-  if (file !== undefined && file !== '') return readTokenFileOnce(file, env[TOOL_TOKEN_SHARED_VAR] === '1');
+  if (file !== undefined && file !== '') return readTokenFileOnce(file, sharedOwner(env[TOOL_TOKEN_SHARED_VAR]));
   if (env.RELAY_MCP_STANDALONE === '1' && env.RELAY_TOOL_TOKEN) return env.RELAY_TOOL_TOKEN;
   return null;
 }
 
+/** The engine UID a shared (Option B) token file must be owned by, or null when the file is not shared (or unparsable). */
+function sharedOwner(value: string | undefined): number | null {
+  return value !== undefined && /^\d+$/.test(value) ? Number(value) : null;
+}
+
 /**
- * Whether an open token file is one to trust: a small regular file, private to and owned by this process's user; or,
- * when `shared` (Option B: the engine runs as another UID), exactly 0640 and of this process's own group.
+ * Whether an open token file is one to trust: a small regular file with one link, private to and owned by this
+ * process's user; or, when shared (Option B: `owner` is the engine's UID), exactly 0640, owned by `owner` and of this
+ * process's own group. Nothing else of the group (a file another runner left, a link to one) is ever trusted.
  */
-function isTrustedTokenFile(stat: Stats, shared: boolean): boolean {
-  if (!stat.isFile() || stat.size > 4096) return false;
-  const handedOver = shared && (stat.mode & 0o777) === 0o640;
+function isTrustedTokenFile(stat: Stats, owner: number | null): boolean {
+  if (!stat.isFile() || stat.size > 4096 || stat.nlink !== 1) return false;
   const uid = process.getuid?.();
-  if (uid === undefined || stat.uid === uid) return (stat.mode & 0o077) === 0 || handedOver;
-  return handedOver && stat.gid === process.getgid?.();
+  if (owner !== null && stat.uid === owner && (stat.mode & 0o777) === 0o640) return stat.uid === uid || stat.gid === process.getgid?.();
+  return (uid === undefined || stat.uid === uid) && (stat.mode & 0o077) === 0;
 }
 
 /** The token in `file`, which is then unlinked; null (and the file left alone) when it is not one to trust. */
-function readTokenFileOnce(file: string, shared: boolean): string | null {
+function readTokenFileOnce(file: string, shared: number | null): string | null {
   let fd: number;
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);

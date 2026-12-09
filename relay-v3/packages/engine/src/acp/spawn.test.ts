@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, vi } from 'vitest';
-import { readOnlyConfig, type SandboxPlan } from '../sandbox/launch';
+import { killCommand, readOnlyConfig, type SandboxPlan } from '../sandbox/launch';
 import { locateSandbox, processIdentity, type ProcessIdentity } from '../sandbox/relay-sandbox';
-import { signalRunnerGroup, spawnRunner } from './spawn';
+import { groupKiller, groupMembers, signalProcessGroup, signalRunnerGroup, spawnRunner } from './spawn';
 
 const V3_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const LINUX = process.platform === 'linux';
@@ -88,13 +88,13 @@ test.runIf(LINUX)('a group whose leader\'s pid was reused (another start time) i
     const live = processIdentity(sleeper.pid!)!;
     const kill = vi.fn(async () => 'signalled' as const);
     const stale: ProcessIdentity = { ...live, starttime: String(Number(live.starttime) - 1) };
-    expect(signalRunnerGroup(stale, 'SIGTERM', '/helper', kill)).toBe(false);
-    expect(signalRunnerGroup({ ...live, pgid: live.pgid + 1 }, 'SIGTERM', '/helper', kill)).toBe(false);
+    expect(signalRunnerGroup(stale, 'SIGTERM', kill)).toBe(false);
+    expect(signalRunnerGroup({ ...live, pgid: live.pgid + 1 }, 'SIGTERM', kill)).toBe(false);
     expect(kill).not.toHaveBeenCalled();
     expect(processIdentity(sleeper.pid!)).not.toBeNull();
     // the live leader with its own start time goes through `relay-sandbox kill`
-    expect(signalRunnerGroup(live, 'SIGTERM', '/helper', kill)).toBe(true);
-    expect(kill).toHaveBeenCalledWith('/helper', live, 'SIGTERM');
+    expect(signalRunnerGroup(live, 'SIGTERM', kill)).toBe(true);
+    expect(kill).toHaveBeenCalledWith(live, 'SIGTERM');
   } finally {
     sleeper.kill('SIGKILL');
   }
@@ -108,10 +108,87 @@ test.runIf(LINUX)('once the leader has gone, only its group is signalled: a stra
   await new Promise((resolve) => leader.once('exit', resolve));
   const stray = Number(readFileSync(join(marker, 'stray'), 'utf8'));
   expect(processIdentity(stray)?.pgid).toBe(identity.pgid);
-  const kill = vi.fn(async () => 'signalled' as const);
-  expect(signalRunnerGroup(identity, 'SIGKILL', '/helper', kill)).toBe(true);
-  expect(kill).not.toHaveBeenCalled();
+  // with no helper, the group itself is signalled once its surviving members are shown to be the leader's
+  expect(signalRunnerGroup(identity, 'SIGKILL', null)).toBe(true);
   await vi.waitFor(() => expect(goneOrZombie(stray)).toBe(true));
+});
+
+test.runIf(LINUX)('once the leader has gone, a helper signals through a surviving member\'s identity, rechecked by it', async () => {
+  const marker = mkdtempSync(join(tmpdir(), 'relay-group-'));
+  const leader = spawn('sh', ['-c', `sleep 30 & echo $! > ${join(marker, 'stray')}`], { detached: true, stdio: 'ignore' });
+  const identity = processIdentity(leader.pid!)!;
+  await new Promise((resolve) => leader.once('exit', resolve));
+  const stray = Number(readFileSync(join(marker, 'stray'), 'utf8'));
+  try {
+    const kill = vi.fn(async () => 'signalled' as const);
+    expect(signalRunnerGroup(identity, 'SIGKILL', kill)).toBe(true);
+    expect(kill).toHaveBeenCalledWith(processIdentity(stray), 'SIGKILL');
+  } finally {
+    process.kill(stray, 'SIGKILL');
+  }
+});
+
+test('once the leader has gone, an empty group or one with a member older than the leader is never signalled', () => {
+  const identity: ProcessIdentity = { pid: 2 ** 22 + 7, pgid: 2 ** 22 + 7, starttime: '1000' };
+  const kill = vi.fn(async () => 'signalled' as const);
+  expect(signalRunnerGroup(identity, 'SIGKILL', kill, () => [])).toBe(false);
+  // an older process now in that pgid is not the runner's: the pgid names some other group
+  expect(signalRunnerGroup(identity, 'SIGKILL', kill, () => [{ pid: 9, pgid: identity.pgid, starttime: '999' }, { pid: 10, pgid: identity.pgid, starttime: '1200' }])).toBe(false);
+  expect(signalRunnerGroup(identity, 'SIGKILL', null, () => [{ pid: 9, pgid: identity.pgid, starttime: 'x' }])).toBe(false);
+  expect(kill).not.toHaveBeenCalled();
+  const descendant = { pid: 11, pgid: identity.pgid, starttime: '1200' };
+  expect(signalRunnerGroup(identity, 'SIGKILL', kill, () => [descendant])).toBe(true);
+  expect(kill).toHaveBeenCalledWith(descendant, 'SIGKILL');
+});
+
+test('Option B runners are killed as relay-agent: relay-sandbox kill through sudo, never from Relay\'s own UID', () => {
+  const identity: ProcessIdentity = { pid: 42, pgid: 42, starttime: '777' };
+  const plan: SandboxPlan = { helper: '/usr/local/bin/relay-sandbox', config: null, optionB: true, agentGid: 1001 };
+  expect(killCommand(plan, identity, 15)).toEqual({
+    file: '/usr/bin/sudo', args: ['-n', '-u', 'relay-agent', '--', '/usr/local/bin/relay-sandbox', 'kill', '42', '42', '777', '15'],
+  });
+  expect(killCommand({ ...plan, optionB: false }, identity, 9)).toEqual({ file: '/usr/local/bin/relay-sandbox', args: ['kill', '42', '42', '777', '9'] });
+  expect(groupKiller(null)).toBeNull();
+  expect(groupKiller(plan)).toBeTypeOf('function');
+});
+
+/** The image's helper (root-owned, reachable by relay-agent), when this host has it. */
+const IMAGE_HELPER = LINUX ? locateSandbox(['/usr/local/bin/relay-sandbox']) : null;
+/** Whether this host lets the engine's user run commands as `relay-agent` without a password (the Option B image). */
+const AGENT_SUDO = IMAGE_HELPER !== null && (() => {
+  try {
+    execFileSync('/usr/bin/sudo', ['-n', '-u', 'relay-agent', '--', '/usr/bin/true'], { stdio: 'ignore', timeout: 5_000 });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+/** Whether a signal from this process's UID to `pid` is refused (EPERM): the process is another user's. */
+function foreign(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+test.runIf(AGENT_SUDO)('across UIDs: a runner started as relay-agent is torn down by kill(), where a signal from Relay\'s UID gets EPERM', async () => {
+  const plan: SandboxPlan = { helper: IMAGE_HELPER!, config: null, optionB: true, agentGid: 1001 };
+  const child = spawnRunner('/usr/bin/sleep', ['30'], tmpdir(), {}, undefined, plan);
+  let runner: ProcessIdentity | undefined;
+  await vi.waitFor(() => {
+    runner = groupMembers(child.identity!.pgid).find((member) => foreign(member.pid));
+    expect(runner).toBeDefined();
+  });
+  // Relay's own UID cannot reach it: the group signal from here does nothing to it
+  signalProcessGroup(child.identity!.pgid, 0, false);
+  expect(foreign(runner!.pid)).toBe(true);
+  const exit = finished(child);
+  expect(child.kill('SIGTERM')).toBe(true);
+  await exit;
+  await vi.waitFor(() => expect(goneOrZombie(runner!.pid)).toBe(true));
 });
 
 /** Whether `pid` has gone, or is only a zombie left for its new parent to reap. */

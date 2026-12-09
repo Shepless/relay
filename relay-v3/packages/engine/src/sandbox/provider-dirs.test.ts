@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, linkSync, rmSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { expect, test } from 'vitest';
-import { provisionProviderRuntime, readToolToken, TOOL_TOKEN_FILE_VAR, TOOL_TOKEN_SHARED_VAR } from './provider-dirs';
+import { provisionProviderRuntime, readToolToken, type AgentFiles, TOOL_TOKEN_FILE_VAR, TOOL_TOKEN_SHARED_VAR } from './provider-dirs';
 
 const mode = (path: string): number => statSync(path).mode & 0o7777;
 
@@ -128,8 +128,10 @@ test('the tool token is handed over in a 0600 file relay-mcp reads once and unli
     // single use: gone from disk once read, so a second reader finds nothing
     expect(existsSync(file)).toBe(false);
     expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file })).toBeNull();
-    // the engine grants a fresh file for the next bridge
-    expect(runtime.writeToolToken('tok-123')).toBe(file);
+    // the engine grants a fresh file (under a new name) for the next bridge
+    const fresh = runtime.writeToolToken('tok-123');
+    expect(fresh).not.toBe(file);
+    renameSync(fresh, file);
     // a token file others could read is not trusted, and left in place
     chmodSync(file, 0o644);
     expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file })).toBeNull();
@@ -203,42 +205,106 @@ test('a narrow runtime path that does not exist is never granted (nor made)', ()
   }
 });
 
-test.runIf(typeof process.getgid === 'function')('Option B hands the session folder over to the runner\'s group: 2770 folders, a 0640 token, no Claude config copy', () => {
+/** Agent file moves done in-process (the test's own UID stands in for relay-agent), recording what was asked. */
+function fakeAgentFiles(): AgentFiles & { calls: string[][] } {
+  const calls: string[][] = [];
+  return {
+    calls,
+    copyIn(source, dest) {
+      calls.push(['copyIn', source, dest]);
+      if (!existsSync(source)) return false;
+      copyFileSync(source, dest);
+      chmodSync(dest, 0o660);
+      return true;
+    },
+    replace(staged, dest) {
+      calls.push(['replace', staged, dest]);
+      writeFileSync(dest, readFileSync(staged), { mode: 0o600 });
+      return true;
+    },
+  };
+}
+
+test.runIf(typeof process.getgid === 'function')('Option B hands the session folder over to the runner\'s group: unlistable 2710 root and session, 2770 write folders, an unguessable 0640 token', () => {
   const gid = process.getgid!();
   const { home } = claudeHome();
   const root = join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'shared');
-  const runtime = provisionProviderRuntime({ root, sessionId: 's', providerKey: 'claude', hostEnv: {}, home, handoff: { gid } });
+  const runtime = provisionProviderRuntime({ root, sessionId: 's', providerKey: 'agy', hostEnv: {}, home, handoff: { gid } });
   try {
-    expect(mode(root)).toBe(0o2770);
-    for (const dir of [runtime.dir, join(runtime.dir, 'tmp'), join(runtime.dir, 'cache'), join(runtime.dir, 'cache', 'npm')]) {
+    // the group may pass through the root and the session folder, never list them: no sibling's folder or token is found
+    expect(mode(root)).toBe(0o2710);
+    expect(mode(runtime.dir)).toBe(0o2710);
+    for (const dir of [join(runtime.dir, 'tmp'), join(runtime.dir, 'cache'), join(runtime.dir, 'cache', 'npm')]) {
       expect(mode(dir)).toBe(0o2770);
       expect(statSync(dir).gid).toBe(gid);
     }
-    // the runner (as relay-agent) keeps its own sign-in in its own home: no copy it could not refresh
-    expect(runtime.env.CLAUDE_CONFIG_DIR).toBeUndefined();
-    expect(runtime.readOnly).toEqual([join(home, '.claude')]);
     const file = runtime.writeToolToken('tok-b');
     expect(mode(file)).toBe(0o640);
-    // the engine's own UID still reads it; relay-mcp as another UID only when told it is shared
-    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: '1' })).toBe('tok-b');
+    expect(basename(file)).toMatch(/^tool-token-[0-9a-f]{32}$/);
+    // the engine's own UID still reads it, as relay-mcp does when told the file is shared by this owner
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: String(process.getuid!()) })).toBe('tok-b');
+    const again = runtime.writeToolToken('tok-b2');
+    expect(again).not.toBe(file);
   } finally {
     runtime.dispose();
   }
 });
 
-test.runIf(typeof process.getuid === 'function' && typeof process.getgid === 'function')('a 0640 token file of another UID is trusted only when shared (Option B) and of the reader\'s own group', () => {
+test.runIf(typeof process.getgid === 'function')('Option B: a Claude session gets its own CLAUDE_CONFIG_DIR, copied in as relay-agent, and a refreshed sign-in goes back as relay-agent', () => {
+  const gid = process.getgid!();
+  const { home, root: claudeRoot } = claudeHome();
+  const files = fakeAgentFiles();
+  const root = join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'shared');
+  const runtime = provisionProviderRuntime({ root, sessionId: 's', providerKey: 'claude', hostEnv: { CLAUDE_CONFIG_DIR: '/engine/own/claude' }, home, handoff: { gid, agentFiles: files } });
+  const config = runtime.env.CLAUDE_CONFIG_DIR!;
+  expect(config).toBe(join(runtime.dir, 'claude'));
+  expect(mode(config)).toBe(0o2770);
+  // relay-agent's own config (its home's), never the engine's CLAUDE_CONFIG_DIR
+  expect(files.calls.map(([, source]) => source)).toEqual([join(home, '.claude.json'), ...['.credentials.json', 'settings.json', 'CLAUDE.md'].map((name) => join(claudeRoot, name))]);
+  expect(readFileSync(join(config, '.claude.json'), 'utf8')).toBe('{"userID":"u"}');
+  // writable by the runner (inside its own session folder), and no link reaches its real root
+  expect(runtime.readWrite).toContain(runtime.dir);
+  expect(readdirSync(config).every((name) => !lstatSync(join(config, name)).isSymbolicLink())).toBe(true);
+  writeFileSync(join(config, '.credentials.json'), '{"oauth":"refreshed"}');
+  runtime.dispose();
+  expect(files.calls.at(-1)?.[0]).toBe('replace');
+  expect(readFileSync(join(claudeRoot, '.credentials.json'), 'utf8')).toBe('{"oauth":"refreshed"}');
+  // the staged copy is gone with the session
+  expect(readdirSync(root)).toEqual([]);
+});
+
+test.runIf(typeof process.getgid === 'function')('Option B: a refreshed sign-in that is not a JSON object never goes back', () => {
+  const { home, root: claudeRoot } = claudeHome();
+  const files = fakeAgentFiles();
+  const runtime = provisionProviderRuntime({ root: join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'shared'), sessionId: 's', providerKey: 'claude', hostEnv: {}, home, handoff: { gid: process.getgid!(), agentFiles: files } });
+  writeFileSync(join(runtime.env.CLAUDE_CONFIG_DIR!, '.credentials.json'), 'not json');
+  runtime.dispose();
+  expect(files.calls.some(([kind]) => kind === 'replace')).toBe(false);
+  expect(readFileSync(join(claudeRoot, '.credentials.json'), 'utf8')).toBe('{"oauth":"x"}');
+});
+
+test.runIf(typeof process.getuid === 'function' && typeof process.getgid === 'function')('a 0640 token file of another UID is trusted only when shared (Option B), owned by the engine UID given, and of the reader\'s own group', () => {
   const realUid = process.getuid!.bind(process);
+  const engineUid = String(realUid());
   const runtime = provisionProviderRuntime({ root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 's', providerKey: 'agy', hostEnv: {}, handoff: { gid: process.getgid!() } });
   const file = runtime.writeToolToken('tok-c');
   process.getuid = () => realUid() + 1;
   try {
     expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file })).toBeNull();
+    // the old bare flag, or another owner than the engine's: never trusted
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: '1' })).toBeNull();
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: String(realUid() + 5) })).toBeNull();
     chmodSync(file, 0o644);
-    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: '1' })).toBeNull();
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: engineUid })).toBeNull();
     chmodSync(file, 0o660);
-    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: '1' })).toBeNull();
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: engineUid })).toBeNull();
     chmodSync(file, 0o640);
-    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: '1' })).toBe('tok-c');
+    // a second link to it (one a runner could have made to keep it) is refused
+    const link = `${file}-link`;
+    linkSync(file, link);
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: engineUid })).toBeNull();
+    rmSync(link);
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file, [TOOL_TOKEN_SHARED_VAR]: engineUid })).toBe('tok-c');
     expect(existsSync(file)).toBe(false);
   } finally {
     process.getuid = realUid;

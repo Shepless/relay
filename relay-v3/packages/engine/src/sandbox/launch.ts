@@ -20,9 +20,12 @@
 // `RELAY_OPTION_B=1`, and only for a session whose worktree sits under `AGENT_WORK_ROOT`. Anything else (an
 // `os-landlock` host with one mount, a look-only chat in the project's own folder) keeps the runner on Relay's UID,
 // where its sign-ins are, so no AI login breaks.
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { concurrencyHints } from '../pipeline/containment';
 import { AGENT_HOME, type SandboxStatus } from './detect';
+import type { AgentFiles } from './provider-dirs';
 import { encodeSandboxConfig, locateSandbox, type SandboxConfig } from './relay-sandbox';
 
 /** Where Option B build worktrees live: `relay-agent`'s persistent home, setgid 2750 `relay:relay-agent` (deploy/Dockerfile). */
@@ -74,11 +77,13 @@ export function isUnder(path: string, root: string): boolean {
 }
 
 /**
- * Whether Option B runs a session in `cwd` as `relay-agent`: an `os-full` host with `unrestrictedExecute`, the owner's
- * `RELAY_OPTION_B=1`, and `cwd` under `AGENT_WORK_ROOT`. Every one is required.
+ * Whether Option B runs a session in `cwd` as `relay-agent`: an `os-full` host with `unrestrictedExecute` and the helper,
+ * the owner's `RELAY_OPTION_B=1`, `relay-agent`'s group known (to hand the session folder over), and `cwd` under
+ * `AGENT_WORK_ROOT`. Every one is required. The one gate: `planLaunch` applies it, and a session reads its verdict from
+ * the plan (`SandboxPlan.optionB`), never decides again.
  */
 export function optionBActive(host: SandboxHostState | null | undefined, cwd: string): boolean {
-  if (!host || host.status.mode !== 'os-full' || host.status.unrestrictedExecute !== true || !host.optionB) return false;
+  if (!landlockReady(host) || host.status.mode !== 'os-full' || !host.optionB || host.agentGid === null) return false;
   return isUnder(cwd, host.agentWorkRoot);
 }
 
@@ -99,11 +104,13 @@ export interface LaunchRequest {
   readonly toolUrl: string;
 }
 
-/** How a runner is held: Landlock's config (null: not wrapped) and whether it runs as `relay-agent`. */
+/** How a runner is held: Landlock's config (null: not wrapped) and whether it runs as `relay-agent` (with its group). */
 export interface SandboxPlan {
   readonly helper: string;
   readonly config: SandboxConfig | null;
   readonly optionB: boolean;
+  /** Option B only: `relay-agent`'s group, which the session folder is handed over to. */
+  readonly agentGid?: number;
 }
 
 /** The TCP ports a sandboxed runner may connect to: the ToolServer's, the web's and any proxy's. */
@@ -133,15 +140,30 @@ export function readOnlyConfig(request: LaunchRequest): SandboxConfig {
 }
 
 /**
- * How `request`'s runner is held on `host`, or null when it runs as before (no live detection, no helper, or nothing to
- * apply). A look-only session is wrapped in Landlock only when the host is ready for it; Option B applies by its gate.
+ * How a session in `cwd` is held on `host`, decided once: whether it runs as `relay-agent` (Option B, `optionBActive`)
+ * and so where its runtime folder goes, then (`finish`) the Landlock config its runtime grants make. A session reads
+ * `optionB` from here and from nowhere else, so its folder, its HOME and its token handoff always agree with the wrap.
  */
-export function planLaunch(host: SandboxHostState | null | undefined, request: LaunchRequest): SandboxPlan | null {
+export interface LaunchGate {
+  /** Option B: the group the session folder is handed to; null when the runner stays on Relay's UID. */
+  readonly optionB: { readonly gid: number } | null;
+}
+
+/** The Option B half of `planLaunch`: decided before the session folder is made, since Option B decides where it goes. */
+export function launchGate(host: SandboxHostState | null | undefined, cwd: string): LaunchGate {
+  return { optionB: optionBActive(host, cwd) && host?.agentGid != null ? { gid: host.agentGid } : null };
+}
+
+/**
+ * How `request`'s runner is held on `host`, or null when it runs as before (no live detection, no helper, or nothing to
+ * apply). A look-only session is wrapped in Landlock only when the host is ready for it; Option B is `gate`'s verdict
+ * (`launchGate`, made for the same host and folder), never decided a second time.
+ */
+export function planLaunch(host: SandboxHostState | null | undefined, request: LaunchRequest, gate: LaunchGate = launchGate(host, request.cwd)): SandboxPlan | null {
   if (!landlockReady(host)) return null;
   const config = request.looksOnly ? readOnlyConfig(request) : null;
-  const optionB = optionBActive(host, request.cwd);
-  if (config === null && !optionB) return null;
-  return { helper: host.helper, config, optionB };
+  if (config === null && gate.optionB === null) return null;
+  return gate.optionB === null ? { helper: host.helper, config, optionB: false } : { helper: host.helper, config, optionB: true, agentGid: gate.optionB.gid };
 }
 
 /** A program and its arguments as spawned, and the bytes to write down fd 3 (the helper's config), if any. */
@@ -166,6 +188,52 @@ export function wrapCommand(plan: SandboxPlan | null, file: string, args: readon
   const preserve = keep.length > 0 ? [`--preserve-env=${keep.join(',')}`] : [];
   const close = plan.config === null ? [] : ['-C', String(CONFIG_FD + 1)];
   return { file: SUDO, args: ['-n', ...close, '-u', AGENT_USER, ...preserve, '--', ...inner], configPayload };
+}
+
+/**
+ * How to signal `identity`'s process group through the helper (`relay-sandbox kill`, which checks pid, pgid and start
+ * time itself before it signals). Under Option B the group's runners are `relay-agent` (UID 1001): a signal from Relay's
+ * UID gets EPERM, so the helper runs as `relay-agent` through the same sudo (sudoers lets relay run anything as
+ * relay-agent, deploy/Dockerfile). Never through a shell.
+ */
+export function killCommand(plan: Pick<SandboxPlan, 'helper' | 'optionB'>, identity: { readonly pid: number; readonly pgid: number; readonly starttime: string }, signal: number): { file: string; args: string[] } {
+  const kill = ['kill', String(identity.pid), String(identity.pgid), identity.starttime, String(signal)];
+  return plan.optionB ? asAgent(plan.helper, kill) : { file: plan.helper, args: kill };
+}
+
+/** Runs `file` as `relay-agent` through sudo's argv form (`sudo -n -u relay-agent -- file ...args`), never a shell. */
+function asAgent(file: string, args: readonly string[]): { file: string; args: string[] } {
+  return { file: SUDO, args: ['-n', '-u', AGENT_USER, '--', file, ...args] };
+}
+
+/** coreutils at fixed paths, never PATH: what `agentFileOps` runs as `relay-agent`. */
+const INSTALL = '/usr/bin/install';
+const MV = '/usr/bin/mv';
+
+/** Runs `command` as `relay-agent`; false when it fails (a missing file, sudo refusing). */
+function runAsAgent(file: string, args: readonly string[], run: typeof execFileSync): boolean {
+  const command = asAgent(file, args);
+  try {
+    run(command.file, command.args, { stdio: 'ignore', timeout: 10_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Option B's file moves in `relay-agent`'s home, which the engine's UID cannot read: run as `relay-agent` through sudo
+ * (`install -m`, `mv -T`, argv only, never a shell). Used for Claude's session config copy (`provider-dirs.ts`).
+ */
+export function agentFileOps(run: typeof execFileSync = execFileSync): AgentFiles {
+  return {
+    copyIn: (source, dest) => runAsAgent(INSTALL, ['-m', '0660', '-T', '--', source, dest], run),
+    replace: (staged, dest) => {
+      const temp = `${dest}.relay-${randomBytes(6).toString('hex')}`;
+      if (!runAsAgent(INSTALL, ['-m', '0600', '-T', '--', staged, temp], run)) return false;
+      return runAsAgent(MV, ['-f', '-T', '--', temp, dest], run);
+    },
+  };
 }
 
 /**

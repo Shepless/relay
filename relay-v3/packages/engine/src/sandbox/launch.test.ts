@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { AGENT_HOME, type SandboxStatus } from './detect';
-import { AGENT_WORK_ROOT, allowedPorts, isUnder, optionBActive, optionBWorktrees, osReadOnlyFor, planLaunch, readOnlyConfig, sandboxHostState, wrapCommand, type LaunchRequest, type SandboxHostState } from './launch';
+import { AGENT_WORK_ROOT, agentFileOps, allowedPorts, launchGate, isUnder, optionBActive, optionBWorktrees, osReadOnlyFor, planLaunch, readOnlyConfig, sandboxHostState, wrapCommand, type LaunchRequest, type SandboxHostState } from './launch';
 import { encodeSandboxConfig } from './relay-sandbox';
 
 const FULL: SandboxStatus = { mode: 'os-full', landlockAbi: 4, unrestrictedExecute: true, reasons: [] };
@@ -48,7 +48,38 @@ test('fail-closed: no detection, a fallback host or no helper wraps nothing', ()
 test('a writable session is not put under Landlock; it is held only by Option B, when that applies', () => {
   expect(planLaunch(host(LANDLOCK), request({ looksOnly: false }))).toBeNull();
   const cwd = `${AGENT_WORK_ROOT}/proj/build/1`;
-  expect(planLaunch(host(FULL, { optionB: true }), request({ looksOnly: false, cwd }))).toEqual({ helper: '/usr/local/bin/relay-sandbox', config: null, optionB: true });
+  expect(planLaunch(host(FULL, { optionB: true }), request({ looksOnly: false, cwd }))).toEqual({ helper: '/usr/local/bin/relay-sandbox', config: null, optionB: true, agentGid: 1001 });
+});
+
+test('Option B is decided once: no helper or no known relay-agent group means no Option B anywhere, plan, folder or HOME', () => {
+  const cwd = `${AGENT_WORK_ROOT}/proj/build/1`;
+  for (const over of [{ agentGid: null }, { helper: null }] as const) {
+    const h = host(FULL, { optionB: true, ...over });
+    expect(optionBActive(h, cwd)).toBe(false);
+    expect(launchGate(h, cwd)).toEqual({ optionB: null });
+    expect(planLaunch(h, request({ looksOnly: false, cwd }))?.optionB ?? false).toBe(false);
+    expect(optionBWorktrees(h)).toBe(false);
+  }
+  const h = host(FULL, { optionB: true });
+  const gate = launchGate(h, cwd);
+  expect(gate).toEqual({ optionB: { gid: 1001 } });
+  // the plan follows the gate it is given, whatever it would decide itself
+  expect(planLaunch(h, request({ looksOnly: true, cwd }), gate)).toMatchObject({ optionB: true, agentGid: 1001 });
+  expect(planLaunch(h, request({ looksOnly: true, cwd }), { optionB: null })?.optionB).toBe(false);
+});
+
+test('agentFileOps moves files as relay-agent through sudo, argv only', () => {
+  const calls: string[][] = [];
+  const ops = agentFileOps(((file: string, args: string[]) => { calls.push([file, ...args]); return Buffer.alloc(0); }) as never);
+  expect(ops.copyIn('/home/relay-agent/.claude.json', '/rt/s/claude/.claude.json')).toBe(true);
+  expect(calls[0]).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/install', '-m', '0660', '-T', '--', '/home/relay-agent/.claude.json', '/rt/s/claude/.claude.json']);
+  expect(ops.replace('/rt/.sync-1', '/home/relay-agent/.claude/.credentials.json')).toBe(true);
+  expect(calls[1]?.slice(0, 9)).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/install', '-m', '0600', '-T']);
+  expect(calls[2]?.slice(0, 8)).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/bin/mv', '-f', '-T']);
+  expect(calls[2]?.at(-1)).toBe('/home/relay-agent/.claude/.credentials.json');
+  const failing = agentFileOps((() => { throw new Error('no such file'); }) as never);
+  expect(failing.copyIn('/missing', '/rt/x')).toBe(false);
+  expect(failing.replace('/rt/.sync-1', '/x')).toBe(false);
 });
 
 test('Option B is gated: os-full AND unrestrictedExecute AND RELAY_OPTION_B=1 AND a worktree under AGENT_WORK_ROOT', () => {

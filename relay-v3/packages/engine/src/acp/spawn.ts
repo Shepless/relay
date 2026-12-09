@@ -4,12 +4,13 @@
 // stdout and stdin piped to the session and stderr left on the engine's own; and the relay-mcp bridge every runner
 // is given, the program built beside the engine's own.
 import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription } from '@relay-v3/contract';
-import { spawn } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { accessSync, constants, readdirSync, statSync } from 'node:fs';
+import { constants as osConstants } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { contain, type ContainmentEnvironment, type ResourceBudget } from '../pipeline/containment';
-import { wrapCommand, type SandboxPlan } from '../sandbox/launch';
-import { killSandboxed, processIdentity, type ProcessIdentity } from '../sandbox/relay-sandbox';
+import { killCommand, wrapCommand, type SandboxPlan } from '../sandbox/launch';
+import { processIdentity, type ProcessIdentity, type SandboxKill } from '../sandbox/relay-sandbox';
 import { runnerEnv } from '../sandbox/runner-env';
 import type { RunnerProcess } from './session';
 
@@ -82,20 +83,81 @@ export function signalProcessGroup(pid: number, signal: NodeJS.Signals | 0, fall
   }
 }
 
+/** Signals a process group through the helper (`relay-sandbox kill` with a member's identity, rechecked by the helper). */
+export type GroupKiller = (identity: ProcessIdentity, signal: NodeJS.Signals) => Promise<SandboxKill>;
+
+/**
+ * The killer for a runner held by `plan`: `relay-sandbox kill`, run as `relay-agent` through sudo under Option B (its
+ * runners are UID 1001, so Relay's own UID would get EPERM), else as Relay. Null when there is no helper to run.
+ */
+export function groupKiller(plan: SandboxPlan | null | undefined): GroupKiller | null {
+  if (!plan) return null;
+  return (identity, signal) => new Promise((resolve, reject) => {
+    const { file, args } = killCommand(plan, identity, osConstants.signals[signal]);
+    execFile(file, args, { timeout: 10_000 }, (error, _stdout, stderr) => {
+      const code = error ? (typeof error.code === 'number' ? error.code : -1) : 0;
+      if (code === 0) resolve('signalled');
+      else if (code === 3) resolve('mismatch');
+      else if (code === 4) resolve('gone');
+      else reject(new Error(`relay-sandbox kill failed (${code}): ${stderr.trim()}`));
+    });
+  });
+}
+
+/** Whether start time `a` (clock ticks since boot, as /proc gives it) is before `b`. */
+function startedBefore(a: string, b: string): boolean {
+  try {
+    return BigInt(a) < BigInt(b);
+  } catch {
+    return true; // unreadable: never treated as ours
+  }
+}
+
+/** The live processes of group `pgid` (from /proc), each with the identity it has now. */
+export function groupMembers(pgid: number, proc = '/proc'): ProcessIdentity[] {
+  let entries: string[];
+  try {
+    entries = readdirSync(proc);
+  } catch {
+    return [];
+  }
+  const members: ProcessIdentity[] = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const identity = processIdentity(Number(entry));
+    if (identity !== null && identity.pgid === pgid) members.push(identity);
+  }
+  return members;
+}
+
+/**
+ * Who in a group whose leader has exited may still be signalled: a member (whose identity the helper rechecks), only
+ * when the group has members and every one started no earlier than the leader did, so they are its descendants and
+ * not some older group that pgid could name. Null: nothing to signal, or a group that is not provably the runner's.
+ */
+function survivingMember(identity: ProcessIdentity, members: readonly ProcessIdentity[]): ProcessIdentity | null {
+  if (members.length === 0) return null;
+  if (members.some((member) => startedBefore(member.starttime, identity.starttime))) return null;
+  return members[0]!;
+}
+
 /**
  * Signals the process group a runner was started as (`identity`, read at fork), never a group whose leader's pid has
- * since been reused: while the leader lives with the start time it had, the signal goes through `relay-sandbox kill`
- * (sandboxed runners: it checks pid, pgid and start time once more itself) or straight to the group; once the leader
- * has gone, only the group is signalled (a pgid is never handed to a new process while its group has members, and with
- * none left there is nothing to hit). A live pid with another start time or group is someone else's: left alone.
+ * since been reused: while the leader lives with the start time it had, the signal goes through `killer` (the helper's
+ * `relay-sandbox kill`, which checks pid, pgid and start time once more itself, as `relay-agent` under Option B) or
+ * straight to the group. Once the leader has gone, the group is signalled only when it still has members and all of
+ * them started after the leader (`survivingMember`): a pgid is never handed to a new process while its group has
+ * members, and with none left there is nothing to hit. A live pid with another start time or group is left alone.
  */
 export function signalRunnerGroup(
-  identity: ProcessIdentity, signal: NodeJS.Signals, helper: string | null, kill: typeof killSandboxed = killSandboxed,
+  identity: ProcessIdentity, signal: NodeJS.Signals, killer: GroupKiller | null, members: (pgid: number) => readonly ProcessIdentity[] = groupMembers,
 ): boolean {
   const now = processIdentity(identity.pid);
   if (now !== null && (now.starttime !== identity.starttime || now.pgid !== identity.pgid)) return false;
-  if (now === null || helper === null) return signalProcessGroup(identity.pgid, signal, false);
-  void kill(helper, identity, signal).catch(() => signalProcessGroup(identity.pgid, signal, false));
+  const target = now !== null ? identity : survivingMember(identity, members(identity.pgid));
+  if (target === null) return false;
+  if (killer === null) return signalProcessGroup(identity.pgid, signal, false);
+  void killer(target, signal).catch(() => signalProcessGroup(identity.pgid, signal, false));
   return true;
 }
 
@@ -131,9 +193,10 @@ export function spawnRunner(
   const child = spawn(run.file, run.args, { cwd, env: run.env, detached: true, shell: false, stdio: [...stdio] });
   writeConfig(child, wrapped.configPayload);
   const identity = child.pid === undefined ? null : processIdentity(child.pid);
-  const helper = wrapped.configPayload === null ? null : sandbox?.helper ?? null;
+  // any plan has the helper (Landlock-ready host); Option B's runners are signalled as `relay-agent` through it
+  const killer = groupKiller(sandbox);
   const signalGroup = (signal: NodeJS.Signals, fallbackToPid: boolean): boolean => {
-    if (identity !== null) return signalRunnerGroup(identity, signal, helper);
+    if (identity !== null) return signalRunnerGroup(identity, signal, killer);
     return child.pid !== undefined && signalProcessGroup(child.pid, signal, fallbackToPid);
   };
   run.cgroup?.attach(child.pid);

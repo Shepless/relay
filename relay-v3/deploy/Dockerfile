@@ -9,6 +9,8 @@
 #   with a chmod. The work root itself is 2750: the agent can enter it but create nothing in it. Option B is opt-in
 #   (RELAY_OPTION_B=1, packages/engine/src/sandbox/launch.ts): sudo runs outside the Landlock helper, which reads its
 #   config from fd 3, so relay may keep that fd open through sudo (`-C 4`, `closefrom_override`).
+#   The same rule is how relay tears Option B runners down: a signal from UID 1000 to UID 1001 gets EPERM, so the engine
+#   runs `relay-sandbox kill` (which rechecks pid, pgid and start time) as relay-agent through `sudo -n -u relay-agent`.
 # - `relay-updater` (dist/relay-updater.mjs, zero dependencies) is the only container given /var/run/docker.sock.
 
 FROM node:22-bookworm AS builder

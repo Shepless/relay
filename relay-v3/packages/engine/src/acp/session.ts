@@ -8,8 +8,8 @@ import { readOnlyGitEnv } from '../git/git';
 import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
 import { AGENT_HOME } from '../sandbox/detect';
-import { optionBActive, osReadOnlyFor, planLaunch, type SandboxHostState, type SandboxPlan } from '../sandbox/launch';
-import { defaultRuntimeRoot, provisionProviderRuntime, TOOL_TOKEN_FILE_VAR, TOOL_TOKEN_SHARED_VAR, type ProviderRuntime } from '../sandbox/provider-dirs';
+import { agentFileOps, launchGate, osReadOnlyFor, planLaunch, type LaunchGate, type SandboxHostState, type SandboxPlan } from '../sandbox/launch';
+import { defaultRuntimeRoot, provisionProviderRuntime, TOOL_TOKEN_FILE_VAR, TOOL_TOKEN_SHARED_VAR, type AgentFiles, type ProviderRuntime } from '../sandbox/provider-dirs';
 import type { ProcessIdentity } from '../sandbox/relay-sandbox';
 import type { ToolCaller, ToolServer } from '../tools/server';
 import { refusalOf, type AskedTool } from './permissions';
@@ -71,6 +71,8 @@ export interface AcpSessionOptions {
    * permission request; absent or null, no runner is wrapped and none is treated as held read-only (fail-closed).
    */
   readonly sandbox?: (() => SandboxHostState | null) | undefined;
+  /** Option B's file moves as `relay-agent` (Claude's config copy); `agentFileOps()` (sudo) when unset. */
+  readonly agentFiles?: AgentFiles;
   /** The global lease the session's work holds, renewed over IPC while it streams. */
   readonly lease?: { readonly leaseId: string; readonly kind: 'agent' | 'test'; readonly send: (message: EngineToServer) => void };
   /** Told when a turn ends, so a waiting wake can be delivered. */
@@ -129,11 +131,12 @@ interface Launched { readonly child: RunnerProcess; readonly runtime: ProviderRu
  * The session's runtime folder (temp, cache, Claude's config: `provider-dirs.ts`), which its runner alone writes. Under
  * Option B it is handed over to `relay-agent`'s group, in a root both UIDs reach, and the runner keeps its own home.
  */
-function runtimeFor(options: AcpSessionOptions, host: SandboxHostState | null, optionB: boolean): ProviderRuntime {
+function runtimeFor(options: AcpSessionOptions, host: SandboxHostState | null, gate: LaunchGate): ProviderRuntime {
   const common = { sessionId: options.caller.sessionId, providerKey: options.dialect.providerKey, launchEnv: options.env ?? {} };
-  if (!optionB || host === null || host.agentGid === null) return provisionProviderRuntime({ root: options.runtimeRoot ?? defaultRuntimeRoot(), ...common });
+  if (gate.optionB === null || host === null) return provisionProviderRuntime({ root: options.runtimeRoot ?? defaultRuntimeRoot(), ...common });
   const root = options.runtimeRoot ?? join(host.agentWorkRoot, '.runtime');
-  return provisionProviderRuntime({ root, ...common, home: AGENT_HOME, handoff: { gid: host.agentGid } });
+  const handoff = { gid: gate.optionB.gid, agentFiles: options.agentFiles ?? agentFileOps() };
+  return provisionProviderRuntime({ root, ...common, home: AGENT_HOME, handoff });
 }
 
 /**
@@ -146,15 +149,16 @@ function launchRunner(options: AcpSessionOptions, looksOnly: boolean): Launched 
   const [program = '', ...args] = command;
   const budget = looksOnly ? undefined : options.budget;
   const host = options.sandbox?.() ?? null;
-  const optionB = optionBActive(host, cwd) && host?.agentGid != null;
-  const runtime = runtimeFor(options, host, optionB);
-  const launchEnv = { ...options.env, ...runtime.env, ...(optionB ? { HOME: AGENT_HOME } : {}) };
+  // Option B is decided once (`launchGate`), and the folder, HOME, token handoff and wrap all follow that one verdict
+  const gate = launchGate(host, cwd);
+  const runtime = runtimeFor(options, host, gate);
+  const launchEnv = { ...options.env, ...runtime.env, ...(gate.optionB !== null ? { HOME: AGENT_HOME } : {}) };
   // A look-only runner's git can never push or hand out stored credentials, whatever remotes the repository has.
   const env = looksOnly ? { ...launchEnv, ...readOnlyGitEnv() } : launchEnv;
   try {
-    const plan = planLaunch(host, { looksOnly, cwd, runtime, env, toolUrl: options.tools.url });
+    const plan = planLaunch(host, { looksOnly, cwd, runtime, env, toolUrl: options.tools.url }, gate);
     const child = options.spawn(program, args, cwd, env, budget, plan);
-    return { child, runtime, optionB: optionB && plan?.optionB === true };
+    return { child, runtime, optionB: plan?.optionB === true };
   } catch (error) {
     runtime.dispose();
     throw error;
@@ -357,7 +361,8 @@ export class AcpSession {
     // disk once read. Each request that starts a bridge gets the file written afresh.
     const mcpServers = (): unknown[] => {
       const env = [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: TOOL_TOKEN_FILE_VAR, value: this.grantTokenFile() }];
-      if (this.optionB) env.push({ name: TOOL_TOKEN_SHARED_VAR, value: '1' });
+      // the bridge runs as relay-agent: it trusts a 0640 token file only when owned by this, the engine's, UID
+      if (this.optionB) env.push({ name: TOOL_TOKEN_SHARED_VAR, value: String(process.getuid?.() ?? '') });
       return [{ name: 'relay', command: mcpProgram, args: mcpArgs, env }];
     };
     const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers()) : null;
