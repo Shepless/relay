@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { RpcOutput } from '@relay-v3/contract';
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TooltipProvider } from '../../ui/tooltip';
 import { BreakdownSection } from './BreakdownSection';
@@ -42,10 +42,12 @@ const SPEND: Report['spend'] = {
 const CACHE: Report['cacheByModel'] = [{ runner: 'claude', model: 'opus', dispatches: 2, inputTokens: 100, outputTokens: 10, cacheReadTokens: 300, cacheWriteTokens: 0, thoughtTokens: 0, totalCostUsd: 1, reportedCostUsd: 1, estimatedCostUsd: 0, costSource: 'reported', cacheHitRate: 0.75 }];
 const TIME: Report['timeSplit'] = { llmActiveMs: 30 * MIN, llmWaitMs: 0, initialCheckMs: 6 * MIN, mergeRetestMs: 3 * MIN, baselineCheckMs: 0, checkLeaseWaitMs: MIN, queueWaitMs: 12 * MIN, holdWaitMs: 2 * MIN };
 
-const host = () => document.body.appendChild(document.createElement('div'));
+const roots: Root[] = [];
 const show = (node: React.ReactNode) => {
-  const at = host();
-  act(() => createRoot(at).render(<TooltipProvider>{node}</TooltipProvider>));
+  const at = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(at);
+  roots.push(root);
+  act(() => root.render(<TooltipProvider>{node}</TooltipProvider>));
   return at;
 };
 const click = (node: Element | null | undefined) => act(() => void node?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
@@ -53,7 +55,10 @@ const text = (at: ParentNode) => at.textContent ?? '';
 const legend = (at: ParentNode) => Array.from(at.querySelectorAll('[aria-label="Legend"] li')).map((item) => item.textContent);
 const chartTitles = (at: ParentNode) => Array.from(at.querySelectorAll('svg[role="img"]')).map((svg) => svg.getAttribute('aria-label'));
 
-afterEach(() => void (document.body.innerHTML = ''));
+afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+});
 
 test('the release metric switches the chart, and a release row or a chart point selects that release', () => {
   const onSelect = vi.fn();

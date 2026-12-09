@@ -17,11 +17,12 @@ export const costText = (usd: number | null, source: CostSource): string => (usd
 /**
  * Where a cost came from, in neutral tones (cost attribution is never an alarm): reported is filled, the rest outlined,
  * and estimated or mixed explain themselves on hover and focus. Renders nothing for an unknown source, whose text is `NO_COST`.
+ * Pass `focusable={false}` inside an interactive parent (a button), which must not hold a second tab stop.
  */
-export function CostSourceBadge({ source }: { readonly source: CostSource }) {
+export function CostSourceBadge({ source, focusable = true }: { readonly source: CostSource; readonly focusable?: boolean }) {
   if (source === 'unknown') return null;
   const badge = (
-    <Badge variant={source === 'reported' ? 'secondary' : 'outline'} size="xs" tabIndex={EXPLAIN[source] === undefined ? undefined : 0}>
+    <Badge variant={source === 'reported' ? 'secondary' : 'outline'} size="xs" tabIndex={focusable && EXPLAIN[source] !== undefined ? 0 : undefined}>
       {costSourceLabel(source)}
     </Badge>
   );

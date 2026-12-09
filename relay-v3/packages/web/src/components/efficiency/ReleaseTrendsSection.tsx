@@ -20,15 +20,16 @@ const round2 = (value: number): number => Math.round(value * 100) / 100;
 const nameOf = (release: Release): string => release.version ?? release.milestoneCode ?? release.title;
 const dayOf = (release: Release): string => new Date(release.releasedAt ?? release.createdAt).toISOString().slice(0, 10);
 
-/** The mean of `value` over the releases that have one, each weighted by the slices behind it; null when none does. */
-function weightedMean(releases: readonly Release[], value: (release: Release) => number | null): number | null {
+/** The mean of `value` over the releases that have one, each weighted by the slices behind it (`weightOf`); null when none does. */
+function weightedMean(releases: readonly Release[], value: (release: Release) => number | null, weightOf: (release: Release) => number): number | null {
   let total = 0;
   let weight = 0;
   for (const release of releases) {
     const v = value(release);
-    if (v === null || release.measuredSliceCount === 0) continue;
-    total += v * release.measuredSliceCount;
-    weight += release.measuredSliceCount;
+    const w = weightOf(release);
+    if (v === null || w === 0) continue;
+    total += v * w;
+    weight += w;
   }
   return weight === 0 ? null : total / weight;
 }
@@ -93,7 +94,7 @@ function Kpi({ label, value, note }: { readonly label: string; readonly value: R
 
 function KpiStrip({ report }: { readonly report: Pick<Report, 'releases' | 'spend' | 'cacheByModel'> }) {
   const { releases, spend } = report;
-  const avg = weightedMean(releases, (r) => r.avgDeliveryMs);
+  const avg = weightedMean(releases, (r) => r.avgDeliveryMs, (r) => r.measuredSliceCount);
   const median = medianOf(releases.map((r) => r.medianDeliveryMs));
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -102,7 +103,7 @@ function KpiStrip({ report }: { readonly report: Pick<Report, 'releases' | 'spen
         {spend.uncostedTurns > 0 && <span>{`${spend.uncostedTurns} turns without cost data`}</span>}
       </>} />
       <Kpi label="Delivery time" value={span(avg)} note={`Median ${span(median)}`} />
-      <Kpi label="First-pass rate" value={percent(weightedMean(releases, (r) => r.firstPassRate))} note="Slices that passed first time" />
+      <Kpi label="First-pass rate" value={percent(weightedMean(releases, (r) => r.firstPassRate, (r) => r.sliceCount))} note="Slices that passed first time" />
       <Kpi label="Cache hit rate" value={percent(cacheHitRate(report.cacheByModel))} note="Prompt tokens served from cache" />
     </div>
   );
@@ -112,12 +113,12 @@ function ReleaseRow({ release, onSelect }: { readonly release: Release; readonly
   return (
     <li>
       <button type="button" onClick={() => onSelect(release.releaseId)} className="grid w-full grid-cols-[1fr_auto] items-center gap-x-3 gap-y-0.5 px-3.5 py-2.5 text-left text-sm outline-none hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:grid-cols-[minmax(0,2fr)_6rem_4rem_minmax(0,9rem)_4rem] sm:px-5">
-        <span className="min-w-0 truncate font-medium">{nameOf(release)}{release.milestoneCode !== null && <span className="ml-2 font-normal text-muted-foreground">{release.milestoneCode}</span>}</span>
+        <span className="min-w-0 truncate font-medium">{nameOf(release)}{release.version !== null && release.milestoneCode !== null && <span className="ml-2 font-normal text-muted-foreground">{release.milestoneCode}</span>}</span>
         <span className="text-xs text-muted-foreground sm:text-sm">{dayOf(release)}</span>
         <span className="text-xs tabular-nums text-muted-foreground sm:text-sm">{`${release.sliceCount} slices`}</span>
         <span className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm">
           <span className={release.costSource === 'unknown' ? 'text-muted-foreground' : 'tabular-nums'}>{costText(release.totalCostUsd, release.costSource)}</span>
-          <CostSourceBadge source={release.costSource} />
+          <CostSourceBadge source={release.costSource} focusable={false} />
         </span>
         <span className="text-xs tabular-nums text-muted-foreground sm:text-right sm:text-sm">{`${percent(release.reworkRate)} rework`}</span>
       </button>
@@ -131,7 +132,8 @@ function ReleaseRow({ release, onSelect }: { readonly release: Release; readonly
  */
 export function ReleaseTrendsSection({ report, onSelectRelease }: { readonly report: Pick<Report, 'releases' | 'spend' | 'cacheByModel'>; readonly onSelectRelease: (releaseId: string) => void }) {
   const [metric, setMetric] = useState<Metric>('delivery');
-  const oldestFirst = [...report.releases].sort((a, b) => a.createdAt - b.createdAt);
+  // the same order the dates shown read in (and the store's timeline index), with the id breaking ties
+  const oldestFirst = [...report.releases].sort((a, b) => (a.releasedAt ?? a.createdAt) - (b.releasedAt ?? b.createdAt) || a.releaseId.localeCompare(b.releaseId));
   const drawn = seriesOf(metric, oldestFirst);
   return (
     <section aria-label="Release trends" className="flex flex-col gap-3">
