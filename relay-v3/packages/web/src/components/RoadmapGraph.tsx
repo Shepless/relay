@@ -6,7 +6,7 @@ import { cn } from '../ui/cn';
 import { statusOf } from './WorkBoard';
 import { SliceStatusBadge } from '../ui/status-badge';
 import { SliceStatusDot } from '../ui/status-dot';
-import { WorkTypeBadge } from './WorkTypeBadge';
+import { WorkTypeBadge } from '../ui/work-type-badge';
 
 /**
  * A milestone's slices as a read-only dependency graph on `@xyflow/react`: laid out by dependency depth (left→right,
@@ -125,7 +125,7 @@ function SliceGraphNode({ data }: NodeProps<SliceNode>) {
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-[13px] font-medium text-foreground">{slice.title}</span>
         <span className="flex min-w-0 items-center gap-1.5">
-          <WorkTypeBadge slug={slice.workflowSlug} className="px-1 py-0 text-[10px]" />
+          <WorkTypeBadge slug={slice.workflowSlug} size="xs" className="px-1" />
           {isInFlight(status) && slice.currentStep !== null
             ? <span className="truncate font-mono text-[11px] text-muted-foreground">{slice.currentStep}</span>
             : <SliceStatusBadge status={status} className="block min-w-0 shrink truncate px-1 py-0 text-[10px]" />}

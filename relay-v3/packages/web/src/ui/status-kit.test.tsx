@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vitest';
 import { MILESTONE_STATUS_STYLE, SliceStatusBadge, StatusBadge } from './status-badge';
 import { SLICE_STATUS_STYLE, SliceStatusDot, STATUS_WASH, StatusDot, type StatusTone } from './status-dot';
+import { WORK_WASH, WorkTypeBadge, WorkTypeIcon, workTypeOf } from './work-type-badge';
 
 const TONES = Object.keys(STATUS_WASH) as StatusTone[];
 const classOf = (markup: string) => markup.match(/class="([^"]*)"/)?.[1] ?? '';
@@ -61,4 +62,32 @@ test('a badge can lead with its dot and take the pill shape; a milestone reads i
   expect(classOf(badge)).toContain('rounded-full');
   expect(badge).toContain('data-slot="status-dot"');
   expect(Object.values(MILESTONE_STATUS_STYLE).map(({ word, tone }) => `${word}:${tone}`)).toEqual(['Scoped:planned', 'Active:building', 'Shipped:released']);
+});
+
+test('a workflow reads by its slug when built in, by its title and kind when custom, each type with its own icon', () => {
+  const read = (type: Parameters<typeof workTypeOf>[0]) => { const { word, tone, icon } = workTypeOf(type); return `${word}:${tone}:${icon.displayName}`; };
+  expect(['feature', 'bugfix', 'docs', 'spike', 'revert', 'release', 'research'].map((slug) => read({ slug }))).toEqual([
+    'Feature:feature:Sparkles', 'Bug fix:bugfix:Bug', 'Docs:docs:BookOpen', 'Spike:spike:FlaskConical', 'Revert:revert:Undo2',
+    'Release:release:Rocket', 'Research:spike:FlaskConical',
+  ]);
+  expect([
+    read({ slug: 'hotfix', kind: 'delivery', title: 'Hotfix' }),
+    read({ slug: 'deep-dive', kind: 'thinking', title: 'Deep dive' }),
+    read({ slug: 'ship', kind: 'release', title: 'Ship it' }),
+    read({ slug: 'unknown' }),
+    read({ slug: 'constructor' }), // never an inherited key
+  ]).toEqual(['Hotfix:feature:Workflow', 'Deep dive:spike:Workflow', 'Ship it:release:Workflow', 'unknown:custom:Workflow', 'constructor:custom:Workflow']);
+  for (const [tone, wash] of Object.entries(WORK_WASH)) expect(wash.split(' '), tone).toEqual([`bg-work-${tone}/12`, `text-work-${tone}`]);
+});
+
+test('a work-type icon and badge draw every size, custom workflows the same as built-ins', () => {
+  for (const slug of ['feature', 'my-flow']) {
+    const icons = (['xs', 'sm', 'md'] as const).map((size) => renderToStaticMarkup(<WorkTypeIcon slug={slug} kind="delivery" title="My flow" size={size} />));
+    expect(icons.map((icon) => /size-\d(\.5)? /.exec(classOf(icon))?.[0].trim()), slug).toEqual(['size-4', 'size-5', 'size-6']);
+    expect(icons.every((icon) => icon.includes('role="img"') && classOf(icon).includes('bg-work-feature/12')), slug).toBe(true);
+    const badges = (['xs', 'sm', 'md'] as const).map((size) => renderToStaticMarkup(<WorkTypeBadge slug={slug} kind="delivery" title="My flow" size={size} />));
+    expect(badges.map((badge) => classOf(badge).match(/text-(\[10px\]|xs|sm)/)?.[1]), slug).toEqual(['[10px]', 'xs', 'sm']);
+    expect(badges.map((badge) => badge.includes('<svg') && classOf(badge).replaceAll('&amp;', '&').replaceAll('&gt;', '>').match(/\[&>svg\]:size-[\d.]+/)?.[0]), slug).toEqual(['[&>svg]:size-2.5', '[&>svg]:size-3', '[&>svg]:size-3.5']);
+  }
+  expect(renderToStaticMarkup(<WorkTypeIcon slug="my-flow" title="My flow" />)).toContain('lucide-workflow');
 });

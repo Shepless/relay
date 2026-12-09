@@ -4,7 +4,7 @@ import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { duration } from './SliceStepTrack';
 import { SliceStatusBadge } from '../ui/status-badge';
-import { WorkTypeBadge } from './WorkTypeBadge';
+import { WorkTypeBadge } from '../ui/work-type-badge';
 
 /**
  * The Board: every slice of the roadmap in one vertical swimlane by its status (`Needs you`, only while something

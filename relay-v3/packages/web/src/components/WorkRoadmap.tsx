@@ -11,7 +11,7 @@ import { CueText, PILL, cueOf, isReady, openDepsOf, statusOf, type Entry, type M
 import { messageOf } from './WorkReleases';
 import { SliceStatusBadge } from '../ui/status-badge';
 import { SliceStatusDot } from '../ui/status-dot';
-import { WorkTypeBadge } from './WorkTypeBadge';
+import { WorkTypeBadge } from '../ui/work-type-badge';
 
 /**
  * The Roadmap: milestones in a tinted rail on the left (a picker below `md`), the chosen one's slices on the right as

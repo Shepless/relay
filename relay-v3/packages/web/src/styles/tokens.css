@@ -47,6 +47,17 @@
   --status-released: #4fc3c9;
   --status-failed: var(--destructive);
   --status-archived: #c49a8a;
+  /*
+   * Work-type colours: what a slice is (its workflow), each an alias of a semantic colour so it inherits that
+   * colour's contrast on every tint. The icon (ui/work-type-badge.tsx) tells them apart too, never colour alone.
+   */
+  --work-feature: var(--primary);
+  --work-bugfix: var(--destructive);
+  --work-docs: var(--info);
+  --work-spike: var(--muted-foreground);
+  --work-revert: var(--warning);
+  --work-release: var(--success);
+  --work-custom: var(--foreground);
 }
 
 /* Reduced motion: overlays appear and go at once, with no slide or fade. */
@@ -231,6 +242,13 @@
   --color-status-released: var(--status-released);
   --color-status-failed: var(--status-failed);
   --color-status-archived: var(--status-archived);
+  --color-work-feature: var(--work-feature);
+  --color-work-bugfix: var(--work-bugfix);
+  --color-work-docs: var(--work-docs);
+  --color-work-spike: var(--work-spike);
+  --color-work-revert: var(--work-revert);
+  --color-work-release: var(--work-release);
+  --color-work-custom: var(--work-custom);
   --color-provider-claude: var(--provider-claude);
   --color-provider-agy: var(--provider-agy);
   --color-provider-codex: var(--provider-codex);

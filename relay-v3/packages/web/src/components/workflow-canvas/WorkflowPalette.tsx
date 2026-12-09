@@ -4,10 +4,10 @@ import type { DragEvent } from 'react';
 import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import { cn } from '../../ui/cn';
+import { KIND_VARIANT, WORK_WASH } from '../../ui/work-type-badge';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../../ui/dropdown-menu';
-import { KIND_VARIANT } from '../WorkTypeBadge';
 import { STEP_DRAG_TYPE } from './WorkflowCanvas';
 import type { PaletteId } from './WorkflowNodes';
 import { stepPalette } from './workflow-model';
@@ -44,7 +44,7 @@ interface WorkflowPaletteProps {
 const KIND_LABEL: Readonly<Record<Kind, string>> = { delivery: 'Delivery', thinking: 'Thinking', release: 'Release' };
 /** A kind in the same colours as its workflows' `WorkTypeBadge`. */
 export const KindBadge = ({ kind, className }: { readonly kind: Kind; readonly className?: string }) => (
-  <Badge variant={KIND_VARIANT[kind]} className={className}>{KIND_LABEL[kind]}</Badge>
+  <Badge className={cn('border-transparent', WORK_WASH[KIND_VARIANT[kind]], className)}>{KIND_LABEL[kind]}</Badge>
 );
 
 /** What each card shows: its name, the mono type it adds, its icon and its group. */

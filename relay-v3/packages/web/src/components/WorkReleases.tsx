@@ -7,7 +7,7 @@ import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { ChatMarkdown } from './ChatMarkdown';
-import { WorkTypeBadge } from './WorkTypeBadge';
+import { WorkTypeBadge } from '../ui/work-type-badge';
 
 /**
  * The Releases view of Work: each prepared release with its notes, steps and the owner's `Release it` / `Not yet`

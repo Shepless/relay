@@ -80,7 +80,7 @@ test('the graph draws one node per slice with its status and an edge per depende
   expect([A, B, C, D, E].map((each) => node(each)?.textContent)).toEqual(['ContractFeatureMerged', 'EngineFeatureRunning', 'ScreenFeatureNeeds decision', 'DocsDocsAt gate', 'HaltFeatureStopped']);
   expect([C, D, E].map((each) => look(each, '[role="button"]').includes('border-primary/60'))).toEqual([true, true, false]);
   // the shared colour code: work type as its badge tint, status as its dot, and a pointer on what opens
-  expect([look(A, '[data-slot="badge"]'), look(D, '[data-slot="badge"]')].map((tint) => /bg-(primary|info)\/12/.exec(tint)?.[1])).toEqual(['primary', 'info']);
+  expect([look(A, '[data-slot="badge"]'), look(D, '[data-slot="badge"]')].map((tint) => /bg-work-(feature|docs)\/12/.exec(tint)?.[1])).toEqual(['feature', 'docs']);
   expect([A, B].map((each) => node(each)?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone'))).toEqual(['completed', 'building']);
   expect(look(A, '[role="button"]')).toContain('cursor-pointer');
   // by dependency depth: each slice one column right of what it waits on
@@ -109,7 +109,7 @@ test('a prepared release goes or is held back with a note, shows open pull reque
   const card = document.querySelector('[aria-label="M6 · Work screen"]');
   expect(card?.querySelectorAll('li')).toHaveLength(5 + 1 + 1); // five note bullets, one step, one pull request
   expect(card?.querySelector('a[href="https://example.test/pr/42"]')?.textContent).toBe('#42');
-  expect(card?.querySelector('[data-slot="badge"]')?.className).toContain('bg-success/12'); // the release work type, coloured as everywhere
+  expect(card?.querySelector('[data-slot="badge"]')?.className).toContain('bg-work-release/12'); // the release work type, coloured as everywhere
   expect(Array.from(card?.querySelectorAll('button') ?? []).every((button) => button.className.includes('cursor-pointer'))).toBe(true);
   expect(document.querySelector('section[aria-label="Shipped"]')?.textContent).toContain('M5 · Settings');
 

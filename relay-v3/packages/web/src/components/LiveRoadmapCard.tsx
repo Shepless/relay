@@ -13,7 +13,7 @@ import {
   cardGroups, cardMode, checksLine, mergedLine, netChanges, scopeIds, stateBreakdown, stepLabel, summaryLine, timingLine,
   type CardMode, type Changes, type Group, type Mark, type Row, type ScopeSlice,
 } from './roadmap-card-model';
-import { WorkTypeBadge } from './WorkTypeBadge';
+import { WorkTypeBadge } from '../ui/work-type-badge';
 
 /**
  * What one Lead exchange did to the roadmap, live: one card, in one of four modes by how much changed (a slice's full

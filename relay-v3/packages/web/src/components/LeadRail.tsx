@@ -1,5 +1,5 @@
 import { isInFlight, needsOwner, sliceStatusOf, type RpcOutput, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { Bot, CircleAlert, CirclePause, MessagesSquare, SquareKanban } from 'lucide-react';
+import { Bot, CircleAlert, CirclePause, MessagesSquare } from 'lucide-react';
 import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
@@ -9,6 +9,7 @@ import { AgentStateCue, elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import type { RunningAgent } from './lead-chat-state';
 import { SliceStatusBadge } from '../ui/status-badge';
 import { SliceStatusDot } from '../ui/status-dot';
+import { WorkTypeIcon } from '../ui/work-type-badge';
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
@@ -127,7 +128,7 @@ function RailBody({ projectId, needs, leadChats, runningAgents, opened, onOpenCh
       </Section>
       <Section title="Active" count={slices.active.length} empty={plan === null ? 'Loading…' : 'No slice is being built'}>
         {slices.active.map(({ slice, status }) => (
-          <Row key={slice.sliceId} icon={<SquareKanban className="text-info" />} label={slice.title} status={<ActiveCue status={status} />} onClick={openSlice(slice.sliceId)} />
+          <Row key={slice.sliceId} icon={<WorkTypeIcon slug={slice.workflowSlug} size="xs" />} label={slice.title} status={<ActiveCue status={status} />} onClick={openSlice(slice.sliceId)} />
         ))}
       </Section>
       {slices.held.length > 0 && (
