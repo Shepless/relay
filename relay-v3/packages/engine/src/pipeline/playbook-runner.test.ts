@@ -109,7 +109,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
 const ended = (conn: SqlConnection, runId: string) => () => conn.prepare('SELECT 1 FROM runs WHERE id = ? AND ended_at IS NOT NULL').get(runId) !== undefined;
 const runRow = (conn: SqlConnection, runId: string): unknown => conn.prepare('SELECT state, workflow_kind AS kind FROM runs WHERE id = ?').get(runId);
 /** The run's one card in Lead's chat: how many there are, how often it was written, and what it shows. */
-function cardOf(conn: SqlConnection, runId: string): { count: number; revision: number; card: { state: string; error: string | null; steps: { name: string; status: string; artifacts: { type: string; path: string }[] }[] } } {
+function cardOf(conn: SqlConnection, runId: string): { count: number; revision: number; card: { state: string; error: string | null; steps: { name: string; status: string; sessionId: string | null; artifacts: { type: string; path: string }[] }[] } } {
   const rows = conn.prepare("SELECT revision, payload_json AS payload FROM items WHERE session_id = ? AND kind = 'notice' AND item_key = ?").all(LEAD, `playbook:${runId}`) as { revision: number; payload: string }[];
   const payload = JSON.parse(rows[0]!.payload) as { noticeKind: string; text: string };
   expect(payload.noticeKind).toBe('playbook_run');
@@ -146,13 +146,16 @@ test('a playbook runs its enabled steps in order, each handed what the steps bef
   const draft = cardOf(h.conn, runId).card.steps.find((each) => each.name === 'draft')!;
   expect(readFileSync(join(h.dir, 'records', draft.artifacts[0]!.path), 'utf8')).toMatch(/^# Probe draft [0-9a-f]{8}\n\nCache the loaders\.\n$/);
   expect(cardOf(h.conn, runId)).toMatchObject({
-    count: 1, revision: 8,
+    count: 1, revision: 11,
     card: { state: 'completed', error: null, steps: [
       { name: 'investigate', status: 'succeeded', artifacts: [{ type: 'report', path: 'reports/build-profile.md' }] },
       { name: 'draft', status: 'succeeded' }, { name: 'critique', status: 'succeeded', artifacts: [] },
     ] },
   });
   expect(h.conn.prepare("SELECT step_name AS step, verdict FROM step_dispatches WHERE run_id = ? AND step_type = 'review'").all(runId)).toEqual([{ step: 'critique', verdict: 'approve_with_fixes' }]);
+  // each step names the session its attempt ran in, so the card can open its transcript
+  const stepSessions = h.conn.prepare('SELECT d.step_name AS name, s.id AS sessionId FROM step_dispatches AS d JOIN sessions AS s ON s.dispatch_id = d.id WHERE d.run_id = ? ORDER BY d.rowid').all(runId);
+  expect(cardOf(h.conn, runId).card.steps.map(({ name, sessionId }) => ({ name, sessionId }))).toEqual(stepSessions.map((row) => ({ ...row })));
   expect([runRow(h.conn, runId), h.mailed, h.created]).toEqual([{ state: 'completed', kind: 'thinking' }, [LEAD], []]);
   expect(mailTo(h.conn)).toEqual([expect.stringMatching(new RegExp(`^Playbook "Probe" \\(run ${runId}\\) completed\\.[\\s\\S]*### critique\\nVerdict: approve_with_fixes\\nHolds up\\.\\n- \\[small\\] Cite the profile$`))]);
 

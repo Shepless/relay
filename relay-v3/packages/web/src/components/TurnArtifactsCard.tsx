@@ -83,7 +83,7 @@ function RowText({ title, detail }: { readonly title: string; readonly detail: s
 }
 
 /** A row that opens what it names in the viewer; without `onOpen`, it only names it. */
-function OpenRow({ icon, title, detail, onOpen }: { readonly icon: ReactNode; readonly title: string; readonly detail: string | null; readonly onOpen: (() => void) | null }) {
+export function OpenRow({ icon, title, detail, onOpen }: { readonly icon: ReactNode; readonly title: string; readonly detail: string | null; readonly onOpen: (() => void) | null }) {
   if (onOpen === null) {
     return (
       <div className={ROW}>

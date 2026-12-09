@@ -69,8 +69,21 @@ interface PlaybookCard {
   readonly objective: string;
   readonly initiatedBy: Starter;
   readonly state: 'running' | RunState;
-  readonly steps: readonly { readonly name: string; readonly type: string; readonly output: StepOutputKind; readonly status: StepStatus; readonly artifacts: readonly Artifact[] }[];
+  readonly steps: readonly CardStep[];
   readonly error: string | null;
+}
+
+interface CardStep {
+  readonly name: string;
+  readonly type: string;
+  readonly output: StepOutputKind;
+  readonly status: StepStatus;
+  readonly artifacts: readonly Artifact[];
+  /** The step session of its latest model attempt, whose transcript the card opens; null before one starts (and for a `command` step). */
+  readonly sessionId: string | null;
+  /** When it last started, and when it ended; null before it starts, and while it runs. */
+  readonly startedAt: number | null;
+  readonly endedAt: number | null;
 }
 
 /** One run driven now: aborted (with why) to stop or drain it, and its dispatch in flight with that step's own abort, for the watchdog. */
@@ -270,8 +283,8 @@ export class PlaybookRunner {
     const run = this.load(runId);
     if (!run || run.endedAt !== null) return;
     let card = this.cardOf(run);
-    const mark = (name: string, status: StepStatus, artifacts?: readonly Artifact[]): void => {
-      card = { ...card, steps: card.steps.map((each) => (each.name === name ? { ...each, status, ...(artifacts ? { artifacts } : {}) } : each)) };
+    const mark = (name: string, change: Partial<Omit<CardStep, 'name' | 'type' | 'output'>>): void => {
+      card = { ...card, steps: card.steps.map((each) => (each.name === name ? { ...each, ...change } : each)) };
       this.conn.transaction(() => this.saveCard(this.sessionOf(runId), card, this.now()));
     };
     try {
@@ -284,12 +297,12 @@ export class PlaybookRunner {
       for (const step of enabledSteps(run.playbook)) {
         if (doneNames.has(step.step_name)) continue;
         if (driven.abort.signal.aborted) return;
-        mark(step.step_name, 'running');
-        const outcome = await this.runStep(run, step, done, driven);
+        mark(step.step_name, { status: 'running', startedAt: this.now(), endedAt: null });
+        const outcome = await this.runStep(run, step, done, driven, (sessionId) => mark(step.step_name, { sessionId }));
         if (outcome === 'interrupted') return;
         if (outcome.kind === 'failed') return this.finish(run, card, 'failed', `Step ${step.step_name} failed: ${outcome.reason}`);
         done.push({ step: step.step_name, summary: outcome.summary });
-        mark(step.step_name, 'succeeded', outcome.artifacts);
+        mark(step.step_name, { status: 'succeeded', artifacts: outcome.artifacts, endedAt: this.now() });
       }
       this.finish(run, card, 'completed', null);
     } finally {
@@ -297,9 +310,12 @@ export class PlaybookRunner {
     }
   }
 
-  /** Runs `step` once, and again on its next route while it has retries; interrupted when the run is stopped or drained. */
+  /**
+   * Runs `step` once, and again on its next route while it has retries; interrupted when the run is stopped or drained.
+   * `onSession` is told each model attempt's step session as it opens.
+   */
   private async runStep(
-    run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven,
+    run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven, onSession: (sessionId: string) => void,
   ): Promise<'interrupted' | { kind: 'failed'; reason: string } | { kind: 'succeeded'; summary: string; artifacts: readonly Artifact[] }> {
     const tried: StepSlotConfig[] = [];
     let reason = 'Step failed';
@@ -310,7 +326,7 @@ export class PlaybookRunner {
       const signal = AbortSignal.any([driven.abort.signal, own.signal]);
       let ran: Ran;
       try {
-        ran = step.step_type === 'command' ? await this.check(run, dispatchId, signal) : await this.model(run, step, dispatchId, prior, tried, signal);
+        ran = step.step_type === 'command' ? await this.check(run, dispatchId, signal) : await this.model(run, step, dispatchId, prior, tried, signal, onSession);
       } catch (error) {
         ran = failed(reasonOf(error));
       } finally {
@@ -340,6 +356,7 @@ export class PlaybookRunner {
   /** A model step routed over its own slots (a review away from the family of the run's latest agent step), run under an `agent` lease. */
   private async model(
     run: Run, step: WorkflowStep, dispatchId: DispatchId, prior: readonly Handed[], tried: readonly StepSlotConfig[], signal: AbortSignal,
+    onSession: (sessionId: string) => void,
   ): Promise<Ran> {
     const availability = availabilityOf(this.options.snapshots(), this.now());
     if (!availability) return { ...failed('The host has not said yet which models it can run'), final: true };
@@ -350,7 +367,7 @@ export class PlaybookRunner {
     if (typeof launch === 'string') return failed(launch, route);
     this.store.stampRoute(dispatchId, route);
     try {
-      return await withLease(this.options.leases, 'agent', run.runId, ({ budget }) => this.turn(run, step, dispatchId, route, launch, prior, signal, budget), signal);
+      return await withLease(this.options.leases, 'agent', run.runId, ({ budget }) => this.turn(run, step, dispatchId, route, launch, prior, signal, budget, onSession), signal);
     } catch (error) {
       return failed(reasonOf(error), route);
     }
@@ -359,7 +376,7 @@ export class PlaybookRunner {
   /** One turn of a fresh ACP session, ended (and its runner gone) before this settles; a step working in the run's copy is contained by `budget`. */
   private async turn(
     run: Run, step: WorkflowStep, dispatchId: DispatchId, route: StepSlotConfig, launch: RunnerLaunch,
-    prior: readonly Handed[], signal: AbortSignal, budget: ResourceBudget | undefined,
+    prior: readonly Handed[], signal: AbortSignal, budget: ResourceBudget | undefined, onSession: (sessionId: string) => void,
   ): Promise<Ran> {
     const { conn, blobs } = this.options;
     const cwd = await this.cwdOf(run);
@@ -374,6 +391,7 @@ export class PlaybookRunner {
         caller: { role: 'worker', sessionId, dispatchId }, ...(run.playbook.usesWorktree && budget ? { budget } : {}),
       }, signal);
       live.acp = acp;
+      onSession(sessionId);
       const kill = (): void => acp.kill();
       signal.addEventListener('abort', kill, { once: true });
       try {
@@ -443,7 +461,7 @@ export class PlaybookRunner {
     const at = this.now();
     const settled: PlaybookCard = {
       ...card, state, error: error === null ? null : clip(error, CARD_TEXT_BYTES),
-      steps: card.steps.map((each) => (each.status === 'running' ? { ...each, status: state === 'stopped' ? 'stopped' : 'failed' } : each)),
+      steps: card.steps.map((each) => (each.status === 'running' ? { ...each, status: state === 'stopped' ? 'stopped' : 'failed', endedAt: at } : each)),
     };
     const mailedTo = this.conn.transaction((): string | null => {
       if (Number(this.conn.prepare(END_RUN).run(state, at, run.runId).changes) === 0) return null;
@@ -476,7 +494,7 @@ export class PlaybookRunner {
   private freshCard({ runId, objective, playbook }: Run): PlaybookCard {
     return {
       runId, workflowSlug: playbook.slug, title: playbook.title, objective: clip(objective, CARD_TEXT_BYTES), initiatedBy: playbook.initiatedBy, state: 'running',
-      steps: enabledSteps(playbook).map((step) => ({ name: step.step_name, type: step.step_type, output: outputOf(step), status: 'pending', artifacts: [] })),
+      steps: enabledSteps(playbook).map((step) => ({ name: step.step_name, type: step.step_type, output: outputOf(step), status: 'pending', artifacts: [], sessionId: null, startedAt: null, endedAt: null })),
       error: null,
     };
   }

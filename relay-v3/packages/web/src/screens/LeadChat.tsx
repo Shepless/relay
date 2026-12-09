@@ -1,15 +1,16 @@
-import type { SessionId, SliceId } from '@relay-v3/contract';
+import type { RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { TurnMeta } from '../components/chat-exchanges';
+import { findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import { ChatSearchBar } from '../components/ChatSearchBar';
 import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
-import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent } from '../components/lead-chat-state';
+import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
+import type { PlaybookActions } from '../components/PlaybookRunCard';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
 import { workHref } from '../layouts/nav';
@@ -100,6 +101,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const queue = useQueueActions(socket, projectId, opened, fail, clearError);
   const slice = useSliceOpener(projectId);
   const agent = useWatchedAgent(thread.runningAgents);
+  const playbook = usePlaybookSteps(socket, projectId, stream.items);
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -109,7 +111,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || stream.items.length === 0 ? (
           <EmptyState loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} jump={search.jump} roadmap={slice.roadmap} history={stream} />
+          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} jump={search.jump} roadmap={slice.roadmap} history={stream} />
         )}
         <ChatAlert message={error ?? stream.ended ?? stream.pageError} onReconnect={stream.ended === null ? null : stream.retry} />
         <Composer
@@ -144,6 +146,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
       />
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
       <AgentTranscriptSlideOver projectId={projectId} agent={agent.watched} onClose={agent.close} />
+      <AgentTranscriptSlideOver projectId={projectId} agent={playbook.watched} onClose={playbook.close} />
     </div>
   );
 }
@@ -367,6 +370,47 @@ function useArtifactActions(socket: RelaySocket, projectId: string): ArtifactAct
     }),
     [socket, projectId],
   );
+}
+
+const STEP_AGENT_STATE: Readonly<Record<PlaybookStep['status'], RunningAgent['state']>> = {
+  pending: 'running', running: 'running', succeeded: 'done', failed: 'failed', stopped: 'failed',
+};
+
+/** A playbook step's session as the transcript slide-over shows an agent; null before it has one. */
+function stepAgentOf(title: string, step: PlaybookStep): RunningAgent | null {
+  if (step.sessionId === null) return null;
+  const state = STEP_AGENT_STATE[step.status];
+  return { sessionId: step.sessionId, agent: step.name, title: `${title} · ${step.name}`, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt };
+}
+
+interface OpenedStep {
+  readonly runId: RunId;
+  readonly title: string;
+  readonly step: PlaybookStep;
+}
+
+/**
+ * Stop and step transcripts on the open chat's playbook cards. The step shown follows its card as the engine rewrites it;
+ * once the step moves on to another attempt's session (or its card leaves the items shown), it stays as it was opened, a
+ * running attempt then read as failed, since only a failed one is retried.
+ */
+function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonly ChatItem[]) {
+  const [opened, setOpened] = useState<OpenedStep | null>(null);
+  const actions = useMemo<PlaybookActions>(
+    () => ({
+      stop: (runId) => socket.call('pipeline.stop', { target: 'run', runId }, projectId),
+      openStep: (run: PlaybookRun, step) => setOpened({ runId: run.runId, title: run.title, step }),
+    }),
+    [socket, projectId],
+  );
+  const watched = useMemo(() => {
+    if (opened === null) return null;
+    const { runId, title, step } = opened;
+    const live = findPlaybookRun(items, runId)?.steps.find((each) => each.name === step.name && each.sessionId === step.sessionId);
+    return stepAgentOf(title, live ?? (step.status === 'running' ? { ...step, status: 'failed' } : step));
+  }, [opened, items]);
+  const close = useCallback(() => setOpened(null), []);
+  return { actions, watched, close };
 }
 
 /**

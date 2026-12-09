@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import type { ChatItem } from './chat-exchanges';
+import { ChatFeed, type ChatActions } from './ChatFeed';
+import type { PlaybookActions } from './PlaybookRunCard';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// jsdom lays nothing out: a scroller shows 600 px, and a scroll moves it where it was asked to and says so
+vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
+vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
+vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+  return Number.parseFloat((this.firstElementChild as HTMLElement | null)?.style.height ?? '') || 0;
+});
+HTMLElement.prototype.scrollTo = function (this: HTMLElement, options?: ScrollToOptions | number) {
+  this.scrollTop = typeof options === 'object' ? (options.top ?? 0) : 0;
+  queueMicrotask(() => this.dispatchEvent(new Event('scroll')));
+};
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(() => {
+    const body = '# Build profile\n\nWebpack dominates.';
+    return Promise.resolve({ ok: true, status: 200, headers: new Headers({ 'content-type': 'text/markdown; charset=utf-8', 'content-length': String(body.length) }), text: () => Promise.resolve(body) });
+  }));
+});
+
+const roots: Root[] = [];
+afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  vi.unstubAllGlobals();
+});
+
+const actions: ChatActions = {
+  answer: () => Promise.resolve(),
+  loadSlicePlan: () => Promise.resolve(''),
+  release: () => Promise.resolve(),
+  move: () => Promise.resolve(),
+  upload: () => Promise.resolve(''),
+  fileUrl: (path) => `/api/file/p-a/${path}`,
+  filesExist: () => Promise.resolve([]),
+  loadItemBlob: () => Promise.resolve(''),
+};
+
+const RUN = '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
+const STEP_SESSION = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+const step = (name: string, status: string, more: Record<string, unknown> = {}) => ({ name, type: 'agent', output: 'report', status, artifacts: [], sessionId: null, startedAt: null, endedAt: null, ...more });
+
+/** The engine's `playbook_run` notice (item 1), as `PlaybookRunner.saveCard` writes it. */
+const notice = (state: string, steps: readonly object[], error: string | null = null): ChatItem => ({
+  kind: 'notice', id: 1, ordinal: 1, turnId: null, at: 1_796_637_600_000, streaming: false, noticeKind: 'playbook_run', state,
+  text: JSON.stringify({ runId: RUN, workflowSlug: 'investigate', title: 'Investigate', objective: 'Why is the build slow?', initiatedBy: 'owner', state, steps, error }),
+});
+
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+const card = () => document.querySelector<HTMLElement>('[data-slot="card"]');
+const buttons = () => Array.from(card()?.querySelectorAll<HTMLButtonElement>('button') ?? []);
+const button = (text: string) => buttons().find((each) => each.textContent?.includes(text) || each.getAttribute('aria-label')?.includes(text));
+const tones = () => Array.from(card()?.querySelectorAll('ol [data-tone]') ?? []).map((dot) => dot.getAttribute('data-tone'));
+
+function mount(): (items: readonly ChatItem[], playbook?: PlaybookActions | null) => Promise<void> {
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  roots.push(root);
+  const recordUrl = (path: string) => `/api/file/p-a@records/${path}`;
+  return async (items, playbook = null) => {
+    act(() => root.render(<ChatFeed turns={new Map()} items={items} running={false} openNeeds={null} actions={actions} artifactActions={{ recordUrl, resolveProposal: () => Promise.resolve() }} playbook={playbook} />));
+    await settle();
+  };
+}
+
+test('a running playbook shows its workflow, objective and live steps, opens a step transcript, and stops; rewritten in place it opens what each step kept', async () => {
+  const stop = vi.fn<PlaybookActions['stop']>(() => Promise.reject(new Error('Run already ended')));
+  const openStep = vi.fn<PlaybookActions['openStep']>();
+  const render = mount();
+  const running = [step('investigate', 'running', { sessionId: STEP_SESSION, startedAt: 5 }), step('draft', 'pending')];
+  await render([notice('running', running)], { stop, openStep });
+
+  expect(card()?.textContent).toMatch(/^Running0\/2 stepsInvestigateinvestigateWhy is the build slow\?investigateagentdraftagentStop$/);
+  expect(card()?.querySelector('.relay-loader')).not.toBeNull();
+  expect(tones()).toEqual(['building', 'planned']);
+  // the card never widens the column at 390 px: its frame is bounded and every name truncates
+  expect(card()?.parentElement?.className).toContain('max-w-full min-w-0');
+  expect(Array.from(card()?.querySelectorAll('ol span[title]') ?? []).every((name) => name.className.includes('truncate'))).toBe(true);
+
+  // only a step with a session opens its transcript
+  expect(button('draft')).toBeUndefined();
+  await act(async () => button('Open investigate transcript')?.click());
+  expect(openStep).toHaveBeenCalledWith(expect.objectContaining({ runId: RUN, title: 'Investigate' }), expect.objectContaining({ name: 'investigate', sessionId: STEP_SESSION }));
+
+  // Stop asks the engine, and says why when it cannot
+  await act(async () => button('Stop')?.click());
+  await settle();
+  expect(stop).toHaveBeenCalledWith(RUN);
+  expect(card()?.textContent).toContain('Run already ended');
+  expect(button('Stop')?.disabled).toBe(false);
+
+  // the engine rewrites the one card: completed, no Stop, and a kept report opens in the viewer
+  const report = { type: 'report', title: 'Build profile', path: 'reports/build-profile.md' };
+  await render([notice('completed', [step('investigate', 'succeeded', { sessionId: STEP_SESSION, artifacts: [report] }), step('draft', 'succeeded')])], { stop, openStep });
+  expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(1);
+  expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Completed');
+  expect(tones()).toEqual(['completed', 'completed']);
+  expect(button('Stop')).toBeUndefined();
+  await act(async () => button('Build profile')?.click());
+  await settle();
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Webpack dominates.');
+});
+
+test('a failed or stopped run says why without Stop; without actions nothing opens; a notice it cannot read stays a plain notice', async () => {
+  const render = mount();
+  await render([notice('failed', [step('investigate', 'succeeded'), step('draft', 'failed', { sessionId: STEP_SESSION })], 'Step draft failed: runner crashed')]);
+  expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Failed');
+  expect(tones()).toEqual(['completed', 'failed']);
+  expect(card()?.textContent).toContain('Step draft failed: runner crashed');
+  expect(buttons()).toHaveLength(0);
+
+  await render([notice('stopped', [step('investigate', 'stopped'), step('draft', 'pending')], 'Stopped by the owner')], { stop: vi.fn(), openStep: vi.fn() });
+  expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Stopped');
+  expect(tones()).toEqual(['archived', 'planned']);
+  expect(card()?.textContent).toContain('Stopped by the owner');
+  expect(button('Stop')).toBeUndefined();
+
+  await render([{ kind: 'notice', id: 1, ordinal: 1, turnId: null, at: 0, streaming: false, noticeKind: 'playbook_run', state: 'running', text: 'not json' }]);
+  expect(card()).toBeNull();
+  expect(document.body.textContent).toContain('not json');
+});

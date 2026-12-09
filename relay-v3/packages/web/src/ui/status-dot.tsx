@@ -52,13 +52,14 @@ export const SLICE_STATUS_STYLE: Readonly<Record<SliceStatus['kind'], StatusTone
 };
 
 /** A workflow step's live status as a tone. */
-export const STEP_STATUS_TONE: Readonly<Record<'pending' | 'running' | 'succeeded' | 'failed' | 'waiting' | 'skipped', StatusTone>> = {
+export const STEP_STATUS_TONE: Readonly<Record<'pending' | 'running' | 'succeeded' | 'failed' | 'waiting' | 'skipped' | 'stopped', StatusTone>> = {
   pending: 'planned',
   running: 'building',
   succeeded: 'completed',
   failed: 'failed',
   waiting: 'needs_user',
   skipped: 'archived',
+  stopped: 'archived',
 };
 
 const SIZE = { xs: 'size-1.5', sm: 'size-2', md: 'size-2.5' } as const;

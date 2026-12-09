@@ -1,4 +1,4 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { isId, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
 
 /** One structured item of a chat, as `chat.transcript` and the `chat` stream give it. */
 export type ChatItem = NonNullable<RpcOutput<'chat.transcript'>['items']>[number];
@@ -30,7 +30,9 @@ export type ExchangeEntry =
   /** What one turn showed or kept (files, reports, designs, proposals), gathered into one card where the first came. */
   | { readonly type: 'artifacts'; readonly key: number; readonly items: readonly NoticeItem[]; readonly artifacts: readonly TurnArtifact[] }
   /** Every roadmap change of one turn, gathered into one live card where the turn's first came. */
-  | { readonly type: 'roadmap'; readonly key: number; readonly items: readonly RoadmapItem[] };
+  | { readonly type: 'roadmap'; readonly key: number; readonly items: readonly RoadmapItem[] }
+  /** A playbook run's one card, rewritten in place as its steps go. */
+  | { readonly type: 'playbook'; readonly key: number; readonly item: NoticeItem; readonly run: PlaybookRun };
 
 type NoticeItem = Of<'notice'>;
 
@@ -43,6 +45,34 @@ export type TurnArtifact =
   | { readonly type: 'report' | 'design'; readonly title: string; readonly path: string }
   /** `answered`: how the owner answered it, as its notice's state says (kept on the server); null while it waits. */
   | { readonly type: 'proposal'; readonly id: string; readonly pack: string; readonly file: string; readonly summary: string; readonly answered: ProposalAnswer | null };
+
+type RecordArtifact = Extract<TurnArtifact, { type: 'report' | 'design' }>;
+type PlaybookStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'stopped';
+
+/** One step of a playbook run as its card shows it (engine `PlaybookCard.steps`). */
+export interface PlaybookStep {
+  readonly name: string;
+  readonly type: string;
+  readonly status: PlaybookStepStatus;
+  /** The reports and designs it kept. */
+  readonly artifacts: readonly RecordArtifact[];
+  /** The session its latest model attempt ran in; null before one starts, for a `command` step, and on older cards. */
+  readonly sessionId: SessionId | null;
+  readonly startedAt: number | null;
+  readonly endedAt: number | null;
+}
+
+/** A playbook run, as the engine's `playbook_run` notice carries it (JSON in its text). */
+export interface PlaybookRun {
+  readonly runId: RunId;
+  readonly workflowSlug: string;
+  readonly title: string;
+  readonly objective: string;
+  readonly state: 'running' | 'completed' | 'failed' | 'stopped';
+  readonly steps: readonly PlaybookStep[];
+  /** Why it failed or who stopped it. */
+  readonly error: string | null;
+}
 
 type ProposalAnswer = 'Accepted' | 'Dismissed';
 const ANSWERS: Readonly<Record<string, ProposalAnswer>> = { accepted: 'Accepted', dismissed: 'Dismissed' };
@@ -78,6 +108,59 @@ function artifactFrom(raw: Record<string, unknown>, state: string | null): TurnA
 function proposalFrom({ id, pack, file, summary }: Record<string, unknown>, state: string | null): TurnArtifact | null {
   if (!str(id) || !str(pack) || !str(file)) return null;
   return { type: 'proposal', id, pack, file, summary: typeof summary === 'string' ? summary : '', answered: ANSWERS[state ?? ''] ?? null };
+}
+
+const RUN_STATES: ReadonlySet<string> = new Set<PlaybookRun['state']>(['running', 'completed', 'failed', 'stopped']);
+const STEP_STATUSES: ReadonlySet<string> = new Set<PlaybookStepStatus>(['pending', 'running', 'succeeded', 'failed', 'stopped']);
+const time = (value: unknown): number | null => (typeof value === 'number' ? value : null);
+/** Each card read once per revision: a revised notice is a new item object, so a regroup re-reads only what changed. */
+const playbookRuns = new WeakMap<NoticeItem, PlaybookRun | null>();
+
+/** The run a `playbook_run` notice carries; null for any other notice (or one it cannot read). */
+function playbookRunOf(item: NoticeItem): PlaybookRun | null {
+  if (item.noticeKind !== 'playbook_run') return null;
+  let run = playbookRuns.get(item);
+  if (run === undefined) {
+    try {
+      run = playbookFrom(JSON.parse(item.text) as Record<string, unknown>);
+    } catch {
+      run = null;
+    }
+    playbookRuns.set(item, run);
+  }
+  return run;
+}
+
+function playbookFrom({ runId, workflowSlug, title, objective, state, steps, error }: Record<string, unknown>): PlaybookRun | null {
+  if (!str(runId) || !isId('run', runId) || !str(workflowSlug) || typeof state !== 'string' || !RUN_STATES.has(state) || !Array.isArray(steps)) return null;
+  return {
+    runId, workflowSlug, title: str(title) ? title : workflowSlug, objective: typeof objective === 'string' ? objective : '',
+    state: state as PlaybookRun['state'], steps: steps.flatMap(playbookStepFrom), error: str(error) ? error : null,
+  };
+}
+
+function playbookStepFrom(raw: unknown): PlaybookStep[] {
+  if (typeof raw !== 'object' || raw === null) return [];
+  const { name, type, status, artifacts, sessionId, startedAt, endedAt } = raw as Record<string, unknown>;
+  if (!str(name) || typeof status !== 'string' || !STEP_STATUSES.has(status)) return [];
+  const kept = Array.isArray(artifacts) ? artifacts.flatMap((each: unknown) => {
+    const artifact = typeof each === 'object' && each !== null ? artifactFrom(each as Record<string, unknown>, null) : null;
+    return artifact?.type === 'report' || artifact?.type === 'design' ? [artifact] : [];
+  }) : [];
+  return [{
+    name, type: str(type) ? type : 'agent', status: status as PlaybookStepStatus, artifacts: kept,
+    sessionId: str(sessionId) && isId('session', sessionId) ? sessionId : null, startedAt: time(startedAt), endedAt: time(endedAt),
+  }];
+}
+
+/** Run `runId` as its card in `items` last stands; null when the items shown hold no card of it. */
+export function findPlaybookRun(items: readonly ChatItem[], runId: RunId): PlaybookRun | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    const run = item?.kind === 'notice' ? playbookRunOf(item) : null;
+    if (run?.runId === runId) return run;
+  }
+  return null;
 }
 
 /** One turn of the conversation: what the owner asked (null before the first prompt) and everything Lead did about it. */
@@ -152,7 +235,8 @@ type Building =
   | (Entry<'work'> & { readonly items: WorkItem[] })
   | (Entry<'questions'> & { readonly items: QuestionItem[] })
   | (Entry<'artifacts'> & { readonly items: NoticeItem[]; readonly artifacts: TurnArtifact[] })
-  | (Entry<'roadmap'> & { readonly items: RoadmapItem[] });
+  | (Entry<'roadmap'> & { readonly items: RoadmapItem[] })
+  | Entry<'playbook'>;
 interface Grouping {
   readonly key: number;
   readonly prompt: Of<'user_message'> | null;
@@ -203,6 +287,8 @@ function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> 
     entries.push({ type: 'switch', key: item.id, item });
   } else if (item.kind === 'notice' && appendArtifact(entries, item)) {
     return;
+  } else if (item.kind === 'notice' && appendPlaybook(entries, item)) {
+    return;
   } else if (item.kind === 'roadmap_changes') {
     const card = entries.findLast((entry) => entry.type === 'roadmap' && entry.items[0]?.turnId === item.turnId);
     if (card?.type === 'roadmap') card.items.push(item);
@@ -249,6 +335,13 @@ function appendArtifact(entries: Building[], item: NoticeItem): boolean {
     entries.push({ type: 'artifacts', key: item.id, items: [item], artifacts: [artifact] });
   }
   return true;
+}
+
+/** Adds a playbook run's card; false when the notice carries none. */
+function appendPlaybook(entries: Building[], item: NoticeItem): boolean {
+  const run = playbookRunOf(item);
+  if (run !== null) entries.push({ type: 'playbook', key: item.id, item, run });
+  return run !== null;
 }
 
 /** The first line of a text, trimmed. */
