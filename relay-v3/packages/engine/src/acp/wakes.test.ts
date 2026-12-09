@@ -34,7 +34,7 @@ function harness(fail = false): { conn: SqlConnection; scheduler: WakeScheduler;
     busy: () => state.busy,
     deliver: (_session, prompt) => {
       prompts.push(prompt);
-      return fail ? Promise.reject(new Error('runner unavailable')) : Promise.resolve();
+      return fail ? Promise.reject(new Error('runner unavailable')) : Promise.resolve('delivered');
     },
   }, blobs, (run) => queue.push(run), () => 9);
   return {
@@ -257,6 +257,36 @@ test('a wired wake whose turn fails keeps its mail unread and is counted toward 
   expect(engine.conn.prepare('SELECT wake_failures AS failures FROM sessions WHERE id = ?').get(lead)).toEqual({ failures: 1 });
 });
 
+test('a wake marks its mail read once its own turn ends, not after the whole queue behind it, and one the owner interrupts stays unread without counting as a failure', async () => {
+  const live = heldRunner();
+  const { engine, lead, report, unread } = await wiredLead(live.spawn);
+  const failures = () => engine.conn.prepare('SELECT wake_failures AS n FROM sessions WHERE id = ?').get(lead);
+
+  live.state.held = true;
+  report('Task t1 "Build" completed.');
+  await settle(() => live.prompts.length === 1);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Next' }); // waits behind the wake's turn
+  live.state.release();
+  await settle(() => live.prompts.length === 2); // the owner's turn is now in flight, held
+  expect(unread()).toEqual({ n: 0 });
+
+  // A wake the owner's steer cuts short: its mail stays unread for the next wake and no failure is counted.
+  live.state.release();
+  await settle(() => (engine.conn.prepare("SELECT count(*) AS n FROM turns WHERE state = 'running'").get() as { n: number }).n === 0);
+  report('Task t2 "Verify" completed.');
+  await settle(() => live.prompts.length === 3);
+  await rpc(engine, 'chat.send', { kind: 'steer', sessionId: lead, text: 'Stop that' });
+  await settle(() => live.prompts.length === 4);
+  expect(unread()).toEqual({ n: 1 });
+  expect(failures()).toEqual({ n: 0 });
+
+  live.state.held = false;
+  live.state.release();
+  await settle(() => (unread() as { n: number }).n === 0); // the next turn end wakes Lead again with it
+  expect(live.prompts.at(-1)).toContain('Task t2 "Verify" completed.');
+  expect(failures()).toEqual({ n: 0 });
+});
+
 test('a started worker is given its role, the rules and its role\'s packs, each recorded against its session, and its report wakes Lead', async () => {
   const conn = dispatchProject();
   conn.prepare("UPDATE sessions SET model_id = 'opus' WHERE id = 'lead'").run();
@@ -266,7 +296,7 @@ test('a started worker is given its role, the rules and its role\'s packs, each 
   mkdirSync(join(knowledgeDir, 'builds'), { recursive: true });
   writeFileSync(join(knowledgeDir, 'builds', 'pack.md'), '---\ntitle: Builds\nroles: [build]\n---\nBuild notes.\n');
   const woken: string[] = [];
-  const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: async (_session, prompt) => void woken.push(prompt) }, { read: () => '' });
+  const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: (_session, prompt) => (woken.push(prompt), Promise.resolve('delivered')) }, { read: () => '' });
   const worker = heldRunner();
   const coder = { name: 'Coder', role: 'Build', instructions: 'You write code.', tools: [], knowledgePacks: [], custom: false };
   const coord = coordTools({
@@ -373,12 +403,12 @@ test('an owner steer never folds into a starting or streaming system wake turn, 
   await settle();
 
   expect(live.prompts).toHaveLength(1);
-  expect(live.prompts[0]).toContain('Stop and do X instead');
-  expect(live.prompts[0]).not.toContain('First wake.');
+  // The steer is the whole turn (what follows the hand-over a new runner is given): the interrupted wake's mail is not folded into it.
+  expect(live.prompts[0]?.split('\n\n---\n\n').at(-1)).toBe('Stop and do X instead');
   expect(live.calls).not.toContain('_session/steering');
-  // The owner's steer is no answer to the card: it stays open for them.
+  // The owner's steer is no answer to the card: it stays open for them, and the chat keeps waiting on it as the steer's turn ends.
   expect(engine.conn.prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE item_key = 'question:confirm'").get()).toEqual({ state: 'open' });
-  expect(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'idle' });
+  expect(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'needs_user' });
 
   // Streaming on a steerable runner (`turn.prompted === true`): steering still cancels the wake instead of calling `_session/steering`.
   live.state.held = true;
@@ -453,7 +483,7 @@ test('a slice the pipeline completes wakes the Lead that queued it, though its r
     INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at) VALUES ('s1', 'm1', 'Parser', 1, 'docs', 'in-place', 1, 1);`);
   const inPlace: Workflow = { ...workflow('docs'), id: 'wf-in-place', slug: 'in-place', usesWorktree: false };
   const woken: string[] = [];
-  const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: async (_session, prompt) => void woken.push(prompt) }, { read: () => '' });
+  const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: (_session, prompt) => (woken.push(prompt), Promise.resolve('delivered')) }, { read: () => '' });
   const pipeline = new PipelineCoordinator({
     conn, steps: scriptedAdapters().adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never,
     worktrees: { recover: async () => undefined, removeForRun: async () => undefined, buildFor: () => null, mergedBuildOf: () => null } as never,

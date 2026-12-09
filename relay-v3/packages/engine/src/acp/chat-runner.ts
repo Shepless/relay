@@ -81,9 +81,9 @@ function roleOf(chat: ChatRoute, known: Snapshots['agents']): { role: string; in
   return agent && { role: agent.role.toLowerCase(), instructions: agent.instructions, knowledgePacks: agent.knowledgePacks };
 }
 
-/** `prompt` as chat `sessionId` is sent it: a fresh thread, given the host's `agents`, is first told its agent's role, assembled with the rules and packs when it can be. */
-function framed(sessionId: string, chat: ChatRoute, prompt: string, { agents, assemble }: ChatRunnerOptions): Promise<string> | string {
-  if (!agents || chat.thread !== null) return prompt;
+/** `prompt` as chat `sessionId` is sent it: a fresh thread (`fresh`), given the host's `agents`, is first told its agent's role, assembled with the rules and packs when it can be. */
+function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boolean, { agents, assemble }: ChatRunnerOptions): Promise<string> | string {
+  if (!agents || !fresh) return prompt;
   const framing = roleOf(chat, agents());
   if (!framing) return prompt;
   const { role, instructions, knowledgePacks } = framing;
@@ -105,6 +105,8 @@ export class ChatRunner {
   private readonly inFlight = new Map<string, InFlight>();
   private readonly retiring = new Map<string, Promise<void>>();
   private readonly steering = new Map<string, Promise<void>>();
+  /** Told when a turn ends, by turn: what `sent` was given as `until` waits on. */
+  private readonly untilEnded = new Map<number, () => void>();
   private readonly now: () => number;
   private readonly queue: ChatQueue;
   private readonly readBlob = (hash: string): string => this.options.blobs.read(hash);
@@ -133,12 +135,13 @@ export class ChatRunner {
     await this.sent(sessionId);
   }
 
-  /** The owner wrote to chat `sessionId`: its queued turns are run in order. Settles once none is left. */
-  sent(sessionId: string): Promise<void> {
+  /** The owner wrote to chat `sessionId`: its queued turns are run in order. Settles once none is left, or, given turn `until`, as soon as that turn has ended. */
+  sent(sessionId: string, until?: number): Promise<void> {
     if (this.closed) return Promise.resolve();
     const pump = this.pumps.get(sessionId) ?? this.pump(sessionId);
     this.pumps.set(sessionId, pump);
-    return pump;
+    if (until === undefined) return pump;
+    return Promise.race([pump, new Promise<void>((resolve) => this.untilEnded.set(until, resolve))]).finally(() => this.untilEnded.delete(until));
   }
 
   /** Whether chat `sessionId` can take no turn now: it is taking its turns (or compacting), or the runner has closed, so a wake never reaches a draining engine's database. */
@@ -226,6 +229,7 @@ export class ChatRunner {
         const done = this.run(sessionId, turnId);
         this.inFlight.set(sessionId, { turnId, done, prompted: false });
         await done.finally(() => this.inFlight.delete(sessionId));
+        this.untilEnded.get(turnId)?.();
       }
     } finally {
       this.pumps.delete(sessionId);
@@ -242,24 +246,34 @@ export class ChatRunner {
       if (typeof route === 'string') throw new Error(route);
       await this.withChatLease(sessionId, async () => {
         if (this.closed || this.retiring.has(sessionId) || !conn.prepare(STILL_RUNNING).get(turnId)) return;
-        const acp = await this.sessionFor(sessionId, chat, route);
+        const acp = await this.sessionFor(sessionId, chat, route, true);
         // Only an owner-input card's answers settle what was asked (a plain message or steer never does); what this turn's own answers approved runs now, and Lead is told how it went first, in place of the clicks that ran it. Relay's own turn (a wake) answers nothing: what they were asked stays open.
         const { note, ran } = conn.prepare(SYSTEM_TURN).get(turnId) ? { note: '', ran: [] } : await settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now, this.options.executeApproval);
         if (!(await this.stillRunning(sessionId, turnId, acp))) return;
         // From here a steer is given to the runner, not folded into the prompt, which is read now with every steer folded so far.
         const flight = this.inFlight.get(sessionId);
         if (flight?.turnId === turnId) flight.prompted = true;
-        const prompt = withHandOver(conn, this.readBlob, { sessionId, turnId, fresh: chat.thread === null, at: this.now() }, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
-        const sent = await framed(sessionId, chat, prompt, this.options);
+        // A thread opened new (a first turn, a retry, a move, a runner that lost the conversation) is told the conversation so far.
+        const { fresh } = acp;
+        const prompt = withHandOver(conn, this.readBlob, { sessionId, turnId, fresh }, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
+        const sent = await framed(sessionId, chat, prompt, fresh, this.options);
         if (!(await this.stillRunning(sessionId, turnId, acp))) return; // stopped or steered while its prompt was made
         const end = await acp.prompt(sent, 'owner', turnId);
         if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
+        else this.ran(sessionId, turnId, acp);
       });
     } catch (error) {
       this.fail(sessionId, turnId, reasonOf(error));
     } finally {
       this.idle(sessionId, turnId);
     }
+  }
+
+  /** An answered turn on `acp`: the conversation it ran on is kept (a thread opened new for it is saved), and the chat's pending moves have now run. */
+  private ran(sessionId: string, turnId: number, acp: AcpSession): void {
+    const { conn } = this.options;
+    acp.saveThread();
+    conn.transaction(() => conn.prepare(TURN_DONE).get(turnId) && markSwitched(conn, sessionId, turnId, this.now()));
   }
 
   /** Whether turn `turnId` still runs; stopped as it was taken, while its approval ran or its prompt was made, nothing is sent and its runner is ended as the stop would have. */
@@ -272,7 +286,8 @@ export class ChatRunner {
   /** The turn is over: the chat is idle (or waits on the owner), and a Lead reply or question marks it unread and is told to the owner, worded after the commit. */
   private idle(sessionId: string, turnId: number): void {
     const { conn } = this.options;
-    const nextState = conn.prepare(SYSTEM_TURN).get(turnId) && this.hasOpenQuestion(sessionId) ? TO_NEEDS_USER : TO_IDLE;
+    // Only here does a chat wait on the owner: a card asked mid-turn leaves it `running`, and a card answered meanwhile is settled by now.
+    const nextState = this.hasOpenQuestion(sessionId) ? TO_NEEDS_USER : TO_IDLE;
     const replied = conn.transaction(() => {
       this.setState(nextState, sessionId, this.now());
       return recordReply(conn, sessionId, turnId);
@@ -319,7 +334,7 @@ export class ChatRunner {
       opened({ mode, turnId });
       let saved = mode !== 'handoff';
       const send = async (): Promise<void> => {
-        const sent = mode === 'handoff' ? await framed(sessionId, { ...chat, thread: null }, prompt, this.options) : prompt;
+        const sent = mode === 'handoff' ? await framed(sessionId, chat, prompt, true, this.options) : prompt;
         if (halted() || !conn.prepare(STILL_RUNNING).get(turnId)) return;
         const end = await acp.prompt(sent, 'compact', turnId);
         if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');

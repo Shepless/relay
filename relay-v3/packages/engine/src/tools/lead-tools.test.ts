@@ -285,8 +285,9 @@ test('every Lead session, new or loaded, is given relay-mcp with its own token a
   }
 });
 
-test('ask_user puts a live question card in the chat, the chat needs the owner, and the owner\'s answers settle it', async () => {
+test('ask_user puts a live question card in the chat, the chat needs the owner once the turn ends, and the owner\'s answers settle it', async () => {
   const outcomes: unknown[] = [];
+  const states: unknown[] = [];
   let ask = true;
   const engine = await leadEngine(async ({ relayMcp }) => {
     if (!ask) return;
@@ -299,6 +300,7 @@ test('ask_user puts a live question card in the chat, the chat needs the owner, 
       { question: 'Anything else?' },
       { question: 'Any pictures?' },
     ] }));
+    states.push(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(engine.lead));
   });
   const { conn, lead, sent } = engine;
   const questions = () => conn.prepare(`SELECT json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.questionKind') AS kind,
@@ -308,6 +310,7 @@ test('ask_user puts a live question card in the chat, the chat needs the owner, 
   await engine.send({ kind: 'message', sessionId: lead, text: 'Plan the views' });
 
   expect(outcomes).toEqual([expect.objectContaining({ asked: 4 })]);
+  expect(states).toEqual([{ state: 'running' }]); // while Lead is still replying it is not waiting on the owner
   expect(questions()).toEqual([
     { title: 'Which view?', kind: 'choice', state: 'open', answer: null },
     { title: 'Which parts?', kind: 'multi', state: 'open', answer: null },

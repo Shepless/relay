@@ -98,6 +98,8 @@ export class AcpSession {
   /** Stops the runner; `exited` resolves once it is gone. */
   readonly kill: () => void;
   private threadId: string | null = null;
+  /** Whether the thread was opened new and not kept yet: its conversation is the runner's alone until `saveThread`. */
+  private unsaved = false;
   private steerable = false;
   private stream: TurnStream | null = null;
   /** The latest context window the turn in flight was said to fill (`usage_update`); null until it says. */
@@ -245,9 +247,16 @@ export class AcpSession {
     if (this.threadId !== null) this.peer.notify('session/cancel', { sessionId: this.threadId });
   }
 
-  /** Persists the opened runner thread id (`sessions.external_thread_id`) after a deferred handoff turn succeeds. */
+  /** Whether the runner holds no earlier conversation of the chat: a thread opened new (none to carry on, or the runner no longer had it) and not yet kept. */
+  get fresh(): boolean {
+    return this.unsaved;
+  }
+
+  /** Persists the opened runner thread id (`sessions.external_thread_id`) once the turn that ran on it succeeded; nothing when it is kept already. */
   saveThread(): void {
-    if (this.threadId !== null) this.records.threadStarted(this.threadId);
+    if (!this.unsaved || this.threadId === null) return;
+    this.records.threadStarted(this.threadId);
+    this.unsaved = false;
   }
 
   private async open(): Promise<void> {
@@ -273,7 +282,8 @@ export class AcpSession {
       const sessionId = (opened as { sessionId?: unknown } | null)?.sessionId;
       if (typeof sessionId !== 'string') throw new Error('the runner opened no session');
       this.threadId = sessionId;
-      if (!this.options.deferThreadSave) this.records.threadStarted(sessionId);
+      this.unsaved = true;
+      if (!this.options.deferThreadSave) this.saveThread();
     }
     await this.configure(parseAcpOptions(opened));
   }

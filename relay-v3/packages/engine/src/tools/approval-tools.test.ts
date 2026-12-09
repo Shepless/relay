@@ -99,7 +99,7 @@ test('each approval tool refuses a missing target, else asks on an approval card
     const card = p.cards().at(-1);
     expect({ tool, posted: p.cards().length - before, kind: card?.questionKind, options: card?.options.map((o) => o.label) })
       .toEqual({ tool, posted: 1, kind: 'approval', options: [approve, 'Cancel'] });
-    expect(p.chatState()).toBe('needs_user');
+    expect(p.chatState()).toBe('open'); // as seeded: the chat waits on the owner once its turn ends (`ChatRunner.idle`), not while the card is asked
     p.answer({ [card?.title ?? '']: approve });
     expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`${tool}: `);
   }

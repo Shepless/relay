@@ -122,10 +122,19 @@ test('a worker shows running, then done or failed while its run is open, and goe
   expect(await viewed()).toEqual([]);
 });
 
-test('an open side chat with another agent shows while open and goes when it ends, Lead\'s own chat never', async () => {
+test('a side chat with another agent shows while it replies and goes when it idles or ends, Lead\'s own chat never', async () => {
   const { engine, viewed } = await setup();
   const { sessionId: chat } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Designer' });
+  expect(await viewed()).toEqual([]); // open but idle: nothing runs in it
+  const setState = (state: string) => engine.conn.transaction(() => {
+    engine.conn.prepare('UPDATE sessions SET state = ? WHERE id = ?').run(state, chat);
+    engine.conn.changed('sessions', chat);
+  });
+  setState('running');
   expect(await viewed()).toEqual([expect.objectContaining({ sessionId: chat, agent: 'Designer', kind: 'chat', state: 'running' })]);
+  setState('idle');
+  expect(await viewed()).toEqual([]);
+  setState('running');
   await rpc(engine, 'chat.end', { how: 'close', sessionId: chat });
   expect(await viewed()).toEqual([]);
 });

@@ -1,5 +1,5 @@
 // Lead's tools that only ever ask: each checks its target is there, then puts one approval card to the owner in the
-// chat (`questionKind: 'approval'`: the approve label and Cancel, nothing else) and marks the chat as needing them.
+// chat (`questionKind: 'approval'`: the approve label and Cancel, nothing else); the chat waits on them once the turn ends.
 // The action runs later, at most once, and only when the owner's answer is exactly the approve label: the card is
 // claimed in `project.db` before it runs, so neither a second settle nor an engine restart runs it again.
 import { isId, type MilestoneId, type RpcHandlerMap, type SliceId } from '@relay-v3/contract';
@@ -54,7 +54,6 @@ interface ApprovalAction {
 }
 
 const CANCEL = 'Cancel';
-const NEEDS_OWNER = "UPDATE sessions SET state = 'needs_user', updated_at = ? WHERE id = ? AND ended_at IS NULL";
 /** Chat `?`'s settled questions not yet claimed (or held in `blobs/`, read to tell), through its `question:` item keys. */
 const UNCLAIMED = `SELECT id FROM items WHERE session_id = ? AND item_key >= 'question:' AND item_key < 'question;'
   AND (payload_json IS NULL OR (json_extract(payload_json, '$.approval') IS NOT NULL
@@ -105,25 +104,20 @@ function names(args: Args, key: string): string[] {
 }
 
 /**
- * Puts `card` to the owner as an approval question in the caller's chat turn and marks the chat as needing them, as
- * `ask_user` does. What runs on approval is kept on the card (`approval`), which the chat never shows.
+ * Puts `card` to the owner as an approval question in the caller's chat turn, as `ask_user` does: the chat waits on them once the
+ * turn ends, not while Lead is still replying. What runs on approval is kept on the card (`approval`), which the chat never shows.
  */
 function approvalCard(
-  places: Pick<ApprovalPlaces, 'conn' | 'post' | 'now'>,
+  places: Pick<ApprovalPlaces, 'post'>,
   caller: ToolCaller,
   card: { readonly title: string; readonly approveLabel: string; readonly tool: string; readonly args: Args },
 ): { awaitingOwner: true; card: string; next: string } {
-  const { conn } = places;
-  const now = places.now ?? Date.now;
   const approval: PendingApproval = { tool: card.tool, args: card.args, approveLabel: card.approveLabel };
   const posted = places.post(caller.sessionId, {
     sessionUpdate: 'question', title: card.title, questionKind: 'approval', state: 'open', answer: null,
     options: [{ id: '1', label: card.approveLabel }, { id: '2', label: CANCEL }], approval,
   });
   if (!posted) throw new Error(`${card.tool} is only for a chat turn under way`);
-  conn.transaction(() => {
-    if (Number(conn.prepare(NEEDS_OWNER).run(now(), caller.sessionId).changes) > 0) conn.changed('sessions', caller.sessionId);
-  });
   return { awaitingOwner: true, card: card.title, next: 'End your turn now: the action runs only if the owner clicks to approve it.' };
 }
 

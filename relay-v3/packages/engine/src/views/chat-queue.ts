@@ -85,9 +85,12 @@ const ADD_NOTICE = `INSERT INTO items (session_id, turn_id, item_key, ordinal, k
   ON CONFLICT (session_id, item_key) DO NOTHING RETURNING id`;
 /** An open chat nobody dispatched (a chat, not a step's session). */
 const OPEN_CHAT = 'ended_at IS NULL AND parent_session_id IS NULL AND dispatch_id IS NULL';
-/** The turns a chat was running when the engine last stopped: through the chats left `running`, never every turn. */
-const ORPHANS = `SELECT t.id AS turnId, t.session_id AS sessionId FROM sessions AS s JOIN turns AS t ON t.session_id = s.id
-  WHERE s.state = 'running' AND s.ended_at IS NULL AND s.parent_session_id IS NULL AND s.dispatch_id IS NULL AND t.state = 'running'`;
+/**
+ * The turns a chat was running when the engine last stopped, found through `turns_active` (few rows), whatever state its chat was left in: a
+ * chat waiting on the owner (`needs_user`) or dismissed to `idle` mid-turn still crashed with its turn `running`, which would block it forever.
+ */
+const ORPHANS = `SELECT t.id AS turnId, t.session_id AS sessionId FROM turns AS t JOIN sessions AS s ON s.id = t.session_id
+  WHERE t.state = 'running' AND s.parent_session_id IS NULL AND s.dispatch_id IS NULL`;
 const DROP_QUEUED_SYSTEM = "DELETE FROM turns WHERE state = 'queued' AND source = 'system' RETURNING id, session_id AS sessionId";
 const UNSTICK = `UPDATE sessions SET state = 'idle', updated_at = ? WHERE state = 'running' AND ${OPEN_CHAT} RETURNING id`;
 const WAITING = `SELECT id FROM sessions AS s WHERE ${OPEN_CHAT} AND s.stopped_by_owner = 0
@@ -106,6 +109,11 @@ export type QueuedSource = 'owner' | 'system' | 'answer';
 const OPEN_CARDS = `SELECT id, turn_id AS turnId FROM items WHERE session_id = ? AND item_key >= 'question:' AND item_key < 'question;'
   AND (payload_json IS NULL OR coalesce(json_extract(payload_json, '$.state'), 'open') = 'open') ORDER BY ordinal`;
 
+/** The messages of chat `?`'s queued answer turns, and then its question cards (inline, or held in `blobs/`) that those answers settled. */
+const QUEUED_ANSWERS = "SELECT i.id FROM turns AS t JOIN items AS i ON i.turn_id = t.id WHERE t.session_id = ? AND t.state = 'queued' AND t.source = 'answer'";
+const ANSWERED_CARDS = `SELECT id FROM items WHERE session_id = ?1 AND item_key >= 'question:' AND item_key < 'question;'
+  AND (payload_json IS NULL OR json_extract(payload_json, '$.answeredBy') IN (SELECT value FROM json_each(?2)))`;
+
 /** What the owner's card sent for question `title`: its written or picked answer, then its files; null when neither. */
 function answerTo(answers: Readonly<Record<string, unknown>>, title: string): string | null {
   const filled = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
@@ -123,7 +131,8 @@ interface OpenCard { readonly id: number; readonly turnId: number | null; readon
  * which the owner stepped past) is skipped too, except an approval, which stays open to click later. Any other card stays open, so only the
  * owner's answer to a card ever settles it: a plain message, a steer, Relay's own wake or the answer to another card never does. Settling
  * twice changes nothing. Each card settled is marked `answeredBy` the answer message (item `by`) that settled it, so what it approved runs
- * for that answer alone, whatever other card shares its title. Answers the titles it settled.
+ * for that answer alone. Answers name a card by its title, so when several open cards share one only the newest is settled: an older
+ * duplicate stays open for its own click and an approval is never run twice. Answers the titles it settled.
  */
 export function settleCards(
   conn: SqlConnection, blobs: BlobStore, sessionId: string, answers: Readonly<Record<string, unknown>>, now: () => number, by?: number,
@@ -135,8 +144,11 @@ export function settleCards(
     return (card.state ?? 'open') === 'open' ? [{ id, turnId, card, title: String(card.title) }] : [];
   });
   const named = (title: string): boolean => Object.hasOwn(answers, title) || Object.hasOwn(answers, `${title}${FILES}`);
-  const askedWith = new Set(open.filter(({ title, turnId }) => named(title) && turnId !== null).map(({ turnId }) => turnId));
-  const settled = open.filter(({ title, turnId, card }) => named(title) || (turnId !== null && askedWith.has(turnId) && card.questionKind !== 'approval'));
+  const targeted = new Map<string, OpenCard>(); // `open` is oldest first, so the last of a title is its newest card
+  for (const card of open) if (named(card.title)) targeted.set(card.title, card);
+  const askedWith = new Set([...targeted.values()].flatMap(({ turnId }) => (turnId === null ? [] : [turnId])));
+  const settled = open.filter((each) => targeted.get(each.title) === each
+    || (!named(each.title) && each.turnId !== null && askedWith.has(each.turnId) && each.card.questionKind !== 'approval'));
   for (const { id, card, title } of settled) {
     const answer = answerTo(answers, title);
     payloads.write(id, JSON.stringify({ ...card, state: answer === null ? 'skipped' : 'answered', answer, ...(by === undefined ? {} : { answeredBy: by }) }));
@@ -273,6 +285,20 @@ export class ChatQueue {
   }
 
   /**
+   * Chat `sessionId` is being closed with owner-input answers still queued, which are dropped unsent: the cards they settled (answered or
+   * skipped, not run) are opened again with no answer, so none shows an approval that will never run. Each card is written as `settle` writes it.
+   */
+  reopenQueuedAnswers(sessionId: string): void {
+    const answers = (this.conn.prepare(QUEUED_ANSWERS).all(sessionId) as { id: number }[]).map(({ id }) => id);
+    if (answers.length === 0) return;
+    const payloads = new ItemPayloads(this.conn, this.blobs, this.now);
+    for (const { id } of this.conn.prepare(ANSWERED_CARDS).all(sessionId, JSON.stringify(answers)) as { id: number }[]) {
+      const { answeredBy, ...card } = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
+      if (typeof answeredBy === 'number' && answers.includes(answeredBy)) payloads.write(id, JSON.stringify({ ...card, state: 'open', answer: null }));
+    }
+  }
+
+  /**
    * Rewrites queued message `turnId` before it is taken; its attachments stay as they were unless new ones are given,
    * and a steer stays steered.
    */
@@ -349,11 +375,14 @@ export class ChatQueue {
     return rows.length === 0 ? null : { turnIds: rows.map((row) => row.turnId), prompt: promptOf(rows, this.readBlob) };
   }
 
-  /** Steers `turnIds`, which turn `into` takes in (while it runs, or with its prompt), become part of it, where they stand. */
+  /**
+   * Steers `turnIds`, which turn `into` takes in (while it runs, or with its prompt), become part of it, moved to the end of the chat: what the
+   * turn streamed while the runner confirmed them reads before them, so the answer to a steer reads after it.
+   */
   steered(sessionId: string, into: number, turnIds: readonly number[]): void {
     this.conn.transaction(() => {
       const rows = (this.conn.prepare(QUEUE).all(sessionId) as unknown as Row[]).filter((row) => turnIds.includes(row.turnId));
-      if (rows.length > 0) this.fold(sessionId, into, rows, false);
+      if (rows.length > 0) this.fold(sessionId, into, rows);
     });
   }
 
@@ -386,16 +415,15 @@ export class ChatQueue {
     return (this.conn.prepare(WAITING).all() as unknown as { id: string }[]).map(({ id }) => id);
   }
 
-  /** Folds `batch` into turn `into`: the other turns' items move into it and those turns go; `last`, the messages move to the end. */
-  private fold(sessionId: string, into: number, batch: readonly Row[], last = true): void {
+  /** Folds `batch` into turn `into`: the other turns' items move into it and those turns go, and the messages move to the end of the chat. */
+  private fold(sessionId: string, into: number, batch: readonly Row[]): void {
     const others = batch.filter((row) => row.turnId !== into).map((row) => row.turnId);
     if (others.length > 0) {
       this.conn.prepare(MOVE_ITEMS).run(into, JSON.stringify(others));
       this.conn.prepare(DROP_TURNS).run(JSON.stringify(others));
       for (const turnId of others) this.conn.changed('turns', turnId);
     }
-    if (last) this.toEnd(sessionId, batch);
-    else for (const row of batch) if (row.itemId !== null) this.conn.changed('items', row.itemId);
+    this.toEnd(sessionId, batch);
     this.announce(sessionId, into);
   }
 

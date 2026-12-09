@@ -67,7 +67,7 @@ export class ItemPayloads {
   }
 }
 
-/** The most of a tool call's output its inline summary keeps, in UTF-8 bytes. */
+/** The most of a tool call's output (and of its title, which a command can make as long) its inline summary keeps, in UTF-8 bytes. */
 const PREVIEW_BYTES = 512;
 
 type Payload = Readonly<Record<string, unknown>>;
@@ -81,7 +81,7 @@ export function toolCallSummary(payloadJson: string): string {
   const p = parseObject(payloadJson);
   const output = toolCallOutput(p);
   return JSON.stringify({
-    callId: p['callId'] ?? p['toolCallId'], title: p['title'], toolKind: p['toolKind'] ?? p['kind'], state: p['state'] ?? p['status'],
+    callId: p['callId'] ?? p['toolCallId'], title: typeof p['title'] === 'string' ? clipUtf8(p['title'], PREVIEW_BYTES) : p['title'], toolKind: p['toolKind'] ?? p['kind'], state: p['state'] ?? p['status'],
     rawOutput: output === null ? undefined : clipUtf8(output, PREVIEW_BYTES),
   });
 }

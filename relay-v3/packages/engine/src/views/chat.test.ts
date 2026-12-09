@@ -503,6 +503,8 @@ test('chat search finds inline and blob-held messages newest first, the migrated
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Plan the needs view' });
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: long });
   const { sessionId: other } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder', prompt: 'the plan elsewhere' });
+  engine.conn.prepare("UPDATE turns SET state = 'done'").run(); // as if all were sent and answered
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'plan the needs view again' }); // still queued: unsent, so not found
 
   const found = await rpc(engine, 'chat.search', { sessionId: lead, query: 'plan' });
   expect(found.total).toBe(2);
@@ -564,3 +566,31 @@ test('a Lead reply or question marks its chat unread and is told to the server o
   expect(told()).toHaveLength(2);
 });
 
+
+test('a steer the owner sent can be retried or edited like any message they asked', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  await rpc(engine, 'chat.send', { kind: 'steer', sessionId, text: 'Switch plans' });
+  engine.conn.prepare("UPDATE turns SET state = 'done' WHERE session_id = ?").run(sessionId);
+  const steer = (engine.conn.prepare('SELECT id FROM turns WHERE session_id = ?').get(sessionId) as { id: number }).id;
+
+  const retried = await rpc(engine, 'chat.retry', { sessionId, turnId: steer });
+  expect(engine.conn.prepare('SELECT source, supersedes_turn_id AS supersedes FROM turns WHERE id = ?').get(retried.turnId)).toEqual({ source: 'retry', supersedes: steer });
+});
+
+test('a chat with no title takes the first non-empty line of its first message, cut to 120 characters, once; the primary Lead chat keeps its name', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const title = (id: string) => (engine.conn.prepare('SELECT title FROM sessions WHERE id = ?').get(id) as { title: string }).title;
+  const { sessionId: coder } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
+  expect(title(coder)).toBe('');
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: coder, text: `\n   \n  ${'Fix the stream '.repeat(20)}\nsecond line` });
+  expect(title(coder)).toBe(`${'Fix the stream '.repeat(20).trim()}`.slice(0, 120));
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: coder, text: 'Another message' });
+  expect(title(coder)).toHaveLength(120); // set once
+
+  const { sessionId: lead } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Plan the views' });
+  expect(title(lead)).toBe('');
+});

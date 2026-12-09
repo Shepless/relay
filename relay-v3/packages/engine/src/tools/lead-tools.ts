@@ -60,7 +60,6 @@ tests_run for checks, command_run to have the owner run a command, a slice for a
 /** At most this many questions in one card, as the owner's card steps through them. */
 const MOST_QUESTIONS = 4;
 const NOTES_FILE = 'notes.md';
-const NEEDS_OWNER = "UPDATE sessions SET state = 'needs_user', updated_at = ? WHERE id = ? AND ended_at IS NULL";
 const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM milestones';
 /** The next `M<n>` code: one past the highest `M`-number in use, read through the code's unique index. */
 const NEXT_CODE = "SELECT coalesce(max(CAST(substr(code, 2) AS INTEGER)), 0) + 1 AS n FROM milestones WHERE code GLOB 'M[0-9]*'";
@@ -172,12 +171,11 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
   const proposeFile: ToolHandler = (args, caller) => propose(caller, { pack: text(args, 'pack'), file: text(args, 'file'), summary: text(args, 'summary'), content: text(args, 'content') });
 
   return {
-    /** Puts the questions to the owner as one card in the chat, and marks the chat as needing them. */
+    /** Puts the questions to the owner as one card in the chat; the chat waits on them once the turn ends (`ChatRunner.idle`), not while Lead is still replying. */
     ask_user: (args, caller) => {
       const questions = questionsOf(args);
       if (!places.post(caller.sessionId, questions[0] as Update)) throw new Error('ask_user is only for a chat turn under way');
       for (const question of questions.slice(1)) places.post(caller.sessionId, question);
-      conn.transaction(() => Number(conn.prepare(NEEDS_OWNER).run(now(), caller.sessionId).changes) > 0 && conn.changed('sessions', caller.sessionId));
       return { asked: questions.length, next: 'End your turn now: the owner\'s answers arrive as your next message.' };
     },
     show_file: (args, caller) => {

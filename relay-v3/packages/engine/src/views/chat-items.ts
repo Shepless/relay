@@ -226,14 +226,11 @@ export function chunkOf(rows: readonly ItemRow[], readBlob: ReadBlob, more: bool
 }
 
 /**
- * `prompt` for turn `turnId`, which marks the chat's pending moves switched: the first turn on a route a move started
- * anew (`fresh`, with no conversation to carry on) is told the conversation so far first.
+ * `prompt` for turn `turnId`: on a runner thread opened new (`fresh`: a move, a retry, a runner that lost the conversation) the runner is
+ * told the conversation so far first, but for the turn being run and the one it replaces (a retry's).
  */
-export function withHandOver(conn: Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>, readBlob: ReadBlob,
-  turn: { sessionId: string; turnId: number; fresh: boolean; at: number }, prompt: string): string {
-  const { sessionId, turnId } = turn;
-  const moved = conn.transaction(() => markSwitched(conn, sessionId, turnId, turn.at));
-  const summary = moved && turn.fresh ? handoffSummary(conn, readBlob, sessionId, turnId) : '';
+export function withHandOver(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, turn: { sessionId: string; turnId: number; fresh: boolean }, prompt: string): string {
+  const summary = turn.fresh ? handoffSummary(conn, readBlob, turn.sessionId, turn.turnId) : '';
   return summary === '' ? prompt : `${summary}\n\n---\n\n${prompt}`;
 }
 
@@ -255,12 +252,12 @@ const HANDOFF_HEADER = 'This conversation carries on from an earlier session. Th
 const RECENT_MESSAGES = `SELECT i.kind AS kind, i.payload_json AS payload, b.hash AS hash FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
   LEFT JOIN turns AS t ON t.id = i.turn_id
   WHERE i.session_id = ?1 AND i.hidden = 0 AND i.kind IN ('user_message', 'assistant_message', 'agent_message_chunk') AND i.turn_id IS NOT ?2
-    AND t.state IS NOT 'queued'
+    AND i.turn_id IS NOT (SELECT supersedes_turn_id FROM turns WHERE id = ?2) AND t.state IS NOT 'queued'
   ORDER BY i.ordinal DESC LIMIT ${HANDOFF_MESSAGES}`;
 
 /**
  * A runner starting a chat afresh (another AI tool, or a compaction) is told the conversation so far: its latest visible
- * messages (but turn `exceptTurn`'s, the one it is about to run), oldest first, the newest kept first, within
+ * messages (but turn `exceptTurn`'s, the one it is about to run, and the one that turn replaces), oldest first, the newest kept first, within
  * HANDOFF_BYTES. Empty when the chat has none.
  */
 function handoffSummary(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null): string {
@@ -268,8 +265,9 @@ function handoffSummary(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob
   const lines: string[] = [];
   let budget = HANDOFF_BYTES - Buffer.byteLength(HANDOFF_HEADER, 'utf8');
   for (const row of rows) {
-    const who = row.kind === 'user_message' ? 'Owner' : 'You';
-    const said = messageOf(row.hash === null ? row.payload : readBlob(row.hash)).text.trim();
+    const stored = row.hash === null ? row.payload : readBlob(row.hash);
+    const who = row.kind !== 'user_message' ? 'You' : payloadOf(stored).source === 'system' ? 'Relay' : 'Owner';
+    const said = messageOf(stored).text.trim();
     if (said === '') continue;
     const line = clip(`${who}: ${said}`, budget);
     lines.unshift(line);

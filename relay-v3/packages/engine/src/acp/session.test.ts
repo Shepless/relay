@@ -238,7 +238,7 @@ test('a runner is spawned without a shell, its launch env over the engine\'s own
   expect(() => spawnRunner(process.execPath, [], tmpdir(), { NODE_OPTIONS: '--require /x.js' })).toThrow(/NODE_OPTIONS may not be set/);
 });
 
-test('deferThreadSave withholds external_thread_id persistence until saveThread() is called', async () => {
+test('deferThreadSave withholds external_thread_id persistence until saveThread() is called, and a session is fresh until its thread is kept or when it carries one on', async () => {
   const conn = dispatchProject('chat');
   const dir = mkdtempSync(join(tmpdir(), 'relay-acp-defer-'));
   try {
@@ -255,10 +255,34 @@ test('deferThreadSave withholds external_thread_id persistence until saveThread(
       }).child,
     });
     expect(conn.prepare("SELECT external_thread_id AS thread FROM sessions WHERE id = 's-defer'").get()).toEqual({ thread: 'old-thread' });
+    expect(acp.fresh).toBe(true);
     acp.saveThread();
+    expect(acp.fresh).toBe(false);
     expect(conn.prepare("SELECT external_thread_id AS thread FROM sessions WHERE id = 's-defer'").get()).toEqual({ thread: 'new-thread' });
     acp.kill();
     await acp.exited;
+
+    // A thread the runner still has is carried on; one it lost (`session/load` refused) starts anew: fresh, to be told the chat so far.
+    const resumed = (loads: boolean) => AcpSession.start({
+      conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
+      agentName: 'lead', cwd: dir, command: ['claude'], resume: 'new-thread', deferThreadSave: true,
+      caller: { role: 'lead', sessionId: 's-defer', dispatchId: null },
+      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+      spawn: () => mockRunner(9, {
+        notification: () => undefined,
+        request: (method) => {
+          if (method === 'initialize') return Promise.resolve({ agentCapabilities: { loadSession: true } });
+          if (method === 'session/load') return loads ? Promise.resolve({ configOptions: [{ id: 'model', category: 'model' }] }) : Promise.reject(new Error('no such session'));
+          return Promise.resolve(method === 'session/new' ? { sessionId: 'newer-thread', configOptions: [{ id: 'model', category: 'model' }] } : {});
+        },
+      }).child,
+    });
+    for (const [loads, fresh] of [[true, false], [false, true]] as const) {
+      const again = await resumed(loads);
+      expect(again.fresh).toBe(fresh);
+      again.kill();
+      await again.exited;
+    }
   } finally {
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });

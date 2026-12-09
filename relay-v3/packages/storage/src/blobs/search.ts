@@ -23,8 +23,11 @@ const MARK_BLOBS_BACKFILLED = 'UPDATE project_settings SET fts_blobs_backfilled 
 const UNINDEXED_BLOBS = `SELECT i.id, i.session_id AS sessionId, i.kind, i.hidden, b.hash FROM item_blobs AS b JOIN items AS i ON i.id = b.item_id
   WHERE i.hidden = 0 AND i.kind IN (${SEARCHABLE_SQL}) AND NOT EXISTS (SELECT 1 FROM items_fts AS f WHERE f.rowid = i.id)`;
 
-/** The index holds only visible messages and the MATCH names the chat, so counting needs no read of `items`. */
-const COUNT_MATCHES = 'SELECT count(*) AS total FROM items_fts WHERE items_fts MATCH ?';
+/** Chat `?2`'s messages still queued (through `turns_active`): not sent yet, so no part of the conversation to search. */
+const QUEUED_ITEMS = "SELECT i.id FROM turns AS t JOIN items AS i ON i.turn_id = t.id WHERE t.session_id = ?2 AND t.state = 'queued'";
+
+/** The index holds only visible messages and the MATCH names the chat, so counting reads `items` only for the chat's few queued ones. */
+const COUNT_MATCHES = `SELECT count(*) AS total FROM items_fts WHERE items_fts MATCH ?1 AND +items_fts.rowid NOT IN (${QUEUED_ITEMS})`;
 /**
  * The page is chosen first, walking the chat's (session_id, ordinal) index newest first and stopping at `limit`
  * matches, so a word nearly every message holds (each search's first keystroke) never reads or sorts every match.
@@ -35,6 +38,7 @@ const PAGE_MATCHES = `SELECT i.id AS itemId, i.ordinal AS ordinal, i.turn_id AS 
   snippet(items_fts, 1, '', '', '…', 14) AS snippet FROM items_fts JOIN items AS i ON i.id = items_fts.rowid
   WHERE items_fts MATCH ?1 AND +items_fts.rowid IN (
     SELECT p.id FROM items AS p WHERE p.session_id = ?2 AND p.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?1)
+      AND p.id NOT IN (${QUEUED_ITEMS})
     ORDER BY p.ordinal DESC LIMIT ?3)
   ORDER BY i.ordinal DESC`;
 
@@ -126,7 +130,7 @@ const quoted = (text: string): string => `"${text.replaceAll('"', '""')}"`;
 export function searchChatItems(conn: SqlConnection, sessionId: string, rawQuery: string, limit: number): ChatSearchResult {
   const match = buildFtsMatch(sessionId, rawQuery);
   if (match === null) return { matches: [], total: 0 };
-  const { total } = conn.prepare(COUNT_MATCHES).get(match) as { total: number };
+  const { total } = conn.prepare(COUNT_MATCHES).get(match, sessionId) as { total: number };
   if (total === 0) return { matches: [], total };
   const matches = conn.prepare(PAGE_MATCHES).all(match, sessionId, limit) as unknown as ChatSearchMatch[];
   return { matches, total };

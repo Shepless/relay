@@ -157,6 +157,9 @@ test('an externalized tool call keeps a clipped summary inline while read return
   payloads.write(10, contentCall);
   expect(inlineOf(db, 10)).toEqual({ callId: 'c12', title: 'git push', toolKind: 'execute', state: 'failed',
     rawOutput: 'refused '.repeat(64) });
+  // A command can make a title as long as the output: the summary keeps no more of it than of the output.
+  payloads.write(10, JSON.stringify({ callId: 'c13', title: `run ${'é'.repeat(5000)}`, toolKind: 'execute', state: 'failed' }));
+  expect(inlineOf(db, 10)).toEqual({ callId: 'c13', title: `run ${'é'.repeat(254)}`, toolKind: 'execute', state: 'failed' });
   payloads.write(10, '{"toolCallId":"c9","status":"completed"}'); // small again: the payload itself is inline
   expect([inlineOf(db, 10), count(db, 'item_blobs', 'item_id = 10')]).toEqual([{ toolCallId: 'c9', status: 'completed' }, 0]);
 });

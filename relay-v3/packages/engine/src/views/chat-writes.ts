@@ -51,10 +51,10 @@ const ROUTE = `SELECT runner_kind AS runner, model_id AS model, EXISTS (SELECT 1
 /** A chat with a turn queued or running: nothing may be retried or edited until it is answered. */
 const BUSY = "SELECT 1 AS yes FROM turns WHERE session_id = ? AND (state = 'queued' OR state = 'running') LIMIT 1";
 /**
- * The chat's latest turn the owner asked (or retried): the only one Retry and Edit may replace. A card's `answer` turn is none: the owner
+ * The chat's latest turn the owner asked (a message, a steer or a retry): the only one Retry and Edit may replace. A card's `answer` turn is none: the owner
  * sees no message for it, so it neither hides the message before it from Retry and Edit nor can be retried or edited itself.
  */
-const LATEST_ASKED = `SELECT id, replaced_kind AS replaced FROM turns WHERE session_id = ? AND source IN ('owner', 'retry')
+const LATEST_ASKED = `SELECT id, replaced_kind AS replaced FROM turns WHERE session_id = ? AND source IN ('owner', 'retry', 'steer', 'user')
   ORDER BY ordinal DESC LIMIT 1`;
 const REPLACE = 'UPDATE turns SET replaced_kind = ? WHERE id = ?';
 /** The turn just queued (the chat had none queued) runs as `source`, replacing turn `?`. */
@@ -63,6 +63,9 @@ const HIDE_MESSAGES = "UPDATE items SET hidden = 1 WHERE turn_id = ? AND kind = 
 const CLEAR_DRAFT = "UPDATE sessions SET draft_text = '' WHERE id = ?";
 /** The owner's unsent draft: kept quietly, with no `updated_at` (which orders the chats) and nothing announced. */
 const SET_DRAFT = 'UPDATE sessions SET draft_text = ? WHERE id = ?';
+/** A chat with no title takes its first message's first line, once; the primary Lead chat is always just "Lead". */
+const AUTO_TITLE = "UPDATE sessions SET title = ? WHERE id = ? AND title = '' AND is_primary_lead = 0";
+const TITLE_CHARS = 120;
 /** Read up to ordinal `?2`, or up to what was last notified: never back, so an old receipt cannot hide a newer reply. */
 const MARK_READ = `UPDATE sessions SET last_read_ordinal = max(last_read_ordinal, coalesce(?2, last_notify_ordinal)) WHERE id = ?1
   RETURNING last_read_ordinal`;
@@ -122,15 +125,17 @@ const WAKE_ENDED = 'SELECT t.id, t.state FROM items AS i JOIN turns AS t ON t.id
 const DROP_UNTAKEN = "DELETE FROM turns WHERE id = ? AND state = 'queued'";
 
 /**
- * A wake's delivery (`WakeTarget.deliver`): `prompt` is queued in chat `sessionId` as Relay's own message, its queue is
- * run by `runner` (`ChatRunner.sent`), and it rejects unless the turn that took the message ended done, so a wake that
- * failed, was stopped or was cut short keeps its mail unread and is counted; one never taken is removed, not left to run later.
+ * A wake's delivery (`WakeTarget.deliver`): `prompt` is queued in chat `sessionId` as Relay's own message and its queue is
+ * run by `runner` (`ChatRunner.sent`), answering as soon as the turn that took the message ends, not when the whole queue
+ * is drained, so its mail is read at once. That turn ended `done` delivers; one the owner cut short (`stopped`: a steer, a
+ * stop or the engine closing) is `interrupted`, its mail kept unread and not counted against the chat; a failed one, or
+ * one never taken (removed, not left to run later), rejects and is counted.
  */
-export function wakeDelivery(conn: Conn, queue: ChatQueue, runner: { sent(sessionId: string): Promise<void> }) {
-  return async (sessionId: string, prompt: string): Promise<void> => {
+export function wakeDelivery(conn: Conn, queue: ChatQueue, runner: { sent(sessionId: string, until?: number): Promise<void> }) {
+  return async (sessionId: string, prompt: string): Promise<'delivered' | 'interrupted'> => {
     const stored = queue.store({ text: prompt }, false, 'system');
-    const { itemId } = conn.transaction(() => queue.append(sessionId, stored, false, 'system'));
-    await runner.sent(sessionId);
+    const { turnId, itemId } = conn.transaction(() => queue.append(sessionId, stored, false, 'system'));
+    await runner.sent(sessionId, turnId);
     const ended = conn.prepare(WAKE_ENDED).get(itemId) as { id: number; state: string } | undefined;
     if (ended?.state === 'queued') {
       conn.transaction(() => {
@@ -140,7 +145,9 @@ export function wakeDelivery(conn: Conn, queue: ChatQueue, runner: { sent(sessio
         conn.changed('sessions', sessionId);
       });
     }
+    if (ended?.state === 'stopped') return 'interrupted';
     if (ended?.state !== 'done') throw new Error(`The wake's turn ended ${ended?.state ?? 'removed'}`);
+    return 'delivered';
   };
 }
 
@@ -182,13 +189,17 @@ export class ChatWrites {
       return;
     }
     const stored = this.queue.store({ text: input.text, attachments: input.attachments }, input.kind === 'steer');
+    const title = input.text.split('\n').map((line) => line.trim()).find((line) => line !== '')?.slice(0, TITLE_CHARS);
     this.conn.transaction(() => {
       this.append(input.sessionId, stored, input.kind === 'steer');
       this.conn.prepare(CLEAR_DRAFT).run(input.sessionId);
+      if (title !== undefined) this.conn.prepare(AUTO_TITLE).run(title, input.sessionId); // `append` has announced the chat
     });
   }
 
   end(input: End): void {
+    // A closed chat drops its queued card answers, so the cards they settled are opened again first (each card is its own write, as when answered).
+    if (input.how === 'close') this.queue.reopenQueuedAnswers(input.sessionId);
     this.conn.transaction(() => {
       if (input.how === 'delete') {
         const deleted = this.conn.prepare('DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?)) RETURNING id')

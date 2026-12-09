@@ -57,3 +57,54 @@ test('a turn\'s prompt reads each uploaded video\'s frames, audio\'s transcript 
     'src/app.ts',
   ].join('\n'));
 });
+
+/** A chat with `titles` as open question cards (in order, each its own item), the way the turn stream writes them. */
+function withCards(engine: ReturnType<typeof testEngine>, sessionId: string, cards: readonly { title: string; approval?: boolean }[]): number[] {
+  return cards.map(({ title, approval }, index) => Number((engine.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?1, ?2, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'question', ?3, 1, 1) RETURNING id`)
+    .get(sessionId, `question:${index}`, JSON.stringify({ title, state: 'open', answer: null, ...(approval ? { questionKind: 'approval', approval: { tool: 'slice_remove', args: {}, approveLabel: 'Remove' } } : {}) })) as { id: number }).id));
+}
+const cardStates = (engine: ReturnType<typeof testEngine>) =>
+  (engine.conn.prepare("SELECT payload_json AS p FROM items WHERE kind = 'question' ORDER BY ordinal").all() as { p: string }[])
+    .map(({ p }) => { const card = JSON.parse(p) as { state: string; answeredBy?: number }; return card.answeredBy === undefined ? card.state : `${card.state}:by`; });
+
+test('after a restart, a crashed turn is ended whatever state its chat was left in, so the chat can be retried and written to again', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  for (const state of ['needs_user', 'idle']) {
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: `asked while ${state}` });
+    const queue = new ChatQueue(engine.conn, engine.blobs, () => 42);
+    const turnId = queue.take(sessionId) ?? 0;
+    engine.conn.prepare('UPDATE sessions SET state = ? WHERE id = ?').run(state, sessionId); // an ask or a dismiss moved it off `running` mid-turn
+    queue.recover();
+    expect(engine.conn.prepare('SELECT state, stop_reason AS reason FROM turns WHERE id = ?').get(turnId)).toEqual({ state: 'stopped', reason: 'the engine stopped' });
+  }
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM turns WHERE state = 'running'").get()).toEqual({ n: 0 });
+});
+
+test('an owner answer settles only the newest open card of a title, so an approval of identical cards runs once; an older one stays open for its own click', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  withCards(engine, sessionId, [{ title: 'Remove slice?', approval: true }, { title: 'Remove slice?', approval: true }, { title: 'Other?' }]);
+  const queue = new ChatQueue(engine.conn, engine.blobs, () => 42);
+
+  expect(queue.settle(sessionId, { 'Remove slice?': 'Remove' }, 7)).toEqual(['Remove slice?']);
+  expect(cardStates(engine)).toEqual(['open', 'answered:by', 'open']);
+  expect(queue.settle(sessionId, { 'Remove slice?': 'Remove' }, 8)).toEqual(['Remove slice?']); // the next click is for the older card
+  expect(cardStates(engine)).toEqual(['answered:by', 'answered:by', 'open']);
+});
+
+test('closing a chat drops the answers still queued and opens again the cards they settled, so none shows an approval that will never run', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  withCards(engine, sessionId, [{ title: 'Remove slice?', approval: true }, { title: 'Which view?' }]);
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { 'Remove slice?': 'Remove' } });
+  expect(cardStates(engine)).toEqual(['answered:by', 'open']);
+
+  await rpc(engine, 'chat.end', { how: 'close', sessionId });
+  expect(cardStates(engine)).toEqual(['open', 'open']);
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM turns WHERE state = 'queued'").get()).toEqual({ n: 0 });
+});

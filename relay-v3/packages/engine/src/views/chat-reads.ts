@@ -112,7 +112,7 @@ const SENT_IN = paged(ITEM_SELECT, `i.session_id = ? AND ${TYPED}`, 'i.id', 'ORD
 /**
  * The live agent sessions of Lead's work, newest first, at most `?`: each worker of an open coordinated run (no slice:
  * slice builds show on the board) through `runs_open`, its state its dispatch's, kept once ended until the run
- * finishes; each consult still answering and each open side chat with another agent than Lead, through `sessions_open`.
+ * finishes; each consult still answering and each side chat with another agent than Lead that is replying now (`running`; an idle or crashed one is not), through `sessions_open`.
  * `CROSS JOIN` (runs first) and the unary `+`s keep SQLite on those open-row indexes, never on ones that grow with every
  * run and chat ever kept.
  */
@@ -124,7 +124,7 @@ const RUNNING = `SELECT s.id AS sessionId, s.agent_name AS agent, coalesce(nulli
   UNION ALL
   SELECT id, agent_name, coalesce(nullif(title, ''), agent_name), CASE WHEN parent_session_id IS NULL THEN 'chat' ELSE 'consult' END,
     'running', created_at, NULL FROM sessions
-  WHERE ended_at IS NULL AND +dispatch_id IS NULL AND is_primary_lead = 0 AND lower(agent_name) <> 'lead'
+  WHERE ended_at IS NULL AND +dispatch_id IS NULL AND is_primary_lead = 0 AND lower(agent_name) <> 'lead' AND state = 'running'
   ORDER BY startedAt DESC, sessionId LIMIT ?`;
 
 /** A slice held for the owner (a gate wait among them), through `slices_held`: the one predicate Needs You and `/all` share. */

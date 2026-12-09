@@ -142,7 +142,8 @@ test('an owner message runs live in the chat\'s ACP session, streaming each item
 
   release();
   await engine.runner.sent(lead);
-  expect(read('SELECT state, external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ state: 'idle', thread: 'thread-1' });
+  // The turn left its question open: the chat waits on the owner, and keeps its runner's thread now the turn is done.
+  expect(read('SELECT state, external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ state: 'needs_user', thread: 'thread-1' });
   // The queued owner turn is stamped with what it ran on once it ran.
   expect(engine.conn.prepare('SELECT state, runner_kind AS runner, model_id AS model FROM turns WHERE session_id = ?').all(lead))
     .toEqual([{ state: 'done', runner: 'claude', model: 'opus' }]);
@@ -281,6 +282,37 @@ test('Retry clears the thread, ends the live runner, and runs again on a fresh r
   expect(live.calls.map((asked) => asked.filter((method) => method === 'session/new' || method === 'session/load'))).toEqual([['session/new'], ['session/new']]);
   expect(live.ended).toEqual(new Set([1]));
   expect(await kinds(engine, engine.lead)).toEqual(['user_message:Edit plan.ts', 'assistant_message:Retried.']);
+});
+
+test('a runner thread opened new is told the chat so far (a retry\'s own turn and the reply it replaces left out), and kept only once a turn on it is done', async () => {
+  const live = runners(({ text, update }) => {
+    if (text === 'Boom') return Promise.reject(new Error('runner crashed'));
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Re ${text.split('\n\n---\n\n').at(-1)}` } }); // the message, without any hand-over before it
+    return Promise.resolve({ stopReason: 'end_turn' });
+  });
+  const engine = await liveEngine(live.spawn);
+  const { lead, read } = engine;
+  const thread = () => read<{ thread: string | null }>('SELECT external_thread_id AS thread FROM sessions WHERE id = ?').thread;
+  const say = async (text: string) => { await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text }); await engine.runner.sent(lead); };
+
+  await say('Boom');
+  expect(thread()).toBeNull(); // the turn failed, so its thread is not kept
+  await say('First'); // a new runner, as the thread was not kept, told what the chat said
+  expect(live.calls).toHaveLength(2);
+  expect(live.prompts[1]).toContain('Owner: Boom');
+  expect(live.prompts[1]?.endsWith('---\n\nFirst')).toBe(true);
+  expect(thread()).toBe('thread-1');
+  await say('Second');
+  expect(live.prompts[2]).toBe('Second'); // the same thread carries on: nothing handed over
+
+  const latest = read<{ id: number }>("SELECT id FROM turns WHERE session_id = ? AND source = 'owner' ORDER BY ordinal DESC LIMIT 1");
+  await rpc(engine, 'chat.retry', { sessionId: lead, turnId: latest.id });
+  await engine.runner.sent(lead);
+  const retried = live.prompts[3] ?? '';
+  expect(retried).toContain('Owner: First');
+  expect(retried).toContain('You: Re First');
+  expect(retried.split('\n\n---\n\n')[0]).not.toContain('Second'); // neither the retried message nor the reply it replaces
+  expect(retried.endsWith('---\n\nSecond')).toBe(true);
 });
 
 test('Stop cancels the turn and ends its runner, keeping what was queued until the next message, which runs with it; a drain interrupts the rest', async () => {
@@ -435,10 +467,13 @@ test('a steer cancels the reply in flight, keeps it marked Interrupted, and runs
   ]);
 });
 
-test('a steer is given to the reply in flight over `_session/steering` when the runner offers steering, its answer read after it', async () => {
+test('a steer is given to the reply in flight over `_session/steering` when the runner offers steering, moved past what streamed meanwhile, its answer read after it', async () => {
+  let confirmed = (): void => undefined;
   const live = runners(async ({ text, update, steered }) => {
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Before' } });
     const steer = await steered;
+    update({ sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'read', title: 'Read plan.ts', status: 'completed' }); // streamed before the runner's answer reached the engine
+    await new Promise<void>((resolve) => (confirmed = resolve));
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'After' } });
     return { stopReason: `${text} then ${steer}` };
   }, undefined, true);
@@ -448,12 +483,15 @@ test('a steer is given to the reply in flight over `_session/steering` when the 
   await until(() => live.prompts.length === 1 && turnsOf(engine, lead).length === 1);
   await until(() => kindsNow(engine, lead).includes('agent_message_chunk'));
   await rpc(engine, 'chat.send', { kind: 'steer', sessionId: lead, text: 'Shorter' });
-  await until(() => turnsOf(engine, lead).length === 1 && (turnsOf(engine, lead)[0] as { state: string }).state === 'done');
+  await until(() => kindsNow(engine, lead).includes('tool_call') && turnsOf(engine, lead).length === 1);
+  await until(() => (engine.conn.prepare("SELECT count(*) AS n FROM turns WHERE state = 'queued'").get() as { n: number }).n === 0); // the steer is folded in
+  confirmed();
+  await until(() => (turnsOf(engine, lead)[0] as { state: string }).state === 'done');
   await engine.runner.sent(lead);
 
   expect(live.calls[0]).toEqual(['initialize', 'session/new', 'session/set_config_option', 'session/prompt', '_session/steering']);
   expect(turnsOf(engine, lead)).toEqual([{ state: 'done', reason: 'Long then Shorter' }]);
-  expect(await kinds(engine, lead)).toEqual(['user_message:Long', 'assistant_message:Before', 'user_message:Shorter', 'assistant_message:After']);
+  expect(await kinds(engine, lead)).toEqual(['user_message:Long', 'assistant_message:Before', 'tool_call', 'user_message:Shorter', 'assistant_message:After']);
   expect((await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued).toEqual([]);
 });
 
@@ -543,7 +581,9 @@ test('a restart mid-reply marks the cut reply interrupted and runs the queue it 
   await after.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [claude] } });
   await until(() => live.prompts.length === 2);
   await (runner as unknown as ChatRunner).close();
-  expect(live.prompts).toEqual(['Instead', 'Later']);
+  // Its runner is new, so the first turn is told what the chat said so far (the cut reply included).
+  expect(live.prompts.map((prompt) => prompt.split('\n\n---\n\n').at(-1))).toEqual(['Instead', 'Later']);
+  expect(live.prompts[0]).toContain('Owner: Long\n\nYou: Half');
   expect(turnsOf(before, lead)).toEqual([{ state: 'stopped', reason: 'the engine stopped' }, { state: 'done', reason: 'end_turn' }, { state: 'done', reason: 'end_turn' }]);
   expect(await kinds(before, lead)).toEqual(['user_message:Long', 'assistant_message:Half', 'notice:Interrupted', 'user_message:Instead', 'user_message:Later']);
   expect(before.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'idle' });

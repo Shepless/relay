@@ -1,7 +1,7 @@
 // Lead wakes, coalesced and only when idle: mail to a session never interrupts a turn; once the session is idle, all
 // its unread `agent_mail` is delivered in one turn, however many notes arrived. A chat the owner stopped is never woken
 // by itself (`ChatWrites` keeps both flags: a stop sets it, the owner's next message clears it and unparks the chat), and one whose wakes keep failing is parked after WAKE_FAILURE_LIMIT in a row. A failed wake is counted and
-// not retried at once: the next mail or turn end tries again. Every wake waits for idle, so `agent_mail.only_if_idle`
+// not retried at once: the next mail or turn end tries again. A wake the owner interrupted is not counted. Every wake waits for idle, so `agent_mail.only_if_idle`
 // decides nothing here: it is the sender's record only. The mail and both flags live in `project.db`; only which wakes
 // are queued or delivering right now is kept in memory.
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
@@ -9,8 +9,8 @@ import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 /** How the scheduler reaches a session: whether a turn is running, and running one turn with the mail as its prompt. */
 interface WakeTarget {
   busy(sessionId: string): boolean;
-  /** Runs one turn; rejects when the session could not be woken or its turn failed. */
-  deliver(sessionId: string, prompt: string): Promise<void>;
+  /** Runs one turn, answering once it ends: `interrupted` when the owner cut it short; rejects when the session could not be woken or its turn failed. */
+  deliver(sessionId: string, prompt: string): Promise<'delivered' | 'interrupted'>;
 }
 
 /** Consecutive failed wakes after which a session is parked until the owner writes to it. */
@@ -95,7 +95,8 @@ export class WakeScheduler {
     }
     this.delivering.add(sessionId);
     try {
-      await this.target.deliver(sessionId, compose(notes, this.blobs));
+      // An interrupted wake (the owner steered or stopped it) is no failure: its mail stays unread, delivered again at the next turn end.
+      if ((await this.target.deliver(sessionId, compose(notes, this.blobs))) === 'interrupted') return;
       this.conn.transaction(() => {
         this.conn.prepare(MARK_READ).run(this.now(), JSON.stringify(notes.map((note) => note.id)));
         this.conn.prepare(WOKE).run(sessionId);
