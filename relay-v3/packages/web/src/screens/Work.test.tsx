@@ -296,6 +296,14 @@ test('a Lead Chat link opens the Roadmap on its milestone, highlights exactly it
   expect(document.querySelector('section h2')?.textContent).toBe('Cutover');
 });
 
+test('a link to the Releases tab that mounts Work (as Lead Chat\'s Releases button does) opens on Releases', async () => {
+  window.location.hash = '#/work?tab=releases';
+  await render();
+  const tabs = document.querySelector('[role="radiogroup"][aria-label="Work view"]') as HTMLElement;
+  expect(Array.from(tabs.children).map((each) => [each.textContent, each.getAttribute('aria-checked')])).toEqual([['Roadmap', 'false'], ['Board', 'false'], ['Releases', 'true']]);
+  expect(document.querySelector('nav[aria-label="Milestones"]')).toBeNull();
+});
+
 test('a milestone archives from its menu: refused with the reason while work is in flight, confirmed while planned work remains, at once otherwise, each with Undo', async () => {
   const screen = await render();
   const busy = archiveItem('M6 · Work screen');

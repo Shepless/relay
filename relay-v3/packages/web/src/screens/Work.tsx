@@ -34,6 +34,12 @@ const idsOf = <Id extends string>(value: string | null): ReadonlySet<Id> => new 
 /** Clearing a highlight drops the link's parameters, leaving the owner where they are. */
 const clearHighlight = () => void (window.location.hash = hrefOf('work'));
 
+/** The tab a link's `tab` parameter asks for; the Board is never linked. */
+const linkedTab = (params: URLSearchParams): 'roadmap' | 'releases' | null => {
+  const tab = params.get('tab');
+  return tab === 'roadmap' || tab === 'releases' ? tab : null;
+};
+
 const VIEWS = [{ value: 'roadmap', label: 'Roadmap' }, { value: 'board', label: 'Board' }, { value: 'releases', label: 'Releases' }] as const;
 
 export function Work({ projectId }: { readonly projectId: string | null }) {
@@ -54,13 +60,13 @@ export function Work({ projectId }: { readonly projectId: string | null }) {
 
 function ProjectWork({ projectId }: { readonly projectId: string }) {
   const params = useHashParams();
-  const [view, setView] = useState<View>('roadmap');
-  // a link asking for the Roadmap or Releases shows it, even when the owner had moved to another tab before following it
+  // a link asking for the Roadmap or Releases shows it, whether it mounts Work or the owner had moved to another tab before following it
+  const [view, setView] = useState<View>(() => linkedTab(params) ?? 'roadmap');
   const [linked, setLinked] = useState(params);
   if (linked !== params) {
     setLinked(params);
-    const tab = params.get('tab');
-    if (tab === 'roadmap' || tab === 'releases') setView(tab);
+    const tab = linkedTab(params);
+    if (tab !== null) setView(tab);
   }
   const highlight = useMemo(() => ({ slices: idsOf<SliceId>(params.get('hl')), milestones: idsOf<MilestoneId>(params.get('hlm')) }), [params]);
   const [opened, setOpened] = useState<SliceId | null>(null);
