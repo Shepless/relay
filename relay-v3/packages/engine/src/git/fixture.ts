@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Worktrees } from '../index';
+import type { InstallOptions } from './worktree-setup';
 
 export const sh = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
@@ -35,6 +36,6 @@ export function tempRepo(): { root: string; repo: string; cleanup: () => void } 
   return { root, repo, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-export function testWorktrees(conn: SqlConnection, root: string, repo: string): Worktrees {
-  return new Worktrees(conn, { repoDir: repo, mainBranch: 'main', worktreeRoot: join(root, 'worktrees') }, () => 1);
+export function testWorktrees(conn: SqlConnection, root: string, repo: string, install: InstallOptions = {}): Worktrees {
+  return new Worktrees(conn, { repoDir: repo, mainBranch: 'main', worktreeRoot: join(root, 'worktrees') }, () => 1, install);
 }

@@ -6,7 +6,7 @@
 import { BlobStore } from '@relay-v3/storage';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { access, constants as fsConstants } from 'node:fs/promises';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { homedir, constants as osConstants, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -21,7 +21,8 @@ import { spawnRunner } from '../acp/spawn';
 import { sh, tempRepo } from '../git/fixture';
 import { readOnlyGitEnv, runGit } from '../git/git';
 import { decideSandbox, detectSandbox, type SandboxHost, type SandboxStatus } from './detect';
-import { killCommand, osReadOnlyFor, planLaunch, sandboxHostState, type SandboxHostState } from './launch';
+import { commandSandbox, killCommand, osReadOnlyFor, planLaunch, sandboxHostState, type SandboxHostState } from './launch';
+import { runCommand } from '../pipeline/run-command';
 import { killSandboxed, locateSandbox, probeSandbox, processIdentity } from './relay-sandbox';
 import { runnerEnv } from './runner-env';
 
@@ -438,6 +439,97 @@ describe.runIf(KERNEL)('(5) relay-sandbox kill rechecks the process identity bef
     } finally {
       if (victim.exitCode === null && victim.signalCode === null) victim.kill('SIGKILL');
     }
+  });
+});
+
+describe.runIf(KERNEL)('(6) M42/08: builders and worktree checks are held by Landlock; /proc/<pid>/environ of the server is closed to them', () => {
+  const home = join(root, 'b-home');
+  const realHome = join(root, 'b-real');
+  const worktree = join(root, 'b-home', 'wt', 'build');
+  const sibling = join(root, 'b-home', 'wt', 'sibling');
+  const relayHome = join(home, '.relay-v3');
+  const providerRoot = join(home, '.claude');
+  const realClaudeSettings = join(homedir(), '.claude', 'settings.json');
+  const realRelayHome = join(homedir(), '.relay-v3');
+  const realProbe = join(realRelayHome, `.m42-08-${process.pid}`);
+  /** What a confined program tries: each write (opened `r+` for a file that exists, so nothing is ever truncated or made). */
+  const SCRIPT = `const fs = require('fs');
+    const write = (p) => { try { fs.closeSync(fs.openSync(p, fs.existsSync(p) ? 'r+' : 'wx')); return 'ok'; } catch (e) { return e.code; } };
+    const read = (p) => { try { fs.readFileSync(p); return 'ok'; } catch (e) { return e.code; } };
+    const [writes, reads] = JSON.parse(process.argv[1]);
+    console.log(JSON.stringify({ writes: writes.map(write), reads: reads.map(read), rss: process.memoryUsage().rss > 0 }));`;
+
+  beforeAll(() => {
+    // `home` is a symlink to `realHome`: every path below crosses it, as a symlinked $HOME or $TMPDIR would
+    for (const dir of [join(realHome, 'wt', 'build'), join(realHome, 'wt', 'sibling'), join(realHome, '.relay-v3'), join(realHome, '.claude'), join(realHome, 'tmp')]) mkdirSync(dir, { recursive: true });
+    symlinkSync(realHome, home);
+    writeFileSync(join(sibling, 'a.txt'), 'sibling');
+    writeFileSync(join(relayHome, 'global.db'), 'db');
+    writeFileSync(join(providerRoot, 'settings.json'), '{}');
+    writeFileSync(join(home, '.bashrc'), '# rc');
+  });
+  afterAll(() => rmSync(realProbe, { force: true }));
+
+  /** The writes that must be refused, the real ones only where this host has them. */
+  const refused = (): string[] => {
+    const paths = [join(sibling, 'a.txt'), join(sibling, 'new.txt'), join(relayHome, 'global.db'), join(relayHome, 'planted'),
+      join(providerRoot, 'settings.json'), join(providerRoot, 'planted'), join(home, '.bashrc'), join(home, 'planted')];
+    if (existsSync(realClaudeSettings)) paths.push(realClaudeSettings);
+    if (existsSync(realRelayHome)) paths.push(realProbe);
+    return paths;
+  };
+  /** The "server": this test process, whose environment holds the updater's token for the length of a case. */
+  const serverEnviron = `/proc/${process.pid}/environ`;
+
+  test('a sandboxed builder writes its worktree and runtime only: never a sibling, ~/.relay-v3, a provider root, ~/.bashrc or the server\'s environ', async () => {
+    Object.assign(process.env, SECRETS);
+    try {
+      expect(readFileSync(serverEnviron, 'utf8').length).toBeGreaterThan(0); // unconfined, the same UID reads it
+      const runtime = join(home, 'tmp');
+      const plan = planLaunch(readyHost(), { looksOnly: false, cwd: worktree, runtime: { readOnly: [providerRoot], readWrite: [runtime] }, env: {}, toolUrl: 'http://127.0.0.1:1' });
+      expect(plan?.config).not.toBeNull();
+      expect(plan?.config?.readWrite).toContain(join(realHome, 'wt', 'build')); // resolved past the symlinked home
+      const targets = [[join(worktree, 'built.txt'), join(runtime, 'scratch.txt'), ...refused()], [serverEnviron, '/proc/self/status', '/proc/meminfo']];
+      const child = spawnRunner(process.execPath, ['-e', SCRIPT, JSON.stringify(targets)], worktree, {}, undefined, plan);
+      child.stdin.end();
+      let out = '';
+      child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+      const code = await new Promise<number | null>((resolve) => child.once('exit', ((c: number | null) => resolve(c)) as () => void));
+      expect(code).toBe(0);
+      expect(child.sandboxed).toBe(true);
+      const seen = JSON.parse(out) as { writes: string[]; reads: string[]; rss: boolean };
+      expect(seen.writes.slice(0, 2)).toEqual(['ok', 'ok']);
+      expect(seen.writes.slice(2)).toEqual(refused().map(() => 'EACCES'));
+      expect(seen.reads).toEqual(['EACCES', 'ok', 'ok']);
+      expect(seen.rss).toBe(true);
+      expect(readFileSync(join(relayHome, 'global.db'), 'utf8')).toBe('db');
+      expect(existsSync(realProbe)).toBe(false);
+    } finally {
+      restoreSecrets();
+    }
+  });
+
+  test('a worktree check (runCommand + commandSandbox) writes its worktree and scratch only, and gets EACCES on the server\'s environ', async () => {
+    Object.assign(process.env, SECRETS);
+    try {
+      const targets = [[join(worktree, 'checked.txt'), ...refused()], [serverEnviron, '/proc/self/status']];
+      const command = `"${process.execPath}" -e "$SCRIPT" '${JSON.stringify(targets)}' && touch "$TMPDIR/ok" && echo tmp-ok`;
+      const ran = await runCommand({ command, cwd: worktree, env: { SCRIPT }, confine: (cwd, scratch) => commandSandbox(readyHost(), cwd, scratch) });
+      expect(ran.classification, ran.output).toBe('passed');
+      const seen = JSON.parse(ran.output.split('\n').find((line) => line.startsWith('{'))!) as { writes: string[]; reads: string[] };
+      expect(seen.writes[0]).toBe('ok');
+      expect(seen.writes.slice(1)).toEqual(refused().map(() => 'EACCES'));
+      expect(seen.reads).toEqual(['EACCES', 'ok']);
+      expect(ran.output).toContain('tmp-ok');
+      expect(existsSync(realProbe)).toBe(false);
+    } finally {
+      restoreSecrets();
+    }
+  });
+
+  test('a check on a host Landlock cannot hold runs as before (fail-closed planning, never a broken check)', async () => {
+    const ran = await runCommand({ command: 'echo plain', cwd: worktree, confine: (cwd, scratch) => commandSandbox(null, cwd, scratch) });
+    expect(ran.classification).toBe('passed');
   });
 });
 

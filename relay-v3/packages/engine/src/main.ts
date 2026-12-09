@@ -12,9 +12,10 @@ import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpC
 import { promptAssembler } from './knowledge/deliver';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
-import { acquireProjectLock } from './pipeline/watchdog';
-import { detectSandbox, type SandboxStatus } from './sandbox/detect';
-import { sandboxHostState, type SandboxHostState } from './sandbox/launch';
+import { acquireProjectLock, agentGroupKill } from './pipeline/watchdog';
+import { detectSandbox, failedDetection, type SandboxStatus } from './sandbox/detect';
+import { commandSandbox, optionBWorktrees, sandboxHostState, type SandboxHostState } from './sandbox/launch';
+import { locateSandbox } from './sandbox/relay-sandbox';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
@@ -40,6 +41,7 @@ let sandboxState: SandboxHostState | null = await detectHost().then((status) => 
   return null;
 });
 const sandbox = (): SandboxHostState | null => sandboxState;
+const helperPath = sandboxState?.helper ?? locateSandbox();
 const lock = await acquireProjectLock(projectDir);
 process.once('exit', () => lock.release());
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
@@ -100,12 +102,15 @@ const head = await currentBranch(repoDir).catch((error: unknown) => {
   return null;
 });
 // Option B (an `os-full` host, `RELAY_OPTION_B=1`): build worktrees go under `AGENT_WORK_ROOT`, handed to `relay-agent`,
-// whose builders then run as that UID; hard-linked dependencies are then made read-only (`RELAY_AGENT_UID`).
+// whose builders then run as that UID. Hard-linked dependencies are made read-only only while the live detection still
+// says Option B holds them (`separateUid`, asked each time, never a sticky environment variable): a host that has lost
+// Option B since boot gets a full copy instead, which is safe under one UID.
 const placement = placeWorktrees(projectDir, basename(projectDir), sandboxState);
-if (placement.agentShared) process.env['RELAY_AGENT_UID'] ??= '1001';
 const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs/heads/', '') ?? 'main', worktreeRoot: placement.worktreeRoot }, Date.now, {
-  // A build recipe's installs run under a `test` lease, contained by its budget, as the project check does.
+  // A build recipe's installs run under a `test` lease, contained by its budget and held under Landlock, as the project check does.
   lease: leasedBy(leases, 'test'),
+  confine: (cwd, scratch) => commandSandbox(sandbox(), cwd, scratch),
+  separateUid: () => placement.agentShared && optionBWorktrees(sandbox()),
 }, placement);
 const recipe = settings['release.recipe'];
 const pipeline = new PipelineCoordinator({
@@ -113,6 +118,8 @@ const pipeline = new PipelineCoordinator({
   onMail: (sessionId) => scheduler.notify(sessionId),
   // The watchdog kills a coordinated worker it reaped, as it does a pipeline step (called only once sweeping starts, after `lead` is made).
   abortDispatch: (dispatchId, reason) => lead.abortDispatch(dispatchId, reason),
+  // A crashed engine's Option B runners (UID 1001) are reaped as `relay-agent` through the helper: Relay's UID gets EPERM.
+  agentKill: helperPath === null ? null : agentGroupKill(helperPath),
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, sandbox, snapshots: () => session.snapshots, now: Date.now,
     recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases, bridge,
@@ -173,8 +180,10 @@ const reportSandbox = (): void => void detectHost()
   }, (error: unknown) => {
     sandboxState = null;
     fail('detecting the sandbox')(error);
+    // The server's view must fail closed too: never left showing the last good verdict.
+    send({ type: 'sync.sandbox', sandbox: failedDetection(error) });
   });
-if (sandboxState !== null) send({ type: 'sync.sandbox', sandbox: sandboxState.status });
+send({ type: 'sync.sandbox', sandbox: sandboxState?.status ?? failedDetection(new Error('the first detection failed')) });
 setInterval(reportSandbox, SANDBOX_REDETECT_MS).unref();
 // The server went away without a drain: still leave the database and records complete.
 process.on('disconnect', () => void session.drain().catch(fail('draining')));

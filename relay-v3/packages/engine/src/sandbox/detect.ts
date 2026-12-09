@@ -91,6 +91,15 @@ export function decideSandbox(facts: SandboxFacts): SandboxStatus {
   return { mode: missing.length === 0 ? 'os-full' : 'os-landlock', landlockAbi, unrestrictedExecute: true, reasons: missing };
 }
 
+/**
+ * The status reported when detection itself failed (it threw): `fallback`, bash never lifted, nothing wrapped, with
+ * why. The engine sends this rather than leaving the server showing its last good verdict.
+ */
+export function failedDetection(error: unknown): SandboxStatus {
+  const why = error instanceof Error ? error.message : String(error);
+  return { mode: 'fallback', landlockAbi: null, unrestrictedExecute: false, reasons: [`Sandbox detection failed: ${why}`] };
+}
+
 /** `\040`-style octal escapes of `/proc/self/mountinfo` undone. */
 const unescape = (field: string): string => field.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
 

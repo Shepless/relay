@@ -1,6 +1,6 @@
 import type { StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -338,7 +338,7 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
   expect(conn.prepare('SELECT cpu_budget AS cpu, lease_wait_ms >= 0 AS waited FROM check_runs').all()).toEqual([{ cpu: 2, waited: 1 }]);
 });
 
-test('a pipeline step is held as the host\'s live sandbox allows: the look-only reviewer under Landlock, the builder outside it (no Option B)', async () => {
+test('a pipeline step is held as the host\'s live sandbox allows: the look-only reviewer read-only, the builder writable only in its worktree (no Option B)', async () => {
   const conn = reviewRun();
   conn.db.exec("UPDATE runs SET pipeline_json = '{\"usesWorktree\":true}'");
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-sandbox-'));
@@ -371,7 +371,8 @@ test('a pipeline step is held as the host\'s live sandbox allows: the look-only 
   await adapters.steps.agent.run(context(build));
   expect(plans).toEqual([
     expect.objectContaining({ helper: '/usr/local/bin/relay-sandbox', optionB: false, config: expect.objectContaining({ readOnly: expect.arrayContaining(['/']) }) }),
-    // os-landlock never starts Option B, and a builder is never put under Landlock read-only
-    null,
+    // os-landlock never starts Option B; the builder is held by Landlock too, writable in its worktree, never read-only
+    expect.objectContaining({ helper: '/usr/local/bin/relay-sandbox', optionB: false, config: expect.objectContaining({ readWrite: expect.arrayContaining([realpathSync(dir), '/dev/null']) }) }),
   ]);
+  expect((plans[1] as { config: { readWrite: string[] } }).config.readWrite).not.toContain('/');
 });

@@ -3,7 +3,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
-import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, statfsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -93,15 +93,32 @@ export function resolveServerEnv(vars: EnvVars) {
     port: Number(vars['PORT'] || or('RELAY_SERVER_PORT', '8080')),
     webDir: or('RELAY_WEB_DIR', join(dirname(fileURLToPath(import.meta.url)), 'web')),
     updaterUrl: or('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
-    updaterToken: vars['RELAY_UPDATER_TOKEN'] ?? '',
+    updaterToken: updaterTokenOf(vars),
     previewDomain: vars['RELAY_PREVIEW_DOMAIN']?.trim() || vars['RELAY_PREVIEW_HOST']?.trim() || null,
     previewIdleMs: positiveOr(Number(vars['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
     version: or('RELAY_VERSION', VERSION),
   };
 }
 
+/**
+ * The sidecar's token: read from the file `RELAY_UPDATER_TOKEN_FILE` names when it is set (a mounted secret, so the
+ * token never sits in this process's `/proc/<pid>/environ`, which the kernel keeps as it was at exec whatever the server
+ * later deletes), else `RELAY_UPDATER_TOKEN` as before. A named file that cannot be read gives no token (the sidecar
+ * then refuses every call) rather than falling back to the environment; its trailing newline is dropped.
+ */
+export function updaterTokenOf(vars: EnvVars, read: (path: string) => string = (path) => readFileSync(path, 'utf8')): string {
+  const file = vars['RELAY_UPDATER_TOKEN_FILE']?.trim();
+  if (!file) return vars['RELAY_UPDATER_TOKEN'] ?? '';
+  try {
+    return read(file).trim();
+  } catch (error) {
+    process.stderr.write(`relay-server: cannot read RELAY_UPDATER_TOKEN_FILE ${file}: ${error instanceof Error ? error.message : String(error)}\n`);
+    return '';
+  }
+}
+
 /** The host's secrets an engine never holds: only `relay-server` asks the sidecar, so the Docker socket stays out of agents' reach. */
-const ENGINE_WITHHELD = new Set(['RELAY_UPDATER_TOKEN', 'UPDATER_TOKEN']);
+const ENGINE_WITHHELD = new Set(['RELAY_UPDATER_TOKEN', 'UPDATER_TOKEN', 'RELAY_UPDATER_TOKEN_FILE']);
 
 /**
  * The environment a forked `relay-engine` runs with: the server's own, less the updater's token under either name.

@@ -247,13 +247,14 @@ function repoWithNodeModules(): string {
 
 test('under the same UID, a build worktree copies or reflinks node_modules so chmod+write never mutates the repository', async () => {
   const repoFile = repoWithNodeModules();
+  // a stale RELAY_AGENT_UID in the environment is never read: only the live predicate decides
   const prevUid = process.env.RELAY_AGENT_UID;
-  delete process.env.RELAY_AGENT_UID;
+  process.env.RELAY_AGENT_UID = String((process.getuid?.() ?? 1000) + 1);
   try {
     const conn = testProject();
     addSlice(conn, 's1');
     const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
-    const build = await testWorktrees(conn, repo.root, repo.repo).createBuild(runId, 'relay/s1');
+    const build = await testWorktrees(conn, repo.root, repo.repo, { separateUid: () => false }).createBuild(runId, 'relay/s1');
     const wtFile = join(build.path, 'node_modules/dep/index.js');
 
     expect(statSync(wtFile).ino).not.toBe(statSync(repoFile).ino);
@@ -270,12 +271,12 @@ test('under the same UID, a build worktree copies or reflinks node_modules so ch
 test('under a separate agent UID, a build worktree reflinks or hard-links node_modules read-only', async () => {
   const repoFile = repoWithNodeModules();
   const prevUid = process.env.RELAY_AGENT_UID;
-  process.env.RELAY_AGENT_UID = String((process.getuid?.() ?? 1000) + 1);
+  delete process.env.RELAY_AGENT_UID;
   try {
     const conn = testProject();
     addSlice(conn, 's1');
     const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
-    const build = await testWorktrees(conn, repo.root, repo.repo).createBuild(runId, 'relay/s1');
+    const build = await testWorktrees(conn, repo.root, repo.repo, { separateUid: () => true }).createBuild(runId, 'relay/s1');
     const wtFile = join(build.path, 'node_modules/dep/index.js');
     const linked = statSync(wtFile).ino === statSync(repoFile).ino;
     if (linked) {

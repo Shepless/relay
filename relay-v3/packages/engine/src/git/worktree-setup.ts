@@ -1,9 +1,10 @@
 // Gives a fresh build worktree the project's dependencies before anyone builds in it: each package's `node_modules`
 // is reflinked (copy-on-write) from the repository when the filesystem can; otherwise hard-linked read-only when
-// agents run under a separate UID (`RELAY_AGENT_UID` != ours, Option B / `os-full`), or copied in full (`cp -a`) under
+// agents run under a separate UID (Option B / `os-full`, read live through `InstallOptions.separateUid` each time), or copied in full (`cp -a`) under
 // the same UID (where an agent owns the inode and could `chmod u+w` a hard link to poison the repository). This
 // happens when its lockfile there is the same, and the build recipe's install commands run only when one could not be,
-// each under a `test` lease (when one is given), contained by its budget and stopped at a timeout. Nothing here keeps
+// each under a `test` lease (when one is given), contained by its budget, confined under Landlock (`confine`, writable
+// only in the worktree) and stopped at a timeout. Nothing here keeps
 // state; a failure throws `WorktreeSetupError` for the caller to clean up.
 import type { SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
@@ -12,7 +13,7 @@ import { existsSync } from 'node:fs';
 import { cp, lstat, mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import type { Leased, ResourceBudget } from '../pipeline/containment';
-import { runCommand } from '../pipeline/run-command';
+import { runCommand, type CommandOptions } from '../pipeline/run-command';
 import { runGit } from './git';
 
 /** The parts of the saved build recipe (`recipe:build`) that set a worktree up. */
@@ -29,6 +30,14 @@ export interface BuildRecipe {
 export interface InstallOptions {
   readonly lease?: Leased | undefined;
   readonly timeoutMs?: number | undefined;
+  /** How an install command is held under Landlock (`sandbox/launch.ts` `commandSandbox`), read as it runs. */
+  readonly confine?: CommandOptions['confine'];
+  /**
+   * Whether builders run as another UID than the engine's (Option B), asked live each time a dependency is copied in, so
+   * a host that has lost Option B since the engine started never gets read-only hard links it no longer protects.
+   * Absent: never (a full copy, which is safe under one UID).
+   */
+  readonly separateUid?: (() => boolean) | undefined;
 }
 
 /** How long one install command may run before it is stopped. */
@@ -73,7 +82,7 @@ export function readBuildRecipe(conn: SqlConnection): BuildRecipe {
 export async function prepareWorktree(repoDir: string, worktreePath: string, recipe: BuildRecipe, install: InstallOptions = {}): Promise<void> {
   for (const path of recipe.copy) await copyIn(repoDir, worktreePath, path);
   for (const path of recipe.link) await linkIn(repoDir, worktreePath, path);
-  const allLinked = await hardlinkDependencies(repoDir, worktreePath);
+  const allLinked = await hardlinkDependencies(repoDir, worktreePath, install.separateUid?.() === true);
   for (const command of recipe.install) {
     if (allLinked && PACKAGE_INSTALL.test(command.trim())) continue;
     await runInstall(worktreePath, command, install);
@@ -84,7 +93,7 @@ export async function prepareWorktree(repoDir: string, worktreePath: string, rec
  * Hard-links `node_modules` from the repository into every tracked package whose lockfile there matches the
  * worktree's; true when every lockfile's packages were linked (so a package-manager install is not needed).
  */
-async function hardlinkDependencies(repoDir: string, worktreePath: string): Promise<boolean> {
+async function hardlinkDependencies(repoDir: string, worktreePath: string, separateUid: boolean): Promise<boolean> {
   const tracked = (await runGit(worktreePath, ['ls-files', '-z', '--', '*package.json', ...[...LOCKFILES].map((name) => `*${name}`)]))
     .split('\0').filter(Boolean);
   const lockDirs = new Map<string, boolean>();
@@ -99,7 +108,7 @@ async function hardlinkDependencies(repoDir: string, worktreePath: string): Prom
     if (owner === undefined || !lockDirs.get(owner)) continue;
     const source = join(repoDir, dir, 'node_modules');
     if (!(await isRealDir(source))) continue;
-    if (!(await hardlinkCopy(source, join(worktreePath, dir, 'node_modules')))) lockDirs.set(owner, false);
+    if (!(await hardlinkCopy(source, join(worktreePath, dir, 'node_modules'), separateUid))) lockDirs.set(owner, false);
   }
   return lockDirs.size > 0 && [...lockDirs.values()].every(Boolean);
 }
@@ -136,19 +145,19 @@ async function sameFile(a: string, b: string): Promise<boolean> {
 /**
  * Gives `target` the repository's `source` folder without letting a build write back into the repository:
  * 1. Reflink (`cp -a --reflink=always`) whenever the filesystem supports copy-on-write (independent inode, instant).
- * 2. Read-only hard links (`cp -al` + `chmod a-w`) only when agents run as a distinct OS UID (`agentRunsAsSeparateUid`),
+ * 2. Read-only hard links (`cp -al` + `chmod a-w`) only when agents run as a distinct OS UID (`separateUid`, read live),
  *    so the agent cannot `chmod u+w` the engine-owned inode (replacing a file still works and breaks the link).
  * 3. Full copy (`cp -a`) under the same UID when reflinks are unavailable, so `chmod u+w` + write in the worktree
  *    never mutates the repository's `node_modules` or strips its write bits.
  * Any failure removes the partial copy and returns false, so the recipe's install runs instead.
  */
-async function hardlinkCopy(source: string, target: string): Promise<boolean> {
+async function hardlinkCopy(source: string, target: string, separateUid: boolean): Promise<boolean> {
   await mkdir(dirname(target), { recursive: true });
   if (await canReflink(source, dirname(target))) {
     if ((await run('cp', ['-a', '--reflink=always', source, target], dirname(target), process.env)).code === 0) return true;
     await rm(target, { recursive: true, force: true });
   }
-  if (agentRunsAsSeparateUid()) {
+  if (separateUid) {
     if ((await run('cp', ['-al', source, target], dirname(target), process.env)).code === 0
       && (await protectLinkedFiles(target))) return true;
     await rm(target, { recursive: true, force: true });
@@ -157,17 +166,6 @@ async function hardlinkCopy(source: string, target: string): Promise<boolean> {
   if ((await run('cp', ['-a', source, target], dirname(target), process.env)).code === 0) return true;
   await rm(target, { recursive: true, force: true });
   return false;
-}
-
-/**
- * Whether agents run under a different OS UID than the engine (`RELAY_AGENT_UID`, Option B / `os-full`). Only then
- * does clearing write bits on a hard-linked file prevent a writer from doing `chmod u+w` and mutating the shared inode.
- */
-function agentRunsAsSeparateUid(): boolean {
-  const raw = process.env.RELAY_AGENT_UID?.trim();
-  if (!raw || !/^\d+$/.test(raw)) return false;
-  const ownUid = process.getuid?.();
-  return ownUid !== undefined && Number(raw) !== ownUid;
 }
 
 /** Whether a file next to `source` (its package's `package.json`) reflinks into `targetDir`; the probe is removed. */
@@ -218,10 +216,10 @@ async function linkIn(repoDir: string, worktreePath: string, path: string): Prom
 }
 
 /** Runs one install command through the shared runner (its own process group, contained, timed out), under the lease when given. */
-export async function runInstall(worktreePath: string, command: string, { lease, timeoutMs = INSTALL_TIMEOUT_MS }: InstallOptions = {}): Promise<void> {
+export async function runInstall(worktreePath: string, command: string, { lease, timeoutMs = INSTALL_TIMEOUT_MS, confine }: InstallOptions = {}): Promise<void> {
   // `runCommand` drops the runtime's production `NODE_ENV`, which would leave out the dev dependencies a build needs.
   const once = (budget?: ResourceBudget, leaseWaitMs?: number): ReturnType<typeof runCommand> =>
-    runCommand({ command, cwd: worktreePath, timeoutMs, budget, leaseWaitMs });
+    runCommand({ command, cwd: worktreePath, timeoutMs, budget, leaseWaitMs, confine });
   const result = lease === undefined ? await once() : await lease(({ budget, waitMs }) => once(budget, waitMs)).catch((error: unknown) => {
     throw new WorktreeSetupError(command, error instanceof Error ? error.message : String(error)); // the lease was refused: nothing ran
   });

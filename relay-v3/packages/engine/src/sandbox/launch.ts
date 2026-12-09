@@ -12,16 +12,32 @@
 //   the provider's narrow runtime paths `provider-dirs.ts` grants when they exist, and `/dev/null`;
 // - TCP connect only to the ToolServer's loopback port, HTTPS/HTTP and any configured proxy's port; TCP bind refused.
 //
-// `/proc` stays readable (runners' own tooling reads `/proc/self`): another process's `/proc/<pid>/environ` and `mem`
-// need ptrace-read access, which Landlock scopes to the sandbox's own domain, so a runner cannot read the server's or
-// the engine's environment even as the same UID (and the server strips `RELAY_UPDATER_TOKEN` before forking engines).
+// A builder session (`looksOnly === false`, M42/08) is held the same way, its worktree (`cwd`) writable beside its runtime
+// folders: `HOME`, `~/.relay-v3` (the engine's databases, sibling worktrees), every provider root and `~/.bashrc` stay
+// read-only, so a builder can no longer plant a hook in `~/.claude/settings.json`, poison another slice's worktree or
+// rewrite Relay's state. It gets no TCP rule: builds and tests bind and connect to loopback ports of their own, and every
+// loopback service it could reach (the ToolServer, relay-updater) wants a token it cannot read.
 //
-// Option B moves builders off Relay's UID: only on an `os-full` host, with `unrestrictedExecute`, opted in with
+// `/proc` stays readable as a tree: Node's `process.memoryUsage()`, `os.cpus()` and vitest's workers read their own
+// `/proc/<pid>` files, and a Landlock rule cannot name "the reader's own pid" for the children a runner starts (the
+// `/proc/<pid>` inodes are per process), so a narrower grant hangs ordinary test runs. Another process's
+// `/proc/<pid>/environ` and `mem` are refused all the same: the kernel checks ptrace-read access for them, which Landlock
+// scopes to the sandbox's own domain, so a confined runner or check gets EACCES on the server's or the engine's
+// environment even as the same UID (proved against the real kernel in `m42-sandbox.test.ts`). The server also reads
+// `RELAY_UPDATER_TOKEN` from `RELAY_UPDATER_TOKEN_FILE` when given, so the token need never sit in its environment, and
+// strips it before forking engines.
+//
+// Every path handed to the helper is resolved first (`landlockPaths`): the helper refuses a path with a symlink in any
+// component (`RESOLVE_NO_SYMLINKS`), so a symlinked `$HOME` or `$TMPDIR` is granted by its real path, and a path that is
+// itself a symlink is never granted at all (it could point anywhere).
+//
+// Option B moves builders off Relay's UID (still under Landlock): only on an `os-full` host, with `unrestrictedExecute`, opted in with
 // `RELAY_OPTION_B=1`, and only for a session whose worktree sits under `AGENT_WORK_ROOT`. Anything else (an
 // `os-landlock` host with one mount, a look-only chat in the project's own folder) keeps the runner on Relay's UID,
 // where its sign-ins are, so no AI login breaks.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { concurrencyHints } from '../pipeline/containment';
 import { AGENT_HOME, type SandboxStatus } from './detect';
@@ -133,10 +149,66 @@ function portOf(url: string): number | null {
   }
 }
 
+/**
+ * `paths` as the helper can open them: each that exists resolved to its real path (`realpathSync`), so a symlinked parent
+ * (`$HOME`, `$TMPDIR`) never trips `RESOLVE_NO_SYMLINKS`; one that is itself a symlink dropped (it could point anywhere,
+ * and the helper would refuse it); one this UID cannot look at (another UID's home, Option B) kept as given for the helper
+ * to check itself. Duplicates after resolving are kept once, in order.
+ */
+export function landlockPaths(paths: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const path of paths) {
+    let resolved = path;
+    try {
+      if (lstatSync(path).isSymbolicLink()) continue;
+      resolved = realpathSync(path);
+    } catch {
+      // missing or unreadable here: left as given (the helper refuses what it cannot open)
+    }
+    if (!out.includes(resolved)) out.push(resolved);
+  }
+  return out;
+}
+
 /** The Landlock config of a look-only session: `/` and the provider roots read-only, only its narrow folders writable. */
 export function readOnlyConfig(request: LaunchRequest): SandboxConfig {
-  const readWrite = [...new Set([...request.runtime.readWrite, '/dev/null'])];
-  return { readOnly: [...new Set(['/', ...request.runtime.readOnly])], readWrite, tcpConnect: allowedPorts(request.toolUrl, request.env) };
+  const readWrite = landlockPaths([...request.runtime.readWrite, '/dev/null']);
+  return { readOnly: landlockPaths(['/', ...request.runtime.readOnly]), readWrite, tcpConnect: allowedPorts(request.toolUrl, request.env) };
+}
+
+/**
+ * The Landlock config of a builder session (`looksOnly === false`): `/` and the provider roots read-only, writable only
+ * its worktree (`cwd`), its runtime folders and `/dev/null`. `HOME`, `~/.relay-v3`, the provider roots and every sibling
+ * worktree stay read-only; no TCP rule (its tests bind and connect to their own loopback ports).
+ */
+export function builderConfig(request: Pick<LaunchRequest, 'cwd' | 'runtime'>): SandboxConfig {
+  return { readOnly: landlockPaths(['/', ...request.runtime.readOnly]), readWrite: landlockPaths([realCwd(request.cwd), ...request.runtime.readWrite, '/dev/null']) };
+}
+
+/** The folder a session works in, fully resolved: the engine chose it, so a symlink to it is followed (and only that one). */
+function realCwd(cwd: string): string {
+  try {
+    return realpathSync(cwd);
+  } catch {
+    return cwd;
+  }
+}
+
+/** How an untrusted worktree command (a project check, a recipe install) is held: the helper and its Landlock config. */
+export interface CommandSandbox {
+  readonly helper: string;
+  readonly config: SandboxConfig;
+}
+
+/**
+ * How a shell command in worktree `cwd` is confined on `host` (`run-command.ts`), or null when Landlock cannot hold it
+ * (the same fail-closed gate as runners: no live detection, no helper, a `fallback` host). `/` read-only, writable only
+ * `cwd`, its own `scratch` folders (TMPDIR, caches) and `/dev/null`: never `~/.relay-v3`, a provider root or `HOME`. No
+ * TCP rule: an install reaches its registry, a test its own loopback server.
+ */
+export function commandSandbox(host: SandboxHostState | null | undefined, cwd: string, scratch: readonly string[]): CommandSandbox | null {
+  if (!landlockReady(host)) return null;
+  return { helper: host.helper, config: builderConfig({ cwd, runtime: { readOnly: [], readWrite: scratch } }) };
 }
 
 /**
@@ -155,14 +227,14 @@ export function launchGate(host: SandboxHostState | null | undefined, cwd: strin
 }
 
 /**
- * How `request`'s runner is held on `host`, or null when it runs as before (no live detection, no helper, or nothing to
- * apply). A look-only session is wrapped in Landlock only when the host is ready for it; Option B is `gate`'s verdict
+ * How `request`'s runner is held on `host`, or null when it runs as before (no live detection, no helper). Every runner
+ * is wrapped in Landlock when the host is ready for it, on `os-landlock` and `os-full` alike: a look-only one read-only
+ * (`readOnlyConfig`), a builder writable only in its worktree (`builderConfig`). Option B is `gate`'s verdict
  * (`launchGate`, made for the same host and folder), never decided a second time.
  */
 export function planLaunch(host: SandboxHostState | null | undefined, request: LaunchRequest, gate: LaunchGate = launchGate(host, request.cwd)): SandboxPlan | null {
   if (!landlockReady(host)) return null;
-  const config = request.looksOnly ? readOnlyConfig(request) : null;
-  if (config === null && gate.optionB === null) return null;
+  const config = request.looksOnly ? readOnlyConfig(request) : builderConfig(request);
   return gate.optionB === null ? { helper: host.helper, config, optionB: false } : { helper: host.helper, config, optionB: true, agentGid: gate.optionB.gid };
 }
 

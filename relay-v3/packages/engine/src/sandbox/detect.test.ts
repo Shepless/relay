@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { AGENT_HOME, decideSandbox, detectSandbox, dockerHostOf, mountKind, socketReachable, SYSTEM_RUNNER, type SandboxFacts, type SandboxHost } from './detect';
+import { AGENT_HOME, decideSandbox, detectSandbox, failedDetection, dockerHostOf, mountKind, socketReachable, SYSTEM_RUNNER, type SandboxFacts, type SandboxHost } from './detect';
 
 const FULL: SandboxFacts = {
   linux: true, helper: '/usr/local/bin/relay-sandbox', probe: { abi: 4, enforced: true, dumpable: 0, noNewPrivs: 1 },
@@ -211,4 +211,11 @@ describe('detectSandbox reads the host fail-closed', () => {
   test('an unreadable mountinfo is not taken as persistent', async () => {
     expect((await detectSandbox(false, host({ mountinfo: async () => null }))).mode).toBe('os-landlock');
   });
+});
+
+test('a detection that threw is reported fail-closed (fallback, bash never lifted, why given), never the last good verdict', () => {
+  expect(failedDetection(new Error('probe timed out'))).toEqual({
+    mode: 'fallback', landlockAbi: null, unrestrictedExecute: false, reasons: ['Sandbox detection failed: probe timed out'],
+  });
+  expect(failedDetection('odd').reasons).toEqual(['Sandbox detection failed: odd']);
 });

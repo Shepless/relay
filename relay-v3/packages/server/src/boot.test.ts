@@ -1,9 +1,9 @@
 import { openGlobalStore } from '@relay-v3/storage';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { bootRecover, engineEnv, resolveServerEnv } from './main';
+import { bootRecover, engineEnv, resolveServerEnv, updaterTokenOf } from './main';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -70,4 +70,25 @@ test('a forked engine is told whether local sign-in is on, by the server alone (
   expect(engineEnv({ RELAY_LOCAL_AUTH: '0' }).RELAY_LOCAL_AUTH).toBe('1');
   expect(engineEnv({ RELAY_CF_TEAM_DOMAIN: 'team', RELAY_CF_AUDIENCE: 'aud' }).RELAY_LOCAL_AUTH).toBe('0');
   expect(engineEnv({ RELAY_CF_TEAM_DOMAIN: 'team' }).RELAY_LOCAL_AUTH).toBe('1');
+});
+
+test('the updater token is read from RELAY_UPDATER_TOKEN_FILE when set, so it need never sit in the server\'s environment', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-token-'));
+  dirs.push(dir);
+  const file = join(dir, 'updater-token');
+  writeFileSync(file, 'from-file\n', { mode: 0o600 });
+  expect(resolveServerEnv({ RELAY_UPDATER_TOKEN_FILE: file }).updaterToken).toBe('from-file');
+  // the file wins over the variable; the variable alone still works as before
+  expect(updaterTokenOf({ RELAY_UPDATER_TOKEN_FILE: file, RELAY_UPDATER_TOKEN: 'from-env' })).toBe('from-file');
+  expect(updaterTokenOf({ RELAY_UPDATER_TOKEN: 'from-env' })).toBe('from-env');
+  expect(updaterTokenOf({})).toBe('');
+  // a named file that cannot be read gives no token, never a fallback to the environment
+  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  try {
+    expect(updaterTokenOf({ RELAY_UPDATER_TOKEN_FILE: join(dir, 'missing'), RELAY_UPDATER_TOKEN: 'from-env' })).toBe('');
+  } finally {
+    stderr.mockRestore();
+  }
+  // the file's path is withheld from engines too
+  expect(engineEnv({ RELAY_UPDATER_TOKEN_FILE: file })).not.toHaveProperty('RELAY_UPDATER_TOKEN_FILE');
 });

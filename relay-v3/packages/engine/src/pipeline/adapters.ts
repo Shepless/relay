@@ -20,6 +20,7 @@ import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapt
 import type { ReleaseAdapters } from '../release/runner';
 import { ReleaseStore } from '../release/store';
 import { routeStep, type Availability, type StepRoute } from '../routing/router';
+import { commandSandbox } from '../sandbox/launch';
 import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
@@ -242,7 +243,7 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
 }
 
 /** Runs the project check in `cwd` (or fast-passes docs-only `docs` and `revert` slices); beats `heartbeat` at most every `HEARTBEAT_EVERY_MS`. */
-async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now' | 'leases'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
+async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now' | 'leases' | 'sandbox'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
   if (record) {
     const fast = await docsFastCheck(deps, record);
     if (fast) return fast;
@@ -253,6 +254,8 @@ async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'n
   const idle = record?.step.idle_timeout_ms;
   const ran = await withLease(deps.leases, 'test', record?.dispatchId ?? '', ({ budget, waitMs }) => runCommand({
     command, cwd, signal, checkDeps: true, budget, leaseWaitMs: waitMs,
+    // The worktree's own code runs here: held under Landlock (writable only in its worktree) wherever runners are.
+    confine: (at, scratch) => commandSandbox(deps.sandbox?.() ?? null, at, scratch),
     ...(record ? { timeoutMs: record.step.timeout_ms } : {}), ...(idle ? { idleTimeoutMs: idle } : {}),
     onOutput: () => {
       const at = deps.now();

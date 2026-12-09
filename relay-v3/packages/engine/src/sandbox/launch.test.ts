@@ -1,6 +1,9 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { AGENT_HOME, type SandboxStatus } from './detect';
-import { AGENT_WORK_ROOT, agentFileOps, allowedPorts, launchGate, isUnder, optionBActive, optionBWorktrees, osReadOnlyFor, planLaunch, readOnlyConfig, sandboxHostState, wrapCommand, type LaunchRequest, type SandboxHostState } from './launch';
+import { AGENT_WORK_ROOT, agentFileOps, allowedPorts, builderConfig, commandSandbox, landlockPaths, launchGate, isUnder, optionBActive, optionBWorktrees, osReadOnlyFor, planLaunch, readOnlyConfig, sandboxHostState, wrapCommand, type LaunchRequest, type SandboxHostState } from './launch';
 import { encodeSandboxConfig } from './relay-sandbox';
 
 const FULL: SandboxStatus = { mode: 'os-full', landlockAbi: 4, unrestrictedExecute: true, reasons: [] };
@@ -45,10 +48,54 @@ test('fail-closed: no detection, a fallback host or no helper wraps nothing', ()
   expect(planLaunch(host({ ...FALLBACK, unrestrictedExecute: true }), request())).toBeNull();
 });
 
-test('a writable session is not put under Landlock; it is held only by Option B, when that applies', () => {
-  expect(planLaunch(host(LANDLOCK), request({ looksOnly: false }))).toBeNull();
+test('a builder session is held by Landlock on os-landlock and os-full: only its worktree and runtime folders writable, no TCP rule', () => {
+  const config = {
+    readOnly: ['/', '/home/relay/.claude', '/home/relay/.npm'],
+    readWrite: ['/home/relay/project', '/tmp/relay-runtime-1000/s-abc', '/home/relay/.claude/projects', '/dev/null'],
+  };
+  expect(planLaunch(host(LANDLOCK), request({ looksOnly: false }))).toEqual({ helper: '/usr/local/bin/relay-sandbox', config, optionB: false });
+  expect(planLaunch(host(FULL), request({ looksOnly: false }))).toEqual({ helper: '/usr/local/bin/relay-sandbox', config, optionB: false });
   const cwd = `${AGENT_WORK_ROOT}/proj/build/1`;
-  expect(planLaunch(host(FULL, { optionB: true }), request({ looksOnly: false, cwd }))).toEqual({ helper: '/usr/local/bin/relay-sandbox', config: null, optionB: true, agentGid: 1001 });
+  const optionB = planLaunch(host(FULL, { optionB: true }), request({ looksOnly: false, cwd }));
+  expect(optionB).toMatchObject({ helper: '/usr/local/bin/relay-sandbox', optionB: true, agentGid: 1001 });
+  expect(optionB?.config?.readWrite[0]).toBe(cwd);
+  // HOME, ~/.relay-v3, the provider roots and sibling worktrees are never writable
+  for (const plan of [planLaunch(host(LANDLOCK), request({ looksOnly: false })), optionB]) {
+    for (const never of ['/', '/home/relay', '/home/relay/.relay-v3', '/home/relay/.claude', '/home/relay/.codex', '/home/relay/.gemini', '/home/relay/.antigravity', '/home/relay/.bashrc', `${AGENT_WORK_ROOT}/proj/build`]) {
+      expect(plan?.config?.readWrite).not.toContain(never);
+    }
+    expect(plan?.config?.tcpConnect).toBeUndefined();
+    expect(() => encodeSandboxConfig(plan!.config!)).not.toThrow();
+  }
+  // fail-closed as a look-only session is
+  expect(planLaunch(host(FALLBACK), request({ looksOnly: false }))).toBeNull();
+  expect(planLaunch(host(LANDLOCK, { helper: null }), request({ looksOnly: false }))).toBeNull();
+});
+
+test('Landlock paths are resolved with realpathSync: a symlinked parent is granted by its real path, a symlink itself never', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-launch-'));
+  try {
+    const real = join(dir, 'real');
+    mkdirSync(join(real, 'tmp'), { recursive: true });
+    symlinkSync(real, join(dir, 'home'));
+    symlinkSync('/etc', join(real, 'link'));
+    const realDir = realpathSync(real);
+    expect(landlockPaths([join(dir, 'home', 'tmp'), join(real, 'tmp'), join(real, 'link'), '/no/such/path'])).toEqual([join(realDir, 'tmp'), '/no/such/path']);
+    const config = builderConfig({ cwd: join(dir, 'home'), runtime: { readOnly: [], readWrite: [join(dir, 'home', 'tmp')] } });
+    expect(config.readWrite).toEqual([realDir, join(realDir, 'tmp'), '/dev/null']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an untrusted worktree command is confined only where runners are: / read-only, its worktree and scratch writable', () => {
+  expect(commandSandbox(host(LANDLOCK), '/home/relay/wt', ['/tmp/relay-check-x'])).toEqual({
+    helper: '/usr/local/bin/relay-sandbox', config: { readOnly: ['/'], readWrite: ['/home/relay/wt', '/tmp/relay-check-x', '/dev/null'] },
+  });
+  expect(commandSandbox(host(FULL), '/w', [])?.config.readWrite).toEqual(['/w', '/dev/null']);
+  expect(commandSandbox(host(FALLBACK), '/w', [])).toBeNull();
+  expect(commandSandbox(host(LANDLOCK, { helper: null }), '/w', [])).toBeNull();
+  expect(commandSandbox(null, '/w', [])).toBeNull();
 });
 
 test('Option B is decided once: no helper or no known relay-agent group means no Option B anywhere, plan, folder or HOME', () => {
