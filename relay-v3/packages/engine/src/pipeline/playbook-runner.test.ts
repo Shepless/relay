@@ -1,4 +1,4 @@
-import type { Workflow, WorkflowStep } from '@relay-v3/contract';
+import type { TriggerId, Workflow, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -208,15 +208,22 @@ test('only a thinking workflow of agent, review and command steps runs as a play
   expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
 });
 
-test('a triggered run posts its card in the most recently updated open Lead chat, not the older chat still flagged primary', async () => {
+test('a triggered run is stamped with its trigger as it is added, and posts its card in the most recently updated open Lead chat, not the older chat still flagged primary', async () => {
   const NEWER = '00000000-0000-4000-8000-0000000000bb';
+  const TRIGGER = '00000000-0000-4000-8000-0000000000cc' as TriggerId;
   const h = harness([playbook([step('first', 'agent', { output: 'none' })])], { first: [{ say: 'One.' }] });
   h.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 0, 'open', 1, 5)").run(NEWER);
+  h.conn.prepare("INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at) VALUES (?, 'pb', 'Fired', 'release_shipped', 1, 1)").run(TRIGGER);
 
-  const { runId } = h.start().runTriggered({ slug: 'pb', objective: 'Fired', onInserted: () => undefined });
+  const stampedInside: unknown[] = [];
+  const { runId } = h.start().runTriggered({
+    slug: 'pb', objective: 'Fired', triggerId: TRIGGER,
+    onInserted: (id) => stampedInside.push(h.conn.prepare('SELECT trigger_id AS triggerId FROM runs WHERE id = ?').get(id)),
+  });
   await waitUntil(ended(h.conn, runId));
 
-  expect(h.conn.prepare('SELECT lead_session_id AS id FROM runs WHERE id = ?').get(runId)).toEqual({ id: NEWER });
+  expect(stampedInside).toEqual([{ triggerId: TRIGGER }]);
+  expect(h.conn.prepare('SELECT lead_session_id AS id, trigger_id AS triggerId FROM runs WHERE id = ?').get(runId)).toEqual({ id: NEWER, triggerId: TRIGGER });
 });
 
 test('pipeline.stop of a playbook run ends its step interrupted, removes its copy, settles its card as stopped and tells Lead it was stopped', async () => {

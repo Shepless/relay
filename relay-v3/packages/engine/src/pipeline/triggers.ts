@@ -2,18 +2,26 @@
 // event happens or a 5-field UTC cron schedule comes due. A firing is guarded (enabled, no run of the trigger still open,
 // its cooldown passed) and stamped on the trigger in the very transaction that adds its run, so either both commit or
 // neither does. The cron cursor is `max(last_fired_at, updated_at)`: a slot missed while the engine was down fires once
-// when it is back, never a backlog, and enabling or editing a trigger never fires a slot from before the edit.
+// when it is back, never a backlog, and enabling or editing a trigger never fires a slot from before the edit. A trigger
+// is unread while its newest ended run ended after the owner last read its output (`last_read_at`); reading moves only
+// that watermark, never `updated_at`, so it never moves the cron cursor.
 import { isId, nextCronRun, parseCron, type RunId, type TriggerId, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { OBJECTIVE_MAX_CHARS, type PlaybookRunner } from './playbook-runner';
+import { readTriggerRuns, runStatusOf, type TriggerRunItem, type TriggerRunStatus } from './trigger-runs';
 
 const EVENT_KINDS = ['baseline_failed', 'preview_unhealthy', 'release_shipped'] as const;
 type TriggerEventKind = (typeof EVENT_KINDS)[number];
 
-/** A trigger as it is listed: `nextFireAt` only for an enabled schedule, `lastRunStatus` that of the run it last started. */
+/**
+ * A trigger as it is listed: `nextFireAt` only for an enabled schedule, `lastRunStatus` that of the run it last started,
+ * `unread` while a run of it ended after `lastReadAt` (staying so while a newer run is still going).
+ */
 export interface TriggerItem {
   readonly triggerId: TriggerId;
+  /** The owner's title for it; empty for none (shown as its workflow's). */
+  readonly name: string;
   readonly workflowSlug: string;
   readonly eventKind: TriggerEventKind | null;
   readonly cronExpr: string | null;
@@ -22,15 +30,18 @@ export interface TriggerItem {
   readonly cooldownMs: number;
   readonly lastFiredAt: number | null;
   readonly lastRunId: RunId | null;
-  readonly lastRunStatus: 'running' | 'completed' | 'failed' | 'stopped' | null;
+  readonly lastRunStatus: TriggerRunStatus | null;
   readonly nextFireAt: number | null;
+  readonly lastReadAt: number | null;
+  readonly unread: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
 
-/** A new trigger (no `triggerId`) or an edit of one; on an edit, `enabled` and `cooldownMs` left out keep what it had. */
+/** A new trigger (no `triggerId`) or an edit of one; on an edit, `name`, `enabled` and `cooldownMs` left out keep what it had. */
 interface TriggerSave {
   readonly triggerId?: TriggerId;
+  readonly name?: string;
   readonly workflowSlug: string;
   readonly eventKind?: TriggerEventKind | null;
   readonly cronExpr?: string | null;
@@ -47,6 +58,8 @@ interface TriggerEngineOptions {
   readonly playbooks: Pick<PlaybookRunner, 'runTriggered'>;
   /** The host's workflows, as it last sent them: a trigger starts one of kind `thinking`. */
   readonly workflows: () => readonly Workflow[] | undefined;
+  /** Where the runs' reports are kept, for their previews in `runs`; none read without it. */
+  readonly recordsDir?: string;
   readonly now?: () => number;
   /** Calls `tick` every `ms` until the returned call cancels it; an unref'd `setInterval` by default. */
   readonly every?: (tick: () => void, ms: number) => () => void;
@@ -54,6 +67,7 @@ interface TriggerEngineOptions {
 
 interface Row {
   readonly id: TriggerId;
+  readonly name: string;
   readonly workflowSlug: string;
   readonly eventKind: TriggerEventKind | null;
   readonly cronExpr: string | null;
@@ -64,6 +78,9 @@ interface Row {
   readonly lastRunId: RunId | null;
   readonly runState: string | null;
   readonly runEndedAt: number | null;
+  readonly lastReadAt: number | null;
+  /** When its newest ended run ended (through `runs_trigger_created`): at most one of its runs is open, so it seeks one or two entries. */
+  readonly latestEndedAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -71,24 +88,30 @@ interface Row {
 const TICK_MS = 60_000;
 const DEFAULT_COOLDOWN_MS = 300_000;
 const MAX_COOLDOWN_MS = 2_592_000_000;
-const ENDED_STATES = new Set(['completed', 'failed', 'stopped']);
+const MAX_NAME_CHARS = 120;
+const DEFAULT_RUNS_LIMIT = 10;
 
-const COLUMNS = `t.id, t.workflow_slug AS workflowSlug, t.event_kind AS eventKind, t.cron_expr AS cronExpr, t.objective, t.enabled,
+const LATEST_ENDED = 'SELECT r2.ended_at FROM runs r2 WHERE r2.trigger_id = t.id AND r2.ended_at IS NOT NULL ORDER BY r2.created_at DESC LIMIT 1';
+const COLUMNS = `t.id, t.name, t.workflow_slug AS workflowSlug, t.event_kind AS eventKind, t.cron_expr AS cronExpr, t.objective, t.enabled,
   t.cooldown_ms AS cooldownMs, t.last_fired_at AS lastFiredAt, t.last_run_id AS lastRunId, r.state AS runState, r.ended_at AS runEndedAt,
-  t.created_at AS createdAt, t.updated_at AS updatedAt FROM workflow_triggers t LEFT JOIN runs r ON r.id = t.last_run_id`;
+  t.last_read_at AS lastReadAt, (${LATEST_ENDED}) AS latestEndedAt, t.created_at AS createdAt, t.updated_at AS updatedAt FROM workflow_triggers t LEFT JOIN runs r ON r.id = t.last_run_id`;
 const LIST = `SELECT ${COLUMNS} ORDER BY t.created_at, t.id`;
 const ONE = `SELECT ${COLUMNS} WHERE t.id = ?`;
 // Spelled as the partial indexes' predicates, so an event or a tick seeks only enabled triggers.
 const FOR_EVENT = `SELECT t.id FROM workflow_triggers t WHERE t.enabled = 1 AND t.event_kind IS NOT NULL AND t.event_kind = ? ORDER BY t.created_at, t.id`;
 const SCHEDULED = `SELECT ${COLUMNS} WHERE t.enabled = 1 AND t.cron_expr IS NOT NULL ORDER BY t.created_at, t.id`;
 const PREVIEW_WATCHED = "SELECT 1 AS yes FROM workflow_triggers WHERE enabled = 1 AND event_kind IS NOT NULL AND event_kind = 'preview_unhealthy' LIMIT 1";
-const INSERT = `INSERT INTO workflow_triggers (id, workflow_slug, event_kind, cron_expr, objective, enabled, cooldown_ms, created_at, updated_at)
-  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)`;
+const INSERT = `INSERT INTO workflow_triggers (id, workflow_slug, event_kind, cron_expr, objective, enabled, cooldown_ms, created_at, updated_at, name)
+  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)`;
 const UPDATE = `UPDATE workflow_triggers SET workflow_slug = ?2, event_kind = ?3, cron_expr = ?4, objective = ?5, enabled = ?6, cooldown_ms = ?7,
-  updated_at = ?8 WHERE id = ?1`;
+  updated_at = ?8, name = ?9 WHERE id = ?1`;
 const TOGGLE = 'UPDATE workflow_triggers SET enabled = ?2, updated_at = ?3 WHERE id = ?1';
 const REMOVE = 'DELETE FROM workflow_triggers WHERE id = ?';
 const STAMP = 'UPDATE workflow_triggers SET last_fired_at = ?2, last_run_id = ?3, updated_at = ?2 WHERE id = ?1';
+// Read as of now, or as of its newest ended run should that be stamped later (clock skew): it reads clear either way, and
+// only a run ending after this turns it unread again.
+const MARK_READ = `UPDATE workflow_triggers SET last_read_at = max(?2, coalesce((SELECT r.ended_at FROM runs r WHERE r.trigger_id = ?1
+  AND r.ended_at IS NOT NULL ORDER BY r.created_at DESC LIMIT 1), 0)) WHERE id = ?1`;
 
 /** A firing its guards turned away: not an error, the trigger simply does not fire now. */
 class Skipped extends Error {}
@@ -135,18 +158,23 @@ function objectiveOf(text: string): string {
   return objective;
 }
 
+function nameOf(text: string): string {
+  const name = text.trim();
+  if (name.length > MAX_NAME_CHARS) throw new Error(`name must be at most ${MAX_NAME_CHARS} characters`);
+  return name;
+}
+
 function cooldownOf(ms: number): number {
   if (!Number.isInteger(ms) || ms < 0 || ms > MAX_COOLDOWN_MS) throw new Error(`cooldownMs must be a whole number from 0 to ${MAX_COOLDOWN_MS}`);
   return ms;
 }
 
 function itemOf(row: Row): TriggerItem {
-  const ended = row.runState !== null && row.runEndedAt !== null;
-  const lastRunStatus = row.runState === null ? null : !ended ? 'running' : ENDED_STATES.has(row.runState) ? row.runState as 'completed' | 'failed' | 'stopped' : null;
+  const lastRunStatus = row.runState === null ? null : runStatusOf(row.runState, row.runEndedAt);
   return {
-    triggerId: row.id, workflowSlug: row.workflowSlug, eventKind: row.eventKind, cronExpr: row.cronExpr, objective: row.objective, enabled: row.enabled === 1,
+    triggerId: row.id, name: row.name, workflowSlug: row.workflowSlug, eventKind: row.eventKind, cronExpr: row.cronExpr, objective: row.objective, enabled: row.enabled === 1,
     cooldownMs: row.cooldownMs, lastFiredAt: row.lastFiredAt, lastRunId: row.lastRunId, lastRunStatus, nextFireAt: nextFireOf(row),
-    createdAt: row.createdAt, updatedAt: row.updatedAt,
+    lastReadAt: row.lastReadAt, unread: row.latestEndedAt !== null && row.latestEndedAt > (row.lastReadAt ?? 0), createdAt: row.createdAt, updatedAt: row.updatedAt,
   };
 }
 
@@ -179,11 +207,12 @@ export class TriggerEngine {
     const workflowSlug = this.thinkingWorkflow(input.workflowSlug);
     const objective = objectiveOf(input.objective);
     const existing = input.triggerId === undefined ? undefined : this.row(input.triggerId);
+    const name = input.name === undefined ? existing?.name ?? '' : nameOf(input.name);
     const cooldownMs = cooldownOf(input.cooldownMs ?? existing?.cooldownMs ?? DEFAULT_COOLDOWN_MS);
     const enabled = input.enabled ?? (existing ? existing.enabled === 1 : true);
     const id = existing?.id ?? this.newId();
     this.conn.transaction(() => {
-      this.conn.prepare(existing ? UPDATE : INSERT).run(id, workflowSlug, eventKind, cronExpr, objective, enabled ? 1 : 0, cooldownMs, this.now());
+      this.conn.prepare(existing ? UPDATE : INSERT).run(id, workflowSlug, eventKind, cronExpr, objective, enabled ? 1 : 0, cooldownMs, this.now(), name);
       this.conn.changed('workflow_triggers', id);
     });
     return itemOf(this.row(id));
@@ -204,6 +233,19 @@ export class TriggerEngine {
       this.conn.changed('workflow_triggers', triggerId);
     });
     return itemOf(this.row(triggerId));
+  }
+
+  /** Marks the trigger's output read as of now, clearing `unread` until a run of it ends after this. */
+  markRead(triggerId: TriggerId): void {
+    this.conn.transaction(() => {
+      if (Number(this.conn.prepare(MARK_READ).run(triggerId, this.now()).changes) === 0) throw new Error(`No trigger ${triggerId}`);
+      this.conn.changed('workflow_triggers', triggerId);
+    });
+  }
+
+  /** The trigger's newest `limit` (1–20) runs, newest first, with their steps, records, cost and report preview. */
+  runs(triggerId: TriggerId, limit = DEFAULT_RUNS_LIMIT): Promise<TriggerRunItem[]> {
+    return readTriggerRuns(this.conn, triggerId, limit, this.options.recordsDir);
   }
 
   /** Runs the trigger once now, enabled or not and cooling down or not; throws when a run of it is still open or its workflow cannot run. */
@@ -265,6 +307,7 @@ export class TriggerEngine {
     return this.options.playbooks.runTriggered({
       slug: row.workflowSlug,
       objective: withContext(row.objective, facts),
+      triggerId: row.id,
       onInserted: (runId, at) => {
         const current = this.conn.prepare(ONE).get(row.id) as Row | undefined;
         if (!current) throw new Skipped(`Trigger ${row.id} was removed`);

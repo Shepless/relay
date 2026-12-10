@@ -1,6 +1,7 @@
 import type { RunId, TriggerId, Workflow } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { withinBudget } from '@relay-v3/storage/testing';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -8,7 +9,7 @@ import { mockRunner } from '../acp/fixture';
 import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
 import { ToolServer } from '../tools/server';
-import { testClock, testProject, workflow } from './fixture';
+import { plainConnection, testClock, testProject, workflow } from './fixture';
 import { PlaybookRunner } from './playbook-runner';
 import { reconcileAfterRestart } from './runtime';
 import { TriggerEngine } from './triggers';
@@ -52,7 +53,7 @@ function harness() {
       conn, blobs: new BlobStore(join(dir, 'blobs')), worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       snapshots, recordsDir: join(dir, 'records'), onMail: () => { throw new Error('a triggered run never mails Lead'); }, now: clock.now,
     });
-    const triggers = new TriggerEngine({ conn, playbooks, workflows: () => host.workflows, now: clock.now, every: () => () => undefined });
+    const triggers = new TriggerEngine({ conn, playbooks, workflows: () => host.workflows, recordsDir: join(dir, 'records'), now: clock.now, every: () => () => undefined });
     started.push({ playbooks, triggers });
     return { playbooks, triggers };
   };
@@ -66,7 +67,7 @@ function harness() {
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { conn, clock, host, start, stop };
+  return { conn, dir, clock, host, start, stop };
 }
 
 const runs = (conn: SqlConnection): { id: string; objective: string; chat: string | null; open: number }[] =>
@@ -85,17 +86,19 @@ test('save validates a trigger, list reports it with its next slot, and edits ke
   expect(() => triggers.save({ ...base, workflowSlug: 'nope', eventKind: 'baseline_failed' })).toThrow('no workflow "nope"');
   expect(() => triggers.save({ ...base, objective: '  ', eventKind: 'baseline_failed' })).toThrow('objective must not be blank');
   expect(() => triggers.save({ ...base, eventKind: 'baseline_failed', cooldownMs: -1 })).toThrow('cooldownMs must be');
+  expect(() => triggers.save({ ...base, eventKind: 'baseline_failed', name: 'n'.repeat(121) })).toThrow('name must be at most 120 characters');
   const unknown = '00000000-0000-4000-8000-0000000000aa' as TriggerId;
   expect(() => triggers.save({ ...base, triggerId: unknown, eventKind: 'baseline_failed' })).toThrow(`No trigger ${unknown}`);
   expect(() => triggers.toggle(unknown, true)).toThrow(`No trigger ${unknown}`);
   expect(() => triggers.remove(unknown)).toThrow(`No trigger ${unknown}`);
   expect(conn.prepare('SELECT count(*) AS n FROM workflow_triggers').get()).toEqual({ n: 0 });
 
-  const hourly = triggers.save({ ...base, cronExpr: ' 0 * * * * ' });
-  expect(hourly).toMatchObject({ cronExpr: '0 * * * *', eventKind: null, enabled: true, cooldownMs: 300_000, lastRunStatus: null, nextFireAt: T0 + HOUR / 2 });
+  const hourly = triggers.save({ ...base, name: ' Hourly sweep ', cronExpr: ' 0 * * * * ' });
+  expect(hourly).toMatchObject({ name: 'Hourly sweep', unread: false, lastReadAt: null, cronExpr: '0 * * * *', eventKind: null, enabled: true, cooldownMs: 300_000, lastRunStatus: null, nextFireAt: T0 + HOUR / 2 });
   clock.add(HOUR);
   const edited = triggers.save({ ...base, triggerId: hourly.triggerId, cronExpr: '0 * * * *', objective: 'Look again', cooldownMs: 0 });
-  expect(edited).toMatchObject({ objective: 'Look again', cooldownMs: 0, enabled: true, nextFireAt: T0 + 3 * HOUR / 2, updatedAt: T0 + HOUR });
+  expect(edited).toMatchObject({ name: 'Hourly sweep', objective: 'Look again', cooldownMs: 0, enabled: true, nextFireAt: T0 + 3 * HOUR / 2, updatedAt: T0 + HOUR });
+  expect(triggers.save({ ...base, triggerId: hourly.triggerId, cronExpr: '0 * * * *', name: '' })).toMatchObject({ name: '' });
   expect(triggers.toggle(hourly.triggerId, false)).toMatchObject({ enabled: false, nextFireAt: null });
   triggers.remove(hourly.triggerId);
   expect(triggers.list()).toEqual([]);
@@ -158,7 +161,7 @@ test('test() bypasses enabled and cooldown but not an open run; a run that canno
 
   // what the hook throws inside the run's transaction takes the run with it
   host.workflows = [PROBE];
-  expect(() => playbooks.runTriggered({ slug: 'pb', objective: 'Orphan?', onInserted: () => { throw new Error('refused'); } })).toThrow('refused');
+  expect(() => playbooks.runTriggered({ slug: 'pb', objective: 'Orphan?', triggerId: trigger.triggerId, onInserted: () => { throw new Error('refused'); } })).toThrow('refused');
   expect(runs(conn)).toHaveLength(2);
 });
 
@@ -218,4 +221,83 @@ test('re-enabling a schedule fires no slot from before, and close stops the tick
   clock.add(HOUR);
   ticker!();
   expect([runs(conn), cancelled]).toEqual([[], 1]);
+});
+
+test('each run is stamped with its trigger; unread holds while a newer run goes, and markRead clears it without moving the cron cursor', async () => {
+  const { conn, clock, start } = harness();
+  const { playbooks, triggers } = start();
+  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective: 'Sweep', cronExpr: '0 * * * *' });
+  const shown = () => triggers.list()[0]!;
+  const first = triggers.test(triggerId).runId;
+  clock.add(60_000);
+  await playbooks.stop(first, 'owner');
+  expect(shown()).toMatchObject({ lastRunStatus: 'stopped', unread: true, lastReadAt: null });
+
+  const second = triggers.test(triggerId).runId;
+  expect(shown()).toMatchObject({ lastRunId: second, lastRunStatus: 'running', unread: true });
+  expect(conn.prepare('SELECT trigger_id AS triggerId FROM runs ORDER BY created_at, rowid').all()).toEqual([{ triggerId }, { triggerId }]);
+
+  clock.add(60_000);
+  const before = shown();
+  triggers.markRead(triggerId);
+  expect(shown()).toEqual({ ...before, unread: false, lastReadAt: T0 + 120_000 });
+
+  clock.add(60_000);
+  await playbooks.stop(second, 'owner');
+  expect(shown()).toMatchObject({ unread: true });
+  const unknown = '00000000-0000-4000-8000-0000000000aa' as TriggerId;
+  expect(() => triggers.markRead(unknown)).toThrow(`No trigger ${unknown}`);
+});
+
+test('runs() reads a bounded history in at most 4 queries, whole without a chat card, with a 16 KB report preview that stays inside reports/', async () => {
+  const { conn, dir, clock, start } = harness();
+  const { playbooks, triggers } = start();
+  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective: 'Sweep', eventKind: 'release_shipped' });
+  // A run the trigger started, its card in Lead's chat, stopped by the owner.
+  const carded = triggers.test(triggerId).runId;
+  clock.add(1_000);
+  await playbooks.stop(carded, 'owner');
+
+  // Runs whose card is gone (no Lead chat was open): told from their dispatches alone.
+  const addRun = (id: string, at: number, state: string, pipeline = '{}') => conn.prepare(`INSERT INTO runs (id, trigger_id, objective, pipeline_json, state,
+    workflow_kind, created_at, updated_at, ended_at) VALUES (?, ?, 'Sweep', ?, ?, 'thinking', ?, ?, ?)`).run(id, triggerId, pipeline, state, at, at + 500, at + 500);
+  const addDispatch = (id: string, runId: string, step: string, attempt: number, outcome: string, summary: string, cost: [number, string | null] = [0, null]) =>
+    conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, summary, last_error, cost_usd, cost_source,
+      created_at, updated_at, ended_at) VALUES (?, ?, ?, 'agent', ?, 'ended', ?, ?, 'runner said no', ?, ?, ?, ?, ?)`)
+      .run(id, runId, step, attempt, outcome, summary, cost[0], cost[1], T0 + attempt, T0 + attempt, T0 + 10 + attempt);
+  addRun('run-done', T0 + 10_000, 'completed');
+  addDispatch('d1', 'run-done', 'think', 1, 'failed', 'Timed out', [0.5, 'estimated']);
+  addDispatch('d2', 'run-done', 'think', 2, 'succeeded', 'Kept report "Final": reports/final.md\nAll good.', [0.25, 'reported']);
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, dispatch_id, created_at, updated_at) VALUES ('s2', 'Researcher', 'claude', 'ended', 'd2', 1, 1)").run();
+  addRun('run-failed', T0 + 20_000, 'failed');
+  addDispatch('d3', 'run-failed', 'think', 1, 'succeeded', 'Kept report "Gone": reports/gone.md');
+  addDispatch('d5', 'run-failed', 'check', 2, 'failed', 'Tests failed');
+  addRun('run-escape', T0 + 30_000, 'completed');
+  addDispatch('d4', 'run-escape', 'think', 1, 'succeeded', 'Kept report "Escape": reports/../../escape.md');
+  mkdirSync(join(dir, 'records', 'reports'), { recursive: true });
+  // 16 KB cut in the middle of the euro sign: the preview ends before it.
+  writeFileSync(join(dir, 'records', 'reports', 'final.md'), `${'a'.repeat(16_383)}€ tail`);
+  writeFileSync(join(dir, 'escape.md'), 'secret');
+
+  const errors = vi.spyOn(console, 'error');
+  const history = await withinBudget(conn.db, { maxQueries: 4, allowScans: { json_each: 'the at most 20 run ids and chats passed in' } }, (db) =>
+    new TriggerEngine({ conn: plainConnection(db), playbooks, workflows: () => [PROBE], recordsDir: join(dir, 'records') }).runs(triggerId));
+  expect(errors).not.toHaveBeenCalled();
+  errors.mockRestore();
+
+  expect(history.map((run) => [run.runId, run.state, run.unread])).toEqual([
+    ['run-escape', 'completed', true], ['run-failed', 'failed', true], ['run-done', 'completed', true], [carded, 'stopped', true],
+  ]);
+  const [escape, failed, done, stopped] = history;
+  expect(done).toMatchObject({
+    durationMs: 500, costUsd: 0.75, costSource: 'mixed', error: null, reportPath: 'reports/final.md', reportMarkdown: 'a'.repeat(16_383), reportTruncated: true,
+    steps: [{ name: 'think', type: 'agent', status: 'succeeded', sessionId: 's2', summary: 'Kept report "Final": reports/final.md\nAll good.',
+      artifacts: [{ type: 'report', title: 'Final', path: 'reports/final.md' }], startedAt: T0 + 2, endedAt: T0 + 12 }],
+  });
+  expect(failed).toMatchObject({ costSource: 'unknown', error: 'Tests failed', reportPath: 'reports/gone.md', reportMarkdown: null, reportTruncated: false });
+  expect(escape).toMatchObject({ reportPath: 'reports/../../escape.md', reportMarkdown: null });
+  expect(stopped).toMatchObject({ error: 'Stopped by the owner', reportPath: null, steps: [{ name: 'think', status: 'stopped', artifacts: [] }] });
+
+  expect((await triggers.runs(triggerId, 2)).map((run) => run.runId)).toEqual(['run-escape', 'run-failed']);
+  await expect(triggers.runs(triggerId, 21)).rejects.toThrow('limit must be a whole number from 1 to 20');
 });

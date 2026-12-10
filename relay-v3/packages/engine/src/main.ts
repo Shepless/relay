@@ -100,7 +100,7 @@ const playbooks = new PlaybookRunner({
   onMail: (sessionId) => scheduler.notify(sessionId),
 });
 // Workflow triggers: playbooks started on their own by Relay's events or a cron schedule, on the host's workflows as last pushed.
-const triggers = new TriggerEngine({ conn, playbooks, workflows: () => session.snapshots.workflows?.workflows });
+const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () => session.snapshots.workflows?.workflows });
 // A/B tests: a challenger replayed on completed slices in throwaway worktrees; `apply` saves the winner over the bridge.
 const abTests = new AbTestRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), assemble, leases,

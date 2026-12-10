@@ -17,16 +17,16 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 
 /** 2026-12-10T00:30:00Z. */
 const T0 = Date.UTC(2026, 11, 10, 0, 30);
-const ADD_RUN = "INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, '{}', 'running', ?, ?)";
+const ADD_RUN = "INSERT INTO runs (id, trigger_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, ?, '{}', 'running', ?, ?)";
 /** Lets the session's post-commit work, view flush and `sync.*` debounce (0 ms here) run. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** The playbook runner a trigger starts runs on: each run a plain `runs` row, left open. */
 const openRuns = (conn: ReturnType<typeof openProjectDatabase>) => ({
-  runTriggered: ({ objective, onInserted }: { objective: string; onInserted: (runId: RunId, at: number) => void }) => {
+  runTriggered: ({ objective, triggerId, onInserted }: { objective: string; triggerId: TriggerId; onInserted: (runId: RunId, at: number) => void }) => {
     const runId = randomUUID() as RunId;
     conn.transaction(() => {
-      conn.prepare(ADD_RUN).run(runId, objective, T0, T0);
+      conn.prepare(ADD_RUN).run(runId, triggerId, objective, T0, T0);
       onInserted(runId, T0);
       conn.changed('runs', runId);
     });

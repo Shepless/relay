@@ -9,7 +9,7 @@ export { defaultAgentFor } from './global/default-agents';
 export { openProjectDatabase } from './project/database';
 export { EfficiencyStore } from './project/efficiency';
 export { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readTimeSplit } from './project/efficiency-breakdown';
-export { readReleaseRollups, readReleaseSlices } from './project/efficiency-releases';
+export { costSourceOf, readReleaseRollups, readReleaseSlices } from './project/efficiency-releases';
 export { readSliceWaterfall } from './project/efficiency-waterfall';
 export { RevisionConflict, RoadmapStore } from './roadmap/store';
 export { RoadmapExporter } from './roadmap/export';

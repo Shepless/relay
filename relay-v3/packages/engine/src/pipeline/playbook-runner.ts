@@ -5,7 +5,7 @@
 // change. Everything a restart needs is in `project.db`: a restarted engine resumes each open run at its first step not yet
 // succeeded. Its copy is removed whenever it stops being driven, and only a run Lead started mails Lead its outcome. A run a
 // trigger started (`runTriggered`) has its card in the project's Lead chat when one is open, and wakes no one.
-import { isId, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { isId, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
@@ -59,12 +59,12 @@ interface Run {
 }
 
 /** A record a step kept, as its `turn_artifact` notice names it. */
-interface Artifact { readonly type: 'report' | 'design'; readonly title: string; readonly path: string }
+export interface Artifact { readonly type: 'report' | 'design'; readonly title: string; readonly path: string }
 
 type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'stopped';
 
 /** The `playbook_run` notice's text (JSON): the run as the chat draws its card. */
-interface PlaybookCard {
+export interface PlaybookCard {
   readonly runId: string;
   readonly workflowSlug: string;
   readonly title: string;
@@ -117,8 +117,8 @@ const OPEN_CHAT = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND ended_at IS NU
 /** The most recently updated open, unarchived top-level Lead chat: the one the owner is in, not the onboarding chat still flagged primary. */
 const LEAD_CHAT = `SELECT id FROM sessions WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL
   AND (is_primary_lead = 1 OR lower(agent_name) = 'lead') ORDER BY updated_at DESC, is_primary_lead DESC LIMIT 1`;
-const ADD_RUN = `INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
-  VALUES (?, ?, ?, ?, 'active', ?, ?, 'thinking', ?, ?)`;
+const ADD_RUN = `INSERT INTO runs (id, lead_session_id, trigger_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, 'active', ?, ?, 'thinking', ?, ?)`;
 const RUN = `SELECT id AS runId, lead_session_id AS sessionId, objective, pipeline_json AS playbook, ended_at AS endedAt FROM runs
   WHERE id = ? AND slice_id IS NULL AND workflow_kind = 'thinking'`;
 const RUN_CHAT = 'SELECT lead_session_id AS sessionId FROM runs WHERE id = ?';
@@ -138,8 +138,8 @@ function clip(text: string, max: number): string {
   if (bytes(text) <= max) return text;
   return `${Buffer.from(text).subarray(0, Math.max(0, max - 3)).toString('utf8').replace(/�$/, '')}…`;
 }
-const cardKey = (runId: string): string => `playbook:${runId}`;
-const enabledSteps = (workflow: Workflow): WorkflowStep[] => workflow.steps.filter((step) => step.enabled);
+export const cardKey = (runId: string): string => `playbook:${runId}`;
+export const enabledSteps = (workflow: Workflow): WorkflowStep[] => workflow.steps.filter((step) => step.enabled);
 /** What a step leaves behind: what it names, else a review's verdict or a report. */
 const outputOf = (step: WorkflowStep): StepOutputKind => step.output ?? (step.step_type === 'review' ? 'verdict' : 'report');
 const failed = (summary: string, route?: StepSlotConfig): Ran => ({ result: { outcome: 'failed', summary, ...(route ? { route } : {}) }, artifacts: [] });
@@ -207,20 +207,25 @@ export class PlaybookRunner {
   }
 
   /**
-   * Starts a playbook run a trigger fired, its card in the project's Lead chat when one is open (else in no chat).
-   * `onInserted` runs inside the transaction that adds the run, so what it writes commits with the run, and what it
-   * throws leaves neither.
+   * Starts a playbook run trigger `triggerId` fired (stamped on the run as its `trigger_id`), its card in the project's
+   * Lead chat when one is open (else in no chat). `onInserted` runs inside the transaction that adds the run, so what it
+   * writes commits with the run, and what it throws leaves neither.
    */
-  runTriggered({ slug, objective, onInserted }: { slug: string; objective: string; onInserted: (runId: RunId, at: number) => void }): { runId: RunId } {
-    return this.launch(slug, objective, 'trigger', () => (this.conn.prepare(LEAD_CHAT).get() as { id: string } | undefined)?.id ?? null, onInserted);
+  runTriggered({ slug, objective, triggerId, onInserted }: {
+    slug: string; objective: string; triggerId: TriggerId; onInserted: (runId: RunId, at: number) => void;
+  }): { runId: RunId } {
+    const chatOf = (): string | null => (this.conn.prepare(LEAD_CHAT).get() as { id: string } | undefined)?.id ?? null;
+    return this.launch(slug, objective, 'trigger', chatOf, { triggerId, onInserted });
   }
 
   /**
    * Checks the workflow can run as a playbook now, then adds its run (and its card, in the chat `chatOf` names) in one
-   * transaction with what `onInserted` writes, and drives it. Nothing is written when the check, `chatOf` or `onInserted` throws.
+   * transaction with what the firing `trigger`'s `onInserted` writes, and drives it. Nothing is written when the check,
+   * `chatOf` or `onInserted` throws.
    */
   private launch(
-    slug: string, objective: string, initiatedBy: Starter, chatOf: () => string | null, onInserted?: (runId: RunId, at: number) => void,
+    slug: string, objective: string, initiatedBy: Starter, chatOf: () => string | null,
+    trigger?: { readonly triggerId: TriggerId; readonly onInserted: (runId: RunId, at: number) => void },
   ): { runId: RunId } {
     if (this.closed) throw new Error('The engine is draining: nothing new is started');
     if (objective.length > OBJECTIVE_MAX_CHARS) throw new Error(`objective must be at most ${OBJECTIVE_MAX_CHARS} characters`);
@@ -235,8 +240,8 @@ export class PlaybookRunner {
     const at = this.now();
     this.conn.transaction(() => {
       const sessionId = chatOf();
-      this.conn.prepare(ADD_RUN).run(runId, sessionId, objective, JSON.stringify(playbook), workflow.id, workflow.slug, at, at);
-      onInserted?.(runId, at);
+      this.conn.prepare(ADD_RUN).run(runId, sessionId, trigger?.triggerId ?? null, objective, JSON.stringify(playbook), workflow.id, workflow.slug, at, at);
+      trigger?.onInserted(runId, at);
       this.conn.changed('runs', runId);
       this.saveCard(sessionId, this.freshCard({ runId, sessionId, objective, playbook, endedAt: null }), at);
     });
