@@ -1,8 +1,9 @@
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
 import { Updater } from './apply';
+import type { RunCommand } from './commands';
 import { fakeClock, relayHome, scriptedDocker, testConfig } from './fixture';
 
 const tables = (db: string): string[] => {
@@ -100,4 +101,29 @@ test('status answers the real version of the newest image, asked once per digest
   expect(await updater.status()).toMatchObject({ latestVersion: '3.14.0' });
   expect(await updater.status()).toMatchObject({ latestVersion: '3.14.0' });
   expect(asked).toEqual(['sha256:new', 'sha256:newer', 'sha256:newer']);
+});
+
+test.each([0, 1])('an update with credentials pulls through a 0600 DOCKER_CONFIG that is removed afterwards (pull exit %i), and no secret reaches the outcome', async (pullCode) => {
+  const auth = { username: 'me', password: 's3cret-pw' };
+  const encoded = Buffer.from('me:s3cret-pw').toString('base64');
+  const docker = scriptedDocker();
+  let pulled: { dir: string; mode: number; auths: unknown } | undefined;
+  const run: RunCommand = async (cmd, args, ms, extraEnv) => {
+    if (!args.includes('pull')) return docker.run(cmd, args, ms);
+    const dir = extraEnv?.['DOCKER_CONFIG'] ?? '';
+    const file = join(dir, 'config.json');
+    pulled = { dir, mode: statSync(file).mode & 0o777, auths: (JSON.parse(readFileSync(file, 'utf8')) as { auths: unknown }).auths };
+    return { code: pullCode, output: `pull with ${encoded} / s3cret-pw` };
+  };
+  const config = { ...testConfig(relayHome()), registry: 'docker.io' };
+  const updater = new Updater({ config, run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null, latestVersion: async () => null });
+
+  expect(updater.startApply(auth).status).toBe(202);
+  const outcome = await updater.settled();
+
+  expect(pulled).toMatchObject({ mode: 0o600, auths: { 'https://index.docker.io/v1/': { auth: encoded } } });
+  expect(existsSync(pulled!.dir)).toBe(false);
+  expect(outcome?.ok).toBe(pullCode === 0);
+  for (const secret of ['s3cret-pw', encoded]) expect(outcome?.message).not.toContain(secret);
+  if (pullCode !== 0) expect(outcome?.message).toContain('pull with *** / ***');
 });

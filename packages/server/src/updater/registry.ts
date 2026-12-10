@@ -1,42 +1,236 @@
-// Reads what the registry says about the watched tag. Only `node:*` modules may be imported here.
+// The one OCI v2 registry client: plain-HTTP local registries, Docker Hub and private HTTPS registries with Basic or
+// Bearer (token exchange) auth, plus the ephemeral `DOCKER_CONFIG` the Docker CLI reads credentials from.
+// Only `node:*` modules and `./` files may be imported here.
+import { chmod, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Refusal } from './workspace';
 
-export const MANIFEST_ACCEPT = [
+const MANIFEST_ACCEPT = [
   'application/vnd.oci.image.index.v1+json',
   'application/vnd.docker.distribution.manifest.list.v2+json',
   'application/vnd.oci.image.manifest.v1+json',
   'application/vnd.docker.distribution.manifest.v2+json',
 ].join(', ');
 
-const TIMEOUT_MS = 5_000;
+const TIMEOUT_MS = 8_000;
+const MAX_REDIRECTS = 3;
+/** The largest JSON document (manifest, index, config blob, token) read from a registry. */
+const MAX_JSON_BYTES = 4 * 1024 * 1024;
+const MAX_CREDENTIAL = 4_096;
 const VERSION_ENV = 'RELAY_VERSION=';
+const DOCKER_CONFIG_PREFIX = 'relay-docker-cfg-';
+const DOCKER_HUB = new Set(['docker.io', 'index.docker.io', 'registry-1.docker.io']);
+const HOST = /^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d{1,5})?$/i;
 
 type Fetch = typeof fetch;
+
+/** Registry credentials, held in memory for one request only. */
+export interface RegistryAuth {
+  readonly username: string;
+  readonly password: string;
+}
+
+type RegistryScheme = 'auto' | 'http' | 'https';
+
+interface RegistryEndpoint {
+  /** Where the `/v2/` API answers, e.g. `https://registry-1.docker.io`. */
+  readonly apiBase: string;
+  /** The key the Docker CLI looks credentials up under in `config.json`. */
+  readonly dockerAuthKey: string;
+  readonly scheme: 'http' | 'https';
+}
+
+/** Loopback or RFC 1918 private IPv4: the hosts a local registry serves plain HTTP on. */
+function isPrivateHost(host: string): boolean {
+  if (host === 'localhost' || host === '[::1]') return true;
+  const octets = host.split('.').map(Number);
+  if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = octets as [number, number, number, number];
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+/** Where `registry` (`host[:port]`) answers and what Docker calls it; `auto` speaks plain HTTP only to private hosts. */
+export function registryEndpoint(registry: string, scheme: RegistryScheme = 'auto'): RegistryEndpoint {
+  const host = registry.trim().toLowerCase();
+  if (!HOST.test(host)) throw new Error(`Invalid registry host: ${registry.slice(0, 100)}`);
+  if (DOCKER_HUB.has(host)) return { apiBase: 'https://registry-1.docker.io', dockerAuthKey: 'https://index.docker.io/v1/', scheme: 'https' };
+  const resolved = scheme === 'auto' ? (isPrivateHost(host.replace(/:\d+$/, '')) ? 'http' : 'https') : scheme;
+  return { apiBase: `${resolved}://${host}`, dockerAuthKey: host, scheme: resolved };
+}
+
+const basic = ({ username, password }: RegistryAuth): string => Buffer.from(`${username}:${password}`).toString('base64');
+
+/** `text` with the password and its Basic encoding scrubbed out, so no error or log line carries them. */
+export function redactSecret(text: string, auth: RegistryAuth | undefined): string {
+  if (auth === undefined) return text;
+  return [basic(auth), auth.password].filter((secret) => secret !== '').reduce((out, secret) => out.split(secret).join('***'), text);
+}
+
+/** The optional `auth: { username, password }` of a request body; a malformed one is refused, never ignored. */
+export function parseAuthBody(body: Readonly<Record<string, unknown>>): RegistryAuth | undefined {
+  const auth = body['auth'];
+  if (auth === undefined || auth === null) return undefined;
+  const { username, password } = (typeof auth === 'object' && !Array.isArray(auth) ? auth : {}) as Record<string, unknown>;
+  const valid = (value: unknown): value is string => typeof value === 'string' && value !== '' && value.length <= MAX_CREDENTIAL;
+  // a colon cannot be told apart from the separator in a Basic credential
+  if (!valid(username) || !valid(password) || username.includes(':')) throw new Refusal(400, 'auth must be { username, password } strings');
+  return { username, password };
+}
+
+/**
+ * Runs `work` with the environment the Docker CLI needs to use `auth` against `registry`: a private `DOCKER_CONFIG`
+ * folder holding a `0600` `config.json`, removed however `work` ends. Without `auth` it runs with nothing added.
+ */
+export async function withDockerConfig<T>(registry: string, auth: RegistryAuth | undefined, work: (extraEnv: Readonly<Record<string, string>>) => Promise<T>): Promise<T> {
+  if (auth === undefined) return work({});
+  const key = registryEndpoint(registry).dockerAuthKey;
+  const dir = await mkdtemp(join(tmpdir(), DOCKER_CONFIG_PREFIX));
+  try {
+    await chmod(dir, 0o700);
+    await writeFile(join(dir, 'config.json'), JSON.stringify({ auths: { [key]: { auth: basic(auth) } } }), { mode: 0o600, flag: 'wx' });
+    return await work({ DOCKER_CONFIG: dir });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** At start-up: removes the `DOCKER_CONFIG` folders a killed sidecar could not clean up. Answers how many it removed. */
+export async function sweepDockerConfigs(dir: string = tmpdir()): Promise<number> {
+  const stale = (await readdir(dir)).filter((name) => name.startsWith(DOCKER_CONFIG_PREFIX));
+  await Promise.all(stale.map((name) => rm(join(dir, name), { recursive: true, force: true })));
+  return stale.length;
+}
+
+interface Request {
+  readonly method: 'GET' | 'HEAD';
+  readonly accept: string;
+}
+
+/**
+ * One request, following up to `MAX_REDIRECTS` redirects by hand: a hop to another origin (a CDN serving blobs) drops
+ * the `Authorization` header, so credentials only ever go to the registry that asked for them.
+ */
+async function send(get: Fetch, url: string, { method, accept }: Request, authorization?: string): Promise<Response> {
+  let target = url;
+  let header = authorization;
+  for (let hop = 0; ; hop++) {
+    const headers: Record<string, string> = { accept, ...(header === undefined ? {} : { authorization: header }) };
+    const answer = await get(target, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const location = answer.headers.get('location');
+    if (answer.status < 300 || answer.status > 399 || location === null) return answer;
+    await answer.body?.cancel();
+    if (hop >= MAX_REDIRECTS) throw new Error('registry redirected too many times');
+    const next = new URL(location, target);
+    if (next.origin !== new URL(target).origin) header = undefined;
+    target = next.href;
+  }
+}
+
+async function boundedJson(answer: Response): Promise<unknown> {
+  if (Number(answer.headers.get('content-length') ?? 0) > MAX_JSON_BYTES) throw new Error('registry answer too large');
+  const text = await answer.text();
+  if (text.length > MAX_JSON_BYTES) throw new Error('registry answer too large');
+  return JSON.parse(text) as unknown;
+}
+
+interface Challenge {
+  readonly scheme: string;
+  readonly params: Readonly<Record<string, string>>;
+}
+
+/** `Bearer realm="…",service="…",scope="…"` → its scheme (lower-cased) and parameters. */
+function parseChallenge(header: string | null): Challenge | null {
+  const found = /^\s*(\w+)\s*(.*)$/s.exec(header ?? '');
+  if (found === null) return null;
+  const params: Record<string, string> = {};
+  for (const [, key, quoted, bare] of (found[2] ?? '').matchAll(/(\w+)=(?:"([^"]*)"|([^,\s]*))/g)) params[(key ?? '').toLowerCase()] = quoted ?? bare ?? '';
+  return { scheme: (found[1] ?? '').toLowerCase(), params };
+}
+
+/**
+ * The `Authorization` header answering `challenge`, or null when there is nothing to answer it with.
+ */
+async function authorize(get: Fetch, url: string, challenge: Challenge, auth: RegistryAuth | undefined, scopeHint: string): Promise<string | null> {
+  if (challenge.scheme === 'basic') return auth === undefined ? null : `Basic ${basic(auth)}`;
+  return challenge.scheme === 'bearer' ? `Bearer ${await bearerToken(get, url, challenge.params, auth, scopeHint)}` : null;
+}
+
+/**
+ * A token from the challenge's realm, asked with Basic credentials when there are any (anonymous otherwise). The realm
+ * must be HTTPS whenever the registry is, so a credential is never downgraded to plain HTTP.
+ */
+async function bearerToken(get: Fetch, url: string, params: Readonly<Record<string, string>>, auth: RegistryAuth | undefined, scopeHint: string): Promise<string> {
+  const realm = new URL(params['realm'] ?? '');
+  if (new URL(url).protocol === 'https:' && realm.protocol !== 'https:') throw new Error('registry token realm is not HTTPS; refusing to send credentials');
+  if (params['service'] !== undefined) realm.searchParams.set('service', params['service']);
+  realm.searchParams.set('scope', params['scope'] ?? scopeHint);
+  const answer = await send(get, realm.href, { method: 'GET', accept: 'application/json' }, auth === undefined ? undefined : `Basic ${basic(auth)}`);
+  if (!answer.ok) throw new Error(`registry token service answered ${answer.status}`);
+  const { token, access_token: accessToken } = (await boundedJson(answer)) as { token?: unknown; access_token?: unknown };
+  const found = [token, accessToken].find((value): value is string => typeof value === 'string' && value !== '');
+  if (found === undefined) throw new Error('registry token service answered no token');
+  return found;
+}
+
+/**
+ * Requests for one image's `/v2/<image>/…` paths. A `401` is answered once from its challenge; the authorization won
+ * is kept, so the next request of the same look skips the token exchange.
+ */
+function imageClient(get: Fetch, registry: string, image: string, auth: RegistryAuth | undefined, scheme: RegistryScheme) {
+  const endpoint = registryEndpoint(registry, scheme);
+  // Docker Hub keeps its official images under `library/`
+  const repository = DOCKER_HUB.has(registry.trim().toLowerCase()) && !image.includes('/') ? `library/${image}` : image;
+  const base = `${endpoint.apiBase}/v2/${repository}`;
+  let authorization: string | undefined;
+  return async (path: string, request: Request): Promise<Response> => {
+    const url = `${base}/${path}`;
+    const first = await send(get, url, request, authorization);
+    if (first.status !== 401) return first;
+    const challenge = parseChallenge(first.headers.get('www-authenticate'));
+    const fresh = challenge === null ? null : await authorize(get, url, challenge, auth, `repository:${repository}:pull`);
+    if (fresh === null) return first;
+    await first.body?.cancel();
+    authorization = fresh;
+    return send(get, url, request, authorization);
+  };
+}
+
+/** The registry's digest for `image:tag`, or null when the registry cannot say. */
+export async function latestDigest(get: Fetch, registry: string, image: string, tag: string, auth?: RegistryAuth, scheme: RegistryScheme = 'auto'): Promise<string | null> {
+  try {
+    const answer = await imageClient(get, registry, image, auth, scheme)(`manifests/${encodeURIComponent(tag)}`, { method: 'HEAD', accept: MANIFEST_ACCEPT });
+    return answer.ok ? answer.headers.get('docker-content-digest')?.trim() || null : null;
+  } catch {
+    // an unreachable or refusing registry is reported as "cannot say", which `/status` shows as no update known
+    return null;
+  }
+}
 
 interface Manifest {
   readonly config?: { readonly digest?: unknown };
   readonly manifests?: readonly { readonly digest?: unknown; readonly platform?: { readonly architecture?: unknown } }[];
 }
 
-async function getJson(get: Fetch, url: string, accept: string): Promise<unknown> {
-  const answer = await get(url, { headers: { accept }, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  if (!answer.ok) throw new Error(`registry answered ${answer.status}`);
-  return answer.json();
-}
-
 /**
  * The `RELAY_VERSION` baked into the image behind `digest`, read from its config blob (a few KB), or null when the image
  * carries none or the registry cannot say. A multi-arch index is followed to its first real platform's manifest.
  */
-export async function registryVersion(get: Fetch, registry: string, image: string, digest: string): Promise<string | null> {
-  const base = `http://${registry}/v2/${image}`;
+export async function registryVersion(get: Fetch, registry: string, image: string, digest: string, auth?: RegistryAuth, scheme: RegistryScheme = 'auto'): Promise<string | null> {
   try {
-    let manifest = (await getJson(get, `${base}/manifests/${digest}`, MANIFEST_ACCEPT)) as Manifest;
+    const request = imageClient(get, registry, image, auth, scheme);
+    const json = async (path: string, accept: string): Promise<unknown> => {
+      const answer = await request(path, { method: 'GET', accept });
+      if (!answer.ok) throw new Error(`registry answered ${answer.status}`);
+      return boundedJson(answer);
+    };
+    let manifest = (await json(`manifests/${digest}`, MANIFEST_ACCEPT)) as Manifest;
     // attestation entries in an index have platform "unknown"; the first one with a real architecture is the image
     const entry = manifest.manifests?.find((m) => typeof m.digest === 'string' && m.platform?.architecture !== 'unknown');
-    if (entry !== undefined) manifest = (await getJson(get, `${base}/manifests/${entry.digest as string}`, MANIFEST_ACCEPT)) as Manifest;
+    if (entry !== undefined) manifest = (await json(`manifests/${entry.digest as string}`, MANIFEST_ACCEPT)) as Manifest;
     const configDigest = manifest.config?.digest;
     if (typeof configDigest !== 'string') return null;
-    const config = (await getJson(get, `${base}/blobs/${configDigest}`, 'application/json')) as { config?: { Env?: unknown } };
+    const config = (await json(`blobs/${configDigest}`, 'application/json')) as { config?: { Env?: unknown } };
     const env = Array.isArray(config.config?.Env) ? (config.config.Env as unknown[]) : [];
     const line = env.find((value): value is string => typeof value === 'string' && value.startsWith(VERSION_ENV));
     return line?.slice(VERSION_ENV.length).trim() || null;

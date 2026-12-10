@@ -9,7 +9,7 @@ import { updaterConfig } from './config';
 import { healthOnce, realClock } from './health';
 import { listenApi } from './http';
 import { Previews } from './previews';
-import { MANIFEST_ACCEPT, registryVersion } from './registry';
+import { latestDigest, registryVersion, sweepDockerConfigs } from './registry';
 import { ReleaseJobs } from './release-jobs';
 import { globalDbProjects } from './workspace';
 
@@ -19,19 +19,8 @@ if (config.token === '') {
   process.exit(1);
 }
 
-/** The registry's digest for the watched tag, or null when the registry cannot say. */
-async function latestDigest(): Promise<string | null> {
-  try {
-    const answer = await fetch(`http://${config.registry}/v2/${config.image}/manifests/${encodeURIComponent(config.tag)}`, {
-      method: 'HEAD',
-      headers: { accept: MANIFEST_ACCEPT },
-      signal: AbortSignal.timeout(5_000),
-    });
-    return answer.ok ? answer.headers.get('docker-content-digest')?.trim() || null : null;
-  } catch {
-    return null;
-  }
-}
+// credentials folders a hard-killed sidecar left behind are removed before anything can write new ones
+await sweepDockerConfigs();
 
 const projectPath = globalDbProjects(join(config.relayHome, 'global.db'));
 const updater = new Updater({
@@ -39,8 +28,8 @@ const updater = new Updater({
   run: runCommand,
   clock: realClock,
   healthy: () => healthOnce(config.healthUrl),
-  latestDigest,
-  latestVersion: (digest) => registryVersion(fetch, config.registry, config.image, digest),
+  latestDigest: (auth) => latestDigest(fetch, config.registry, config.image, config.tag, auth),
+  latestVersion: (digest, auth) => registryVersion(fetch, config.registry, config.image, digest, auth),
 });
 // preview recipes are the agent's writing: Compose runs them without this sidecar's token or settings to interpolate
 const previews = new Previews({ run: commandRunner({ PATH: process.env['PATH'], HOME: process.env['HOME'] }), projectPath, host: config.previewHost });

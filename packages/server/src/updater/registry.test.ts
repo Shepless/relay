@@ -1,29 +1,115 @@
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { registryVersion } from './registry';
+import { scratch } from './fixture';
+import { latestDigest, parseAuthBody, registryEndpoint, registryVersion, sweepDockerConfigs } from './registry';
 
-const respond = (routes: Record<string, unknown>) => async (input: string | URL | Request): Promise<Response> => {
-  const path = new URL(String(input)).pathname.replace('/v2/shepless/relay/', '');
-  return path in routes ? Response.json(routes[path]) : new Response('missing', { status: 404 });
-};
-const config = (env: string[]) => ({ config: { Env: ['PATH=/usr/bin', ...env] } });
+interface Seen {
+  readonly method: string;
+  readonly url: string;
+  readonly authorization: string | null;
+}
+type Route = (seen: Seen) => Response;
 
-test('the version is the RELAY_VERSION in the image config blob', async () => {
-  const get = respond({ 'manifests/sha256:m': { config: { digest: 'sha256:c' } }, 'blobs/sha256:c': config(['RELAY_VERSION=3.13.0']) });
-  expect(await registryVersion(get, 'reg:5000', 'shepless/relay', 'sha256:m')).toBe('3.13.0');
+/** A mock `fetch` answering `origin + path` from `routes` (404 otherwise), keeping every request it was sent. */
+function mockRegistry(routes: Record<string, Route>) {
+  const calls: Seen[] = [];
+  const get = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = new URL(String(input));
+    const seen = { method: init?.method ?? 'GET', url: `${url.origin}${url.pathname}`, authorization: new Headers(init?.headers).get('authorization') };
+    calls.push({ ...seen, url: url.href });
+    return routes[seen.url]?.(seen) ?? new Response('missing', { status: 404 });
+  };
+  return { get: get as typeof fetch, calls };
+}
+
+/** A route that answers `ok` only to `Bearer <token>`, and otherwise challenges with `realm`. */
+const bearer = (token: string, realm: string, ok: Route): Route => (seen) =>
+  seen.authorization === `Bearer ${token}` ? ok(seen) : new Response(null, { status: 401, headers: { 'www-authenticate': `Bearer realm="${realm}",service="reg"` } });
+const digestAnswer = (): Response => new Response(null, { headers: { 'docker-content-digest': 'sha256:new' } });
+const config = (env: string[]) => () => Response.json({ config: { Env: ['PATH=/usr/bin', ...env] } });
+const basic = (user: string, pass: string): string => `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
+
+test('local registries speak plain HTTP, Docker Hub maps to its API and auth key, other hosts use HTTPS', () => {
+  expect(registryEndpoint('10.99.0.1:5000')).toEqual({ apiBase: 'http://10.99.0.1:5000', dockerAuthKey: '10.99.0.1:5000', scheme: 'http' });
+  expect(registryEndpoint('localhost:5000').scheme).toBe('http');
+  expect(registryEndpoint('172.32.0.1').scheme).toBe('https');
+  expect(registryEndpoint('docker.io')).toEqual({ apiBase: 'https://registry-1.docker.io', dockerAuthKey: 'https://index.docker.io/v1/', scheme: 'https' });
+  expect(registryEndpoint('ghcr.io')).toEqual({ apiBase: 'https://ghcr.io', dockerAuthKey: 'ghcr.io', scheme: 'https' });
+  expect(registryEndpoint('10.0.0.5', 'https').apiBase).toBe('https://10.0.0.5');
+  expect(() => registryEndpoint('evil.io/../x')).toThrow(/Invalid registry host/);
 });
 
-test('a multi-arch index is followed past attestation entries to the real image', async () => {
-  const get = respond({
-    'manifests/sha256:idx': { manifests: [{ digest: 'sha256:att', platform: { architecture: 'unknown' } }, { digest: 'sha256:img', platform: { architecture: 'amd64' } }] },
-    'manifests/sha256:img': { config: { digest: 'sha256:c' } },
-    'blobs/sha256:c': config(['RELAY_VERSION=3.13.0']),
+test('a plain-HTTP local registry answers the digest and the version without any auth', async () => {
+  const base = 'http://10.99.0.1:5000/v2/shepless/relay';
+  const { get, calls } = mockRegistry({
+    [`${base}/manifests/latest`]: digestAnswer,
+    [`${base}/manifests/sha256:m`]: () => Response.json({ config: { digest: 'sha256:c' } }),
+    [`${base}/blobs/sha256:c`]: config(['RELAY_VERSION=3.13.0']),
   });
-  expect(await registryVersion(get, 'reg:5000', 'shepless/relay', 'sha256:idx')).toBe('3.13.0');
+  expect(await latestDigest(get, '10.99.0.1:5000', 'shepless/relay', 'latest')).toBe('sha256:new');
+  expect(await registryVersion(get, '10.99.0.1:5000', 'shepless/relay', 'sha256:m')).toBe('3.13.0');
+  expect(calls.every((call) => call.authorization === null)).toBe(true);
+});
+
+test('Docker Hub: the Bearer challenge is exchanged once with Basic credentials, and a CDN redirect never gets the token', async () => {
+  const base = 'https://registry-1.docker.io/v2/shepless/relay';
+  const { get, calls } = mockRegistry({
+    'https://auth.docker.io/token': ({ authorization }) => (authorization === basic('me', 'pw') ? Response.json({ token: 'tk' }) : new Response(null, { status: 401 })),
+    [`${base}/manifests/sha256:m`]: bearer('tk', 'https://auth.docker.io/token', () => Response.json({ config: { digest: 'sha256:c' } })),
+    [`${base}/blobs/sha256:c`]: bearer('tk', 'https://auth.docker.io/token', () => new Response(null, { status: 307, headers: { location: 'https://cdn.example/blob' } })),
+    'https://cdn.example/blob': config(['RELAY_VERSION=3.14.0']),
+  });
+  expect(await registryVersion(get, 'docker.io', 'shepless/relay', 'sha256:m', { username: 'me', password: 'pw' })).toBe('3.14.0');
+  const tokenCalls = calls.filter((call) => call.url.startsWith('https://auth.docker.io/'));
+  expect(tokenCalls).toHaveLength(1);
+  expect(new URL(tokenCalls[0]!.url).searchParams.get('scope')).toBe('repository:shepless/relay:pull');
+  expect(calls.find((call) => call.url === 'https://cdn.example/blob')?.authorization).toBeNull();
+});
+
+test('GHCR: an anonymous HEAD learns the digest via access_token, and a multi-arch index is followed past attestations', async () => {
+  const base = 'https://ghcr.io/v2/acme/relay';
+  const realm = 'https://ghcr.io/token';
+  const { get } = mockRegistry({
+    [realm]: () => Response.json({ access_token: 'gt' }),
+    [`${base}/manifests/latest`]: bearer('gt', realm, digestAnswer),
+    [`${base}/manifests/sha256:idx`]: bearer('gt', realm, () =>
+      Response.json({ manifests: [{ digest: 'sha256:att', platform: { architecture: 'unknown' } }, { digest: 'sha256:img', platform: { architecture: 'amd64' } }] }),
+    ),
+    [`${base}/manifests/sha256:img`]: bearer('gt', realm, () => Response.json({ config: { digest: 'sha256:c' } })),
+    [`${base}/blobs/sha256:c`]: bearer('gt', realm, config(['RELAY_VERSION=3.13.0'])),
+  });
+  expect(await latestDigest(get, 'ghcr.io', 'acme/relay', 'latest')).toBe('sha256:new');
+  expect(await registryVersion(get, 'ghcr.io', 'acme/relay', 'sha256:idx', { username: 'me', password: 'pw' })).toBe('3.13.0');
+});
+
+test('an HTTPS registry whose token realm is plain HTTP never receives the credentials', async () => {
+  const { get, calls } = mockRegistry({
+    'https://ghcr.io/v2/acme/relay/manifests/latest': bearer('t', 'http://ghcr.io/token', digestAnswer),
+    'http://ghcr.io/token': () => Response.json({ token: 't' }),
+  });
+  expect(await latestDigest(get, 'ghcr.io', 'acme/relay', 'latest', { username: 'me', password: 'pw' })).toBeNull();
+  expect(calls.map((call) => call.url)).toEqual(['https://ghcr.io/v2/acme/relay/manifests/latest']);
 });
 
 test('no version when the image bakes none (empty), or the registry cannot answer', async () => {
-  const empty = respond({ 'manifests/sha256:m': { config: { digest: 'sha256:c' } }, 'blobs/sha256:c': config(['RELAY_VERSION=']) });
-  expect(await registryVersion(empty, 'reg:5000', 'shepless/relay', 'sha256:m')).toBeNull();
-  expect(await registryVersion(respond({}), 'reg:5000', 'shepless/relay', 'sha256:m')).toBeNull();
-  expect(await registryVersion(async () => Promise.reject(new Error('down')), 'reg:5000', 'shepless/relay', 'sha256:m')).toBeNull();
+  const base = 'https://reg.example/v2/shepless/relay';
+  const empty = mockRegistry({ [`${base}/manifests/sha256:m`]: () => Response.json({ config: { digest: 'sha256:c' } }), [`${base}/blobs/sha256:c`]: config(['RELAY_VERSION=']) });
+  expect(await registryVersion(empty.get, 'reg.example', 'shepless/relay', 'sha256:m')).toBeNull();
+  expect(await registryVersion(mockRegistry({}).get, 'reg.example', 'shepless/relay', 'sha256:m')).toBeNull();
+  expect(await registryVersion(async () => Promise.reject(new Error('down')), 'reg.example', 'shepless/relay', 'sha256:m')).toBeNull();
+});
+
+test('request auth is optional, but a malformed one is refused rather than ignored', () => {
+  expect(parseAuthBody({})).toBeUndefined();
+  expect(parseAuthBody({ auth: { username: 'me', password: 'pw' } })).toEqual({ username: 'me', password: 'pw' });
+  for (const auth of ['me:pw', { username: 'me' }, { username: 'a:b', password: 'pw' }, { username: 'me', password: '' }]) expect(() => parseAuthBody({ auth })).toThrow(/auth must be/);
+});
+
+test('the start-up sweep removes only stale relay-docker-cfg folders', async () => {
+  const dir = scratch();
+  for (const name of ['relay-docker-cfg-abc', 'relay-docker-cfg-def', 'keep-me']) mkdirSync(join(dir, name, 'inner'), { recursive: true });
+  expect(await sweepDockerConfigs(dir)).toBe(2);
+  expect(readdirSync(dir)).toEqual(['keep-me']);
+  expect(existsSync(join(dir, 'keep-me', 'inner'))).toBe(true);
 });

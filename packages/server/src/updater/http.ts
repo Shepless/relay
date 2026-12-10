@@ -6,6 +6,7 @@ import { tokenMatches } from './auth';
 import { buildImage } from './builds';
 import { must, type RunCommand } from './commands';
 import type { Previews } from './previews';
+import { parseAuthBody } from './registry';
 import type { ReleaseJobs } from './release-jobs';
 import { Refusal, type ProjectPath } from './workspace';
 
@@ -39,11 +40,13 @@ const ok = (body: unknown): Answer => [200, body];
 function routes({ updater, previews, run, projectPath, releases }: ApiDeps): Record<string, Handler> {
   return {
     'GET /status': async () => ok(await updater.status()),
+    // the server sends a private registry's credentials in the body, so they never sit in a URL or a log line
+    'POST /status': async ({ body }) => ok(await updater.status(parseAuthBody(body))),
     'POST /backup': async () => {
       const done = await updater.backupNow();
       return done === null ? [409, { ok: false, message: 'An update, restart or backup is already running.' }] : ok({ ok: true, ...done });
     },
-    'POST /apply': () => started(updater.startApply()),
+    'POST /apply': ({ body }) => started(updater.startApply(parseAuthBody(body))),
     'POST /restart': () => started(updater.startRestart()),
     'POST /docker-prune': async () => ok({ ok: true, output: await must(run, 'docker', ['system', 'prune', '-f'], PRUNE_MS) }),
     'POST /builds/:id': async ({ id, body }) => ok(await buildImage(run, projectPath, id, body)),

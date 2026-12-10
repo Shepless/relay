@@ -5,6 +5,7 @@ import { backupRelay, checkBackupDir, drillBackup, restoreDatabases, type Backup
 import { must, type RunCommand } from './commands';
 import { COMPOSE_VARS, type UpdaterConfig } from './config';
 import { soakHealthy, type Clock } from './health';
+import { redactSecret, withDockerConfig, type RegistryAuth } from './registry';
 
 export interface UpdaterDeps {
   readonly config: UpdaterConfig;
@@ -12,10 +13,10 @@ export interface UpdaterDeps {
   readonly clock: Clock;
   /** One look at Relay's health. */
   readonly healthy: () => Promise<boolean>;
-  /** Asks the registry for the tag's current digest, or null when it cannot say. */
-  readonly latestDigest: () => Promise<string | null>;
+  /** Asks the registry (with `auth` when given) for the tag's current digest, or null when it cannot say. */
+  readonly latestDigest: (auth?: RegistryAuth) => Promise<string | null>;
   /** The `RELAY_VERSION` baked into the image behind a registry digest, or null when it cannot say. */
-  readonly latestVersion: (digest: string) => Promise<string | null>;
+  readonly latestVersion: (digest: string, auth?: RegistryAuth) => Promise<string | null>;
 }
 
 /** How the last update or restart ended. */
@@ -61,10 +62,11 @@ export class Updater {
 
   constructor(private readonly deps: UpdaterDeps) {}
 
-  async status(): Promise<Record<string, unknown>> {
+  /** What runs, what the registry offers and how the last jobs ended; `auth` reaches a private registry. */
+  async status(auth?: RegistryAuth): Promise<Record<string, unknown>> {
     const { config } = this.deps;
-    const [running, latest] = await Promise.all([this.runningDigest(), this.deps.latestDigest()]);
-    const version = latest === null ? null : await this.versionFor(latest);
+    const [running, latest] = await Promise.all([this.runningDigest(), this.deps.latestDigest(auth)]);
+    const version = latest === null ? null : await this.versionFor(latest, auth);
     return {
       ok: true,
       image: `${config.registry}/${config.image}:${config.tag}`,
@@ -79,16 +81,19 @@ export class Updater {
   }
 
   /** The `RELAY_VERSION` behind `digest`, asked once per digest; an unanswered registry is asked again next look. */
-  private async versionFor(digest: string): Promise<string | null> {
+  private async versionFor(digest: string, auth: RegistryAuth | undefined): Promise<string | null> {
     if (this.versionOf?.digest === digest) return this.versionOf.version;
-    const version = await this.deps.latestVersion(digest);
+    const version = await this.deps.latestVersion(digest, auth);
     if (version !== null) this.versionOf = { digest, version };
     return version;
   }
 
-  /** Starts an update in the background: the caller is the container about to be replaced, so it is answered first. */
-  startApply(): Started {
-    return this.start(() => this.apply(), 'Update started. Relay restarts shortly.');
+  /**
+   * Starts an update in the background: the caller is the container about to be replaced, so it is answered first.
+   * `auth` is used for the pull only and never kept.
+   */
+  startApply(auth?: RegistryAuth): Started {
+    return this.start(() => this.apply(auth), 'Update started. Relay restarts shortly.');
   }
 
   startRestart(): Started {
@@ -138,13 +143,13 @@ export class Updater {
     return backupRelay(relayHome, backupDir, backupKeep, new Date(this.deps.clock.now()));
   }
 
-  private async apply(): Promise<Outcome> {
+  private async apply(auth: RegistryAuth | undefined): Promise<Outcome> {
     const previous = await this.runningImage();
     try {
       // pulled while Relay still runs, so a slow or failed download costs no downtime
-      await this.compose(['pull', this.service], PULL_MS);
+      await withDockerConfig(this.deps.config.registry, auth, (extraEnv) => this.compose(['pull', this.service], PULL_MS, extraEnv));
     } catch (error) {
-      return this.finish({ ok: false, rolledBack: false, message: describe(error) });
+      return this.finish({ ok: false, rolledBack: false, message: redactSecret(describe(error), auth) });
     }
     try {
       // an unwritable backup folder refuses the update before Relay is stopped, so it costs no downtime
@@ -260,8 +265,8 @@ export class Updater {
     return soakHealthy(this.deps.healthy, this.deps.config.soak, this.deps.clock);
   }
 
-  private compose(args: readonly string[], timeoutMs: number): Promise<string> {
-    return must(this.deps.run, 'docker', ['compose', '-f', this.deps.config.composeFile, ...args], timeoutMs);
+  private compose(args: readonly string[], timeoutMs: number, extraEnv?: Readonly<Record<string, string>>): Promise<string> {
+    return must(this.deps.run, 'docker', ['compose', '-f', this.deps.config.composeFile, ...args], timeoutMs, extraEnv);
   }
 
   /** The image id the Relay container runs, or null when there is no such container. */
