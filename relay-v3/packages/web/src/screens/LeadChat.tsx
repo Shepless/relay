@@ -1,7 +1,8 @@
-import type { RunId, SessionId, SliceId } from '@relay-v3/contract';
+import type { AbTestCard, AbTestTrial, RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
-import { findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
+import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
+import type { AbTestActions } from '../components/AbTestCard';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
 import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
@@ -111,6 +112,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const slice = useSliceOpener(projectId);
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
+  const abTest = useAbTestTrials(socket, projectId, stream.items);
   const mentionSource = useMentionSource(socket, projectId);
   const cards = useComposerCards(socket, projectId, fail);
   const slash = useSlashSource(socket, projectId, opened, cards, {
@@ -132,7 +134,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || stream.items.length === 0 ? (
           <EmptyState loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} jump={search.jump} roadmap={slice.roadmap} releases={releases} history={stream} />
+          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} jump={search.jump} roadmap={slice.roadmap} releases={releases} history={stream} />
         )}
         <ChatAlert message={error ?? stream.ended ?? stream.pageError} onReconnect={stream.ended === null ? null : stream.retry} />
         <Composer
@@ -172,6 +174,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
       <AgentTranscriptSlideOver projectId={projectId} agent={agent.watched} onClose={agent.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={playbook.watched} onClose={playbook.close} />
+      <AgentTranscriptSlideOver projectId={projectId} agent={abTest.watched} onClose={abTest.close} />
     </div>
   );
 }
@@ -571,6 +574,42 @@ function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonl
     const { runId, title, step } = opened;
     const live = findPlaybookRun(items, runId)?.steps.find((each) => each.name === step.name && each.sessionId === step.sessionId);
     return stepAgentOf(title, live ?? (step.status === 'running' ? { ...step, status: 'failed' } : step));
+  }, [opened, items]);
+  const close = useCallback(() => setOpened(null), []);
+  return { actions, watched, close };
+}
+
+const TRIAL_AGENT_STATE: Readonly<Record<AbTestTrial['status'], RunningAgent['state']>> = {
+  pending: 'running', running: 'running', completed: 'done', failed: 'failed', stopped: 'failed',
+};
+
+/** A trial's Challenger session as the transcript slide-over shows an agent; null before it has one. */
+function trialAgentOf(run: AbTestCard, trial: AbTestTrial): RunningAgent | null {
+  const sessionId = trial.challenger?.sessionId;
+  if (sessionId === null || sessionId === undefined) return null;
+  const state = TRIAL_AGENT_STATE[trial.status];
+  const name = trial.code ?? trial.title;
+  return { sessionId, agent: 'challenger', title: `${run.workflowTitle} · ${name} · challenger`, kind: 'worker', state, startedAt: trial.startedAt ?? 0, endedAt: state === 'running' ? null : trial.endedAt };
+}
+
+/**
+ * Stop, Apply and trial transcripts on the open chat's A/B test cards. The trial shown follows its card as the engine
+ * rewrites it; once its card leaves the items shown it stays as it was opened.
+ */
+function useAbTestTrials(socket: RelaySocket, projectId: string, items: readonly ChatItem[]) {
+  const [opened, setOpened] = useState<{ readonly run: AbTestCard; readonly trial: AbTestTrial } | null>(null);
+  const actions = useMemo<AbTestActions>(
+    () => ({
+      stop: (runId) => socket.call('pipeline.stop', { target: 'run', runId }, projectId),
+      apply: (runId, target) => socket.call('pipeline.abTest', { op: 'apply', runId, target }, projectId),
+      openTrial: (run, trial) => setOpened({ run, trial }),
+    }),
+    [socket, projectId],
+  );
+  const watched = useMemo(() => {
+    if (opened === null) return null;
+    const run = findAbTestRun(items, opened.run.runId) ?? opened.run;
+    return trialAgentOf(run, run.trials.find((each) => each.sliceId === opened.trial.sliceId) ?? opened.trial);
   }, [opened, items]);
   const close = useCallback(() => setOpened(null), []);
   return { actions, watched, close };

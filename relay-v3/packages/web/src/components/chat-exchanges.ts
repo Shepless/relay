@@ -1,4 +1,4 @@
-import { isId, type MilestoneId, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
+import { isId, type AbTestCard, type AbTestTrial, type MilestoneId, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
 
 /** One structured item of a chat, as `chat.transcript` and the `chat` stream give it. */
 export type ChatItem = NonNullable<RpcOutput<'chat.transcript'>['items']>[number];
@@ -34,7 +34,9 @@ export type ExchangeEntry =
   /** Every roadmap change of one turn, gathered into one live card where the turn's first came. */
   | { readonly type: 'roadmap'; readonly key: number; readonly items: readonly RoadmapItem[] }
   /** A playbook run's one card, rewritten in place as its steps go. */
-  | { readonly type: 'playbook'; readonly key: number; readonly item: NoticeItem; readonly run: PlaybookRun };
+  | { readonly type: 'playbook'; readonly key: number; readonly item: NoticeItem; readonly run: PlaybookRun }
+  /** An A/B test's one scorecard, rewritten in place as its trials finish. */
+  | { readonly type: 'abtest'; readonly key: number; readonly item: NoticeItem; readonly run: AbTestCard };
 
 type NoticeItem = Of<'notice'>;
 
@@ -167,6 +169,46 @@ export function findPlaybookRun(items: readonly ChatItem[], runId: RunId): Playb
   return null;
 }
 
+const ABTEST_STATES: ReadonlySet<string> = new Set<AbTestCard['state']>(['running', 'completed', 'failed', 'stopped']);
+const TRIAL_STATUSES: ReadonlySet<string> = new Set<AbTestTrial['status']>(['pending', 'running', 'completed', 'failed', 'stopped']);
+const abTestRuns = new WeakMap<NoticeItem, AbTestCard | null>();
+
+/** The A/B test a `abtest_run` notice carries; null for any other notice (or one it cannot read). */
+function abTestRunOf(item: NoticeItem): AbTestCard | null {
+  if (item.noticeKind !== 'abtest_run') return null;
+  let run = abTestRuns.get(item);
+  if (run === undefined) {
+    try {
+      run = abTestFrom(JSON.parse(item.text) as Record<string, unknown>);
+    } catch {
+      run = null;
+    }
+    abTestRuns.set(item, run);
+  }
+  return run;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+
+/** The engine writes the card from the contract's `AbTestCard`; only what the card cannot draw without is checked here. */
+function abTestFrom(raw: Record<string, unknown>): AbTestCard | null {
+  const { runId, state, stepName, trials, summary, challenger } = raw;
+  if (!str(runId) || !isId('run', runId) || typeof state !== 'string' || !ABTEST_STATES.has(state)) return null;
+  if ((stepName !== 'build' && stepName !== 'review') || !Array.isArray(trials) || !isRecord(summary) || !isRecord(challenger)) return null;
+  const readable = trials.filter((trial: unknown) => isRecord(trial) && str(trial.sliceId) && typeof trial.status === 'string' && TRIAL_STATUSES.has(trial.status));
+  return { ...(raw as Partial<AbTestCard>), trials: readable } as AbTestCard;
+}
+
+/** A/B test `runId` as its card in `items` last stands; null when the items shown hold no card of it. */
+export function findAbTestRun(items: readonly ChatItem[], runId: RunId): AbTestCard | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    const run = item?.kind === 'notice' ? abTestRunOf(item) : null;
+    if (run?.runId === runId) return run;
+  }
+  return null;
+}
+
 /** One turn of the conversation: what the owner asked (null before the first prompt) and everything Lead did about it. */
 export interface Exchange {
   readonly key: number;
@@ -241,7 +283,8 @@ type Building =
   | (Entry<'questions'> & { readonly items: QuestionItem[] })
   | (Entry<'artifacts'> & { readonly items: NoticeItem[]; readonly artifacts: TurnArtifact[] })
   | (Entry<'roadmap'> & { readonly items: RoadmapItem[] })
-  | Entry<'playbook'>;
+  | Entry<'playbook'>
+  | Entry<'abtest'>;
 interface Grouping {
   readonly key: number;
   readonly prompt: Of<'user_message'> | null;
@@ -283,7 +326,7 @@ export function groupExchanges(items: readonly ChatItem[], previous: readonly Ex
 
 /** An owner's run is theirs, not Lead's: it stands below the reply and footer before it, not inside that exchange. */
 const startsOwnRun = (current: Grouping, item: ChatItem): boolean =>
-  item.kind === 'notice' && current.entries.length > 0 && playbookRunOf(item)?.initiatedBy === 'owner';
+  item.kind === 'notice' && current.entries.length > 0 && (playbookRunOf(item) ?? abTestRunOf(item))?.initiatedBy === 'owner';
 
 const sameItems = (a: readonly ChatItem[], b: readonly ChatItem[]): boolean => a.length === b.length && a.every((item, index) => item === b[index]);
 
@@ -353,8 +396,15 @@ function appendArtifact(entries: Building[], item: NoticeItem): boolean {
   return true;
 }
 
-/** Adds the card a notice carries (a turn's artifact or a playbook run); false for a plain notice. */
-const appendCard = (entries: Building[], item: NoticeItem): boolean => appendArtifact(entries, item) || appendPlaybook(entries, item);
+/** Adds the card a notice carries (a turn's artifact, a playbook run or an A/B test); false for a plain notice. */
+const appendCard = (entries: Building[], item: NoticeItem): boolean => appendArtifact(entries, item) || appendPlaybook(entries, item) || appendAbTest(entries, item);
+
+/** Adds an A/B test's scorecard; false when the notice carries none. */
+function appendAbTest(entries: Building[], item: NoticeItem): boolean {
+  const run = abTestRunOf(item);
+  if (run !== null) entries.push({ type: 'abtest', key: item.id, item, run });
+  return run !== null;
+}
 
 /** Adds a playbook run's card; false when the notice carries none. */
 function appendPlaybook(entries: Building[], item: NoticeItem): boolean {

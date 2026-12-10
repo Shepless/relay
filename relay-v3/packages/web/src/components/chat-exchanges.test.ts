@@ -1,6 +1,6 @@
-import type { MilestoneId, SliceId } from '@relay-v3/contract';
+import type { MilestoneId, RunId, SliceId } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { groupExchanges, mergeItems, wakeOf, type ChatItem } from './chat-exchanges';
+import { findAbTestRun, groupExchanges, mergeItems, wakeOf, type ChatItem } from './chat-exchanges';
 import { netChanges } from './roadmap-card-model';
 
 const answer = (text: string, streaming = true): ChatItem => ({ kind: 'assistant_message', id: 7, ordinal: 3, turnId: 1, at: 1, streaming, text });
@@ -68,6 +68,29 @@ test('an owner-started playbook card opens its own exchange below Lead\'s reply;
   expect(led.map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['answer', 'playbook']]);
 
   expect(groupExchanges([card(10, 'owner')]).map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['playbook']]);
+});
+
+test('an A/B test notice is one scorecard entry, read once per revision; an owner-started one opens its own exchange; unreadable ones stay plain notices', () => {
+  const RUN = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' as RunId;
+  const trial = { sliceId: '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f', code: 'M37/05', title: 'Runner', landedFrom: 'a1', landedTo: 'b2', status: 'running', control: null, challenger: null, startedAt: 1, endedAt: null };
+  const card = (id: number, initiatedBy: 'owner' | 'lead', extra: Record<string, unknown> = {}): ChatItem => ({
+    kind: 'notice', id, ordinal: id, turnId: null, at: 1, streaming: false, noticeKind: 'abtest_run', state: 'running',
+    text: JSON.stringify({ runId: RUN, workflowSlug: 'standard', workflowTitle: 'Standard', stepName: 'build', challenger: { runner: 'claude', model: 'sonnet' }, initiatedBy, state: 'running', trials: [trial, { sliceId: 'no-status' }], summary: {}, decision: null, error: null, ...extra }),
+  });
+  const reply = { ...answer('Done.', false), id: 8, ordinal: 8 };
+
+  const items = [asked, reply, card(10, 'owner')];
+  const owned = groupExchanges(items);
+  expect(owned.map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['answer'], ['abtest']]);
+  expect(groupExchanges([asked, reply, card(10, 'lead')]).map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['answer', 'abtest']]);
+
+  const entry = owned[1]?.entries[0];
+  expect(entry?.type === 'abtest' && entry.run.trials.map((each) => each.sliceId)).toEqual([trial.sliceId]); // a trial it cannot read is dropped
+  expect(findAbTestRun(items, RUN)).toBe(entry?.type === 'abtest' ? entry.run : null);
+  expect(findAbTestRun(items, '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b' as RunId)).toBeNull();
+
+  const unreadable = [card(11, 'owner', { state: 'sleeping' }), card(12, 'owner', { trials: 'none' })];
+  expect(groupExchanges(unreadable).flatMap((exchange) => exchange.entries.map((each) => each.type))).toEqual(['activity', 'activity']);
 });
 
 test('a question bound to a release is its own release entry, never in the wizard of the questions beside it; an unbound or unreadable binding stays a question', () => {
