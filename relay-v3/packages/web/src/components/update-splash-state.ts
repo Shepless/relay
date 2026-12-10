@@ -8,7 +8,7 @@ import type { ServerLifecycle } from '@relay-v3/contract';
 export type SplashPhase = 'stopping' | 'starting' | 'waiting' | 'slow' | 'done' | 'rollback';
 export type LogTone = 'default' | 'ok' | 'warn' | 'err';
 
-export interface LogEntry {
+interface LogEntry {
   readonly id: number;
   /** Since the splash appeared: anchored to the client's clock, never the server's `startedAt`, so skew cannot go negative. */
   readonly offsetMs: number;
@@ -37,7 +37,7 @@ export interface SplashState {
 }
 
 export const MAX_LOG_ENTRIES = 50;
-export const SLOW_THRESHOLD_MS = 60_000;
+const SLOW_THRESHOLD_MS = 60_000;
 
 const STOPPING_CAP = 30;
 const STARTING_FLOOR = 38;
