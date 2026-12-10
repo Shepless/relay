@@ -173,6 +173,7 @@ test('the top bar\'s project column is as wide as the sidebar, and a HeaderSlot 
   expect(find('header').textContent).not.toContain('Slotted control');
   act(() => phone.unmount());
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 
   const bare = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => bare.render(page));

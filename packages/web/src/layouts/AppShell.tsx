@@ -45,7 +45,7 @@ export function AppShell({ location, contextSwitcher, unreadScreens = NONE, vers
       <div className="flex h-full min-w-0 flex-col">
         <header className="flex h-13 shrink-0 items-center gap-1.5 border-b bg-sidebar px-1.5 text-sidebar-foreground md:pl-0 md:pr-2.5">
           {/* On a desktop in a project this column is as wide as the sidebar below, so the two share one seam. */}
-          <div className={cn('flex h-full min-w-0 items-center gap-1.5 md:pl-2.5', nav !== null && 'md:w-56 md:shrink-0 md:border-r md:border-sidebar-border')}>
+          <div className={cn('flex h-full min-w-0 items-center gap-1.5 md:pl-2.5', nav !== null && 'md:w-56 md:shrink-0 md:border-r md:border-sidebar-border md:pr-2.5')}>
             {nav !== null && <ProjectMenu {...nav} />}
             <a href={homeHref()} aria-label="Relay home" className="grid size-9 shrink-0 place-items-center rounded-full outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring">
               <RelayLogo className="size-6" />

@@ -510,6 +510,7 @@ test('inside the app on a desktop every chat control sits in the top bar with no
   expect(headers[1]?.querySelector('[aria-label="New chat"]')).not.toBeNull();
   act(() => phone.root.unmount());
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 
   const bare = renderLeadChat();
   await openChat(bare);
