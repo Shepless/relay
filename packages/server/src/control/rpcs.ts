@@ -447,11 +447,6 @@ async function answerGlobal(routes: HostRoutes, call: Extract<HostCall, { name: 
   return { name: call.name, output: await handler(call.input) } as HostAnswer;
 }
 
-/**
- * A release job for the calling engine's project alone: the project is the one the IPC channel belongs to, and the
- * fields sent on are named one by one, so nothing the engine sends can point the sidecar at another project. A named
- * connection's credentials are resolved here, only for the registry it was saved for.
- */
 /** Runs `releaseJob`, telling `onReleasePushed` whenever the answer shows a push job succeeded. */
 async function observedReleaseJob(
   routes: HostRoutes,
@@ -463,6 +458,11 @@ async function observedReleaseJob(
   return output;
 }
 
+/**
+ * A release job for the calling engine's project alone: the project is the one the IPC channel belongs to, and the
+ * fields sent on are named one by one, so nothing the engine sends can point the sidecar at another project. A named
+ * connection's credentials are resolved here, only for the registry it was saved for.
+ */
 async function releaseJob(
   { releases, integrations }: Pick<HostRoutes, 'releases' | 'integrations'>,
   projectId: string,
