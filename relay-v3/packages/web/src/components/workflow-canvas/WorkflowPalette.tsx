@@ -24,6 +24,8 @@ type Kind = WorkflowDefinition['kind'];
 interface SwitcherEntry {
   readonly workflow: WorkflowDefinition;
   readonly custom: boolean;
+  /** Where it comes from, when that is worth saying: Custom, or in This Project scope Global, Override or Project only. */
+  readonly tag: string | null;
   /** Its draft differs from what is saved. */
   readonly unsaved: boolean;
   /** An enabled AI step has no model yet. */
@@ -36,6 +38,8 @@ interface WorkflowPaletteProps {
   readonly current: SwitcherEntry;
   readonly onSwitch: (slug: string) => void;
   readonly onAdd: (id: PaletteId) => void;
+  /** This Project scope: the panel's footnote says overrides are this project's alone. */
+  readonly projectScoped: boolean;
   /** Below 1024px: whether the panel is slid in, and what closes it (a switch, an added step, a drag start or Esc). */
   readonly open: boolean;
   readonly onClose: () => void;
@@ -91,7 +95,7 @@ function WorkflowSwitcher({ entries, current, onSwitch }: Pick<WorkflowPalettePr
               {ofKind.map((entry) => (
                 <DropdownMenuRadioItem key={entry.workflow.slug} value={entry.workflow.slug} className="cursor-pointer">
                   <span className="min-w-0 flex-1 truncate">{entry.workflow.title}</span>
-                  {entry.custom && <span className="text-[11px] text-muted-foreground">Custom</span>}
+                  {entry.tag !== null && <span className="text-[11px] text-muted-foreground">{entry.tag}</span>}
                   <Dots entry={entry} />
                   <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{entry.workflow.steps.length}</span>
                 </DropdownMenuRadioItem>
@@ -139,7 +143,7 @@ function StepCard({ id, disabledReason, onAdd, onDragStart }: {
   );
 }
 
-export function WorkflowPalette({ entries, current, onSwitch, onAdd, open, onClose }: WorkflowPaletteProps) {
+export function WorkflowPalette({ entries, current, onSwitch, onAdd, projectScoped, open, onClose }: WorkflowPaletteProps) {
   const cards = stepPalette(current.workflow);
   return (
     <aside
@@ -162,7 +166,7 @@ export function WorkflowPalette({ entries, current, onSwitch, onAdd, open, onClo
           </section>
         );
       })}
-      <p className="mt-auto text-[11px] text-muted-foreground">Host-wide: every project runs these.</p>
+      <p className="mt-auto text-[11px] text-muted-foreground">{projectScoped ? 'This project only: saving overrides the global workflow.' : 'Host-wide: every project runs these.'}</p>
     </aside>
   );
 }

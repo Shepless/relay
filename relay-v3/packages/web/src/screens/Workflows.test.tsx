@@ -45,7 +45,7 @@ afterEach(() => {
 });
 
 /** The screen on a socket over a fake wire, its views already shown: `calls` reads a call's inputs, `answer` answers the last one. */
-function renderWorkflows(workflows: readonly object[]) {
+function renderWorkflows(workflows: readonly object[], projectId: string | null = null) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -56,10 +56,10 @@ function renderWorkflows(workflows: readonly object[]) {
   const host = document.body.appendChild(document.createElement('div'));
   host.style.cssText = 'width:1200px;height:700px';
   root = createRoot(host);
-  act(() => root?.render(<TransportProvider socket={socket}><TooltipProvider><Workflows /></TooltipProvider></TransportProvider>));
+  act(() => root?.render(<TransportProvider socket={socket}><TooltipProvider><Workflows projectId={projectId} /></TooltipProvider></TransportProvider>));
   let rev = 0;
   const show = (name: string, value: object) => {
-    const subId = sent.find((message) => message.view?.name === name)?.subId;
+    const subId = sent.findLast((message) => message.view?.name === name)?.subId;
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name, value } })));
   };
   show('subscriptions', { subscriptions: [CLAUDE] });
@@ -72,7 +72,10 @@ function renderWorkflows(workflows: readonly object[]) {
   };
   /** The server's `workflows` view changed: what a save, reset or Replace model sends back. */
   const showWorkflows = (next: readonly object[]) => show('workflows', { workflows: next.map(row) });
-  return { calls, answer, showWorkflows };
+  /** The server's `projectWorkflows` view for the project: each row says where the workflow is defined. */
+  const showProject = (next: readonly object[]) => show('projectWorkflows', { workflows: next });
+  const views = (name: string) => sent.filter((message) => message.type === 'view.sub' && message.view?.name === name).map((message) => message.view);
+  return { calls, answer, showWorkflows, showProject, views };
 }
 
 const all = (selector: string, scope: ParentNode = document) => Array.from(scope.querySelectorAll<HTMLElement>(selector));
@@ -94,6 +97,13 @@ const switchTo = (current: string, option: string) => {
   openMenu(byLabel(`Workflow: ${current}`));
   click(byText(option));
 };
+const scoped = (workflow: object, scope: 'global' | 'project', overridden = false) => ({ workflow, scope, overridden });
+/** Feature as the host's, Research as this project's override of it, and Hotfix defined by the project alone. */
+const OVERRIDE = { ...RESEARCH, id: 'wf-research-p1' };
+const HOTFIX = { ...RESEARCH, id: 'wf-hotfix-p1', slug: 'hotfix', title: 'Hotfix', builtIn: false };
+const PROJECT_ROWS = [scoped(FEATURE, 'global'), scoped(OVERRIDE, 'project', true), scoped(HOTFIX, 'project')];
+const chooseScope = (name: 'Global' | 'This Project') => click(choice('Workflow scope', name));
+const unsaved = (workflow: string) => byLabel(`Workflow: ${workflow}`).querySelector('[aria-label="Unsaved changes"]');
 
 test('loads the host workflows into the left panel, opens one drawer per entity and switches to a Thinking palette', () => {
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
@@ -286,4 +296,87 @@ test("Lead's effort change on the workflow in view reaches the open canvas and d
     screen.showWorkflows([withEffort(next)]);
     expect([caption(), effort()]).toEqual([expect.stringContaining(next), shown]);
   }
+});
+
+test('This Project scope subscribes to projectWorkflows, keeps drafts per scope, and an override is reset to global in one click', async () => {
+  const screen = renderWorkflows([FEATURE, RESEARCH], 'p1');
+  expect(screen.views('projectWorkflows')).toEqual([]);
+  click(byLabel('Delete Test')); // a Global draft of Feature
+  expect(unsaved('Feature')).not.toBeNull();
+
+  chooseScope('This Project');
+  expect(screen.views('projectWorkflows')).toEqual([{ name: 'projectWorkflows', projectId: 'p1' }]);
+  expect(document.body.textContent).toContain('Loading workflows…'); // never the Global rows meanwhile
+  screen.showProject(PROJECT_ROWS);
+  // Inherited: the Global draft is not here, and saving is said to override.
+  expect([unsaved('Feature'), document.body.textContent?.includes('Inherited from global. Saving creates a project override.'), (byText('Save') as HTMLButtonElement).disabled]).toEqual([null, true, true]);
+  expect(all('button').filter((each) => ['Reset', 'Delete'].includes(each.textContent?.trim() ?? ''))).toEqual([]);
+  openMenu(byLabel('Workflow: Feature'));
+  expect(all('[role="menuitemradio"]').map((each) => each.textContent)).toEqual(['FeatureGlobal7', 'ResearchOverride1', 'HotfixProject only1']);
+  click(byText('ResearchOverride1'));
+
+  const banner = document.querySelector<HTMLElement>('section[aria-label="Project override"]') as HTMLElement;
+  expect(banner.textContent).toContain('Project override');
+  expect(all('button').filter((each) => ['Reset', 'Delete'].includes(each.textContent?.trim() ?? ''))).toEqual([]); // its one reset is the banner's
+  click(byText('Reset to global', banner));
+  expect(screen.calls('global.workflows.change')).toEqual([{ op: 'reset', projectId: 'p1', slug: 'research' }]);
+  await screen.answer('global.workflows.change', { ok: true });
+  screen.showProject([scoped(FEATURE, 'global'), scoped(RESEARCH, 'global'), scoped(HOTFIX, 'project')]);
+  expect(document.querySelector('section[aria-label="Project override"]')).toBeNull();
+
+  // Back in Global the draft is still there, under global:feature.
+  chooseScope('Global');
+  screen.showWorkflows([FEATURE, RESEARCH]);
+  expect(unsaved('Feature')).not.toBeNull();
+});
+
+test('in This Project scope a save, a project-only delete and Replace model all name the project, and never touch Global', async () => {
+  const screen = renderWorkflows([FEATURE, RESEARCH], 'p1');
+  click(byLabel('Delete Test'));
+  chooseScope('This Project');
+  screen.showProject(PROJECT_ROWS);
+  click(byLabel('Delete Test')); // Feature is inherited: this draft is the project's own
+  click(byText('Save'));
+  const saved = screen.calls('global.workflows.change')[0] as { op: string; projectId: string; workflow: WorkflowDefinition };
+  expect([saved.op, saved.projectId, saved.workflow.slug, saved.workflow.steps.some((step) => step.step_name === 'test')]).toEqual(['save', 'p1', 'feature', false]);
+  await screen.answer('global.workflows.change', { ok: true });
+  screen.showProject([scoped({ ...FEATURE, id: 'wf-feature-p1', steps: saved.workflow.steps }, 'project', true), scoped(OVERRIDE, 'project', true), scoped(HOTFIX, 'project')]);
+  expect(document.querySelector('section[aria-label="Project override"]')).not.toBeNull();
+  chooseScope('Global');
+  screen.showWorkflows([FEATURE, RESEARCH]);
+  expect([unsaved('Feature') !== null, all('button[aria-label="Step Test"]').length]).toEqual([true, 0]); // the Global draft is its own
+
+  // Replace model counts only the overrides (Research's and Hotfix's slots, not Feature's Opus), and names the project.
+  chooseScope('This Project');
+  screen.showProject(PROJECT_ROWS);
+  click(byText('Replace model'));
+  const models = RESEARCH.steps.filter((step) => step.models.length > 0).length;
+  expect(dialog()?.textContent).toContain(`Replaces ${models * 2} slots across 2 workflows`);
+  openMenu(document.getElementById(all('label', dialog() as HTMLElement).find((label) => label.textContent === 'To')?.getAttribute('for') ?? '') as HTMLElement);
+  click(all('[role="option"]').find((option) => option.textContent?.includes('Sonnet')) as HTMLElement);
+  click(byText('Replace', dialog() as HTMLElement));
+  expect(screen.calls('global.workflows.replaceModel')).toEqual([{ from: { runner: 'claude', model: 'opus' }, to: { runner: 'claude', model: 'sonnet' }, projectId: 'p1' }]);
+  await screen.answer('global.workflows.replaceModel', { updatedSlots: models * 2, affectedWorkflows: ['research', 'hotfix'] });
+
+  // A project-only workflow is deleted from the project, after a confirm.
+  switchTo('Feature', 'HotfixProject only1');
+  click(byText('Delete'));
+  click(byText('Delete', dialog() as HTMLElement));
+  expect(screen.calls('global.workflows.change')[1]).toEqual({ op: 'remove', projectId: 'p1', slug: 'hotfix' });
+});
+
+test('at 390px the scope switcher and the override banner wrap instead of overflowing, and without a project there is no scope to switch', () => {
+  renderWorkflows([FEATURE], null);
+  expect(all('[data-slot="button-group"][aria-label="Workflow scope"]')).toEqual([]);
+  act(() => root?.unmount());
+  document.body.innerHTML = '';
+  const screen = renderWorkflows([FEATURE, RESEARCH], 'p1');
+  (document.body.firstElementChild as HTMLElement).style.width = '390px';
+  chooseScope('This Project');
+  screen.showProject(PROJECT_ROWS);
+  switchTo('Feature', 'ResearchOverride1');
+  const header = document.querySelector('header') as HTMLElement;
+  const banner = document.querySelector('section[aria-label="Project override"]') as HTMLElement;
+  expect([header, banner].map((each) => each.classList.contains('flex-wrap'))).toEqual([true, true]);
+  expect(panel().classList.contains('invisible')).toBe(true); // the panel is off-screen below 1024px until opened
 });

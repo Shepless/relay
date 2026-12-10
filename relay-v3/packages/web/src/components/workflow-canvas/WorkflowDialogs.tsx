@@ -50,14 +50,17 @@ interface ReplaceModelDialogProps {
   readonly providers: readonly Provider[];
   /** A call is under way: Replace waits for it. */
   readonly busy: boolean;
+  /** This Project scope: `workflows` are the project's overrides, the only ones it swaps in. */
+  readonly projectScoped: boolean;
   /** The model to swap out and the slot to swap in, as `global.workflows.replaceModel` takes them. */
   readonly onReplace: (replacement: { readonly from: Model; readonly to: StepSlotConfig }) => void;
 }
 
-/** Swaps one used model for another across every workflow, saying how many slots it touches before it does. */
-export function ReplaceModelDialog({ open, onOpenChange, workflows, providers, busy, onReplace }: ReplaceModelDialogProps) {
+/** Swaps one used model for another across every workflow in scope, saying how many slots it touches before it does. */
+export function ReplaceModelDialog({ open, onOpenChange, workflows, providers, busy, projectScoped, onReplace }: ReplaceModelDialogProps) {
+  const description = projectScoped ? 'Swap one model for another in this project’s overrides.' : 'Swap one model for another in every workflow that uses it.';
   return (
-    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title="Replace model" description="Swap one model for another in every workflow that uses it.">
+    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title="Replace model" description={description}>
       {open && <ReplaceModelBody workflows={workflows} providers={providers} busy={busy} onReplace={onReplace} onCancel={() => onOpenChange(false)} />}
     </Modal>
   );

@@ -286,7 +286,7 @@ test('Replace model is a centred From → To swap that counts the slots it touch
   const docs = workflow('docs', [step('write', [{ runner: 'claude', model: 'sonnet' }]), step('check', [{ runner: 'claude', model: 'opus', effort: 'high' }])]);
   const lint = workflow('lint', [step('lint', [{ runner: 'gemini', model: 'pro' }])]); // a runner no subscription has
   const onReplace = vi.fn();
-  const dialog = (busy: boolean) => <TooltipProvider><ReplaceModelDialog open onOpenChange={() => undefined} workflows={[lint, FEATURE, docs]} providers={PROVIDERS} busy={busy} onReplace={onReplace} /></TooltipProvider>;
+  const dialog = (busy: boolean) => <TooltipProvider><ReplaceModelDialog open onOpenChange={() => undefined} workflows={[lint, FEATURE, docs]} providers={PROVIDERS} projectScoped={false} busy={busy} onReplace={onReplace} /></TooltipProvider>;
   mount(dialog(false));
   expect(modalSize()).toBe('dialog');
   expect(document.body.textContent).toContain('Replaces 2 slots across 2 workflows');

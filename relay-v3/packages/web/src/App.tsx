@@ -78,7 +78,7 @@ const PAGES: Partial<Record<RouteId, (props: PageProps) => ReactNode>> = {
   knowledge: ({ projectId }) => <Knowledge projectId={projectId} />,
   efficiency: ({ projectId }) => <Efficiency projectId={projectId} />,
   subscriptions: () => <Subscriptions />,
-  workflows: () => <Workflows />,
+  workflows: ({ projectId }) => <Workflows key={projectId ?? 'none'} projectId={projectId} />,
   agents: () => <Agents />,
   'system-settings': ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
   'project-settings': ({ projectId, onProjectRemoved }) => <ProjectSettings projectId={projectId} onRemoved={onProjectRemoved} />,
