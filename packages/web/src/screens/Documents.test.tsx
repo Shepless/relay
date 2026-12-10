@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
+import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
-import { Knowledge } from './Knowledge';
-import { ProjectSettings } from './ProjectSettings';
+import { Documents } from './Documents';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -14,8 +13,9 @@ type Sent = { readonly type: string; readonly callId?: number; readonly call?: {
 
 const roots: Root[] = [];
 
-/** `page` on a socket over a fake wire: `calls` reads calls' inputs, `answer` answers the last call of a name. */
-function renderKnowledge(page: (socket: RelaySocket) => ReactNode = () => <Knowledge projectId="p-a" />) {
+/** Documents on a socket over a fake wire, at `hash`: `calls` reads calls' inputs, `answer` answers the last call of a name. */
+function renderDocuments(hash = '#/p/p-a/documents') {
+  window.location.hash = hash;
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -25,7 +25,7 @@ function renderKnowledge(page: (socket: RelaySocket) => ReactNode = () => <Knowl
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider>{page(socket)}</TooltipProvider></TransportProvider>));
+  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><Documents projectId="p-a" /></TooltipProvider></TransportProvider>));
   const calls = (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input);
   const answer = async (name: string, output: object) => {
     const call = sent.findLast((message) => message.call?.name === name);
@@ -59,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
+  window.location.hash = '';
   vi.unstubAllGlobals();
 });
 
@@ -69,7 +70,15 @@ const button = (text: string) => {
   return found;
 };
 const click = (text: string) => act(() => button(text).click());
-const tabs = () => Array.from(document.querySelectorAll('[role="radio"]')).map((each) => each.textContent);
+const tabs = () => Array.from(document.querySelectorAll('[role="radiogroup"][aria-label="Documents"] [role="radio"]')).map((each) => `${each.textContent}${each.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
+const names = () => Array.from(document.querySelectorAll('[aria-label="Reports, designs and screenshots"] li')).map((each) => each.querySelector('.truncate')?.textContent);
+const type = (selector: string, text: string) =>
+  act(() => {
+    const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
+    if (input === null) throw new Error(`no field ${selector}`);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set?.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
 
 const PACKS = {
   packs: [
@@ -82,61 +91,45 @@ const PACKS = {
 const PROPOSALS = { proposals: [{ id: 'k1', pack: 'db', summary: 'Database rules', at: 1_796_637_600_000 }, { id: 'k2', pack: 'arch', summary: 'Spam', at: 1_796_637_600_000 }] };
 const DONE = { ok: true };
 
-test('shows the tabs and the packs with their standing, rendering the chosen pack file as Markdown', async () => {
-  const screen = renderKnowledge();
-  await screen.answer('knowledge.proposals', PROPOSALS);
-  expect(tabs()).toEqual(['Packs', 'Proposals 2', 'Reports & Designs']);
-  await screen.answer('knowledge.list', PACKS);
-  const badge = (title: string) => button(title).querySelector('[data-slot="badge"]');
-  expect([badge('Architecture')?.textContent, badge('UI kit')?.textContent]).toEqual(['Fresh', 'Stale']);
-  // A pack with content but no commit is calmly unverified, one whose verified commit is gone is orphaned: neither is missing.
-  expect(badge('New pack')?.textContent).toBe('Unverified');
-  expect(badge('New pack')?.className).toContain('bg-secondary');
-  expect(badge('Old pack')?.textContent).toBe('Orphaned');
-  expect(badge('Old pack')?.className).toContain('text-warning');
-  expect(screen.calls('knowledge.read')).toEqual([{ pack: 'arch', file: 'pack.md' }]);
-  click('notes.md');
-  expect(screen.calls('knowledge.read').at(-1)).toEqual({ pack: 'arch', file: 'notes.md' });
-  await screen.answer('knowledge.read', { pack: 'arch', text: '# Layers\n\nOne **direction**', links: [] });
-  expect(document.querySelector('h1')?.textContent).toBe('Layers');
-  expect(document.querySelector('strong')?.textContent).toBe('direction');
-});
-
-test('accepting a proposal resolves it and reads the packs again; dismissing one does not', async () => {
-  const screen = renderKnowledge();
-  await screen.answer('knowledge.list', PACKS);
-  await screen.answer('knowledge.proposals', PROPOSALS);
-  click('Proposals');
-  expect(document.body.textContent).toContain('Database rules');
-
-  click('Accept');
-  expect(screen.calls('knowledge.resolveProposal')).toEqual([{ id: 'k1', accept: true }]);
-  await screen.answer('knowledge.resolveProposal', DONE);
-  expect(screen.calls('knowledge.list')).toHaveLength(2);
-  await screen.answer('knowledge.proposals', { proposals: [PROPOSALS.proposals[1]] });
-  expect(button('Accept').disabled).toBe(true); // still busy until every reload is shown: never resolved twice
-  await screen.answer('knowledge.list', { packs: [...PACKS.packs, { pack: 'db', title: 'Database', standing: 'fresh', files: ['pack.md'] }] });
-  expect(tabs()[1]).toBe('Proposals 1');
-  expect(button('Accept').disabled).toBe(false);
-
-  click('Dismiss');
-  expect(screen.calls('knowledge.resolveProposal').at(-1)).toEqual({ id: 'k2', accept: false });
-  await screen.answer('knowledge.resolveProposal', DONE);
-  await screen.answer('knowledge.proposals', { proposals: [] });
-  expect(screen.calls('knowledge.list')).toHaveLength(2);
-  expect(document.body.textContent).toContain('No proposals are waiting.');
-
-  click('Packs');
-  expect(button('Database').textContent).toContain('Fresh'); // the accepted proposal's pack is listed
-});
-
-test('lists reports, designs and screenshots newest first; a report opens as Markdown, a design only in the sandboxed frame and a screenshot as an image', async () => {
-  renderKnowledge();
-  click('Reports & Designs');
+test('the tab lives in the URL: Files by default (and for an unknown tab), a click pushes the tab, a link opens it', async () => {
+  const screen = renderDocuments();
   await settle();
-  const listed = Array.from(document.querySelectorAll('[aria-label="Reports, designs and screenshots"] li')).map((each) => each.querySelector('.truncate')?.textContent);
-  expect(listed).toEqual(['home.png', 'new.md', 'home.html', 'old.md']); // folders are left out
+  expect(tabs()).toEqual(['Files*', 'Knowledge packs', 'House rules']);
+  expect(screen.calls('knowledge.list')).toEqual([]);
+
+  click('Knowledge packs');
+  expect(window.location.hash).toBe('#/p/p-a/documents?tab=packs');
+  expect(tabs()).toEqual(['Files', 'Knowledge packs*', 'House rules']);
+  expect(screen.calls('knowledge.list')).toHaveLength(1);
+
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  renderDocuments('#/p/p-a/documents?tab=rules');
+  await settle();
+  expect(tabs()).toEqual(['Files', 'Knowledge packs', 'House rules*']);
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  renderDocuments('#/p/p-a/documents?tab=nope');
+  await settle();
+  expect(tabs()[0]).toBe('Files*');
+});
+
+test('Files lists reports, designs and screenshots newest first, narrows by name and kind, and opens each in the viewer', async () => {
+  renderDocuments();
+  await settle();
+  expect(names()).toEqual(['home.png', 'new.md', 'home.html', 'old.md']); // folders are left out
   expect(document.querySelector('[aria-label="Reports, designs and screenshots"] li')?.textContent).toContain('Screenshot');
+
+  type('input[aria-label="Search files"]', 'HOME');
+  expect(names()).toEqual(['home.png', 'home.html']);
+  click('Designs');
+  expect(names()).toEqual(['home.html']);
+  type('input[aria-label="Search files"]', 'zzz');
+  expect(document.body.textContent).toContain('No files match.');
+  type('input[aria-label="Search files"]', '');
+  click('Reports');
+  expect(names()).toEqual(['new.md', 'old.md']);
+  click('All');
 
   click('new.md');
   await settle();
@@ -161,18 +154,64 @@ test('lists reports, designs and screenshots newest first; a report opens as Mar
   expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/api/file/p-a@records/qa/home.png');
 });
 
-test('Knowledge and Project Settings say when the project was imported from v2, and say nothing when it never was', async () => {
-  const importedFromV2At = 1_796_637_600_000;
-  const said = `Imported from v2 on ${new Date(importedFromV2At).toLocaleDateString()}`;
-  for (const page of [() => <Knowledge projectId="p-a" />, () => <ProjectSettings projectId="p-a" onRemoved={() => undefined} />]) {
-    const imported = renderKnowledge(page);
-    await imported.answer('roadmap.rules', { content: '', importedFromV2At });
-    expect(document.body.textContent).toContain(said);
-    act(() => roots.splice(0).forEach((root) => root.unmount()));
-    document.body.innerHTML = '';
+test('Knowledge packs show their standing and render the chosen pack file as Markdown', async () => {
+  const screen = renderDocuments('#/p/p-a/documents?tab=packs');
+  await screen.answer('knowledge.proposals', { proposals: [] });
+  await screen.answer('knowledge.list', PACKS);
+  expect(document.querySelector('[aria-label="Pending proposals"]')).toBeNull(); // nothing waits: no banner
+  const badge = (title: string) => button(title).querySelector('[data-slot="badge"]');
+  expect([badge('Architecture')?.textContent, badge('UI kit')?.textContent]).toEqual(['Fresh', 'Stale']);
+  // A pack with content but no commit is calmly unverified, one whose verified commit is gone is orphaned: neither is missing.
+  expect(badge('New pack')?.textContent).toBe('Unverified');
+  expect(badge('New pack')?.className).toContain('bg-secondary');
+  expect(badge('Old pack')?.textContent).toBe('Orphaned');
+  expect(badge('Old pack')?.className).toContain('text-warning');
+  expect(screen.calls('knowledge.read')).toEqual([{ pack: 'arch', file: 'pack.md' }]);
+  click('notes.md');
+  expect(screen.calls('knowledge.read').at(-1)).toEqual({ pack: 'arch', file: 'notes.md' });
+  await screen.answer('knowledge.read', { pack: 'arch', text: '# Layers\n\nOne **direction**', links: [] });
+  expect(document.querySelector('h1')?.textContent).toBe('Layers');
+  expect(document.querySelector('strong')?.textContent).toBe('direction');
+});
 
-    const fresh = renderKnowledge(page);
-    await fresh.answer('roadmap.rules', { content: '', importedFromV2At: null });
-    expect(document.body.textContent).not.toContain('Imported from v2');
-  }
+test('the proposals banner accepts (reading the packs again) or dismisses, and goes once none wait', async () => {
+  const screen = renderDocuments('#/p/p-a/documents?tab=packs');
+  await screen.answer('knowledge.list', PACKS);
+  await screen.answer('knowledge.proposals', PROPOSALS);
+  expect(document.querySelector('[aria-label="Pending proposals"]')?.textContent).toContain('Database rules');
+
+  click('Accept');
+  expect(screen.calls('knowledge.resolveProposal')).toEqual([{ id: 'k1', accept: true }]);
+  await screen.answer('knowledge.resolveProposal', DONE);
+  expect(screen.calls('knowledge.list')).toHaveLength(2);
+  await screen.answer('knowledge.proposals', { proposals: [PROPOSALS.proposals[1]] });
+  expect(button('Accept').disabled).toBe(true); // still busy until every reload is shown: never resolved twice
+  await screen.answer('knowledge.list', { packs: [...PACKS.packs, { pack: 'db', title: 'Database', standing: 'fresh', files: ['pack.md'] }] });
+  expect(button('Accept').disabled).toBe(false);
+  expect(button('Database').textContent).toContain('Fresh'); // the accepted proposal's pack is listed
+
+  click('Dismiss');
+  expect(screen.calls('knowledge.resolveProposal').at(-1)).toEqual({ id: 'k2', accept: false });
+  await screen.answer('knowledge.resolveProposal', DONE);
+  await screen.answer('knowledge.proposals', { proposals: [] });
+  expect(screen.calls('knowledge.list')).toHaveLength(2);
+  expect(document.querySelector('[aria-label="Pending proposals"]')).toBeNull();
+});
+
+test('House rules load, save only once changed, and say when the project was imported from v2', async () => {
+  const importedFromV2At = 1_796_637_600_000;
+  const screen = renderDocuments('#/p/p-a/documents?tab=rules');
+  await screen.answer('roadmap.rules', { content: 'Be kind', importedFromV2At });
+  const field = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="House rules"]');
+  expect(field()?.value).toBe('Be kind');
+  expect(document.body.textContent).toContain(`Imported from v2 on ${new Date(importedFromV2At).toLocaleDateString()}`);
+  expect(button('Save').disabled).toBe(true);
+
+  type('textarea[aria-label="House rules"]', 'Be kinder');
+  click('Save');
+  expect(screen.calls('roadmap.rules').at(-1)).toEqual({ op: 'set', content: 'Be kinder' });
+  await screen.answer('roadmap.rules', { content: 'Be kinder', importedFromV2At: null });
+  expect(field()?.value).toBe('Be kinder');
+  expect(button('Save').disabled).toBe(true);
+  expect(document.body.textContent).not.toContain('Imported from v2');
 });

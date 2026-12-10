@@ -25,7 +25,7 @@ const Agents = lazy(() => import('./screens/Agents').then((module) => ({ default
 const Workflows = lazy(() => import('./screens/Workflows').then((module) => ({ default: module.Workflows })));
 const SystemSettings = lazy(() => import('./screens/SystemSettings').then((module) => ({ default: module.SystemSettings })));
 const ProjectSettings = lazy(() => import('./screens/ProjectSettings').then((module) => ({ default: module.ProjectSettings })));
-const Knowledge = lazy(() => import('./screens/Knowledge').then((module) => ({ default: module.Knowledge })));
+const Documents = lazy(() => import('./screens/Documents').then((module) => ({ default: module.Documents })));
 const Triggers = lazy(() => import('./screens/Triggers').then((module) => ({ default: module.Triggers })));
 const Efficiency = lazy(() => import('./screens/Efficiency').then((module) => ({ default: module.Efficiency })));
 
@@ -190,7 +190,7 @@ const PROJECT_PAGES: Record<ProjectScreen, (props: ProjectPageProps) => ReactNod
   releases: ({ projectId }) => <Releases projectId={projectId} />,
   preview: ({ projectId }) => <Preview projectId={projectId} />,
   triggers: ({ projectId }) => <Triggers projectId={projectId} />,
-  documents: ({ projectId }) => <Knowledge projectId={projectId} />,
+  documents: ({ projectId }) => <Documents projectId={projectId} />,
   efficiency: ({ projectId }) => <Efficiency projectId={projectId} />,
   settings: ({ projectId }) => <ProjectSettings projectId={projectId} onRemoved={() => navigate(homeHref(), { replace: true })} />,
 };

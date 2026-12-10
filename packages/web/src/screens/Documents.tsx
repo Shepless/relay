@@ -1,35 +1,46 @@
-import type { RpcOutput } from '@relay-v3/contract';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { RecordKind, RpcOutput } from '@relay-v3/contract';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChatMarkdown } from '../components/ChatMarkdown';
 import { listRecords, OpenedRecord, RECORD_KIND_STYLE, type RecordFile } from '../components/records';
+import { Failure, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
+import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
-import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { cn } from '../ui/cn';
+import { Input } from '../ui/input';
+import { Textarea } from '../ui/textarea';
+
+const TABS = [
+  { value: 'files', label: 'Files' },
+  { value: 'packs', label: 'Knowledge packs' },
+  { value: 'rules', label: 'House rules' },
+] as const;
+type Tab = (typeof TABS)[number]['value'];
+
+const isTab = (value: string | null): value is Tab => TABS.some((tab) => tab.value === value);
 
 /**
- * Knowledge & Records (`#/knowledge`): the project's knowledge packs, the proposals waiting on the owner, and the
- * reports, designs and Visual QA screenshots agents kept, newest first. A design only ever runs inside the file viewer's sandboxed frame.
+ * Documents (`#/p/<id>/documents?tab=files|packs|rules`): the reports, designs and Visual QA screenshots agents kept,
+ * the project's knowledge packs with the proposals waiting on the owner, and its house rules. The tab lives in the
+ * URL, so Back, Forward and bookmarks restore it. A design only ever runs inside the file viewer's sandboxed frame.
  */
-export function Knowledge({ projectId }: { readonly projectId: string | null }) {
-  if (projectId === null) {
-    return (
-      <div className="p-4 md:p-8">
-        <Card>
-          <CardHeader>
-            <CardTitle>Knowledge</CardTitle>
-            <CardDescription>Choose a project in the sidebar to see its knowledge and records.</CardDescription>
-          </CardHeader>
-        </Card>
+export function Documents({ projectId }: { readonly projectId: string }) {
+  const requested = useLocation().params.get('tab');
+  const tab = isTab(requested) ? requested : 'files';
+  return (
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2">
+        <ButtonGroup label="Documents" size="lg" options={TABS} value={tab} onChange={(next) => navigate(projectHref(projectId, 'documents', { tab: next }))} className="[&>button]:cursor-pointer" />
       </div>
-    );
-  }
-  return <ProjectKnowledge key={projectId} projectId={projectId} />;
+      {tab === 'files' && <Files key={projectId} projectId={projectId} />}
+      {tab === 'packs' && <KnowledgePacks key={projectId} projectId={projectId} />}
+      {tab === 'rules' && <HouseRules key={projectId} projectId={projectId} />}
+    </div>
+  );
 }
 
-type Tab = 'packs' | 'proposals' | 'records';
 type Pack = RpcOutput<'knowledge.list'>['packs'][number];
 type Proposal = RpcOutput<'knowledge.proposals'>['proposals'][number];
 type Loaded<T> = { readonly status: 'loading' } | { readonly status: 'ready'; readonly value: T } | { readonly status: 'failed'; readonly error: string };
@@ -66,16 +77,13 @@ function useLoaded<T>(load: () => Promise<T>) {
   return [state, reload] as const;
 }
 
-function ProjectKnowledge({ projectId }: { readonly projectId: string }) {
+/** The packs, with a banner above them while proposals wait on the owner. */
+function KnowledgePacks({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
-  const [tab, setTab] = useState<Tab>('packs');
   const [packs, reloadPacks] = useLoaded(useCallback(() => socket.call('knowledge.list', {}, projectId).then((out) => out.packs), [socket, projectId]));
   const [proposals, reloadProposals] = useLoaded(useCallback(() => socket.call('knowledge.proposals', {}, projectId).then((out) => out.proposals), [socket, projectId]));
-  const [rules] = useLoaded(useCallback(() => socket.call('roadmap.rules', { op: 'get' }, projectId), [socket, projectId]));
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** When the project was imported from v2, if it was; a failed read leaves it out, as it adds nothing to act on. */
-  const importedAt = rules.status === 'ready' ? (rules.value.importedFromV2At ?? null) : null;
 
   const live = useRef(true);
   useEffect(() => {
@@ -99,25 +107,11 @@ function ProjectKnowledge({ projectId }: { readonly projectId: string }) {
     }
   };
 
-  const waiting = proposals.status === 'ready' ? proposals.value.length : 0;
-  const tabs = [
-    { value: 'packs' as const, label: 'Packs' },
-    { value: 'proposals' as const, label: waiting > 0 ? `Proposals ${waiting}` : 'Proposals' },
-    { value: 'records' as const, label: 'Reports & Designs' },
-  ];
+  const waiting = proposals.status === 'ready' ? proposals.value : [];
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2">
-        <ButtonGroup label="Knowledge" size="lg" options={tabs} value={tab} onChange={setTab} className="[&>button]:cursor-pointer" />
-        {importedAt !== null && <span className="text-xs text-muted-foreground">Imported from v2 on {new Date(importedAt).toLocaleDateString()}</span>}
-      </div>
-      {tab === 'packs' && <Loads state={packs} what="packs">{(list) => <Packs projectId={projectId} packs={list} />}</Loads>}
-      {tab === 'proposals' && (
-        <Loads state={proposals} what="proposals">
-          {(list) => <Proposals proposals={list} busy={busy} error={error} onResolve={(id, accept) => void resolve(id, accept)} />}
-        </Loads>
-      )}
-      {tab === 'records' && <Records projectId={projectId} />}
+    <div className="flex min-h-0 flex-1 flex-col">
+      {(waiting.length > 0 || error !== null) && <Proposals proposals={waiting} busy={busy} error={error} onResolve={(id, accept) => void resolve(id, accept)} />}
+      <Loads state={packs} what="packs">{(list) => <Packs projectId={projectId} packs={list} />}</Loads>
     </div>
   );
 }
@@ -205,41 +199,52 @@ function PackFile({ projectId, pack, file }: { readonly projectId: string; reado
 
 const dateOf = (at: string | number): string => new Date(at).toLocaleString();
 
+/** The owner's pending proposals, a banner above the packs; absent when none wait. */
 function Proposals({ proposals, busy, error, onResolve }: { readonly proposals: readonly Proposal[]; readonly busy: string | null; readonly error: string | null; readonly onResolve: (id: string, accept: boolean) => void }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+    <section aria-label="Pending proposals" className="shrink-0 border-b bg-primary/8">
+      <h2 className="px-4 pt-3 text-sm font-semibold">Pending proposals <Badge variant="highlight">{proposals.length}</Badge></h2>
       {error !== null && <Said alert>{error}</Said>}
-      {proposals.length === 0 ? (
-        <Said>No proposals are waiting.</Said>
-      ) : (
-        <ul aria-label="Proposals" className="flex flex-col divide-y">
-          {proposals.map((proposal) => (
-            <li key={proposal.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <span className="flex min-w-0 items-center gap-2">
-                  <Badge variant="highlight">{proposal.pack}</Badge>
-                  <span className="text-xs text-muted-foreground">{dateOf(proposal.at)}</span>
-                </span>
-                <span className="text-sm break-words">{proposal.summary}</span>
-              </div>
-              <div className="flex shrink-0 gap-2">
-                <Button size="sm" disabled={busy !== null} onClick={() => onResolve(proposal.id, true)} className="cursor-pointer">
-                  Accept
-                </Button>
-                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => onResolve(proposal.id, false)} className="cursor-pointer">
-                  Dismiss
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+      <ul className="flex max-h-60 flex-col divide-y overflow-auto">
+        {proposals.map((proposal) => (
+          <li key={proposal.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="flex min-w-0 items-center gap-2">
+                <Badge variant="highlight">{proposal.pack}</Badge>
+                <span className="text-xs text-muted-foreground">{dateOf(proposal.at)}</span>
+              </span>
+              <span className="text-sm break-words">{proposal.summary}</span>
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <Button size="sm" disabled={busy !== null} onClick={() => onResolve(proposal.id, true)} className="cursor-pointer">
+                Accept
+              </Button>
+              <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => onResolve(proposal.id, false)} className="cursor-pointer">
+                Dismiss
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
-function Records({ projectId }: { readonly projectId: string }) {
+type KindFilter = 'all' | RecordKind;
+const KIND_FILTERS: readonly { readonly value: KindFilter; readonly label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'report', label: 'Reports' },
+  { value: 'design', label: 'Designs' },
+  { value: 'screenshot', label: 'Screenshots' },
+];
+
+/** The name a record is listed by: its path without the folder. */
+const nameOf = (record: RecordFile): string => record.path.slice(record.path.indexOf('/') + 1);
+
+function Files({ projectId }: { readonly projectId: string }) {
   const [records] = useLoaded(useCallback(() => listRecords(projectId), [projectId]));
+  const [query, setQuery] = useState('');
+  const [kind, setKind] = useState<KindFilter>('all');
   /** The record last clicked, and which click it was: clicking it again reads its type again. */
   const [opened, setOpened] = useState<{ readonly record: RecordFile; readonly attempt: number } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -247,35 +252,68 @@ function Records({ projectId }: { readonly projectId: string }) {
     setFailed(null);
     setOpened((last) => ({ record, attempt: (last?.attempt ?? 0) + 1 }));
   };
-  const close = () => setOpened(null);
+  const needle = query.trim().toLowerCase();
+  const shown = useMemo(
+    () => (records.status === 'ready' ? records.value.filter((record) => (kind === 'all' || record.kind === kind) && nameOf(record).toLowerCase().includes(needle)) : []),
+    [records, kind, needle],
+  );
   return (
-    <Loads state={records} what="records">
+    <Loads state={records} what="files">
       {(list) =>
         list.length === 0 ? (
           <Said>No reports, designs or screenshots have been kept yet.</Said>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2">
+            <div className="flex flex-wrap items-center gap-2 px-1 pb-2">
+              <Input aria-label="Search files" type="search" placeholder="Search files by name" value={query} onChange={(event) => setQuery(event.currentTarget.value)} className="max-w-xs flex-1" />
+              <ButtonGroup label="Kind" options={KIND_FILTERS} value={kind} onChange={setKind} className="[&>button]:cursor-pointer" />
+            </div>
             {failed !== null && <Said alert>{failed}</Said>}
-            <ul aria-label="Reports, designs and screenshots" className="flex flex-col gap-0.5">
-              {list.map((record) => (
-                <li key={record.path}>
-                  <Choice chosen={false} onClick={() => open(record)}>
-                    <span className="flex min-w-0 items-center gap-2">
-                      {RECORD_KIND_STYLE[record.kind].icon}
-                      <span className="min-w-0 truncate">{record.path.slice(record.path.indexOf('/') + 1)}</span>
-                    </span>
-                    <span className="flex shrink-0 items-center gap-2">
-                      <span className="hidden text-xs text-muted-foreground sm:inline">{dateOf(record.mtimeMs)}</span>
-                      <Badge variant="secondary">{RECORD_KIND_STYLE[record.kind].label}</Badge>
-                    </span>
-                  </Choice>
-                </li>
-              ))}
-            </ul>
-            {opened !== null && <OpenedRecord key={opened.attempt} record={opened.record} onClose={close} onFail={setFailed} />}
+            {shown.length === 0 ? (
+              <Said>No files match.</Said>
+            ) : (
+              <ul aria-label="Reports, designs and screenshots" className="flex flex-col gap-0.5">
+                {shown.map((record) => (
+                  <li key={record.path}>
+                    <Choice chosen={false} onClick={() => open(record)}>
+                      <span className="flex min-w-0 items-center gap-2">
+                        {RECORD_KIND_STYLE[record.kind].icon}
+                        <span className="min-w-0 truncate">{nameOf(record)}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
+                        <span className="hidden text-xs text-muted-foreground sm:inline">{dateOf(record.mtimeMs)}</span>
+                        <Badge variant="secondary">{RECORD_KIND_STYLE[record.kind].label}</Badge>
+                      </span>
+                    </Choice>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {opened !== null && <OpenedRecord key={opened.attempt} record={opened.record} onClose={() => setOpened(null)} onFail={setFailed} />}
           </div>
         )
       }
     </Loads>
+  );
+}
+
+/** The project's house rules, read and saved through `roadmap.rules`; a project imported from v2 says when. */
+function HouseRules({ projectId }: { readonly projectId: string }) {
+  const socket = useTransport();
+  const rules = useRemote(() => socket.call('roadmap.rules', { op: 'get' }, projectId));
+  const [content, setContent] = useDraft(rules.value?.content ?? '');
+  const importedAt = rules.value?.importedFromV2At ?? null;
+  return (
+    <div className="mx-auto w-full max-w-3xl overflow-auto px-3 py-4 md:p-6">
+      <Panel title="House rules" aside={<Saving dirty={rules.value !== null && content !== rules.value.content} busy={rules.busy} onSave={() => void rules.run(() => socket.call('roadmap.rules', { op: 'set', content }, projectId))} />}>
+        <div className="border-t px-3.5 py-3 sm:px-5">
+          {rules.value === null ? waiting(rules) : (
+            <Textarea aria-label="House rules" rows={14} className="field-sizing-fixed resize-y font-mono text-xs md:text-xs" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
+          )}
+          {importedAt !== null && <p className="pt-2 text-xs text-muted-foreground">Imported from v2 on {new Date(importedAt).toLocaleDateString()}</p>}
+        </div>
+        <Failure text={rules.error} />
+      </Panel>
+    </div>
   );
 }
