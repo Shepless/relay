@@ -27,6 +27,8 @@ export interface UpdaterOptions {
   /** Its `X-Updater-Token` (`RELAY_UPDATER_TOKEN`); empty when Relay runs without the sidecar. */
   readonly token: string;
   readonly now: () => number;
+  /** How long a status answer is reused (ms); defaults to 10 s. */
+  readonly statusTtlMs?: number;
 }
 
 /** A registry credential, sent to the sidecar for one request and never kept here. */
@@ -58,8 +60,8 @@ const statusKeyOf = (source?: UpdateSource): string =>
   source === undefined ? '' : createHash('sha256').update(`${source.registry}\0${source.auth.username}\0${source.auth.password}`).digest('hex');
 
 /**
- * The `relay-updater` sidecar, asked over HTTP. Its status is read at most once per 10 s per credential, however many
- * ask; concurrent askers with the same credential share one request.
+ * The `relay-updater` sidecar, asked over HTTP. Its status is read at most once per `statusTtlMs` (default 10 s) per
+ * credential, however many ask; concurrent askers with the same credential share one request.
  */
 export class UpdaterClient {
   private readonly baseUrl: string;
@@ -67,9 +69,11 @@ export class UpdaterClient {
   private readonly pending = new Map<string, Promise<UpdaterStatus | null>>();
   /** Bumped by `invalidateStatusCache`, so a read begun before it never writes its stale answer back. */
   private generation = 0;
+  private readonly statusTtlMs: number;
 
   constructor(private readonly options: UpdaterOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+    this.statusTtlMs = options.statusTtlMs ?? STATUS_TTL_MS;
   }
 
   /**
@@ -79,7 +83,7 @@ export class UpdaterClient {
   status(source?: UpdateSource): Promise<UpdaterStatus | null> {
     const key = statusKeyOf(source);
     const hit = this.cached.get(key);
-    if (hit && this.options.now() - hit.at < STATUS_TTL_MS) return Promise.resolve(hit.value);
+    if (hit && this.options.now() - hit.at < this.statusTtlMs) return Promise.resolve(hit.value);
     const inFlight = this.pending.get(key);
     if (inFlight) return inFlight;
     const generation = this.generation;

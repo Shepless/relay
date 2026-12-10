@@ -1,16 +1,17 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type ServerLifecycle, type ServerToEngine, type SessionId, type ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcOutput, type ServerLifecycle, type ServerToEngine, type SessionId, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import { PreviewManager } from '../previews/manager';
 import { previewServices } from '../previews/served';
 import { Multiplexer } from './multiplexer';
 import type { ProjectServices } from './project-served';
+import { ServerViewService } from './server-view';
 import { workflowServices } from './workflows-served';
 
 const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
 
 /** A host whose engines are always awake: what the server sends them lands in `sent`; `held` counts live holds. */
-function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }) {
+function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }, server?: ServerViewService) {
   const clock = { now: 1_000 };
   const sent: [string, ServerToEngine][] = [];
   const holds = { held: 0 };
@@ -27,6 +28,7 @@ function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }) {
     },
     readView: (name) => (name === 'projects' ? { name, value: { projects: projects.value } } : { name, value: { workflows: workflows.value } }) as ViewPatch['view'],
     project,
+    ...(server ? { server } : {}),
     now: () => clock.now,
   });
   /** One browser tab: what it receives lands in `got`. */
@@ -323,4 +325,21 @@ test('server.lifecycle reaches every open tab, is replayed to one that connects 
   expect(left.got).toEqual([]);
   expect(joined.got).toEqual([event]);
   expect(late.got).toEqual([]);
+});
+
+test('the server view is served without an engine, and a closed tab stops its reads', async () => {
+  const timer = { stopped: false };
+  let reads = 0;
+  const server = new ServerViewService({
+    read: async () => ({ version: '3.0.0', uptimeMs: ++reads }) as RpcOutput<'global.server.status'>,
+    repeat: () => () => void (timer.stopped = true),
+  });
+  const { holds, sent, tab, settle } = host(undefined, server);
+  const a = tab();
+  a.say({ type: 'view.sub', subId: 'srv', view: { name: 'server' } });
+  await settle();
+  expect(a.got).toEqual([{ type: 'view.patch', subId: 'srv', rev: 0, view: { name: 'server', value: { version: '3.0.0', uptimeMs: 1 } } }]);
+  expect([holds.held, sent.length]).toEqual([0, 0]);
+  a.close();
+  expect(timer.stopped).toBe(true);
 });

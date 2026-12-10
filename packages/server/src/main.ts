@@ -40,6 +40,7 @@ import { EngineSupervisor } from './supervisor/supervisor';
 import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
 import type { ProjectServices } from './ws/project-served';
+import { ServerViewService } from './ws/server-view';
 import { systemViews, viewOfTable } from './ws/system-views';
 import { workflowServices } from './ws/workflows-served';
 
@@ -147,7 +148,7 @@ const cpuTimes = () => {
   const sum = (pick: (times: (typeof cores)[number]['times']) => number) => cores.reduce((total, core) => total + pick(core.times), 0);
   return { idleMs: sum((t) => t.idle), totalMs: sum((t) => t.user + t.nice + t.sys + t.idle + t.irq), cores: cores.length, load1m: loadavg()[0] ?? 0 };
 };
-const updater = new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, now: Date.now });
+const updater = new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, now: Date.now, statusTtlMs: 300_000 });
 // integration secrets are sealed with this host-local key, which backups never copy
 const integrations = new IntegrationsService(store, new SecretBox(await loadIntegrationKey(home)));
 
@@ -195,19 +196,26 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
 /** Wakes hibernated engines for due schedules and (only those that watch for it) failed previews, from the hints they last sent. */
 const triggerWake = new TriggerWake({ engines: supervisor, exists: (projectId) => store.projects.get(projectId) !== undefined, now: Date.now });
 /**
- * The `projects` view shows each engine's state, which no `global.db` write marks: it is re-read as an engine starts,
- * becomes ready and exits. These listeners are added before the supervisor's own, so the multiplexer ends what the
+ * The `projects` and `server` views show each engine's state, which no `global.db` write marks: they are re-read as an
+ * engine starts, becomes ready and exits. These listeners are added before the supervisor's own, so the multiplexer ends what the
  * engine owed its tabs before anything wakes a new one.
  */
 function watchEngine(projectId: string, child: ChildProcess): void {
-  mux.changed('projects');
+  const engineChanged = (): void => {
+    mux.changed('projects');
+    serverView.changed();
+  };
+  engineChanged();
   // host pressure is sampled only while an engine runs (or a request waits)
   pressure.setDemand(`engine:${projectId}`, true);
   child.on('exit', () => pressure.setDemand(`engine:${projectId}`, false));
   child.on('message', (message: unknown) => {
-    if ((message as { type?: unknown } | null)?.type === 'lifecycle.ready') mux.changed('projects');
+    if ((message as { type?: unknown } | null)?.type === 'lifecycle.ready') engineChanged();
   });
-  child.on('exit', () => mux.engineStopped(projectId));
+  child.on('exit', () => {
+    mux.engineStopped(projectId);
+    serverView.changed();
+  });
 }
 
 /**
@@ -284,12 +292,15 @@ const repeat = (ms: number, run: () => void): (() => void) => {
 
 /** The preview procedures, view and stream the server serves itself, for tabs and for engines' host calls alike. */
 const previewServed = previewServices(previews, repeat);
+/** The host's status, read only while a tab follows it; its update check is the updater's 5-minute cached status. */
+const serverView = new ServerViewService({ read: () => handlers['global.server.status']({}), repeat });
 const served: ProjectServices = { ...previewServed, views: { ...previewServed.views, ...workflowServices(store).views } };
 const mux = new Multiplexer({
   global: handlers,
   engines: supervisor,
   readView: systemViews(store, (projectId) => supervisor.state(projectId)),
   project: served,
+  server: serverView,
 });
 conn.onChange(({ table, entityId }) => {
   // a preview's row is keyed by its project
@@ -297,7 +308,10 @@ conn.onChange(({ table, entityId }) => {
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
   if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
   // the update connection, or the connection it names, changed: a status read with the old credentials is stale
-  if (table === 'settings' || table === 'integration_connections') updater.invalidateStatusCache();
+  if (table === 'settings' || table === 'integration_connections') {
+    updater.invalidateStatusCache();
+    serverView.changed();
+  }
   const view = viewOfTable(table);
   if (view) mux.changed(view);
 });

@@ -56,6 +56,27 @@ test('the updater status is read once per 10 s however many ask, and is null whe
   await expect(new UpdaterClient({ baseUrl: closed, token: TOKEN, now: () => 0 }).backup()).rejects.toThrow(/could not be reached/);
 });
 
+test('a custom statusTtlMs keeps the status for 5 min, and invalidateStatusCache drops it at once', async () => {
+  const { baseUrl, registry } = await sidecar();
+  const clock = { now: 0 };
+  const client = new UpdaterClient({ baseUrl, token: TOKEN, now: () => clock.now, statusTtlMs: 300_000 });
+
+  await client.status();
+  clock.now = 299_999;
+  await client.status();
+  expect(registry.asked).toBe(1);
+  client.invalidateStatusCache();
+  await client.status();
+  expect(registry.asked).toBe(2);
+  // the fresh read was kept from 299_999
+  clock.now = 599_998;
+  await client.status();
+  expect(registry.asked).toBe(2);
+  clock.now = 599_999;
+  await client.status();
+  expect(registry.asked).toBe(3);
+});
+
 test('status from an update source is read over POST and cached apart per registry and credential, and invalidateStatusCache drops all and any read in flight', async () => {
   const seen: { method: string; url: string; body: unknown }[] = [];
   let version = '1.0.0';
