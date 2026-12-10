@@ -231,7 +231,8 @@ test.runIf(process.platform === 'linux')('a browser that fails after starting ha
 });
 
 test.skipIf(!findChromiumBinary().path)('real Chromium: a broken mobile layout is found, a clean page is clean', async () => {
-  writeFileSync(join(root, 'designs', 'wide.html'), '<body style="margin:0"><div class="wide" style="width:600px;height:20px"></div>'
+  // without a viewport meta tag mobile Chromium lays the page out 980px wide (as phones do), so nothing would overflow
+  writeFileSync(join(root, 'designs', 'wide.html'), '<meta name="viewport" content="width=device-width"><body style="margin:0"><div class="wide" style="width:600px;height:20px"></div>'
     + '<div class="scroller" style="overflow-x:auto"><div style="width:2000px;height:10px"></div></div></body>');
   writeFileSync(join(root, 'designs', 'clean.html'), '<body><main style="max-width:100%"><h1>Hello</h1></main></body>');
   const before = profiles();
