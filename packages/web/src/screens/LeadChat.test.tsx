@@ -532,8 +532,10 @@ test('the chats dropdown starts a new chat and opens search, closing itself, and
   const screen = renderLeadChat();
   await openChat(screen);
   dropdownAction('Search this chat');
-  expect(document.querySelector('input[aria-label="Search messages"]')).not.toBeNull();
   expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+  // the popover hands back focus a tick after it closes: the search box keeps it
+  await act(() => new Promise((done) => setTimeout(done, 0)));
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Search messages');
   act(() => void document.querySelector('input[aria-label="Search messages"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
   expect(document.querySelector('input[aria-label="Search messages"]')).toBeNull();
   act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
@@ -1316,7 +1318,7 @@ test('Delete asks in a modal, deletes the chat and falls back to the primary Lea
   act(() => screen.root.unmount());
 });
 
-test('the Archived shelf pages: a full page says "Archived N+" and Load more reads before the oldest shown; an archived chat can be unarchived from its own menu', async () => {
+test('the Archived shelf pages: a full page says "Archived N+" and Load more reads before the oldest shown; an archived chat opened keeps its title and can be unarchived from its own menu', async () => {
   const screen = await manageChats(true, true);
   openChats();
   act(() => chatsSection()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click());
@@ -1326,6 +1328,11 @@ test('the Archived shelf pages: a full page says "Archived N+" and Load more rea
   expect(screen.callOf('chat.list')?.call?.input).toEqual({ archived: 'only', limit: 50, before: 5 });
   await screen.answer('chat.list', { chats: [], folders: [], more: false });
   expect(badge()).toBe('Archived 1');
+  // an archived chat opened from its shelf keeps its own title in the top bar
+  act(() => Array.from(chatsSection()!.querySelectorAll<HTMLButtonElement>('li > button')).find((row) => row.textContent === 'Shelved')!.click());
+  expect(document.querySelector('header h1')?.textContent).toBe('Shelved');
+  openChats();
+  act(() => chatsSection()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click());
 
   chatMenu('Shelved');
   act(() => action('Unarchive').click());

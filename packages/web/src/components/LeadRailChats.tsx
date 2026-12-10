@@ -1,6 +1,6 @@
 import type { RpcOutput, SessionId } from '@relay-v3/contract';
 import { Archive, ArchiveRestore, ChevronDown, Ellipsis, MessagesSquare, Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { Button } from '../ui/button';
@@ -124,9 +124,10 @@ function shelfState(
 }
 
 /**
- * Lead Chat's one chats dropdown, on the right of its top bar: how many chats there are, opening downward a popover with
- * New chat and Search this chat, then the chats to switch to, Active or Archived, each with a `⋯` menu to rename, archive
- * or restore, or delete it. Undo for an archive or restore is offered in the popover while it stays open; closing it
+ * Lead Chat's open chat title (ellipsized, filling the bar) and its one chats dropdown on the right of the top bar: how
+ * many chats there are, opening downward a popover with New chat and Search this chat, then the chats to switch to,
+ * Active or Archived, each with a `⋯` menu to rename, archive or restore, or delete it. It owns the title because only
+ * it reads the archived chats, so an archived chat opened from its shelf keeps its name. Undo for an archive or restore is offered in the popover while it stays open; closing it
  * lets the change stand.
  */
 export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat, onLeaveChat, onNewChat, onSearch }: LeadRailChatsProps) {
@@ -138,13 +139,16 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
   const [deleting, setDeleting] = useState<ChatSummary | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // set while closing for Search, so the popover leaves focus in the search box rather than restoring it to its trigger
+  const keepFocus = useRef(false);
   const expireUndo = useCallback(() => setUndo(null), []);
   const show = (next: boolean) => {
     setOpen(next);
     if (!next) setUndo(null);
   };
 
-  const leave = (action: () => void) => {
+  const leave = (action: () => void, focusMoves = false) => {
+    keepFocus.current = focusMoves;
     show(false);
     action();
   };
@@ -175,6 +179,7 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
   const unreadElsewhere = leadChats.some((chat) => chat.unread === true && chat.sessionId !== opened);
   return (
     <>
+      <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">{openChatTitle([...leadChats, ...(archived.chats ?? [])], opened)}</h1>
       <Popover open={open} onOpenChange={show}>
         <PopoverTrigger asChild>
           <ChatsTrigger count={known ? total : null} unread={unreadElsewhere} />
@@ -184,6 +189,10 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
           side="bottom"
           align="end"
           onEscapeKeyDown={(event) => renaming !== null && event.preventDefault()}
+          onCloseAutoFocus={(event) => {
+            if (keepFocus.current) event.preventDefault();
+            keepFocus.current = false;
+          }}
           className="flex max-h-[70vh] w-[min(18rem,calc(100vw-1.5rem))] flex-col gap-1 p-1 text-sm"
         >
           <div className="flex flex-col gap-0.5">
@@ -191,7 +200,7 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
               New chat
             </MenuAction>
             {onSearch !== null && (
-              <MenuAction icon={<Search />} hint="Ctrl/⌘ F" onSelect={() => leave(onSearch)}>
+              <MenuAction icon={<Search />} hint="Ctrl/⌘ F" onSelect={() => leave(onSearch, true)}>
                 Search this chat
               </MenuAction>
             )}
@@ -269,9 +278,9 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
   );
 }
 
-/** What the top bar calls the open chat: its title, `New chat` before one is open, else `Lead` (an archived chat is not in the active list). */
-export const openChatTitle = (leadChats: readonly ChatSummary[], opened: SessionId | null): string => {
-  const current = leadChats.find((chat) => chat.sessionId === opened);
+/** What the top bar calls the open chat, found among `chats` (active and archived): its title, `New chat` before one is open, else `Lead` (an archived chat not yet read). */
+export const openChatTitle = (chats: readonly ChatSummary[], opened: SessionId | null): string => {
+  const current = chats.find((chat) => chat.sessionId === opened);
   return current !== undefined ? titleOf(current) : opened === null ? 'New chat' : 'Lead';
 };
 

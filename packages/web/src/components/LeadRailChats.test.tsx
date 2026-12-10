@@ -82,15 +82,21 @@ test('the dropdown says how many chats there are and a dot while another is unre
   expect(popover()).toBeNull();
 });
 
-test('New chat and Search this chat sit above the chats and each closes the popover', () => {
+test('New chat and Search this chat sit above the chats and each closes the popover; only Search keeps focus from returning to the trigger', async () => {
   const { calls } = renderBar();
   const action = (label: string) => Array.from(popover()!.querySelectorAll('button')).find((each) => each.textContent?.startsWith(label))!;
+  // the popover hands focus back a tick after it closes
+  const settle = () => act(() => new Promise((done) => setTimeout(done, 0)));
   act(() => trigger().click());
   act(() => action('New chat').click());
   expect(popover()).toBeNull();
+  await settle();
+  expect(document.activeElement).toBe(trigger());
   act(() => trigger().click());
   act(() => action('Search this chat').click());
   expect(popover()).toBeNull();
+  await settle();
+  expect(document.activeElement).not.toBe(trigger());
   expect(calls).toEqual(['new', 'search']);
 });
 

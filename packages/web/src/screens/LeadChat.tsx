@@ -15,7 +15,7 @@ import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadRail } from '../components/LeadRail';
-import { LeadRailChats, openChatTitle } from '../components/LeadRailChats';
+import { LeadRailChats } from '../components/LeadRailChats';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
@@ -119,7 +119,6 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
         <ChatHeader
-          title={openChatTitle(thread.leadChats, opened)}
           chats={<LeadRailChats projectId={projectId} leadChats={thread.leadChats} known={thread.known} opened={opened} onOpenChat={thread.select} onLeaveChat={thread.leave} onNewChat={newChat} onSearch={search.open} />}
         />
         <SearchBar search={search} />
@@ -719,14 +718,12 @@ function useQueueActions(socket: RelaySocket, projectId: string, sessionId: Sess
 }
 
 interface ChatHeaderProps {
-  /** The open chat's title. */
-  readonly title: string;
-  /** The chats dropdown: switch chats, start a new one, search this one. */
+  /** The open chat's title and the chats dropdown: switch chats, start a new one, search this one. */
   readonly chats: ReactNode;
 }
 
 /** Lead Chat's bar: the connection dot, the open chat's title (ellipsized), and the chats dropdown. On a desktop it sits in the app's top bar; on a phone, in a bar of its own. */
-function ChatHeader({ title, chats }: ChatHeaderProps) {
+function ChatHeader({ chats }: ChatHeaderProps) {
   const socket = useTransport();
   const connection = useStore(socket.connection, whole);
   const online = connection === 'open';
@@ -741,7 +738,6 @@ function ChatHeader({ title, chats }: ChatHeaderProps) {
         </TooltipTrigger>
         <TooltipContent>{connectionWord}</TooltipContent>
       </Tooltip>
-      <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h1>
       {chats}
     </>
   );
