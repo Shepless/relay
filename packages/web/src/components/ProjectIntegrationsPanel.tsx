@@ -188,7 +188,7 @@ function Deployment({ projectId, bindings, deployment }: { readonly projectId: s
     <Panel title={AREAS.deployment.title} description={AREAS.deployment.purpose} aside={<DeploymentBadge removed={removed} suggested={suggested} />}>
       <div className="flex flex-col gap-3 border-t px-3.5 py-3 sm:px-5">
         {removed && <RemovedConnection />}
-        <DeployWith choices={choices} value={draft.choice} invalid={choice === undefined} onChange={choose} />
+        <DeployWith choices={choices} value={draft.choice} invalid={connections !== null && choice === undefined} onChange={choose} />
         {choice !== undefined && <ChoiceFields needs={choice.needs} registry={choice.base.registry} draft={draft} onChange={setDraft} />}
         <div className="flex flex-wrap justify-end gap-2">
           {source === 'saved' && <Button size="sm" variant="ghost" disabled={bindings.busy} onClick={reset}>Reset to detected</Button>}
@@ -356,9 +356,10 @@ function PreviewArea({ projectId, integrationKey }: { readonly projectId: string
   const socket = useTransport();
   const view = useView({ name: 'preview', projectId });
   const preview = useLastReady(view);
-  // what this screen saved, until the view says otherwise
-  const [kept, setKept] = useState<string | null>(null);
-  const saved = kept ?? preview?.recipe ?? '';
+  // what this screen saved, until the view's recipe moves on from the one it was saved over
+  const [kept, setKept] = useState<{ readonly base: string | null | undefined; readonly value: string } | null>(null);
+  const live = preview?.recipe;
+  const saved = kept !== null && kept.base === live ? kept.value : (live ?? '');
   const [recipe, setRecipe] = useDraft(saved);
   const [startNew, setStartNew] = useState(false);
   const [state, setState] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
@@ -366,7 +367,7 @@ function PreviewArea({ projectId, integrationKey }: { readonly projectId: string
     const next = recipe.trim();
     setState({ busy: true, error: null });
     socket.call('preview.saveRecipe', { recipe: next, startNew }, projectId).then(
-      () => (setKept(next), setState({ busy: false, error: null })),
+      () => (setKept({ base: live, value: next }), setState({ busy: false, error: null })),
       (failure: unknown) => setState({ busy: false, error: `Not saved: ${messageOf(failure)}` }),
     );
   };
