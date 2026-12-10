@@ -40,7 +40,7 @@ const FILES: Readonly<Record<string, { type: string; body: string }>> = {
   '/api/file/p-a/docs/notes.md': { type: 'text/markdown; charset=utf-8', body: '# Notes\n\nHello **there**' },
   '/api/file/p-a@uploads/shot%20one.png': { type: 'image/png', body: 'png' },
   '/api/file/p-a@uploads/spec%20%E2%80%94%20v2.pdf': { type: 'application/pdf', body: 'pdf' },
-  '/api/file/p-a/designs/page.html': { type: 'text/html; charset=utf-8', body: '<html><head></head><body><p>Mock-up</p></body></html>' },
+  '/api/file/p-a/designs/page.html': { type: 'text/html; charset=utf-8', body: '<html lang="en" data-tint="mock"><head><style>:root{--background:#123456}</style></head><body><p>Mock-up</p></body></html>' },
   '/api/file/p-a/page.html': { type: 'text/html; charset=utf-8', body: '<html><head></head><body><script>run()</script></body></html>' },
 };
 const requests: { url: string; method: string }[] = [];
@@ -132,7 +132,7 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
   await settle();
   const frame = dialog()?.querySelector('iframe[sandbox="allow-scripts"]');
   expect(frame?.hasAttribute('src')).toBe(false);
-  expect(frame?.getAttribute('srcdoc')).toMatch(/^<html><head><style data-relay-theme>.*<\/style><\/head><body><script>run\(\)<\/script>/);
+  expect(frame?.getAttribute('srcdoc')).toMatch(/^<html data-tint="original" data-theme="original"><head><style data-relay-theme>.*<\/style><\/head><body><script>run\(\)<\/script>/);
   act(() => page.unmount());
 
   const binary = open('binary', 'data.bin');
@@ -164,6 +164,10 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
   act(() => doc.unmount());
 });
 
+/** The document a sandboxed frame shows, parsed from its `srcdoc`. */
+const framed = (frame: HTMLIFrameElement | null | undefined): Document =>
+  new DOMParser().parseFromString(frame?.getAttribute('srcdoc') ?? '', 'text/html');
+
 test('a saved page opens under the responsive preview toolbar: the sandboxed frame itself resizes to 390 px and re-tints, and Code shows its source', async () => {
   // tokens.css keys each tint on the root; jsdom resolves these two, so a picked tint's tokens reach the page
   const tints = document.head.appendChild(document.createElement('style'));
@@ -185,6 +189,11 @@ test('a saved page opens under the responsive preview toolbar: the sandboxed fra
   await act(async () => carbon?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(frame()?.dataset['tint']).toBe('carbon');
   expect(frame()?.getAttribute('srcdoc')).toContain('--background:#0b0b0c;');
+  // inside the frame the page's own root carries the tint, so Relay's tokens outrank the mock-up's bare `:root` fallbacks
+  const inside = framed(frame());
+  expect([inside.documentElement.lang, inside.documentElement.dataset['tint'], inside.documentElement.dataset['theme']]).toEqual(['en', 'carbon', 'carbon']);
+  expect(inside.querySelector('style[data-relay-theme]')?.textContent).toMatch(/^:root\[data-tint\]\{/);
+  expect(inside.documentElement.matches(':root[data-tint]')).toBe(true);
   expect(frame()?.className).toContain('w-[390px]'); // the width stays as chosen
   expect(document.documentElement.dataset['tint']).toBe('original'); // the app's own tint is untouched
 

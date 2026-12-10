@@ -72,23 +72,24 @@ test('an interactive page runs as written in Relay theme tokens, scripts allowed
   expect(frames.map((frame) => frame.getAttribute('sandbox'))).toEqual(['allow-scripts', 'allow-scripts']);
   for (const frame of frames) {
     const page = frame.getAttribute('srcdoc') ?? '';
-    const style = /^<style data-relay-theme>(.*?)<\/style>/.exec(page)?.[1] ?? '';
+    const style = /^<html data-tint="original" data-theme="original"><style data-relay-theme>(.*?)<\/style>/.exec(page)?.[1] ?? '';
     expect(page.slice(page.indexOf('</style>') + 8)).toBe(APP); // the page itself, untouched, after the theme
-    expect(style).toContain('color-scheme:dark;');
+    expect(style).toMatch(/^:root\[data-tint\]\{color-scheme:dark;/); // outranks a page's bare `:root` fallbacks
     expect(style).toContain('--foreground:#fafafa;--card:#262626;');
     expect(style).toContain('--series-1:#000001;--series-2:#000002;--series-3:#000003;--series-4:#000004;--series-5:#000005;--series-6:#000006;--series-7:#000007;--series-8:#000008;');
     expect(style).toContain('background:var(--background);color:var(--foreground)');
   }
   act(() => root.unmount());
 
-  // A page with a head gets the theme just before its close, so the page's own styles stay in charge; a doctype stays first.
-  const headed = '<!DOCTYPE html><html><head><title>t</title></head><body>x</body></html>';
+  // A page with a head gets the theme just before its close, so the page's own styles stay in charge; a doctype stays first,
+  // and the page's root carries the tint in place of its own.
+  const headed = '<!DOCTYPE html><html lang="en" data-theme="light"><head><title>t</title></head><body>x</body></html>';
   const bare = '<!doctype html><p>x</p>';
   const again = mount();
   act(() => again.render(<><InlineHtmlPreview html={headed} /><InlineHtmlPreview html={bare} /></>));
   const [first, second] = Array.from(document.querySelectorAll('iframe'), (frame) => frame.getAttribute('srcdoc') ?? '');
-  expect(first).toMatch(/^<!DOCTYPE html><html><head><title>t<\/title><style data-relay-theme>.*<\/style><\/head><body>x<\/body><\/html>$/);
-  expect(second).toMatch(/^<!doctype html><style data-relay-theme>.*<\/style><p>x<\/p>$/);
+  expect(first).toMatch(/^<!DOCTYPE html><html data-tint="original" data-theme="original" lang="en"><head><title>t<\/title><style data-relay-theme>.*<\/style><\/head><body>x<\/body><\/html>$/);
+  expect(second).toMatch(/^<!doctype html><html data-tint="original" data-theme="original"><style data-relay-theme>.*<\/style><p>x<\/p>$/);
   act(() => again.unmount());
 });
 

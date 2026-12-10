@@ -144,17 +144,37 @@ export function readThemeTokens(tint?: Tint): ThemeTokens {
 /** The series colours present, in order. */
 export const seriesColors = (tokens: ThemeTokens): string[] => SERIES.flatMap((name) => tokens[name] ?? []);
 
-/**
- * `html` with Relay's tokens and dark defaults ahead of its own styles: before `</head>`, else after a leading doctype
- * (so the page keeps standards mode), else first. `:where()` gives every rule zero specificity, so the page's own wins.
- */
-function themedPage(html: string, tokens: ThemeTokens): string {
-  const variables = Object.entries(tokens).map(([name, value]) => `--${name}:${value};`).join('');
-  const style = `<style data-relay-theme>:where(:root){color-scheme:dark;${variables}}:where(html,body){background:var(--background);color:var(--foreground);font-family:var(--font-sans-face)}</style>`;
-  const head = html.search(/<\/head\s*>/i);
-  if (head !== -1) return html.slice(0, head) + style + html.slice(head);
+const HTML_TAG = /<html\b[^>]*>/i;
+/** The parser keeps the first of duplicate attributes, so the page's own `data-tint`/`data-theme` go before Relay's are added. */
+const TINT_ATTRIBUTE = /\s+data-(?:tint|theme)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?/gi;
+
+/** `html` whose `<html>` tag (added after a leading doctype when it has none) carries `tint` as `data-tint` and `data-theme`. */
+function withTintedRoot(html: string, tint: Tint): string {
+  const attributes = ` data-tint="${tint}" data-theme="${tint}"`;
+  const root = HTML_TAG.exec(html);
+  if (root !== null) {
+    const tag = root[0].replace(TINT_ATTRIBUTE, '');
+    return html.slice(0, root.index) + tag.slice(0, 5) + attributes + tag.slice(5) + html.slice(root.index + root[0].length);
+  }
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html)?.[0] ?? '';
-  return doctype + style + html.slice(doctype.length);
+  return `${doctype}<html${attributes}>${html.slice(doctype.length)}`;
+}
+
+/**
+ * `html` in `tint`, with Relay's tokens and dark defaults ahead of its own styles: before `</head>`, else just inside
+ * `<html>` (so a doctype keeps standards mode). The tokens sit on `:root[data-tint]` so they outrank the bare `:root`
+ * fallbacks a mock-up declares for standalone viewing (and the toolbar's tint shows), while the page's own tint-keyed
+ * rules still win by source order; the base defaults keep zero specificity through `:where()`.
+ */
+function themedPage(html: string, tokens: ThemeTokens, tint: Tint): string {
+  const variables = Object.entries(tokens).map(([name, value]) => `--${name}:${value};`).join('');
+  const style = `<style data-relay-theme>:root[data-tint]{color-scheme:dark;${variables}}:where(html,body){background:var(--background);color:var(--foreground);font-family:var(--font-sans-face)}</style>`;
+  const page = withTintedRoot(html, tint);
+  const head = page.search(/<\/head\s*>/i);
+  if (head !== -1) return page.slice(0, head) + style + page.slice(head);
+  const root = HTML_TAG.exec(page);
+  const at = root === null ? 0 : root.index + root[0].length; // never null: withTintedRoot always leaves one
+  return page.slice(0, at) + style + page.slice(at);
 }
 
 /**
@@ -175,7 +195,7 @@ export function HtmlFrame({
   readonly title: string;
   readonly className: string;
 }) {
-  const page = useMemo(() => themedPage(html, readThemeTokens(tint)), [html, tint]);
+  const page = useMemo(() => themedPage(html, readThemeTokens(tint), tint), [html, tint]);
   return (
     <div className={cn('flex justify-center bg-background', className)}>
       <iframe
