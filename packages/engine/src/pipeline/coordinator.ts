@@ -11,7 +11,7 @@ import { availabilityOf, routeHold } from './adapters';
 import { writeMove, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import type { PlaybookRunner } from './playbook-runner';
-import { repairStep, RESOLVE_CONFLICT } from './policy';
+import { REBASE_REPAIR, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
 import { WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { keepMail } from './mail';
@@ -100,6 +100,12 @@ const REBUILD_REASON = 'Nothing committed to merge: rebuild needed';
 /** Steps a repair can fix: held after their repairs ran out, a retry starts a fresh repair rather than failing the same way again. */
 const REPAIRABLE_AT = new Set(['command', 'review']);
 const REPAIR_REASON = 'Repairs ran out: a fresh repair of what failed';
+const REBASE_REPAIR_REASON = 'The rebased build failed its tests: a fresh rebase repair on the latest main';
+/** The run's latest settled dispatch: what its held merge last failed on. */
+const LAST_SETTLED_DISPATCH = `SELECT step_name AS step, failure_kind AS failureKind FROM step_dispatches
+  WHERE run_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
+/** Merge recoveries, which (as the merge itself) are never accepted without landing. */
+const MERGE_RECOVERIES: ReadonlySet<string | null> = new Set([RESOLVE_CONFLICT, REBASE_REPAIR]);
 const DONE = { ok: true } as const;
 const runnersOf = (detail: string | null): string[] => (detail === null ? [] : (JSON.parse(detail) as { runners?: string[] }).runners ?? []);
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
@@ -385,23 +391,40 @@ export class PipelineCoordinator {
       if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
       const rt = this.refreshModels(this.building(sliceId));
       const rebuild = this.rebuildFrom(rt);
-      const restartAt = rebuild ?? this.repairFrom(rt);
+      const rebaseRepair = rebuild === null ? this.rebaseRepairFrom(rt) : null;
+      const restartAt = rebuild ?? rebaseRepair ?? this.repairFrom(rt);
       // A fresh window: no retries used, and the routes tried on the steps it carries on from are tried again.
       const fresh = new Set([rt.currentStep, restartAt]);
       const triedRoutes = rt.triedRoutes.filter((tried) => !fresh.has(tried.step));
-      // A retry also grants a fresh merge-conflict resolution.
-      const counters = { ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, conflictResolutions: 0, mergeQueueSeq: rebuild === null ? rt.mergeQueueSeq : null };
+      // A retry also grants a fresh merge-conflict resolution and fresh rebase repairs (entering one directly spends the first).
+      const leavesQueue = rebuild !== null || rebaseRepair !== null;
+      const counters = {
+        ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, conflictResolutions: 0, rebaseRepairs: rebaseRepair === null ? 0 : 1,
+        mergeQueueSeq: leavesQueue ? null : rt.mergeQueueSeq,
+      };
       this.runtime.saveCounters(sliceId, counters, at);
       this.reopenRun(rt.runId, at);
-      const reason = rebuild === null ? REPAIR_REASON : REBUILD_REASON;
+      const reason = rebuild !== null ? REBUILD_REASON : rebaseRepair !== null ? REBASE_REPAIR_REASON : REPAIR_REASON;
       const restart = restartAt === null ? {} : { step: restartAt, data: { restartAt, from: rt.currentStep, reason } };
       writeMove(this.conn, { sliceId, event: 'retry', at, runId: rt.runId, hold: null, ...restart });
-      return rebuild === null ? 'active' : 'rebuilt';
+      return leavesQueue ? 'requeued' : 'active';
     });
     if (state === 'queued') return this.pump();
     // Its merge place went with the restart, so the slices behind it in the merge queue land.
-    if (state === 'rebuilt') this.options.mergeQueue.resume();
+    if (state === 'requeued') this.options.mergeQueue.resume();
     this.drive(sliceId);
+  }
+
+  /**
+   * The rebase repair a slice held as `merge_failed` restarts at when its rebased build last failed its tests (at the
+   * merge, or on the check after a recovery) or in a rebase repair: retrying the merge would only re-test the same
+   * failing build. Null when it resumes where it stands, as with a workflow that never repairs.
+   */
+  private rebaseRepairFrom(rt: SliceRuntime): string | null {
+    if (rt.hold?.code !== 'merge_failed' || rt.workflow.onFailure === 'pause_owner') return null;
+    const last = this.conn.prepare(LAST_SETTLED_DISPATCH).get(rt.runId) as { step: string; failureKind: string | null } | undefined;
+    if (!last || (last.failureKind !== 'tests_failed' && last.step !== REBASE_REPAIR)) return null;
+    return stepNamed(rt.workflow, REBASE_REPAIR, null)?.step_name ?? null;
   }
 
   /**
@@ -470,7 +493,7 @@ export class PipelineCoordinator {
       const rt = this.runtime.load(sliceId);
       if (!rt || rt.hold === null || rt.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step`);
       const current = rt.workflow.steps.find((step) => step.step_name === rt.currentStep);
-      if (current?.step_type === 'merge' || rt.currentStep === RESOLVE_CONFLICT) throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
+      if (current?.step_type === 'merge' || MERGE_RECOVERIES.has(rt.currentStep)) throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
       const at = this.now();
       const next = stepAfter(rt.workflow, rt.currentStep);
       this.runtime.saveCounters(sliceId, { ...rt, retryCount: 0, nextRetryAt: null, mergeQueueSeq: null }, at);

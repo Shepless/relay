@@ -370,12 +370,6 @@ export class RuntimeStore {
     return (this.conn.prepare(FIXED_REVIEW).get(runId) as { step: string } | undefined)?.step ?? null;
   }
 
-  /** Whether the run's conflict was just resolved, so the check now running on it is the last step before the merge. */
-  resolvedConflict(runId: string, resolveStep: string): boolean {
-    const last = this.lastSettled(runId);
-    return last?.step === resolveStep && last.outcome === 'succeeded';
-  }
-
   /** Whether the run's build was just changed by a merge recovery (a conflict resolution or a rebase repair), so its check gates the merge. */
   inMergeRecovery(runId: string): boolean {
     const last = this.lastSettled(runId);

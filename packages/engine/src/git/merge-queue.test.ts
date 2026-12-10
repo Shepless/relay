@@ -134,6 +134,22 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
   expect(conn.prepare("SELECT count(*) AS n FROM worktrees WHERE kind = 'build' AND removed_at IS NULL").get()).toEqual({ n: 0 });
 });
 
+test('a build rebased by a merge recovery its check has not confirmed is re-tested, never fast-forwarded as tested', async () => {
+  const conn = testProject();
+  const clock = testClock();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const { queue, landed, retested } = testQueue(conn, worktrees);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
+  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' } });
+  const runId = String(runtimeRow(conn, 's1').run_id);
+  // main has not moved, but the recovery's rollback ref is still there: the tree on the branch was never tested.
+  sh(repo.repo, 'update-ref', `refs/relay/pre-resolve/${runId}`, 'main');
+
+  expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+  expect(retested).toHaveLength(1);
+  expect(landed.map(({ retested: again }) => again)).toEqual([true]);
+});
+
 test('a build with no commits is refused, and a shutdown mid-merge keeps the slice its place in the queue', async () => {
   const conn = testProject();
   const clock = testClock();

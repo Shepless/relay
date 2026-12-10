@@ -363,6 +363,33 @@ describe('Work mutations run live through relay-engine', () => {
     expect(tried.filter(({ step }) => step === 'test' || step === 'repair').map(({ step }) => step)).toEqual(['repair', 'test', 'repair', 'test']);
   });
 
+  test('retrying a merge held after its rebase repairs ran out repairs the rebased build again at once; a rebase repair is never accepted', async () => {
+    const testsFailed = { outcome: 'failed', summary: 'Tests failed after rebasing onto the new main', failureKind: 'tests_failed' } as const;
+    const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], rebase_repair: ['fail', 'fail', 'hang'] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed' } });
+    expect(e.calls).toEqual(['build', 'test', 'merge', 'rebase_repair', 'rebase_repair']);
+    // What it built is there to repair (with none, a retry would rebuild it).
+    const runId = String(runtimeRow(e.conn, ids.s1).run_id);
+    e.conn.prepare(`INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
+      VALUES ('wt-1', ?, 'build', '/nowhere', 'relay/s1', 'base', 'ready', 1)`).run(runId);
+    e.conn.prepare("UPDATE step_dispatches SET worktree_id = 'wt-1', head_commit = 'c0ffee' WHERE run_id = ? AND step_name = 'build'").run(runId);
+    e.conn.prepare('UPDATE pipeline_runtime SET merge_queue_seq = 7 WHERE slice_id = ?').run(ids.s1);
+
+    // Straight into a fresh rebase repair (the first of the two a retry grants), out of the merge queue, never re-merging blind.
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'rebase_repair'));
+    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ rebase_repairs: 1, merge_queue_seq: null });
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
+    await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'accept' })).rejects.toThrow(/cannot be accepted without landing/);
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed');
+    expect(e.calls.slice(5)).toEqual(['rebase_repair', 'rebase_repair', 'test', 'merge']);
+  });
+
   test('retrying a review its runners could not run reviews again, rather than repairing code that came with no findings', async () => {
     const noVerdict = { outcome: 'failed', route: { runner: 'codex', model: 'gpt-5' }, summary: 'The reviewer gave no verdict', failureKind: 'no_verdict' } as const;
     const e = await engine(project({ s1: 'reviewing' }), { review: [noVerdict] });

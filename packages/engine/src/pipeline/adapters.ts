@@ -26,11 +26,11 @@ import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import type { UnifiedHold } from './fsm';
-import { REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
+import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { checkCommand, insertCheckRun, type CheckResult } from './project-check';
 import { runCommand, type CommandResult } from './run-command';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
-import { clearResolution, finishResolution, pendingResolution, prepareResolution, rollbackResolution } from './resolve-conflict';
+import { clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { RuntimeStore, type SliceRuntime } from './runtime';
 import { checkRepairScope, pathsIn } from './scope-guard';
 
@@ -301,18 +301,25 @@ function recordCheck({ conn, blobs, now }: Pick<LiveDeps, 'conn' | 'blobs' | 'no
   });
 }
 
-/** The `command` step: the project check in the slice's build worktree; with none to check in, the check did not run. */
+/**
+ * The `command` step: the project check in the slice's build worktree; with none to check in, the check did not run. On a
+ * build a merge recovery just changed (a resolved conflict or a rebase repair), a pass confirms the recovery; failing
+ * tests keep the rebased build for its rebase repair to fix; a check that could not run or ran out of time rolls it back.
+ */
 function checkStep(deps: LiveDeps): StepAdapter {
   return {
     async run({ sliceId, runId, dispatchId, step, signal, heartbeat }) {
       const build = deps.worktrees.buildFor(runId);
       if (!build) return failed(`Run ${runId} has no build worktree to check`, undefined, 'did_not_run');
       const ran = await runCheck(deps, build.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree: build });
-      if (!new RuntimeStore(deps.conn).resolvedConflict(runId, RESOLVE_CONFLICT) || !(await pendingResolution(deps.worktrees, runId))) return ran.passed ? { outcome: 'succeeded', summary: ran.summary } : failed(ran.summary, undefined, ran.failureKind);
-      // The check on a resolved merge conflict: a pass confirms the resolution; any failure rolls it back and holds the merge.
-      if (ran.passed) return (await clearResolution(deps.worktrees, runId), { outcome: 'succeeded', summary: ran.summary });
+      const recovered = new RuntimeStore(deps.conn).inMergeRecovery(runId) && await pendingResolution(deps.worktrees, runId);
+      if (ran.passed) {
+        if (recovered) await clearResolution(deps.worktrees, runId);
+        return { outcome: 'succeeded', summary: ran.summary };
+      }
+      if (!recovered || ran.failureKind === 'tests_failed') return failed(ran.summary, undefined, ran.failureKind);
       await rollbackResolution(deps.worktrees, build);
-      return failed(`The check failed on the resolved merge conflict, which was rolled back: ${ran.summary}`, undefined, 'merge_conflict');
+      return failed(`The check could not finish on the rebased build, which was rolled back: ${ran.summary}`, undefined, ran.failureKind);
     },
   };
 }
@@ -327,6 +334,7 @@ function modelStep(deps: LiveDeps): StepAdapter {
   return {
     async run(context) {
       if (context.step.step_name === RESOLVE_CONFLICT) return resolveConflict(deps, context);
+      if (context.step.step_name === REBASE_REPAIR) return rebaseRepair(deps, context);
       const routed = routeModelStep(deps, context);
       if ('outcome' in routed) return routed;
       try {
@@ -350,30 +358,67 @@ const abortKind = ({ step }: Pick<StepContext, 'step'>, kind: 'no_verdict' | 'ru
  * to its tip before the resolution and fails as `merge_conflict`, which the runner holds as `merge_failed`.
  */
 async function resolveConflict(deps: LiveDeps, context: StepContext): Promise<StepResult> {
-  const { worktrees } = deps;
-  const build = worktrees.buildFor(context.runId);
+  const build = deps.worktrees.buildFor(context.runId);
   if (!build?.branch) return failed(`Run ${context.runId} has no build worktree to resolve`, undefined, 'merge_conflict');
-  const title = (deps.conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined)?.title;
-  const message = sliceCommitMessage(title, context.sliceId);
-  let route: StepSlotConfig | undefined;
   try {
-    const prepared = await prepareResolution(worktrees, build, message, context.signal);
-    let turn: StepResult | null = null;
-    if (prepared.conflicted.length > 0) {
-      const routed = routeModelStep(deps, context);
-      if ('outcome' in routed) throw new Error(routed.summary ?? 'No model can resolve the conflict now');
-      route = routed.route;
-      turn = await withLease(deps.leases, 'agent', context.runId, ({ budget }) => runTurn(deps, context, routed, budget, prepared.conflicted), context.signal);
-      if (turn.outcome === 'failed') throw new Error(turn.summary ?? 'The Coder could not resolve the conflict');
-    }
-    const headCommit = await finishResolution(prepared.build, prepared.main, message, context.signal);
-    const how = prepared.conflicted.length > 0 ? `resolved ${prepared.conflicted.length} conflicted files` : 'replayed cleanly';
-    return { ...turn, outcome: 'succeeded', summary: `Squashed onto main at ${prepared.main.slice(0, 12)} and ${how}: ${headCommit.slice(0, 12)}`, headCommit, worktreeId: build.id };
+    return await recover(deps, context, build, prepareResolution);
   } catch (error) {
-    await rollbackResolution(worktrees, worktrees.buildFor(context.runId) ?? build).catch(() => null);
-    return failed(`Could not resolve the merge conflict (rolled back): ${reasonOf(error)}`, route, 'merge_conflict');
+    await rollbackResolution(deps.worktrees, deps.worktrees.buildFor(context.runId) ?? build).catch(() => null);
+    return failed(`Could not resolve the merge conflict (rolled back): ${reasonOf(error)}`, error instanceof RecoveryError ? error.route : undefined, 'merge_conflict');
   }
 }
+
+/**
+ * A rebase repair: the build replayed onto the latest main (kept rebased across attempts, its pre-rebase tip kept for
+ * rollback), then the Coder's repair turn there on the failing check's output, held to what the build changed
+ * (`scope-guard`), and committed. Should main have moved into a conflict meanwhile, the turn resolves it instead. A turn
+ * that fails keeps the rebased build for the next attempt; a git failure or a conflict left unresolved rolls it back.
+ */
+async function rebaseRepair(deps: LiveDeps, context: StepContext): Promise<StepResult> {
+  const build = deps.worktrees.buildFor(context.runId);
+  if (!build?.branch) return failed(`Nothing committed to merge: rebuild needed (run ${context.runId} has no build worktree to repair)`, undefined, 'empty_build');
+  try {
+    return await recover(deps, context, build, prepareRebase);
+  } catch (error) {
+    await rollbackResolution(deps.worktrees, deps.worktrees.buildFor(context.runId) ?? build).catch(() => null);
+    return failed(`Could not repair the rebased build (rolled back): ${reasonOf(error)}`, error instanceof RecoveryError ? error.route : undefined);
+  }
+}
+
+/** A recovery's failure after its Coder was routed, carrying the route it ran on. */
+class RecoveryError extends Error {
+  constructor(message: string, readonly route: StepSlotConfig) {
+    super(message);
+  }
+}
+
+/**
+ * The shared body of a merge recovery: `prepare` replays the build onto main, then the Coder's turn resolves what
+ * conflicted and the result is checked and committed; with nothing conflicted, a rebase repair's turn repairs the
+ * rebased build (`runTurn` commits it), while a resolution needs no turn. Throws why it could not recover.
+ */
+async function recover(
+  deps: LiveDeps, context: StepContext, build: Worktree,
+  prepare: (worktrees: Worktrees, build: Worktree, message: string, signal: AbortSignal) => Promise<Prepared>,
+): Promise<StepResult> {
+  const title = (deps.conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined)?.title;
+  const message = sliceCommitMessage(title, context.sliceId);
+  const prepared = await prepare(deps.worktrees, build, message, context.signal);
+  const conflicted = prepared.conflicted.length > 0 ? prepared.conflicted : undefined;
+  const repairs = context.step.step_name === REBASE_REPAIR;
+  if (!conflicted && !repairs) return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), null, 'replayed cleanly');
+  const routed = routeModelStep(deps, context);
+  if ('outcome' in routed) throw new Error(routed.summary ?? 'No model can run the recovery now');
+  const turn = await withLease(deps.leases, 'agent', context.runId, ({ budget }) => runTurn(deps, context, routed, budget, conflicted), context.signal);
+  // A repair turn that failed (its scope guard reverted it, or its runner failed) keeps the rebased build for the next attempt.
+  if (!conflicted) return turn.outcome === 'failed' ? turn : { ...turn, summary: `Rebased onto main at ${prepared.main.slice(0, 12)} and repaired: ${turn.summary ?? ''}`.trim() };
+  if (turn.outcome === 'failed') throw new RecoveryError(turn.summary ?? 'The Coder could not resolve the conflict', routed.route);
+  return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), turn, `resolved ${conflicted.length} conflicted files`);
+}
+
+/** A recovery's success: the build replayed onto `main` and committed at `headCommit`. */
+const recovered = (prepared: Prepared, headCommit: string, turn: StepResult | null, how: string): StepResult =>
+  ({ ...turn, outcome: 'succeeded', summary: `Squashed onto main at ${prepared.main.slice(0, 12)} and ${how}: ${headCommit.slice(0, 12)}`, headCommit, worktreeId: prepared.build.id });
 
 /** The step's route over its own slots (a review away from the builder's family), or why it cannot run now. */
 function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext): Routed | StepResult {
@@ -554,7 +599,8 @@ export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepCo
     ? `\n\nThis slice's build changed these files:\n${buildFiles.map((file) => `- ${file}`).join('\n')}\nKeep the repair to them, the paths the plan names and the paths the failure names. `
       + 'Do not edit unrelated tests to make them pass: a repair that does is reverted.'
     : '';
-  return `Repair this slice's work in this folder. ${why}${brief}${apply}${scope}${notes}${boundary}\n\n${done}`;
+  const rebased = step.step_name === REBASE_REPAIR ? 'It was replayed onto the latest main branch, where its tests now fail: fix it there. ' : '';
+  return `Repair this slice's work in this folder. ${rebased}${why}${brief}${apply}${scope}${notes}${boundary}\n\n${done}`;
 }
 
 /**

@@ -3,7 +3,7 @@
 // `ChatRunner`, `WakeScheduler`, `coordTools`) end-to-end on real temp git repositories with a fast in-memory ACP runner.
 import type { SliceId } from '@relay-v3/contract';
 import { spawn as spawnChild } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { commit, read, sh, tempRepo } from '../git/fixture';
@@ -207,6 +207,8 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
     root, repo,
     workflows: [twoFamilyFlow('docs'), twoFamilyFlow('feature', { review: { enabled: false } })],
     onTurn({ cwd, prompt }) {
+      // A rebase repair of s-poison's resolved build: drops what breaks its check.
+      if (prompt.includes('where its tests now fail')) return rmSync(join(cwd, 'poison.txt'));
       // The one conflict resolution: s-conflict's Coder leaves the markers; s-resolve's resolves them.
       if (prompt.includes('squashed and replayed onto the latest main')) {
         if (prompt.includes('Slice s-resolve')) writeIn(cwd, 'shared.txt', 'main-conflict-line\nresolved-line\nthree\n');
@@ -291,24 +293,21 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
   expect(resolved.map((row) => row.step)).toEqual(['build', 'test', 'merge', 'resolve_conflict', 'test', 'merge']);
   expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
 
-  // 4. A resolution whose check fails: rolled back to the tested tip and base, held as `merge_failed` at the merge, main untouched.
+  // 4. A resolution whose check fails: kept, not rolled back, and repaired on the resolved build (`rebase_repair`),
+  //    re-checked and landed, its rollback refs cleared.
   engine.conn.prepare("UPDATE project_settings SET check_command = ? WHERE id = 1").run(`test ! -f poison.txt && ${checkDeps}`);
   addPlannedSlice(engine.conn, 's-poison', 'feature');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-poison' as SliceId });
-  await waitUntil(() => sliceRow(engine.conn, 's-poison').hold?.code === 'merge_failed');
-  expect(sliceRow(engine.conn, 's-poison')).toMatchObject({ step: 'merge', hold: { reason: expect.stringContaining('rolled back') } });
-  const poisonWt = engine.conn.prepare("SELECT w.path, w.branch, w.base_commit AS base FROM worktrees AS w JOIN runs AS r ON r.id = w.run_id WHERE r.slice_id = 's-poison'").get() as { path: string; branch: string; base: string };
-  expect(read(poisonWt.path, 'shared.txt')).toBe('main-conflict-line\npoison-two\nthree\n');
-  expect(existsSync(join(poisonWt.path, 'poison.txt'))).toBe(false);
-  expect(sh(poisonWt.path, 'rev-parse', `${poisonWt.branch}~1`)).toBe(poisonWt.base);
-  expect(sh(repo, 'log', '-1', '--format=%s', 'main')).toBe('main moves conflicting a third time');
+  await waitUntil(() => sliceRow(engine.conn, 's-poison').state === 'completed');
+  expect(read(repo, 'shared.txt')).toBe('poison-resolved\nmain-three-line\nthree\n');
   expect(existsSync(join(repo, 'poison.txt'))).toBe(false);
   expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
   const poisonSteps = engine.conn.prepare(`SELECT d.step_name AS step, d.failure_kind AS kind FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
     WHERE r.slice_id = 's-poison' ORDER BY d.rowid`).all();
   expect(poisonSteps).toEqual([
     { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'merge_conflict' },
-    { step: 'resolve_conflict', kind: null }, { step: 'test', kind: 'merge_conflict' },
+    { step: 'resolve_conflict', kind: null }, { step: 'test', kind: 'tests_failed' }, { step: 'rebase_repair', kind: null },
+    { step: 'test', kind: null }, { step: 'merge', kind: null },
   ]);
 }, 30_000);
 
