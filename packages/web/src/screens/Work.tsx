@@ -11,7 +11,6 @@ import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
-import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { StatusDot } from '../ui/status-dot';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
