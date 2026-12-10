@@ -1,7 +1,7 @@
 // The project's settings procedures (house rules, the project check, the release recipe and release settings, pull
 // requests, probed through `git/github`) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
 // every read is one primary-key lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
-import { RPC_CATALOG, type RpcHandlerMap, type RpcOutput } from '@relay-v3/contract';
+import { RPC_CATALOG, type DeploymentTarget, type RpcHandlerMap, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -36,7 +36,7 @@ const SET_RELEASE = `UPDATE project_settings SET release_by_itself = coalesce(?,
 const BASELINE = 'SELECT outcome, created_at AS checkedAt FROM baselines ORDER BY id DESC LIMIT 1';
 
 type SettingsProcedures = Pick<RpcHandlerMap,
-  'roadmap.rules' | 'pipeline.tests' | 'release.recipe' | 'release.settings' | 'release.pullRequests'>;
+  'roadmap.rules' | 'pipeline.tests' | 'release.recipe' | 'integrations.bindings' | 'release.settings' | 'release.pullRequests'>;
 
 /**
  * The settings procedures. `repoDir`: the project's repository, where its own rules file, a release's Dockerfile and
@@ -95,6 +95,21 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       }
       const recipe: Recipe = repoDir === undefined ? { kind: 'none' } : await detectReleaseRecipe(repoDir, env);
       return { recipe, source: 'detected', problem: recipeProblem(recipe, repoDir) };
+    },
+    'integrations.bindings': async (input) => {
+      const store = new ProjectIntegrationsStore(conn);
+      if (input.op === 'save') {
+        const { area, integrationKey, dockerfile, context } = input.binding;
+        if (area === 'deployment' && integrationKey !== 'relay') checkBuildPaths(repoDir, { dockerfile, context });
+        conn.transaction(() => store.saveBinding(input.binding, (check?.now ?? Date.now)()));
+      } else if (input.op === 'reset') {
+        store.reset(input.area);
+      }
+      const { target, source } = await store.getDeployment(repoDir, env);
+      return {
+        work: store.areaBinding('work'), deployment: { target, source, problem: deploymentProblem(target, repoDir) },
+        preview: store.areaBinding('preview'), events: store.areaBinding('events'),
+      };
     },
     'release.settings': async (input) => {
       if (input.op === 'set') {
@@ -159,15 +174,32 @@ function parseRecipe(stored: string): { recipe: Recipe; problem?: string } {
   }
 }
 
-/** Why a registry recipe's Dockerfile or build context cannot be used from the repository as it stands, or null. */
-function recipeProblem(recipe: Recipe, repoDir: string | undefined): string | null {
-  if (recipe.kind !== 'registry' || repoDir === undefined) return null;
+/** What went wrong in `check`, as the owner reads it, or null when it passes. */
+function problemOf(check: () => void): string | null {
   try {
-    validRecipe(recipe, repoDir);
+    check();
     return null;
   } catch (failure) {
     return failure instanceof Error ? failure.message : String(failure);
   }
+}
+
+/** Why a registry recipe's Dockerfile or build context cannot be used from the repository as it stands, or null. */
+function recipeProblem(recipe: Recipe, repoDir: string | undefined): string | null {
+  if (recipe.kind !== 'registry' || repoDir === undefined) return null;
+  return problemOf(() => validRecipe(recipe, repoDir));
+}
+
+/** Why a registry deployment's Dockerfile or build context cannot be used from the repository as it stands, or null. */
+function deploymentProblem(target: DeploymentTarget, repoDir: string | undefined): string | null {
+  if (!('registry' in target) || repoDir === undefined) return null;
+  return problemOf(() => checkBuildPaths(repoDir, target));
+}
+
+/** A Dockerfile must be a file and a build context a folder, both inside the repository. */
+function checkBuildPaths(repoDir: string | undefined, { dockerfile, context }: { readonly dockerfile?: string | undefined; readonly context?: string | undefined }): void {
+  if (dockerfile !== undefined) checkInside(repoDir, dockerfile, 'file', 'Dockerfile');
+  if (context !== undefined) checkInside(repoDir, context, 'folder', 'build context');
 }
 
 /**
@@ -177,8 +209,7 @@ function recipeProblem(recipe: Recipe, repoDir: string | undefined): string | nu
 function validRecipe(recipe: Recipe, repoDir: string | undefined): Recipe {
   if (recipe.kind !== 'registry') return recipe;
   const { dockerfile, context } = recipe;
-  if (dockerfile !== undefined) checkInside(repoDir, dockerfile, 'file', 'Dockerfile');
-  if (context !== undefined) checkInside(repoDir, context, 'folder', 'build context');
+  checkBuildPaths(repoDir, { dockerfile, context });
   return {
     kind: 'registry', registry: normalizeRegistry(recipe.registry), image: normalizeImage(recipe.image),
     ...(dockerfile === undefined ? {} : { dockerfile }), ...(context === undefined ? {} : { context }),

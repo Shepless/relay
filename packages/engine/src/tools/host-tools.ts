@@ -285,7 +285,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       ...triggerActions(places.triggers),
     },
     subscription: subscriptionActions(bridge),
-    integration: integrationActions(bridge),
+    integration: { ...integrationActions(bridge), ...bindingActions(settings['integrations.bindings']) },
   };
 }
 
@@ -427,6 +427,22 @@ function integrationActions(bridge: HostBridge): Record<string, ToolHandler> {
       const { testResult } = await call({ op: 'test', id: id(args), ...defined({ image: args.image as string | undefined }) });
       return { testResult };
     },
+  };
+}
+
+/** `integration`'s Area actions, each one `integrations.bindings` op as the project settings send it. */
+function bindingActions(bindings: RpcHandlerMap['integrations.bindings']): Record<string, ToolHandler> {
+  const input = RPC_CATALOG['integrations.bindings'].input;
+  return {
+    bindings: () => bindings({ op: 'get' }),
+    bind: (args) => bindings(input.parse({
+      op: 'save',
+      binding: defined({
+        area: args.area, integrationKey: args.integrationKey, connectionId: args.connectionId, mode: args.mode, command: args.command,
+        registry: args.registry, image: args.image, dockerfile: args.dockerfile, context: args.context,
+      }),
+    })),
+    unbind: (args) => bindings(input.parse({ op: 'reset', area: args.area })),
   };
 }
 

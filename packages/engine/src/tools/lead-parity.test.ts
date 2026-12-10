@@ -395,14 +395,32 @@ const PLAN: readonly Plan[] = [
   },
   {
     tool: 'integration',
-    calls: () => [
-      { action: 'list' }, { action: 'add', label: 'Hub', registry: 'docker.io', username: 'me', scheme: 'auto' },
-      { action: 'edit', connectionId: 'c1', label: 'Docker Hub', username: 'acme' }, { action: 'test', connectionId: 'c1', image: 'acme/app' },
-      { action: 'remove', connectionId: 'c1' },
-    ],
-    // an edit of one registry setting keeps the saved others; no call ever carries a token
-    proves: () => expect(reached.filter((call) => call.name === 'integrations.connections' && (call.input as { op: string }).op === 'edit').map((call) => call.input))
-      .toEqual([{ op: 'edit', id: 'c1', label: 'Docker Hub', config: { registry: 'docker.io', username: 'acme' } }]),
+    calls: (parity) => {
+      writeFileSync(join(parity.repo, 'Dockerfile'), 'FROM node');
+      return [
+        { action: 'list' }, { action: 'add', label: 'Hub', registry: 'docker.io', username: 'me', scheme: 'auto' },
+        { action: 'edit', connectionId: 'c1', label: 'Docker Hub', username: 'acme' }, { action: 'test', connectionId: 'c1', image: 'acme/app' },
+        { action: 'remove', connectionId: 'c1' },
+        { action: 'bindings' },
+        { action: 'bind', area: 'deployment', integrationKey: 'relay', mode: 'command', command: 'make release' },
+        { action: 'bind', area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.' },
+        { action: 'bind', area: 'preview', integrationKey: 'local-docker' },
+        { action: 'unbind', area: 'deployment' },
+      ];
+    },
+    proves: () => {
+      const sent = (rpc: string) => reached.filter((call) => call.name === rpc).map((call) => call.input);
+      // an edit of one registry setting keeps the saved others; no call ever carries a token
+      expect(sent('integrations.connections').filter((input) => (input as { op: string }).op === 'edit'))
+        .toEqual([{ op: 'edit', id: 'c1', label: 'Docker Hub', config: { registry: 'docker.io', username: 'acme' } }]);
+      expect(sent('integrations.bindings')).toEqual([
+        { op: 'get' },
+        { op: 'save', binding: { area: 'deployment', integrationKey: 'relay', mode: 'command', command: 'make release' } },
+        { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.' } },
+        { op: 'save', binding: { area: 'preview', integrationKey: 'local-docker' } },
+        { op: 'reset', area: 'deployment' },
+      ]);
+    },
   },
   { tool: 'project', calls: one({ action: 'remove', work: 'later', data: 'keep' }) },
   { tool: 'git_status', calls: one(), proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },

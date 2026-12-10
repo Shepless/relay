@@ -1,7 +1,7 @@
 // How a release is published through each integration that serves the `deployment` Area: one handler per integration key
 // (`DEPLOYMENT_HANDLERS`), so a release never asks which integration is built in. `ProjectIntegrationsStore` keeps the
 // project's binding in `project_integrations`, falling back to the `release_target` a v2 import or an older save left.
-import { INTEGRATION_AREAS, RPC_CATALOG, integrationsForArea, type DeploymentTarget, type RpcOutput } from '@relay-v3/contract';
+import { INTEGRATION_AREAS, RPC_CATALOG, integrationByKey, integrationsForArea, type DeploymentTarget, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { detectReleaseRecipe, insideRepo, normalizeImage, normalizeRegistry } from '../release/detect';
 import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapter } from '../release/publish';
@@ -12,6 +12,10 @@ import type { HostBridge } from '../tools/preview';
 
 type Recipe = RpcOutput<'release.recipe'>['recipe'];
 type DeploymentKey = DeploymentTarget['integrationKey'];
+type Area = (typeof INTEGRATION_AREAS)[number];
+type AreaBinding = RpcOutput<'integrations.bindings'>['work'];
+/** An Area's binding as `integrations.bindings` saves it: the Area, its integration and (for a deployment) how it publishes. */
+export type BindingSave = Extract<RpcInput<'integrations.bindings'>, { op: 'save' }>['binding'];
 
 /** What a handler needs to publish: the repository, the hop to `relay-updater` and how often its jobs are polled. */
 export interface DeploymentDeps {
@@ -98,6 +102,14 @@ function targetFrom(key: unknown, fields: Fields): DeploymentTarget | undefined 
   return key === 'local-docker' || key === 'docker-registry' ? registryTarget(key, fields) : undefined;
 }
 
+/** A deployment target from a binding the owner or Lead saves, or what it still needs. */
+function targetOrThrow(key: DeploymentKey, fields: Fields): DeploymentTarget {
+  const target = targetFrom(key, fields);
+  if (target) return target;
+  const needs = key === 'relay' ? 'a mode (and a command for "command")' : key === 'docker-registry' ? 'a connectionId, registry and image' : 'a registry and image';
+  throw new Error(`A ${key} deployment needs ${needs}`);
+}
+
 const recipeSchema = RPC_CATALOG['release.recipe'].output;
 
 /**
@@ -123,9 +135,13 @@ function parseLegacyTarget(stored: string): DeploymentTarget {
   return stored.startsWith('{') ? parsePinnedDeployment(stored) : { integrationKey: 'relay', mode: 'command', command: stored };
 }
 
+function assertServes(area: Area, key: string): void {
+  if (!integrationsForArea(area).some((integration) => integration.key === key)) throw new Error(`${key} does not serve ${area}`);
+}
+
 /** The target as it is saved: a registry normalized to `host[:port]`, an image to a repository path, and build paths kept inside the repository. */
 function validDeployment(target: DeploymentTarget): DeploymentTarget {
-  if (!integrationsForArea(DEPLOYMENT).some(({ key }) => key === target.integrationKey)) throw new Error(`${target.integrationKey} does not serve deployment`);
+  assertServes(DEPLOYMENT, target.integrationKey);
   if (!('registry' in target)) return target;
   for (const path of [target.dockerfile, target.context]) {
     if (path !== undefined && !insideRepo(path)) throw new Error(`${path} is not inside the repository`);
@@ -133,10 +149,11 @@ function validDeployment(target: DeploymentTarget): DeploymentTarget {
   return { ...target, registry: normalizeRegistry(target.registry), image: normalizeImage(target.image) };
 }
 
-const DEPLOYMENT = 'deployment' satisfies (typeof INTEGRATION_AREAS)[number];
+const DEPLOYMENT = 'deployment' satisfies Area;
 const BOUND = 'SELECT integration_key AS key, connection_id AS connectionId, config_json AS config FROM project_integrations WHERE area = ?';
 const SAVE = `INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
   ON CONFLICT (area) DO UPDATE SET integration_key = ?2, connection_id = ?3, config_json = ?4, updated_at = ?5`;
+const UNBIND = 'DELETE FROM project_integrations WHERE area = ?';
 const LEGACY = 'SELECT release_target AS value FROM project_settings WHERE id = 1';
 
 /** Where a deployment target came from: the owner's binding, or what the repository suggests while none is saved. */
@@ -181,5 +198,31 @@ export class ProjectIntegrationsStore {
     this.conn.prepare(SAVE).run(DEPLOYMENT, valid.integrationKey, 'connectionId' in valid ? valid.connectionId : null, JSON.stringify(config), at);
     new ReleaseStore(this.conn).refreshOpenTargets(JSON.stringify(valid), at);
     return valid;
+  }
+
+  /** The integration serving `area`: the saved binding, else the first integration the catalog lists for it. */
+  areaBinding(area: Area): AreaBinding {
+    const row = this.conn.prepare(BOUND).get(area) as { key: string; connectionId: string | null } | undefined;
+    const saved = row && integrationByKey(row.key);
+    if (row && saved) return { integrationKey: saved.key, connectionId: row.connectionId, source: 'saved' };
+    const [first] = integrationsForArea(area);
+    if (!first) throw new Error(`No integration serves ${area}`);
+    return { integrationKey: first.key, connectionId: null, source: 'default' };
+  }
+
+  /** Binds an Area to `binding`'s integration (a deployment to its whole target); throws when the integration does not serve it. Inside a transaction. */
+  saveBinding(binding: BindingSave, at: number): void {
+    const { area, ...fields } = binding;
+    if (area === DEPLOYMENT) {
+      this.saveDeployment(targetOrThrow(fields.integrationKey, fields), at);
+      return;
+    }
+    assertServes(area, fields.integrationKey);
+    this.conn.prepare(SAVE).run(area, fields.integrationKey, null, '{}', at);
+  }
+
+  /** Drops the Area's saved binding, so it is served by its default again (a deployment by the legacy target or what the repository suggests). */
+  reset(area: Area): void {
+    this.conn.prepare(UNBIND).run(area);
   }
 }

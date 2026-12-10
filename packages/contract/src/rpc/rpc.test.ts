@@ -51,7 +51,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(107);
+  expect(names.length).toBeLessThanOrEqual(108);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -266,6 +266,18 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     bad: { op: 'add', integrationKey: 'relay', label: 'Hub', config: { registry: 'docker.io', username: 'acme' } },
     badPath: '$.integrationKey',
   },
+  {
+    name: 'integrations.bindings',
+    input: { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile' } },
+    output: {
+      work: { integrationKey: 'relay', connectionId: null, source: 'default' },
+      deployment: { target: { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app' }, source: 'saved', problem: null },
+      preview: { integrationKey: 'local-docker', connectionId: null, source: 'saved' },
+      events: { integrationKey: 'relay', connectionId: null, source: 'default' },
+    },
+    bad: { op: 'reset', area: 'billing' },
+    badPath: '$.area',
+  },
   { name: 'triggers.markRead', input: { triggerId: TRIGGER }, output: { ok: true }, bad: { triggerId: 't-1' }, badPath: '$.triggerId' },
 ];
 
@@ -479,6 +491,8 @@ test('a preview reports its adapter, shown branch/worktree and targets, and star
   const output = RPC_CATALOG['preview.status'].output;
   expect(output.parse(status)).toEqual(status);
   expect(output.parse({ ...status, adapter: 'web-compose', target: null })).toMatchObject({ target: null });
+  expect(output.parse({ ...status, recipe: 'npm run dev' })).toMatchObject({ recipe: 'npm run dev' });
+  expect(output.parse({ ...status, recipe: null })).toMatchObject({ recipe: null });
   expect(output.safeParse({ ...status, adapter: 'android' })).toMatchObject({ ok: false, issues: [{ path: '$.adapter' }] });
   const control = RPC_CATALOG['preview.control'].input;
   for (const input of [{ action: 'restart', adapter: 'web-compose', target: null }, { action: 'restart', target: look }, { action: 'pin', pinned: true }] as const) {

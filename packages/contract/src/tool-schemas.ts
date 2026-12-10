@@ -5,6 +5,7 @@
  * from the tools that change things, so a runner may make read calls side by side.
  */
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
+import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
@@ -505,7 +506,13 @@ const ACTION_SETS = {
       connectionId: text('The connection, as integration list answers it.'), label: text('Its display name.'),
       registry: text('The registry\'s host[:port], e.g. docker.io or ghcr.io.'), username: text('The user it signs in as.'),
       scheme: choice(['auto', 'https', 'http'], 'How the registry is reached (default auto: HTTPS, plain HTTP only for a local registry).'),
-      image: text('A repository to check push access to ("test"), e.g. acme/app.'),
+      image: text('An image repository: the one to check push access to ("test") or to publish to ("bind"), e.g. acme/app.'),
+      area: choice(INTEGRATION_AREAS, 'What an integration serves in this project.'),
+      integrationKey: choice(INTEGRATION_KEYS, 'The integration that serves it, as integration list answers it.'),
+      mode: choice(['none', 'tag', 'command'], 'How Relay itself releases ("relay" deployment): nothing, a git tag, or a shell command.'),
+      command: text('The shell command that releases ("relay" deployment, mode "command").'),
+      dockerfile: text('The Dockerfile, a file inside the repository (deployment through a registry).'),
+      context: text('The docker build context, a folder inside the repository (deployment through a registry).'),
     },
     actions: {
       list: { does: 'List the integrations Relay knows and the host\'s connections to them (never a secret).' },
@@ -516,6 +523,12 @@ const ACTION_SETS = {
       edit: { does: 'Change a connection\'s name or registry settings; its token is left as it is.', needs: ['connectionId'], takes: ['label', 'registry', 'username', 'scheme'] },
       remove: { does: 'Ask the owner to remove a connection.', needs: ['connectionId'] },
       test: { does: 'Sign in to a saved connection\'s registry, checking push access to image when given.', needs: ['connectionId'], takes: ['image'] },
+      bindings: { does: 'Read which integration serves each Area (work, deployment, preview, events) of this project, and how the deployment publishes.' },
+      bind: {
+        does: 'Bind an Area of this project to an integration. A deployment through "docker-registry" needs its connectionId; through a registry it needs registry and image.',
+        needs: ['area', 'integrationKey'], takes: ['connectionId', 'mode', 'command', 'registry', 'image', 'dockerfile', 'context'],
+      },
+      unbind: { does: 'Drop an Area\'s saved binding: it goes back to the default, and a deployment to what the repository suggests.', needs: ['area'] },
     },
   },
   git_tidy: {
@@ -595,7 +608,7 @@ export const TOOL_SCHEMAS = {
   agent: actionTool('Agent', 'Add or change an agent, or ask the owner to remove custom agents or reset a built-in one.', ACTION_SETS.agent),
   workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), A/B test a challenger model on a delivery step, or manage the triggers that run a playbook on an event or a schedule.', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),
-  integration: actionTool('Integration', 'List the host\'s integrations and connections, add, edit or test a registry connection, or ask the owner to remove one. Access tokens are the owner\'s alone, entered in System → Integrations.', ACTION_SETS.integration),
+  integration: actionTool('Integration', 'List the host\'s integrations and connections, add, edit or test a registry connection, or ask the owner to remove one; read, bind or unbind which integration serves each Area of this project. Access tokens are the owner\'s alone, entered in System → Integrations.', ACTION_SETS.integration),
   command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The command.'), summary: text('What it does and why, for the owner.') }, {
     cwd: str('The folder it runs in, from the project\'s top folder.'),
   }),

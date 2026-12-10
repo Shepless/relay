@@ -89,11 +89,12 @@ export class PreviewManager {
 
   /**
    * The preview's state from its adapter, with its public URL, pin, adapter and branch/worktree, and the targets it
-   * can be started on; a state the adapter changed is recorded. While a start is under way the preview is `starting`
-   * whatever the adapter says, and a read that a start, stop or refresh overtook is made again rather than recorded.
+   * can be started on, and the run recipe saved for it; a state the adapter changed is recorded. While a start is
+   * under way the preview is `starting` whatever the adapter says, and a read that a start, stop or refresh overtook is
+   * made again rather than recorded.
    */
   async status(projectId: string): Promise<Status> {
-    this.row(projectId);
+    const preview = this.row(projectId);
     const writes = this.stateWrites.get(projectId) ?? 0;
     const adapter = this.adapterOf(projectId);
     const [status, targets] = await Promise.all([adapter.status(projectId), this.options.targets(this.folderOf(projectId))]);
@@ -107,6 +108,7 @@ export class PreviewManager {
       adapter: adapter.kind,
       target: this.shown.get(projectId)?.target ?? null,
       targets,
+      recipe: preview?.recipe ?? null,
     };
   }
 

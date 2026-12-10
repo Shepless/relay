@@ -239,6 +239,42 @@ test('settings procedures keep house rules, the check, the release recipe and re
   expect(await rpc(engine, 'release.settings', { op: 'get' })).toEqual({ settings: { byItself: true, pullRequests: false } });
 });
 
+test('integrations.bindings answers every Area, binds and resets them, and refuses what the catalog or the repository does not allow', async () => {
+  const engine = engineOf();
+  writeFileSync(join(engine.dir, 'Dockerfile'), 'FROM node');
+  const outside = mkdtempSync(join(tmpdir(), 'relay-outside-'));
+  made.push({ remove: () => rmSync(outside, { recursive: true, force: true }) });
+  writeFileSync(join(outside, 'Dockerfile'), 'FROM node');
+  symlinkSync(join(outside, 'Dockerfile'), join(engine.dir, 'Linked'));
+
+  expect(await rpc(engine, 'integrations.bindings', { op: 'get' })).toMatchObject({
+    work: { integrationKey: 'relay', connectionId: null, source: 'default' },
+    deployment: { source: 'detected', problem: null },
+    preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
+    events: { integrationKey: 'relay', connectionId: null, source: 'default' },
+  });
+  // An Area takes only an integration that serves it; a registry deployment needs its connection, and its build files lie inside the repository.
+  await expect(rpc(engine, 'integrations.bindings', { op: 'save', binding: { area: 'work', integrationKey: 'docker-registry' } })).rejects.toThrow('docker-registry does not serve work');
+  await expect(rpc(engine, 'integrations.bindings', { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', registry: 'ghcr.io', image: 'team/app' } }))
+    .rejects.toThrow('needs a connectionId');
+  const registry = { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app' } as const;
+  await expect(rpc(engine, 'integrations.bindings', { op: 'save', binding: { ...registry, dockerfile: 'Linked' } })).rejects.toThrow('not inside the repository');
+  await expect(rpc(engine, 'integrations.bindings', { op: 'save', binding: { ...registry, context: 'Dockerfile' } })).rejects.toThrow('has no folder');
+
+  expect(await rpc(engine, 'integrations.bindings', { op: 'save', binding: { ...registry, dockerfile: 'Dockerfile' } })).toMatchObject({
+    deployment: { target: { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app', dockerfile: 'Dockerfile' }, source: 'saved', problem: null },
+  });
+  expect(await rpc(engine, 'integrations.bindings', { op: 'save', binding: { area: 'preview', integrationKey: 'local-docker' } })).toMatchObject({
+    preview: { integrationKey: 'local-docker', source: 'saved' },
+  });
+  // A saved registry whose Dockerfile has since gone is flagged on read, not refused.
+  rmSync(join(engine.dir, 'Dockerfile'));
+  expect(await rpc(engine, 'integrations.bindings', { op: 'get' })).toMatchObject({ deployment: { source: 'saved', problem: 'The repository has no file Dockerfile' } });
+
+  expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'preview' })).toMatchObject({ preview: { source: 'default' } });
+  expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'deployment' })).toMatchObject({ deployment: { source: 'detected' } });
+});
+
 /** What `git` and `gh` printed, captured verbatim from a repository on GitHub (signed out, then signed in). */
 const CAPTURED = {
   'git remote get-url origin': 'https://github.com/Shepless/relay.git\n',

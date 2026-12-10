@@ -27,6 +27,8 @@ export const PREVIEW_PROCEDURES = {
       target: nullable(target),
       /** Every branch/worktree the preview can be started on. */
       targets: array(target),
+      /** The run recipe saved for the preview; null while none is. */
+      recipe: optional(nullable(name)),
     }),
   ),
   'preview.logs': procedure(object({ service: optional(name), lines: optional(limit) }), object({ lines: array(string()) })),

@@ -45,6 +45,7 @@ test('a web-process preview runs the chosen worktree by its own child process, s
     adapter: 'web-process',
     target: feat,
     targets: [main, feat, fix],
+    recipe: APP,
   });
   const first = await visit(url, '/', 'p-a.preview.example.test');
   expect(first).toMatch(new RegExp(`^cwd ${feat.path} pid \\d+$`));
