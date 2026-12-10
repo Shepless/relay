@@ -1,5 +1,6 @@
 export * from './ids';
 export * from './lifecycle';
+export { isValidCron, matchesCron, nextCronRun, parseCron, type CronSchedule } from './cron';
 export * from './slice-status';
 export * from './pipeline';
 export * from './subscriptions';

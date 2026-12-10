@@ -1,5 +1,5 @@
 /** The top-level entities that carry a stable ID. One `slice_id` serves both plan and execution. */
-type IdKind = 'slice' | 'milestone' | 'run' | 'session' | 'dispatch';
+type IdKind = 'slice' | 'milestone' | 'run' | 'session' | 'dispatch' | 'trigger';
 
 /** A canonical ID: a lowercase UUID, branded with its kind so a `RunId` is never passed where a `SliceId` is due. */
 export type Id<K extends IdKind> = string & { readonly __idKind: K };
@@ -9,6 +9,7 @@ export type MilestoneId = Id<'milestone'>;
 export type RunId = Id<'run'>;
 export type SessionId = Id<'session'>;
 export type DispatchId = Id<'dispatch'>;
+export type TriggerId = Id<'trigger'>;
 
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
