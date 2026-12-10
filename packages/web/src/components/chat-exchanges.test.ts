@@ -1,6 +1,6 @@
 import type { MilestoneId, RunId, SliceId } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { findAbTestRun, findPlaybookRun, groupExchanges, mergeItems, wakeOf, type ChatItem } from './chat-exchanges';
+import { findAbTestRun, findPlaybookRun, groupExchanges, mergeItems, wakeOf, writingEntry, type ChatItem } from './chat-exchanges';
 import { netChanges } from './roadmap-card-model';
 
 const answer = (text: string, streaming = true): ChatItem => ({ kind: 'assistant_message', id: 7, ordinal: 3, turnId: 1, at: 1, streaming, text });
@@ -129,10 +129,14 @@ test('a turn\'s cards float below that turn\'s last answer in posting order, whi
   const approval = (id: number, turnId: number): ChatItem => ({
     ...base, kind: 'question', id, turnId, title: 'Release?', questionKind: 'approval', state: 'open', answer: null, options: [{ id: '1', label: 'Release' }], binding: { kind: 'release', id: milestone },
   });
-  const file = (id: number, turnId: number): ChatItem => ({ ...base, kind: 'notice', id, turnId, noticeKind: 'turn_artifact', state: null, text: JSON.stringify({ type: 'file', path: 'a.ts', line: null }) });
+  const file = (id: number, turnId: number | null): ChatItem => ({ ...base, kind: 'notice', id, turnId, noticeKind: 'turn_artifact', state: null, text: JSON.stringify({ type: 'file', path: 'a.ts', line: null }) });
   const work = (id: number, turnId: number): ChatItem => ({ ...base, kind: 'tool_call', id, turnId, title: 'ls', toolKind: 'execute' } as ChatItem);
   const said = (id: number, turnId: number): ChatItem => ({ ...answer('Text', false), id, ordinal: id, turnId });
   const wakeBanner: ChatItem = { ...base, kind: 'user_message', id: 20, turnId: 2, source: 'system', attachments: [], text: 'You have 1 new message:\n\n[note from Relay] hi' };
+  const ask = (id: number, turnId: number): ChatItem => ({ ...base, kind: 'question', id, turnId, title: 'Which?', questionKind: 'choice', state: 'open', answer: null, options: [{ id: '1', label: 'A' }] });
+  const moved = (id: number, turnId: number): ChatItem => ({
+    ...base, kind: 'model_switch', id, turnId, fromRunner: 'claude', fromModel: 'opus', toRunner: 'codex', toModel: 'gpt-5.5', reason: 'you_chose', status: 'switched',
+  } as ChatItem);
   const types = (items: readonly ChatItem[]) => groupExchanges(items)[0]?.entries.map((entry) => entry.type);
 
   // one turn: a release card and an artifact card posted before the text land after it, work stays before
@@ -143,6 +147,17 @@ test('a turn\'s cards float below that turn\'s last answer in posting order, whi
   expect(types([asked, approval(3, 1), file(4, 1)])).toEqual(['release', 'artifacts']);
   // a card of a turn other than the one answering is left alone
   expect(types([asked, approval(3, 2), said(5, 1)])).toEqual(['release', 'answer']);
+  // two answers in one turn: cards land after the last; questions float too, a switch and a card of no turn keep their place
+  expect(types([asked, ask(3, 1), said(4, 1), moved(6, 1), file(8, null), said(9, 1)])).toEqual(['answer', 'switch', 'artifacts', 'answer', 'questions']);
+});
+
+test('the entry being written is the answer still streaming above its turn\'s floated cards, else the newest', () => {
+  const card: ChatItem = { kind: 'notice', id: 4, ordinal: 4, turnId: 1, at: 1, streaming: true, noticeKind: 'turn_artifact', state: null, text: JSON.stringify({ type: 'file', path: 'a.ts', line: null }) };
+  const writing = (items: readonly ChatItem[]) => writingEntry(groupExchanges(items)[0]?.entries ?? [])?.type;
+
+  expect(writing([asked, card, answer('Writing…')])).toBe('answer'); // the card floats below; the answer is still the one written
+  expect(writing([asked, card])).toBe('artifacts'); // no answer yet: the newest
+  expect(writing([asked, answer('Done'), { ...card, turnId: 2 }])).toBe('artifacts'); // a card of another turn is not floated
 });
 
 // Each note verbatim as the engine writes it (coordinator `outcomeNote`, coord-tools `finishWorker` and `reportOf`), joined as wakes.ts `compose` joins them.

@@ -10,7 +10,7 @@ import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
 import { attachmentUrl, SentAttachments, type Upload } from './attachments';
 import { mentionSpans, type Mention } from './composer-trigger';
-import { groupExchanges, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type RoadmapItem, type TurnMeta } from './chat-exchanges';
+import { groupExchanges, writingEntry, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type RoadmapItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
 import { ChatReleaseCard, type ReleaseActions } from './ChatReleaseCard';
@@ -467,12 +467,12 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
   // so does a retry not yet heard from: its reply is drawn live below the one it replaced
   const waiting = live && (replies.length === 0 || turns.get(replies.at(-1)?.turn ?? -1)?.replacedKind != null);
   const shown = waiting ? [...replies, { turn: null, answerTurn: null, entries: [] }] : replies;
-  const lastEntry = entries.at(-1);
+  const writing = useMemo(() => writingEntry(entries), [entries]);
   const newestAnswer = newestAnswerIn(exchange.entries, isNewest);
   const inLiveCards = useMemo(() => (context.roadmap === null ? NO_LIVE_SLICES : liveSlicesByTurn(exchange.entries)), [context.roadmap, exchange.entries]);
   const boundReleases = useMemo(() => boundReleasesByTurn(exchange.entries), [exchange.entries]);
   const entryView = (entry: ExchangeEntry) => (
-    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && entry === lastEntry} highlight={highlight} inLiveCards={inLiveCards} boundReleases={boundReleases} newestAnswer={newestAnswer} context={context} />
+    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && entry === writing} highlight={highlight} inLiveCards={inLiveCards} boundReleases={boundReleases} newestAnswer={newestAnswer} context={context} />
   );
   const { prompt } = exchange;
   const edited = wasEdited(prompt?.turnId, replies, turns);

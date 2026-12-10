@@ -330,7 +330,7 @@ export function groupExchanges(items: readonly ChatItem[], previous: readonly Ex
 }
 
 /** The turn a card entry belongs to; undefined for entries that are not turn cards (work, answers, dividers). */
-function cardTurnId(entry: Building): number | null | undefined {
+function cardTurnId(entry: ExchangeEntry): number | null | undefined {
   switch (entry.type) {
     case 'release':
     case 'playbook':
@@ -364,13 +364,30 @@ function floatCards(entries: Building[]): Building[] {
       rest.push({ entry, index });
       return;
     }
-    floated.set(turnId, [...(floated.get(turnId) ?? []), entry]);
+    const cards = floated.get(turnId);
+    if (cards === undefined) floated.set(turnId, [entry]);
+    else cards.push(entry);
   });
   if (floated.size === 0) return entries;
   return rest.flatMap(({ entry, index }) => {
     const turnId = entry.type === 'answer' ? entry.item.turnId : null;
     return turnId !== null && lastAnswer.get(turnId) === index ? [entry, ...(floated.get(turnId) ?? [])] : [entry];
   });
+}
+
+/**
+ * The entry Lead is writing while its exchange is live: the newest, unless only cards floated below an answer of their
+ * own turn follow it, when that answer (still streaming above them) is the one being written.
+ */
+export function writingEntry(entries: readonly ExchangeEntry[]): ExchangeEntry | undefined {
+  const last = entries.at(-1);
+  const turnId = last === undefined ? undefined : cardTurnId(last);
+  if (turnId === undefined || turnId === null) return last;
+  for (const entry of entries.toReversed()) {
+    if (entry.type === 'answer') return entry.item.turnId === turnId ? entry : last;
+    if (cardTurnId(entry) !== turnId) return last;
+  }
+  return last;
 }
 
 /** A run the owner or a trigger started is not Lead's: it stands below the reply and footer before it, not inside that exchange. */
