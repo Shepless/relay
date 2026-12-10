@@ -1,7 +1,7 @@
 // The one prompt every model step (and A/B replay) is given for a slice: its title and plan, the records attached to it
 // or its milestone, and the step's own ask.
 import type { RecordKind, SliceAttachment } from '@relay-v3/contract';
-import { RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { readEffectiveAttachments, type SqlConnection } from '@relay-v3/storage';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -22,7 +22,7 @@ const isFile = (path: string): Promise<boolean> => stat(path).then((s) => s.isFi
  * '' when it has none.
  */
 export async function attachmentsSection(conn: SqlConnection, recordsDir: string, sliceId: string, audience: Exclude<Audience, 'none'>): Promise<string> {
-  const attachments = new RoadmapStore(conn).effectiveAttachments(sliceId);
+  const attachments = readEffectiveAttachments(conn, sliceId);
   if (attachments.length === 0) return '';
   const present = await Promise.all(attachments.map(({ path }) => isFile(join(recordsDir, path))));
   const lines = attachments.map((a, i) => describe(recordsDir, a, present[i] === true));
