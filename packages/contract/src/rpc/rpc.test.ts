@@ -7,7 +7,7 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'knowledge', 'efficiency', 'triggers', 'health'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'knowledge', 'efficiency', 'triggers', 'health', 'integrations'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
@@ -51,7 +51,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(106);
+  expect(names.length).toBeLessThanOrEqual(107);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -111,6 +111,11 @@ const OVERVIEW = {
     runner: 'claude', model: 'opus', dispatches: 2, inputTokens: 10, outputTokens: 5, cacheReadTokens: 30, cacheWriteTokens: 0, thoughtTokens: 0,
     totalCostUsd: 0.2, reportedCostUsd: 0.2, estimatedCostUsd: 0, costSource: 'reported', cacheHitRate: 0.75,
   }],
+};
+/** A stored registry connection as every reader sees it: its masked hint, never its secret. */
+const CONNECTION = {
+  id: 'c1', integrationKey: 'docker-registry', label: 'Docker Hub', config: { registry: 'docker.io', username: 'acme' }, hasSecret: true, secretHint: '••••a1b2',
+  status: 'connected', lastTestedAt: 2, lastError: null, createdAt: 1, updatedAt: 2,
 };
 /** The server's governor on a 20-core host under load, with one project holding test leases. */
 const GOVERNOR = {
@@ -246,10 +251,25 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   { name: 'triggers.toggle', input: { triggerId: TRIGGER, enabled: false }, output: { ok: true }, bad: { triggerId: TRIGGER }, badPath: '$.enabled' },
   { name: 'triggers.test', input: { triggerId: TRIGGER }, output: { runId: RUN }, bad: { triggerId: TRIGGER, cooldown: 0 }, badPath: '$.cooldown' },
   { name: 'triggers.runs', input: { triggerId: TRIGGER, limit: 20 }, output: { runs: [TRIGGER_RUN] }, bad: { triggerId: TRIGGER, limit: 21 }, badPath: '$.limit' },
+  {
+    name: 'integrations.connections',
+    input: { op: 'add', integrationKey: 'docker-registry', label: 'Docker Hub', config: { registry: 'docker.io', username: 'acme', scheme: 'https' }, secret: 'token' },
+    output: {
+      catalog: [{
+        key: 'docker-registry', name: 'Docker / OCI Registry', logo: 'oci', description: 'Push images.', builtIn: false, authMode: 'credentials',
+        areas: { deployment: { label: 'Docker / OCI Registry', strategy: 'oci_registry', authenticated: true } },
+      }],
+      connections: [CONNECTION],
+      connection: CONNECTION,
+      testResult: { ok: false, status: null, message: 'Unreachable', testedAt: 3 },
+    },
+    bad: { op: 'add', integrationKey: 'relay', label: 'Hub', config: { registry: 'docker.io', username: 'acme' } },
+    badPath: '$.integrationKey',
+  },
   { name: 'triggers.markRead', input: { triggerId: TRIGGER }, output: { ok: true }, bad: { triggerId: 't-1' }, badPath: '$.triggerId' },
 ];
 
-test('schemas round-trip valid payloads and reject malformed ones in all eleven namespaces, with no runtime dependency', () => {
+test('schemas round-trip valid payloads and reject malformed ones in all twelve namespaces, with no runtime dependency', () => {
   expect(new Set(ROUND_TRIPS.map((trip) => trip.name.split('.')[0]))).toEqual(new Set(NAMESPACES));
   for (const { name, input, output, bad, badPath } of ROUND_TRIPS) {
     const { input: inSchema, output: outSchema } = RPC_CATALOG[name] as { input: { parse(value: unknown): unknown; safeParse(value: unknown): unknown }; output: { parse(value: unknown): unknown } };

@@ -443,6 +443,17 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
       run: async (args) => (await pipeline['chat.end']({ how: 'delete', sessionIds: chatIdsOf(args) }), 'deleted'),
     },
+    // the host's connection, in global.db: checked over the bridge as the card goes up, and removed by the owner's click
+    'integration.remove': {
+      card: async (args) => {
+        const id = text(args, 'connectionId');
+        const { connections } = await bridge.host('integrations.connections', { op: 'list' });
+        const found = connections.find((each) => each.id === id);
+        if (!found) throw new Error(`No connection ${id}`);
+        return { title: `Remove the connection "${found.label}" and its stored access token?`, approveLabel: 'Remove connection' };
+      },
+      run: async (args) => (await bridge.host('integrations.connections', { op: 'remove', id: text(args, 'connectionId') }), 'removed'),
+    },
     'agent.reset': {
       card: (args) => {
         const id = builtIn(args);

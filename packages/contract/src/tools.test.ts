@@ -10,7 +10,7 @@ const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'git_status'
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'agent remove', 'agent reset', 'chat delete', 'command_run', 'knowledge remove_packs', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
+  'agent remove', 'agent reset', 'chat delete', 'command_run', 'integration remove', 'knowledge remove_packs', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
   'slice remove', 'slice_run settle', 'workflow remove',
 ];
 
@@ -209,7 +209,7 @@ test('every tool has a title and complete MCP hints, every parameter a descripti
     expect(Object.keys(tool.annotations).sort(), name).toEqual(['destructiveHint', 'idempotentHint', 'openWorldHint', 'readOnlyHint']);
     expect(fieldsOf(tool.inputSchema).filter(([, field]) => !field.description?.trim()).map(([path]) => path), name).toEqual([]);
   }
-  expect(tools.filter(([, tool]) => tool.annotations.openWorldHint).map(([name]) => name).sort()).toEqual(['artifact', 'command_run', 'milestone', 'preview', 'subscription', 'tests_run']);
+  expect(tools.filter(([, tool]) => tool.annotations.openWorldHint).map(([name]) => name).sort()).toEqual(['artifact', 'command_run', 'integration', 'milestone', 'preview', 'subscription', 'tests_run']);
 });
 
 /** A valid input for each host procedure an engine may call. */
@@ -225,6 +225,7 @@ const HOST_CALLS = {
   'global.workflows.change': { op: 'remove', slug: 'quick' },
   'global.projects.remove': { projectId: 'p-a', deleteFiles: false },
   'global.server.status': {},
+  'integrations.connections': { op: 'test', id: 'c1', image: 'acme/app' },
   'preview.saveRecipe': { recipe: 'npm run dev', startNew: false },
   'preview.backup': { op: 'restore', backupId: 'b1' },
   'host.appRules': { op: 'set', content: '# Rules' },

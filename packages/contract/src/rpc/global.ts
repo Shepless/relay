@@ -62,6 +62,8 @@ const settings = object({
   governorReservedCores: optional(nullable(number({ integer: true, min: 0, max: MAX_CORES }))),
   governorTestSlots: optional(nullable(number({ integer: true, min: 1, max: MAX_CORES }))),
   governorCoresPerTest: optional(nullable(number({ integer: true, min: 1, max: MAX_CORES }))),
+  /** The registry connection Relay's own self-update reads and pulls its image with; null pulls anonymously. */
+  updateConnectionId: optional(nullable(name)),
 });
 
 /** The owner's part of adding a project: what Relay found looks right or is changed, the plan in or out, add, cancel, and the answers to failing tests. */

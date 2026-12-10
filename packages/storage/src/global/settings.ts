@@ -35,6 +35,7 @@ interface Stored {
   governorReservedCores: number | null;
   governorTestSlots: number | null;
   governorCoresPerTest: number | null;
+  updateConnectionId: string | null;
 }
 
 /** Each governor override's column: null in both lets the governor size it from the host. */
@@ -48,7 +49,7 @@ const GOVERNOR_COLUMNS = Object.entries(GOVERNOR_COLUMN) as [GovernorField, stri
 
 const EVENT_COLUMNS = Object.entries(EVENT_COLUMN) as [NotifyEvent, string][];
 const LEAD_COLUMNS = ['lead_default_runner', 'lead_default_model', 'lead_default_effort', 'lead_default_speed'];
-const COLUMNS = ['theme', 'highlight', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...LEAD_COLUMNS, 'spill_watermark_percent', ...GOVERNOR_COLUMNS.map(([, column]) => column)];
+const COLUMNS = ['theme', 'highlight', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...LEAD_COLUMNS, 'spill_watermark_percent', ...GOVERNOR_COLUMNS.map(([, column]) => column), 'update_connection_id'];
 const SELECT_ROW = `SELECT ${COLUMNS.join(', ')} FROM settings WHERE id = 1`;
 const UPDATE_ROW = `UPDATE settings SET ${COLUMNS.map((column) => `${column} = ?`).join(', ')} WHERE id = 1`;
 
@@ -60,7 +61,10 @@ export class SettingsStore {
     return this.stored();
   }
 
-  /** Applies `changes`; a field left out is left as it is, and a `leadDefault` or governor override of null clears it. */
+  /**
+   * Applies `changes`; a field left out is left as it is, and a `leadDefault`, governor override or update connection
+   * of null clears it. An update connection that is not stored is refused by its foreign key.
+   */
   set(changes: Settings): void {
     this.conn.transaction(() => {
       const next = merge(this.stored(), changes);
@@ -76,6 +80,7 @@ export class SettingsStore {
         lead?.speed ?? null,
         next.spillWatermarkPercent,
         ...GOVERNOR_COLUMNS.map(([field]) => next[field]),
+        next.updateConnectionId,
       );
       this.conn.changed('settings', 1);
     });
@@ -92,6 +97,7 @@ export class SettingsStore {
       leadDefault: leadDefault(row),
       spillWatermarkPercent: row['spill_watermark_percent'] as number,
       ...mapValues(GOVERNOR_COLUMN, (column) => row[column] as number | null),
+      updateConnectionId: row['update_connection_id'] as string | null,
     };
   }
 }
@@ -120,6 +126,7 @@ function merge(current: Stored, changes: Settings): Stored {
     leadDefault: changes.leadDefault === undefined ? current.leadDefault : changes.leadDefault,
     spillWatermarkPercent: changes.spillWatermarkPercent ?? current.spillWatermarkPercent,
     ...mapValues(GOVERNOR_COLUMN, (_, field) => (changes[field] === undefined ? current[field] : changes[field])),
+    updateConnectionId: changes.updateConnectionId === undefined ? current.updateConnectionId : changes.updateConnectionId,
   };
 }
 

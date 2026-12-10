@@ -137,6 +137,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   agent: destroy(LEAD, ['global.agents.change'], {}, { remove: OWNER, reset: OWNER }),
   workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead'], {}, { remove: OWNER }),
   subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE),
+  integration: destroy(LEAD, ['integrations.connections'], OUTSIDE, { remove: OWNER }),
   command_run: card(LEAD, [], true, OUTSIDE),
   // Git, health and efficiency
   git_status: look(ANY, ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests']),
@@ -258,7 +259,7 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
     ...CHAT_DETAIL,
     'Stop, revert or settle a slice with `slice_run`. Coordinate workers with `workers`, mail them with `mail` and read replies with `inbox`; reach other '
       + 'chats with `chat`. Settings, set-up and house rules: `project`; how the product runs, builds and releases: `recipe`; the host\'s AI set-up: '
-      + '`workflow`, `agent` and `subscription`. Removals and other owner cards only take effect on the owner\'s click.',
+      + '`workflow`, `agent` and `subscription`; the host\'s integrations: `integration`. Removals and other owner cards only take effect on the owner\'s click.',
   ].join('\n\n'),
   chat: [
     `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with \`roadmap\`. Ask the owner with \`ask_user\`. `

@@ -16,7 +16,7 @@ import { coreOverridesOf, ResourceGovernor } from './control/governor';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
-import { answerHostCall, globalHandlers, serverHandlers } from './control/rpcs';
+import { answerHostCall, globalHandlers, integrationHandlers, serverHandlers } from './control/rpcs';
 import { SecretBox, loadIntegrationKey } from './control/secret-box';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
@@ -255,6 +255,7 @@ const handlers = {
     store,
     engines: supervisor,
     updater,
+    updateAuth: () => integrations.resolveUpdateAuth(store.settings.get().updateConnectionId),
     backups: new ProjectBackups({ home, now: Date.now }),
     home,
     version: env.version,
@@ -269,6 +270,7 @@ const handlers = {
     // without the sidecar, the server stops once this answer is sent, and whatever runs it starts it again
     restart: async () => (updaterToken === '' ? void setImmediate(() => void stop()) : updater.restart()),
   }),
+  ...integrationHandlers(integrations),
 };
 // every tool is probed and its usage read in the background: the server listens at once, and a tool that cannot be asked is logged
 subscriptions.warmUp();
@@ -294,6 +296,8 @@ conn.onChange(({ table, entityId }) => {
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
   if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
+  // the update connection, or the connection it names, changed: a status read with the old credentials is stale
+  if (table === 'settings' || table === 'integration_connections') updater.invalidateStatusCache();
   const view = viewOfTable(table);
   if (view) mux.changed(view);
 });

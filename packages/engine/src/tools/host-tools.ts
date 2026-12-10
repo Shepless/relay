@@ -61,6 +61,7 @@ const HOST_SETTINGS: Readonly<Record<string, (value: string) => SettingsChanges>
   governorReservedCores: (value) => ({ governorReservedCores: autoOr(value, 0) }),
   governorTestSlots: (value) => ({ governorTestSlots: autoOr(value, 1) }),
   governorCoresPerTest: (value) => ({ governorCoresPerTest: autoOr(value, 1) }),
+  updateConnectionId: (value) => ({ updateConnectionId: orNone(value) }),
 };
 /** Every setting the project keeps in `project_settings`. */
 const PROJECT_SETTINGS = new Set(['check_command', 'release_by_itself', 'merge_pull_requests', ...Object.keys(PROJECT_COLUMNS)]);
@@ -284,6 +285,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       ...triggerActions(places.triggers),
     },
     subscription: subscriptionActions(bridge),
+    integration: integrationActions(bridge),
   };
 }
 
@@ -383,6 +385,48 @@ function subscriptionActions(bridge: HostBridge): Record<string, ToolHandler> {
     carry_on: (args) => change({ op: 'carryOn', id: id(args) }),
     sign_in: (args) => bridge.host('global.subscriptions.signIn', { id: named(args), ...defined({ methodId: args.methodId as string | undefined }) }),
     probe: (args) => bridge.host('global.subscriptions.probe', defined({ id: id(args), force: args.force as boolean | undefined })),
+  };
+}
+
+type RegistryConfig = Extract<HostInput<'integrations.connections'>, { op: 'add' }>['config'];
+
+/** Whether `args` change any of a registry connection's settings. */
+const givesRegistryConfig = (args: Args): boolean => args.registry !== undefined || args.username !== undefined || args.scheme !== undefined;
+
+/** The registry settings `args` give, each one left out taken from `stored` (a saved connection's). */
+function registryConfigOf(args: Args, stored: Readonly<Record<string, string>> = {}): RegistryConfig {
+  const scheme = (args.scheme ?? stored.scheme) as RegistryConfig['scheme'];
+  return {
+    registry: (args.registry as string | undefined) ?? stored.registry ?? fail('registry must be given'),
+    username: (args.username as string | undefined) ?? stored.username ?? fail('username must be given'),
+    ...(scheme === undefined ? {} : { scheme }),
+  };
+}
+
+/**
+ * `integration`'s actions, each one `integrations.connections` op over the bridge. No action takes an access token:
+ * tokens are the owner's alone, entered in System → Integrations, so none ever enters a chat transcript.
+ */
+function integrationActions(bridge: HostBridge): Record<string, ToolHandler> {
+  const call = (input: HostInput<'integrations.connections'>) => bridge.host('integrations.connections', input);
+  const id = (args: Args): string => text(args, 'connectionId');
+  return {
+    list: () => call({ op: 'list' }),
+    add: async (args) => {
+      const { connection } = await call({ op: 'add', integrationKey: 'docker-registry', label: text(args, 'label'), config: registryConfigOf(args) });
+      return { connection, next: 'Ask the owner to enter its access token in System → Integrations; it is never given to Lead.' };
+    },
+    /** Changes the name or registry settings, keeping the stored settings it is not given and the stored token. */
+    edit: async (args) => {
+      const stored = async () => (await call({ op: 'list' })).connections.find((each) => each.id === id(args))?.config ?? fail(`No connection ${id(args)}`);
+      const config = givesRegistryConfig(args) ? registryConfigOf(args, await stored()) : undefined;
+      const { connection } = await call({ op: 'edit', id: id(args), ...defined({ label: args.label as string | undefined, config }) });
+      return { connection };
+    },
+    test: async (args) => {
+      const { testResult } = await call({ op: 'test', id: id(args), ...defined({ image: args.image as string | undefined }) });
+      return { testResult };
+    },
   };
 }
 

@@ -1,4 +1,5 @@
 import { RPC_CATALOG } from './rpc/catalog';
+import { integrationsListing } from './rpc/integrations';
 import { count, lifecycleState, milestoneId, name, sliceHold, sliceId, timestamp } from './rpc/common';
 import { array, discriminated, literal, nullable, object, oneOf, optional, string, type Infer, type Schema } from './schema';
 
@@ -43,6 +44,7 @@ const workflows = systemView('workflows', RPC_CATALOG['global.workflows.list'].o
 const subscriptions = systemView('subscriptions', RPC_CATALOG['global.subscriptions.list'].output);
 const health = systemView('health', RPC_CATALOG['health.get'].output);
 const server = systemView('server', RPC_CATALOG['global.server.status'].output);
+const integrations = systemView('integrations', integrationsListing);
 /** One step of a slice's workflow, with how it stands. */
 const scopeStep = object({ name, type: name, status: oneOf(['pending', 'running', 'succeeded', 'failed', 'waiting', 'skipped']) });
 const stateCounts = object({
@@ -91,7 +93,7 @@ const viewRef = discriminated(
   'name',
   plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, git.ref, knowledge.ref, baseline.ref, releases.ref, preview.ref,
   projectWorkflows.ref, triggers.ref,
-  all.ref, agents.ref, workflows.ref, subscriptions.ref, health.ref, server.ref,
+  all.ref, agents.ref, workflows.ref, subscriptions.ref, health.ref, server.ref, integrations.ref,
 );
 
 /** A view's name with its current value. */
@@ -99,7 +101,7 @@ const viewValue = discriminated(
   'name',
   plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, git.value, knowledge.value, baseline.value, releases.value,
   preview.value, projectWorkflows.value, triggers.value,
-  all.value, agents.value, workflows.value, subscriptions.value, health.value, server.value,
+  all.value, agents.value, workflows.value, subscriptions.value, health.value, server.value, integrations.value,
 );
 
 /** Names one subscription on one socket; the client picks it and every later message about it carries it. */

@@ -44,13 +44,16 @@ test('an edit keeps the secret unless given one or told to clear it, and makes a
 test('removing the connection self-update pulls with clears that setting and announces both rows', () => {
   const db = migratedGlobalDb();
   const announced: (readonly [string, string | number])[] = [];
-  const { integrations } = storeAt(db, { now: 1 }, announced);
+  const { integrations, settings } = storeAt(db, { now: 1 }, announced);
   integrations.save(hub);
-  db.exec("UPDATE settings SET update_connection_id = 'c1'");
+  expect(() => settings.set({ updateConnectionId: 'missing' })).toThrow(/FOREIGN KEY/);
+  settings.set({ updateConnectionId: 'c1' });
+  settings.set({ theme: 'carbon' });
+  expect(settings.get().updateConnectionId).toBe('c1');
   announced.length = 0;
 
   expect(integrations.remove('c1')).toBe(true);
-  expect(db.prepare('SELECT update_connection_id AS id FROM settings').get()).toEqual({ id: null });
+  expect(settings.get().updateConnectionId).toBeNull();
   expect(announced).toEqual([['integration_connections', 'c1'], ['settings', 1]]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(integrations.remove('c1')).toBe(false);

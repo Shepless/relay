@@ -161,7 +161,7 @@ const launch: JsonSchema = { description: 'How its tool is started ("add" and "e
 const PROJECT_SETTINGS = [
   'check_command', 'release_by_itself', 'merge_pull_requests', 'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days',
   'inline_payload_max_bytes', 'theme', 'highlight', 'notify', 'spillWatermarkPercent', 'leadDefault', 'governorReservedCores',
-  'governorTestSlots', 'governorCoresPerTest', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
+  'governorTestSlots', 'governorCoresPerTest', 'updateConnectionId', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
   'notifyEvents.releaseReady', 'notifyEvents.milestoneReleased', 'notifyEvents.sliceCompleted', 'notifyEvents.updateAvailable',
   'notifyEvents.previewFailed', 'notifyEvents.leadReplied',
 ];
@@ -406,7 +406,8 @@ const ACTION_SETS = {
   project: {
     fields: {
       setting: choice(PROJECT_SETTINGS, 'The setting changed.'),
-      value: str('The new value, as text ("set_setting": on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON for leadDefault), '
+      value: str('The new value, as text ("set_setting": on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON for leadDefault, '
+        + 'a registry connection id or "none" for updateConnectionId), '
         + 'or the fix\'s value or the note ("setup").'),
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: str('The set-up item acted on.'),
       scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'), content: str('The rules\' whole new text.'), note: str('One rule added as the last line.'),
@@ -499,6 +500,24 @@ const ACTION_SETS = {
       probe: { does: 'Ask its tool (or every one\'s) which models it offers now.', takes: ['subscriptionId', 'force'] },
     },
   },
+  integration: {
+    fields: {
+      connectionId: text('The connection, as integration list answers it.'), label: text('Its display name.'),
+      registry: text('The registry\'s host[:port], e.g. docker.io or ghcr.io.'), username: text('The user it signs in as.'),
+      scheme: choice(['auto', 'https', 'http'], 'How the registry is reached (default auto: HTTPS, plain HTTP only for a local registry).'),
+      image: text('A repository to check push access to ("test"), e.g. acme/app.'),
+    },
+    actions: {
+      list: { does: 'List the integrations Relay knows and the host\'s connections to them (never a secret).' },
+      add: {
+        does: 'Add a Docker / OCI registry connection without its access token: the owner enters the token in System → Integrations.',
+        needs: ['label', 'registry', 'username'], takes: ['scheme'],
+      },
+      edit: { does: 'Change a connection\'s name or registry settings; its token is left as it is.', needs: ['connectionId'], takes: ['label', 'registry', 'username', 'scheme'] },
+      remove: { does: 'Ask the owner to remove a connection.', needs: ['connectionId'] },
+      test: { does: 'Sign in to a saved connection\'s registry, checking push access to image when given.', needs: ['connectionId'], takes: ['image'] },
+    },
+  },
   git_tidy: {
     fields: {
       stash: str('The stash dropped, as git lists it (e.g. stash@{0}).'), copyId: str('The id of the worktree copy removed (see git_status).'),
@@ -576,6 +595,7 @@ export const TOOL_SCHEMAS = {
   agent: actionTool('Agent', 'Add or change an agent, or ask the owner to remove custom agents or reset a built-in one.', ACTION_SETS.agent),
   workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), A/B test a challenger model on a delivery step, or manage the triggers that run a playbook on an event or a schedule.', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),
+  integration: actionTool('Integration', 'List the host\'s integrations and connections, add, edit or test a registry connection, or ask the owner to remove one. Access tokens are the owner\'s alone, entered in System → Integrations.', ACTION_SETS.integration),
   command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The command.'), summary: text('What it does and why, for the owner.') }, {
     cwd: str('The folder it runs in, from the project\'s top folder.'),
   }),

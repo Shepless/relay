@@ -60,6 +60,9 @@ const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
   project: ['roadmap.setup'], // the set-up items over the settings procedures
 };
 
+/** Why the owner alone sends a connection's access token, and tests an unsaved draft (which carries one). */
+const SECRET_OWNER_ONLY = 'Raw credentials are owner-only in the Integrations UI, so tokens never enter Lead\'s chat transcript or runner logs.';
+
 /**
  * Branches and fields of RPCs Lead's tools reach (`rpc#op=branch.field`, as `surface` names them) that no Lead call
  * sends, each with why: what only the owner's window can do, what a Lead tool does another way, and what the plan
@@ -79,6 +82,11 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'chat.send#kind=steer.mentions': 'Mentions are the owner\'s `@` picks in the message box, above.',
   'global.subscriptions.change#op=add.launch': 'A launch command, args and env run a program on the owner\'s host: only the owner sets one.',
   'global.subscriptions.change#op=edit.launch': 'A launch command, args and env run a program on the owner\'s host: only the owner sets one.',
+  'integrations.connections#op=add.secret': SECRET_OWNER_ONLY,
+  'integrations.connections#op=edit.secret': SECRET_OWNER_ONLY,
+  'integrations.connections#op=test.integrationKey': SECRET_OWNER_ONLY,
+  'integrations.connections#op=test.config': SECRET_OWNER_ONLY,
+  'integrations.connections#op=test.secret': SECRET_OWNER_ONLY,
   'global.workflows.change#op=reset.projectId': 'A project override is reset by removing it: workflow remove with projectScoped, which the owner approves.',
   'chat.list#folder': 'The chat rail\'s own folder filter: chat list answers every chat.',
   'chat.list#before': 'The chat rail\'s lazy paging: chat list answers every chat.',
@@ -168,6 +176,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
   'global.settings.get': { settings: { theme: 'midnight', governorTestSlots: null } },
+  'integrations.connections': { catalog: [], connections: [{ id: 'c1', label: 'Hub', config: { registry: 'docker.io', username: 'me' } }] },
 };
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
@@ -340,6 +349,7 @@ const PLAN: readonly Plan[] = [
     calls: () => Object.entries({
       notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'midnight', highlight: 'teal', 'notifyEvents.failures': 'off',
       leadDefault: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2',
+      updateConnectionId: 'c1',
     }).map(([setting, value]) => ({ action: 'set_setting', setting, value })),
   },
   {
@@ -382,6 +392,17 @@ const PLAN: readonly Plan[] = [
       { action: 'update', subscriptionId: 'work', targetVersion: '2.0.0' }, { action: 'carry_on', subscriptionId: 'work' }, { action: 'remove', subscriptionId: 'work' },
       { action: 'sign_in', subscriptionId: 'claude', methodId: 'oauth' }, { action: 'probe', subscriptionId: 'claude', force: true },
     ],
+  },
+  {
+    tool: 'integration',
+    calls: () => [
+      { action: 'list' }, { action: 'add', label: 'Hub', registry: 'docker.io', username: 'me', scheme: 'auto' },
+      { action: 'edit', connectionId: 'c1', label: 'Docker Hub', username: 'acme' }, { action: 'test', connectionId: 'c1', image: 'acme/app' },
+      { action: 'remove', connectionId: 'c1' },
+    ],
+    // an edit of one registry setting keeps the saved others; no call ever carries a token
+    proves: () => expect(reached.filter((call) => call.name === 'integrations.connections' && (call.input as { op: string }).op === 'edit').map((call) => call.input))
+      .toEqual([{ op: 'edit', id: 'c1', label: 'Docker Hub', config: { registry: 'docker.io', username: 'acme' } }]),
   },
   { tool: 'project', calls: one({ action: 'remove', work: 'later', data: 'keep' }) },
   { tool: 'git_status', calls: one(), proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },

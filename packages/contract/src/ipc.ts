@@ -103,6 +103,7 @@ const HOST_RPCS = [
   'global.workflows.change',
   'global.projects.remove',
   'global.server.status',
+  'integrations.connections',
   'preview.saveRecipe',
   'preview.backup',
 ] as const satisfies readonly RpcName[];

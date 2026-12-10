@@ -12,8 +12,10 @@ import { Multiplexer } from '../ws/multiplexer';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import { engineArgs } from './engines';
 import { controlStore, fakeEngines, fakeTools, probeAnswer, testGovernor } from './fixture';
-import { answerHostCall, serverHandlers, type HostRoutes } from './rpcs';
-import { ProjectBackups, UpdaterClient } from './server-ops';
+import { IntegrationsService } from './integrations';
+import { answerHostCall, integrationHandlers, serverHandlers, type HostRoutes } from './rpcs';
+import { SecretBox } from './secret-box';
+import { ProjectBackups, UpdaterClient, type RegistryCredentials } from './server-ops';
 
 /** What a probe recorded for `subscription`, to change one part of. */
 const probeRecordOf = (subscription: Subscription) => ({
@@ -302,13 +304,17 @@ function host() {
     governor: testGovernor().governor, ttlMs: 60_000, send: () => undefined, now: () => 0,
   });
   const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [] });
-  const updater = { status: vi.fn(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined), apply: vi.fn(async () => undefined) };
+  const updater = {
+    status: vi.fn<(auth?: RegistryCredentials) => Promise<null>>(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined),
+    apply: vi.fn<(auth?: RegistryCredentials) => Promise<undefined>>(async () => undefined),
+  };
+  const updateAuth = vi.fn((): RegistryCredentials | undefined => undefined);
   const restart = vi.fn(async () => undefined);
   const announce = vi.fn();
   const cpu = { idleMs: 300, totalMs: 400, cores: 4, load1m: 1.5 };
   const mediaTools = vi.fn(async () => ({ ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' as string | null }));
   const rpc = serverHandlers({
-    store, engines: supervisor, updater, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
+    store, engines: supervisor, updater, updateAuth, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
     version: '3.0.0', bootId: 'boot-1', now: () => 1234, announce, uptimeMs: () => 42, restart, cpu: () => cpu,
     memory: () => ({ totalBytes: 16e9, freeBytes: 4e9, rssBytes: 2e8 }), disk: () => ({ freeBytes: 7, totalBytes: 10 }),
     mediaTools, governor: () => leases.status(),
@@ -326,7 +332,7 @@ function host() {
       live.close();
     }
   };
-  return { store, home, dataDir, hooks, spawned, supervisor, updater, restart, announce, rpc, notes, cpu, leases };
+  return { store, home, dataDir, hooks, spawned, supervisor, updater, updateAuth, restart, announce, rpc, notes, cpu, leases };
 }
 
 test('restartEngine drains the running engine and resolves once a fresh one is active; the projects view carries each path', async () => {
@@ -423,6 +429,62 @@ test('server status answers without the sidecar, and each maintenance action rea
   expect(h.announce.mock.calls).toEqual([[{ ...from, mode: 'updating', toVersion: '3.13.0' }], [{ ...from, mode: 'restarting', toVersion: '3.0.0' }]]);
 });
 
+test('status and update read and pull Relay\'s image with the update connection\'s credentials; an unusable one leaves the status answering unchecked', async () => {
+  const h = host();
+  const creds = { username: 'me', password: 'token' };
+  h.updateAuth.mockReturnValue(creds);
+  h.updater.status.mockResolvedValue({ image: 'relay:latest', latestDigest: null, latestVersion: '3.13.0', updateAvailable: true, busy: false } as never);
+  expect((await h.rpc['global.server.status']({})).updateAvailable).toBe('3.13.0');
+  await h.rpc['global.server.act']({ action: 'update' });
+  expect([h.updater.status.mock.calls, h.updater.apply.mock.calls]).toEqual([[[creds], [creds]], [[creds]]]);
+
+  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  onTestFinished(() => error.mockRestore());
+  h.updateAuth.mockImplementation(() => {
+    throw new Error('Update connection c1 was removed: choose another in System Settings');
+  });
+  expect(await h.rpc['global.server.status']({})).toMatchObject({ version: '3.0.0', updateAvailable: null });
+  expect(error).toHaveBeenCalledWith(expect.stringContaining('Update connection c1 was removed'));
+  await expect(h.rpc['global.server.act']({ action: 'update' })).rejects.toThrow('Update connection c1 was removed');
+  expect(h.updater.apply).toHaveBeenCalledTimes(1);
+});
+
+test('integrations.connections answers its listing on every op, from the window or an engine, and the integrations view is patched live without a secret', async () => {
+  const { store, conn } = openGlobalStore(':memory:', () => 1_000);
+  let id = 0;
+  const rpc = integrationHandlers(new IntegrationsService(store, new SecretBox(Buffer.alloc(32)), fetch, () => 2_000, () => `c${++id}`));
+  const mux = new Multiplexer({
+    global: rpc as never, readView: systemViews(store, () => 'active'), project: { rpcs: {}, views: {}, streams: {} },
+    engines: { hold: async () => () => undefined, send: () => undefined },
+  });
+  conn.onChange(({ table }) => {
+    const view = viewOfTable(table);
+    if (view) mux.changed(view);
+  });
+  const got: ViewPatch[] = [];
+  const sent: string[] = [];
+  mux.connect({ send: (text) => void (sent.push(text), got.push(viewPatch.parse(JSON.parse(text)))), close: () => undefined })
+    .message(JSON.stringify({ type: 'view.sub', subId: 'i', view: { name: 'integrations' } }));
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const labels = (patch: ViewPatch | undefined) => (patch?.view.name === 'integrations' ? patch.view.value.connections.map((each) => [each.label, each.hasSecret]) : null);
+
+  const added = await rpc['integrations.connections']({ op: 'add', integrationKey: 'docker-registry', label: 'Hub', config: { registry: 'docker.io', username: 'me' }, secret: 'SENTINEL-token' });
+  await settle();
+  expect([added.connection?.id, added.catalog.map((each) => each.key), labels(got.at(-1))]).toEqual(['c1', ['relay', 'local-docker', 'docker-registry'], [['Hub', true]]]);
+
+  // an engine reaches it over host.call, as Lead's integration tool does
+  const routes = { handlers: rpc as never, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases: notReleases, integrations: noIntegrations };
+  const message = engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'integrations.connections', input: { op: 'edit', id: 'c1', label: 'Docker Hub' } } });
+  expect(await answerHostCall(routes, 'p-a', message as Extract<EngineToServer, { type: 'host.call' }>)).toMatchObject({ type: 'host.answer', answer: { output: { connection: { label: 'Docker Hub' } } } });
+  await settle();
+  expect(labels(got.at(-1))).toEqual([['Docker Hub', true]]);
+
+  expect(await rpc['integrations.connections']({ op: 'remove', id: 'c1' })).toMatchObject({ connections: [] });
+  await settle();
+  expect(labels(got.at(-1))).toEqual([]);
+  expect(sent.join('')).not.toContain('SENTINEL');
+});
+
 test('a failed update or restart announces nothing to the tabs', async () => {
   const h = host();
   h.updater.apply.mockRejectedValueOnce(new Error('sidecar down'));
@@ -437,7 +499,10 @@ test('a failed update or restart announces nothing to the tabs', async () => {
 test("an engine's host calls reach only its own project: product backups are pinned to it, another project's workflows are refused", async () => {
   const h = host();
   const engines = fakeEngines([]);
-  const handlers = { ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc };
+  const handlers = {
+    ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc,
+    ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32)))),
+  };
   const saveRecipe = vi.fn(async () => ({ ok: true as const }));
   const backup = vi.fn(async () => ({ backupId: 'b1' }));
   const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe, 'preview.backup': backup }, views: {}, streams: {} }, home: h.home, releases: notReleases, integrations: noIntegrations };
@@ -508,7 +573,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   const notHere = async (): Promise<never> => {
     throw new Error('not reached by a workflow change');
   };
-  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere };
+  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere };
   const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases: notReleases, integrations: noIntegrations };
   let callId = 0;
   /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */

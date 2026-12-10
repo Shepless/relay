@@ -4,6 +4,7 @@ import { EFFICIENCY_PROCEDURES } from './efficiency';
 import { GIT_PROCEDURES } from './git';
 import { GLOBAL_PROCEDURES } from './global';
 import { HEALTH_PROCEDURES } from './health';
+import { INTEGRATION_PROCEDURES } from './integrations';
 import { KNOWLEDGE_PROCEDURES } from './knowledge';
 import { PIPELINE_PROCEDURES } from './pipeline';
 import { PREVIEW_PROCEDURES } from './preview';
@@ -24,6 +25,7 @@ export const RPC_CATALOG = {
   ...EFFICIENCY_PROCEDURES,
   ...TRIGGER_PROCEDURES,
   ...HEALTH_PROCEDURES,
+  ...INTEGRATION_PROCEDURES,
 } as const;
 
 type RpcCatalog = typeof RPC_CATALOG;
