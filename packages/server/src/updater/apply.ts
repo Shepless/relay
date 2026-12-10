@@ -56,13 +56,15 @@ export class Updater {
   private last: Outcome | null = null;
   private lastDrill: DrillOutcome | null = null;
   private running: Promise<Outcome> | null = null;
+  // a digest names immutable content, so its version is asked once and kept (bounded: only the newest digest is kept)
+  private versionOf: { readonly digest: string; readonly version: string } | null = null;
 
   constructor(private readonly deps: UpdaterDeps) {}
 
   async status(): Promise<Record<string, unknown>> {
     const { config } = this.deps;
     const [running, latest] = await Promise.all([this.runningDigest(), this.deps.latestDigest()]);
-    const version = latest === null ? null : await this.deps.latestVersion(latest);
+    const version = latest === null ? null : await this.versionFor(latest);
     return {
       ok: true,
       image: `${config.registry}/${config.image}:${config.tag}`,
@@ -74,6 +76,14 @@ export class Updater {
       lastResult: this.last,
       lastDrill: this.lastDrill,
     };
+  }
+
+  /** The `RELAY_VERSION` behind `digest`, asked once per digest; an unanswered registry is asked again next look. */
+  private async versionFor(digest: string): Promise<string | null> {
+    if (this.versionOf?.digest === digest) return this.versionOf.version;
+    const version = await this.deps.latestVersion(digest);
+    if (version !== null) this.versionOf = { digest, version };
+    return version;
   }
 
   /** Starts an update in the background: the caller is the container about to be replaced, so it is answered first. */

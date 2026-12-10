@@ -33,20 +33,15 @@ async function latestDigest(): Promise<string | null> {
   }
 }
 
-// a digest names immutable content, so its version is read once and kept (bounded: only the newest digest is ever asked)
-let versionOf: { readonly digest: string; readonly version: string | null } | null = null;
-
-/** The `RELAY_VERSION` of the image behind `digest`, or null when the registry cannot say. */
-async function latestVersion(digest: string): Promise<string | null> {
-  if (versionOf?.digest === digest) return versionOf.version;
-  const version = await registryVersion(fetch, config.registry, config.image, digest);
-  // an unanswered registry is retried on the next look rather than remembered as "no version"
-  if (version !== null) versionOf = { digest, version };
-  return version;
-}
-
 const projectPath = globalDbProjects(join(config.relayHome, 'global.db'));
-const updater = new Updater({ config, run: runCommand, clock: realClock, healthy: () => healthOnce(config.healthUrl), latestDigest, latestVersion });
+const updater = new Updater({
+  config,
+  run: runCommand,
+  clock: realClock,
+  healthy: () => healthOnce(config.healthUrl),
+  latestDigest,
+  latestVersion: (digest) => registryVersion(fetch, config.registry, config.image, digest),
+});
 // preview recipes are the agent's writing: Compose runs them without this sidecar's token or settings to interpolate
 const previews = new Previews({ run: commandRunner({ PATH: process.env['PATH'], HOME: process.env['HOME'] }), projectPath, host: config.previewHost });
 // release builds run the project's own Dockerfile: the Docker CLI gets what it needs to reach the daemon, not this sidecar's token

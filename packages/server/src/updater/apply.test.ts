@@ -77,6 +77,7 @@ test('when the previous image is unhealthy on the migrated databases, the rollba
 
 test('status answers the real version of the newest image, asked once per digest it sees, and null digest means no version asked', async () => {
   const asked: string[] = [];
+  const versions: Record<string, string | null> = { 'sha256:new': '3.13.0', 'sha256:newer': null };
   const docker = scriptedDocker(() => '');
   let digest: string | null = 'sha256:new';
   const updater = new Updater({
@@ -85,11 +86,18 @@ test('status answers the real version of the newest image, asked once per digest
     clock: fakeClock(),
     healthy: async () => true,
     latestDigest: async () => digest,
-    latestVersion: async (asking) => (asked.push(asking), '3.13.0'),
+    latestVersion: async (asking) => (asked.push(asking), versions[asking] ?? null),
   });
 
   expect(await updater.status()).toMatchObject({ latestDigest: 'sha256:new', latestVersion: '3.13.0', updateAvailable: true });
+  expect(await updater.status()).toMatchObject({ latestVersion: '3.13.0' });
   digest = null;
   expect(await updater.status()).toMatchObject({ latestDigest: null, latestVersion: null, updateAvailable: false });
-  expect(asked).toEqual(['sha256:new']);
+  // an unanswered registry is not remembered: the next look asks again, and the next digest replaces the kept one
+  digest = 'sha256:newer';
+  expect(await updater.status()).toMatchObject({ latestVersion: null });
+  versions['sha256:newer'] = '3.14.0';
+  expect(await updater.status()).toMatchObject({ latestVersion: '3.14.0' });
+  expect(await updater.status()).toMatchObject({ latestVersion: '3.14.0' });
+  expect(asked).toEqual(['sha256:new', 'sha256:newer', 'sha256:newer']);
 });
