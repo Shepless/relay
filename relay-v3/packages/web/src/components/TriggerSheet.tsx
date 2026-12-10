@@ -82,13 +82,34 @@ function useTriggerForm(editing: Trigger | null, workflows: readonly Workflows[]
   return { fires, setFires, eventKind, setEventKind, schedule, setSchedule, workflowSlug, setWorkflowSlug, objective, setObjective, cooldown, setCooldown, valid, toSave };
 }
 
-const clamp = (text: string, min: number, max: number): number | null => (/^\d{1,3}$/.test(text) ? Math.min(max, Math.max(min, Number(text))) : null);
+const wholeNumber = (text: string): number | null => (/^\d{1,3}$/.test(text) ? Number(text) : null);
 
-/** A bounded whole-number input; text that is not a number is ignored, so the field keeps its last value. */
+/**
+ * A bounded whole-number input. The owner's text is kept as typed so a digit can be cleared and retyped;
+ * only an in-range number is committed while typing, and leaving the field clamps it or restores the last value.
+ */
 function NumberField({ label, id, value, min, max, onChange }: { readonly label: string; readonly id: string; readonly value: number; readonly min: number; readonly max: number; readonly onChange: (value: number) => void }) {
+  const [draft, setDraft] = useState(String(value));
+  const [shown, setShown] = useState(value);
+  // A value set from outside (a committed edit, or Custom read back into the builder) replaces the draft.
+  if (shown !== value) {
+    setShown(value);
+    setDraft(String(value));
+  }
+  const type = (text: string) => {
+    setDraft(text);
+    const next = wholeNumber(text);
+    if (next !== null && next >= min && next <= max) onChange(next);
+  };
+  const leave = () => {
+    const next = wholeNumber(draft);
+    const settled = next === null ? value : Math.min(max, Math.max(min, next));
+    setDraft(String(settled));
+    if (settled !== value) onChange(settled);
+  };
   return (
     <Field label={label} htmlFor={id}>
-      <Input id={id} type="number" inputMode="numeric" min={min} max={max} className="font-mono" value={value} onChange={(event) => { const next = clamp(event.currentTarget.value, min, max); if (next !== null) onChange(next); }} />
+      <Input id={id} type="number" inputMode="numeric" min={min} max={max} className="font-mono" value={draft} onChange={(event) => type(event.currentTarget.value)} onBlur={leave} />
     </Field>
   );
 }

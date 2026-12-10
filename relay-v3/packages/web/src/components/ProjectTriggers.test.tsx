@@ -134,6 +134,13 @@ test('toggle, Run now, Delete, Edit and Add send exact triggers.* payloads for t
   expect(document.activeElement).toBe(pill('Sun'));
   click('Wed', sheet());
   click('Sun', sheet());
+  type('Hour (UTC)', ''); // Backspace on one digit clears the field rather than snapping back
+  expect(control('Hour (UTC)').value).toBe('');
+  type('Hour (UTC)', '95'); // out of range: kept as typed, not committed, until the field is left
+  expect(control('Hour (UTC)').value).toBe('95');
+  expect(sheet().querySelector('[role="status"]')?.textContent).toContain('at 09:00 UTC');
+  act(() => void control('Hour (UTC)').dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+  expect(control('Hour (UTC)').value).toBe('23');
   type('Hour (UTC)', '7');
   type('Minute', '30');
   expect(sheet().querySelector('[role="status"]')?.textContent).toContain('Every Wed, Sun at 07:30 UTC · 30 7 * * 0,3Next 2026-12-13 07:30 UTC');
