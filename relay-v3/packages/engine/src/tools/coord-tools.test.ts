@@ -159,6 +159,16 @@ function readSetup() {
   return { conn, tools: composeTools(tools.handlers) };
 }
 
+test('task_done is shown to a slice\'s builder only: a coordinated worker (no slice) is neither offered it nor let call it', () => {
+  const { tools } = readSetup();
+  const taskDone = tools.task_done as ToolHandler;
+  const asCaller = (dispatchId: string): ToolCaller => ({ role: 'worker', sessionId: 'sw', dispatchId: dispatchId as ToolCaller['dispatchId'] });
+
+  expect(taskDone.shownTo?.(asCaller(WORKER_D))).toBe(false);
+  expect(taskDone.shownTo?.(asCaller(BUILD_D))).toBe(true);
+  expect(() => taskDone({ task: 1 }, asCaller(WORKER_D))).toThrow('This session builds no slice');
+});
+
 type Read = { kind: string; stepType: string; state: string; items: { ordinal: number }[]; more: { before: number } | null; checkRuns: Record<string, unknown>[] } & Record<string, unknown>;
 
 test('worker_read reads a coordinated worker, even one another chat started', async () => {

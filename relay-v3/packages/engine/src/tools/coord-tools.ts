@@ -76,6 +76,8 @@ const OWN_DISPATCH = `SELECT d.run_id AS runId, d.step_name AS taskId, r.slice_i
 /** Task `?2` of the plan of the slice dispatch `?1` builds, through the slice's checklist index. */
 const PLAN_TASK = `SELECT c.id, c.slice_id AS sliceId, s.revision FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
   JOIN slices AS s ON s.id = r.slice_id JOIN slice_checklist AS c ON c.slice_id = s.id WHERE d.id = ?1 AND c.position = ?2`;
+/** Whether the dispatch's run builds a slice (`task_done` ticks that slice's plan; a coordinated run has none). */
+const SLICE_DISPATCH = 'SELECT 1 AS yes FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ? AND r.slice_id IS NOT NULL';
 const DISPATCH_ENDED = 'SELECT ended_at AS endedAt FROM step_dispatches WHERE id = ?';
 const ADD_SESSION = "INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, dispatch_id, parent_session_id, title, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)";
 /** A finished worker session of the caller's, taken up again by a new dispatch: never one whose dispatch still runs. */
@@ -262,6 +264,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       ?? fail('This session has no task running to report on');
   };
 
+  const buildsSlice = ({ dispatchId }: ToolCaller): boolean => dispatchId !== null && conn.prepare(SLICE_DISPATCH).get(dispatchId) !== undefined;
+
   const workerStart: ToolHandler = async (args, caller) => {
     const taskId = text(args, 'taskId');
     const agent = agentFor(places.snapshots().agents, text(args, 'agent'));
@@ -380,14 +384,14 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       places.onMail(parent);
       return { reported: true, messageId };
     },
-    task_done: (args, caller) => {
-      if (caller.dispatchId === null) throw new Error('This session builds no slice');
+    task_done: Object.assign((args: Readonly<Record<string, unknown>>, caller: ToolCaller) => {
+      if (caller.dispatchId === null || !buildsSlice(caller)) throw new Error('This session builds no slice');
       const task = Number(args.task);
       const row = conn.prepare(PLAN_TASK).get(caller.dispatchId, task) as { id: number; sliceId: string; revision: number } | undefined;
       if (!row) throw new Error(`The slice you build has no task ${task}`);
       roadmap.updateChecklistItem(row.sliceId, row.revision, row.id, { done: true });
       return { ticked: task };
-    },
+    }, { shownTo: buildsSlice }),
     inbox: (args, caller) => {
       const limit = limitOf(args);
       const before = wholeOf(args, 'before', undefined) ?? Number.MAX_SAFE_INTEGER;

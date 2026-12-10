@@ -59,6 +59,21 @@ test('verdict accepts all four review verdicts, needs_decision included, on the 
   expect(stored()).toEqual({ verdict: 'needs_decision' });
 });
 
+test('a verdict on a review with no slice keeps its summary and findings, and rules no check', async () => {
+  const conn = dispatchProject('review');
+  conn.db.exec(`INSERT INTO acceptance_checks (slice_id, check_key, position, text) VALUES ('s1', 'seen', 0, 'Seen');
+    UPDATE runs SET slice_id = NULL WHERE id = 'r1'`);
+  const server = new ToolServer({ verdict: verdictTool(conn, () => 7) });
+  const outcome = await server.call(server.grant(worker()), 'verdict', {
+    verdict: 'changes_needed', summary: 'Nearly', findings: [{ text: 'Name it', file: 'a.ts', line: 3 }], checks: [{ checkId: 'seen', met: false, reason: 'No button' }],
+  });
+
+  expect(outcome).toEqual({ ok: true, value: { verdict: 'changes_needed' } });
+  expect(conn.prepare('SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?').get(DISPATCH))
+    .toEqual({ verdict: 'changes_needed', summary: 'Nearly', findings: JSON.stringify(['a.ts:3 Name it', 'Acceptance check seen is not met: No button']) });
+  expect(conn.prepare('SELECT met, ruled_reason AS reason, ruled_at AS at FROM acceptance_checks').all()).toEqual([{ met: 0, reason: null, at: null }]);
+});
+
 test('the listing carries each tool\'s title and MCP hints and leaves out the top-level oneOf, which every call is still held to', async () => {
   const server = new ToolServer({ workflow: answer, report_done: answer });
   const token = server.grant(lead());

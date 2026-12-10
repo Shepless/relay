@@ -127,6 +127,29 @@ test('a failed install removes the worktree, its branch and its row, and throws 
   expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
 });
 
+test('createReplay makes a detached worktree at the commit with no branch, refuses a missing commit, and removeForRun deletes it', async () => {
+  const { worktrees, runId } = setup();
+  const first = sh(repo.repo, 'rev-parse', 'HEAD');
+  commit(repo.repo, { 'shared.txt': 'changed\n' });
+  const branches = sh(repo.repo, 'for-each-ref', 'refs/heads');
+
+  const replay = await worktrees.createReplay(runId, first, { install: false });
+
+  expect(replay).toMatchObject({ branch: null, baseCommit: first, state: 'ready' });
+  expect(read(replay.path, 'shared.txt')).toBe('one\ntwo\nthree\n');
+  expect(sh(replay.path, 'rev-parse', 'HEAD')).toBe(first);
+  expect(sh(repo.repo, 'for-each-ref', 'refs/heads')).toBe(branches);
+  await expect(worktrees.createReplay(runId, 'f'.repeat(40), { install: false })).rejects.toThrow('does not exist');
+  expect(worktrees.buildFor(runId)).toMatchObject({ id: replay.id });
+
+  await worktrees.removeForRun(runId);
+
+  expect(existsSync(replay.path)).toBe(false);
+  expect(worktrees.buildFor(runId)).toBeUndefined();
+  expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+  expect(sh(repo.repo, 'for-each-ref', 'refs/heads')).toBe(branches);
+});
+
 test('resetTo removes untracked files but keeps ignored dependencies', async () => {
   npmProject();
   const { worktrees, runId } = setup();

@@ -1,7 +1,7 @@
 // The `verdict` tool: a reviewer's one verdict on the review step it was dispatched for, with its summary, its findings
 // and its rulings on any of the slice's acceptance checks (a test-proved one included), each kept with its reason, its
 // review step and when. All four contract verdicts are accepted, `needs_decision` included (the FSM then holds the slice
-// for the owner); anything else is refused. Everything is written in one transaction: a ruling on a check the slice does not have refuses the whole verdict.
+// for the owner); anything else is refused. Everything is written in one transaction: a ruling on a check the slice does not have refuses the whole verdict, and a review of a run with no slice rules none.
 import { REVIEW_VERDICTS, type ReviewVerdict } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { ToolCaller, ToolHandler } from './server';
@@ -13,6 +13,8 @@ interface Ruling { readonly checkId: string; readonly met: boolean; readonly rea
 const IS_REVIEW = "SELECT 1 AS yes FROM step_dispatches WHERE id = ? AND step_type = 'review'";
 const SET_VERDICT = `UPDATE step_dispatches SET verdict = ?, summary = ?, findings_json = ?, updated_at = ?
   WHERE id = ? AND step_type = 'review' AND ended_at IS NULL`;
+/** Whether the dispatch's run builds a slice: a run Lead coordinates itself has none, so there is no check to rule. */
+const HAS_SLICE = 'SELECT r.slice_id IS NOT NULL AS yes FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?';
 /** A check of the dispatch's slice, ruled met or not by the dispatch's review step, by its key (`acceptance_checks` unique on slice and key). */
 const RULE_CHECK = `UPDATE acceptance_checks SET met = ?1, ruled_reason = ?2, ruled_at = ?3,
     ruled_by = (SELECT step_name FROM step_dispatches WHERE id = ?4)
@@ -44,7 +46,9 @@ export function verdictTool(conn: SqlConnection, now: () => number = Date.now): 
       if (!changed) return false;
       const rule = conn.prepare(RULE_CHECK);
       const at = now();
-      for (const { checkId, met, reason } of rulings) {
+      // Without a slice there are no checks: an unmet ruling still reaches the findings above, and nothing else is written.
+      const sliceRulings = (conn.prepare(HAS_SLICE).get(dispatchId) as { yes: number } | undefined)?.yes === 1 ? rulings : [];
+      for (const { checkId, met, reason } of sliceRulings) {
         const ruled = rule.get(met ? 1 : 0, reason ?? null, at, dispatchId, checkId) as { id: number; sliceId: string } | undefined;
         if (!ruled) throw new Error(`This slice has no acceptance check ${checkId}`);
         conn.changed('acceptance_checks', ruled.id);

@@ -4,7 +4,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { changedPaths, gitTest, revParse, runGit, type GitProject } from './git';
+import { changedPaths, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
 import { prepareWorktree, readBuildRecipe, type InstallOptions } from './worktree-setup';
 
 /**
@@ -72,6 +72,17 @@ export class Worktrees {
     const recipe = readBuildRecipe(this.conn);
     const worktree = this.reserve({ kind: 'build', runId, branch }, await this.mainHead());
     return this.add(worktree, 'ready', (path) => prepareWorktree(this.project.repoDir, path, recipe, this.install));
+  }
+
+  /**
+   * A throwaway detached worktree of `runId` at `baseCommit` (no branch is made), for replaying a run's work; with `install`
+   * its dependencies are set up by the saved build recipe. A missing commit or a failed setup removes it and throws.
+   */
+  async createReplay(runId: string, baseCommit: string, { install }: { readonly install: boolean }): Promise<Worktree> {
+    if ((await gitStatus(this.project.repoDir, ['cat-file', '-e', `${baseCommit}^{commit}`])).code !== 0) throw new Error(`Commit ${baseCommit} does not exist: not making a replay worktree`);
+    const recipe = install ? readBuildRecipe(this.conn) : undefined;
+    const worktree = this.reserve({ kind: 'build', runId, branch: null }, baseCommit);
+    return this.add(worktree, 'ready', recipe && ((path) => prepareWorktree(this.project.repoDir, path, recipe, this.install)));
   }
 
   /** The run's live build worktree, if it has one. */
