@@ -3,7 +3,7 @@
 // `ChatRunner`, `WakeScheduler`, `coordTools`) end-to-end on real temp git repositories with a fast in-memory ACP runner.
 import type { SliceId } from '@relay-v3/contract';
 import { spawn as spawnChild } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { commit, read, sh, tempRepo } from '../git/fixture';
@@ -310,14 +310,6 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
     { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'merge_conflict' },
     { step: 'resolve_conflict', kind: null }, { step: 'test', kind: 'merge_conflict' },
   ]);
-
-  // Verify parity-matrix.json records worktree dependency setup parity.
-  const matrix = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', '..', '..', 'parity-matrix.json'), 'utf8')) as {
-    entries: { id: string; verified: boolean }[];
-    capabilities?: { id: string; verified: boolean; v3?: { target: string } }[];
-  };
-  expect(matrix.entries.find((e) => e.id === 'tool:build_recipe_save')?.verified).toBe(true);
-  expect(matrix.capabilities?.find((c) => c.id === 'capability:worktree-dependency-setup')).toMatchObject({ verified: true });
 }, 30_000);
 
 test('simulated engine restart mid-step recovers without stuck slices, orphaned processes, or duplicate agents', async () => {

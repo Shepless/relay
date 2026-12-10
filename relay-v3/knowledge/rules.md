@@ -15,8 +15,8 @@ Permanent standards for every change under `relay-v3/`. Detail lives in the path
 - Small modules with one job behind a narrow interface; no speculative option, setting or adapter. Never add a
   `...Host` interface or split a file into circular siblings to get under a limit.
 - Handle errors explicitly: never swallow an exception, never hardcode a secret or an environment-specific path.
-- Live v2 (repo root `src/`, `webview/`, `scripts/`) is frozen; never touch `~/.relay/**` before the M8 cutover.
-- Every active v2 capability maps in `relay-v3/parity-matrix.json` to a v3 equivalent or an explicit retirement.
+- All active work lives in `relay-v3/`; the retired v2 tree is gone, so never import from it or recreate its patterns.
+- Lead-to-UI parity: every UI action, setting or screen control ships with its Relay MCP tool, enforced by `lead-parity.test.ts`.
 
 ## Lifecycle
 

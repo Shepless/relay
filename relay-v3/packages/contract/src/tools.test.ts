@@ -4,9 +4,6 @@ import { expect, test } from 'vitest';
 import { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, engineToServer, mcpInstructions, LEAD_PARITY_EXCEPTIONS, roleSchema, RPC_CATALOG, serverToEngine, TOOL_REGISTRY, validateToolArgs, type JsonSchema, type ToolSession } from './index';
 import { actionSchema, actionsOf } from './tool-schemas';
 
-const MATRIX = join(import.meta.dirname, '..', '..', '..', 'parity-matrix.json');
-/** The tools v3 added that no v2 tool maps to. */
-const NEW_V3_TOOLS = ['preview_read', 'workflow', 'subscription'];
 
 /** The tools that only look: every other tool sends, saves, starts, stops or removes something. */
 const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'git_status', 'inbox', 'knowledge_read', 'preview_read', 'roadmap', 'worker_read'];
@@ -82,11 +79,7 @@ test('removing a milestone, slice, pack, agent or project, and the other owner c
   expect(cards.sort()).toEqual(OWNER_CARDS);
 });
 
-test('the registry declares exactly the active parity-matrix tools plus the new v3 tools, and imports only the contract\'s own modules', () => {
-  const { entries } = JSON.parse(readFileSync(MATRIX, 'utf8')) as { entries: { status: string; v3?: { surface: string; target: string } }[] };
-  const active = entries.filter((entry) => entry.status === 'active' && entry.v3?.surface === 'tool').map((entry) => entry.v3!.target);
-  expect(active).toHaveLength(62);
-  expect(Object.keys(TOOL_REGISTRY).sort()).toEqual([...new Set([...active, ...NEW_V3_TOOLS])].sort());
+test('every tool has an audience, and the registry imports only the contract\'s own modules', () => {
   expect(tools.filter(([, tool]) => tool.audiences.length === 0).map(([name]) => name)).toEqual([]);
 
   for (const file of ['tools.ts', 'tool-schemas.ts']) {

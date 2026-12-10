@@ -7,7 +7,6 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const MATRIX = join(CONTRACT, '..', '..', '..', 'parity-matrix.json');
 const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'knowledge', 'efficiency', 'triggers', 'health'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
@@ -27,22 +26,6 @@ const TRIGGER_RUN = {
   steps: [{ name: 'research', type: 'agent', status: 'succeeded', sessionId: SESSION, artifacts: [{ type: 'report', title: 'Findings', path: 'reports/findings.md' }], summary: 'Done', startedAt: 5, endedAt: 9 }],
   reportPath: 'reports/findings.md', reportMarkdown: '# Findings', reportTruncated: false,
 };
-
-interface MatrixEntry {
-  readonly id: string;
-  readonly status: string;
-  readonly v3?: { readonly surface: string; readonly target: string };
-}
-
-function activeTargets(surface: string): Map<string, string[]> {
-  const { entries } = JSON.parse(readFileSync(MATRIX, 'utf8')) as { entries: MatrixEntry[] };
-  const targets = new Map<string, string[]>();
-  for (const entry of entries) {
-    if (entry.status !== 'active' || entry.v3?.surface !== surface) continue;
-    targets.set(entry.v3.target, [...(targets.get(entry.v3.target) ?? []), entry.id]);
-  }
-  return targets;
-}
 
 /** True when `any` appears anywhere in a type: at its top, in an array's items or in any field. */
 type HasAny<T> = 0 extends 1 & T
@@ -65,12 +48,8 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
   expect([listAgents, broken, wrongInput]).toHaveLength(3);
 });
 
-test('every active rpc and http entry in the parity matrix maps to a declared procedure or route', () => {
+test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
-  const unmappedRpc = [...activeTargets('rpc')].filter(([target]) => !names.includes(target));
-  const unmappedHttp = [...activeTargets('http')].filter(([target]) => !Object.hasOwn(HTTP_ROUTES, target));
-  expect(unmappedRpc).toEqual([]);
-  expect(unmappedHttp).toEqual([]);
   expect(names.length).toBeGreaterThanOrEqual(65);
   expect(names.length).toBeLessThanOrEqual(104);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));

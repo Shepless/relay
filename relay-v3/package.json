@@ -12,7 +12,7 @@
     "typecheck": "tsc -b && tsc -p tsconfig.test.json",
     "build": "node scripts/build.mjs",
     "test": "vitest run",
-    "check:m0": "node scripts/node-test.mjs \"scripts/*.test.mjs\" && node scripts/parity-check.mjs",
+    "check:scripts": "node scripts/node-test.mjs \"scripts/*.test.mjs\"",
     "check": "node scripts/check.mjs",
     "lint": "eslint .",
     "knip": "knip",

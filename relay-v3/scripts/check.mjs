@@ -11,7 +11,7 @@ import { checkBudget, slotPool } from './check-budget.mjs';
 // ahead of every gate still waiting (the longest gate is the one that decides how long the check takes).
 const SINGLE = ['typecheck', 'lint', 'knip'];
 // These run `node --test` (through node-test.mjs), which runs several test files at once.
-const NODE_TEST = ['check:fitness', 'check:m0'];
+const NODE_TEST = ['check:fitness', 'check:scripts'];
 const { budget, workers } = checkBudget();
 // Half the budget each, so both can run side by side without going over it.
 const nodeTestWidth = Math.max(1, Math.floor(budget / 2));
