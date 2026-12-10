@@ -155,6 +155,12 @@ test('with nothing live the rail says one calm "All quiet" with a way to Work, n
   renderRail(true, { work: { active: [], queued: [], recent: [] }, releases: [], needs: [], agents: [] });
   expect(labels()).toEqual([]);
   expect(rail()?.querySelector('[role="tabpanel"]')?.textContent).toBe('All quietOpen Work');
+  const cta = link('Open Work');
+  expect(cta.tagName).toBe('A');
+  expect(cta.getAttribute('href')).toBe('#/work');
+  expect(cta.className).toContain('border-input');
+  expect(cta.className).toMatch(/(^| )h-8( |$)/);
+  expect(cta.className).not.toContain('underline-offset-4');
 });
 
 test('at phone width the rail is a slide-over of 44 px touch rows that closes as a slice opens', () => {
