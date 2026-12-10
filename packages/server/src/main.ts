@@ -200,7 +200,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   route: (projectId, message) => {
     if (message.type === 'sync.triggers') triggerWake.hint(projectId, message);
     else if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
-    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases: updater, integrations }, projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases: updater, integrations, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
@@ -315,16 +315,18 @@ const mux = new Multiplexer({
   project: served,
   server: serverView,
 });
+/** The cached update status went stale (new credentials, or a newly published release): drop it and refresh any open server view. */
+const refreshUpdateStatus = (): void => {
+  updater.invalidateStatusCache();
+  serverView.changed();
+};
 conn.onChange(({ table, entityId }) => {
   // a preview's row is keyed by its project
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
   if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
   // the update connection, or the connection it names, changed: a status read with the old credentials is stale
-  if (table === 'settings' || table === 'integration_connections') {
-    updater.invalidateStatusCache();
-    serverView.changed();
-  }
+  if (table === 'settings' || table === 'integration_connections') refreshUpdateStatus();
   const view = viewOfTable(table);
   if (view) mux.changed(view);
 });

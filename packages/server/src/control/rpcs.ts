@@ -382,6 +382,8 @@ export interface HostRoutes {
   readonly releases: Pick<UpdaterClient, 'startReleaseJob' | 'pollReleaseJob' | 'cancelReleaseJob'>;
   /** Resolves a release job's `connectionId` to credentials, here alone: the engine only ever names the connection. */
   readonly integrations: Pick<IntegrationsService, 'resolveRegistryAuth'>;
+  /** Called whenever a push job is seen succeeded: a newly published image makes the update status cache stale. */
+  readonly onReleasePushed?: () => void;
 }
 
 /**
@@ -399,8 +401,11 @@ export async function answerHostCall(routes: HostRoutes, projectId: string, { ca
 
 async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
   switch (call.name) {
-    case 'host.release.job':
-      return { name: call.name, output: await releaseJob(routes, projectId, call.input) };
+    case 'host.release.job': {
+      const output = await releaseJob(routes, projectId, call.input);
+      if (output.phase === 'push' && output.status === 'succeeded') routes.onReleasePushed?.();
+      return { name: call.name, output };
+    }
     case 'preview.saveRecipe':
       return { name: call.name, output: await servedPreview(routes, call.name, 'Saving a run recipe')(projectId, call.input) };
     case 'preview.backup':

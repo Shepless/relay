@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
+import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type ReleaseJobOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
@@ -700,6 +700,30 @@ test("an engine's host.release.job reaches the updater for its own project only,
   expect(await answerOf({ op: 'poll', jobId: 'j1' }, { ...routes, releases: unconfigured })).toMatchObject({
     type: 'host.error', error: { code: 'failed', message: expect.stringMatching(/relay-updater is not configured/) },
   });
+});
+
+test('a succeeded push job fires onReleasePushed once; build jobs and push jobs still running or failed do not', async () => {
+  const job = { jobId: 'j1', phase: 'push' as const, status: 'running' as const, image: 'reg:5000/app:1.2.0', digest: null, outputTail: '', error: null, durationMs: null };
+  const poll = vi.fn(async () => job as ReleaseJobOutput);
+  const releases = { startReleaseJob: vi.fn(), pollReleaseJob: poll, cancelReleaseJob: vi.fn() } as unknown as HostRoutes['releases'];
+  const onReleasePushed = vi.fn();
+  const routes: HostRoutes = {
+    handlers: {} as HostRoutes['handlers'], project: { rpcs: {}, views: {}, streams: {} }, releases, integrations: noIntegrations, onReleasePushed,
+  };
+  let callId = 0;
+  const pollWith = async (output: Partial<ReleaseJobOutput>) => {
+    poll.mockResolvedValueOnce({ ...job, ...output });
+    const message = engineToServer.parse({ type: 'host.call', callId: ++callId, call: { name: 'host.release.job', input: { op: 'poll', jobId: 'j1' } } }) as Extract<EngineToServer, { type: 'host.call' }>;
+    expect(await answerHostCall(routes, 'p-a', message)).toMatchObject({ type: 'host.answer' });
+  };
+
+  await pollWith({ status: 'running' });
+  await pollWith({ status: 'failed' });
+  await pollWith({ phase: 'build', status: 'succeeded' });
+  expect(onReleasePushed).not.toHaveBeenCalled();
+
+  await pollWith({ status: 'succeeded' });
+  expect(onReleasePushed).toHaveBeenCalledTimes(1);
 });
 
 test('a saved governor setting persists and re-partitions the live governor at once; other settings leave it alone', async () => {
