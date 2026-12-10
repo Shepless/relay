@@ -1,7 +1,7 @@
 import { Check, ChevronDown, Home, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { homeHref, navigate, projectHref } from '../layouts/nav';
-import { useView } from '../transport/react';
+import { useLastReady, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
@@ -22,15 +22,18 @@ const ROW = 'flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-s
  */
 export function ContextSwitcher({ selected }: { readonly selected: string | null }) {
   const view = useView(PROJECTS_VIEW);
-  const projects = view.status === 'ready' ? view.value.projects : [];
+  const last = useLastReady(view);
+  const projects = last?.projects ?? [];
   const chosen = projects.find((project) => project.projectId === selected);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const needle = query.trim().toLowerCase();
   const shown = needle === '' ? projects : projects.filter((project) => titleOf(project).toLowerCase().includes(needle));
-  const note = noteOf(view, projects.length, shown.length);
+  const note = noteOf(last === null ? view : null, projects.length, shown.length);
+  // Setting `open` directly does not fire `onOpenChange`, so the filter is cleared here too.
   const go = (href: string) => {
     setOpen(false);
+    setQuery('');
     navigate(href);
   };
   return (
@@ -83,10 +86,13 @@ export function ContextSwitcher({ selected }: { readonly selected: string | null
   );
 }
 
-/** Why the project list is empty, if it is: loading, failed, none yet, or none matching the filter. */
-function noteOf(view: ReturnType<typeof useView<typeof PROJECTS_VIEW>>, total: number, matching: number): string | null {
-  if (view.status === 'loading') return 'Loading projects…';
-  if (view.status === 'error') return view.message;
+/**
+ * Why the project list is empty, if it is: loading or failed before the first read (`unread`), none yet, or none
+ * matching the filter. Once read, a reconnect keeps the last list rather than a note.
+ */
+function noteOf(unread: ReturnType<typeof useView<typeof PROJECTS_VIEW>> | null, total: number, matching: number): string | null {
+  if (unread?.status === 'loading') return 'Loading projects…';
+  if (unread?.status === 'error') return unread.message;
   if (total === 0) return 'No projects yet';
   return matching === 0 ? 'No projects match' : null;
 }

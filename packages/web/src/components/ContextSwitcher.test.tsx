@@ -57,14 +57,17 @@ test('the popover lists Home and each project on one line, with Needs you only w
   expect(popover()?.textContent).toContain('No projects match');
 });
 
-test('Home, a project and Add project navigate to their places', async () => {
+test('Home, a project and Add project navigate to their places, clearing the filter', async () => {
   await mount('p1');
   openIt();
+  type('bill');
   act(() => row('Billing').click());
   expect(window.location.hash).toBe('#/p/p2/lead');
   expect(popover()).toBeNull();
 
   openIt();
+  expect((popover()?.querySelector('input') as HTMLInputElement).value).toBe('');
+  expect(rows()).toHaveLength(4);
   act(() => row('Home').click());
   expect(window.location.hash).toBe('#/home');
 
