@@ -3,13 +3,14 @@ import { CircleCheck } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
+import { Failure, messageOf, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
 import { SettingRow, ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
+import { useLocation } from '../layouts/nav';
 import { optimistic } from '../transport/rpc';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
 import { Card } from '../ui/card';
 import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
@@ -19,15 +20,15 @@ import { Progress } from '../ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Slider } from '../ui/slider';
 import { Switch } from '../ui/switch';
+import { Textarea } from '../ui/textarea';
 
 type Settings = RpcOutput<'global.settings.get'>['settings'];
 type Changes = RpcInput<'global.settings.set'>['changes'];
 type ServerStatus = RpcOutput<'global.server.status'>;
 type ServerAction = RpcInput<'global.server.act'>['action'];
 type EventKey = keyof NonNullable<Settings['notifyEvents']>;
-type Tab = 'general' | 'notifications' | 'server';
+type Section = 'general' | 'server';
 
-const TABS: readonly { readonly value: Tab; readonly label: string }[] = [{ value: 'general', label: 'General' }, { value: 'notifications', label: 'Notifications' }, { value: 'server', label: 'Server' }];
 /** Every event in `notifyEvents`, in its order; the `Record` keeps the list complete. */
 const EVENT_LABELS: Readonly<Record<EventKey, string>> = {
   questions: 'Questions for you', failures: 'Failures', usageLimit: 'Usage limit reached', releaseReady: 'Release ready', milestoneReleased: 'Milestone released',
@@ -44,26 +45,26 @@ const OUTCOME: Readonly<Record<ServerAction, { readonly done: string; readonly n
   backup: { done: 'Backup taken', name: 'Backup' }, dockerPrune: { done: 'Docker pruned', name: 'Prune' }, restart: { done: 'Restarting…', name: 'Restart' }, update: { done: 'Updating…', name: 'Update' },
 };
 
-const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 const clampPercent = (value: number): number => Math.min(100, Math.max(1, Math.round(Number.isFinite(value) ? value : 1)));
 
-/** Relay's host-wide settings in three tabs: General (theme, Lead), Notifications (push, events) and Server (status, updates, upkeep). */
-export function SystemSettings({ themePreference }: { readonly themePreference: ThemePreference }) {
-  const [tab, setTab] = useState<Tab>('general');
+/**
+ * Relay's host-wide settings for the Settings rail's General (theme, Lead, notifications, global house rules) and Server
+ * & Updates (status, updates, upkeep) sections. The section is the location's, unless a caller names one.
+ */
+export function SystemSettings({ themePreference, section }: { readonly themePreference: ThemePreference; readonly section?: Section }) {
+  const location = useLocation();
+  const shown: Section = section ?? (location.kind === 'settings' && location.section === 'server' ? 'server' : 'general');
   const settings = useSettings();
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 py-4 md:p-6">
+    <div className="flex w-full flex-col gap-4 px-3 py-4 md:p-6">
       <h1 className="sr-only">System settings</h1>
-      <ButtonGroup label="Settings section" options={TABS} value={tab} onChange={setTab} size="lg" />
       {settings.loadError !== null && <p role="alert" className="text-sm text-destructive">Settings could not be read: {settings.loadError}</p>}
-      {tab === 'general' && <General themePreference={themePreference} settings={settings} />}
-      {tab === 'notifications' && <Notifications settings={settings} />}
-      {tab === 'server' && <Server settings={settings} />}
+      {shown === 'general' ? <General themePreference={themePreference} settings={settings} /> : <Server settings={settings} />}
     </div>
   );
 }
 
-/** A card of rows. A section that is its tab's only one keeps its title for screen readers alone: the tab already says it. */
+/** A card of rows. A section that is its page's only one keeps its title for screen readers alone: the rail already says it. */
 function Section({ title, titled = true, children }: { readonly title: string; readonly titled?: boolean; readonly children: ReactNode }) {
   return (
     <Card role="region" aria-label={title} className={cn('gap-0 overflow-hidden py-0', !titled && '[&>:nth-child(2)]:border-t-0')}>
@@ -152,7 +153,30 @@ function General({ themePreference, settings: state }: { readonly themePreferenc
           {watermark === undefined ? <Skeleton /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
         </SettingRow>
       </Section>
+      <Notifications settings={state} />
+      <GlobalHouseRules />
     </>
+  );
+}
+
+/** The host-wide house rules every project's agents follow, saved explicitly and shown only once the server confirmed them. */
+function GlobalHouseRules() {
+  const socket = useTransport();
+  const rules = useRemote(() => socket.call('global.rules', { op: 'get' }));
+  const [content, setContent] = useDraft(rules.value?.content ?? '');
+  return (
+    <Panel
+      title="Global house rules"
+      description="Followed by every project's agents, on top of each project's own rules."
+      aside={<Saving dirty={rules.value !== null && content !== rules.value.content} busy={rules.busy} onSave={() => void rules.run(() => socket.call('global.rules', { op: 'set', content }))} />}
+    >
+      <div className="border-t px-3.5 py-3 sm:px-5">
+        {rules.value === null ? waiting(rules) : (
+          <Textarea aria-label="Global house rules" rows={9} className="field-sizing-fixed resize-y font-mono text-xs md:text-xs" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
+        )}
+      </div>
+      <Failure text={rules.error} />
+    </Panel>
   );
 }
 
@@ -194,7 +218,7 @@ function Notifications({ settings: state }: { readonly settings: SettingsState }
   const events = state.settings?.notifyEvents ?? {};
   const eventsError = errorFor(state, 'notifyEvents');
   return (
-    <Section title="Notifications" titled={false}>
+    <Section title="Notifications">
       <SettingRow label="Push notifications" error={errorFor(state, 'notify')}>
         {state.settings === null ? <Skeleton /> : <Switch aria-label="Push notifications" checked={notify} onCheckedChange={(on) => state.save({ notify: on })} />}
       </SettingRow>
@@ -314,36 +338,23 @@ function uptime(ms: number): string {
   return days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
-const STATUS_REFRESH_MS = 5_000;
 const gb = (bytes: number): string => (bytes / 1e9).toFixed(1);
 /** A share of a whole as a percent; nothing of nothing is 0. */
 const share = (part: number, whole: number): number => (whole > 0 ? (part / whole) * 100 : 0);
 
-/** The server's version, uptime, engines and live load, its update, and upkeep through `relay-updater`; risky actions ask first. */
+/** The `server` view's reading; the last one stays while the view re-syncs, and only a view that never answered reads as unreachable. */
+function useServerStatus(): ServerStatus | 'loading' | 'unreachable' {
+  const view = useView({ name: 'server' });
+  return useLastReady(view) ?? (view.status === 'error' ? 'unreachable' : 'loading');
+}
+
+/** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-updater`; risky actions ask first. */
 function Server({ settings }: { readonly settings: SettingsState }) {
   const socket = useTransport();
-  const [status, setStatus] = useState<ServerStatus | 'loading' | 'unreachable'>('loading');
-  // bumped to ask again at once (a governor setting was saved), restarting the 5 s cycle
-  const [asked, setAsked] = useState(0);
+  const status = useServerStatus();
   const [confirming, setConfirming] = useState<keyof typeof CONFIRM | null>(null);
   const [busy, setBusy] = useState<ServerAction | null>(null);
   const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
-  // asked again every few seconds while the tab is open: its readings are live
-  useEffect(() => {
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // one ask in flight at a time, the next 5 s after it settles, so a slow answer never overtakes a newer one
-    const ask = (): void =>
-      void socket
-        .call('global.server.status', {})
-        .then((answer) => live && setStatus(answer), () => live && setStatus('unreachable'))
-        .finally(() => live && (timer = setTimeout(ask, STATUS_REFRESH_MS)));
-    ask();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [socket, asked]);
   const act = (action: ServerAction) => {
     setConfirming(null);
     setBusy(action);
@@ -362,7 +373,7 @@ function Server({ settings }: { readonly settings: SettingsState }) {
     <Section title="Server" titled={false}>
       <StatusStrip status={status} />
       {known !== null && <Load status={known} />}
-      {known !== null && <GovernorPanel governor={known.governor} settings={settings} onSaved={() => setAsked((count) => count + 1)} />}
+      {known !== null && <GovernorPanel governor={known.governor} settings={settings} />}
       {known?.mediaTools !== undefined && <MediaToolsRow mediaTools={known.mediaTools} />}
       <UpdateConnectionRow settings={settings} />
       {known !== null && <UpdateRow version={known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />}
@@ -466,12 +477,11 @@ const MAX_CORES = 1024;
 /**
  * The resource governor: its pressure, how it splits the cores, each lease kind's active and waiting against its cap,
  * and each project's load over the last hour, then the partition overrides (empty is Auto: sized from the host).
- * A save re-partitions the live governor, so its status is asked again at once. A server too old to say shows none.
+ * A save re-partitions the live governor, and the `server` view carries the result. A server too old to say shows none.
  */
-function GovernorPanel({ governor, settings: state, onSaved }: { readonly governor: Governor | undefined; readonly settings: SettingsState; readonly onSaved: () => void }) {
+function GovernorPanel({ governor, settings: state }: { readonly governor: Governor | undefined; readonly settings: SettingsState }) {
   if (governor === undefined) return null;
   const pressure = PRESSURE[governor.pressure];
-  const save = (changes: Changes) => void state.save(changes).then(onSaved);
   return (
     <>
       <div role="group" aria-label="Resource governor" className="flex flex-col gap-3 border-t px-3.5 py-3 sm:px-5">
@@ -493,7 +503,7 @@ function GovernorPanel({ governor, settings: state, onSaved }: { readonly govern
       </div>
       {GOVERNOR_FIELDS.map(({ field, label, hint, least }) => (
         <SettingRow key={field} label={label} hint={hint} error={errorFor(state, field)}>
-          {state.settings === null ? <Skeleton /> : <CoreCount label={label} least={least} saved={state.settings[field] ?? null} onCommit={(value) => save({ [field]: value })} />}
+          {state.settings === null ? <Skeleton /> : <CoreCount label={label} least={least} saved={state.settings[field] ?? null} onCommit={(value) => void state.save({ [field]: value })} />}
         </SettingRow>
       ))}
     </>

@@ -2,7 +2,7 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { ThemePreference } from '../components/theme-preference';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
@@ -23,9 +23,9 @@ const roots: Root[] = [];
 
 /**
  * The screen on a socket over a fake wire: `calls` reads a call's inputs, `answer`/`fail` settle one of them (by
- * default the latest; `nth` counts from the first), `show` pushes a view.
+ * default the latest; `nth` counts from the first), `show` pushes a view. `section` is the Settings page shown.
  */
-function renderSettings() {
+function renderSettings(section: 'general' | 'server' = 'general') {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -41,7 +41,7 @@ function renderSettings() {
     root.render(
       <TransportProvider socket={socket}>
         <TooltipProvider>
-          <SystemSettings themePreference={preference} />
+          <SystemSettings themePreference={preference} section={section} />
         </TooltipProvider>
       </TransportProvider>,
     ),
@@ -49,11 +49,12 @@ function renderSettings() {
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
   const named = (name: string) => sent.filter((message) => message.call?.name === name);
   const callId = (name: string, nth: number) => named(name).at(nth)?.callId;
+  let rev = 0;
   return {
     calls: (name: string) => named(name).map((message) => message.call?.input),
     answer: (name: string, output: object, nth = -1) => say({ type: 'rpc.answer', callId: callId(name, nth), answer: { name, output } }),
     fail: (name: string, message: string, nth = -1) => say({ type: 'rpc.error', callId: callId(name, nth), error: { code: 'failed', message } }),
-    show: (name: string, value: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev: 1, view: { name, value } }),
+    show: (name: string, value: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev: ++rev, view: { name, value } }),
   };
 }
 
@@ -82,13 +83,13 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, 'serviceWorker');
 });
 
-test('the three tabs show one group of panels at a time, and Highlight offers five colours with none chosen for a stored tint', async () => {
+test('General shows Appearance, Lead, Notifications and Global house rules with no section tabs, and Highlight offers five colours with none chosen for a stored tint', async () => {
   const screen = renderSettings();
   await screen.answer('global.settings.get', { settings: SETTINGS });
-  expect(radios('Settings section')).toEqual(['General*', 'Notifications', 'Server']);
+  expect(radios('Settings section')).toEqual([]);
   expect(radios('Highlight colour')).toEqual(['Indigo', 'Teal', 'Amber', 'Emerald', 'Rose']);
   expect(radios('Surface tint')).toEqual(['Original*', 'Graphite', 'Midnight', 'Carbon']);
-  expect([region('Appearance'), region('Lead'), region('Notifications')].map(Boolean)).toEqual([true, true, false]);
+  expect([region('Appearance'), region('Lead'), region('Notifications'), region('Global house rules'), region('Server')].map(Boolean)).toEqual([true, true, true, true, false]);
 
   // the unmatched group stays reachable by Tab on its first colour; the arrows start from its ends and wrap
   const highlight = document.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Highlight colour"]') as HTMLElement;
@@ -108,11 +109,36 @@ test('the three tabs show one group of panels at a time, and Highlight offers fi
     { changes: { theme: 'original', highlight: 'indigo' } },
     { changes: { theme: 'original', highlight: 'teal' } },
   ]);
+});
 
-  click('Notifications');
-  expect([region('Appearance'), region('Notifications'), region('Server')].map(Boolean)).toEqual([false, true, false]);
-  click('Server');
-  expect([region('Notifications'), region('Server')].map(Boolean)).toEqual([false, true]);
+test('Global house rules load from global.rules, save only once edited, and say why a refused save failed', async () => {
+  const screen = renderSettings();
+  await screen.answer('global.settings.get', { settings: SETTINGS });
+  expect(screen.calls('global.rules')).toEqual([{ op: 'get' }]);
+  const rules = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Global house rules"]');
+  const save = () => (region('Global house rules') as HTMLElement).querySelector('button') as HTMLButtonElement;
+  expect(rules()).toBeNull(); // waits on the server's answer
+  await screen.answer('global.rules', { content: 'Be kind.' });
+  expect(rules()?.value).toBe('Be kind.');
+  expect(save().disabled).toBe(true);
+
+  const setText = (text: string) => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(rules(), text);
+    rules()?.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  act(() => setText('Be kind.\nTest first.'));
+  expect(save().disabled).toBe(false);
+  click('Save', region('Global house rules') as HTMLElement);
+  expect(screen.calls('global.rules').at(-1)).toEqual({ op: 'set', content: 'Be kind.\nTest first.' });
+  expect(save().textContent).toBe('Saving…');
+  await screen.answer('global.rules', { content: 'Be kind.\nTest first.' });
+  expect(save().disabled).toBe(true);
+
+  act(() => setText('Nope'));
+  click('Save', region('Global house rules') as HTMLElement);
+  await screen.fail('global.rules', 'disk full');
+  expect(alerts(region('Global house rules'))).toEqual(['Not saved: disk full']);
+  expect(rules()?.value).toBe('Nope'); // the edit stays so it can be saved again
 });
 
 test('settings save what was chosen: Lead default, spill watermark, push and each event; each refused save puts back its own confirmed value', async () => {
@@ -149,7 +175,6 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   expect(percent.value).toBe('40');
   expect(alerts(region('Lead'))).toEqual(['Not saved: no runner', 'Not saved: too high']);
 
-  click('Notifications');
   act(() => checkbox('Slice completed').click());
   click('Push notifications');
   expect(screen.calls('global.settings.set').slice(3)).toEqual([
@@ -190,7 +215,6 @@ test('this browser subscribes to push with the server key and unsubscribes; a di
   const push = stubPush('default');
   const screen = renderSettings();
   await screen.answer('global.settings.get', { settings: SETTINGS });
-  click('Notifications');
   await act(async () => undefined);
   expect(pushBadge()).toBe('Not subscribed');
 
@@ -214,10 +238,9 @@ test('this browser subscribes to push with the server key and unsubscribes; a di
   expect(pushBadge()).toBe('Blocked in browser');
 });
 
-test('the Server tab shows status, takes a backup at once, and asks before an update, a Docker prune or a restart', async () => {
-  const screen = renderSettings();
-  click('Server');
-  await screen.answer('global.server.status', { version: '3.0.1', uptimeMs: 90_000_000, updateAvailable: '3.1.0', diskFreeBytes: 42_000_000_000 });
+test('Server & Updates shows status, takes a backup at once, and asks before an update, a Docker prune or a restart', async () => {
+  const screen = renderSettings('server');
+  await screen.show('server', { version: '3.0.1', uptimeMs: 90_000_000, updateAvailable: '3.1.0', diskFreeBytes: 42_000_000_000 });
   expect(Array.from(document.querySelectorAll('dd')).map((cell) => cell.textContent)).toEqual(['3.0.1', '1d 1h', '—']);
   expect(region('Server')?.textContent).toContain('Update available · 3.1.0');
 
@@ -247,12 +270,9 @@ test('the Server tab shows status, takes a backup at once, and asks before an up
   expect(region('Server')?.querySelector('[role="alert"]')?.textContent).toBe('Restart failed: updater offline');
 });
 
-test('the Server tab shows live CPU, memory and disk with bars, toned by load, and asks again every 5 s only while open', async () => {
-  vi.useFakeTimers();
-  onTestFinished(() => void vi.useRealTimers());
-  const screen = renderSettings();
-  click('Server');
-  await screen.answer('global.server.status', {
+test('Server & Updates follows the server view live: CPU, memory and disk bars toned by load, with no polling call of its own', async () => {
+  const screen = renderSettings('server');
+  await screen.show('server', {
     version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
     cpu: { percent: 23.4, load1m: 1.5, cores: 4 }, memory: { usedBytes: 12e9, totalBytes: 16e9, rssBytes: 2e8 },
     disk: { freeBytes: 20e9, totalBytes: 200e9, usedBytes: 180e9 }, engines: { active: 1, total: 3 },
@@ -269,25 +289,17 @@ test('the Server tab shows live CPU, memory and disk with bars, toned by load, a
     ['90', expect.stringContaining('bg-destructive')],
   ]);
 
-  await act(async () => vi.advanceTimersByTime(5_000));
-  expect(screen.calls('global.server.status')).toHaveLength(2);
-  await screen.answer('global.server.status', { version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9, cpu: { percent: 80, load1m: 3, cores: 4 } });
+  await screen.show('server', { version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9, cpu: { percent: 80, load1m: 3, cores: 4 } });
   expect(meter('CPU usage')?.textContent).toContain('80%');
-
-  click('General');
-  await act(async () => vi.advanceTimersByTime(10_000));
-  expect(screen.calls('global.server.status')).toHaveLength(2);
+  expect(screen.calls('global.server.status')).toEqual([]);
 });
 
-test('the Server tab shows video keyframe (ffmpeg/ffprobe) and audio transcript (whisper) tool availability', async () => {
-  vi.useFakeTimers();
-  onTestFinished(() => void vi.useRealTimers());
-  const screen = renderSettings();
-  click('Server');
+test('Server & Updates shows video keyframe (ffmpeg/ffprobe) and audio transcript (whisper) tool availability', async () => {
+  const screen = renderSettings('server');
   const mediaText = () => document.querySelector('[role="group"][aria-label="Media inspection"]')?.textContent ?? '';
   const mediaBadges = () => Array.from(document.querySelectorAll('[role="group"][aria-label="Media inspection"] [data-slot="badge"]')).map((b) => b.textContent);
 
-  await screen.answer('global.server.status', {
+  await screen.show('server', {
     version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
     mediaTools: { ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' },
   });
@@ -297,8 +309,7 @@ test('the Server tab shows video keyframe (ffmpeg/ffprobe) and audio transcript 
   expect(mediaText()).toContain('whisper-cli');
   expect(mediaBadges()).toEqual(['Ready', 'Ready']);
 
-  await act(async () => vi.advanceTimersByTime(5_000));
-  await screen.answer('global.server.status', {
+  await screen.show('server', {
     version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9,
     mediaTools: { ffmpeg: true, ffprobe: false, transcriber: null },
   });
@@ -306,8 +317,7 @@ test('the Server tab shows video keyframe (ffmpeg/ffprobe) and audio transcript 
   expect(mediaText()).toContain('install whisper or whisper-cli');
   expect(mediaBadges()).toEqual(['Partial', 'Unavailable']);
 
-  await act(async () => vi.advanceTimersByTime(5_000));
-  await screen.answer('global.server.status', {
+  await screen.show('server', {
     version: '3.0.1', uptimeMs: 70_000, updateAvailable: null, diskFreeBytes: 20e9,
     mediaTools: { ffmpeg: false, ffprobe: false, transcriber: null },
   });
@@ -315,13 +325,10 @@ test('the Server tab shows video keyframe (ffmpeg/ffprobe) and audio transcript 
   expect(mediaBadges()).toEqual(['Unavailable', 'Unavailable']);
 });
 
-test('the Server tab shows the resource governor: pressure, cores, leases per kind and project load, and leaves it out when the server does not say', async () => {
-  vi.useFakeTimers();
-  onTestFinished(() => void vi.useRealTimers());
-  const screen = renderSettings();
-  click('Server');
+test('Server & Updates shows the resource governor: pressure, cores, leases per kind and project load, and leaves it out when the server does not say', async () => {
+  const screen = renderSettings('server');
   const governor = () => document.querySelector('[role="group"][aria-label="Resource governor"]');
-  await screen.answer('global.server.status', {
+  await screen.show('server', {
     version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
     governor: {
       pressure: 'saturated', usableCores: 8, reservedCores: 2, testSlots: 2, coresPerTestSlot: 2, agentPoolCores: 2,
@@ -337,28 +344,23 @@ test('the Server tab shows the resource governor: pressure, cores, leases per ki
   ]);
   expect(Array.from(document.querySelectorAll('table[aria-label="Project load"] tbody td')).map((cell) => cell.textContent)).toEqual(['p-a', '4', '2', '30m', '45s', '1']);
 
-  await act(async () => vi.advanceTimersByTime(5_000));
-  await screen.answer('global.server.status', {
+  await screen.show('server', {
     version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9,
     governor: { pressure: 'critical', usableCores: 8, reservedCores: 2, testSlots: 2, leases: [], projects: [] },
   });
   expect(governor()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Critical');
   expect(document.querySelector('table[aria-label="Project load"]')).toBeNull();
 
-  await act(async () => vi.advanceTimersByTime(5_000));
-  await screen.answer('global.server.status', { version: '3.0.1', uptimeMs: 70_000, updateAvailable: null, diskFreeBytes: 20e9 });
+  await screen.show('server', { version: '3.0.1', uptimeMs: 70_000, updateAvailable: null, diskFreeBytes: 20e9 });
   expect(governor()).toBeNull();
   expect(region('Server')?.textContent).toContain('Up to date');
 });
 
 test('the governor\'s partition is tuned in place: a count or Auto saves, re-asks the live status at once, and a refused save says so', async () => {
-  vi.useFakeTimers();
-  onTestFinished(() => void vi.useRealTimers());
-  const screen = renderSettings();
+  const screen = renderSettings('server');
   await screen.answer('global.settings.get', { settings: { ...SETTINGS, governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null } });
-  click('Server');
   const governorStatus = { pressure: 'normal', usableCores: 20, reservedCores: 2, testSlots: 3, coresPerTestSlot: 6, agentPoolCores: 18, leases: [], projects: [] };
-  await screen.answer('global.server.status', { version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9, governor: governorStatus });
+  await screen.show('server', { version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9, governor: governorStatus });
   const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect([field('Reserved cores').value, field('Test slots').value, field('Cores per test').value]).toEqual(['', '3', '']);
   expect(button('Reset Reserved cores to Auto').disabled).toBe(true);
@@ -369,18 +371,15 @@ test('the governor\'s partition is tuned in place: a count or Auto saves, re-ask
   expect(screen.calls('global.settings.set')).toEqual([{ changes: { governorCoresPerTest: 4 } }, { changes: { governorTestSlots: null } }]);
   expect(field('Test slots').value).toBe('');
 
-  // a confirmed save asks for the live status at once, before the 5 s cycle comes round
   await screen.answer('global.settings.set', { ok: true }, 0);
-  expect(screen.calls('global.server.status')).toHaveLength(2);
   await screen.fail('global.settings.set', 'refused', 1);
   expect(field('Test slots').value).toBe('3');
   expect(alerts(region('Server'))).toEqual(['Not saved: refused']);
 });
 
-test('the Server tab picks the registry connection Relay updates through: None or a registry connection, saved at once', async () => {
-  const screen = renderSettings();
+test('Server & Updates picks the registry connection Relay updates through: None or a registry connection, saved at once', async () => {
+  const screen = renderSettings('server');
   await screen.answer('global.settings.get', { settings: { ...SETTINGS, updateConnectionId: 'gone' } });
-  click('Server');
   const picker = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="Update registry connection"]');
   expect(picker()).toBeNull(); // waits on the connections
   const registry = (id: string, label: string) => ({
