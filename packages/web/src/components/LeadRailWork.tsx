@@ -167,7 +167,7 @@ export function Quiet({ text, link }: { readonly text: string; readonly link: Ra
   return (
     <div className="flex flex-col items-start gap-1.5 px-2 py-3 text-[12.5px] text-muted-foreground">
       <p>{text}</p>
-      <RailLinks links={[link]} />
+      <RailLinks links={[link]} button />
     </div>
   );
 }

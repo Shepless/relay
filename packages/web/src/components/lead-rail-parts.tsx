@@ -59,19 +59,20 @@ export function Cue({ dot, children }: { readonly dot: ReactNode; readonly child
 /** One way on from an unfolded row: a callback, or a link to another screen. */
 export type RailLink = { readonly label: string; readonly onClick: () => void } | { readonly label: string; readonly href: string; readonly onClick?: () => void };
 
-/** Quiet primary links (`Open slice`, `View transcript`, `Review`, `Open Work`). */
-export function RailLinks({ links }: { readonly links: readonly RailLink[] }) {
+/** Quiet primary links (`Open slice`, `View transcript`, `Review`, `Open Work`); `button` renders them as outline buttons for a lone call to action. */
+export function RailLinks({ links, button = false }: { readonly links: readonly RailLink[]; readonly button?: boolean }) {
+  const look = button ? ({ variant: 'outline', size: 'sm' } as const) : ({ variant: 'link', size: 'sm', className: 'h-auto p-0 text-xs font-normal' } as const);
   return (
     <span className="flex flex-wrap gap-x-4 gap-y-1">
       {links.map((link) =>
         'href' in link ? (
-          <Button key={link.label} asChild variant="link" size="sm" className="h-auto p-0 text-xs font-normal">
+          <Button key={link.label} asChild {...look}>
             <a href={link.href} onClick={link.onClick}>
               {link.label}
             </a>
           </Button>
         ) : (
-          <Button key={link.label} variant="link" size="sm" className="h-auto p-0 text-xs font-normal" onClick={link.onClick}>
+          <Button key={link.label} {...look} onClick={link.onClick}>
             {link.label}
           </Button>
         ),
