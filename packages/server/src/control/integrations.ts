@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { registryEndpoint, sameRegistry, testRegistryConnection, type RegistryTestResult } from '../updater/registry';
 import { CodedError } from '../ws/project-served';
 import type { SecretBox } from './secret-box';
-import type { RegistryCredentials } from './server-ops';
+import type { RegistryCredentials, UpdateSource } from './server-ops';
 
 type Fetch = typeof fetch;
 type RegistryScheme = 'auto' | 'http' | 'https';
@@ -168,13 +168,14 @@ export class IntegrationsService {
     return this.credentials(row, saved);
   }
 
-  /** The credentials the self-update reads Relay's image with: none when no update connection is chosen. */
-  resolveUpdateAuth(connectionId: string | null | undefined): RegistryCredentials | undefined {
+  /** The registry and credentials the self-update reads Relay's image from: none when no update connection is chosen. */
+  resolveUpdateAuth(connectionId: string | null | undefined): UpdateSource | undefined {
     if (connectionId === null || connectionId === undefined) return undefined;
     const row = this.store.integrations.secretRow(connectionId);
     if (row === undefined) throw new CodedError('notFound', `Update connection ${connectionId} was removed: choose another in System Settings`);
     if (row.integrationKey !== 'docker-registry') throw new CodedError('invalid', `Connection ${row.label} is not a Docker / OCI registry connection`);
-    return this.credentials(row, registryConfig(row.config));
+    const config = registryConfig(row.config);
+    return { registry: config.registry, auth: this.credentials(row, config) };
   }
 
   private credentials(row: SecretRow, config: RegistryConfig): RegistryCredentials {

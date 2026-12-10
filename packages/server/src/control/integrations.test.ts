@@ -68,7 +68,7 @@ test('release credentials resolve only for the host the connection was saved for
   const { store, key, integrations } = service();
   integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET });
   expect(integrations.resolveRegistryAuth('conn-1', 'registry-1.docker.io')).toEqual({ username: 'me', password: SECRET });
-  expect(integrations.resolveUpdateAuth('conn-1')).toEqual({ username: 'me', password: SECRET });
+  expect(integrations.resolveUpdateAuth('conn-1')).toEqual({ registry: 'docker.io', auth: { username: 'me', password: SECRET } });
   expect(integrations.resolveUpdateAuth(null)).toBeUndefined();
   expect(() => integrations.resolveRegistryAuth('conn-1', 'ghcr.io')).toThrow('Connection Hub is for docker.io, not ghcr.io');
   expect(() => integrations.resolveRegistryAuth('conn-1', 'not a host')).toThrow(/is for docker.io/);

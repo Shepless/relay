@@ -6,6 +6,10 @@ import { Updater } from './apply';
 import type { RunCommand } from './commands';
 import { fakeClock, relayHome, scriptedDocker, testConfig } from './fixture';
 
+/** The pull, tag and Compose calls a job made, Compose ones without their `docker compose -f <file>` prefix. */
+const composeCalls = (calls: readonly string[]): string[] =>
+  calls.filter((call) => /^docker (compose|tag|pull) /.test(call)).map((call) => call.replace(/^docker compose -f \S+ /, ''));
+
 const tables = (db: string): string[] => {
   const conn = new DatabaseSync(db, { readOnly: true });
   try {
@@ -26,7 +30,7 @@ function migrate(db: string): void {
  * A Relay container whose new image answers its first health check and then falls over, after migrating `global.db`.
  * `oldHealthy` says whether the previous image is healthy on the databases it finds.
  */
-async function failedUpdate(oldHealthy: (globalDb: string) => boolean) {
+async function failedUpdate(oldHealthy: (globalDb: string) => boolean, registry?: string) {
   const home = relayHome();
   const globalDb = join(home, 'global.db');
   const config = testConfig(home);
@@ -47,7 +51,7 @@ async function failedUpdate(oldHealthy: (globalDb: string) => boolean) {
   const healthy = async () => (running === 'new' ? ++newChecks === 1 : running === 'old' && oldHealthy(globalDb));
   const updater = new Updater({ config, run: docker.run, clock: fakeClock(), healthy, latestDigest: async () => null, latestVersion: async () => null });
 
-  expect(updater.startApply().status).toBe(202);
+  expect(updater.startApply(undefined, registry).status).toBe(202);
   expect(updater.startApply().status).toBe(409);
   const outcome = await updater.settled();
   return { outcome, docker, globalDb, backups: readdirSync(config.backupDir) };
@@ -57,16 +61,29 @@ test('an update whose new image fails the dual health soak is rolled back to the
   const { outcome, docker, backups } = await failedUpdate(() => true);
 
   expect(outcome).toMatchObject({ ok: false, rolledBack: true, rolledBackHealthy: true });
-  const compose = docker.calls.filter((call) => call.startsWith('docker compose') || call.startsWith('docker tag')).map((call) => call.replace(/^docker compose -f \S+ /, ''));
-  expect(compose).toEqual([
-    'pull relay',
+  expect(composeCalls(docker.calls)).toEqual([
+    'docker pull 10.99.0.1:5000/shepless/relay:latest',
     'stop relay',
-    'up -d --no-deps relay',
+    'up -d --no-deps --pull never relay',
     'docker tag sha256:old 10.99.0.1:5000/shepless/relay:latest',
     'up -d --no-deps --pull never relay',
   ]);
   // the cold backup was taken while Relay was stopped, before the new image started
   expect(backups).toHaveLength(1);
+});
+
+test('an update from another registry pulls from it and tags the image onto the configured name before Relay stops, and still rolls back', async () => {
+  const { outcome, docker } = await failedUpdate(() => true, 'docker.io');
+
+  expect(outcome).toMatchObject({ ok: false, rolledBack: true, rolledBackHealthy: true });
+  expect(composeCalls(docker.calls)).toEqual([
+    'docker pull docker.io/shepless/relay:latest',
+    'docker tag docker.io/shepless/relay:latest 10.99.0.1:5000/shepless/relay:latest',
+    'stop relay',
+    'up -d --no-deps --pull never relay',
+    'docker tag sha256:old 10.99.0.1:5000/shepless/relay:latest',
+    'up -d --no-deps --pull never relay',
+  ]);
 });
 
 test('when the previous image is unhealthy on the migrated databases, the rollback restores them from the update backup', async () => {
@@ -76,7 +93,7 @@ test('when the previous image is unhealthy on the migrated databases, the rollba
   expect(tables(globalDb)).toEqual(['child', 'parent']);
 });
 
-test('status answers the real version of the newest image, asked once per digest it sees, and null digest means no version asked', async () => {
+test('status answers the real version of the newest image, asked once per registry and digest it sees, and null digest means no version asked', async () => {
   const asked: string[] = [];
   const versions: Record<string, string | null> = { 'sha256:new': '3.13.0', 'sha256:newer': null };
   const docker = scriptedDocker(() => '');
@@ -87,7 +104,7 @@ test('status answers the real version of the newest image, asked once per digest
     clock: fakeClock(),
     healthy: async () => true,
     latestDigest: async () => digest,
-    latestVersion: async (asking) => (asked.push(asking), versions[asking] ?? null),
+    latestVersion: async (_registry, asking) => (asked.push(asking), versions[asking] ?? null),
   });
 
   expect(await updater.status()).toMatchObject({ latestDigest: 'sha256:new', latestVersion: '3.13.0', updateAvailable: true });
@@ -100,7 +117,28 @@ test('status answers the real version of the newest image, asked once per digest
   versions['sha256:newer'] = '3.14.0';
   expect(await updater.status()).toMatchObject({ latestVersion: '3.14.0' });
   expect(await updater.status()).toMatchObject({ latestVersion: '3.14.0' });
-  expect(asked).toEqual(['sha256:new', 'sha256:newer', 'sha256:newer']);
+  // the same digest read from another registry is asked again there
+  expect(await updater.status(undefined, 'docker.io')).toMatchObject({ image: 'docker.io/shepless/relay:latest', latestVersion: '3.14.0' });
+  expect(asked).toEqual(['sha256:new', 'sha256:newer', 'sha256:newer', 'sha256:newer']);
+});
+
+test.each([
+  ['Docker Hub\'s bare', 'shepless/relay@sha256:hub'],
+  ['a registry host\'s', '10.99.0.1:5000/shepless/relay@sha256:hub'],
+])('status finds the running image among %s RepoDigests, so no update is offered once it runs the latest', async (_kind, repoDigest) => {
+  const asked: string[] = [];
+  const docker = scriptedDocker((args) => (args[0] === 'inspect' ? 'sha256:img' : JSON.stringify(['other/image@sha256:x', 'shepless/relay@sha256:older', repoDigest])));
+  const updater = new Updater({
+    config: testConfig(relayHome()),
+    run: docker.run,
+    clock: fakeClock(),
+    healthy: async () => true,
+    latestDigest: async (registry) => (asked.push(registry), 'sha256:hub'),
+    latestVersion: async () => null,
+  });
+
+  expect(await updater.status(undefined, 'docker.io')).toMatchObject({ runningDigest: 'sha256:hub', latestDigest: 'sha256:hub', updateAvailable: false });
+  expect(asked).toEqual(['docker.io']);
 });
 
 test.each([0, 1])('an update with credentials pulls through a 0600 DOCKER_CONFIG that is removed afterwards (pull exit %i), and no secret reaches the outcome', async (pullCode) => {

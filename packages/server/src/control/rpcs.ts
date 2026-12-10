@@ -10,7 +10,7 @@ import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './gove
 import { pushAgents, pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import type { IntegrationsService } from './integrations';
 import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
-import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type RegistryCredentials, type UpdaterClient, type UpdaterStatus } from './server-ops';
+import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
 
 /** The `global.*` procedures this server answers straight from `global.db`, without waking an engine. */
@@ -57,8 +57,8 @@ interface ServerPlane {
   readonly store: GlobalStore;
   readonly engines: EngineControl;
   readonly updater: Pick<UpdaterClient, 'status' | 'backup' | 'dockerPrune' | 'apply'>;
-  /** The credentials of the chosen update connection (`settings.updateConnectionId`); undefined for anonymous pulls. Throws when they cannot be had. */
-  readonly updateAuth: () => RegistryCredentials | undefined;
+  /** The registry and credentials of the chosen update connection (`settings.updateConnectionId`); undefined for the configured registry, anonymously. Throws when they cannot be had. */
+  readonly updateAuth: () => UpdateSource | undefined;
   readonly backups: ProjectBackups;
   /** Relay's home: each project's data under `projects/<id>/`, its snapshots under `project-backups/<id>/`. */
   readonly home: string;
@@ -171,14 +171,14 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
   const cpuPercent = cpuSampler();
   // the status still answers when the update connection cannot be used: without a check for updates, saying why in the log
   const sidecarStatus = (): Promise<UpdaterStatus | null> => {
-    let auth: RegistryCredentials | undefined;
+    let source: UpdateSource | undefined;
     try {
-      auth = plane.updateAuth();
+      source = plane.updateAuth();
     } catch (error) {
       console.error(`relay-server: cannot check for updates: ${error instanceof Error ? error.message : String(error)}`);
       return Promise.resolve(null);
     }
-    return updater.status(auth);
+    return updater.status(source);
   };
   const mediaProbe = plane.mediaTools ? null : new MediaToolProbe();
   const announce = (mode: ServerLifecycle['mode'], toVersion: string): void =>
@@ -213,9 +213,9 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
       else if (action === 'dockerPrune') await updater.dockerPrune();
       else if (action === 'update') {
         // read before the swap starts: afterwards the sidecar is busy and this server about to stop
-        const auth = plane.updateAuth();
-        const next = targetOf(await updater.status(auth)) || plane.version;
-        await updater.apply(auth);
+        const source = plane.updateAuth();
+        const next = targetOf(await updater.status(source)) || plane.version;
+        await updater.apply(source);
         announce('updating', next);
       } else {
         await plane.restart();

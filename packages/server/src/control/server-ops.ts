@@ -35,6 +35,12 @@ export interface RegistryCredentials {
   readonly password: string;
 }
 
+/** Where Relay's own image is read and pulled from (`host[:port]`), with the credential that reaches it. */
+export interface UpdateSource {
+  readonly registry: string;
+  readonly auth: RegistryCredentials;
+}
+
 const STATUS_TTL_MS = 10_000;
 const STATUS_MS = 5_000;
 const BACKUP_MS = 60_000;
@@ -44,12 +50,12 @@ const RELEASE_JOB_MS = 15_000;
 
 const describe = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** Most distinct credentials whose status is remembered at once; a host normally has one update connection. */
+/** Most distinct sources whose status is remembered at once; a host normally has one update connection. */
 const STATUS_KEYS_MAX = 4;
 
-/** A cache key for `auth` that never holds the plaintext credential: '' without one, else a SHA-256 of it. */
-const statusKeyOf = (auth?: RegistryCredentials): string =>
-  auth === undefined ? '' : createHash('sha256').update(`${auth.username}\0${auth.password}`).digest('hex');
+/** A cache key for `source` that never holds the plaintext credential: '' without one, else a SHA-256 of it. */
+const statusKeyOf = (source?: UpdateSource): string =>
+  source === undefined ? '' : createHash('sha256').update(`${source.registry}\0${source.auth.username}\0${source.auth.password}`).digest('hex');
 
 /**
  * The `relay-updater` sidecar, asked over HTTP. Its status is read at most once per 10 s per credential, however many
@@ -68,16 +74,16 @@ export class UpdaterClient {
 
   /**
    * The sidecar's status, or null when it is not configured, cannot be reached or refuses: Relay runs without it.
-   * Answers read with `auth` (a private registry) are cached apart from those read without it.
+   * Answers read through a `source` (another or private registry) are cached apart from those read without one.
    */
-  status(auth?: RegistryCredentials): Promise<UpdaterStatus | null> {
-    const key = statusKeyOf(auth);
+  status(source?: UpdateSource): Promise<UpdaterStatus | null> {
+    const key = statusKeyOf(source);
     const hit = this.cached.get(key);
     if (hit && this.options.now() - hit.at < STATUS_TTL_MS) return Promise.resolve(hit.value);
     const inFlight = this.pending.get(key);
     if (inFlight) return inFlight;
     const generation = this.generation;
-    const read = this.readStatus(auth)
+    const read = this.readStatus(source)
       .then((value) => {
         if (generation === this.generation) this.remember(key, value);
         return value;
@@ -111,9 +117,9 @@ export class UpdaterClient {
     await this.call('POST', '/docker-prune', PRUNE_MS);
   }
 
-  /** Starts an update; the sidecar answers 202 at once and replaces this container shortly after. */
-  async apply(auth?: RegistryCredentials): Promise<void> {
-    await this.call('POST', '/apply', START_MS, auth === undefined ? undefined : { auth });
+  /** Starts an update from `source`; the sidecar answers 202 at once and replaces this container shortly after. */
+  async apply(source?: UpdateSource): Promise<void> {
+    await this.call('POST', '/apply', START_MS, source);
   }
 
   async restart(): Promise<void> {
@@ -136,11 +142,11 @@ export class UpdaterClient {
     return releaseJobOf(await this.call('POST', `${releaseJobPath(projectId, jobId)}/cancel`, RELEASE_JOB_MS));
   }
 
-  private async readStatus(auth?: RegistryCredentials): Promise<UpdaterStatus | null> {
+  private async readStatus(source?: UpdateSource): Promise<UpdaterStatus | null> {
     if (this.options.token === '') return null;
     try {
       // credentials travel in a POST body, never a URL
-      const body = (await (auth === undefined ? this.call('GET', '/status', STATUS_MS) : this.call('POST', '/status', STATUS_MS, { auth }))) as Record<string, unknown>;
+      const body = (await (source === undefined ? this.call('GET', '/status', STATUS_MS) : this.call('POST', '/status', STATUS_MS, source))) as Record<string, unknown>;
       return {
         image: typeof body['image'] === 'string' ? body['image'] : '',
         latestDigest: typeof body['latestDigest'] === 'string' ? body['latestDigest'] : null,

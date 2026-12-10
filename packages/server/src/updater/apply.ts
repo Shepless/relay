@@ -13,10 +13,10 @@ export interface UpdaterDeps {
   readonly clock: Clock;
   /** One look at Relay's health. */
   readonly healthy: () => Promise<boolean>;
-  /** Asks the registry (with `auth` when given) for the tag's current digest, or null when it cannot say. */
-  readonly latestDigest: (auth?: RegistryAuth) => Promise<string | null>;
-  /** The `RELAY_VERSION` baked into the image behind a registry digest, or null when it cannot say. */
-  readonly latestVersion: (digest: string, auth?: RegistryAuth) => Promise<string | null>;
+  /** Asks `registry` (with `auth` when given) for the tag's current digest, or null when it cannot say. */
+  readonly latestDigest: (registry: string, auth?: RegistryAuth) => Promise<string | null>;
+  /** The `RELAY_VERSION` baked into the image behind a digest in `registry`, or null when it cannot say. */
+  readonly latestVersion: (registry: string, digest: string, auth?: RegistryAuth) => Promise<string | null>;
 }
 
 /** How the last update or restart ended. */
@@ -57,23 +57,28 @@ export class Updater {
   private last: Outcome | null = null;
   private lastDrill: DrillOutcome | null = null;
   private running: Promise<Outcome> | null = null;
-  // a digest names immutable content, so its version is asked once and kept (bounded: only the newest digest is kept)
-  private versionOf: { readonly digest: string; readonly version: string } | null = null;
+  // a digest names immutable content, so its version is asked once and kept (bounded: only the newest one is kept);
+  // keyed `<registry>@<digest>`, so switching the registry asks again
+  private versionOf: { readonly key: string; readonly version: string } | null = null;
 
   constructor(private readonly deps: UpdaterDeps) {}
 
-  /** What runs, what the registry offers and how the last jobs ended; `auth` reaches a private registry. */
-  async status(auth?: RegistryAuth): Promise<Record<string, unknown>> {
+  /**
+   * What runs, what the registry offers and how the last jobs ended. `registry` (default: the configured one) is where
+   * updates come from, and `auth` reaches it when it is private.
+   */
+  async status(auth?: RegistryAuth, registry?: string): Promise<Record<string, unknown>> {
     const { config } = this.deps;
-    const [running, latest] = await Promise.all([this.runningDigest(), this.deps.latestDigest(auth)]);
-    const version = latest === null ? null : await this.versionFor(latest, auth);
+    const source = registry ?? config.registry;
+    const [running, latest] = await Promise.all([this.runningDigests(), this.deps.latestDigest(source, auth)]);
+    const version = latest === null ? null : await this.versionFor(source, latest, auth);
     return {
       ok: true,
-      image: `${config.registry}/${config.image}:${config.tag}`,
-      runningDigest: running,
+      image: `${source}/${config.image}:${config.tag}`,
+      runningDigest: latest !== null && running.includes(latest) ? latest : (running[0] ?? null),
       latestDigest: latest,
       latestVersion: version,
-      updateAvailable: latest !== null && latest !== running,
+      updateAvailable: latest !== null && !running.includes(latest),
       busy: this.busy,
       lastResult: this.last,
       lastDrill: this.lastDrill,
@@ -81,19 +86,21 @@ export class Updater {
   }
 
   /** The `RELAY_VERSION` behind `digest`, asked once per digest; an unanswered registry is asked again next look. */
-  private async versionFor(digest: string, auth: RegistryAuth | undefined): Promise<string | null> {
-    if (this.versionOf?.digest === digest) return this.versionOf.version;
-    const version = await this.deps.latestVersion(digest, auth);
-    if (version !== null) this.versionOf = { digest, version };
+  private async versionFor(registry: string, digest: string, auth: RegistryAuth | undefined): Promise<string | null> {
+    const key = `${registry}@${digest}`;
+    if (this.versionOf?.key === key) return this.versionOf.version;
+    const version = await this.deps.latestVersion(registry, digest, auth);
+    if (version !== null) this.versionOf = { key, version };
     return version;
   }
 
   /**
    * Starts an update in the background: the caller is the container about to be replaced, so it is answered first.
-   * `auth` is used for the pull only and never kept.
+   * `registry` (default: the configured one) is where the image is pulled from; `auth` is used for the pull only and
+   * never kept.
    */
-  startApply(auth?: RegistryAuth): Started {
-    return this.start(() => this.apply(auth), 'Update started. Relay restarts shortly.');
+  startApply(auth?: RegistryAuth, registry?: string): Started {
+    return this.start(() => this.apply(auth, registry ?? this.deps.config.registry), 'Update started. Relay restarts shortly.');
   }
 
   startRestart(): Started {
@@ -143,11 +150,16 @@ export class Updater {
     return backupRelay(relayHome, backupDir, backupKeep, new Date(this.deps.clock.now()));
   }
 
-  private async apply(auth: RegistryAuth | undefined): Promise<Outcome> {
+  private async apply(auth: RegistryAuth | undefined, source: string): Promise<Outcome> {
+    const { registry, image, tag } = this.deps.config;
     const previous = await this.runningImage();
     try {
       // pulled while Relay still runs, so a slow or failed download costs no downtime
-      await withDockerConfig(this.deps.config.registry, auth, (extraEnv) => this.compose(['pull', this.service], PULL_MS, extraEnv));
+      const pulled = `${source}/${image}:${tag}`;
+      await withDockerConfig(source, auth, (extraEnv) => must(this.deps.run, 'docker', ['pull', pulled], PULL_MS, extraEnv));
+      // the Compose file names the image under the configured registry: an image pulled from elsewhere is tagged onto
+      // that name, so any host Compose file starts it without being edited
+      if (source !== registry) await must(this.deps.run, 'docker', ['tag', pulled, `${registry}/${image}:${tag}`], INSPECT_MS);
     } catch (error) {
       return this.finish({ ok: false, rolledBack: false, message: redactSecret(describe(error), auth) });
     }
@@ -162,7 +174,8 @@ export class Updater {
       // stopped before the backup, so every database is quiet and the backup is one coherent moment
       await this.compose(['stop', this.service], STOP_MS);
       backup = (await this.backup()).path;
-      await this.compose(['up', '-d', '--no-deps', this.service], UP_MS);
+      // the image is already local: Compose must start it, never pull the configured registry's over it
+      await this.compose(['up', '-d', '--no-deps', '--pull', 'never', this.service], UP_MS);
       if (await this.soak()) {
         const self = await this.recreateSelf();
         return this.finish({ ok: true, rolledBack: false, message: `Updated and healthy.${self}` });
@@ -279,14 +292,18 @@ export class Updater {
     return code === 0 && output.trim() !== '' ? output.trim() : null;
   }
 
-  /** The registry digest of the image the Relay container runs, or null for a locally built one. */
-  private async runningDigest(): Promise<string | null> {
+  /**
+   * Every registry digest of the image the Relay container runs (none for a locally built one). Docker Hub records its
+   * digests bare (`shepless/relay@sha256:…`), other registries as `host/shepless/relay@sha256:…`.
+   */
+  private async runningDigests(): Promise<string[]> {
     const id = await this.runningImage();
-    if (id === null) return null;
+    if (id === null) return [];
     const { code, output } = await this.deps.run('docker', ['image', 'inspect', '--format', '{{json .RepoDigests}}', id], INSPECT_MS);
-    if (code !== 0) return null;
+    if (code !== 0) return [];
     const digests = JSON.parse(output || '[]') as unknown;
-    const mine = Array.isArray(digests) ? digests.find((d): d is string => typeof d === 'string' && d.includes(`/${this.deps.config.image}@`)) : undefined;
-    return mine?.split('@')[1] ?? null;
+    const { image } = this.deps.config;
+    const mine = (d: unknown): d is string => typeof d === 'string' && (d.startsWith(`${image}@`) || d.includes(`/${image}@`));
+    return Array.isArray(digests) ? digests.filter(mine).map((d) => d.slice(d.indexOf('@') + 1)) : [];
   }
 }

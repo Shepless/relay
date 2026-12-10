@@ -78,6 +78,15 @@ export function parseAuthBody(body: Readonly<Record<string, unknown>>): Registry
   return { username, password };
 }
 
+/** The optional `registry` (`host[:port]`, lower-cased) of a request body; a malformed one is refused, never ignored. */
+export function parseRegistryBody(body: Readonly<Record<string, unknown>>): string | undefined {
+  const registry = body['registry'];
+  if (registry === undefined || registry === null) return undefined;
+  const host = typeof registry === 'string' ? registry.trim().toLowerCase() : '';
+  if (!HOST.test(host)) throw new Refusal(400, 'registry must be host[:port], e.g. docker.io or ghcr.io');
+  return host;
+}
+
 /**
  * Runs `work` with the environment the Docker CLI needs to use `auth` against `registry`: a private `DOCKER_CONFIG`
  * folder holding a `0600` `config.json`, removed however `work` ends. Without `auth` it runs with nothing added.

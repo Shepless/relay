@@ -15,7 +15,7 @@ import { controlStore, fakeEngines, fakeTools, probeAnswer, testGovernor } from 
 import { IntegrationsService } from './integrations';
 import { answerHostCall, integrationHandlers, serverHandlers, type HostRoutes } from './rpcs';
 import { SecretBox } from './secret-box';
-import { ProjectBackups, UpdaterClient, type RegistryCredentials } from './server-ops';
+import { ProjectBackups, UpdaterClient, type UpdateSource } from './server-ops';
 
 /** What a probe recorded for `subscription`, to change one part of. */
 const probeRecordOf = (subscription: Subscription) => ({
@@ -305,10 +305,10 @@ function host() {
   });
   const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [] });
   const updater = {
-    status: vi.fn<(auth?: RegistryCredentials) => Promise<null>>(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined),
-    apply: vi.fn<(auth?: RegistryCredentials) => Promise<undefined>>(async () => undefined),
+    status: vi.fn<(source?: UpdateSource) => Promise<null>>(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined),
+    apply: vi.fn<(source?: UpdateSource) => Promise<undefined>>(async () => undefined),
   };
-  const updateAuth = vi.fn((): RegistryCredentials | undefined => undefined);
+  const updateAuth = vi.fn((): UpdateSource | undefined => undefined);
   const restart = vi.fn(async () => undefined);
   const announce = vi.fn();
   const cpu = { idleMs: 300, totalMs: 400, cores: 4, load1m: 1.5 };
@@ -431,7 +431,7 @@ test('server status answers without the sidecar, and each maintenance action rea
 
 test('status and update read and pull Relay\'s image with the update connection\'s credentials; an unusable one leaves the status answering unchecked', async () => {
   const h = host();
-  const creds = { username: 'me', password: 'token' };
+  const creds = { registry: 'docker.io', auth: { username: 'me', password: 'token' } };
   h.updateAuth.mockReturnValue(creds);
   h.updater.status.mockResolvedValue({ image: 'relay:latest', latestDigest: null, latestVersion: '3.13.0', updateAvailable: true, busy: false } as never);
   expect((await h.rpc['global.server.status']({})).updateAvailable).toBe('3.13.0');

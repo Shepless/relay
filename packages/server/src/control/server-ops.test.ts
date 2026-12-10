@@ -20,13 +20,13 @@ afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => reso
  */
 async function sidecar(stopping: Promise<void> = Promise.resolve()) {
   const docker = scriptedDocker();
-  const registry = { asked: 0 };
+  const registry = { asked: 0, from: [] as string[] };
   const updater = new Updater({
     config: testConfig(relayHome()),
     run: async (cmd, args, ms) => (args.includes('stop') && (await stopping), docker.run(cmd, args, ms)),
     clock: fakeClock(),
     healthy: async () => true,
-    latestDigest: async () => (registry.asked++, 'sha256:new'),
+    latestDigest: async (from) => (registry.asked++, registry.from.push(from), 'sha256:new'),
     latestVersion: async () => '3.13.0',
   });
   const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', host: '127.0.0.1' });
@@ -56,7 +56,7 @@ test('the updater status is read once per 10 s however many ask, and is null whe
   await expect(new UpdaterClient({ baseUrl: closed, token: TOKEN, now: () => 0 }).backup()).rejects.toThrow(/could not be reached/);
 });
 
-test('status with credentials is read over POST and cached apart from the plain one, and invalidateStatusCache drops both and any read in flight', async () => {
+test('status from an update source is read over POST and cached apart per registry and credential, and invalidateStatusCache drops all and any read in flight', async () => {
   const seen: { method: string; url: string; body: unknown }[] = [];
   let version = '1.0.0';
   // while `held` is set, a request is answered only once it resolves, after `received` fires
@@ -77,39 +77,54 @@ test('status with credentials is read over POST and cached apart from the plain 
   onTestFinished(() => new Promise<void>((resolve) => stub.close(() => resolve())));
   const clock = { now: 0 };
   const client = new UpdaterClient({ baseUrl: `http://127.0.0.1:${(stub.address() as AddressInfo).port}`, token: TOKEN, now: () => clock.now });
-  const auth = { username: 'robot', password: 'pw' };
+  const auth = { registry: 'docker.io', auth: { username: 'robot', password: 'pw' } };
   const asked = () => seen.map(({ method, url }) => `${method} ${url}`);
 
   const [first, second] = await Promise.all([client.status(auth), client.status(auth)]);
   expect(second).toBe(first);
-  expect(seen).toEqual([{ method: 'POST', url: '/status', body: { auth } }]);
+  expect(seen).toEqual([{ method: 'POST', url: '/status', body: auth }]);
   clock.now = 9_999;
   await client.status(auth);
   await client.status({ ...auth });
   await client.status();
   expect(asked()).toEqual(['POST /status', 'GET /status']);
-  await client.status({ username: 'robot', password: 'other' });
-  expect(asked()).toEqual(['POST /status', 'GET /status', 'POST /status']);
+  await client.status({ ...auth, auth: { username: 'robot', password: 'other' } });
+  await client.status({ ...auth, registry: 'ghcr.io' });
+  expect(asked()).toEqual(['POST /status', 'GET /status', 'POST /status', 'POST /status']);
 
   // a read begun before invalidation answers its caller but is not kept
   let release = () => {};
   const received = new Promise<void>((resolve) => (held = { received: resolve, release: new Promise((done) => (release = done)) }));
-  const stale = client.status({ username: 'late', password: 'pw' });
+  const late = { registry: 'docker.io', auth: { username: 'late', password: 'pw' } };
+  const stale = client.status(late);
   await received;
   held = null;
   client.invalidateStatusCache();
   version = '2.0.0';
   release();
   expect(await stale).toMatchObject({ latestVersion: '1.0.0' });
-  expect(await client.status({ username: 'late', password: 'pw' })).toMatchObject({ latestVersion: '2.0.0' });
+  expect(await client.status(late)).toMatchObject({ latestVersion: '2.0.0' });
   expect(await client.status(auth)).toMatchObject({ latestVersion: '2.0.0' });
   expect(await client.status()).toMatchObject({ latestVersion: '2.0.0' });
-  expect(seen).toHaveLength(7);
+  expect(seen).toHaveLength(8);
   seen.length = 0;
 
   await client.apply();
   await client.apply(auth);
-  expect(seen.map(({ url, body }) => ({ url, body }))).toEqual([{ url: '/apply', body: null }, { url: '/apply', body: { auth } }]);
+  expect(seen.map(({ url, body }) => ({ url, body }))).toEqual([{ url: '/apply', body: null }, { url: '/apply', body: auth }]);
+});
+
+test('the sidecar reads and pulls from the registry a source names, and refuses a malformed one', async () => {
+  const { baseUrl, docker, registry, updater } = await sidecar();
+  const client = new UpdaterClient({ baseUrl, token: TOKEN, now: () => 0 });
+  const source = { registry: 'docker.io', auth: { username: 'me', password: 'pw' } };
+
+  expect(await client.status(source)).toMatchObject({ image: 'docker.io/shepless/relay:latest' });
+  expect(registry.from).toEqual(['docker.io']);
+  await client.apply(source);
+  expect(await updater.settled()).toMatchObject({ ok: true });
+  expect(docker.calls).toContain('docker pull docker.io/shepless/relay:latest');
+  await expect(client.apply({ ...source, registry: 'not a host' })).rejects.toMatchObject({ code: 'invalid' });
 });
 
 test('backup, docker prune, update and restart reach the sidecar, and a job already running is refused as a conflict', async () => {
