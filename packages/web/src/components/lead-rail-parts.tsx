@@ -10,26 +10,21 @@ interface SectionProps {
   /** Said in place of the rows when there are none (by default, when `count` is 0). */
   readonly empty: string;
   readonly isEmpty?: boolean;
-  /** Leaves the title's badge off, for a section whose `toolbar` already says its counts. */
-  readonly hideCount?: boolean;
-  /** Controls under the title, kept whether or not there are rows. */
-  readonly toolbar?: ReactNode;
   readonly children: ReactNode;
 }
 
 /** One of the Lead rail's top-level sections: a titled, counted list of rows. */
-export function Section({ title, count, empty, isEmpty = count === 0, hideCount = false, toolbar, children }: SectionProps) {
+export function Section({ title, count, empty, isEmpty = count === 0, children }: SectionProps) {
   return (
     <section aria-label={title} className="flex flex-col gap-1">
       <h2 className="flex items-center gap-2 px-2 text-xs font-medium text-muted-foreground">
         {title}
-        {count > 0 && !hideCount && (
+        {count > 0 && (
           <Badge variant="secondary" size="xs">
             {count}
           </Badge>
         )}
       </h2>
-      {toolbar !== undefined && <div className="flex flex-col gap-1 px-1 pb-1">{toolbar}</div>}
       {isEmpty ? <p className="px-2 py-1 text-xs text-muted-foreground/70">{empty}</p> : <ul className="flex flex-col gap-0.5">{children}</ul>}
     </section>
   );
