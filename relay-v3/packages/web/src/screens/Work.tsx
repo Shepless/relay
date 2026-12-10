@@ -5,7 +5,6 @@ import { ArchiveToast, useArchivedPlan, useMilestoneArchive } from '../component
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import type { SliceDep } from '../components/SliceTabs';
 import { messageOf } from '../components/release-parts';
-import { WorkReleases } from '../components/WorkReleases';
 import { FilterBar, FilterSheet, NO_FILTER, cleared, narrowed, narrows, typesOf, type WorkFilter } from '../components/WorkFilters';
 import { BuildReady, WorkRoadmap } from '../components/WorkRoadmap';
 import { hrefOf, useHashParams } from '../layouts/nav';
@@ -13,20 +12,18 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
-import { cn } from '../ui/cn';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { StatusDot } from '../ui/status-dot';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 
 /**
- * Work (`#/work`): the chosen project's Roadmap, Board and Releases over the live `plan`, `baseline` and `releases`
- * views, and one slide-over for whichever slice the owner opens. Nothing is polled: every number here is derived from
+ * Work (`#/work`): the chosen project's Roadmap and Board over the live `plan` and `baseline` views, and one slide-over for whichever slice the owner opens. Nothing is polled: every number here is derived from
  * the views on render. One filter state narrows the Roadmap and Board: a bar of selects and chips on desktop, a Filter
  * sheet on a phone, whose header is only the tabs and that button.
  */
 
-type View = 'roadmap' | 'board' | 'releases';
+type View = 'roadmap' | 'board';
 
 /** The ids a comma-separated hash parameter lists (`hl`, `hlm`); none when it is absent. */
 const idsOf = <Id extends string>(value: string | null): ReadonlySet<Id> => new Set(value === null ? [] : (value.split(',').filter((each) => each !== '') as Id[]));
@@ -34,13 +31,10 @@ const idsOf = <Id extends string>(value: string | null): ReadonlySet<Id> => new 
 /** Clearing a highlight drops the link's parameters, leaving the owner where they are. */
 const clearHighlight = () => void (window.location.hash = hrefOf('work'));
 
-/** The tab a link's `tab` parameter asks for; the Board is never linked. */
-const linkedTab = (params: URLSearchParams): 'roadmap' | 'releases' | null => {
-  const tab = params.get('tab');
-  return tab === 'roadmap' || tab === 'releases' ? tab : null;
-};
+/** Whether a link's `tab` parameter asks for the Roadmap; the Board is never linked. */
+const linksRoadmap = (params: URLSearchParams) => params.get('tab') === 'roadmap';
 
-const VIEWS = [{ value: 'roadmap', label: 'Roadmap' }, { value: 'board', label: 'Board' }, { value: 'releases', label: 'Releases' }] as const;
+const VIEWS = [{ value: 'roadmap', label: 'Roadmap' }, { value: 'board', label: 'Board' }] as const;
 
 export function Work({ projectId }: { readonly projectId: string | null }) {
   if (projectId === null) {
@@ -60,13 +54,12 @@ export function Work({ projectId }: { readonly projectId: string | null }) {
 
 function ProjectWork({ projectId }: { readonly projectId: string }) {
   const params = useHashParams();
-  // a link asking for the Roadmap or Releases shows it, whether it mounts Work or the owner had moved to another tab before following it
-  const [view, setView] = useState<View>(() => linkedTab(params) ?? 'roadmap');
+  // a link asking for the Roadmap shows it, whether it mounts Work or the owner had moved to the Board before following it
+  const [view, setView] = useState<View>('roadmap');
   const [linked, setLinked] = useState(params);
   if (linked !== params) {
     setLinked(params);
-    const tab = linkedTab(params);
-    if (tab !== null) setView(tab);
+    if (linksRoadmap(params)) setView('roadmap');
   }
   const highlight = useMemo(() => ({ slices: idsOf<SliceId>(params.get('hl')), milestones: idsOf<MilestoneId>(params.get('hlm')) }), [params]);
   const [opened, setOpened] = useState<SliceId | null>(null);
@@ -97,13 +90,13 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
         />
       );
   return (
-    <div className={cn('flex min-h-0 w-full flex-1 flex-col gap-4 px-3 py-4 md:p-5', view !== 'releases' && 'md:h-full')}>
+    <div className="flex min-h-0 w-full flex-1 flex-col gap-4 px-3 py-4 md:h-full md:p-5">
       <h1 className="sr-only">Work</h1>
       <WorkHeader
         projectId={projectId} view={view} onView={setView} index={index} shown={shown} filter={filter} onFilter={setFilter}
         scopePlan={filter.scope === 'archived' ? archived.plan : plan}
       />
-      {view === 'releases' ? <WorkReleases projectId={projectId} /> : body}
+      {body}
       <ArchiveToast changes={changes} />
       <OpenedSlice projectId={projectId} sliceId={opened} index={index} onOpen={setOpened} />
     </div>
@@ -131,7 +124,7 @@ interface WorkHeaderProps {
 }
 
 /**
- * The tabs and filters (none on Releases). On desktop also main's tests and, on the Board, Build ready (the Roadmap
+ * The tabs and filters. On desktop also main's tests and, on the Board, Build ready (the Roadmap
  * offers its own, scoped to the milestone it shows); on a phone only the tabs and the Filter button.
  */
 function WorkHeader({ projectId, view, onView, index, shown, filter, onFilter, scopePlan }: WorkHeaderProps) {
@@ -144,7 +137,7 @@ function WorkHeader({ projectId, view, onView, index, shown, filter, onFilter, s
     return (
       <header className="flex items-center gap-2">
         {tabs}
-        {view !== 'releases' && <FilterSheet {...filters} shownCount={shown.entries.size} />}
+        <FilterSheet {...filters} shownCount={shown.entries.size} />
       </header>
     );
   }
@@ -157,7 +150,7 @@ function WorkHeader({ projectId, view, onView, index, shown, filter, onFilter, s
           {view === 'board' && <BuildReady projectId={projectId} count={ready} />}
         </div>
       </div>
-      {view !== 'releases' && <FilterBar {...filters} scopeCount={scopePlan?.milestones.length ?? null} />}
+      <FilterBar {...filters} scopeCount={scopePlan?.milestones.length ?? null} />
     </header>
   );
 }

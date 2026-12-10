@@ -121,7 +121,7 @@ const DETAIL = { hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 
 test('Roadmap is the first and default tab, and main tests show as a quiet dot, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
   const screen = await render();
   const tabs = document.querySelector('[role="radiogroup"][aria-label="Work view"]') as HTMLElement;
-  expect(Array.from(tabs.children).map((each) => [each.textContent, each.getAttribute('aria-checked')])).toEqual([['Roadmap', 'true'], ['Board', 'false'], ['Releases', 'false']]);
+  expect(Array.from(tabs.children).map((each) => [each.textContent, each.getAttribute('aria-checked')])).toEqual([['Roadmap', 'true'], ['Board', 'false']]);
   expect(document.querySelector('nav[aria-label="Milestones"]')).not.toBeNull();
   expect(document.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe('Main passing · checked 2h ago');
 
@@ -187,25 +187,6 @@ test('the Board lanes slices by status from Needs you through In progress to Don
   expect(lane('Needs you')).toBeNull();
   expect(lane('Held')).toBeNull();
   expect(lane('Queued')?.textContent).toContain('Nothing queued');
-
-  await click(button('Releases'));
-  expect(lane('In progress')).toBeNull();
-  await screen.show('releases', { releases: [{
-    releaseId: 'r1', milestoneId: M1, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'awaiting_gate',
-    notes: '- Board', notYet: false, notYetNote: null, steps: [], commitId: null, releasedAt: null, updatedAt: Date.now(),
-  }] });
-  await click(button('Release 3.6.0'));
-  expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'go' }]);
-
-  // a held release is at no gate: it says why it failed and offers only the retry
-  await screen.show('releases', { releases: [{
-    releaseId: 'r1', milestoneId: M1, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'held',
-    notes: '- Board', notYet: false, notYetNote: null, steps: [], lastError: 'docker push: denied', commitId: null, releasedAt: null, updatedAt: Date.now(),
-  }] });
-  expect(document.body.textContent).toContain('Release failed: docker push: denied');
-  expect(document.body.textContent).not.toContain('Release 3.6.0');
-  await click(button('Retry release'));
-  expect(screen.calls('pipeline.retry')).toEqual([{ target: 'milestone', milestoneId: M1 }]);
 });
 
 test('the Roadmap rail picks a milestone whose two-line rows carry both badges, act in place and open slices', async () => {
@@ -296,14 +277,6 @@ test('a Lead Chat link opens the Roadmap on its milestone, highlights exactly it
   expect(document.querySelector('section h2')?.textContent).toBe('Cutover');
 });
 
-test('a link to the Releases tab that mounts Work (as Lead Chat\'s Releases button does) opens on Releases', async () => {
-  window.location.hash = '#/work?tab=releases';
-  await render();
-  const tabs = document.querySelector('[role="radiogroup"][aria-label="Work view"]') as HTMLElement;
-  expect(Array.from(tabs.children).map((each) => [each.textContent, each.getAttribute('aria-checked')])).toEqual([['Roadmap', 'false'], ['Board', 'false'], ['Releases', 'true']]);
-  expect(document.querySelector('nav[aria-label="Milestones"]')).toBeNull();
-});
-
 test('a milestone archives from its menu: refused with the reason while work is in flight, confirmed while planned work remains, at once otherwise, each with Undo', async () => {
   const screen = await render();
   const busy = archiveItem('M6 · Work screen');
@@ -383,9 +356,6 @@ test('search and status filters narrow the Roadmap rows and the Board, show as r
   await click(button('Clear filters', lane('Queued') as HTMLElement));
   expect(titlesIn('Queued')).toEqual(['Tests']);
   expect(document.querySelector('[aria-label="Active filters"]')).toBeNull();
-
-  await click(button('Releases'));
-  expect(document.querySelector('[aria-label="Search slices"]')).toBeNull();
 });
 
 test('at 390px the header is the tabs and one Filter button, and the Roadmap is a sticky Milestone Switcher over spacious rows with done slices folded', async () => {
@@ -444,9 +414,6 @@ test('at 390px the header is the tabs and one Filter button, and the Roadmap is 
     expect(dialog()?.textContent).toContain('The roadmap has no milestones yet.');
     expect(dialog()?.querySelector('ul[aria-label="Active milestones"]')).toBeNull();
     press(dialog() as Element, 'Escape');
-
-    await click(button('Releases'));
-    expect(document.querySelector('[aria-label^="Filter"]')).toBeNull();
   } finally {
     delete (window as Partial<Window>).matchMedia;
   }

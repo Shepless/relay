@@ -1125,7 +1125,7 @@ test('a tool-posted release approval is one live card that follows the releases 
   show([releaseRow({ state: 'released', releasedAt: 6_000, commitId: 'abcdef1234567890' })]);
   expect(feedText()).toContain('Released');
   act(() => textButton('Releases').click());
-  expect(window.location.hash).toBe('#/work?tab=releases');
+  expect(window.location.hash).toBe('#/releases');
   window.location.hash = '';
   expect(screen.sent.filter((message) => message.view?.name === 'releases')).toHaveLength(1);
   act(() => screen.root.unmount());

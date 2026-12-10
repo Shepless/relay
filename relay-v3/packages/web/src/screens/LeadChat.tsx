@@ -399,7 +399,7 @@ function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActio
       projectId,
       decide: (milestoneId, decision, note) => socket.call('release.decide', { milestoneId, decision, ...(note === undefined || note === '' ? {} : { note }) }, projectId),
       retry: (milestoneId) => socket.call('pipeline.retry', { target: 'milestone', milestoneId }, projectId),
-      openReleases: () => void (window.location.hash = `${hrefOf('work')}?tab=releases`),
+      openReleases: () => void (window.location.hash = hrefOf('releases')),
     }),
     [socket, projectId],
   );
