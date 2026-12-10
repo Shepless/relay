@@ -451,9 +451,9 @@ test("New chat from a chat already on a model starts on the owner's Lead default
 });
 
 const rail = () => document.querySelector('aside[aria-label="Lead panel"], [role="dialog"]');
-/** The rail's top-level sections, not the groups inside Live work. */
-const railSections = () => Array.from(rail()?.querySelectorAll('section') ?? []).filter((section) => section.parentElement?.closest('section') === null).map((section) => section.getAttribute('aria-label'));
-const RAIL_SECTIONS = ['Needs you', 'Live work', 'Agents', 'Chats'];
+const railSections = () => Array.from(rail()?.querySelectorAll('section') ?? []).map((section) => section.getAttribute('aria-label'));
+/** Live's groups for a chat need and a running slice: no chats, and no group left empty. */
+const RAIL_SECTIONS = ['Needs you', 'Active'];
 
 /** What the rail lists: a chat need, and a slice running on the bounded work rail. */
 function feedRail(screen: ReturnType<typeof renderLeadChat>) {
@@ -474,7 +474,9 @@ test('on a wide screen the Lead rail is docked open beside the chat on the bound
   expect(rail()?.tagName).toBe('ASIDE');
   expect(railSections()).toEqual(RAIL_SECTIONS);
   expect(screen.subOf('plan')).toBeUndefined();
-  expect(rail()?.querySelector('section[aria-label="Live work"]')?.textContent).toContain('Composer');
+  expect(rail()?.querySelector('section[aria-label="Active"]')?.textContent).toContain('Composer');
+  // the chat switcher lives in the top bar, so folding the rail never hides it
+  expect(document.querySelector('header [data-slot="popover-trigger"]')).not.toBeNull();
   act(() => button('Lead panel').click());
   expect(rail()).toBeNull();
   act(() => screen.root.unmount());
@@ -490,7 +492,8 @@ test('at phone width the Lead rail reads nothing until opened, then slides over,
   feedRail(screen);
   expect(rail()?.getAttribute('role')).toBe('dialog');
   expect(railSections()).toEqual(RAIL_SECTIONS);
-  act(() => textButton('Composer').click());
+  act(() => Array.from(rail()!.querySelectorAll('button')).find((each) => each.textContent?.startsWith('Composer'))!.click());
+  act(() => textButton('Open slice').click());
   expect(screen.subOf('slice')).toBeDefined();
   expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: SLICE });
   expect(screen.subOf('plan')).toBeUndefined();
@@ -507,11 +510,18 @@ function runningPatch(screen: ReturnType<typeof renderLeadChat>, rev: number, ru
   const value = { chats: [summary('idle')], folders: [], more: false, ...(running === undefined ? {} : { running }) };
   screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev, view: { name: 'chats', value } });
 }
-const runningSection = () => rail()?.querySelector('section[aria-label="Agents"]');
+const runningSection = () => rail()?.querySelector('section[aria-label="Active"]');
+/** An agent's row in Active, with its drawer once unfolded. */
 const runningRow = (title: string) => {
-  const found = Array.from(runningSection()?.querySelectorAll('button') ?? []).find((each) => each.textContent?.includes(title));
-  if (found === undefined) throw new Error(`no Running row for ${title}`);
+  const found = Array.from(runningSection()?.querySelectorAll('li') ?? []).find((each) => each.querySelector('button')?.textContent?.includes(title));
+  if (found === undefined) throw new Error(`no Active row for ${title}`);
   return found;
+};
+/** Unfolds an agent's row and follows its View transcript. */
+const openAgent = (title: string) => {
+  const row = runningRow(title);
+  act(() => row.querySelector('button')!.click());
+  act(() => Array.from(row.querySelectorAll('button')).find((each) => each.textContent === 'View transcript')!.click());
 };
 const transcript = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Fix the parser') || each.textContent?.includes('Where should caching live'));
 const shown = () => transcript()?.textContent ?? '';
@@ -521,14 +531,12 @@ test("the rail's Agents section lists Lead's working agents live from the chats 
   screenWidth(true);
   const screen = renderLeadChat();
   await openChat(screen);
-  expect(runningSection()?.textContent).toContain('No agents are working');
+  expect(runningSection()).toBeFalsy();
 
   runningPatch(screen, 2, [worker('running'), sideChat]);
-  expect(runningRow('Fix the parser').textContent).toContain('Coder');
   expect(runningRow('Fix the parser').querySelector('[aria-label="Running"]')).not.toBeNull();
-  expect(runningRow('Where should caching live').textContent).toContain('Architect');
-
-  act(() => runningRow('Fix the parser').click());
+  openAgent('Fix the parser');
+  expect(runningRow('Fix the parser').textContent).toContain('Coder');
   const sub = screen.sent.findLast((message) => message.type === 'stream.sub' && (message.stream as { sessionId?: string } | undefined)?.sessionId === WORKER);
   expect(sub).toBeDefined();
   // the worker asked a question still open, and its newest reply carries a handoff: both settled, nothing to press
@@ -552,7 +560,7 @@ test("the rail's Agents section lists Lead's working agents live from the chats 
 
   // workers finish_run drops the worker and the ended side chat leaves: the rail empties, the open transcript stays as last listed
   runningPatch(screen, 4);
-  expect(runningSection()?.textContent).toContain('No agents are working');
+  expect(runningSection()).toBeFalsy();
   expect(shown()).toContain('Parser fixed.');
   expect(shown()).toContain('done');
   expect(inTranscript('[aria-label="Running"]')).toEqual([]);
@@ -571,7 +579,7 @@ test("at phone width an Agents row closes the rail's slide-over and opens the ag
   await openChat(screen);
   runningPatch(screen, 2, [sideChat]);
   act(() => button('Lead panel').click());
-  act(() => runningRow('Where should caching live').click());
+  openAgent('Where should caching live');
   expect(runningSection()).toBeFalsy();
   expect(shown()).toContain('Architect');
   expect(inTranscript('textarea')).toEqual([]);
@@ -1166,13 +1174,11 @@ async function manageChats(wide: boolean, archivedMore = false) {
   const list = (rev: number, chats: readonly object[]) =>
     screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev, view: { name: 'chats', value: { chats, folders: [], more: false } } });
   list(1, [PRIMARY, OLDER, RUNNING]);
-  if (!wide) act(() => button('Lead panel').click());
   await screen.answer('chat.list', { chats: [ARCHIVED], folders: [], more: archivedMore });
   return { ...screen, list };
 }
-/** The docked Chats bar opens its chats upward in a popover: `chatsSection` is that popover, once opened. */
-const chatsBar = () => rail()?.querySelector('section[aria-label="Chats"]');
-const openChats = () => act(() => chatsBar()!.querySelector<HTMLButtonElement>('[data-slot="popover-trigger"]')!.click());
+/** The top bar's chat switcher opens its chats downward in a popover: `chatsSection` is that popover, once opened. */
+const openChats = () => act(() => document.querySelector<HTMLButtonElement>('header [data-slot="popover-trigger"]')!.click());
 const chatsSection = () => document.querySelector('[data-slot="popover-content"]');
 const chatRows = () => Array.from(chatsSection()?.querySelectorAll('li > button:not([aria-haspopup])') ?? []).map((row) => row.textContent);
 const chatMenu = (title: string) => act(() => button(`Chat actions for ${title}`).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
@@ -1191,7 +1197,7 @@ const typeTitle = (text: string) => {
 const updates = (sent: readonly Sent[]) => sent.filter((message) => message.call?.name === 'chat.update').map((message) => message.call?.input).filter((input) => (input as { set: string }).set !== 'read');
 const openedChat = (sent: readonly Sent[]) => (sent.findLast((message) => message.type === 'stream.sub')?.stream as { sessionId?: string } | undefined)?.sessionId;
 
-test('the rail manages chats: Active | Archived with counts, rename inline (never blank), archive with Undo falling back to the newest Lead chat, guards on the primary and a running chat', async () => {
+test('the top bar\'s switcher manages chats: Active | Archived with counts, rename inline (never blank), archive with Undo falling back to the newest Lead chat, guards on the primary and a running chat', async () => {
   const screen = await manageChats(true);
   openChats();
   expect(screen.callOf('chat.list')?.call?.input).toEqual({ archived: 'only', limit: 50 });
@@ -1254,12 +1260,10 @@ test('Delete asks in a modal, deletes the chat and falls back to the primary Lea
   const showArchived = () => act(() => chatsSection()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click());
   showArchived();
   expect(chatRows()).toEqual(['Shelved']);
-  // opening a chat closes the slide-over; opened again, it reads the archive afresh
+  // opening a chat closes the popover
   act(() => textButton('Shelved').click());
   expect(chatsSection()).toBeFalsy();
   expect(openedChat(screen.sent)).toBe(SHELVED);
-  act(() => button('Lead panel').click());
-  await screen.answer('chat.list', { chats: [ARCHIVED], folders: [], more: false });
   openChats();
   showArchived();
 

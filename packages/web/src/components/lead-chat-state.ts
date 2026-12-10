@@ -436,8 +436,7 @@ export function useLeadThread(projectId: string) {
     (sessionId: SessionId) => setSelection((now) => (now.kind === 'chosen' && now.sessionId === sessionId ? fallbackOf(leadChats.filter((chat) => chat.sessionId !== sessionId)) : now)),
     [leadChats],
   );
-  const title = summary?.title || (opened === null ? 'New chat' : 'Lead');
-  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', summary, title, select, startNew, leave };
+  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', summary, select, startNew, leave };
 }
 
 /** Forgets deleted chat `sessionId`'s kept tail, so it never paints again. */

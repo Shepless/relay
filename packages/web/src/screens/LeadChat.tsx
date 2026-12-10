@@ -1,6 +1,6 @@
 import type { AbTestCard, AbTestTrial, RunId, SessionId, SliceId, Workflow } from '@relay-v3/contract';
 import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
 import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
@@ -15,6 +15,7 @@ import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
+import { LeadRailChats } from '../components/LeadRailChats';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
@@ -131,7 +132,13 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
-        <ChatHeader title={thread.title} railOpen={rail.open} onToggleRail={rail.toggle} onNewChat={newChat} onSearch={search.open} />
+        <ChatHeader
+          switcher={<LeadRailChats projectId={projectId} leadChats={thread.leadChats} known={thread.known} opened={opened} onOpenChat={thread.select} onLeaveChat={thread.leave} />}
+          railOpen={rail.open}
+          onToggleRail={rail.toggle}
+          onNewChat={newChat}
+          onSearch={search.open}
+        />
         <SearchBar search={search} />
         {/* catch-up pages are held until the last arrives, so the feed opens once, at the bottom, never walking down */}
         {!ready || stream.items.length === 0 ? (
@@ -180,12 +187,8 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         rail={rail}
         needs={needs.list}
         leadChats={thread.leadChats}
-        chatsKnown={thread.known}
         runningAgents={thread.runningAgents}
-        opened={opened}
         onOpenChat={thread.select}
-        onLeaveChat={thread.leave}
-        onNewChat={newChat}
         onOpenAgent={agent.open}
         onOpenSlice={slice.roadmap.openSlice}
       />
@@ -734,7 +737,8 @@ function useQueueActions(socket: RelaySocket, projectId: string, sessionId: Sess
 }
 
 interface ChatHeaderProps {
-  readonly title: string;
+  /** The chat switcher, which names the open chat. */
+  readonly switcher: ReactNode;
   readonly railOpen: boolean;
   readonly onToggleRail: () => void;
   readonly onNewChat: () => void;
@@ -742,7 +746,8 @@ interface ChatHeaderProps {
   readonly onSearch: (() => void) | null;
 }
 
-function ChatHeader({ title, railOpen, onToggleRail, onNewChat, onSearch }: ChatHeaderProps) {
+/** Every chat control in one bar: switch, search, start a new chat, and show or hide the Lead rail. */
+function ChatHeader({ switcher, railOpen, onToggleRail, onNewChat, onSearch }: ChatHeaderProps) {
   const socket = useTransport();
   const connection = useStore(socket.connection, whole);
   const online = connection === 'open';
@@ -751,7 +756,7 @@ function ChatHeader({ title, railOpen, onToggleRail, onNewChat, onSearch }: Chat
   return (
     <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:px-4">
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <h1 className="truncate text-sm font-semibold">{title}</h1>
+        <h1 className="flex min-w-0">{switcher}</h1>
         <StatusBadge tone={connectionTone} dot className="hidden sm:inline-flex">
           {connectionWord}
         </StatusBadge>

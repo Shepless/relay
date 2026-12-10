@@ -1,19 +1,26 @@
 import type { RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
-import { Bot, CircleAlert } from 'lucide-react';
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { CircleAlert, MessageSquare, Rocket } from 'lucide-react';
+import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { hrefOf } from '../layouts/nav';
+import { useLastReady, useView } from '../transport/react';
+import { Button } from '../ui/button';
+import { cn } from '../ui/cn';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
-import { SliceStatusBadge } from '../ui/status-badge';
-import { AgentStateCue, elapsedOf, useNow } from './AgentTranscriptSlideOver';
-import { Row, Section } from './lead-rail-parts';
-import { LeadRailChats } from './LeadRailChats';
-import { LeadRailWork, useRailWork } from './LeadRailWork';
+import { SliceStatusDot, StatusDot } from '../ui/status-dot';
+import { Cue, DisclosureRow, Section, Tile, type RailLink } from './lead-rail-parts';
+import { ActiveWork, Quiet, QueuedWork, RecentWork, useRailWork, type RailSlice } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
+import { duration } from './SliceStepTrack';
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
+type Release = RpcOutput<'release.list'>['releases'][number];
+type Tab = 'live' | 'recent';
 
 /** Where the rail sits beside the chat instead of sliding over it. */
 const WIDE = '(min-width: 1280px)';
+/** How many shipped releases Recent lists; the Releases screen has the rest. */
+const RECENT_RELEASES = 3;
 
 function subscribeWide(onChange: () => void): () => void {
   const query = typeof window.matchMedia === 'function' ? window.matchMedia(WIDE) : null;
@@ -38,23 +45,17 @@ interface LeadRailProps {
   readonly projectId: string;
   readonly rail: ReturnType<typeof useLeadRail>;
   readonly needs: readonly Need[] | null;
+  /** The active Lead chats: a need raised in one of them opens it. */
   readonly leadChats: readonly ChatSummary[];
-  /** The chat list has arrived. */
-  readonly chatsKnown: boolean;
   readonly runningAgents: readonly RunningAgent[];
-  readonly opened: SessionId | null;
   readonly onOpenChat: (sessionId: SessionId) => void;
-  /** A chat was archived or deleted: the screen leaves it if it is open. */
-  readonly onLeaveChat: (sessionId: SessionId) => void;
-  /** Starts a new chat from the docked Chats bar's `+`. */
-  readonly onNewChat?: () => void;
   /** Opens an agent's transcript, read-only, in the screen's agent slide-over. */
   readonly onOpenAgent: (agent: RunningAgent) => void;
   /** Opens a slice in the screen's live slice slide-over. */
   readonly onOpenSlice: (sliceId: SliceId) => void;
 }
 
-/** The Lead rail: Needs you, Live work and Agents, then the docked Chats bar at its foot, beside a wide screen or slid over a narrow one. */
+/** The Lead rail, all work and no chats: Live (Needs you, Active, Queued) or Recent, beside a wide screen or slid over a narrow one. */
 export function LeadRail(props: LeadRailProps) {
   const { rail } = props;
   if (rail.wide) {
@@ -69,7 +70,7 @@ export function LeadRail(props: LeadRailProps) {
       <SheetContent side="right" className="gap-0 md:w-[85vw] md:max-w-sm">
         <SheetHeader>
           <SheetTitle>Lead panel</SheetTitle>
-          <SheetDescription className="sr-only">What needs you, live work, working agents and other chats</SheetDescription>
+          <SheetDescription className="sr-only">What needs you, the work in flight and queued, and what just finished</SheetDescription>
         </SheetHeader>
         <div className="flex min-h-0 flex-1 flex-col">
           <RailBody {...props} onNavigate={() => rail.setSheet(false)} />
@@ -79,74 +80,159 @@ export function LeadRail(props: LeadRailProps) {
   );
 }
 
-function RailBody({ projectId, needs, leadChats, chatsKnown, runningAgents, opened, onOpenChat, onLeaveChat, onNewChat, onOpenAgent, onOpenSlice, onNavigate }: LeadRailProps & { readonly onNavigate: () => void }) {
-  const leadIds = useMemo(() => new Set(leadChats.map((chat) => chat.sessionId)), [leadChats]);
-  const go = (action: () => void) => () => {
-    action();
-    onNavigate();
-  };
-  /** Where a need leads: its Lead chat, else its slice; a need raised in a side chat has nowhere to open here. */
-  const openNeed = (need: Need): (() => void) | undefined => {
-    const { sessionId, sliceId } = need;
-    if (sessionId !== null && leadIds.has(sessionId)) return go(() => onOpenChat(sessionId));
-    if (sliceId !== null) return go(() => onOpenSlice(sliceId));
-    return undefined;
-  };
+const NO_RELEASES: readonly Release[] = [];
+const NO_NEEDS: readonly Need[] = [];
+const NO_SLICES: readonly RailSlice[] = [];
+
+/** The rail's facts: what needs the owner, what runs and is queued, what just finished, with each tab's count. */
+function useRailFacts(projectId: string, needList: readonly Need[] | null, agents: readonly RunningAgent[]) {
   const work = useRailWork(projectId);
+  const releases = useLastReady(useView({ name: 'releases', projectId }))?.releases ?? NO_RELEASES;
+  const gates = useMemo(() => releases.filter((release) => release.state === 'awaiting_gate'), [releases]);
+  const shipped = useMemo(() => releases.filter((release) => release.state === 'released').slice(0, RECENT_RELEASES), [releases]);
+  const needs = needList ?? NO_NEEDS;
   /** An owner-held slice a need already names is shown once, as that need. */
   const ownerSlices = useMemo(() => {
-    const named = new Set((needs ?? []).map((need) => need.sliceId));
-    return (work?.owner ?? []).filter(({ slice }) => !named.has(slice.sliceId));
+    const named = new Set(needs.map((need) => need.sliceId));
+    return (work?.owner ?? NO_SLICES).filter(({ slice }) => !named.has(slice.sliceId));
   }, [needs, work]);
-  const openSlice = (sliceId: SliceId) => go(() => onOpenSlice(sliceId));
-  const needCount = (needs?.length ?? 0) + ownerSlices.length;
+  const running = work?.running ?? NO_SLICES;
+  const queued = work?.queued ?? NO_SLICES;
+  const needCount = gates.length + needs.length + ownerSlices.length;
+  return {
+    work, gates, shipped, needs, ownerSlices, running, queued, needCount,
+    liveCount: needCount + running.length + agents.length + queued.length,
+    recentCount: (work?.recent.length ?? 0) + shipped.length,
+    loading: needList === null || work === null,
+  };
+}
+
+function RailBody({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice, onNavigate }: LeadRailProps & { readonly onNavigate: () => void }) {
+  const [tab, setTab] = useState<Tab>('live');
+  const facts = useRailFacts(projectId, needs, runningAgents);
+  const go = <A extends unknown[]>(action: (...args: A) => void) => (...args: A) => {
+    action(...args);
+    onNavigate();
+  };
+  const openSlice = go(onOpenSlice);
+  const workLink: RailLink = { label: 'Open Work', href: hrefOf('work'), onClick: onNavigate };
+  const releasesLink: RailLink = { label: 'Review', href: hrefOf('releases'), onClick: onNavigate };
+  const { work, gates, ownerSlices, running, queued, needCount } = facts;
+
+  const live =
+    facts.liveCount === 0 ? (
+      facts.loading ? <Loading /> : <Quiet text="All quiet" link={workLink} />
+    ) : (
+      <>
+        {needCount > 0 && (
+          <Section title="Needs you" count={needCount} listClassName="ml-0.5 gap-0 border-l-2 border-status-needs-user">
+            {gates.map((release) => <GateRow key={release.releaseId} release={release} review={releasesLink} />)}
+            {facts.needs.map((need) => (
+              <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={go(onOpenChat)} onOpenSlice={openSlice} />
+            ))}
+            {ownerSlices.map((owned) => <OwnerSliceRow key={owned.slice.sliceId} {...owned} onOpenSlice={openSlice} />)}
+          </Section>
+        )}
+        <ActiveWork running={running} agents={runningAgents} onOpenSlice={openSlice} onOpenAgent={go(onOpenAgent)} />
+        <QueuedWork queued={queued} onOpenSlice={openSlice} />
+      </>
+    );
+  const recent = work === null ? <Loading /> : <RecentWork recent={work.recent} shipped={facts.shipped} workLink={workLink} releasesLink={releasesLink} onOpenSlice={openSlice} />;
+
   return (
-    <>
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3 pt-4">
-        <Section title="Needs you" count={needCount} empty={needs === null || work === null ? 'Loading…' : 'Nothing waits on you'}>
-          {(needs ?? []).map((need) => (
-            <Row key={need.id} icon={<CircleAlert className="text-warning" />} label={need.title} onClick={openNeed(need)} />
-          ))}
-          {ownerSlices.map(({ slice, status }) => (
-            <Row key={slice.sliceId} icon={<CircleAlert className="text-warning" />} label={slice.title} status={<SliceStatusBadge status={status} size="xs" />} onClick={openSlice(slice.sliceId)} />
-          ))}
-        </Section>
-        <LeadRailWork work={work} onOpenSlice={(sliceId) => openSlice(sliceId)()} />
-        <Agents agents={runningAgents} onOpen={(agent) => go(() => onOpenAgent(agent))()} />
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-4 pb-3">
+      <div role="tablist" aria-label="Rail view" className="flex gap-4.5 px-2 pb-3.5">
+        <RailTab selected={tab === 'live'} onSelect={() => setTab('live')} label="Live" count={facts.liveCount} />
+        <RailTab selected={tab === 'recent'} onSelect={() => setTab('recent')} label="Recent" count={facts.recentCount} />
       </div>
-      <LeadRailChats
-        projectId={projectId}
-        leadChats={leadChats}
-        known={chatsKnown}
-        opened={opened}
-        onOpenChat={(sessionId) => go(() => onOpenChat(sessionId))()}
-        onLeaveChat={onLeaveChat}
-        {...(onNewChat === undefined ? {} : { onNewChat: go(onNewChat) })}
-      />
-    </>
+      <div role="tabpanel" aria-label={tab === 'live' ? 'Live' : 'Recent'} className="flex flex-col gap-5.5">
+        {tab === 'live' ? live : recent}
+      </div>
+    </div>
   );
 }
 
-/** The agents working for Lead (workers, consults, side chats), each opening its transcript; slice builds show under Live work. */
-function Agents({ agents, onOpen }: { readonly agents: readonly RunningAgent[]; readonly onOpen: (agent: RunningAgent) => void }) {
-  const now = useNow(agents.some((agent) => agent.state === 'running'));
+const Loading = () => <p className="px-2 py-3 text-[12.5px] text-muted-foreground">Loading…</p>;
+
+/** One of the rail's two views, as a quiet underlined word and its count. */
+function RailTab({ selected, onSelect, label, count }: { readonly selected: boolean; readonly onSelect: () => void; readonly label: string; readonly count: number }) {
   return (
-    <Section title="Agents" count={agents.length} empty="No agents are working">
-      {agents.map((agent) => (
-        <Row
-          key={agent.sessionId}
-          icon={<Bot />}
-          label={agent.title}
-          detail={
-            <>
-              {agent.title !== agent.agent && <span className="min-w-0 truncate">{agent.agent}</span>}
-              <span className="shrink-0 tabular-nums">{elapsedOf(agent, now)}</span>
-            </>
-          }
-          status={<AgentStateCue state={agent.state} />}
-          onClick={() => onOpen(agent)}
-        />
-      ))}
-    </Section>
+    <Button
+      type="button"
+      role="tab"
+      aria-selected={selected}
+      variant="ghost"
+      onClick={onSelect}
+      className={cn(
+        'h-auto rounded-none border-b-[1.5px] px-0 py-0.5 text-[12.5px] font-normal hover:bg-transparent',
+        selected ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
+      )}
+    >
+      {label}
+      <span className="text-[11px] tabular-nums opacity-75">{count}</span>
+    </Button>
+  );
+}
+
+const NeedTile = ({ label, children }: { readonly label: string; readonly children: ReactNode }) => (
+  <Tile tone="needs" label={label}>
+    {children}
+  </Tile>
+);
+
+const waiting = (since: number): readonly [string, string] => ['Waiting', duration(Date.now() - since)];
+
+/** A release waiting at its gate for the owner's go, reviewed on the Releases screen. */
+function GateRow({ release, review }: { readonly release: Release; readonly review: RailLink }) {
+  return (
+    <DisclosureRow
+      ruled
+      icon={<NeedTile label="Release gate"><Rocket /></NeedTile>}
+      title={`Approve release ${release.version ?? release.milestoneTitle}`}
+      cue={<Cue dot={<StatusDot tone="needs_user" size="xs" />}>Gate</Cue>}
+      facts={[['Milestone', release.milestoneCode === null ? release.milestoneTitle : `${release.milestoneCode} · ${release.milestoneTitle}`], waiting(release.updatedAt)]}
+      links={[review]}
+    />
+  );
+}
+
+/** A slice waiting on the owner that no need names (held at a gate, or for a decision only they can make). */
+function OwnerSliceRow({ slice, status, onOpenSlice }: RailSlice & { readonly onOpenSlice: (sliceId: SliceId) => void }) {
+  return (
+    <DisclosureRow
+      ruled
+      icon={<NeedTile label="Waiting on you"><CircleAlert /></NeedTile>}
+      title={slice.title}
+      cue={<Cue dot={<SliceStatusDot kind={status.kind} size="xs" />}>{status.label}</Cue>}
+      facts={[['Why', 'reason' in status ? status.reason : status.label]]}
+      links={[{ label: 'Open slice', onClick: () => onOpenSlice(slice.sliceId) }]}
+    />
+  );
+}
+
+interface NeedRowProps {
+  readonly need: Need;
+  /** The need was raised in one of the Lead chats, so it opens there. */
+  readonly leadChat: boolean;
+  readonly onOpenChat: (sessionId: SessionId) => void;
+  readonly onOpenSlice: (sliceId: SliceId) => void;
+}
+
+/** A chat asking the owner (opened in its Lead chat), or a slice waiting on them (opened in the slice slide-over). */
+function NeedRow({ need, leadChat, onOpenChat, onOpenSlice }: NeedRowProps) {
+  const { sessionId, sliceId } = need;
+  const links: RailLink[] = [];
+  if (sessionId !== null && leadChat) links.push({ label: 'Open chat', onClick: () => onOpenChat(sessionId) });
+  if (sliceId !== null) links.push({ label: 'Open slice', onClick: () => onOpenSlice(sliceId) });
+  const asks = sessionId !== null;
+  return (
+    <DisclosureRow
+      ruled
+      icon={<NeedTile label={asks ? 'Question' : 'Waiting on you'}>{asks ? <MessageSquare /> : <CircleAlert />}</NeedTile>}
+      title={need.title}
+      cue={<Cue dot={<StatusDot tone="needs_user" size="xs" />}>{asks ? 'Ask' : 'Waiting'}</Cue>}
+      facts={[waiting(need.at)]}
+      links={links}
+    />
   );
 }

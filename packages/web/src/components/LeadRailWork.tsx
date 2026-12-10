@@ -1,18 +1,19 @@
-import { isInFlight, needsOwner, sliceStatusOf, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { ChevronRight } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { isInFlight, needsOwner, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { Bot, Rocket } from 'lucide-react';
+import { useMemo } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
-import { cn } from '../ui/cn';
-import { SliceStatusBadge } from '../ui/status-badge';
-import { SliceStatusDot } from '../ui/status-dot';
+import { SliceStatusDot, StatusDot } from '../ui/status-dot';
 import { WorkTypeIcon } from '../ui/work-type-badge';
-import { Row, Section } from './lead-rail-parts';
+import { AgentStateCue, elapsedOf, useNow } from './AgentTranscriptSlideOver';
+import { Cue, DisclosureRow, LinkRow, RailLinks, Section, Tile, type RailLink } from './lead-rail-parts';
+import type { RunningAgent } from './lead-chat-state';
+import { duration } from './SliceStepTrack';
+import { ago } from './WorkBoard';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
-interface RailSlice { readonly slice: WorkRailSlice; readonly status: SliceStatus }
+type Release = RpcOutput<'release.list'>['releases'][number];
+export interface RailSlice { readonly slice: WorkRailSlice; readonly status: SliceStatus }
 
 /** The work rail's slices by where the rail shows them, each with its one status. */
 interface RailWork {
@@ -46,89 +47,127 @@ export function useRailWork(projectId: string): RailWork | null {
   return useMemo(() => (value === null ? null : railWorkOf(value)), [value]);
 }
 
-interface LeadRailWorkProps {
-  readonly work: RailWork | null;
-  /** Opens a slice in the screen's live slice slide-over. */
+/** A slice's milestone and type, as its unfolded row names them. */
+const sliceFact = (slice: WorkRailSlice): readonly [string, string] => ['Slice', slice.milestoneCode === null ? slice.milestoneTitle : `${slice.milestoneCode} · ${slice.milestoneTitle}`];
+
+const sliceIcon = (slice: WorkRailSlice) => <WorkTypeIcon slug={slice.workflowSlug} size="md" />;
+
+interface ActiveProps {
+  readonly running: readonly RailSlice[];
+  readonly agents: readonly RunningAgent[];
   readonly onOpenSlice: (sliceId: SliceId) => void;
+  readonly onOpenAgent: (agent: RunningAgent) => void;
 }
 
-/** Live work: Queued (in queue order), Running, then Recents (the last 4 finished), each a group the owner can fold. */
-export function LeadRailWork({ work, onOpenSlice }: LeadRailWorkProps) {
-  const queued = work?.queued ?? [];
-  const running = work?.running ?? [];
-  const recent = work?.recent ?? [];
-  const open = (sliceId: SliceId) => () => onOpenSlice(sliceId);
+/** Active: the slices in flight, then the agents working for Lead, each unfolding to its facts and a way on. */
+export function ActiveWork({ running, agents, onOpenSlice, onOpenAgent }: ActiveProps) {
+  const now = useNow(agents.some((agent) => agent.state === 'running'));
+  if (running.length + agents.length === 0) return null;
   return (
-    <Section
-      title="Live work"
-      count={queued.length + running.length}
-      empty={work === null ? 'Loading…' : 'Nothing queued or running'}
-      isEmpty={queued.length + running.length + recent.length === 0}
-    >
-      <Group title="Queued" count={queued.length}>
-        {queued.map(({ slice, status }) => (
-          <Row
-            key={slice.sliceId}
-            icon={<WorkTypeIcon slug={slice.workflowSlug} size="xs" />}
-            label={slice.title}
-            status={status.kind === 'queued' && status.queuePosition !== null && <Badge variant="outline" size="xs" className="tabular-nums">#{status.queuePosition}</Badge>}
-            onClick={open(slice.sliceId)}
-          />
-        ))}
-      </Group>
-      <Group title="Running" count={running.length}>
-        {running.map(({ slice, status }) => (
-          <Row
-            key={slice.sliceId}
-            icon={<WorkTypeIcon slug={slice.workflowSlug} size="xs" />}
-            label={slice.title}
-            detail={slice.currentStep === null ? undefined : <Badge variant="secondary" size="xs" className="font-mono">{slice.currentStep}</Badge>}
-            status={<RunningCue status={status} />}
-            onClick={open(slice.sliceId)}
-          />
-        ))}
-      </Group>
-      <Group title="Recents" count={recent.length}>
-        {recent.map(({ slice, status }) => (
-          <Row
-            key={slice.sliceId}
-            icon={<WorkTypeIcon slug={slice.workflowSlug} size="xs" />}
-            label={slice.title}
-            status={<SliceStatusBadge status={status} size="xs" />}
-            onClick={open(slice.sliceId)}
-          />
-        ))}
-      </Group>
+    <Section title="Active" count={running.length + agents.length}>
+      {running.map(({ slice, status }) => (
+        <DisclosureRow
+          key={slice.sliceId}
+          icon={sliceIcon(slice)}
+          title={slice.title}
+          cue={<Cue dot={<SliceStatusDot kind={status.kind} size="xs" label={status.label} />}>{slice.currentStep ?? status.label}</Cue>}
+          facts={[sliceFact(slice), ['Step', slice.currentStep ?? '—'], ['Status', status.label], ['Updated', ago(slice.updatedAt)]]}
+          links={[{ label: 'Open slice', onClick: () => onOpenSlice(slice.sliceId) }]}
+        />
+      ))}
+      {agents.map((agent) => (
+        <DisclosureRow
+          key={agent.sessionId}
+          icon={
+            <Tile tone="agent" label="Agent run">
+              <Bot />
+            </Tile>
+          }
+          title={agent.title}
+          cue={<Cue dot={<AgentStateCue state={agent.state} />}>{elapsedOf(agent, now)}</Cue>}
+          facts={[['Agent', agent.agent], ['Elapsed', elapsedOf(agent, now)]]}
+          links={[{ label: 'View transcript', onClick: () => onOpenAgent(agent) }]}
+        />
+      ))}
     </Section>
   );
 }
 
-/** A running slice's cue: a pulsing dot while it is built, a calm badge while it waits to retry. */
-function RunningCue({ status }: { readonly status: SliceStatus }) {
-  if (status.kind === 'building') return <SliceStatusDot kind="building" size="xs" label={status.label} />;
-  return <SliceStatusBadge status={status} size="xs" />;
+/** Queued, in queue order: each row opens its slice. */
+export function QueuedWork({ queued, onOpenSlice }: { readonly queued: readonly RailSlice[]; readonly onOpenSlice: (sliceId: SliceId) => void }) {
+  if (queued.length === 0) return null;
+  return (
+    <Section title="Queued" count={queued.length}>
+      {queued.map(({ slice, status }) => (
+        <LinkRow
+          key={slice.sliceId}
+          icon={sliceIcon(slice)}
+          title={slice.title}
+          cue={<Cue dot={<StatusDot tone="queued" size="xs" />}>{status.kind === 'queued' && status.queuePosition !== null ? `#${status.queuePosition}` : status.label}</Cue>}
+          onClick={() => onOpenSlice(slice.sliceId)}
+        />
+      ))}
+    </Section>
+  );
 }
 
-/** A foldable group inside Live work, left out while it has nothing in it. */
-function Group({ title, count, children }: { readonly title: string; readonly count: number; readonly children: ReactNode }) {
-  const [open, setOpen] = useState(true);
-  if (count === 0) return null;
+interface RecentProps {
+  readonly recent: readonly RailSlice[];
+  /** The newest shipped releases. */
+  readonly shipped: readonly Release[];
+  readonly workLink: RailLink;
+  readonly releasesLink: RailLink;
+  readonly onOpenSlice: (sliceId: SliceId) => void;
+}
+
+/**
+ * Recent: the slices just finished, each a calm dim dot and its age (never a repeated status pill), then the releases
+ * just shipped, each unfolding to what it shipped.
+ */
+export function RecentWork({ recent, shipped, workLink, releasesLink, onOpenSlice }: RecentProps) {
+  const now = Date.now();
+  const sliceRows = recent.map(({ slice, status }) => (
+    <LinkRow
+      key={slice.sliceId}
+      icon={sliceIcon(slice)}
+      title={slice.title}
+      cue={<Cue dot={<SliceStatusDot kind={status.kind} size="xs" label={status.label} className="opacity-60" />}>{duration(now - slice.updatedAt)}</Cue>}
+      onClick={() => onOpenSlice(slice.sliceId)}
+    />
+  ));
+  const releaseRows = shipped.map((release) => (
+    <DisclosureRow
+      key={release.releaseId}
+      icon={
+        <Tile tone="release" label="Release">
+          <Rocket />
+        </Tile>
+      }
+      title={`${release.version ?? 'Release'} · ${release.milestoneTitle}`}
+      cue={<Cue dot={<StatusDot tone="released" size="xs" label="Released" className="opacity-80" />}>{duration(now - (release.releasedAt ?? release.updatedAt))}</Cue>}
+      facts={[
+        ['Milestone', release.milestoneCode === null ? release.milestoneTitle : `${release.milestoneCode} · ${release.milestoneTitle}`],
+        ['Released', ago(release.releasedAt ?? release.updatedAt)],
+        ...(release.commitId === null ? [] : [['Commit', <span key="commit" className="font-mono">{release.commitId.slice(0, 7)}</span>] as const]),
+      ]}
+      links={[releasesLink]}
+    />
+  ));
+  if (sliceRows.length + releaseRows.length === 0) return <Quiet text="Nothing finished yet" link={workLink} />;
   return (
-    <li>
-      <section aria-label={title} className="flex flex-col gap-0.5">
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-expanded={open}
-          onClick={() => setOpen((shown) => !shown)}
-          className="h-10 w-full justify-start gap-1 px-2 text-[11px] text-muted-foreground xl:h-7"
-        >
-          <ChevronRight aria-hidden className={cn('size-3 transition-transform', open && 'rotate-90')} />
-          {title}
-          <span className="tabular-nums">{count}</span>
-        </Button>
-        {open && <ul className="flex flex-col gap-0.5">{children}</ul>}
-      </section>
-    </li>
+    <Section title="Recent" count={sliceRows.length + releaseRows.length} action={<RailLinks links={[workLink]} />}>
+      {sliceRows}
+      {releaseRows}
+    </Section>
+  );
+}
+
+/** One calm line in place of an empty tab, with a way on. */
+export function Quiet({ text, link }: { readonly text: string; readonly link: RailLink }) {
+  return (
+    <div className="flex flex-col items-start gap-1.5 px-2 py-3 text-[12.5px] text-muted-foreground">
+      <p>{text}</p>
+      <RailLinks links={[link]} />
+    </div>
   );
 }

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import type { SliceId } from '@relay-v3/contract';
+import type { RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { LeadRail } from './LeadRail';
+import type { RunningAgent } from './lead-chat-state';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -19,6 +20,12 @@ const railSlice = (n: number, title: string, over: object = {}) => ({
   sliceId: sliceId(n), milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Rail', title, state: 'active', hold: null, nextRetryAt: null,
   currentStep: null, workflowSlug: 'feature', queuedSeq: null, updatedAt: 0, ...over,
 });
+const RELEASE = { milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Rail', notes: '', notYet: false, notYetNote: null, steps: [], commitId: null, releasedAt: null, updatedAt: 0 };
+const RELEASES = [
+  { ...RELEASE, releaseId: 'r3', version: 'v3.14.0', state: 'awaiting_gate' },
+  { ...RELEASE, releaseId: 'r2', version: 'v3.13.0', state: 'released', commitId: 'e325b03abc', releasedAt: 0 },
+];
+const AGENT: RunningAgent = { sessionId: '22222222-3333-4444-8555-666666666666' as SessionId, agent: 'Coder', title: 'Fix the parser', kind: 'worker', state: 'running', startedAt: 0, endedAt: null };
 const WORK = {
   active: [
     railSlice(1, 'Composer', { currentStep: 'build' }),
@@ -43,8 +50,11 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-/** The rail on a fake wire, docked (`wide`) or slid open over a phone, with the work rail and one need sent. */
-function renderRail(wide: boolean) {
+type Fed = { readonly work: object; readonly releases: readonly object[]; readonly needs: RpcOutput<'chat.inbox'>['needs']; readonly agents: readonly RunningAgent[] };
+const BUSY: Fed = { work: WORK, releases: RELEASES, needs: [{ id: 'n1', sessionId: null, sliceId: sliceId(3), title: 'Approve the gate', at: 0 }], agents: [AGENT] };
+
+/** The rail on a fake wire, docked (`wide`) or slid open over a phone, with the work rail and releases views sent. */
+function renderRail(wide: boolean, fed: Fed = BUSY) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -53,62 +63,108 @@ function renderRail(wide: boolean) {
   });
   act(() => events?.opened());
   const opened: SliceId[] = [];
+  const agents: string[] = [];
   const setSheet = vi.fn();
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  const needs = [{ id: 'n1', sessionId: null, sliceId: sliceId(3), title: 'Approve the gate', at: 0 }];
   act(() => root.render(
     <TransportProvider socket={socket}>
       <LeadRail
-        projectId="p1" rail={{ wide, open: true, toggle: () => undefined, setSheet }} needs={needs} leadChats={[]} chatsKnown runningAgents={[]} opened={null}
-        onOpenChat={() => undefined} onLeaveChat={() => undefined} onOpenAgent={() => undefined} onOpenSlice={(id) => void opened.push(id)}
+        projectId="p1" rail={{ wide, open: true, toggle: () => undefined, setSheet }} needs={fed.needs} leadChats={[]} runningAgents={fed.agents}
+        onOpenChat={() => undefined} onOpenAgent={(agent) => void agents.push(agent.title)} onOpenSlice={(id) => void opened.push(id)}
       />
     </TransportProvider>,
   ));
-  const subId = sent.find((message) => message.view?.name === 'workRail')?.subId;
-  act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: 1, view: { name: 'workRail', value: WORK } })));
-  return { sent, opened, setSheet };
+  const patch = (name: string, value: object) => {
+    const subId = sent.find((message) => message.view?.name === name)?.subId;
+    act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: 1, view: { name, value } })));
+  };
+  patch('workRail', fed.work);
+  patch('releases', { releases: fed.releases });
+  return { sent, opened, agents, setSheet };
 }
 
 const rail = () => document.querySelector('aside[aria-label="Lead panel"], [role="dialog"]');
 const section = (title: string) => rail()?.querySelector(`section[aria-label="${title}"]`);
-const labels = (within: Element | null | undefined) => Array.from(within?.querySelectorAll('section') ?? []).map((each) => each.getAttribute('aria-label'));
-const rows = (title: string) => Array.from(section(title)?.querySelectorAll('li > button') ?? []).map((row) => row.textContent);
-const groupToggle = (title: string) => section(title)?.querySelector('button[aria-expanded]') as HTMLButtonElement;
+const labels = () => Array.from(rail()?.querySelectorAll('section') ?? []).map((each) => each.getAttribute('aria-label'));
+const rows = (title: string) => Array.from(section(title)?.querySelectorAll('li > button, li > [data-slot="collapsible"] > button') ?? []);
+const texts = (title: string) => rows(title).map((row) => row.textContent);
+const tabs = () => Array.from(rail()?.querySelectorAll('[role="tab"]') ?? []) as HTMLButtonElement[];
+const link = (label: string) => Array.from(rail()?.querySelectorAll<HTMLElement>('[data-slot="button"]') ?? []).find((each) => each.textContent === label)!;
 
-test("the docked rail reads only the bounded work rail and shows Needs you, Live work (Queued, Running, Recents) and Agents, then Chats, with no Held", () => {
-  const { sent, opened } = renderRail(true);
-  expect(sent.filter((message) => message.type === 'view.sub').map((message) => message.view?.name)).toEqual(['workRail']);
+test('the docked rail is all work: Live holds Needs you (amber rule), Active slices and agents and Queued; no chats, no Held', () => {
+  const { sent } = renderRail(true);
+  expect(sent.filter((message) => message.type === 'view.sub').map((message) => message.view?.name)).toEqual(['workRail', 'releases']);
   expect(rail()?.className).toContain('w-78');
-  expect(labels(rail())).toEqual(['Needs you', 'Live work', 'Queued', 'Running', 'Recents', 'Agents', 'Chats']);
+  expect(tabs().map((tab) => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([['Live8', 'true'], ['Recent5', 'false']]);
+  expect(labels()).toEqual(['Needs you', 'Active', 'Queued']);
 
-  // a slice a need already names shows once, as that need; held for the system or stopped, a slice is off the rail
-  expect(rows('Needs you')).toEqual(['Approve the gate', 'Merge oneMerge failed']);
+  // a release at its gate, then the need, then an owner-held slice no need names; held for the system or stopped, a slice is off the rail
+  expect(section('Needs you')?.querySelector('ul')?.className).toContain('border-status-needs-user');
+  expect(texts('Needs you')).toEqual(['Approve release v3.14.0Gate', 'Approve the gateWaiting', 'Merge oneMerge failed']);
+  expect(rows('Needs you').map((row) => row.querySelector('[role="img"]')?.getAttribute('aria-label'))).toEqual(['Release gate', 'Waiting on you', 'Waiting on you']);
   expect(rail()?.textContent).not.toMatch(/Stopped one|Quota one/);
 
-  expect(rows('Queued')).toEqual(['Next up#1', 'After that#2']);
+  // the slices in flight cue their step (a retry waits calmly; only a build pulses), then the agents their run time
+  expect(texts('Active')).toEqual(['Composerbuild', 'Retry onetest', expect.stringMatching(/^Fix the parser\d+[smhd]$/)]);
+  expect(rows('Active').map((row) => row.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone'))).toEqual(['building', 'retrying', 'building']);
+  expect(rows('Active')[0]?.querySelector('[data-slot="work-type-icon"]')?.className).toContain('size-6');
+  expect(rows('Active')[2]?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Agent run');
+  expect(texts('Queued')).toEqual(['Next up#1', 'After that#2']);
   expect(section('Queued')?.querySelector('[data-slot="work-type-icon"]')?.getAttribute('aria-label')).toBe('Bug fix');
-  // only the slice being built pulses, with its step; a retry waits calmly
-  expect(rows('Running')).toEqual(['Composerbuild', 'Retry onetestRetrying']);
-  expect(Array.from(rail()?.querySelectorAll('[data-tone="building"]') ?? []).map((dot) => dot.closest('li')?.textContent)).toEqual(['Composerbuild']);
-  expect(rows('Recents')).toEqual(['Shipped oneReleased', 'Merged oneMerged', 'Merged twoMerged', 'Merged threeMerged']);
-
-  act(() => (section('Recents')?.querySelector('li > button') as HTMLButtonElement).click());
-  expect(opened).toEqual([sliceId(9)]);
-
-  act(() => groupToggle('Queued').click());
-  expect(groupToggle('Queued').getAttribute('aria-expanded')).toBe('false');
-  expect(rows('Queued')).toEqual([]);
 });
 
-test('at phone width the rail is a slide-over of 40 px touch rows that closes as a slice opens', () => {
+test('a Needs you or Active row unfolds in place to its full title, facts and links, and folds again', () => {
+  const { opened, agents } = renderRail(true);
+  const composer = () => rows('Active')[0] as HTMLButtonElement;
+  expect(composer().getAttribute('aria-expanded')).toBe('false');
+  expect(composer().querySelector('span.truncate')?.className).toContain('group-data-[state=open]:whitespace-normal');
+  act(() => composer().click());
+  expect(composer().getAttribute('aria-expanded')).toBe('true');
+  const drawer = () => section('Active')?.querySelector('[data-slot="collapsible-content"]');
+  expect(Array.from(drawer()?.querySelectorAll('dt') ?? []).map((term) => term.textContent)).toEqual(['Slice', 'Step', 'Status', 'Updated']);
+  expect(drawer()?.querySelector('dd')?.textContent).toBe('M6 · Rail');
+  act(() => link('Open slice').click());
+  expect(opened).toEqual([sliceId(1)]);
+  act(() => composer().click());
+  expect(drawer()).toBeNull();
+
+  act(() => (rows('Active')[2] as HTMLButtonElement).click());
+  act(() => link('View transcript').click());
+  expect(agents).toEqual(['Fix the parser']);
+
+  act(() => (rows('Needs you')[0] as HTMLButtonElement).click());
+  expect(link('Review').getAttribute('href')).toBe('#/releases');
+});
+
+test('Recent lists the finished slices with a calm dot and age (no status pills) and the shipped releases, which unfold', () => {
+  const { opened } = renderRail(true);
+  act(() => tabs()[1]!.click());
+  expect(tabs()[1]?.getAttribute('aria-selected')).toBe('true');
+  expect(labels()).toEqual(['Recent']);
+  expect(texts('Recent').map((text) => text?.replace(/\d+[smhd]$/, ''))).toEqual(['Shipped one', 'Merged one', 'Merged two', 'Merged three', 'v3.13.0 · Rail']);
+  expect(section('Recent')?.textContent).not.toMatch(/Released|Merged$/);
+  expect(link('Open Work').getAttribute('href')).toBe('#/work');
+  act(() => (rows('Recent')[0] as HTMLButtonElement).click());
+  expect(opened).toEqual([sliceId(9)]);
+  act(() => (rows('Recent')[4] as HTMLButtonElement).click());
+  expect(section('Recent')?.querySelector('[data-slot="collapsible-content"] .font-mono')?.textContent).toBe('e325b03');
+});
+
+test('with nothing live the rail says one calm "All quiet" with a way to Work, never a run of empty sections', () => {
+  renderRail(true, { work: { active: [], queued: [], recent: [] }, releases: [], needs: [], agents: [] });
+  expect(labels()).toEqual([]);
+  expect(rail()?.querySelector('[role="tabpanel"]')?.textContent).toBe('All quietOpen Work');
+});
+
+test('at phone width the rail is a slide-over of 44 px touch rows that closes as a slice opens', () => {
   const { opened, setSheet } = renderRail(false);
   expect(rail()?.getAttribute('role')).toBe('dialog');
   expect(rail()?.className).toContain('w-[85vw]');
-  const row = section('Running')?.querySelector('li > button') as HTMLButtonElement;
-  expect(row.className).toMatch(/(^| )min-h-10( |$)/);
+  const row = rows('Queued')[0] as HTMLButtonElement;
+  expect(row.className).toMatch(/(^| )min-h-11( |$)/);
   expect(row.className).toContain('min-w-0');
   act(() => row.click());
-  expect(opened).toEqual([sliceId(1)]);
+  expect(opened).toEqual([sliceId(7)]);
   expect(setSheet).toHaveBeenCalledWith(false);
 });

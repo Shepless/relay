@@ -1,6 +1,6 @@
 import type { RpcOutput, SessionId } from '@relay-v3/contract';
-import { Archive, ArchiveRestore, ChevronUp, Ellipsis, MessagesSquare, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useState, type ComponentProps, type KeyboardEvent } from 'react';
+import { Archive, ArchiveRestore, ChevronDown, Ellipsis, MessagesSquare, Pencil, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { Button } from '../ui/button';
@@ -8,10 +8,11 @@ import { ButtonGroup } from '../ui/button-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
-import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { cn } from '../ui/cn';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { UndoToast } from '../ui/undo-toast';
+import { AgentStateCue } from './AgentTranscriptSlideOver';
 import { evictChatTail } from './lead-chat-state';
-import { Row } from './lead-rail-parts';
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Shelf = 'active' | 'archived';
@@ -103,8 +104,6 @@ interface LeadRailChatsProps {
   readonly onOpenChat: (sessionId: SessionId) => void;
   /** A chat was archived or deleted: if it is the open one, the screen falls back to the primary Lead chat. */
   readonly onLeaveChat: (sessionId: SessionId) => void;
-  /** Starts a new chat; the `+` shows only when given. */
-  readonly onNewChat?: () => void;
 }
 
 /** What the chosen shelf shows: its chats, its empty-state line, and any error to announce above the list. */
@@ -122,10 +121,11 @@ function shelfState(
 }
 
 /**
- * The rail's Chats, docked as one line at its foot: the open chat and how many there are, opening upward a popover to
- * switch chats, Active or Archived, each with a `⋯` menu to rename, archive or restore (with Undo), or delete it.
+ * The chat switcher in Lead Chat's top bar: the open chat's title and how many chats there are, opening downward a
+ * popover to switch chats, Active or Archived, each with a `⋯` menu to rename, archive or restore, or delete it. Undo
+ * for an archive or restore is offered in the popover while it stays open; closing it lets the change stand.
  */
-export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat, onLeaveChat, onNewChat }: LeadRailChatsProps) {
+export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat, onLeaveChat }: LeadRailChatsProps) {
   const socket = useTransport();
   const archived = useArchivedChats(socket, projectId, leadChats, known);
   const [shelf, setShelf] = useState<Shelf>('active');
@@ -135,6 +135,10 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
   const [undo, setUndo] = useState<Undo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const expireUndo = useCallback(() => setUndo(null), []);
+  const show = (next: boolean) => {
+    setOpen(next);
+    if (!next) setUndo(null);
+  };
 
   const rename = (chat: ChatSummary, title: string) => {
     setRenaming(null);
@@ -162,117 +166,138 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
   const total = leadChats.length;
   const unreadElsewhere = leadChats.some((chat) => chat.unread === true && chat.sessionId !== opened);
   return (
-    // anchored to the whole bar, Undo toast included, so the popover opens above the toast rather than over it
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverAnchor asChild>
-        <section aria-label="Chats" className="flex shrink-0 flex-col gap-1 border-t bg-sidebar/60 p-2">
-          {undo !== null && (
-            <UndoToast key={undo.seq} text={undo.text} onUndo={() => file(undo.chat, undo.archived, false)} onExpire={expireUndo} />
-          )}
-          <div className="flex items-center gap-1">
-            <PopoverTrigger asChild>
-              <ChatsTrigger label={barLabel(current, opened)} count={known ? total : null} unread={unreadElsewhere} />
-            </PopoverTrigger>
-            {/* Esc while renaming only leaves the rename (its box handles it), not the whole popover */}
-            <PopoverContent side="top" align="start" onEscapeKeyDown={(event) => renaming !== null && event.preventDefault()} className="flex max-h-[70vh] w-72 flex-col gap-1 p-1 text-sm">
-              <div className="flex flex-col gap-1 px-1 pb-1">
-                <ButtonGroup
-                  label="Chats shown"
-                  fill
-                  size="lg"
-                  value={shelf}
-                  onChange={setShelf}
-                  options={[
-                    { value: 'active', label: `Active ${leadChats.length}` },
-                    { value: 'archived', label: archived.chats === null ? 'Archived' : `Archived ${archived.chats.length}${archived.more ? '+' : ''}` },
-                  ]}
-                />
-                {alert !== null && (
-                  <p role="alert" className="px-1 text-xs break-words text-destructive">
-                    {alert}
-                  </p>
-                )}
-              </div>
-              {shown.length === 0 ? (
-                <p className="px-2 py-1 text-xs text-muted-foreground/70">{empty}</p>
-              ) : (
-                <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
-                  {shown.map((chat) =>
-                    chat.sessionId === renaming ? (
-                      <RenameRow key={chat.sessionId} chat={chat} onSave={(title) => rename(chat, title)} onCancel={() => setRenaming(null)} />
-                    ) : (
-                      <Row
-                        key={chat.sessionId}
-                        icon={<MessagesSquare />}
-                        label={titleOf(chat)}
-                        current={chat.sessionId === opened}
-                        live={chat.state === 'running'}
-                        unread={chat.unread === true}
-                        onClick={() => {
-                          setOpen(false);
-                          onOpenChat(chat.sessionId);
-                        }}
-                        actions={
-                          <ChatMenu
-                            chat={chat}
-                            onRename={() => setRenaming(chat.sessionId)}
-                            onArchive={(archive) => file(chat, archive, true)}
-                            onDelete={() => {
-                              setOpen(false);
-                              setDeleting(chat);
-                            }}
-                          />
-                        }
-                      />
-                    ),
-                  )}
-                  {shelf === 'archived' && archived.more && (
-                    <li className="px-1">
-                      <Button variant="ghost" size="sm" className="w-full" onClick={archived.loadMore}>
-                        Load more
-                      </Button>
-                    </li>
-                  )}
-                </ul>
-              )}
-            </PopoverContent>
-            {onNewChat !== undefined && (
-              <Button variant="ghost" size="icon" aria-label="Start a new chat" className="size-10 shrink-0 text-muted-foreground xl:size-8" onClick={onNewChat}>
-                <Plus />
-              </Button>
+    <>
+      <Popover open={open} onOpenChange={show}>
+        <PopoverTrigger asChild>
+          <ChatsTrigger label={barLabel(current, opened)} count={known ? total : null} unread={unreadElsewhere} />
+        </PopoverTrigger>
+        {/* Esc while renaming only leaves the rename (its box handles it), not the whole popover */}
+        <PopoverContent
+          side="bottom"
+          align="start"
+          onEscapeKeyDown={(event) => renaming !== null && event.preventDefault()}
+          className="flex max-h-[70vh] w-[min(18rem,calc(100vw-1.5rem))] flex-col gap-1 p-1 text-sm"
+        >
+          <div className="flex flex-col gap-1 px-1 pb-1">
+            {undo !== null && <UndoToast key={undo.seq} text={undo.text} onUndo={() => file(undo.chat, undo.archived, false)} onExpire={expireUndo} className="shadow-none" />}
+            <ButtonGroup
+              label="Chats shown"
+              fill
+              size="lg"
+              value={shelf}
+              onChange={setShelf}
+              options={[
+                { value: 'active', label: `Active ${leadChats.length}` },
+                { value: 'archived', label: archived.chats === null ? 'Archived' : `Archived ${archived.chats.length}${archived.more ? '+' : ''}` },
+              ]}
+            />
+            {alert !== null && (
+              <p role="alert" className="px-1 text-xs break-words text-destructive">
+                {alert}
+              </p>
             )}
           </div>
-          <DeleteChat
-            chat={deleting}
-            onClose={() => setDeleting(null)}
-            onDelete={async (chat) => {
-              await socket.call('chat.end', { how: 'delete', sessionIds: [chat.sessionId] }, projectId);
-              evictChatTail(socket, projectId, chat.sessionId);
-              onLeaveChat(chat.sessionId);
-              if (isArchived(chat)) archived.reload();
-              setUndo((was) => (was?.chat.sessionId === chat.sessionId ? null : was));
-            }}
-          />
-        </section>
-      </PopoverAnchor>
-    </Popover>
+          {shown.length === 0 ? (
+            <p className="px-2 py-1 text-xs text-muted-foreground/70">{empty}</p>
+          ) : (
+            <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
+              {shown.map((chat) =>
+                chat.sessionId === renaming ? (
+                  <RenameRow key={chat.sessionId} chat={chat} onSave={(title) => rename(chat, title)} onCancel={() => setRenaming(null)} />
+                ) : (
+                  <ChatRow
+                    key={chat.sessionId}
+                    chat={chat}
+                    current={chat.sessionId === opened}
+                    onOpen={() => {
+                      show(false);
+                      onOpenChat(chat.sessionId);
+                    }}
+                  >
+                    <ChatMenu
+                      chat={chat}
+                      onRename={() => setRenaming(chat.sessionId)}
+                      onArchive={(archive) => file(chat, archive, true)}
+                      onDelete={() => {
+                        show(false);
+                        setDeleting(chat);
+                      }}
+                    />
+                  </ChatRow>
+                ),
+              )}
+              {shelf === 'archived' && archived.more && (
+                <li className="px-1">
+                  <Button variant="ghost" size="sm" className="w-full" onClick={archived.loadMore}>
+                    Load more
+                  </Button>
+                </li>
+              )}
+            </ul>
+          )}
+        </PopoverContent>
+      </Popover>
+      <DeleteChat
+        chat={deleting}
+        onClose={() => setDeleting(null)}
+        onDelete={async (chat) => {
+          await socket.call('chat.end', { how: 'delete', sessionIds: [chat.sessionId] }, projectId);
+          evictChatTail(socket, projectId, chat.sessionId);
+          onLeaveChat(chat.sessionId);
+          if (isArchived(chat)) archived.reload();
+        }}
+      />
+    </>
   );
 }
 
-/** What the bar calls the open chat: its title, `New chat` before one is open, else `Chats` (an archived chat not yet read). */
+/** What the top bar calls the open chat: its title, `New chat` before one is open, else `Lead` (an archived chat not yet read). */
 const barLabel = (current: ChatSummary | undefined, opened: SessionId | null): string =>
-  current !== undefined ? titleOf(current) : opened === null ? 'New chat' : 'Chats';
+  current !== undefined ? titleOf(current) : opened === null ? 'New chat' : 'Lead';
 
-/** The bar's one line: the open chat's title, how many chats there are (none until the list arrives), a dot while another is unread. */
+/**
+ * The switcher's one line: the open chat's title, how many chats there are (none until the list arrives, and only from
+ * `sm` up so a phone keeps the title), a dot while another is unread.
+ */
 function ChatsTrigger({ label, count, unread, ...props }: ComponentProps<typeof Button> & { readonly label: string; readonly count: number | null; readonly unread: boolean }) {
   return (
-    <Button variant="ghost" className="h-10 min-w-0 flex-1 justify-start gap-2 px-2 font-normal xl:h-8" {...props}>
-      <MessagesSquare className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 truncate">{label}</span>
-      {count !== null && <span className="shrink-0 text-xs text-muted-foreground">· {count} {count === 1 ? 'chat' : 'chats'}</span>}
+    <Button variant="ghost" className="-ml-2 h-9 max-w-full min-w-0 justify-start gap-1.5 px-2" {...props}>
+      <span className="min-w-0 truncate text-sm font-semibold">{label}</span>
+      {count !== null && <span className="hidden shrink-0 text-xs font-normal text-muted-foreground sm:inline">· {count} {count === 1 ? 'chat' : 'chats'}</span>}
       {unread && <span aria-label="Other chats unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
-      <ChevronUp className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+      <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
     </Button>
+  );
+}
+
+interface ChatRowProps {
+  readonly chat: ChatSummary;
+  readonly current: boolean;
+  readonly onOpen: () => void;
+  /** The row's `⋯` menu, beside its button. */
+  readonly children: ReactNode;
+}
+
+/** A chat in the switcher: 40 px tall for a finger, 32 px on a wide screen (xl), with a live dot while it replies. */
+function ChatRow({ chat, current, onOpen, children }: ChatRowProps) {
+  return (
+    <li className="group/row flex min-w-0 items-center gap-0.5">
+      <button
+        type="button"
+        aria-current={current || undefined}
+        onClick={onOpen}
+        className={cn(
+          'flex min-h-10 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 xl:min-h-8',
+          current && 'bg-accent text-accent-foreground',
+        )}
+      >
+        <MessagesSquare className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 truncate">{titleOf(chat)}</span>
+        {chat.state === 'running' && <AgentStateCue state="running" />}
+        {chat.unread === true && <span aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
+      </button>
+      {children}
+    </li>
   );
 }
 
@@ -283,7 +308,7 @@ interface ChatMenuProps {
   readonly onDelete: () => void;
 }
 
-/** A chat row's `⋯` menu: always shown in the slide-over, on hover or focus where the rail docks (xl). */
+/** A chat row's `⋯` menu: always shown on a touch-sized screen, on hover or focus on a wide one (xl). */
 function ChatMenu({ chat, onRename, onArchive, onDelete }: ChatMenuProps) {
   const lock = lockOf(chat);
   const archivedNow = isArchived(chat);
