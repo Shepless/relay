@@ -36,13 +36,13 @@ function npmProject(): void {
   writeFileSync(join(repo.repo, 'config.json'), '{"local":true}');
 }
 
-/** Puts a fake `npm` first on PATH that logs each call's folder and arguments to `npm.log` in `dir`; returns the log path and an undo. */
-function fakeNpm(dir: string): { log: string; restore: () => void } {
+/** Puts a fake package manager `tool` first on PATH that logs each call's folder and arguments to `<tool>.log` in `dir`; returns the log path and an undo. */
+function fakeNpm(dir: string, tool = 'npm'): { log: string; restore: () => void } {
   const bin = join(dir, 'bin');
   mkdirSync(bin);
-  const log = join(dir, 'npm.log');
-  writeFileSync(join(bin, 'npm'), `#!/bin/sh\necho "$(basename "$PWD") $*" >> '${log}'\n`);
-  chmodSync(join(bin, 'npm'), 0o755);
+  const log = join(dir, `${tool}.log`);
+  writeFileSync(join(bin, tool), `#!/bin/sh\necho "$(basename "$PWD") $*" >> '${log}'\n`);
+  chmodSync(join(bin, tool), 0o755);
   const before = process.env.PATH;
   process.env.PATH = `${bin}:${before ?? ''}`;
   return { log, restore: () => void (process.env.PATH = before) };
@@ -78,6 +78,21 @@ test('a build worktree gets node_modules hard-linked where lockfiles match, copi
   expect(readlinkSync(join(build.path, 'node_modules/@x/ws'))).toBe('../../packages/ws');
   expect(read(join(build.path, 'node_modules/@x/ws'), 'package.json')).toBe('{}');
   expect(readlinkSync(join(build.path, 'config.json'))).toBe(join(repo.repo, 'config.json'));
+});
+
+test('a Bun project with matching bun.lock and bun.lockb gets node_modules linked and skips only plain bun installs', async () => {
+  commit(repo.repo, { '.gitignore': 'node_modules\n', 'package.json': '{}', 'bun.lock': '{"v":1}', 'app/package.json': '{}', 'app/bun.lockb': 'b1' });
+  for (const dir of ['node_modules/dep', 'app/node_modules/inner']) {
+    mkdirSync(join(repo.repo, dir), { recursive: true });
+    writeFileSync(join(repo.repo, dir, 'index.js'), 'module.exports = 1;');
+  }
+  const bun = fakeNpm(repo.root, 'bun');
+  const { worktrees, runId } = setup({ install: ['bun install', 'cd app && bun i --frozen-lockfile', 'cd app && bun install && bun run build'] });
+
+  const build = await worktrees.createBuild(runId, 'relay/s1').finally(bun.restore);
+
+  expect(read(repo.root, 'bun.log')).toBe('app install\napp run build\n');
+  for (const file of ['node_modules/dep/index.js', 'app/node_modules/inner/index.js']) expect(read(build.path, file)).toBe('module.exports = 1;');
 });
 
 test('a recipe path outside the worktree fails the setup', async () => {

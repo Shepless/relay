@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -244,15 +244,17 @@ test("projects.add 'init' makes a new repository on main with an initial commit 
   const root = mkdtempSync(join(tmpdir(), 'relay-init-'));
   try {
     const { store, rpc } = plane([]);
-    const path = join(root, 'blank');
+    // Initialised through a symlinked parent, so the registered path must be the resolved one.
+    mkdirSync(join(root, 'real'));
+    symlinkSync(join(root, 'real'), join(root, 'via'));
+    const path = join(root, 'via', 'blank');
 
     const { projectId } = await rpc['global.projects.add']({ op: 'init', path, name: 'Blank' });
 
     const git = (...args: string[]) => execFileSync('git', args, { cwd: path, encoding: 'utf8' }).trim();
     expect(git('rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
     expect(git('rev-list', '--count', 'HEAD')).toBe('1');
-    const real = realpathSync(path);
-    expect(store.projects.get(projectId!)).toMatchObject({ name: 'Blank', path: real });
+    expect(store.projects.get(projectId!)).toMatchObject({ name: 'Blank', path: join(realpathSync(root), 'real', 'blank') });
 
     // The same repository again is refused in words, not with the database's UNIQUE error.
     await expect(rpc['global.projects.add']({ op: 'folder', path })).rejects.toThrow('is already a project (Blank)');
