@@ -40,6 +40,8 @@ test('every checking or researching built-in ends on how to report, and UIDesign
   expect(text('UIDesigner')).toContain('artifact "save_design" { title, html }');
   expect(text('UIDesigner')).toContain('shadcn/ui');
   expect(text('UIDesigner')).toMatch(/:root[\s\S]*artifact "visual_qa" \{ target \}[\s\S]*preview_read[\s\S]*"browser_unavailable"/);
+  // Relay's preview frame gives each mock-up its width and tint, so the page is only the design itself
+  expect(text('UIDesigner')).toMatch(/pure responsive HTML[\s\S]*never draw a viewport switcher, a tint bar or a\s+fake phone frame[\s\S]*small CSS-only state toggle/);
   expect(text('Lead')).toContain("anything the owner can do in Relay's screens, you can do with a Relay tool");
 });
 

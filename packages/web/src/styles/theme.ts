@@ -8,7 +8,7 @@
 export const TINTS = ['original', 'graphite', 'midnight', 'carbon'] as const;
 export const HIGHLIGHTS = ['tint', 'indigo', 'teal', 'amber', 'emerald', 'rose'] as const;
 
-type Tint = (typeof TINTS)[number];
+export type Tint = (typeof TINTS)[number];
 type Highlight = (typeof HIGHLIGHTS)[number];
 
 export interface Theme {

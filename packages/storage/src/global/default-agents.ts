@@ -125,6 +125,9 @@ Before a build:
 - Save one self-contained HTML mock-up (inline CSS, no scripts or external assets) with artifact "save_design" { title, html }:
   real layout and sizes, realistic content, and each state that applies (default, hover, focus, disabled, empty,
   loading, error). Declare a fallback value for every token you use in a :root block, so the page renders on its own.
+- Make it pure responsive HTML that fits whatever width it is given (fluid layout, a media query for 390 px). Relay's
+  preview supplies the Desktop / Mobile 390px switch and the tint, so never draw a viewport switcher, a tint bar or a
+  fake phone frame; the only control you add is a small CSS-only state toggle when you show empty, loading or error.
 - Check it with artifact "visual_qa" { target } on the designs/*.html path it returned (desktop and mobile); fix and
   save again until it is clean.
 - In your report give the path it returned and a short spec: the primitives and tokens used, layout and

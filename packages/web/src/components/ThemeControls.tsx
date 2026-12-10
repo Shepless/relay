@@ -4,7 +4,7 @@ import { useStore } from '../transport/store';
 import { ButtonGroup } from '../ui/button-group';
 import type { ThemePreference } from './theme-preference';
 
-const TINT_LABELS: Record<Theme['tint'], string> = { original: 'Original', graphite: 'Graphite', midnight: 'Midnight', carbon: 'Carbon' };
+export const TINT_LABELS: Record<Theme['tint'], string> = { original: 'Original', graphite: 'Graphite', midnight: 'Midnight', carbon: 'Carbon' };
 /** `tint` (the tint's own highlight) is still a stored value a theme may carry, but no longer offered: no option shows as chosen for it. */
 const HIGHLIGHT_LABELS: Record<Exclude<Theme['highlight'], 'tint'>, string> = { indigo: 'Indigo', teal: 'Teal', amber: 'Amber', emerald: 'Emerald', rose: 'Rose' };
 

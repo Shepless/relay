@@ -33,6 +33,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 12, name: 'workflow_step_playbooks' },
     { version: 13, name: 'trim_builtin_workflows' },
     { version: 14, name: 'uidesigner_visual_qa' },
+    { version: 15, name: 'uidesigner_responsive_preview' },
   ]);
   // a fresh host seeds the built-ins with no retired read_only column
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -293,28 +294,35 @@ test.each([
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
 
-test('014 gives an untouched built-in UIDesigner the Visual QA text a fresh host seeds, leaving rewritten and custom agents alone', () => {
-  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 13));
-  const migration = GLOBAL_MIGRATIONS[13]!.sql;
-  // the text a host seeded before is the literal the migration matches on
-  const shipped = migration.match(/instructions = '((?:[^']|'')*)';\s*$/)![1]!.replaceAll("''", "'");
+/** The UIDesigner text migration `version` sets (`next`) and the shipped text it matches on (`shipped`). */
+function uidesignerTexts(version: number): { next: string; shipped: string } {
+  const literals = Array.from(GLOBAL_MIGRATIONS[version - 1]!.sql.matchAll(/instructions = '((?:[^']|'')*)'/g), (match) => match[1]!.replaceAll("''", "'"));
+  return { next: literals[0]!, shipped: literals[1]! };
+}
+
+test.each([14, 15])('%i gives an untouched built-in UIDesigner its next text, leaving rewritten and custom agents alone, on the way to what a fresh host seeds', (version) => {
+  const before = GLOBAL_MIGRATIONS.slice(0, version - 1);
+  const { next, shipped } = uidesignerTexts(version);
+  const db = migratedGlobalDb(before);
   db.exec('DELETE FROM agents');
   const insert = db.prepare('INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES (?, ?, ?, ?, 1)');
   insert.run('UIDesigner', 'ui-designer', shipped, 0);
   insert.run('Stylist', 'ui-designer', shipped, 1);
   insert.run('Coder', 'coder', shipped, 0);
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 14))).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, version))).toBe(1);
   expect(db.prepare('SELECT name, instructions FROM agents ORDER BY name').all()).toEqual([
     { name: 'Coder', instructions: shipped },
     { name: 'Stylist', instructions: shipped },
-    { name: 'UIDesigner', instructions: DEFAULT_AGENTS.UIDesigner!.instructions },
+    { name: 'UIDesigner', instructions: next },
   ]);
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS); // each later text migration picks up where this one left off
+  expect(db.prepare("SELECT instructions FROM agents WHERE name = 'UIDesigner'").get()).toEqual({ instructions: DEFAULT_AGENTS.UIDesigner!.instructions });
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
-  const edited = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 13));
+  const edited = migratedGlobalDb(before);
   edited.prepare("INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES ('UIDesigner', 'ui-designer', ?, 0, 1)")
     .run(`${shipped}\nAlways use teal.`);
-  migrate(plainConnection(edited), GLOBAL_MIGRATIONS.slice(0, 14));
+  migrate(plainConnection(edited), GLOBAL_MIGRATIONS);
   expect(edited.prepare("SELECT instructions FROM agents WHERE name = 'UIDesigner'").get()).toEqual({ instructions: `${shipped}\nAlways use teal.` });
-  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

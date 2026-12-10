@@ -29,6 +29,7 @@ vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
 vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
   return Number.parseFloat((this.firstElementChild as HTMLElement | null)?.style.height ?? '') || 0;
 });
+HTMLElement.prototype.scrollIntoView = () => undefined; // Radix Select scrolls its chosen option into view
 HTMLElement.prototype.scrollTo = function (this: HTMLElement, options?: ScrollToOptions | number) {
   this.scrollTop = typeof options === 'object' ? (options.top ?? 0) : 0;
   queueMicrotask(() => this.dispatchEvent(new Event('scroll')));
@@ -39,6 +40,7 @@ const FILES: Readonly<Record<string, { type: string; body: string }>> = {
   '/api/file/p-a/docs/notes.md': { type: 'text/markdown; charset=utf-8', body: '# Notes\n\nHello **there**' },
   '/api/file/p-a@uploads/shot%20one.png': { type: 'image/png', body: 'png' },
   '/api/file/p-a@uploads/spec%20%E2%80%94%20v2.pdf': { type: 'application/pdf', body: 'pdf' },
+  '/api/file/p-a/designs/page.html': { type: 'text/html; charset=utf-8', body: '<html><head></head><body><p>Mock-up</p></body></html>' },
   '/api/file/p-a/page.html': { type: 'text/html; charset=utf-8', body: '<html><head></head><body><script>run()</script></body></html>' },
 };
 const requests: { url: string; method: string }[] = [];
@@ -160,6 +162,38 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
   expect(pdf.opened).toEqual([{ url: fileUrl('spec.pdf'), disableAutoFetch: true, disableStream: true }]); // pages by range, never the whole file
   expect(dialog()?.querySelector('canvas[aria-label="Page 1"]')).not.toBeNull();
   act(() => doc.unmount());
+});
+
+test('a saved page opens under the responsive preview toolbar: the sandboxed frame itself resizes to 390 px and re-tints, and Code shows its source', async () => {
+  // tokens.css keys each tint on the root; jsdom resolves these two, so a picked tint's tokens reach the page
+  const tints = document.head.appendChild(document.createElement('style'));
+  tints.textContent = ":root[data-tint='original']{--background:#1f1f1f} :root[data-tint='carbon']{--background:#0b0b0c}";
+  document.documentElement.dataset['tint'] = 'original';
+  const page = open('html', 'designs/page.html');
+  await settle();
+  const frame = () => dialog()?.querySelector<HTMLIFrameElement>('iframe[sandbox="allow-scripts"]');
+  expect(frame()?.dataset['tint']).toBe('original'); // opens on the app's own tint, at desktop width
+  expect(frame()?.getAttribute('srcdoc')).toContain('--background:#1f1f1f;');
+  expect(frame()?.className).toContain('w-full');
+
+  await act(async () => button('Mobile 390px')?.click());
+  expect(frame()?.className).toContain('w-[390px]');
+
+  const trigger = dialog()?.querySelector<HTMLElement>('[aria-label="Tint"]');
+  await act(async () => trigger?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  const carbon = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((each) => each.textContent === 'Carbon');
+  await act(async () => carbon?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(frame()?.dataset['tint']).toBe('carbon');
+  expect(frame()?.getAttribute('srcdoc')).toContain('--background:#0b0b0c;');
+  expect(frame()?.className).toContain('w-[390px]'); // the width stays as chosen
+  expect(document.documentElement.dataset['tint']).toBe('original'); // the app's own tint is untouched
+
+  await act(async () => button('Code')?.click());
+  expect(frame()).toBeNull();
+  expect(dialog()?.querySelector('[role="listitem"]')?.textContent).toBe(`1${FILES['/api/file/p-a/designs/page.html']!.body}`);
+  act(() => page.unmount());
+  tints.remove();
+  delete document.documentElement.dataset['tint'];
 });
 
 const UPLOADS = '/srv/relay/projects/p-a/uploads';

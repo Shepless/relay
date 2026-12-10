@@ -1,78 +1,106 @@
 import { Code2, Eye, Maximize2, Monitor, Smartphone } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
+import { TINTS, type Tint } from '../styles/theme';
 import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { CodeBlock } from './CodeBlock';
+import { TINT_LABELS } from './ThemeControls';
 
 type View = 'preview' | 'code';
 type Device = 'desktop' | 'mobile';
 
+/** What a page preview shows: the page or its code, at desktop or phone (390 px) width, on which dark tint. */
+interface PreviewOptions {
+  readonly view: View;
+  readonly device: Device;
+  readonly tint: Tint;
+}
+
+/** The app's own tint (the default when `<html>` carries none or an unknown one). */
+const appTint = (): Tint => TINTS.find((tint) => tint === document.documentElement.dataset['tint']) ?? 'original';
+
+/** Where every preview opens: the page, at desktop width, on the app's own tint. */
+export const openPreview = (): PreviewOptions => ({ view: 'preview', device: 'desktop', tint: appTint() });
+
 /**
  * A page Lead wrote, live in the chat: run in an `<iframe sandbox="allow-scripts">`, so its scripts run with an opaque
- * origin and can reach neither Relay nor its cookies. Preview or its code, at desktop or phone width, or expanded to a
- * full-screen modal with its own toggles in the header, opening on the preview at the card's width.
+ * origin and can reach neither Relay nor its cookies. Preview or its code, at desktop or phone width, on any tint, or
+ * expanded to a full-screen modal with its own toolbar in the header, opening on the preview as the card shows it.
  */
 export function InlineHtmlPreview({ html }: { readonly html: string }) {
-  const [view, setView] = useState<View>('preview');
-  const [device, setDevice] = useState<Device>('desktop');
+  const [options, setOptions] = useState(openPreview);
   const [expanded, setExpanded] = useState(false);
-  const [modalView, setModalView] = useState<View>('preview');
-  const [modalDevice, setModalDevice] = useState<Device>('desktop');
+  const [modalOptions, setModalOptions] = useState(options);
   const expand = () => {
-    setModalView('preview');
-    setModalDevice(device);
+    setModalOptions({ ...options, view: 'preview' });
     setExpanded(true);
   };
   return (
     <Card className="gap-0 overflow-hidden py-0">
       <div className="flex flex-wrap items-center gap-1 border-b bg-muted/40 px-2 py-1.5">
-        <Toggles view={view} onView={setView} device={device} onDevice={setDevice} />
+        <PreviewToolbar value={options} onChange={setOptions} />
         <div className="flex-1" />
         <button type="button" aria-label="Expand" onClick={expand} className={TOGGLE}>
           <Maximize2 /> <span className="hidden sm:inline">Expand</span>
         </button>
       </div>
-      <Body html={html} view={view} device={device} fill={false} />
+      <Body html={html} options={options} fill={false} />
       <Modal
         open={expanded}
         onOpenChange={setExpanded}
         title="Preview"
         description="A page from this chat, run sandboxed"
-        actions={<Toggles view={modalView} onView={setModalView} device={modalDevice} onDevice={setModalDevice} />}
+        actions={<PreviewToolbar value={modalOptions} onChange={setModalOptions} />}
       >
-        <Body html={html} view={modalView} device={modalDevice} fill />
+        <Body html={html} options={modalOptions} fill />
       </Modal>
     </Card>
   );
 }
 
-function Toggles({
-  view,
-  onView,
-  device,
-  onDevice,
-}: {
-  readonly view: View;
-  readonly onView: (view: View) => void;
-  readonly device: Device;
-  readonly onDevice: (device: Device) => void;
-}) {
+const TINT_OPTIONS = TINTS.map((tint) => [tint, TINT_LABELS[tint]] as const);
+
+/**
+ * Relay's one responsive preview toolbar: Preview | Code and, on the preview, Desktop | Mobile (390 px) and the dark
+ * tint the page is drawn in. The caller lays it out (a card bar, a modal header) and shows the page with `HtmlFrame`.
+ */
+export function PreviewToolbar({ value, onChange }: { readonly value: PreviewOptions; readonly onChange: (value: PreviewOptions) => void }) {
   return (
     <>
-      <Segmented label="View" value={view} onChange={onView} options={[['preview', <Eye key="i" />, 'Preview'], ['code', <Code2 key="i" />, 'Code']]} />
-      {view === 'preview' && (
-        <Segmented label="Width" value={device} onChange={onDevice} options={[['desktop', <Monitor key="i" />, 'Desktop'], ['mobile', <Smartphone key="i" />, 'Mobile']]} />
+      <Segmented label="View" value={value.view} onChange={(view) => onChange({ ...value, view })} options={[['preview', <Eye key="i" />, 'Preview'], ['code', <Code2 key="i" />, 'Code']]} />
+      {value.view === 'preview' && (
+        <>
+          <Segmented
+            label="Width"
+            value={value.device}
+            onChange={(device) => onChange({ ...value, device })}
+            options={[['desktop', <Monitor key="i" />, 'Desktop'], ['mobile', <Smartphone key="i" />, 'Mobile 390px']]}
+          />
+          <Select value={value.tint} onValueChange={(picked) => onChange({ ...value, tint: TINTS.find((tint) => tint === picked) ?? value.tint })}>
+            <SelectTrigger size="sm" aria-label="Tint" className="h-7 gap-1 px-2 text-xs data-[size=sm]:h-7">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {TINT_OPTIONS.map(([tint, label]) => (
+                <SelectItem key={tint} value={tint}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </>
       )}
     </>
   );
 }
 
 /** The page or its code: a 20 rem preview (code at its own height) in the card, or filling the modal when `fill`. */
-function Body({ html, view, device, fill }: { readonly html: string; readonly view: View; readonly device: Device; readonly fill: boolean }) {
+function Body({ html, options, fill }: { readonly html: string; readonly options: PreviewOptions; readonly fill: boolean }) {
   const fills = 'min-h-0 flex-1';
-  return view === 'preview' ? (
-    <HtmlFrame html={html} device={device} title="Inline preview" className={fill ? fills : 'h-80'} />
+  return options.view === 'preview' ? (
+    <HtmlFrame html={html} device={options.device} tint={options.tint} title="Inline preview" className={fill ? fills : 'h-80'} />
   ) : (
     <CodeBlock lang="html" text={html} className={cn('rounded-none border-0', fill && `${fills} overflow-auto`)} />
   );
@@ -89,17 +117,28 @@ type ThemeToken = (typeof THEME_TOKENS)[number];
 type ThemeTokens = Readonly<Partial<Record<ThemeToken, string>>>;
 
 /**
- * Relay's live theme tokens, read once from the root element so a page or diagram follows the chosen tint and highlight.
- * A token that is missing (never in the app, but possible in a bare page) is left out.
+ * Relay's live theme tokens, read once from the root element so a page or diagram follows the chosen tint and highlight;
+ * `tint` reads another tint's instead (with the app's highlight). A token that is missing (never in the app, but
+ * possible in a bare page) is left out.
  */
-export function readThemeTokens(): ThemeTokens {
-  const css = getComputedStyle(document.documentElement);
-  const tokens: Partial<Record<ThemeToken, string>> = {};
-  for (const name of THEME_TOKENS) {
-    const value = css.getPropertyValue(`--${name}`).trim();
-    if (value !== '') tokens[name] = value;
+export function readThemeTokens(tint?: Tint): ThemeTokens {
+  const root = document.documentElement;
+  const shown = root.dataset['tint'];
+  // tokens.css keys each tint on `:root[data-tint]`, so another tint is read by putting it on the root for this one
+  // synchronous style read; the app's own is back before anything can paint.
+  if (tint !== undefined && tint !== shown) root.dataset['tint'] = tint;
+  try {
+    const css = getComputedStyle(root);
+    const tokens: Partial<Record<ThemeToken, string>> = {};
+    for (const name of THEME_TOKENS) {
+      const value = css.getPropertyValue(`--${name}`).trim();
+      if (value !== '') tokens[name] = value;
+    }
+    return tokens;
+  } finally {
+    if (shown === undefined) delete root.dataset['tint'];
+    else root.dataset['tint'] = shown;
   }
-  return tokens;
 }
 
 /** The series colours present, in order. */
@@ -119,15 +158,29 @@ function themedPage(html: string, tokens: ThemeTokens): string {
 }
 
 /**
- * A page in Relay's theme, run from `srcDoc` in an `<iframe sandbox="allow-scripts">`: its scripts run with an opaque
- * origin, never under the file route's own `sandbox` CSP (which would block them).
+ * A page in Relay's theme (`tint`'s tokens, else the app's), run from `srcDoc` in an `<iframe sandbox="allow-scripts">`:
+ * its scripts run with an opaque origin, never under the file route's own `sandbox` CSP (which would block them). The
+ * frame itself is resized, so the page's own media queries answer to the width shown.
  */
-export function HtmlFrame({ html, device = 'desktop', title, className }: { readonly html: string; readonly device?: Device; readonly title: string; readonly className: string }) {
-  const page = useMemo(() => themedPage(html, readThemeTokens()), [html]);
+export function HtmlFrame({
+  html,
+  device,
+  tint,
+  title,
+  className,
+}: {
+  readonly html: string;
+  readonly device: Device;
+  readonly tint: Tint;
+  readonly title: string;
+  readonly className: string;
+}) {
+  const page = useMemo(() => themedPage(html, readThemeTokens(tint)), [html, tint]);
   return (
     <div className={cn('flex justify-center bg-background', className)}>
       <iframe
         title={title}
+        data-tint={tint}
         sandbox="allow-scripts"
         srcDoc={page}
         className={cn('h-full border-0 bg-background', device === 'mobile' ? 'w-[390px] max-w-full border-x' : 'w-full')}

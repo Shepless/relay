@@ -6,7 +6,7 @@ import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { ChatMarkdown } from './ChatMarkdown';
-import { HtmlFrame } from './InlineHtmlPreview';
+import { HtmlFrame, openPreview, PreviewToolbar } from './InlineHtmlPreview';
 
 /** How a file is shown: decided by the type the file route sends it as, so the server's one MIME table is the only rule. */
 export type FileKind = 'markdown' | 'code' | 'image' | 'pdf' | 'html' | 'audio' | 'video' | 'binary';
@@ -108,7 +108,7 @@ function FileView({ url, name, meta, line }: { readonly url: string; readonly na
     case 'pdf':
       return <PdfView url={url} />;
     case 'html':
-      return <TextView url={url} size={meta.size}>{(text) => <HtmlFrame html={text} title={name} className="min-h-0 flex-1" />}</TextView>;
+      return <TextView url={url} size={meta.size}>{(text) => <HtmlView html={text} name={name} />}</TextView>;
     case 'audio':
       return (
         <Centred>
@@ -133,6 +133,26 @@ function FileView({ url, name, meta, line }: { readonly url: string; readonly na
         </Centred>
       );
   }
+}
+
+/**
+ * A web page (a saved `designs/*.html` mock-up among them) under Relay's responsive preview toolbar: the sandboxed frame
+ * itself is resized and re-tinted, and Code shows its source as numbered lines.
+ */
+function HtmlView({ html, name }: { readonly html: string; readonly name: string }) {
+  const [options, setOptions] = useState(openPreview);
+  return (
+    <>
+      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b bg-muted/40 px-2 py-1.5">
+        <PreviewToolbar value={options} onChange={setOptions} />
+      </div>
+      {options.view === 'preview' ? (
+        <HtmlFrame html={html} device={options.device} tint={options.tint} title={name} className="min-h-0 flex-1" />
+      ) : (
+        <CodeLines text={html} line={null} />
+      )}
+    </>
+  );
 }
 
 function Centred({ children }: { readonly children: ReactNode }) {
