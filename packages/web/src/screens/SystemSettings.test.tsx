@@ -10,6 +10,7 @@ import { TooltipProvider } from '../ui/tooltip';
 import { SystemSettings } from './SystemSettings';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
 
 type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
 
@@ -374,4 +375,27 @@ test('the governor\'s partition is tuned in place: a count or Auto saves, re-ask
   await screen.fail('global.settings.set', 'refused', 1);
   expect(field('Test slots').value).toBe('3');
   expect(alerts(region('Server'))).toEqual(['Not saved: refused']);
+});
+
+test('the Server tab picks the registry connection Relay updates through: None or a registry connection, saved at once', async () => {
+  const screen = renderSettings();
+  await screen.answer('global.settings.get', { settings: { ...SETTINGS, updateConnectionId: 'gone' } });
+  click('Server');
+  const picker = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="Update registry connection"]');
+  expect(picker()).toBeNull(); // waits on the connections
+  const registry = (id: string, label: string) => ({
+    id, integrationKey: 'docker-registry', label, config: { registry: 'docker.io', username: 'me' }, hasSecret: true, secretHint: '••••a1b2',
+    status: 'connected', lastTestedAt: null, lastError: null, createdAt: 0, updatedAt: 0,
+  });
+  await screen.show('integrations', { catalog: [], connections: [registry('hub', 'Docker Hub · me'), registry('ghcr', 'GHCR · ci')] });
+  expect(picker()?.textContent).toBe('Removed connection'); // the saved one was removed: updates fail until another is picked
+
+  const options = () => Array.from(document.querySelectorAll('[role="option"]'));
+  act(() => void picker()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  expect(options().map((option) => option.textContent)).toEqual(['None (anonymous / local registry)', 'Docker Hub · me', 'GHCR · ci', 'Removed connection']);
+  act(() => (options().find((option) => option.textContent === 'GHCR · ci') as HTMLElement).click());
+  expect(picker()?.textContent).toBe('GHCR · ci');
+  act(() => void picker()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  act(() => (options().find((option) => option.textContent?.startsWith('None')) as HTMLElement).click());
+  expect(screen.calls('global.settings.set')).toEqual([{ changes: { updateConnectionId: 'ghcr' } }, { changes: { updateConnectionId: null } }]);
 });

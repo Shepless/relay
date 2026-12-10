@@ -22,6 +22,7 @@
   --provider-claude: #d97757;
   --provider-agy: #4c8df6;
   --provider-codex: #10a37f;
+  --provider-docker: #1d63ed;
   /* Relay's own brand mark (ui/relay-logo.tsx, public/favicon.svg): three arcs and dots, the same on every tint. */
   --brand-violet: #9b7bff;
   --brand-amber: #f59e1b;
@@ -429,6 +430,7 @@
   --color-provider-claude: var(--provider-claude);
   --color-provider-agy: var(--provider-agy);
   --color-provider-codex: var(--provider-codex);
+  --color-provider-docker: var(--provider-docker);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

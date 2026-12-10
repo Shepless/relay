@@ -57,7 +57,7 @@ test('the shell has one left sidebar with the project and system nav, a drawer b
   expect(document.querySelectorAll('aside')).toHaveLength(1);
   expect(sidebar.textContent).toContain('Project selector');
   expect(labels(find('nav[aria-label="Project"]', sidebar))).toEqual(['Lead', 'Work', 'Releases', 'Preview', 'Knowledge', 'Triggers', 'Efficiency', 'Project settings']);
-  expect(labels(find('nav[aria-label="System"]', sidebar))).toEqual(['Agents', 'Workflows', 'Subscriptions', 'System settings']);
+  expect(labels(find('nav[aria-label="System"]', sidebar))).toEqual(['Agents', 'Workflows', 'Subscriptions', 'Integrations', 'System settings']);
   expect(find('[aria-current="page"]', sidebar).textContent).toBe('Work');
   // Project and System links share one size: same row height, text size and icon size.
   const sizing = (link: HTMLAnchorElement) => [link.className.match(/\b(h-\d+|text-(xs|sm|base))\b/g), link.querySelector('svg')?.getAttribute('class')?.match(/\bsize-[\d.]+\b/g)];

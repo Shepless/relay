@@ -19,6 +19,7 @@ const Work = lazy(() => import('./screens/Work').then((module) => ({ default: mo
 const Releases = lazy(() => import('./screens/Releases').then((module) => ({ default: module.Releases })));
 const Preview = lazy(() => import('./screens/Preview').then((module) => ({ default: module.Preview })));
 const Subscriptions = lazy(() => import('./screens/Subscriptions').then((module) => ({ default: module.Subscriptions })));
+const Integrations = lazy(() => import('./screens/Integrations').then((module) => ({ default: module.Integrations })));
 const Agents = lazy(() => import('./screens/Agents').then((module) => ({ default: module.Agents })));
 const Workflows = lazy(() => import('./screens/Workflows').then((module) => ({ default: module.Workflows })));
 const SystemSettings = lazy(() => import('./screens/SystemSettings').then((module) => ({ default: module.SystemSettings })));
@@ -126,6 +127,7 @@ const PAGES: Partial<Record<RouteId, (props: PageProps) => ReactNode>> = {
   triggers: ({ projectId }) => <Triggers projectId={projectId} />,
   efficiency: ({ projectId }) => <Efficiency projectId={projectId} />,
   subscriptions: () => <Subscriptions />,
+  integrations: () => <Integrations />,
   workflows: ({ projectId }) => <Workflows key={projectId ?? 'none'} projectId={projectId} />,
   agents: () => <Agents />,
   'system-settings': ({ themePreference }) => <SystemSettings themePreference={themePreference} />,

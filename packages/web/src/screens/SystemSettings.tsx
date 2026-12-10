@@ -6,7 +6,7 @@ import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { SettingRow, ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
 import { optimistic } from '../transport/rpc';
-import { useTransport } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
@@ -16,6 +16,7 @@ import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
 import { Progress } from '../ui/progress';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Slider } from '../ui/slider';
 import { Switch } from '../ui/switch';
 
@@ -363,6 +364,7 @@ function Server({ settings }: { readonly settings: SettingsState }) {
       {known !== null && <Load status={known} />}
       {known !== null && <GovernorPanel governor={known.governor} settings={settings} onSaved={() => setAsked((count) => count + 1)} />}
       {known?.mediaTools !== undefined && <MediaToolsRow mediaTools={known.mediaTools} />}
+      <UpdateConnectionRow settings={settings} />
       {known !== null && <UpdateRow version={known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />}
       <div className="flex flex-wrap gap-2 border-t px-3.5 py-3 sm:px-5">
         <Button size="sm" variant="outline" disabled={!idle} onClick={() => act('backup')}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>
@@ -583,6 +585,33 @@ function MediaToolsRow({ mediaTools }: { readonly mediaTools: NonNullable<Server
         </Badge>
       </div>
     </div>
+  );
+}
+
+/** The Select's stand-in for a null `updateConnectionId`: Radix gives an empty value to the placeholder. */
+const ANONYMOUS = 'none';
+
+/** Which registry connection Relay checks for and pulls its own updates with; none pulls anonymously. */
+function UpdateConnectionRow({ settings: state }: { readonly settings: SettingsState }) {
+  const registries = useLastReady(useView({ name: 'integrations' }))?.connections.filter((connection) => connection.integrationKey === 'docker-registry') ?? null;
+  const saved = state.settings?.updateConnectionId ?? null;
+  // a saved connection since removed stays shown as such, so the owner sees why updates fail
+  const removed = saved !== null && registries !== null && !registries.some((connection) => connection.id === saved);
+  return (
+    <SettingRow label="Update registry connection" hint="Where Relay checks for and pulls its own updates." error={errorFor(state, 'updateConnectionId')}>
+      {state.settings === null || registries === null ? <Skeleton /> : (
+        <Select value={saved ?? ANONYMOUS} onValueChange={(value) => state.save({ updateConnectionId: value === ANONYMOUS ? null : value })}>
+          <SelectTrigger aria-label="Update registry connection" className="max-w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ANONYMOUS}>None (anonymous / local registry)</SelectItem>
+            {registries.map((connection) => <SelectItem key={connection.id} value={connection.id}>{connection.label}</SelectItem>)}
+            {removed && <SelectItem value={saved} disabled>Removed connection</SelectItem>}
+          </SelectContent>
+        </Select>
+      )}
+    </SettingRow>
   );
 }
 
