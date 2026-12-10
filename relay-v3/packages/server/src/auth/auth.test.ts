@@ -30,14 +30,15 @@ const cloudflare = cloudflareAccessProvider({
 });
 
 /** Runs one request through the guarded front door; `from` is the client's address. */
-async function call(auth: AuthProvider, url: string, from: string, headers: Record<string, string> = {}): Promise<{ status: number; body: string }> {
-  const out = { status: 0, body: '' };
+async function call(auth: AuthProvider, url: string, from: string, headers: Record<string, string> = {}): Promise<{ status: number; body: string; headers: Record<string, string> }> {
+  const out = { status: 0, body: '', headers: {} as Record<string, string> };
   const res = Object.assign(new EventEmitter(), {
-    writeHead(status: number) { out.status = status; return res; },
+    setHeader(name: string, value: string) { out.headers[name] = value; return res; },
+    writeHead(status: number, headers: Record<string, string> = {}) { out.status = status; Object.assign(out.headers, headers); return res; },
     end(body?: string) { out.body = body ?? ''; return res; },
   });
   const req = { method: 'GET', url, headers, socket: { remoteAddress: from } } as unknown as IncomingMessage;
-  await guardedHandler({ db: openDatabase(':memory:'), auth, version: '3.0.0' })(req, res as unknown as ServerResponse);
+  await guardedHandler({ db: openDatabase(':memory:'), auth, version: '3.0.0', bootId: 'boot-1' })(req, res as unknown as ServerResponse);
   return out;
 }
 
@@ -94,7 +95,11 @@ test('a verified JWT is kept until its expiry, for the 64 most recently used tok
 });
 
 test('/api/health answers from this machine without a credential, and from elsewhere only when signed in', async () => {
-  expect(await call(cloudflare, '/api/health', '127.0.0.1')).toEqual({ status: 200, body: '{"ok":true,"version":"3.0.0"}' });
+  const local = await call(cloudflare, '/api/health', '127.0.0.1');
+  expect(local).toMatchObject({ status: 200, body: '{"ok":true,"version":"3.0.0","bootId":"boot-1"}' });
+  expect(local.headers['cache-control']).toBe('no-store');
+  // a cache-busting query still reaches health, not the signed-in routes
+  expect(await call(cloudflare, '/api/health?t=1', '127.0.0.1')).toMatchObject({ status: 200, body: local.body });
   expect((await call(cloudflare, '/api/health', '::1')).status).toBe(200);
   expect((await call(cloudflare, '/api/health', '203.0.113.9')).status).toBe(401);
   expect((await call(cloudflare, '/api/health', '203.0.113.9', { 'cf-access-jwt-assertion': jwt(valid) })).status).toBe(200);

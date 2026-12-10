@@ -276,7 +276,7 @@ test('schemas round-trip valid payloads and reject malformed ones in all eleven 
     expect(() => inSchema.parse(bad), name).toThrow(SchemaError);
   }
   const answers = (route: HttpRoute, body: unknown): boolean => route.kind === 'json' && route.response.safeParse(body).ok;
-  expect(answers(HTTP_ROUTES['/api/health'], { ok: true, version: '3.0.0' })).toBe(true);
+  expect(answers(HTTP_ROUTES['/api/health'], { ok: true, version: '3.0.0', bootId: 'boot-1' })).toBe(true);
   expect(answers(HTTP_ROUTES['/api/push/key'], { publicKey: '' })).toBe(false);
 
   const parsed = RPC_CATALOG['chat.send'].input.parse(JSON.parse(`{"kind":"answer","sessionId":"${SESSION}","answers":{"__proto__":"yes"}}`));

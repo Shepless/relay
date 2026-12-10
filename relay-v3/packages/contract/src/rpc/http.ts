@@ -26,7 +26,7 @@ const upload = object({ uploadId: name, received: count, bytes: count });
  * plain HTTP is kept only for health, uploads, file ranges, handover, Web Push, previews and the app shell.
  */
 export const HTTP_ROUTES = {
-  '/api/health': json('GET', none, object({ ok: boolean(), version: name })),
+  '/api/health': json('GET', none, object({ ok: boolean(), version: name, bootId: name })),
   '/api/uploads': json('GET', object({ projectId: name }), object({ uploads: array(upload) })),
   '/api/uploads/init': json('POST', object({ projectId: name, name, bytes: count }), upload),
   '/api/uploads/:id/chunk': raw('bytes', 'PUT'),

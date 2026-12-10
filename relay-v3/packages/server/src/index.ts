@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -55,18 +56,22 @@ type Serve = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
 /**
  * The server's front door: every request passes `auth` before it reaches `serve` (the HTTP routes), except
  * `GET /api/health` from this machine, so the container's own health probe needs no credential. A provider that
- * cannot decide answers 503.
+ * cannot decide answers 503. Health carries this process's `bootId` and is never cached, so a client polling it sees
+ * a restart (or rollback) as a changed id rather than a stale answer.
  */
-export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; serve?: Serve }) {
+export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; bootId?: string; serve?: Serve }) {
   const { db, auth, version } = options;
+  const bootId = options.bootId ?? randomUUID();
   // TODO(tests): `serve` becomes required, and `handleRequest` goes, once auth.test.ts and health.test.ts stop calling `/healthz`
   const serve = options.serve ?? ((req: IncomingMessage, res: ServerResponse) => handleRequest(db, req, res));
   const answerHealth = (res: ServerResponse): void => {
     const { ok } = health(db);
-    json(res, ok ? 200 : 503, { ok, version });
+    res.setHeader('cache-control', 'no-store');
+    json(res, ok ? 200 : 503, { ok, version, bootId });
   };
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const isHealth = req.method === 'GET' && req.url === '/api/health';
+    // Pathname only: a cache-busting `?t=` must still reach health, not the (authenticated) routes
+    const isHealth = req.method === 'GET' && (req.url ?? '').split('?', 1)[0] === '/api/health';
     if (isHealth && isLoopback(req.socket.remoteAddress)) return answerHealth(res);
     const admitted = await admit(auth, req);
     if (!admitted.ok) return json(res, admitted.status, { error: admitted.error });

@@ -2,6 +2,7 @@
 // HTTP routes and the `/ws` multiplexer behind the host's sign-in.
 import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
@@ -314,7 +315,7 @@ const routes = router(
   spaFallback(webDir),
 );
 
-const server = createServer(guardedHandler({ db: conn.db, auth, version: env.version, serve: previews.serve(routes) }));
+const server = createServer(guardedHandler({ db: conn.db, auth, version: env.version, bootId: randomUUID(), serve: previews.serve(routes) }));
 const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)));
 server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
 server.listen(port, () => process.stdout.write(`relay-server listening on ${port}\n`));
