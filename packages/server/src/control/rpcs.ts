@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type ReleaseJobOutput, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, isNewerVersion, type EngineToServer, type ReleaseJobOutput, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
@@ -199,7 +199,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
         version: plane.version,
         uptimeMs: plane.uptimeMs(),
         diskFreeBytes: disk.freeBytes,
-        updateAvailable: sidecar?.updateAvailable ? targetOf(sidecar) || sidecar.image || null : null,
+        updateAvailable: sidecar?.updateAvailable && isNewerVersion(sidecar.latestVersion, plane.version, true) ? targetOf(sidecar) || sidecar.image || null : null,
         cpu: { percent: cpuPercent(cpu.idleMs, cpu.totalMs), load1m: Math.max(0, cpu.load1m), cores: cpu.cores },
         memory: { usedBytes: Math.max(0, memory.totalBytes - memory.freeBytes), totalBytes: memory.totalBytes, rssBytes: memory.rssBytes },
         disk: { freeBytes: disk.freeBytes, totalBytes: disk.totalBytes, usedBytes: Math.max(0, disk.totalBytes - disk.freeBytes) },
@@ -214,7 +214,10 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
       else if (action === 'update') {
         // read before the swap starts: afterwards the sidecar is busy and this server about to stop
         const source = plane.updateAuth();
-        const next = targetOf(await updater.status(source)) || plane.version;
+        const status = await updater.status(source);
+        // `:latest` can hold an older or equal release (a rollback or a re-tag): never apply it as an "update"
+        if (!isNewerVersion(status?.latestVersion, plane.version, true)) throw new CodedError('conflict', `The registry's ${status?.latestVersion} is not newer than the running ${plane.version}.`);
+        const next = targetOf(status) || plane.version;
         await updater.apply(source);
         announce('updating', next);
       } else {

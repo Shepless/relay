@@ -1,23 +1,11 @@
 // A milestone release's semver version (`v3.0.1`, `v3.1.0`): pure version math in `computeNextVersion`, fed by bounded
 // reads in `nextReleaseVersion` (the 50 highest git tags, the 10 newest shipped releases, `package.json`, and the
 // milestone's unshipped slices), and `ensureVersionFree`, which moves past a version something else already took.
+import { compareSemver, formatSemver, parseSemver, type Semver } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTest, runGit } from '../git/git';
-
-type Semver = readonly [number, number, number];
-
-const SEMVER = /^v?(\d+)\.(\d+)\.(\d+)$/;
-
-/** `v1.2.3` or `1.2.3` as its three numbers; anything else (a pre-release, a name) is not a version Relay counts. */
-function parse(version: string): Semver | null {
-  const match = SEMVER.exec(version.trim());
-  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
-}
-
-const compare = (a: Semver, b: Semver): number => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-const format = ([major, minor, patch]: Semver): string => `v${major}.${minor}.${patch}`;
 
 /** What the next version is computed from. */
 export interface VersionInputs {
@@ -38,14 +26,14 @@ export interface VersionInputs {
 export function computeNextVersion(inputs: VersionInputs): string {
   let highest: Semver | null = null;
   for (const version of [...inputs.tags, ...inputs.released]) {
-    const parsed = version === null ? null : parse(version);
-    if (parsed && (highest === null || compare(parsed, highest) > 0)) highest = parsed;
+    const parsed = version === null ? null : parseSemver(version);
+    if (parsed && (highest === null || compareSemver(parsed, highest) > 0)) highest = parsed;
   }
-  const declared = inputs.packageVersion ? parse(inputs.packageVersion) : null;
-  if (declared && compare(declared, highest ?? [0, 0, 0]) > 0) return format(declared);
+  const declared = inputs.packageVersion ? parseSemver(inputs.packageVersion) : null;
+  if (declared && compareSemver(declared, highest ?? [0, 0, 0]) > 0) return formatSemver(declared);
   if (highest === null) return 'v0.1.0';
   const [major, minor, patch] = highest;
-  return format(inputs.feature ? [major, minor + 1, 0] : [major, minor, patch + 1]);
+  return formatSemver(inputs.feature ? [major, minor + 1, 0] : [major, minor, patch + 1]);
 }
 
 /** The 50 highest tags by version: bounded however many the repository has. */
@@ -106,11 +94,11 @@ export async function ensureVersionFree(conn: Pick<SqlConnection, 'prepare'>, re
     ...(conn.prepare(RECENT_RELEASED).all() as { version: string | null }[]).map((row) => row.version),
     ...(conn.prepare(OPEN_VERSIONS).all(claim.releaseId) as { version: string }[]).map((row) => row.version),
   ]);
-  const parsed = parse(version);
+  const parsed = parseSemver(version);
   if (!parsed) throw new Error(`${version} is not a semver version`);
   let candidate: Semver = parsed;
   for (let tries = 0; tries < MAX_BUMPS; tries += 1) {
-    const name = format(candidate);
+    const name = formatSemver(candidate);
     if (!held.has(name) && !held.has(name.slice(1))) {
       // A bare `X.Y.Z` tag (a repository that tags without the `v`) takes the version too, as `computeNextVersion` reads it.
       let taken = false;

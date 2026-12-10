@@ -485,6 +485,23 @@ test('integrations.connections answers its listing on every op, from the window 
   expect(sent.join('')).not.toContain('SENTINEL');
 });
 
+test('an older or equal release on :latest is never offered or applied; a newer one, or no readable version, defers to the sidecar', async () => {
+  const h = host();
+  const status = (latestVersion: string | null) => ({ image: 'relay:latest', latestDigest: 'sha256:0123456789abcdef0123', latestVersion, updateAvailable: true, busy: false }) as never;
+  for (const [latest, offered] of [['v2.9.0', null], ['3.0.0', null], ['v3.1.0', 'v3.1.0'], [null, 'sha256:0123456789ab']] as const) {
+    h.updater.status.mockResolvedValue(status(latest));
+    expect((await h.rpc['global.server.status']({})).updateAvailable).toBe(offered);
+  }
+  for (const stale of ['v2.9.0', '3.0.0']) {
+    h.updater.status.mockResolvedValue(status(stale));
+    await expect(h.rpc['global.server.act']({ action: 'update' })).rejects.toMatchObject({ code: 'conflict' });
+  }
+  expect(h.updater.apply).not.toHaveBeenCalled();
+  h.updater.status.mockResolvedValue(status('v3.1.0'));
+  await h.rpc['global.server.act']({ action: 'update' });
+  expect(h.updater.apply).toHaveBeenCalledTimes(1);
+});
+
 test('a failed update or restart announces nothing to the tabs', async () => {
   const h = host();
   h.updater.apply.mockRejectedValueOnce(new Error('sidecar down'));
