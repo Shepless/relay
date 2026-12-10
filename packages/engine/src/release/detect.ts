@@ -1,7 +1,7 @@
 // How a project looks to be released, found read-only from its repository (no AI, nothing written), used only while
 // the owner has saved no recipe (`release_target IS NULL`). Once one is saved, including `{ kind: 'none' }`, nothing
 // here runs. Precedence, first match wins: `.relay/release.json` -> `package.json` `relay.registry` -> `RELAY_REGISTRY`
-// with a root `Dockerfile` -> a release script or Makefile target -> semver git tags -> none.
+// with a standard `Dockerfile` -> a release script or Makefile target -> semver git tags -> none.
 import { RPC_CATALOG, type RpcOutput } from '@relay-v3/contract';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, normalize, sep } from 'node:path';
@@ -15,6 +15,8 @@ const REGISTRY = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/;
 /** A Docker repository path (`team/app`), lower case, with no tag or digest. */
 const IMAGE = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
 const SEMVER_TAG = /^v?\d+\.\d+\.\d+$/;
+/** Where a repository keeps its Dockerfile, in order; a bounded list, never a crawl. */
+const DOCKERFILES = ['Dockerfile', 'deploy/Dockerfile', 'docker/Dockerfile', '.docker/Dockerfile'] as const;
 const SCRIPTS = ['scripts/release.sh', 'release.sh', 'bin/release', 'scripts/release'] as const;
 
 /** The registry as `host[:port]`, or why it is not one. */
@@ -94,10 +96,20 @@ function defaultImage(repoDir: string, manifest: Record<string, unknown> | undef
   return namespace ? `${namespace}/${slug}` : slug;
 }
 
-/** The project's own release command: `npm run release`, a release script, or `make release`. */
+/** The package manager a repository uses, from its lockfile or `packageManager` field; `npm` when it shows none. */
+export function detectPackageManager(repoDir: string, manifest: Record<string, unknown> | undefined): 'pnpm' | 'yarn' | 'bun' | 'npm' {
+  if (existsSync(join(repoDir, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (existsSync(join(repoDir, 'yarn.lock'))) return 'yarn';
+  if (existsSync(join(repoDir, 'bun.lock')) || existsSync(join(repoDir, 'bun.lockb'))) return 'bun';
+  if (existsSync(join(repoDir, 'package-lock.json'))) return 'npm';
+  const declared = text(manifest?.['packageManager'])?.split('@')[0];
+  return declared === 'pnpm' || declared === 'yarn' || declared === 'bun' ? declared : 'npm';
+}
+
+/** The project's own release command: `<package manager> run release`, a release script, or `make release`. */
 function releaseCommand(repoDir: string, manifest: Record<string, unknown> | undefined): string | undefined {
   const scripts = manifest?.['scripts'];
-  if (scripts && typeof scripts === 'object' && typeof (scripts as Record<string, unknown>)['release'] === 'string') return 'npm run release';
+  if (scripts && typeof scripts === 'object' && typeof (scripts as Record<string, unknown>)['release'] === 'string') return `${detectPackageManager(repoDir, manifest)} run release`;
   const script = SCRIPTS.find((path) => existsSync(join(repoDir, path)));
   if (script !== undefined) return `./${script}`;
   try {
@@ -118,7 +130,7 @@ async function hasVersionTags(repoDir: string): Promise<boolean> {
   }
 }
 
-/** A registry recipe the repository configures or (with `RELAY_REGISTRY`) its root Dockerfile implies, else undefined. */
+/** A registry recipe the repository configures or (with `RELAY_REGISTRY`) its standard Dockerfile implies, else undefined. */
 function registryRecipe(repoDir: string, manifest: Record<string, unknown> | undefined, env: Readonly<Record<string, string | undefined>>): Recipe | undefined {
   const envRegistry = text(env['RELAY_REGISTRY']);
   const fromFile = releaseJson(repoDir, envRegistry);
@@ -126,8 +138,9 @@ function registryRecipe(repoDir: string, manifest: Record<string, unknown> | und
   const relay = manifest?.['relay'];
   const fromManifest = relay && typeof relay === 'object' ? registryFrom((relay as Record<string, unknown>)['registry'], envRegistry) : undefined;
   if (fromManifest) return fromManifest;
-  if (envRegistry === undefined || !existsSync(join(repoDir, 'Dockerfile'))) return undefined;
-  return registryFrom({ image: defaultImage(repoDir, manifest, env), dockerfile: 'Dockerfile' }, envRegistry);
+  const dockerfile = envRegistry === undefined ? undefined : DOCKERFILES.find((path) => existsSync(join(repoDir, path)));
+  if (dockerfile === undefined) return undefined;
+  return registryFrom({ image: defaultImage(repoDir, manifest, env), dockerfile }, envRegistry);
 }
 
 /** The recipe the repository suggests, in the precedence above; `{ kind: 'none' }` when it suggests none. */

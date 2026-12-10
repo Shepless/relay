@@ -115,6 +115,8 @@ function resetWorkflow(store: GlobalStore, slug: string, projectId: string | und
 
 function projectHandlers({ store }: ControlPlane) {
   const register = (path: string, name: string): RpcOutput<'global.projects.add'> => {
+    const existing = store.projects.list().find((project) => project.path === path);
+    if (existing) throw new CodedError('conflict', `${path} is already a project (${existing.name}): open it from the project list instead of adding it again`);
     const projectId = randomUUID();
     // TODO(storage): the store picks MAX(position) + 1 in the INSERT once the storage lane allows it
     const last = store.projects.list().at(-1);
@@ -128,8 +130,8 @@ function projectHandlers({ store }: ControlPlane) {
         return register(top, basename(top));
       }
       if (input.op === 'init') {
-        await initRepository(input.path);
-        return register(input.path, input.name ?? basename(input.path));
+        const real = await initRepository(input.path);
+        return register(real, input.name ?? basename(real));
       }
       throw new Error(`Adding a project by ${input.op} is not served yet`);
     },

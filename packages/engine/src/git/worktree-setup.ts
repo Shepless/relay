@@ -40,14 +40,14 @@ export class WorktreeSetupError extends Error {
   }
 }
 
-const LOCKFILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock']);
+const LOCKFILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
 const READ_RECIPE = "SELECT value FROM standing_consents WHERE key = 'recipe:build'";
 const TAIL_CHARS = 4000;
 const WORD = String.raw`[^\s;&|()]+`;
 const ASSIGN = String.raw`[A-Za-z_]\w*=${WORD}`;
-/** `[cd <dir> &&] [env (-u <VAR> | KEY=VALUE)…] [KEY=VALUE…] (npm|pnpm|yarn) … (ci|install|i) …`, nothing chained after it. */
+/** `[cd <dir> &&] [env (-u <VAR> | KEY=VALUE)…] [KEY=VALUE…] (npm|pnpm|yarn|bun) … (ci|install|i) …`, nothing chained after it. */
 const INSTALL_CORE = String.raw`(?:cd\s+${WORD}\s*&&\s*)?(?:env(?:\s+(?:-u\s+${WORD}|${ASSIGN}))*\s+)?(?:${ASSIGN}\s+)*`
-  + String.raw`(?:npm|pnpm|yarn)(?:\s+${WORD})*?\s+(?:ci|install|i)(?:\s+${WORD})*`;
+  + String.raw`(?:npm|pnpm|yarn|bun)(?:\s+${WORD})*?\s+(?:ci|install|i)(?:\s+${WORD})*`;
 /** A package manager's own dependency install, alone or in a `( … )` subshell, which a hard-linked copy makes unnecessary. */
 const PACKAGE_INSTALL = new RegExp(String.raw`^(?:${INSTALL_CORE}|\(\s*${INSTALL_CORE}\s*\))$`);
 

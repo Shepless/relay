@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { sh, tempRepo } from '../git/fixture';
-import { detectReleaseRecipe, normalizeImage, normalizeRegistry } from './detect';
+import { detectPackageManager, detectReleaseRecipe, normalizeImage, normalizeRegistry } from './detect';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
@@ -67,4 +67,30 @@ test('normalizeRegistry and normalizeImage take a host[:port] and a repository p
   expect(() => normalizeRegistry('')).toThrow('host[:port]');
   expect(normalizeImage('/team/app/')).toBe('team/app');
   for (const bad of ['team/app:latest', 'team/app@sha256:abc', 'Team/App', 'team app', '']) expect(() => normalizeImage(bad), bad).toThrow('repository path');
+});
+
+test('detectPackageManager reads the lockfile, then the packageManager field, and falls back to npm', () => {
+  const dir = repo();
+  expect(detectPackageManager(dir, undefined)).toBe('npm');
+  expect(detectPackageManager(dir, { packageManager: 'pnpm@9.1.0' })).toBe('pnpm');
+  expect(detectPackageManager(dir, { packageManager: 'npm@10.0.0' })).toBe('npm');
+  for (const [lockfile, manager] of [['yarn.lock', 'yarn'], ['bun.lockb', 'bun'], ['bun.lock', 'bun'], ['pnpm-lock.yaml', 'pnpm']] as const) {
+    const locked = repo();
+    writeFileSync(join(locked, lockfile), '');
+    expect(detectPackageManager(locked, { packageManager: 'npm@10.0.0' }), lockfile).toBe(manager);
+  }
+});
+
+test('a release script runs through the repository package manager and a Dockerfile is found in the standard places', async () => {
+  const dir = repo();
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'app', scripts: { release: 'x' } }));
+  writeFileSync(join(dir, 'bun.lock'), '');
+  expect(await detectReleaseRecipe(dir, {})).toEqual({ kind: 'command', command: 'bun run release' });
+
+  mkdirSync(join(dir, 'docker'));
+  writeFileSync(join(dir, 'docker', 'Dockerfile'), 'FROM scratch\n');
+  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'app', dockerfile: 'docker/Dockerfile' });
+  mkdirSync(join(dir, 'deploy'));
+  writeFileSync(join(dir, 'deploy', 'Dockerfile'), 'FROM scratch\n');
+  expect(await detectReleaseRecipe(dir, REGISTRY)).toMatchObject({ dockerfile: 'deploy/Dockerfile' });
 });

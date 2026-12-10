@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -251,7 +251,11 @@ test("projects.add 'init' makes a new repository on main with an initial commit 
     const git = (...args: string[]) => execFileSync('git', args, { cwd: path, encoding: 'utf8' }).trim();
     expect(git('rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
     expect(git('rev-list', '--count', 'HEAD')).toBe('1');
-    expect(store.projects.get(projectId!)).toMatchObject({ name: 'Blank', path });
+    const real = realpathSync(path);
+    expect(store.projects.get(projectId!)).toMatchObject({ name: 'Blank', path: real });
+
+    // The same repository again is refused in words, not with the database's UNIQUE error.
+    await expect(rpc['global.projects.add']({ op: 'folder', path })).rejects.toThrow('is already a project (Blank)');
 
     writeFileSync(join(root, 'used.txt'), 'x');
     await expect(rpc['global.projects.add']({ op: 'init', path: root })).rejects.toThrow('not an empty folder');

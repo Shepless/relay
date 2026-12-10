@@ -42,16 +42,18 @@ export async function checkRepository(path: string): Promise<string> {
 }
 
 /**
- * Makes `path` a new repository on `main` with one empty initial commit, so worktrees have a base at once. The
- * folder is created when missing and must be empty when it exists. The commit uses the host's git identity when it
- * has one, and Relay's otherwise.
+ * Makes `path` a new repository on `main` with one empty initial commit, so worktrees have a base at once, and returns
+ * its real path (links resolved, as `checkRepository` does). The folder is created when missing and must be empty when
+ * it exists. The commit uses the host's git identity when it has one, and Relay's otherwise.
  */
-export async function initRepository(path: string): Promise<void> {
+export async function initRepository(path: string): Promise<string> {
   await mkdir(absolute(path), { recursive: true });
-  if (!(await stat(path)).isDirectory() || (await readdir(path)).length > 0) throw new Error(`${path} is not an empty folder`);
-  await git(path, 'init', '--quiet', '-b', 'main');
-  const identity = [...(await fallback(path, 'user.name', 'Relay')), ...(await fallback(path, 'user.email', 'relay@localhost'))];
-  await git(path, ...identity, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'Initial commit');
+  const real = await realpath(path);
+  if (!(await stat(real)).isDirectory() || (await readdir(real)).length > 0) throw new Error(`${path} is not an empty folder`);
+  await git(real, 'init', '--quiet', '-b', 'main');
+  const identity = [...(await fallback(real, 'user.name', 'Relay')), ...(await fallback(real, 'user.email', 'relay@localhost'))];
+  await git(real, ...identity, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'Initial commit');
+  return real;
 }
 
 /** `-c key=value` when the host's git config leaves `key` unset or empty; nothing when it has one. */
