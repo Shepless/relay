@@ -4,7 +4,7 @@ import { INTEGRATION_AREAS, INTEGRATION_CATALOG, INTEGRATION_KEYS, integrationBy
 test('the catalog holds each integration key once, every entry self-describing and valid against its schema', () => {
   expect(INTEGRATION_CATALOG.map((integration) => integration.key)).toEqual([...INTEGRATION_KEYS]);
   for (const integration of INTEGRATION_CATALOG) expect(integrationDefinitionSchema.parse(integration)).toEqual(integration);
-  expect(integrationByKey('docker-registry')).toMatchObject({ name: 'Docker / OCI Registry', logo: 'oci', builtIn: false, authMode: 'credentials' });
+  expect(integrationByKey('docker-registry')).toMatchObject({ name: 'Docker', logo: 'docker', builtIn: false, authMode: 'credentials' });
   expect(integrationByKey('github')).toBeUndefined();
 });
 

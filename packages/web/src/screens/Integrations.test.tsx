@@ -77,18 +77,18 @@ test('connections show as cards in their state; Available and Built-in render fr
   ]);
   const badge = (label: string) => find('[data-tone]', card(label)).textContent;
   expect(['Docker Hub · shepless', 'GHCR · acme-ci', 'Harbor · deploy-bot', 'Quay · build'].map(badge)).toEqual(['Connected', 'Error', 'Needs token', 'Untested']);
-  expect(card('Docker Hub · shepless').textContent).toContain('Docker / OCI Registry · docker.io · shepless');
+  expect(card('Docker Hub · shepless').textContent).toContain('Docker · docker.io · shepless');
   expect(card('Docker Hub · shepless').textContent).toContain('Token ••••a1b2 · tested 4m ago');
   expect(card('GHCR · acme-ci').textContent).toContain('401 Unauthorized: the token was refused. · ');
   expect(card('Quay · build').textContent).toContain('Token ••••77de · not tested yet');
   expect(Array.from(card('Harbor · deploy-bot').querySelectorAll('button')).map((each) => each.textContent)).toEqual(['Add token', 'Remove']);
-  expect(names('Available integrations')).toEqual(['Docker / OCI RegistryPush release images to Docker Hub, GHCR or any private registry.DeploymentAdd']);
+  expect(names('Available integrations')).toEqual(['DockerPush release images to Docker Hub, GHCR or any private registry.DeploymentAdd']);
   expect(names('Built-in integrations')).toEqual([
     'RelayRoadmap, release tags and events inside Relay itself.DeploymentEvents',
     "Local DockerBuild, preview and push to this server's Docker and local registry.DeploymentPreview",
   ]);
   const logos = (list: string) => Array.from(document.querySelectorAll(`ul[aria-label="${list}"] svg`)).map((svg) => svg.getAttribute('data-integration-logo') ?? svg.getAttribute('viewBox'));
-  expect([...logos('Available integrations'), ...logos('Built-in integrations')]).toEqual(['oci', '0 0 100 100', 'docker']); // Relay wears its own mark
+  expect([...logos('Available integrations'), ...logos('Built-in integrations')]).toEqual(['docker', '0 0 100 100', 'docker']); // Relay wears its own mark
   expect(document.body.textContent).toContain('Built-in · No setup needed');
   expect(document.body.textContent).not.toContain('Always active');
 
@@ -102,7 +102,7 @@ test('connections show as cards in their state; Available and Built-in render fr
   // with no connections the empty invitation stands in for Available; Built-in stays
   await screen.show([]);
   expect(document.body.textContent).toContain('No connections yet');
-  expect(button('Add Docker / OCI Registry')).toBeDefined();
+  expect(button('Add Docker')).toBeDefined();
   expect(document.querySelector('ul[aria-label="Available integrations"]')).toBeNull();
   expect(names('Built-in integrations')).toHaveLength(2);
 
@@ -137,6 +137,7 @@ test('the modal has exactly host, label, username and token: Add starts on docke
   click('Add integration');
   const labels = () => Array.from((dialog() as HTMLElement).querySelectorAll('label')).map((each) => each.firstChild?.textContent);
   expect(labels()).toEqual(['Registry host', 'Label', 'Username', 'Access token']);
+  expect(dialog()?.querySelector('[role="combobox"]')?.textContent).toBe('Docker'); // the Integration picker, on the only addable one
   expect(dialog()?.textContent).not.toContain('Registry preset');
   expect(field('Registry host').value).toBe('docker.io');
   expect(button('Save').disabled).toBe(true);
@@ -177,6 +178,11 @@ test('the modal has exactly host, label, username and token: Add starts on docke
   click('Save');
   expect(screen.calls('integrations.connections').at(-1)).toEqual({ op: 'edit', id: 'harbor', label: 'Harbor · deploy-bot', config: { registry: 'registry.example.com:8443', username: 'deploy-bot', scheme: 'http' }, secret: 'harbor-pat' });
   await screen.answer('integrations.connections', listing);
+  // the passed Test is recorded on the saved connection before the modal closes
+  expect(screen.calls('integrations.connections').at(-1)).toEqual({ op: 'test', id: 'harbor' });
+  expect(dialog()).not.toBeNull();
+  await screen.answer('integrations.connections', listing);
+  expect(dialog()).toBeNull();
 
   // a blank token keeps the saved one; Clear token drops it on save
   click('Edit', card('Docker Hub · shepless'));
@@ -194,4 +200,33 @@ test('the modal has exactly host, label, username and token: Add starts on docke
   expect(screen.calls('integrations.connections').at(-1)).toEqual({ op: 'edit', id: 'hub', label: 'Docker Hub · shepless', config: { registry: 'docker.io', username: 'shepless' }, secret: null });
   await screen.fail('integrations.connections', 'disk full');
   expect(find('[role="alert"]', dialog() as HTMLElement).textContent).toBe('Not saved: disk full');
+});
+
+test('Add on an Available card opens the picker on it; a passed Test is recorded on the new connection, and a failing follow-up test never blocks the save', async () => {
+  const screen = renderIntegrations();
+  await screen.show([connection('hub', 'Docker Hub · shepless')]);
+  click('Add', find('ul[aria-label="Available integrations"]'));
+  expect(dialog()?.textContent).toContain('Add integration');
+  expect(dialog()?.querySelector('[role="combobox"]')?.textContent).toBe('Docker');
+
+  fill('Label', 'Docker Hub · me');
+  fill('Username', 'me');
+  fill('Access token', 'dckr_pat_1');
+  click('Test connection');
+  await screen.answer('integrations.connections', { ...listing, testResult: { ok: true, status: 200, message: 'Signed in', testedAt: 1 } });
+  click('Save');
+  await screen.answer('integrations.connections', { ...listing, connection: connection('new', 'Docker Hub · me') });
+  expect(screen.calls('integrations.connections').at(-1)).toEqual({ op: 'test', id: 'new' });
+  await screen.fail('integrations.connections', 'registry unreachable');
+  expect(dialog()).toBeNull();
+
+  // an edit after the pass drops it, so a plain save runs no test
+  click('Edit', card('Docker Hub · shepless'));
+  click('Test connection');
+  await screen.answer('integrations.connections', { ...listing, testResult: { ok: true, status: 200, message: 'Signed in', testedAt: 2 } });
+  fill('Username', 'other');
+  click('Save');
+  await screen.answer('integrations.connections', listing);
+  expect(screen.calls('integrations.connections').map((call) => (call as { op: string }).op).slice(-2)).toEqual(['test', 'edit']);
+  expect(dialog()).toBeNull();
 });

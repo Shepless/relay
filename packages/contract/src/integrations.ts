@@ -33,7 +33,7 @@ export type DeploymentTarget =
   | ({ readonly integrationKey: 'docker-registry'; readonly connectionId: string } & RegistryImage);
 
 /** Which brand mark a screen draws for an integration; the web package maps each to its inline SVG. */
-const INTEGRATION_LOGOS = ['relay', 'docker', 'oci'] as const;
+const INTEGRATION_LOGOS = ['relay', 'docker'] as const;
 
 /** Where a stored connection stands; `needs_secret` means its secret could not be read with this host's key. */
 const INTEGRATION_CONNECTION_STATUSES = ['untested', 'connected', 'error', 'needs_secret'] as const;
@@ -102,8 +102,8 @@ export const INTEGRATION_CATALOG: readonly IntegrationDefinition[] = [
   },
   {
     key: 'docker-registry',
-    name: 'Docker / OCI Registry',
-    logo: 'oci',
+    name: 'Docker',
+    logo: 'docker',
     description: 'Push release images to Docker Hub, GHCR or any private registry.',
     builtIn: false,
     authMode: 'credentials',

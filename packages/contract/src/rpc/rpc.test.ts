@@ -256,7 +256,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     input: { op: 'add', integrationKey: 'docker-registry', label: 'Docker Hub', config: { registry: 'docker.io', username: 'acme', scheme: 'https' }, secret: 'token' },
     output: {
       catalog: [{
-        key: 'docker-registry', name: 'Docker / OCI Registry', logo: 'oci', description: 'Push images.', builtIn: false, authMode: 'credentials',
+        key: 'docker-registry', name: 'Docker', logo: 'docker', description: 'Push images.', builtIn: false, authMode: 'credentials',
         areas: { deployment: { label: 'Docker / OCI Registry', strategy: 'oci_registry', authenticated: true } },
       }],
       connections: [CONNECTION],

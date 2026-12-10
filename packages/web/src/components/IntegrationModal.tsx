@@ -1,4 +1,4 @@
-import type { IntegrationConnection, RpcInput } from '@relay-v3/contract';
+import { INTEGRATION_CATALOG, type IntegrationConnection, type RpcInput } from '@relay-v3/contract';
 import { CircleCheck, CircleX, Eye, EyeOff, LoaderCircle } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
@@ -6,17 +6,24 @@ import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
+import { IntegrationLogo } from './IntegrationLogo';
 
 /** The registry a new connection starts on: Docker Hub. */
 const DEFAULT_HOST = 'docker.io';
+
+/** What can be added: every external integration in the catalog. */
+const ADDABLE = INTEGRATION_CATALOG.filter((definition) => !definition.builtIn);
 
 type Outcome = { readonly kind: 'testing' } | { readonly kind: 'passed' | 'failed'; readonly message: string };
 
 const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
 interface IntegrationModalProps {
-  /** The saved connection to edit; null adds a new Docker / OCI Registry connection. */
+  /** The saved connection to edit; null adds a new one. */
   readonly connection: IntegrationConnection | null;
+  /** The integration an add starts on; the first addable one when left out or unknown. */
+  readonly initialKey?: string | undefined;
   /** Opens with the token field focused: the connection still waits on its token. */
   readonly focusToken?: boolean;
   readonly onClose: () => void;
@@ -63,11 +70,13 @@ const outcomeOf = (result: { readonly ok: boolean; readonly message: string } | 
 const savedHintOf = (connection: IntegrationConnection | null): string | null => (connection?.hasSecret === true ? (connection.secretHint ?? '') : null);
 
 /**
- * Adds or edits one Docker / OCI Registry connection: its host, label, user and access token. Test signs in with what
- * the fields hold without saving and says how it went inline; the modal stays open until Save or Cancel.
+ * Adds or edits one connection: which integration (when adding), then its fields (a registry's host, label, user and
+ * access token). Test signs in with what the fields hold without saving and says how it went inline; Save after a
+ * passing Test records that pass on the saved connection, and the modal stays open until Save or Cancel.
  */
-export function IntegrationModal({ connection, focusToken = false, onClose }: IntegrationModalProps) {
+export function IntegrationModal({ connection, initialKey, focusToken = false, onClose }: IntegrationModalProps) {
   const socket = useTransport();
+  const [integrationKey, setIntegrationKey] = useState<string | undefined>(ADDABLE.find((definition) => definition.key === initialKey)?.key ?? ADDABLE[0]?.key);
   const [host, setHost] = useState(connection?.config.registry ?? DEFAULT_HOST);
   const [label, setLabel] = useState(connection?.label ?? '');
   const [username, setUsername] = useState(connection?.config.username ?? '');
@@ -107,8 +116,15 @@ export function IntegrationModal({ connection, focusToken = false, onClose }: In
   const save = () => {
     setSaving(true);
     setSaveError(null);
+    // a passed Test of these exact fields (any edit clears it) is recorded on the saved connection, so its card opens Connected
+    const verified = outcome?.kind === 'passed';
     socket.call('integrations.connections', saveInputOf(connection, draft)).then(
-      () => open.current && onClose(),
+      async ({ connection: saved }) => {
+        const id = connection?.id ?? saved?.id;
+        // best-effort: the connection is saved either way, and a card's Test can run it again
+        if (verified && id !== undefined) await socket.call('integrations.connections', { op: 'test', id }).catch(() => undefined);
+        if (open.current) onClose();
+      },
       (failure: unknown) => {
         if (!open.current) return;
         setSaving(false);
@@ -116,10 +132,11 @@ export function IntegrationModal({ connection, focusToken = false, onClose }: In
       },
     );
   };
-  const title = connection === null ? 'Add Docker / OCI Registry' : `Edit ${connection.label}`;
+  const title = connection === null ? 'Add integration' : `Edit ${connection.label}`;
   return (
-    <Modal size="dialog" open onOpenChange={(open) => !open && onClose()} title={title} description="A registry's host, a label, a user name and an access token.">
+    <Modal size="dialog" open onOpenChange={(open) => !open && onClose()} title={title} description="Pick an integration, then enter its connection details.">
       <div className="flex flex-col gap-3 px-4 py-3">
+        {connection === null && <IntegrationPicker value={integrationKey} onChange={setIntegrationKey} />}
         <Field label="Registry host" hint={<>Any <span className="font-mono">host[:port]</span>, such as docker.io, ghcr.io or registry.example.com:8443.</>}>
           <Input className="font-mono" value={host} autoComplete="off" spellCheck={false} onChange={(event) => edit(setHost)(event.target.value)} />
         </Field>
@@ -135,6 +152,28 @@ export function IntegrationModal({ connection, focusToken = false, onClose }: In
       </div>
       <Footer draft={draft} adding={connection === null} testing={outcome?.kind === 'testing'} saving={saving} onTest={test} onCancel={onClose} onSave={save} />
     </Modal>
+  );
+}
+
+/** The integration an add is for, each with its brand mark; the fields below are the chosen one's. */
+function IntegrationPicker({ value, onChange }: { readonly value: string | undefined; readonly onChange: (key: string) => void }) {
+  return (
+    <div className="flex flex-col gap-1.5 text-xs font-medium">
+      <span id="integration-picker">Integration</span>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger aria-labelledby="integration-picker" className="w-full">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {ADDABLE.map((definition) => (
+            <SelectItem key={definition.key} value={definition.key}>
+              <IntegrationLogo logo={definition.logo} />
+              {definition.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
   );
 }
 

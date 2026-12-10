@@ -30,7 +30,7 @@ const AVAILABLE = INTEGRATION_CATALOG.filter((definition) => !definition.builtIn
 const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
 /** What the Add/Edit modal is open on: a new connection, or a saved one (token field first when it still needs one). */
-type Editing = { readonly connection: IntegrationConnection | null; readonly focusToken: boolean };
+type Editing = { readonly connection: IntegrationConnection | null; readonly focusToken: boolean; readonly initialKey?: string | undefined };
 
 /** Every outside service Relay can reach: the host's connections, what can still be added, and what is built in. */
 export function Integrations() {
@@ -44,7 +44,7 @@ function IntegrationsScreen({ onRetry }: { readonly onRetry: () => void }) {
   const connections = useLastReady(view)?.connections ?? null;
   const [editing, setEditing] = useState<Editing | null>(null);
   const [removing, setRemoving] = useState<IntegrationConnection | null>(null);
-  const add = () => setEditing({ connection: null, focusToken: false });
+  const add = (initialKey?: string) => setEditing({ connection: null, focusToken: false, initialKey });
   let body: ReactNode;
   if (connections !== null) {
     body = <Listing connections={connections} onAdd={add} onEdit={(connection, focusToken) => setEditing({ connection, focusToken })} onRemove={setRemoving} />;
@@ -60,11 +60,11 @@ function IntegrationsScreen({ onRetry }: { readonly onRetry: () => void }) {
     <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-4 p-4 md:p-8">
       <header className="flex flex-wrap items-center gap-2">
         <h1 className="min-w-0 flex-1 text-lg font-semibold tracking-tight">Integrations</h1>
-        <Button size="sm" onClick={add}><Plus /> Add integration</Button>
+        <Button size="sm" onClick={() => add()}><Plus /> Add integration</Button>
       </header>
       <p className="text-sm text-muted-foreground">Connect Relay to outside services. Each one unlocks Areas that a project can use in Project Settings → Integrations.</p>
       {body}
-      {editing !== null && <IntegrationModal key={editing.connection?.id ?? 'new'} connection={editing.connection} focusToken={editing.focusToken} onClose={() => setEditing(null)} />}
+      {editing !== null && <IntegrationModal key={editing.connection?.id ?? 'new'} connection={editing.connection} initialKey={editing.initialKey} focusToken={editing.focusToken} onClose={() => setEditing(null)} />}
       {removing !== null && <RemoveDialog key={removing.id} connection={removing} onClose={() => setRemoving(null)} />}
     </div>
   );
@@ -83,7 +83,7 @@ function Loading() {
 
 interface ListingProps {
   readonly connections: readonly IntegrationConnection[];
-  readonly onAdd: () => void;
+  readonly onAdd: (key: string) => void;
   readonly onEdit: (connection: IntegrationConnection, focusToken: boolean) => void;
   readonly onRemove: (connection: IntegrationConnection) => void;
 }
@@ -112,7 +112,7 @@ function Listing({ connections, onAdd, onEdit, onRemove }: ListingProps) {
         <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-4 py-12 text-center">
           <span className="flex size-10 items-center justify-center rounded-xl bg-primary/15 text-primary"><Plug className="size-5" /></span>
           <p className="text-sm text-muted-foreground">No connections yet. Add one to unlock more Areas for your projects.</p>
-          {AVAILABLE.map((definition) => <Button key={definition.key} size="sm" onClick={onAdd}><Plus /> Add {definition.name}</Button>)}
+          {AVAILABLE.map((definition) => <Button key={definition.key} size="sm" onClick={() => onAdd(definition.key)}><Plus /> Add {definition.name}</Button>)}
         </div>
       ) : (
         <>
@@ -130,7 +130,7 @@ function Listing({ connections, onAdd, onEdit, onRemove }: ListingProps) {
             ))}
           </div>
           <Heading>Available</Heading>
-          <CatalogList label="Available integrations" definitions={AVAILABLE} areaVariant="highlight" action={() => <Button size="sm" variant="outline" onClick={onAdd}>Add</Button>} />
+          <CatalogList label="Available integrations" definitions={AVAILABLE} areaVariant="highlight" action={(definition) => <Button size="sm" variant="outline" onClick={() => onAdd(definition.key)}>Add</Button>} />
         </>
       )}
       <Heading>Built-in · No setup needed</Heading>
