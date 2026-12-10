@@ -30,17 +30,6 @@ function health(db: DatabaseSync): Health {
   return { ok: foreignKeys, foreignKeys };
 }
 
-// `GET /healthz` is retired: main.ts serves `guardedHandler` over HTTP_ROUTES, where `/api/health` is the one health
-// route. This stays only while health.test.ts and auth.test.ts (outside M5/03's lanes) still call it.
-export function handleRequest(db: DatabaseSync, req: IncomingMessage, res: ServerResponse): void {
-  if (req.method === 'GET' && req.url === '/healthz') {
-    const report = health(db);
-    json(res, report.ok ? 200 : 503, report);
-    return;
-  }
-  res.writeHead(404).end();
-}
-
 /** Whether the request's sign-in lets it in: the identity, or the status and error to refuse it with. */
 async function admit(auth: AuthProvider, req: IncomingMessage): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
   try {
@@ -59,11 +48,9 @@ type Serve = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
  * cannot decide answers 503. Health carries this process's `bootId` and is never cached, so a client polling it sees
  * a restart (or rollback) as a changed id rather than a stale answer.
  */
-export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; bootId?: string; serve?: Serve }) {
-  const { db, auth, version } = options;
+export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; bootId?: string; serve: Serve }) {
+  const { db, auth, version, serve } = options;
   const bootId = options.bootId ?? randomUUID();
-  // TODO(tests): `serve` becomes required, and `handleRequest` goes, once auth.test.ts and health.test.ts stop calling `/healthz`
-  const serve = options.serve ?? ((req: IncomingMessage, res: ServerResponse) => handleRequest(db, req, res));
   const answerHealth = (res: ServerResponse): void => {
     const { ok } = health(db);
     res.setHeader('cache-control', 'no-store');

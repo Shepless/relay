@@ -86,7 +86,7 @@ test('a chat watched in a visible tab is not pushed; an unwatched one is pushed 
   b.watch('p-a', OTHER_CHAT);
   expect(await engine('e3')).toBe(true);
   expect(await engine('e3')).toBe(false);
-  expect(posted).toEqual([{ title: 'Lead', body: 'Replied', tag: 'e3', url: '/#/lead' }]);
+  expect(posted).toEqual([{ title: 'Lead', body: 'Replied', tag: 'e3', url: '/#/p/p-a/lead' }]);
 
   // closing the socket ends its watch
   a.watch('p-a', CHAT);

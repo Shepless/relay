@@ -8,8 +8,8 @@ type Settings = RpcOutput<'global.settings.get'>['settings'];
 
 /** How many event ids are remembered: enough to cover any engine's retries, bounded however long the host runs. */
 const REMEMBERED = 500;
-/** The page a notification opens: the Lead chat. */
-const LEAD_URL = '/#/lead';
+/** The page a notification opens: that project's Lead chat. */
+const leadUrl = (projectId: string): string => `/#/p/${encodeURIComponent(projectId)}/lead`;
 
 interface NotificationOptions {
   readonly settings: () => Settings;
@@ -33,7 +33,7 @@ export class NotificationService {
     if (this.options.isWatched(projectId, event.sessionId)) return false;
     const settings = this.options.settings();
     if (settings.notify === false || settings.notifyEvents?.[event.event] === false) return false;
-    await this.options.push.dispatch({ title: event.title, body: event.body, tag: event.eventId, url: LEAD_URL });
+    await this.options.push.dispatch({ title: event.title, body: event.body, tag: event.eventId, url: leadUrl(projectId) });
     return true;
   }
 
