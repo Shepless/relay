@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { Button } from '../ui/button';
 import { AppShell } from './AppShell';
+import { HeaderSlot } from './header-slot';
 import { parseHash, type ProjectScreen } from './nav';
 import { SettingsShell } from './SettingsShell';
 import { SlideOverProvider, useSlideOver } from './slide-over';
@@ -49,6 +50,7 @@ const dots = (within: ParentNode, label: string) => within.querySelectorAll(`[ar
 
 afterEach(() => {
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 });
 
 test('the slim top bar links home, holds the switcher, and keeps only the Settings gear on the right, dotted while an update waits', () => {
@@ -145,4 +147,35 @@ test('Settings is a bordered rail-and-pane split on a desktop and a sticky secti
   click(agents ?? sheet);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => root.unmount());
+});
+
+test('the top bar\'s project column is as wide as the sidebar, and a HeaderSlot portals into its middle on a desktop, else shows its fallback', () => {
+  const page = (
+    <HeaderSlot fallback={<p>Inline fallback</p>}>
+      <button type="button">Slotted control</button>
+    </HeaderSlot>
+  );
+  const root = renderShell('#/p/p1/work', { children: page });
+  const bar = find('header');
+  const column = find('a[aria-label="Relay home"]', bar).parentElement;
+  expect(column?.className).toMatch(/md:w-56 .*md:border-r/);
+  expect(find('aside[aria-label="Sidebar"]').className).toMatch(/(^| )w-56( |$)/);
+  expect(find('main').textContent).not.toContain('Inline fallback');
+  const slotted = Array.from(bar.querySelectorAll('button')).find((button) => button.textContent === 'Slotted control');
+  expect(slotted).toBeDefined();
+  expect(column?.contains(slotted ?? null)).toBe(false);
+  act(() => root.unmount());
+  document.body.innerHTML = '';
+
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  const phone = renderShell('#/p/p1/work', { children: page });
+  expect(find('main').textContent).toContain('Inline fallback');
+  expect(find('header').textContent).not.toContain('Slotted control');
+  act(() => phone.unmount());
+  document.body.innerHTML = '';
+
+  const bare = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => bare.render(page));
+  expect(document.body.textContent).toBe('Inline fallback');
+  act(() => bare.unmount());
 });

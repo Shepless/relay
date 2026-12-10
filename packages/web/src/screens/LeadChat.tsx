@@ -23,6 +23,7 @@ import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import { StatusCard } from '../components/StatusCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
+import { HeaderSlot } from '../layouts/header-slot';
 import { projectHref, workHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
@@ -733,15 +734,15 @@ interface ChatHeaderProps {
   readonly onSearch: (() => void) | null;
 }
 
-/** Every chat control in one bar: switch, search, start a new chat, and show or hide the Lead rail. */
+/** Every chat control in one bar: switch, search, start a new chat, and show or hide the Lead rail. On a desktop they sit in the app's top bar; on a phone, in a bar of their own. */
 function ChatHeader({ switcher, railOpen, onToggleRail, onNewChat, onSearch }: ChatHeaderProps) {
   const socket = useTransport();
   const connection = useStore(socket.connection, whole);
   const online = connection === 'open';
   const connectionTone = online ? 'completed' : 'retrying';
   const connectionWord = online ? 'Connected' : 'Reconnecting';
-  return (
-    <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:px-4">
+  const controls = (
+    <>
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <h1 className="flex min-w-0">{switcher}</h1>
         <StatusBadge tone={connectionTone} dot className="hidden sm:inline-flex">
@@ -770,8 +771,9 @@ function ChatHeader({ switcher, railOpen, onToggleRail, onNewChat, onSearch }: C
         </TooltipTrigger>
         <TooltipContent>{railOpen ? 'Hide the Lead panel' : 'Show the Lead panel'}</TooltipContent>
       </Tooltip>
-    </header>
+    </>
   );
+  return <HeaderSlot fallback={<header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:px-4">{controls}</header>}>{controls}</HeaderSlot>;
 }
 
 function EmptyState({ loading }: { readonly loading: boolean }) {

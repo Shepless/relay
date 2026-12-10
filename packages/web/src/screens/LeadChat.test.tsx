@@ -5,7 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
 import { App } from '../App';
 import { ThemePreference } from '../components/theme-preference';
-import { useLocation, workHref } from '../layouts/nav';
+import { AppShell } from '../layouts/AppShell';
+import { parseHash, useLocation, workHref } from '../layouts/nav';
 import { SlideOverProvider } from '../layouts/slide-over';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
@@ -54,8 +55,8 @@ function fakeRelay() {
   return { socket, sent, say, subOf, flush, lose, reopen, events: () => events };
 }
 
-/** The Lead Chat on a fake relay; `mount` draws the screen again on the same socket. */
-function renderLeadChat() {
+/** The Lead Chat on a fake relay, inside the app's top bar when `inShell`; `mount` draws the screen again on the same socket. */
+function renderLeadChat(inShell = false) {
   const relay = fakeRelay();
   const { socket, sent, say, subOf } = relay;
   /** Draws the screen on the same socket, so a screen opened again starts from what the socket kept. */
@@ -66,7 +67,13 @@ function renderLeadChat() {
         <TransportProvider socket={socket}>
           <TooltipProvider>
             <SlideOverProvider>
-              <LeadChat projectId="p-a" />
+              {inShell ? (
+                <AppShell location={parseHash('#/p/p-a/lead')} contextSwitcher={<div>Context switcher</div>} version={null} updateTo={null} settingsCloseHref="#/home">
+                  <LeadChat projectId="p-a" />
+                </AppShell>
+              ) : (
+                <LeadChat projectId="p-a" />
+              )}
             </SlideOverProvider>
           </TooltipProvider>
         </TransportProvider>,
@@ -480,6 +487,35 @@ test('on a wide screen the Lead rail is docked open beside the chat on the bound
   act(() => button('Lead panel').click());
   expect(rail()).toBeNull();
   act(() => screen.root.unmount());
+});
+
+test('inside the app on a desktop every chat control sits in the top bar with no second header, and a phone or a bare screen keeps its own compact header', async () => {
+  const controls = ['Search this chat', 'New chat', 'Lead panel'];
+  const inBar = (label: string) => document.querySelector(`header[class*="bg-sidebar"] [aria-label="${label}"]`) !== null;
+  // jsdom has no matchMedia, which reads as a desktop; `screenWidth(true)` would match the below-md query too
+  const wide = renderLeadChat(true);
+  await openChat(wide);
+  expect(document.querySelectorAll('header')).toHaveLength(1);
+  expect(inBar('Connected') || inBar('Reconnecting')).toBe(true);
+  expect(document.querySelector('header [data-slot="popover-trigger"]')).not.toBeNull();
+  for (const label of controls) expect(inBar(label)).toBe(true);
+  act(() => wide.root.unmount());
+  document.body.innerHTML = '';
+
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  const phone = renderLeadChat(true);
+  const headers = document.querySelectorAll('header');
+  expect(headers).toHaveLength(2);
+  expect(headers[0]?.querySelector('[aria-label="New chat"]')).toBeNull();
+  expect(headers[1]?.querySelector('[aria-label="New chat"]')).not.toBeNull();
+  act(() => phone.root.unmount());
+  document.body.innerHTML = '';
+
+  const bare = renderLeadChat();
+  await openChat(bare);
+  expect(document.querySelectorAll('header')).toHaveLength(1);
+  for (const label of controls) expect(document.querySelector(`header [aria-label="${label}"]`)).not.toBeNull();
+  act(() => bare.root.unmount());
 });
 
 test('at phone width the Lead rail reads nothing until opened, then slides over, and a running slice opens in the slice slide-over', async () => {

@@ -5,6 +5,7 @@ import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { RelayLogo } from '../ui/relay-logo';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet';
+import { HeaderSlotOutlet, HeaderSlotProvider } from './header-slot';
 import { homeHref, PROJECT_NAV, projectHref, settingsHref, type AppLocation, type ProjectScreen } from './nav';
 
 interface AppShellProps {
@@ -31,7 +32,7 @@ export const shownVersion = (version: string): string => {
 };
 
 /**
- * Relay's frame: a slim top bar on every screen (Home link, context switcher, Settings), and only inside a project a
+ * Relay's frame: a slim top bar on every screen (Home link, context switcher, a middle slot a screen can fill on a desktop, Settings), and only inside a project a
  * left sidebar of its pages (on a phone, a drawer behind the menu button). Home and Settings get the whole width. The
  * page column never sets a width of its own, so at 390 px nothing scrolls sideways.
  */
@@ -40,25 +41,30 @@ export function AppShell({ location, contextSwitcher, unreadScreens = NONE, vers
   const fromProjectId = project?.projectId ?? (location.kind === 'settings' ? location.fromProjectId : null);
   const nav = project === null ? null : { projectId: project.projectId, screen: project.screen, unreadScreens, version, updateTo };
   return (
-    <div className="flex h-full min-w-0 flex-col">
-      <header className="flex h-13 shrink-0 items-center gap-1.5 border-b bg-sidebar px-1.5 text-sidebar-foreground md:px-2.5">
-        {nav !== null && <ProjectMenu {...nav} />}
-        <a href={homeHref()} aria-label="Relay home" className="grid size-9 shrink-0 place-items-center rounded-full outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring">
-          <RelayLogo className="size-6" />
-        </a>
-        <div className="min-w-0 max-w-[150px] md:max-w-[220px]">{contextSwitcher}</div>
-        <span className="min-w-0 flex-1" />
-        <SettingsLink fromProjectId={fromProjectId} closeHref={location.kind === 'settings' ? settingsCloseHref : null} updateAvailable={updateTo !== null} />
-      </header>
-      <div className="flex min-h-0 min-w-0 flex-1">
-        {nav !== null && (
-          <aside aria-label="Sidebar" className="hidden w-56 shrink-0 border-r bg-sidebar text-sidebar-foreground md:flex">
-            <ProjectNav {...nav} />
-          </aside>
-        )}
-        <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto">{children}</main>
+    <HeaderSlotProvider>
+      <div className="flex h-full min-w-0 flex-col">
+        <header className="flex h-13 shrink-0 items-center gap-1.5 border-b bg-sidebar px-1.5 text-sidebar-foreground md:pl-0 md:pr-2.5">
+          {/* On a desktop in a project this column is as wide as the sidebar below, so the two share one seam. */}
+          <div className={cn('flex h-full min-w-0 items-center gap-1.5 md:pl-2.5', nav !== null && 'md:w-56 md:shrink-0 md:border-r md:border-sidebar-border')}>
+            {nav !== null && <ProjectMenu {...nav} />}
+            <a href={homeHref()} aria-label="Relay home" className="grid size-9 shrink-0 place-items-center rounded-full outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring">
+              <RelayLogo className="size-6" />
+            </a>
+            <div className="min-w-0 max-w-[150px] md:max-w-[220px]">{contextSwitcher}</div>
+          </div>
+          <HeaderSlotOutlet className="md:px-2" />
+          <SettingsLink fromProjectId={fromProjectId} closeHref={location.kind === 'settings' ? settingsCloseHref : null} updateAvailable={updateTo !== null} />
+        </header>
+        <div className="flex min-h-0 min-w-0 flex-1">
+          {nav !== null && (
+            <aside aria-label="Sidebar" className="hidden w-56 shrink-0 border-r bg-sidebar text-sidebar-foreground md:flex">
+              <ProjectNav {...nav} />
+            </aside>
+          )}
+          <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto">{children}</main>
+        </div>
       </div>
-    </div>
+    </HeaderSlotProvider>
   );
 }
 
