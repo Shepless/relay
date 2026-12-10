@@ -92,6 +92,8 @@ write_files:
         ln -sfn /mnt/cold/relay-backups /mnt/cold/relay-v3-backups
       else
         mkdir -p /mnt/cold/relay-v3-backups
+        # relay-updater runs as 1000:1000 and must write backups here.
+        chown relay:relay /mnt/cold/relay-v3-backups
       fi
       chown -R relay:relay /opt/relay /home/relay
       chown root:relay /etc/relay/server.env
