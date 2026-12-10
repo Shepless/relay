@@ -1,0 +1,15 @@
+**/node_modules
+dist
+deploy
+fitness/fixtures
+**/*.test.ts
+**/*.test.tsx
+.git
+.github
+.claude
+relay-data
+projects
+relay-backups
+docker-compose.yml
+scripts/install-*.sh
+scripts/server

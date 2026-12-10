@@ -1,6 +1,6 @@
 # Relay v3 house rules
 
-Permanent standards for every change under `relay-v3/`. Detail lives in the path-mapped packs (`v3-architecture`,
+Permanent standards for every change in this repository. Detail lives in the path-mapped packs (`v3-architecture`,
 `v3-storage`, `v3-frontend`), given only when a slice's lanes touch their code.
 
 ## Engineering
@@ -15,7 +15,7 @@ Permanent standards for every change under `relay-v3/`. Detail lives in the path
 - Small modules with one job behind a narrow interface; no speculative option, setting or adapter. Never add a
   `...Host` interface or split a file into circular siblings to get under a limit.
 - Handle errors explicitly: never swallow an exception, never hardcode a secret or an environment-specific path.
-- All active work lives in `relay-v3/`; the retired v2 tree is gone, so never import from it or recreate its patterns.
+- All active work lives at the repository root; the retired v2 tree is gone, so never import from it or recreate its patterns.
 - Lead-to-UI parity: every UI action, setting or screen control ships with its Relay MCP tool, enforced by `lead-parity.test.ts`.
 
 ## Lifecycle
@@ -48,4 +48,4 @@ Permanent standards for every change under `relay-v3/`. Detail lives in the path
 - One test per behaviour, aimed at blast radius (FSM, crash recovery, merge queue, routing, migrations, leases,
   hot-view budgets). Never chase coverage; never weaken a test to get green.
 - Parsers of external formats test against verbatim captured output, never invented strings.
-- Check: `cd relay-v3 && env -u NODE_ENV npm run check`.
+- Check: `env -u NODE_ENV npm run check`.

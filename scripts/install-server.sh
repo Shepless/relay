@@ -433,23 +433,22 @@ fi
 
 # 5b. Seed /home/relay/projects/relay directly from local checkout (works for private repos!), build & push image, start containers
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-if ! incus exec "${VM_NAME}" -- test -f /home/relay/projects/relay/relay-v3/deploy/Dockerfile; then
+if ! incus exec "${VM_NAME}" -- test -f /home/relay/projects/relay/deploy/Dockerfile; then
   log "Seeding Relay repository into ${VM_NAME}:/home/relay/projects/relay..."
   incus exec "${VM_NAME}" -- mkdir -p /home/relay/projects/relay
   tar -C "${REPO_ROOT}" \
     --exclude='./node_modules' \
-    --exclude='./relay-v3/node_modules' \
-    --exclude='./relay-v3/dist' \
+    --exclude='./dist' \
     -cf - . | incus exec "${VM_NAME}" -- tar -C /home/relay/projects/relay -xf -
   incus exec "${VM_NAME}" -- chown -R 1000:1000 /home/relay/projects/relay
 fi
 
-log "Building & pushing Relay image inside ${VM_NAME} to ${BRIDGE_IP}:5000/shepless/relay-v3:latest..."
+log "Building & pushing Relay image inside ${VM_NAME} to ${BRIDGE_IP}:5000/shepless/relay:latest..."
 incus exec "${VM_NAME}" -- bash -euo pipefail -c "
   curl -fsS --retry 10 --retry-delay 2 'http://${BRIDGE_IP}:5000/v2/' >/dev/null
-  docker build -f /home/relay/projects/relay/relay-v3/deploy/Dockerfile -t '${BRIDGE_IP}:5000/shepless/relay-v3:latest' /home/relay/projects/relay/relay-v3
-  docker push '${BRIDGE_IP}:5000/shepless/relay-v3:latest'
-  cp /home/relay/projects/relay/relay-v3/deploy/docker-compose.yml /opt/relay/docker-compose.yml
+  docker build -f /home/relay/projects/relay/deploy/Dockerfile -t '${BRIDGE_IP}:5000/shepless/relay:latest' /home/relay/projects/relay
+  docker push '${BRIDGE_IP}:5000/shepless/relay:latest'
+  cp /home/relay/projects/relay/deploy/docker-compose.yml /opt/relay/docker-compose.yml
   docker compose --env-file /opt/relay/.env -f /opt/relay/docker-compose.yml pull
   docker compose --env-file /opt/relay/.env -f /opt/relay/docker-compose.yml up -d
 "

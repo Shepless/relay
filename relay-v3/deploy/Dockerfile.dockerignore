@@ -1,6 +1,0 @@
-**/node_modules
-dist
-deploy
-fitness/fixtures
-**/*.test.ts
-**/*.test.tsx

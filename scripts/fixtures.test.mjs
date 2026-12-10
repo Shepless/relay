@@ -44,7 +44,7 @@ function v2Home() {
 
 function gitRepo(name) {
   const repo = path.join(tmp, name);
-  fs.mkdirSync(path.join(repo, 'relay-v3'), { recursive: true });
+  fs.mkdirSync(repo, { recursive: true });
   execFileSync('git', ['init', '-q'], { cwd: repo });
   return repo;
 }
@@ -74,11 +74,11 @@ test('a snapshot leaves its source byte-identical and its copy opens read-only w
 
 test('no fixture can be committed: a tracked database under relay-v3/ fails verification, and a fixtures folder in a repo is refused', () => {
   const repo = gitRepo('dirty');
-  fs.writeFileSync(path.join(repo, 'relay-v3', 'store.db'), '');
-  fs.writeFileSync(path.join(repo, 'relay-v3', 'notes.md'), '');
-  execFileSync('git', ['add', 'relay-v3/store.db', 'relay-v3/notes.md'], { cwd: repo });
+  fs.writeFileSync(path.join(repo, 'store.db'), '');
+  fs.writeFileSync(path.join(repo, 'notes.md'), '');
+  execFileSync('git', ['add', 'store.db', 'notes.md'], { cwd: repo });
 
-  assert.deepEqual(trackedFixtureFiles(repo), ['relay-v3/store.db']);
-  assert.ok(verify({ out: path.join(tmp, 'none'), repoRoot: repo }).problems.includes('tracked by git: relay-v3/store.db'));
+  assert.deepEqual(trackedFixtureFiles(repo), ['store.db']);
+  assert.ok(verify({ out: path.join(tmp, 'none'), repoRoot: repo }).problems.includes('tracked by git: store.db'));
   assert.throws(() => snapshot({ home: tmp, out: path.join(repo, 'fixtures') }), /inside the git work tree/);
 });

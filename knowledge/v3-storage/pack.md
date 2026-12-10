@@ -1,6 +1,6 @@
 ---
 title: Relay v3 storage
-paths: [relay-v3/packages/storage/**]
+paths: [packages/storage/**]
 roles: []
 everyone: false
 ---

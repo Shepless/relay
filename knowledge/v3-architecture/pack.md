@@ -1,6 +1,6 @@
 ---
 title: Relay v3 architecture
-paths: [relay-v3/**]
+paths: [packages/**, fitness/**, scripts/**, deploy/**]
 roles: []
 everyone: false
 ---

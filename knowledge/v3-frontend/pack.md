@@ -1,6 +1,6 @@
 ---
 title: Relay v3 frontend
-paths: [relay-v3/packages/web/**]
+paths: [packages/web/**]
 roles: []
 everyone: false
 ---

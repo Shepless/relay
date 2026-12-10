@@ -170,8 +170,8 @@ test('the shipped v3 house rules are lean, and the three v3 packs are valid, fit
   expect(all.overBudget).toEqual([]);
 
   const names = (lane: string) => matchPacks(packs, { lanes: [lane], role: 'coder' }).map((pack) => pack.name);
-  expect(names('relay-v3/packages/storage/src/**')).toEqual(['v3-architecture', 'v3-storage']);
-  expect(names('relay-v3/packages/web/src/screens/Work.tsx')).toEqual(['v3-architecture', 'v3-frontend']);
-  expect(names('relay-v3/packages/engine/src/**')).toEqual(['v3-architecture']);
+  expect(names('packages/storage/src/**')).toEqual(['v3-architecture', 'v3-storage']);
+  expect(names('packages/web/src/screens/Work.tsx')).toEqual(['v3-architecture', 'v3-frontend']);
+  expect(names('packages/engine/src/**')).toEqual(['v3-architecture']);
   expect(names('src/engine/**')).toEqual([]);
 });

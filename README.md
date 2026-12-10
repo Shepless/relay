@@ -1,4 +1,4 @@
-<p align="center"><img src="relay-v3/packages/web/public/favicon.svg" width="96" alt="Relay logo"></p>
+<p align="center"><img src="packages/web/public/favicon.svg" width="96" alt="Relay logo"></p>
 
 # Relay
 
@@ -35,7 +35,7 @@ Anything that really needs you is under **Needs you**.
 
 ## How it is built
 
-Four runtime roles, five packages under [`relay-v3/`](relay-v3):
+Four runtime roles, five packages under [`packages/`](packages):
 
 | Role | What it does |
 | --- | --- |
@@ -59,9 +59,8 @@ Anything you can do in the UI, Lead Chat can do through the Relay tools.
 You need Node 22.13 or newer and git.
 
 ```bash
-cd relay-v3
 npm ci
-npm run build                 # esbuild bundles + the Vite web app, into relay-v3/dist/
+npm run build                 # esbuild bundles + the Vite web app, into dist/
 node dist/relay-server.mjs    # http://localhost:8080
 ```
 

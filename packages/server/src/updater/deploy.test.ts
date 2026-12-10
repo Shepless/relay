@@ -54,7 +54,7 @@ test('the one runtime image carries ffmpeg/ffprobe and the pinned ACP adapter, a
   // relay-v3 ships one Dockerfile and one compose file: these
   const listed = spawnSync('git', ['ls-files', '--', '.'], { cwd: join(DEPLOY, '..'), encoding: 'utf8' }).stdout.split('\n');
   const packaging = listed.filter((file) => /(^|\/)(Dockerfile|(docker-)?compose\.ya?ml)$/.test(file));
-  expect(packaging.sort()).toEqual(['deploy/Dockerfile', 'deploy/docker-compose.yml']);
+  expect(packaging.sort()).toEqual(['deploy/Dockerfile', 'deploy/docker-compose.yml', 'docker-compose.yml']);
 });
 
 test('the runtime image drops onto a v2 host: its tools, PATH, a port-following healthcheck and the v2 entry paths', () => {

@@ -4,7 +4,7 @@
 // settings are present; and git tracks no database or fixture file under relay-v3/. Prints a short table and exits
 // non-zero on any difference.
 //
-// Usage: node relay-v3/scripts/fixtures-verify.mjs [fixtures-folder]   (default $RELAY_V3_FIXTURES, else ~/.relay-v3-fixtures)
+// Usage: node scripts/fixtures-verify.mjs [fixtures-folder]   (default $RELAY_V3_FIXTURES, else ~/.relay-v3-fixtures)
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +16,7 @@ const FIXTURES_FOLDER = /(^|\/)\.relay-v3-fixtures\//;
 
 /** Files git tracks under `relay-v3/` that are a database or a fixture: there must be none. */
 export function trackedFixtureFiles(repoRoot) {
-  const listed = execFileSync('git', ['ls-files', '-z', '--', 'relay-v3'], { cwd: repoRoot, encoding: 'utf8' });
+  const listed = execFileSync('git', ['ls-files', '-z', '--', '.'], { cwd: repoRoot, encoding: 'utf8' });
   return listed.split('\0').filter((file) => file && (DATABASE_FILE.test(file) || FIXTURES_FOLDER.test(file)));
 }
 
@@ -79,7 +79,7 @@ export function verify({ out, repoRoot }) {
 
 function main() {
   const out = path.resolve(process.argv[2] ?? defaultFixturesDir());
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const { rows, sampled, problems } = verify({ out, repoRoot });
   if (rows.length) console.table(rows);
   if (sampled !== undefined) console.log(`${sampled} sampled records and settings files checked`);

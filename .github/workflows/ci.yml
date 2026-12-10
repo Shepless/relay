@@ -22,13 +22,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: relay-v3/package-lock.json
 
       # (devDependencies are needed: a NODE_ENV=production runner would otherwise skip them)
-      - run: env -u NODE_ENV npm --prefix relay-v3 ci
+      - run: env -u NODE_ENV npm ci
 
       # (the tests make git repositories of their own: they need someone to commit as)
       - run: |
           git config --global user.email "ci@localhost"
           git config --global user.name "Relay CI"
-          env -u NODE_ENV npm --prefix relay-v3 run check
+          env -u NODE_ENV npm run check
