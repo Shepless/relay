@@ -2,9 +2,10 @@
 import type { RpcOutput, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
+import { TooltipProvider } from '../ui/tooltip';
 import { SliceSlideOver } from './SliceSlideOver';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,6 +40,7 @@ const roots: Root[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 });
 
 /** The slide-over open on a fake wire, its plan answered: `show` pushes the slice view, `answer`/`fail` settle a call. */
@@ -56,8 +58,10 @@ async function open(plan = PLAN) {
   roots.push(root);
   act(() => root.render(
     <TransportProvider socket={socket}>
-      <SliceSlideOver projectId="p1" sliceId={SLICE} place="M6 · 11c" deps={[{ sliceId: DEP, place: 'M6 · 11a', status: { kind: 'merged', label: 'Merged' } }]}
-        onClose={() => void (closed += 1)} onOpenSlice={(id) => void opened.push(id)} />
+      <TooltipProvider>
+        <SliceSlideOver projectId="p1" sliceId={SLICE} place="M6 · 11c" deps={[{ sliceId: DEP, place: 'M6 · 11a', status: { kind: 'merged', label: 'Merged' } }]}
+          onClose={() => void (closed += 1)} onOpenSlice={(id) => void opened.push(id)} />
+      </TooltipProvider>
     </TransportProvider>,
   ));
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
@@ -298,6 +302,29 @@ test('Overview shows the outcome, the facts strip, tickable tasks and the rest o
   expect(document.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('Checks & Evidence 1');
   expect(document.querySelector('[data-check="gate-check"]')?.textContent).toBe('MetThe gate resolves'); // a ruled check with no reason says nothing more
   expect(document.querySelector('[data-check="gate-check"] [data-slot="badge"]')?.getAttribute('data-tone')).toBe('completed');
+});
+
+test('Overview lists the designs and specs between the outcome and the facts: own ones detachable, the milestone\'s marked and read-only', async () => {
+  // the records folder holds only the inherited report, so the slice's own screenshot reads as missing
+  vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(url === '/api/file/p1@records/reports/'
+    ? { ok: true, status: 200, json: () => Promise.resolve({ entries: [{ name: 'm60-architect.md', isDir: false, mtimeMs: 1 }] }) }
+    : { ok: false, status: 404 })));
+  const screen = await open();
+  await screen.show(detail({ attachments: [
+    { path: 'qa/slide-over-390.png', kind: 'screenshot', note: '', source: 'slice' },
+    { path: 'reports/m60-architect.md', kind: 'report', note: '§2.5', source: 'milestone' },
+  ] }));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  const section = document.querySelector('section[aria-labelledby]') as HTMLElement;
+  expect(section.previousElementSibling?.getAttribute('aria-label')).toBe('Outcome');
+  expect(section.nextElementSibling?.tagName).toBe('DL');
+  expect(Array.from(section.querySelectorAll('li'), (row) => row.textContent)).toEqual(['Slide over 390No longer on disk · Screenshot', 'M60 architectM6Report · §2.5']);
+  expect(document.querySelectorAll('[role="dialog"] header [data-slot="badge"]')).toHaveLength(2); // the header's badges stay as they were
+
+  act(() => (document.querySelector('button[aria-label="Detach Slide over 390"]') as HTMLButtonElement).click());
+  expect(screen.calls('roadmap.detach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'qa/slide-over-390.png' }]);
+  await screen.fail('roadmap.detach', 'not attached');
+  expect(document.querySelector('header [role="alert"]')?.textContent).toBe("Couldn't detach Slide over 390: not attached");
 });
 
 test('a one-task slice with `tasksDone: [1]` shows its only task ticked and unticks it as task 1', async () => {

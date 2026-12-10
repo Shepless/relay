@@ -42,7 +42,7 @@ export async function listRecords(projectId: string): Promise<RecordFile[]> {
  * The viewer for an opened record: its type read by one `HEAD`, so a report renders as Markdown and a design in the
  * sandboxed frame. A failed read is handed to `onFail` (shown above the list) and closes the viewer.
  */
-export function OpenedRecord({ record, onClose, onFail }: { readonly record: RecordFile; readonly onClose: () => void; readonly onFail: (error: string) => void }) {
+export function OpenedRecord({ record, onClose, onFail }: { readonly record: Pick<RecordFile, 'path' | 'url'>; readonly onClose: () => void; readonly onFail: (error: string) => void }) {
   const state = useFileMeta(record.url);
   const failure = state.status === 'failed' ? `${record.path}: ${state.error}` : null;
   useEffect(() => {

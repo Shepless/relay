@@ -7,6 +7,7 @@ import { ButtonGroup } from '../ui/button-group';
 import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { ChatMarkdown } from './ChatMarkdown';
+import { AttachmentChips } from './RecordAttachments';
 import { duration } from './SliceStepTrack';
 import { messageOf } from './release-parts';
 import { SliceStatusBadge, StatusBadge } from '../ui/status-badge';
@@ -40,11 +41,15 @@ interface SliceTabsProps {
   readonly deps: readonly SliceDep[];
   readonly onOpenSlice: (sliceId: SliceId) => void;
   readonly onError: (message: string) => void;
+  /** Where the slice sits (`M6 · 07k`), named by the Attach picker. */
+  readonly place?: string | undefined;
+  /** Its milestone (`M6`), marking the records it inherits from there. */
+  readonly milestoneLabel?: string | undefined;
 }
 
 type Tab = 'overview' | 'checks' | 'activity';
 
-export function SliceTabs({ projectId, detail, status, plan, runs, deps, onOpenSlice, onError }: SliceTabsProps) {
+export function SliceTabs({ projectId, detail, status, plan, runs, deps, onOpenSlice, onError, place, milestoneLabel }: SliceTabsProps) {
   const [tab, setTab] = useState<Tab>('overview');
   const read = useMemo(() => (plan === undefined ? null : readPlan(plan)), [plan]);
   const tabs = [
@@ -59,6 +64,8 @@ export function SliceTabs({ projectId, detail, status, plan, runs, deps, onOpenS
       {tab === 'overview' && read !== null && (
         <>
           <Outcome text={read.outcome} />
+          <AttachmentChips variant="section" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
+            targetLabel={place} milestoneLabel={milestoneLabel} onError={onError} />
           <FactStrip detail={detail} status={status} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onChecks={() => setTab('checks')} />
           <Tasks projectId={projectId} detail={detail} tasks={read.tasks} onError={onError} />
           <PlanNotes sections={read.extraSections} />

@@ -137,6 +137,7 @@ function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onClos
   const runs = useRuns(projectId, shown);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
   const failed = entry.status === 'error' && detail === null ? entry.message : (item.error ?? actions.error ?? runs.error);
+  const milestoneLabel = place === undefined ? undefined : crumbsOf(place)[0];
   return (
     <>
       <SliceHeader title={item.value?.title} shown={shown} place={place} failed={failed} actions={actions} />
@@ -145,7 +146,8 @@ function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onClos
         {shown !== null ? (
           <>
             <HoldCard {...shown} actions={actions} />
-            <SliceTabs projectId={projectId} {...shown} plan={planOf(item)} runs={runs.runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} />
+            <SliceTabs projectId={projectId} {...shown} plan={planOf(item)} runs={runs.runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail}
+              place={place} milestoneLabel={milestoneLabel} />
           </>
         ) : entry.status !== 'error' && <p className="text-muted-foreground">Loading the slice…</p>}
       </div>
