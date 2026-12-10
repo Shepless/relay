@@ -2,7 +2,7 @@
 import type { HoldCode, MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeAll, expect, test } from 'vitest';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { workHref } from '../layouts/nav';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
@@ -58,6 +58,7 @@ afterEach(() => {
   document.body.innerHTML = '';
   window.location.hash = '';
   delete (Element.prototype as Partial<Element>).scrollIntoView;
+  vi.unstubAllGlobals();
 });
 
 /** Follows a link the way the browser does: the hash changes, then `hashchange` fires. */
@@ -414,6 +415,57 @@ test('at 390px the header is the tabs and one Filter button, and the Roadmap is 
     expect(dialog()?.textContent).toContain('The roadmap has no milestones yet.');
     expect(dialog()?.querySelector('ul[aria-label="Active milestones"]')).toBeNull();
     press(dialog() as Element, 'Escape');
+  } finally {
+    delete (window as Partial<Window>).matchMedia;
+  }
+});
+
+/** The records folder as `/api/file` serves it: one design and one report listed, the report readable in the viewer. */
+function stubRecords() {
+  const listing = (name: string) => ({ ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), json: () => Promise.resolve({ entries: [{ name, isDir: false, mtimeMs: 1 }] }) });
+  const routes: Record<string, () => object> = {
+    '/api/file/p1@records/designs/': () => listing('milestone-chips.html'),
+    '/api/file/p1@records/reports/': () => listing('architect.md'),
+    '/api/file/p1@records/reports/architect.md': () => ({
+      ok: true, status: 200, headers: new Headers({ 'content-type': 'text/markdown; charset=utf-8', 'content-length': '16' }), text: () => Promise.resolve('# Architect plan'),
+    }),
+  };
+  vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(routes[url]?.() ?? { ok: false, status: 404, headers: new Headers() })));
+}
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone header shows its attached records as chips: open one, attach another with a note, detach', async (_where, phone) => {
+  stubRecords();
+  if (phone) window.matchMedia = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+  try {
+    const screen = await render();
+    expect(document.querySelector('[data-attachment]')).toBeNull();
+    await screen.show('plan', { milestones: [{ ...PLAN.milestones[0], attachments: [{ path: 'reports/architect.md', kind: 'report', note: '§2' }] }, PLAN.milestones[1]] });
+    const chips = () => Array.from(document.querySelectorAll('[data-attachment]'), (each) => each.textContent);
+    expect(chips()).toEqual(['Architect§2']);
+    // the chips sit with the milestone, above its slices
+    const chip = document.querySelector('[data-attachment]') as HTMLElement;
+    expect(chip.compareDocumentPosition(card(READY)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await act(async () => button('Architect§2').click()); // the viewer reads the file as it opens
+    await settle();
+    expect(dialog()?.querySelector('h1')?.textContent).toBe('Architect plan');
+    press(dialog() as Element, 'Escape');
+    expect(dialog()).toBeNull();
+
+    await click(button('Attach'));
+    await settle();
+    await click(dialog()?.querySelector('ul[aria-label="Saved records"] button:not([disabled])') as HTMLElement); // the design; the report is already attached
+    await type(byLabel<HTMLInputElement>('Note'), 'Concept 3C');
+    await click(button('Attach', dialog() as HTMLElement));
+    expect(screen.calls('roadmap.attach')).toEqual([{ target: 'milestone', milestoneId: M1, path: 'designs/milestone-chips.html', note: 'Concept 3C' }]);
+    await screen.answer('roadmap.attach', { ok: true });
+    expect(dialog()).toBeNull();
+
+    await click(byLabel('Detach Architect'));
+    expect(screen.calls('roadmap.detach')).toEqual([{ target: 'milestone', milestoneId: M1, path: 'reports/architect.md' }]);
+    await screen.fail('roadmap.detach', 'the milestone changed');
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("Couldn't detach Architect: the milestone changed");
   } finally {
     delete (window as Partial<Window>).matchMedia;
   }

@@ -9,7 +9,7 @@ import { SliceStatusBadge } from '../ui/status-badge';
 import { SliceStatusDot } from '../ui/status-dot';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { WorkTypeBadge } from '../ui/work-type-badge';
-import { ArchivedMilestones, HIGHLIGHT, MilestoneMenu, MilestoneProgress, type ArchivedPlan, type MilestoneArchive } from './MilestoneParts';
+import { ArchivedMilestones, HIGHLIGHT, MilestoneAttachments, MilestoneMenu, MilestoneProgress, type ArchivedPlan, type MilestoneArchive } from './MilestoneParts';
 import { PhoneRoadmap } from './PhoneRoadmap';
 import { RoadmapGraph } from './RoadmapGraph';
 import { CueText, PILL, cueOf, isReady, openDepsOf, type Entry, type Milestone, type Plan, type PlanIndex } from './WorkBoard';
@@ -103,7 +103,7 @@ export function WorkRoadmap(props: WorkRoadmapProps) {
     return (
       <div ref={shell} className="min-w-0">
         <PhoneRoadmap
-          milestones={plan.milestones} milestone={milestone} onChoose={setChosen} index={index} filter={filter} onFilter={onFilter}
+          projectId={props.projectId} milestones={plan.milestones} milestone={milestone} onChoose={setChosen} index={index} filter={filter} onFilter={onFilter}
           archived={archived} archiveBusy={changes.busy} onArchive={changes.archive} onUnarchive={changes.unarchive} onOpen={onOpen} highlighted={highlightSliceIds}
         />
       </div>
@@ -160,6 +160,7 @@ function DesktopRoadmap({ projectId, plan, index, onOpen, highlightSliceIds, hig
             <MilestoneMenu milestone={milestone} onArchive={onArchive} />
           </div>
           {milestone.purpose !== '' && <p title={milestone.purpose} className="truncate text-[13px] text-muted-foreground">{milestone.purpose}</p>}
+          <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
           <div className="flex flex-wrap items-center gap-2">
             <MilestoneProgress milestone={milestone} />
             <span className="flex-1" />

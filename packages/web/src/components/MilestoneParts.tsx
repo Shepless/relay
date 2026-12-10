@@ -8,6 +8,7 @@ import { Modal } from '../ui/modal';
 import { Progress } from '../ui/progress';
 import { SliceStatusDot } from '../ui/status-dot';
 import { Toast } from '../ui/toast';
+import { AttachmentChips } from './RecordAttachments';
 import { ago, statusOf, type Milestone, type Plan } from './WorkBoard';
 import { messageOf } from './release-parts';
 
@@ -21,6 +22,20 @@ import { messageOf } from './release-parts';
 export const HIGHLIGHT = 'border-primary/50 bg-primary/8 ring-1 ring-primary/30';
 
 const name = (milestone: Milestone) => (milestone.code === null ? milestone.title : `${milestone.code} · ${milestone.title}`);
+
+/** The records attached to a milestone as calm header chips (each reaches all its slices), with the reason a failed detach or open gives. */
+export function MilestoneAttachments({ projectId, milestone }: { readonly projectId: string; readonly milestone: Milestone }) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <AttachmentChips
+        variant="header" projectId={projectId} target={{ target: 'milestone', milestoneId: milestone.milestoneId }} attachments={milestone.attachments ?? []}
+        targetLabel={name(milestone)} onError={setError}
+      />
+      {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    </div>
+  );
+}
 
 /** Merged of all, as a bar and words; with `dots`, a dot per slice in roadmap order. */
 export function MilestoneProgress({ milestone, dots = false }: { readonly milestone: Milestone; readonly dots?: boolean }) {

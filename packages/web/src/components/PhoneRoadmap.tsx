@@ -7,7 +7,7 @@ import { cn } from '../ui/cn';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet';
 import { SliceStatusDot } from '../ui/status-dot';
 import { WorkTypeIcon } from '../ui/work-type-badge';
-import { ArchivedMilestones, HIGHLIGHT, MilestoneMenu, MilestoneProgress, type ArchivedPlan } from './MilestoneParts';
+import { ArchivedMilestones, HIGHLIGHT, MilestoneAttachments, MilestoneMenu, MilestoneProgress, type ArchivedPlan } from './MilestoneParts';
 import { cueOf, type Entry, type Milestone, type PlanIndex } from './WorkBoard';
 import { SCOPES, cleared, matches, narrows, type WorkFilter } from './WorkFilters';
 
@@ -17,6 +17,7 @@ import { SCOPES, cleared, matches, narrows, type WorkFilter } from './WorkFilter
  */
 
 interface PhoneRoadmapProps {
+  readonly projectId: string;
   readonly milestones: readonly Milestone[];
   /** The milestone shown; none while the live roadmap has none. */
   readonly milestone: Milestone | undefined;
@@ -32,7 +33,7 @@ interface PhoneRoadmapProps {
   readonly highlighted: ReadonlySet<SliceId>;
 }
 
-export function PhoneRoadmap({ milestones, milestone, onChoose, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, onOpen, highlighted }: PhoneRoadmapProps) {
+export function PhoneRoadmap({ projectId, milestones, milestone, onChoose, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, onOpen, highlighted }: PhoneRoadmapProps) {
   const [picking, setPicking] = useState(false);
   const showingArchived = filter.scope === 'archived';
   const label = showingArchived ? 'Archived milestones' : milestone === undefined ? 'No milestones yet' : milestone.code === null ? milestone.title : `${milestone.code} · ${milestone.title}`;
@@ -86,6 +87,7 @@ export function PhoneRoadmap({ milestones, milestone, onChoose, index, filter, o
         </Sheet>
         {!showingArchived && milestone !== undefined && <MilestoneMenu milestone={milestone} onArchive={onArchive} />}
       </div>
+      {!showingArchived && milestone !== undefined && <MilestoneAttachments key={`attachments-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} />}
       {showingArchived ? <ArchivedMilestones archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} />
         : milestone === undefined ? <p className="text-[13px] text-muted-foreground">The roadmap has no milestones yet.</p>
           : <PhoneRows key={milestone.milestoneId} milestone={milestone} index={index} filter={filter} onFilter={onFilter} onOpen={onOpen} highlighted={highlighted} />}
