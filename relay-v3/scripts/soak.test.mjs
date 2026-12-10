@@ -15,7 +15,7 @@ test('projects killed mid-build, mid-merge and mid-release restart with every sl
   assert.deepEqual(report.projects.map((project) => [project.crash, project.reached, project.interrupted > 0]), [
     ['build', true, true], ['merge', true, true], ['release', true, true],
   ]);
-  assert.deepEqual(report.kinds, ['feature', 'bugfix', 'docs', 'revert', 'spike']);
+  assert.deepEqual(report.kinds, ['feature', 'bugfix', 'docs', 'revert']);
   assert.ok(report.projects.every((project) => project.spilled > 0 && project.integrity === 'ok' && project.fkRows === 0));
   assert.ok(report.lagP99Ms > 0 && report.lagP99Ms < 25, `lag p99 ${report.lagP99Ms} ms`);
 });

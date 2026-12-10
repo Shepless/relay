@@ -31,6 +31,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 10, name: 'consolidated_tool_names' },
     { version: 11, name: 'drop_agent_knowledge_packs' },
     { version: 12, name: 'workflow_step_playbooks' },
+    { version: 13, name: 'trim_builtin_workflows' },
   ]);
   // a fresh host seeds the built-ins with no retired read_only column
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -244,5 +245,49 @@ test('012 adds nullable brief and output to workflow steps, giving only the buil
     { workflow_id: 'w-spike', step_name: 'report', brief: null, output: 'report' },
     { workflow_id: 'w-ui', step_name: 'design', brief: null, output: 'design' },
   ]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('013 deletes the untouched spike and security_audit built-ins with their models, and unlocks every customized or overridden one', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 12));
+  db.exec(`INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p1', 'P', '/p', 0, 1, 'P', 1)`);
+  db.exec(`INSERT INTO workflows (id, project_id, slug, title, kind, uses_worktree, built_in, updated_at) VALUES
+    ('w-spike', NULL, 'spike', 'Spike', 'thinking', 1, 1, 1), ('w-audit', NULL, 'security_audit', 'Security Audit', 'thinking', 0, 1, 1),
+    ('w-research', NULL, 'research', 'Research', 'thinking', 0, 1, 1), ('w-mine', NULL, 'notes', 'Notes', 'thinking', 0, 0, 1)`);
+  db.exec(`INSERT INTO workflow_steps (workflow_id, position, step_name, step_type, role, max_retries, timeout_ms, idle_timeout_ms, output) VALUES
+    ('w-spike', 0, 'work', 'agent', 'researcher', 1, 5400000, 900000, 'code'), ('w-spike', 1, 'report', 'agent', 'researcher', 1, 1800000, 600000, 'report'),
+    ('w-audit', 0, 'audit', 'agent', 'security', 1, 2700000, 600000, 'report'),
+    ('w-research', 0, 'investigate', 'agent', 'researcher', 1, 1800000, 600000, 'report'), ('w-mine', 0, 'notes', 'agent', 'researcher', 1, 1, 1, NULL)`);
+  db.exec(`INSERT INTO workflow_step_models (step_id, position, runner, model)
+    SELECT id, 0, 'claude', 'opus' FROM workflow_steps`); // auto-seeded models do not make a workflow "customized"
+  const survivors = (): unknown[] => db.prepare('SELECT slug, built_in FROM workflows ORDER BY slug, project_id').all();
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 13))).toBe(1);
+  expect(survivors()).toEqual([{ slug: 'notes', built_in: 0 }, { slug: 'research', built_in: 1 }]);
+  expect(db.prepare('SELECT COUNT(*) AS n FROM workflow_steps WHERE workflow_id IN (SELECT id FROM workflows)').get()).toEqual({ n: 2 });
+  expect(db.prepare('SELECT COUNT(*) AS n FROM workflow_step_models').get()).toEqual({ n: 2 });
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test.each([
+  ['a project override', "INSERT INTO workflows (id, project_id, slug, title, kind, built_in, updated_at) VALUES ('w-over', 'p1', 'spike', 'Spike', 'thinking', 0, 1)", ''],
+  ['an edited step brief', '', "UPDATE workflow_steps SET brief = 'Be brief.' WHERE step_name = 'report'"],
+  ['an edited step role', '', "UPDATE workflow_steps SET role = 'coder' WHERE step_name = 'work'"],
+  ['an edited step output', '', "UPDATE workflow_steps SET output = 'report' WHERE step_name = 'work'"],
+  ['a disabled step', '', "UPDATE workflow_steps SET enabled = 0 WHERE step_name = 'work'"],
+  ['an added step', '', "INSERT INTO workflow_steps (workflow_id, position, step_name, step_type, role, timeout_ms) VALUES ('w-spike', 2, 'extra', 'agent', 'coder', 1)"],
+])('013 keeps a spike with %s, unlocked', (_name, setupOverride, editStep) => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 12));
+  db.exec(`INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p1', 'P', '/p', 0, 1, 'P', 1)`);
+  db.exec(`INSERT INTO workflows (id, slug, title, kind, uses_worktree, built_in, updated_at) VALUES ('w-spike', 'spike', 'Spike', 'thinking', 1, 1, 1)`);
+  db.exec(`INSERT INTO workflow_steps (workflow_id, position, step_name, step_type, role, max_retries, timeout_ms, idle_timeout_ms, output) VALUES
+    ('w-spike', 0, 'work', 'agent', 'researcher', 1, 5400000, 900000, 'code'), ('w-spike', 1, 'report', 'agent', 'researcher', 1, 1800000, 600000, 'report')`);
+  if (setupOverride !== '') db.exec(setupOverride);
+  if (editStep !== '') db.exec(editStep);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 13))).toBe(1);
+  expect(db.prepare("SELECT id, built_in FROM workflows WHERE slug = 'spike' ORDER BY id").all()).toEqual(
+    setupOverride === '' ? [{ id: 'w-spike', built_in: 0 }] : [{ id: 'w-over', built_in: 0 }, { id: 'w-spike', built_in: 0 }],
+  );
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

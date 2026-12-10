@@ -7,7 +7,7 @@
  *
  * Bundles the real engine and storage code (the `WorkflowRunner`, `ReleaseRunner`, ModelRouter, migrations and the
  * updater's backup) with esbuild, then drives every project in its own engine process: one milestone per round with a
- * slice of each of the 5 slice kinds, all running at once, every model step routed with its first subscription at the
+ * slice of each of the 4 slice kinds, all running at once, every model step routed with its first subscription at the
  * 80% spill watermark, and the milestone released through its gate. Each project's first process is SIGKILLed
  * mid-build, mid-merge or mid-release (in turn); a second process restarts it as the engine does
  * (`reconcileAfterRestart`) and finishes the work. The soak then checks every database (`integrity_check`,
@@ -189,7 +189,7 @@ async function finishSlice(kit, conn, runner, turns, sliceId, slug) {
 async function finishRelease(kit, conn, releases, round) {
   const store = new kit.ReleaseStore(conn);
   const milestone = milestoneOf(round);
-  const releaseId = conn.transaction(() => store.sync(sliceOf(round, 'spike'), 'git-tag', Date.now())) ?? store.openFor(milestone);
+  const releaseId = conn.transaction(() => store.sync(sliceOf(round, kit.SLICE_KINDS.at(-1)), 'git-tag', Date.now())) ?? store.openFor(milestone);
   if (releaseId === null) return;
   releases.start(releaseId, flowOf(kit, 'release'));
   for (let turn = 0; turn < TURN_LIMIT; turn += 1) {

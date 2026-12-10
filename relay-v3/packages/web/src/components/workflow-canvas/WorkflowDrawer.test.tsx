@@ -167,7 +167,7 @@ test('an agent shows only its role and summary, choosing from the built-in roles
   expect(sheet()?.textContent).toContain('Runs as Coder, trying its 3 models in order.');
   expect(groups()).toEqual([]);
   expect(sheet()?.querySelectorAll('button')).toHaveLength(2); // the role Select and Close
-  expect(openSelect('Role').map((option) => option.textContent)).toEqual(['Coder', 'Reviewer', 'Knowledge', 'Researcher', 'Architect', 'Ui designer', 'Security', 'Writer']);
+  expect(openSelect('Role').map((option) => option.textContent)).toEqual(['Coder', 'Reviewer', 'Knowledge', 'Researcher', 'Architect', 'Ui designer', 'Writer']);
   const listed = agentRoles([{ role: 'reviewer', name: 'Rita' }, { role: 'scribe', name: 'Scribe' }]); // an agent's name labels its role
   expect([listed[1], listed.at(-1)]).toEqual([{ id: 'reviewer', label: 'Rita' }, { id: 'scribe', label: 'Scribe' }]);
 });

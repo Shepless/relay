@@ -54,12 +54,12 @@ export type StepFailureKind = (typeof FAILURE_KINDS)[number];
 /** The failure kinds that are a runner aborting, not a verdict on the work. */
 export const RUNNER_ABORT_KINDS = ['no_verdict', 'runner_error'] as const satisfies readonly StepFailureKind[];
 
-/** Slice kinds, 1:1 with the built-in slice-capable workflow slugs (four delivery workflows and `spike`). */
-export const SLICE_KINDS = ['feature', 'bugfix', 'docs', 'revert', 'spike'] as const;
+/** Slice kinds, 1:1 with the built-in slice-capable workflow slugs (the four delivery workflows). */
+export const SLICE_KINDS = ['feature', 'bugfix', 'docs', 'revert'] as const;
 
 export const BUILT_IN_WORKFLOW_SLUGS = [
   'feature', 'bugfix', 'docs', 'revert',
-  'research', 'architecture', 'ui_design', 'security_audit', 'spike',
+  'research', 'architecture', 'ui_design',
   'release',
 ] as const;
 type BuiltInWorkflowSlug = (typeof BUILT_IN_WORKFLOW_SLUGS)[number];
@@ -150,7 +150,7 @@ const thinking = (slug: string, title: string, usesWorktree: boolean, steps: Wor
   ({ slug, title, kind: 'thinking', usesWorktree, onFailure: 'pause_owner', builtIn: true, steps });
 
 /**
- * The ten built-in workflows, seeded with no models: a step's models come from the owner, the v2 tiers or the
+ * The eight built-in workflows, seeded with no models: a step's models come from the owner, the v2 tiers or the
  * signed-in catalog, and a step with none pauses for the owner before dispatch. Optional steps ship disabled.
  */
 export const DEFAULT_WORKFLOW_TEMPLATES: Readonly<Record<BuiltInWorkflowSlug, Template>> = {
@@ -163,10 +163,6 @@ export const DEFAULT_WORKFLOW_TEMPLATES: Readonly<Record<BuiltInWorkflowSlug, Te
   research: thinking('research', 'Research', false, [modelStep('investigate', 'agent', 'researcher', true, 1, 30, 10, 'report')]),
   architecture: thinking('architecture', 'Architecture', false, [modelStep('design', 'agent', 'architect', true, 1, 45, 10, 'report')]),
   ui_design: thinking('ui_design', 'UI Design', false, [modelStep('design', 'agent', 'ui-designer', true, 1, 45, 10, 'design')]),
-  security_audit: thinking('security_audit', 'Security Audit', false, [modelStep('audit', 'agent', 'security', true, 1, 45, 10, 'report')]),
-  spike: thinking('spike', 'Spike', true, [
-    modelStep('work', 'agent', 'researcher', true, 1, 90, 15, 'code'), modelStep('report', 'agent', 'researcher', true, 1, 30, 10, 'report'),
-  ]),
   release: {
     slug: 'release', title: 'Release', kind: 'release', usesWorktree: false, onFailure: 'pause_owner', builtIn: true,
     steps: [

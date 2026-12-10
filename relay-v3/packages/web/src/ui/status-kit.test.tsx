@@ -66,8 +66,8 @@ test('a badge can lead with its dot and take the pill shape; a milestone reads i
 
 test('a workflow reads by its slug when built in, by its title and kind when custom, each type with its own icon', () => {
   const read = (type: Parameters<typeof workTypeOf>[0]) => { const { word, tone, icon } = workTypeOf(type); return `${word}:${tone}:${icon.displayName}`; };
-  expect(['feature', 'bugfix', 'docs', 'spike', 'revert', 'release', 'research'].map((slug) => read({ slug }))).toEqual([
-    'Feature:feature:Sparkles', 'Bug fix:bugfix:Bug', 'Docs:docs:BookOpen', 'Spike:spike:FlaskConical', 'Revert:revert:Undo2',
+  expect(['feature', 'bugfix', 'docs', 'revert', 'release', 'research'].map((slug) => read({ slug }))).toEqual([
+    'Feature:feature:Sparkles', 'Bug fix:bugfix:Bug', 'Docs:docs:BookOpen', 'Revert:revert:Undo2',
     'Release:release:Rocket', 'Research:spike:FlaskConical',
   ]);
   expect([

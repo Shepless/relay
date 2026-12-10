@@ -1,4 +1,4 @@
-// v2's three model tiers (`modelTiers.fast|standard|deep` and their efforts) translated into the models of v3's ten
+// v2's three model tiers (`modelTiers.fast|standard|deep` and their efforts) translated into the models of v3's eight
 // built-in workflows, per Section 3.1–3.2 of the unified-workflows spec. Deterministic: same settings, same slots.
 import { DEFAULT_WORKFLOW_TEMPLATES, EFFORTS, withoutRepeatedSlots, type StepSlotConfig, type WorkflowDefinition } from '@relay-v3/contract';
 import type { MigrationReport } from './report';
@@ -18,8 +18,6 @@ const STEP_TIERS: Readonly<Record<BuiltInSlug, Readonly<Record<string, readonly 
   research: { investigate: ['standard', 'fast'] },
   architecture: { design: ['deep', 'standard'] },
   ui_design: { design: ['standard', 'deep'] },
-  security_audit: { audit: ['deep', 'standard'] },
-  spike: { work: ['deep', 'standard'], report: ['standard', 'fast'] },
   release: { release_notes: ['fast', 'standard'] },
 };
 

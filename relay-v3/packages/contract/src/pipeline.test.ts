@@ -3,6 +3,7 @@ import {
   BUILT_IN_WORKFLOW_SLUGS,
   DEFAULT_WORKFLOW_TEMPLATES,
   REVIEW_VERDICTS,
+  SLICE_KINDS,
   type ReviewVerdict,
   withoutRepeatedSlots,
   workflowMerges,
@@ -15,7 +16,9 @@ const { feature, research, release } = DEFAULT_WORKFLOW_TEMPLATES;
 const step = (workflow: WorkflowDefinition, name: string): WorkflowStep => workflow.steps.find((s) => s.step_name === name)!;
 const without = (workflow: WorkflowDefinition, name: string): WorkflowStep[] => workflow.steps.filter((s) => s.step_name !== name);
 
-test('all ten built-in workflows validate, and only the delivery ones merge', () => {
+test('all eight built-in workflows validate, and only the delivery ones merge', () => {
+  expect([...BUILT_IN_WORKFLOW_SLUGS]).toEqual(['feature', 'bugfix', 'docs', 'revert', 'research', 'architecture', 'ui_design', 'release']);
+  expect([...SLICE_KINDS]).toEqual(['feature', 'bugfix', 'docs', 'revert']);
   expect(Object.keys(DEFAULT_WORKFLOW_TEMPLATES)).toEqual([...BUILT_IN_WORKFLOW_SLUGS]);
   for (const slug of BUILT_IN_WORKFLOW_SLUGS) {
     const workflow = DEFAULT_WORKFLOW_TEMPLATES[slug];

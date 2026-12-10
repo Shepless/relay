@@ -145,13 +145,12 @@ describe('workflow shapes', () => {
 });
 
 describe('live model steps', () => {
-  test('a spike runs in its isolated worktree when usesWorktree is set, and in the project repo otherwise', async () => {
+  test('a thinking workflow runs in its isolated worktree when usesWorktree is set, and in the project repo otherwise', async () => {
     const conn = testProject();
     const clock = testClock();
     const cwds: string[] = [];
     const agent = (name: string, role: string) => ({ name, role, instructions: '', tools: [] as never[], custom: false });
-    // Spike works in a worktree; its report step is handed to the Coder here.
-    const flow = workflow('spike', {}, { report: { role: 'coder' } });
+    const flow = workflow('research', { usesWorktree: true });
     const worktrees = { project: { repoDir: '/repo' }, buildFor: () => ({ path: '/wt' }) } as unknown as Worktrees;
     const live = liveSteps(conn, clock, worktrees, flow, { agents: [agent('Researcher', 'researcher'), agent('Coder', 'coder')], onPrompt: (cwd) => cwds.push(cwd) });
     const runner = testRunner(conn, live.steps, clock);
@@ -159,18 +158,18 @@ describe('live model steps', () => {
     runner.start('s1', flow);
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
-    expect(cwds).toEqual(['/wt', '/wt']);
+    expect(cwds).toEqual(['/wt']);
 
     // the same thinking run with no isolated worktree runs in the project repository itself
     cwds.length = 0;
-    const inPlace = workflow('spike', { usesWorktree: false }, { report: { role: 'coder' } });
+    const inPlace = workflow('research', { usesWorktree: false });
     const looking = liveSteps(conn, clock, worktrees, inPlace, { agents: [agent('Researcher', 'researcher'), agent('Coder', 'coder')], onPrompt: (cwd) => cwds.push(cwd) });
     const lookingRunner = testRunner(conn, looking.steps, clock);
     addSlice(conn, 's2');
     lookingRunner.start('s2', inPlace);
 
     expect(await drive(lookingRunner, clock, 's2')).toEqual({ status: 'done' });
-    expect(cwds).toEqual(['/repo', '/repo']);
+    expect(cwds).toEqual(['/repo']);
   });
 });
 

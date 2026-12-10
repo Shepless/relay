@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { DEFAULT_WORKFLOW_TEMPLATES, type WorkflowDefinition } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
@@ -177,8 +177,12 @@ test('a step dropped on the canvas is inserted where it lands, and a card the wo
 });
 
 test('step cards wear calm outline output pills and a brief cue; only a playbook\'s links hand an output on', () => {
-  const spike = DEFAULT_WORKFLOW_TEMPLATES.spike; // work (code) → report (report)
-  renderCanvas({ ...spike, steps: spike.steps.map((step) => (step.step_name === 'work' ? { ...step, brief: 'Prototype the drawer.\nKeep it small.' } : step)) });
+  const [investigate] = DEFAULT_WORKFLOW_TEMPLATES.research.steps as [WorkflowStep];
+  // work (code, with a brief) → report (report)
+  renderCanvas({
+    ...DEFAULT_WORKFLOW_TEMPLATES.research,
+    steps: [{ ...investigate, step_name: 'work', output: 'code', brief: 'Prototype the drawer.\nKeep it small.' }, { ...investigate, step_name: 'report' }],
+  });
   const card = (title: string) => button(`Step ${title}`);
   const pills = all('[data-output]');
   expect(pills.map((pill) => [pill.dataset.output, pill.textContent])).toEqual([['code', 'Code'], ['report', 'Report']]);

@@ -46,7 +46,7 @@ interface WorkType {
 }
 
 /**
- * A workflow's word, tone and icon: the built-ins by slug, the other built-in templates (spike and the thinking ones)
+ * A workflow's word, tone and icon: the built-ins by slug, the other built-in templates (the thinking ones)
  * by their title and kind, a custom one by its title and kind under the one custom icon, an unknown one plainly.
  */
 export function workTypeOf({ slug, kind, title }: WorkType): { readonly word: string; readonly tone: WorkTone; readonly icon: LucideIcon } {

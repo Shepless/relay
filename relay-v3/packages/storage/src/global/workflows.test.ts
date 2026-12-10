@@ -22,7 +22,7 @@ function seededHost() {
   const clock = { now: 1_000 };
   const store = storeAt(db, clock);
   for (const id of ['p1', 'p2', 'p3']) store.projects.add({ id, name: id, path: `/w/${id}`, position: 1 });
-  expect(store.workflows.seedDefaults()).toBe(10);
+  expect(store.workflows.seedDefaults()).toBe(8);
   return { db, clock, store };
 }
 
@@ -61,7 +61,7 @@ test('the built-in workflows seed once, and a project override replaces the host
 
   // An invalid workflow is refused before anything is written.
   expect(() => store.workflows.save({ ...DEFAULT_WORKFLOW_TEMPLATES.feature, onFailure: 'repair_only', steps: [] })).toThrow(/needs an enabled repair step/);
-  expect(store.workflows.list()).toHaveLength(10);
+  expect(store.workflows.list()).toHaveLength(8);
 });
 
 test('a model step\'s brief and output round-trip, and a save without them clears them', () => {

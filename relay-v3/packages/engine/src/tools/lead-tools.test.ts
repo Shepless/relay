@@ -244,7 +244,7 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   expect(agents).toEqual({ agents: [{ name: 'Lead', role: 'lead', custom: false }] });
   expect(allowed).toEqual(allowed.map(() => 'yes'));
   expect(otherPermissions).toEqual(PERMISSION_CALLS.map(() => 'yes'));
-  expect(badKind).toEqual({ ok: false, error: expect.stringContaining('\n- kind: expected one of feature, bugfix, docs, revert, spike, got "hotfix"\n') });
+  expect(badKind).toEqual({ ok: false, error: expect.stringContaining('\n- kind: expected one of feature, bugfix, docs, revert, got "hotfix"\n') });
   expect(single).toEqual({ ok: true, value: expect.objectContaining({ asked: 1 }) });
   // Default-deny still holds for everyone else: a worker gets no chat-only tools.
   const tools = engine.tools();
