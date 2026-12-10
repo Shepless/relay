@@ -175,7 +175,10 @@ async function bearerToken(get: Fetch, url: string, params: Readonly<Record<stri
   const scope = params['scope'] ?? scopeHint;
   if (scope !== '') realm.searchParams.set('scope', scope);
   const answer = await send(get, realm.href, { method: 'GET', accept: 'application/json' }, auth === undefined ? undefined : `Basic ${basic(auth)}`);
-  if (!answer.ok) throw new TokenRefused(answer.status);
+  if (!answer.ok) {
+    await answer.body?.cancel();
+    throw new TokenRefused(answer.status);
+  }
   const { token, access_token: accessToken } = (await boundedJson(answer)) as { token?: unknown; access_token?: unknown };
   const found = [token, accessToken].find((value): value is string => typeof value === 'string' && value !== '');
   if (found === undefined) throw new Error('registry token service answered no token');

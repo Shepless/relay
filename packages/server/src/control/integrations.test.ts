@@ -53,6 +53,10 @@ test('only a test of a stored connection as stored records its outcome; clearing
   // an unsaved override says nothing about what is saved
   expect(await integrations.test({ id: 'conn-1', secret: 'wrong-token' })).toMatchObject({ ok: false, status: 401 });
   expect(store.integrations.get('conn-1')?.status).toBe('connected');
+  // the stored secret is never sent to another host, nor downgraded to plain HTTP
+  await expect(integrations.test({ id: 'conn-1', config: { registry: 'evil.io', username: 'me' } })).rejects.toThrow('Enter the access token to test evil.io');
+  integrations.add({ integrationKey: 'docker-registry', label: 'GHCR', config: { registry: 'ghcr.io', username: 'me' }, secret: SECRET });
+  await expect(integrations.test({ id: 'conn-2', config: { registry: 'ghcr.io', username: 'me', scheme: 'http' } })).rejects.toThrow('Enter the access token');
 
   integrations.edit({ id: 'conn-1', secret: null });
   expect(store.integrations.get('conn-1')).toMatchObject({ hasSecret: false, secretHint: null });

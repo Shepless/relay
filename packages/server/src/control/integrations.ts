@@ -123,7 +123,7 @@ export class IntegrationsService {
     const row = input.id === undefined ? undefined : this.secretRow(input.id);
     if (row === undefined && input.config === undefined) throw new CodedError('invalid', 'Test a saved connection by id, or give a config to test');
     const config = registryConfig(input.config ?? row!.config);
-    const secret = this.secretToTest(input, row);
+    const secret = this.secretToTest(input, row, config);
     if (secret === null) return { ok: false, status: null, message: UNREADABLE, testedAt: this.now() };
     const auth = secret === undefined ? undefined : { username: config.username, password: secret };
     const result = await testRegistryConnection(this.get, config.registry, auth, input.image, config.scheme);
@@ -133,10 +133,19 @@ export class IntegrationsService {
     return { ...result, testedAt: this.now() };
   }
 
-  /** The secret a test signs in with: the one given, else the stored one; undefined for none, null when unreadable. */
-  private secretToTest(input: TestInput, row: SecretRow | undefined): string | null | undefined {
+  /**
+   * The secret a test signs in with: the one given, else the stored one; undefined for none, null when unreadable. A
+   * stored secret is only sent to the exact endpoint (host and scheme) it was saved for, so an unsaved config can never
+   * redirect it to another registry or downgrade it to plain HTTP.
+   */
+  private secretToTest(input: TestInput, row: SecretRow | undefined, config: RegistryConfig): string | null | undefined {
     if (input.secret !== undefined) return secretOf(input.secret);
-    return row?.secretBlob ? this.open(row, row.secretBlob) : undefined;
+    if (!row?.secretBlob) return undefined;
+    const saved = registryConfig(row.config);
+    if (registryEndpoint(saved.registry, saved.scheme).apiBase !== registryEndpoint(config.registry, config.scheme).apiBase) {
+      throw new CodedError('invalid', `Enter the access token to test ${config.registry}: the saved one is only sent to ${saved.registry}`);
+    }
+    return this.open(row, row.secretBlob);
   }
 
   /**
