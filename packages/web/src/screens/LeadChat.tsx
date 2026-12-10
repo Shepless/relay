@@ -1,4 +1,4 @@
-import type { AbTestCard, AbTestTrial, RunId, SessionId, SliceId, Workflow } from '@relay-v3/contract';
+import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
@@ -602,7 +602,7 @@ function useSliceOpener(projectId: string) {
 function useArtifactActions(socket: RelaySocket, projectId: string): ArtifactActions {
   return useMemo<ArtifactActions>(
     () => ({
-      recordUrl: (path) => `/api/file/${encodeURIComponent(projectId)}@records/${path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`,
+      recordUrl: (path) => recordUrlOf(projectId, path),
       resolveProposal: (id, accept) => socket.call('knowledge.resolveProposal', { id, accept }, projectId),
     }),
     [socket, projectId],

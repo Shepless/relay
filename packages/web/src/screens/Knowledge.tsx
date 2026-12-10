@@ -1,9 +1,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { FileText, Globe, Image } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChatMarkdown } from '../components/ChatMarkdown';
-import { useFileMeta } from '../components/FileCard';
-import { FileViewerModal } from '../components/FileViewerModal';
+import { listRecords, OpenedRecord, RECORD_KIND_STYLE, type RecordFile } from '../components/records';
 import { useTransport } from '../transport/react';
 import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -240,41 +238,6 @@ function Proposals({ proposals, busy, error, onResolve }: { readonly proposals: 
   );
 }
 
-type RecordKind = 'report' | 'design' | 'screenshot';
-
-/** A file in the records folder: `reports/<name>`, `designs/<name>` or `qa/<name>` (a Visual QA screenshot). */
-interface RecordFile {
-  readonly path: string;
-  readonly url: string;
-  readonly kind: RecordKind;
-  readonly mtimeMs: number;
-}
-
-const RECORD_FOLDERS = ['reports', 'designs', 'qa'] as const;
-const FOLDER_KIND: Readonly<Record<(typeof RECORD_FOLDERS)[number], RecordKind>> = { reports: 'report', designs: 'design', qa: 'screenshot' };
-const KIND_STYLE: Readonly<Record<RecordKind, { readonly icon: ReactNode; readonly label: string }>> = {
-  report: { icon: <FileText className="size-4 shrink-0" />, label: 'Report' },
-  design: { icon: <Globe className="size-4 shrink-0" />, label: 'Design' },
-  screenshot: { icon: <Image className="size-4 shrink-0" />, label: 'Screenshot' },
-};
-type Listed = { readonly entries: readonly { readonly name: string; readonly isDir: boolean; readonly mtimeMs: number }[] };
-
-/** One records folder's files; a folder nothing was kept in yet does not exist, and reads as empty. */
-async function listFolder(projectId: string, folder: (typeof RECORD_FOLDERS)[number]): Promise<RecordFile[]> {
-  const base = `/api/file/${encodeURIComponent(projectId)}@records/${folder}/`;
-  const response = await fetch(base);
-  if (response.status === 404) return [];
-  if (!response.ok) throw new Error(`The ${folder} could not be listed (${response.status}).`);
-  const { entries } = (await response.json()) as Listed;
-  return entries.filter((entry) => !entry.isDir).map((entry) => ({ path: `${folder}/${entry.name}`, url: `${base}${encodeURIComponent(entry.name)}`, kind: FOLDER_KIND[folder], mtimeMs: entry.mtimeMs }));
-}
-
-/** Reports, designs and screenshots together, newest first (by name between equals, so the order is the same on every read). */
-async function listRecords(projectId: string): Promise<RecordFile[]> {
-  const folders = await Promise.all(RECORD_FOLDERS.map((folder) => listFolder(projectId, folder)));
-  return folders.flat().sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path));
-}
-
 function Records({ projectId }: { readonly projectId: string }) {
   const [records] = useLoaded(useCallback(() => listRecords(projectId), [projectId]));
   /** The record last clicked, and which click it was: clicking it again reads its type again. */
@@ -298,12 +261,12 @@ function Records({ projectId }: { readonly projectId: string }) {
                 <li key={record.path}>
                   <Choice chosen={false} onClick={() => open(record)}>
                     <span className="flex min-w-0 items-center gap-2">
-                      {KIND_STYLE[record.kind].icon}
+                      {RECORD_KIND_STYLE[record.kind].icon}
                       <span className="min-w-0 truncate">{record.path.slice(record.path.indexOf('/') + 1)}</span>
                     </span>
                     <span className="flex shrink-0 items-center gap-2">
                       <span className="hidden text-xs text-muted-foreground sm:inline">{dateOf(record.mtimeMs)}</span>
-                      <Badge variant="secondary">{KIND_STYLE[record.kind].label}</Badge>
+                      <Badge variant="secondary">{RECORD_KIND_STYLE[record.kind].label}</Badge>
                     </span>
                   </Choice>
                 </li>
@@ -315,20 +278,4 @@ function Records({ projectId }: { readonly projectId: string }) {
       }
     </Loads>
   );
-}
-
-/**
- * The viewer for an opened record: its type read by one `HEAD`, so a report renders as Markdown and a design in the
- * sandboxed frame. A failed read is handed to `onFail` (shown above the list) and closes the viewer.
- */
-function OpenedRecord({ record, onClose, onFail }: { readonly record: RecordFile; readonly onClose: () => void; readonly onFail: (error: string) => void }) {
-  const state = useFileMeta(record.url);
-  const failure = state.status === 'failed' ? `${record.path}: ${state.error}` : null;
-  useEffect(() => {
-    if (failure === null) return;
-    onFail(failure);
-    onClose();
-  }, [failure, onFail, onClose]);
-  if (state.status !== 'ready') return null;
-  return <FileViewerModal open onOpenChange={(open) => !open && onClose()} path={record.path} url={record.url} meta={state.meta} line={null} />;
 }

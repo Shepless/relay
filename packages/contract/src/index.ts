@@ -21,4 +21,4 @@ export type { PreviewAdapter, PreviewAdapterKind, PreviewStart, PreviewTarget } 
 export { readPlan, validatePlan } from './plan-parser';
 export { COST_SOURCES, estimateCost, MODEL_PRICING, resolveModelRates, type CostSource, type StoredDispatchCostSource, type StoredTurnCostSource } from './pricing';
 export { CHART_TYPES, chartSpec, parseChartSpec, type ChartSpec } from './chart';
-export { ATTACHMENT_NOTE_MAX_CHARS, isRecordPath, recordKindOf, recordTitleOf, type RecordKind, type SliceAttachment } from './records';
+export { ATTACHMENT_NOTE_MAX_CHARS, isRecordPath, RECORD_FOLDER_KIND, RECORD_FOLDERS, recordKindOf, recordTitleOf, recordUrlOf, type RecordKind, type SliceAttachment } from './records';

@@ -18,6 +18,14 @@ const FOLDERS: Readonly<Record<string, readonly [kind: RecordKind, extension: st
   qa: ['screenshot', 'png'],
 };
 
+/** The folders records live in, directly under a project's `records/`. */
+export const RECORD_FOLDERS = ['reports', 'designs', 'qa'] as const;
+export const RECORD_FOLDER_KIND: Readonly<Record<(typeof RECORD_FOLDERS)[number], RecordKind>> = { reports: 'report', designs: 'design', qa: 'screenshot' };
+
+/** Where `/api/file` serves a record (or, with a bare folder name, lists that folder): `path` is relative to the project's `records/`. */
+export const recordUrlOf = (projectId: string, path: string): string =>
+  `/api/file/${encodeURIComponent(projectId)}@records/${path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`;
+
 /** The kind of record `path` names, or undefined when it names none (wrong folder or extension, nested, hidden, or climbing out). */
 export function recordKindOf(path: string): RecordKind | undefined {
   const match = RECORD_PATH.exec(path);

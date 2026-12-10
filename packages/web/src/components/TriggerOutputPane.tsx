@@ -1,4 +1,4 @@
-import type { RpcOutput, RunId } from '@relay-v3/contract';
+import { recordUrlOf, type RpcOutput, type RunId } from '@relay-v3/contract';
 import { Play } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTransport } from '../transport/react';
@@ -272,7 +272,7 @@ function RunOutput({ projectId, title, run }: { readonly projectId: string; read
   const [opened, setOpened] = useState<RunStep | null>(null);
   const running = run.state === 'running';
   const style = RUN_STYLE[run.state];
-  const recordUrl = useCallback((path: string) => `/api/file/${encodeURIComponent(projectId)}@records/${path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`, [projectId]);
+  const recordUrl = useCallback((path: string) => recordUrlOf(projectId, path), [projectId]);
   const stop = useCallback((runId: RunId) => socket.call('pipeline.stop', { target: 'run', runId }, projectId), [socket, projectId]);
   // the step shown follows the run as it is read again; a step that left it stays as opened
   const watched = useMemo(() => (opened === null ? null : stepAgentOf(title, run.steps.find((step) => step.name === opened.name && step.sessionId === opened.sessionId) ?? opened)), [opened, run, title]);
