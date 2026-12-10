@@ -2,7 +2,7 @@ import type { RecordKind, RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChatMarkdown } from '../components/ChatMarkdown';
 import { listRecords, OpenedRecord, RECORD_KIND_STYLE, type RecordFile } from '../components/records';
-import { Failure, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
+import { Failure, messageOf, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { Badge, type BadgeVariant } from '../ui/badge';
@@ -44,8 +44,6 @@ export function Documents({ projectId }: { readonly projectId: string }) {
 type Pack = RpcOutput<'knowledge.list'>['packs'][number];
 type Proposal = RpcOutput<'knowledge.proposals'>['proposals'][number];
 type Loaded<T> = { readonly status: 'loading' } | { readonly status: 'ready'; readonly value: T } | { readonly status: 'failed'; readonly error: string };
-
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
  * What `load` answers, read on mount and again by `reload`; a reload keeps the last answer shown until the new one.
@@ -110,6 +108,7 @@ function KnowledgePacks({ projectId }: { readonly projectId: string }) {
   const waiting = proposals.status === 'ready' ? proposals.value : [];
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {proposals.status === 'failed' && <Said alert>{`The proposals could not be read: ${proposals.error}`}</Said>}
       {(waiting.length > 0 || error !== null) && <Proposals proposals={waiting} busy={busy} error={error} onResolve={(id, accept) => void resolve(id, accept)} />}
       <Loads state={packs} what="packs">{(list) => <Packs projectId={projectId} packs={list} />}</Loads>
     </div>
@@ -265,7 +264,7 @@ function Files({ projectId }: { readonly projectId: string }) {
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2">
             <div className="flex flex-wrap items-center gap-2 px-1 pb-2">
-              <Input aria-label="Search files" type="search" placeholder="Search files by name" value={query} onChange={(event) => setQuery(event.currentTarget.value)} className="max-w-xs flex-1" />
+              <Input aria-label="Search files" type="search" placeholder="Search files by name" value={query} onChange={(event) => setQuery(event.currentTarget.value)} className="min-w-48 flex-1 sm:max-w-xs" />
               <ButtonGroup label="Kind" options={KIND_FILTERS} value={kind} onChange={setKind} className="[&>button]:cursor-pointer" />
             </div>
             {failed !== null && <Said alert>{failed}</Said>}
