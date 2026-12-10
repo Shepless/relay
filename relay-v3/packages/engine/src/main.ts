@@ -10,6 +10,7 @@ import { BtwRunner } from './acp/btw-runner';
 import { currentBranch } from './git/git';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
 import { promptAssembler } from './knowledge/deliver';
+import { AbTestRunner } from './pipeline/abtest-runner';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { PlaybookRunner } from './pipeline/playbook-runner';
@@ -97,12 +98,18 @@ const playbooks = new PlaybookRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases,
   onMail: (sessionId) => scheduler.notify(sessionId),
 });
+// A/B tests: a challenger replayed on completed slices in throwaway worktrees; `apply` saves the winner over the bridge.
+const abTests = new AbTestRunner({
+  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), assemble, leases,
+  onMail: (sessionId) => scheduler.notify(sessionId),
+});
 const pipeline = new PipelineCoordinator({
   conn, blobs, worktrees, snapshots: () => session.snapshots,
   onMail: (sessionId) => scheduler.notify(sessionId),
   // The watchdog kills a coordinated worker it reaped, as it does a pipeline step (called only once sweeping starts, after `lead` is made).
   abortDispatch: (dispatchId, reason) => lead.abortDispatch(dispatchId, reason),
   playbooks,
+  abTests,
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
     recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases, bridge,

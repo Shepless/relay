@@ -351,6 +351,9 @@ const PLAN: readonly Plan[] = [
       ...acts('save', { workflow: CUSTOM }, { workflow: CUSTOM, projectScoped: true }), { action: 'reset', slug: 'feature' },
       ...acts('remove', { slug: 'custom' }, { slug: 'custom', projectScoped: true }),
       { action: 'run', slug: 'research', objective: 'Why is the build slow?' }, { action: 'stop', runId: PLAYBOOK_RUN },
+      { action: 'abtest_candidates', slug: 'feature', stepName: 'build' },
+      ...acts('abtest_start', { slug: 'feature', stepName: 'review', challenger: SLOT, sliceIds: [S1] }, { slug: 'feature', stepName: 'build', challenger: { ...SLOT, effort: 'high', speed: 'fast' }, count: 2 }),
+      { action: 'abtest_status', runId: PLAYBOOK_RUN }, { action: 'abtest_apply', runId: PLAYBOOK_RUN, target: 'project' },
     ],
   },
   {

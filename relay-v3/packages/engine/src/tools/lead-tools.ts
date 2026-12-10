@@ -31,7 +31,7 @@ import type { ToolCaller, ToolHandler } from './server';
 import { TestsJobs } from './tests-jobs';
 
 /** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
-const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'release.decide',
+const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide',
   'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */

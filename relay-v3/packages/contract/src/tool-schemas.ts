@@ -4,6 +4,7 @@
  * actions takes the one it does as `action`, and every id as `<thing>Id`; pure reads are tools of their own, apart
  * from the tools that change things, so a runner may make read calls side by side.
  */
+import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 
@@ -410,6 +411,11 @@ const ACTION_SETS = {
     fields: {
       workflow, slug: text('The workflow.'), projectScoped: bool('This project\'s override, not the host\'s own workflow.'),
       objective: text('What the run works on: the question, task or topic each of its steps is given.'), runId,
+      stepName: choice(ABTEST_STEPS, 'The delivery step replayed: "build" rebuilds each slice from the commit it started at; "review" reviews what it landed.'),
+      challenger: { ...stepModel, description: 'The route replayed against the step\'s recorded one (the Control).' },
+      sliceIds: { ...texts('Completed slices to replay, from abtest_candidates (default: the latest).'), minItems: 1, maxItems: ABTEST_MAX_SLICES },
+      count: int('How many of the latest completed slices to replay when sliceIds names none (default 3).', 1, ABTEST_MAX_SLICES),
+      target: choice(ABTEST_APPLY_TARGETS, '"project": the challenger first in this project\'s step; "global": first in the host\'s; "keep": keep the Control.'),
     },
     actions: {
       save: { does: 'Add a workflow, or change one, given whole.', needs: ['workflow'], takes: ['projectScoped'] },
@@ -419,7 +425,15 @@ const ACTION_SETS = {
         does: 'Run a thinking workflow (a playbook) once on an objective: its steps run in order, each handed what the ones before left; you are mailed its outcome.',
         needs: ['slug', 'objective'],
       },
-      stop: { does: 'Stop a playbook run.', needs: ['runId'] },
+      stop: { does: 'Stop a playbook run or an A/B test.', needs: ['runId'] },
+      abtest_candidates: { does: 'List the completed slices a delivery workflow\'s step can be A/B tested on.', needs: ['slug', 'stepName'] },
+      abtest_start: {
+        does: 'A/B test a challenger model on a delivery workflow\'s build or review step: it is replayed on 1 to 3 completed slices and compared '
+          + 'with what their own runs recorded; its card goes in your chat and you are mailed how it ends.',
+        needs: ['slug', 'stepName', 'challenger'], takes: ['sliceIds', 'count'],
+      },
+      abtest_status: { does: 'Read an A/B test\'s scorecard.', needs: ['runId'] },
+      abtest_apply: { does: 'Settle an ended A/B test: put its challenger first in this project\'s step or the host\'s, or keep the Control.', needs: ['runId', 'target'] },
     },
   },
   subscription: {
@@ -515,7 +529,7 @@ export const TOOL_SCHEMAS = {
     agentName: str('One agent to read in full.'),
   }),
   agent: actionTool('Agent', 'Add or change an agent, or ask the owner to remove custom agents or reset a built-in one.', ACTION_SETS.agent),
-  workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, or run or stop a playbook (a thinking workflow run once).', ACTION_SETS.workflow),
+  workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), or A/B test a challenger model on a delivery step.', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),
   command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The command.'), summary: text('What it does and why, for the owner.') }, {
     cwd: str('The folder it runs in, from the project\'s top folder.'),

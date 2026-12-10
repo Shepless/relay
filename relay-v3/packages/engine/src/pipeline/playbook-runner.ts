@@ -19,6 +19,7 @@ import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import { agentFor, availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, routeOf, runCheck, turnUsage } from './adapters';
 import { keepMail } from './mail';
+import { saveNoticeCard } from './notice-card';
 import { toEnd, type StepResult } from './runner';
 import { RuntimeStore } from './runtime';
 
@@ -124,11 +125,6 @@ const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHER
 const DONE_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WHERE run_id = ? AND outcome = 'succeeded' ORDER BY rowid";
 const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const CARD = 'SELECT payload_json AS payload FROM items WHERE session_id = ? AND item_key = ?';
-/** The run's card, added after the chat's last item, or rewritten whole where it stands. */
-const SAVE_CARD = `INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-  VALUES (?1, ?2, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'notice', ?3, ?4, ?4)
-  ON CONFLICT (session_id, item_key) DO UPDATE SET payload_json = excluded.payload_json, revision = revision + 1, updated_at = excluded.updated_at
-  RETURNING id`;
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
@@ -508,8 +504,6 @@ export class PlaybookRunner {
   /** Writes the run's card whole into chat `sessionId`, inside the caller's transaction; nowhere once that chat is gone. */
   private saveCard(sessionId: string | null, card: PlaybookCard, at: number): void {
     if (sessionId === null) return;
-    const payload = JSON.stringify({ noticeKind: 'playbook_run', state: card.state, text: JSON.stringify(card) });
-    const { id } = this.conn.prepare(SAVE_CARD).get(sessionId, cardKey(card.runId), payload, at) as { id: number };
-    this.conn.changed('items', id);
+    saveNoticeCard(this.conn, sessionId, cardKey(card.runId), { noticeKind: 'playbook_run', state: card.state, text: JSON.stringify(card) }, at);
   }
 }

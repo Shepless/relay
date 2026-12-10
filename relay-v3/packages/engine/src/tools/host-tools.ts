@@ -30,8 +30,8 @@ interface HostToolPlaces {
   readonly repoDir?: string;
   /** The host's latest pushes (`EngineSession.snapshots`). */
   readonly snapshots: () => Readonly<Snapshots>;
-  /** The pipeline procedures a playbook run is started and stopped through, as the owner's window calls them. */
-  readonly pipeline: Pick<RpcHandlerMap, 'pipeline.runWorkflow' | 'pipeline.stop'>;
+  /** The pipeline procedures playbook runs and A/B tests are started, read, settled and stopped through, as the owner's window calls them. */
+  readonly pipeline: Pick<RpcHandlerMap, 'pipeline.runWorkflow' | 'pipeline.abTest' | 'pipeline.stop'>;
   readonly now?: () => number;
 }
 
@@ -278,8 +278,26 @@ export function hostTools(places: HostToolPlaces): ToolParts {
         slug: text(args, 'slug'), objective: text(args, 'objective'), sessionId: caller.sessionId, initiatedBy: 'lead',
       })),
       stop: (args) => places.pipeline['pipeline.stop'](RPC_CATALOG['pipeline.stop'].input.parse({ target: 'run', runId: text(args, 'runId'), actor: 'lead' })),
+      ...abTestActions(places.pipeline['pipeline.abTest']),
     },
     subscription: subscriptionActions(bridge),
+  };
+}
+
+/**
+ * `workflow`'s A/B test actions, each one `pipeline.abTest` op as the owner's window sends it; Lead starts a run in its
+ * own chat, so Lead is mailed how it ends.
+ */
+function abTestActions(abTest: RpcHandlerMap['pipeline.abTest']): Record<string, ToolHandler> {
+  const call = (input: Record<string, unknown>) => abTest(RPC_CATALOG['pipeline.abTest'].input.parse(defined(input)));
+  return {
+    abtest_candidates: (args) => call({ op: 'candidates', workflowSlug: text(args, 'slug'), stepName: args.stepName }),
+    abtest_start: (args, caller) => call({
+      op: 'start', workflowSlug: text(args, 'slug'), stepName: args.stepName, challenger: args.challenger, sliceIds: args.sliceIds, count: args.count,
+      sessionId: caller.sessionId, initiatedBy: 'lead',
+    }),
+    abtest_status: (args) => call({ op: 'status', runId: text(args, 'runId') }),
+    abtest_apply: (args) => call({ op: 'apply', runId: text(args, 'runId'), target: args.target }),
   };
 }
 
@@ -303,12 +321,18 @@ function withNulls(workflow: Workflow): Workflow {
  */
 function effortProblems(workflow: Workflow, subscriptions: Subscriptions): string[] {
   return workflow.steps.flatMap((step) => step.models.flatMap((slot, index) => {
-    if (slot.effort === undefined || slot.effort === 'default') return [];
-    const subscription = subscriptions.find((each) => each.id === slot.runner);
-    const offered = subscription?.options.find((option) => option.category === 'thought_level')?.values.map((value) => value.id) ?? [];
-    if (offered.length === 0 || offered.some((id) => id.toLowerCase() === slot.effort)) return [];
-    return [`${step.step_name} model ${index}: ${slot.runner} offers effort ${offered.join(', ')}, not ${slot.effort}`];
+    const problem = effortProblem(slot, subscriptions);
+    return problem === null ? [] : [`${step.step_name} model ${index}: ${problem}`];
   }));
+}
+
+/** Why `slot`'s subscription does not offer its effort (as `effortProblems` holds each slot), or null when it does. */
+export function effortProblem(slot: WorkflowStep['models'][number], subscriptions: Subscriptions): string | null {
+  if (slot.effort === undefined || slot.effort === 'default') return null;
+  const subscription = subscriptions.find((each) => each.id === slot.runner);
+  const offered = subscription?.options.find((option) => option.category === 'thought_level')?.values.map((value) => value.id) ?? [];
+  if (offered.length === 0 || offered.some((id) => id.toLowerCase() === slot.effort)) return null;
+  return `${slot.runner} offers effort ${offered.join(', ')}, not ${slot.effort}`;
 }
 
 /** `subscription`'s `launch`, with no arguments or environment by default, refused before it is sent when unsafe to start. */

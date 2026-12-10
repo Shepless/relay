@@ -1,3 +1,4 @@
+import { ABTEST_APPLY_TARGETS, ABTEST_STEPS, abTestCandidate, abTestCard, abTestStart } from '../abtest';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
 import {
   count,
@@ -96,6 +97,28 @@ export const PIPELINE_PROCEDURES = {
   'pipeline.runWorkflow': procedure(
     object({ slug: name, objective: name, sessionId, initiatedBy: oneOf(['owner', 'lead']) }),
     object({ runId }),
+  ),
+  /**
+   * Replay A/B tests of one challenger route on a delivery workflow's `build` or `review` step: the slices it can replay
+   * (`candidates`), a replay started in the background with its card in chat `sessionId` (`start`), a run's card
+   * (`status`), and how an ended run is settled (`apply`: the challenger first in this project's step or the host's, or
+   * `keep` the Control). Stopped with `pipeline.stop` `run`.
+   */
+  'pipeline.abTest': procedure(
+    discriminated(
+      'op',
+      object({ op: literal('candidates'), workflowSlug: name, stepName: oneOf(ABTEST_STEPS) }),
+      object({ op: literal('start'), ...abTestStart }),
+      object({ op: literal('status'), runId }),
+      object({ op: literal('apply'), runId, target: oneOf(ABTEST_APPLY_TARGETS) }),
+    ),
+    discriminated(
+      'op',
+      object({ op: literal('candidates'), slices: array(abTestCandidate) }),
+      object({ op: literal('start'), runId }),
+      object({ op: literal('status'), card: abTestCard }),
+      object({ op: literal('apply'), applied: oneOf(ABTEST_APPLY_TARGETS), workflowSlug: name, stepName: oneOf(ABTEST_STEPS) }),
+    ),
   ),
   'pipeline.retry': procedure(discriminated('target', toSlice, toMilestone, object({ target: literal('land'), runId })), done),
   'pipeline.putBack': procedure(object({ sliceId, reason: name }), done),

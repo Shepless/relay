@@ -8,6 +8,7 @@ import { preflight } from '../routing/router';
 import type { Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
 import { writeMove, type UnifiedHold } from './fsm';
+import type { AbTestRunner } from './abtest-runner';
 import type { PlaybookRunner } from './playbook-runner';
 import { repairStep, RESOLVE_CONFLICT } from './policy';
 import { WorkflowRunner, type StepAdapters } from './runner';
@@ -32,18 +33,21 @@ export interface CoordinatorOptions {
   readonly abortDispatch?: (dispatchId: string, reason: string) => void;
   /** Playbook runs (thinking workflows run once outside any slice): started, stopped, resumed, reaped and drained with the pipeline. */
   readonly playbooks?: Pick<PlaybookRunner, 'run' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
+  /** Replay A/B tests (a challenger replayed on completed slices outside any slice's run): started, stopped, resumed, reaped and drained with the pipeline. */
+  readonly abTests?: Pick<AbTestRunner, 'handle' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
   readonly now?: () => number;
   readonly watchdogIntervalMs?: number;
 }
 
 type StopActor = 'owner' | 'lead' | 'relay';
+type SideRuns = Pick<PlaybookRunner, 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
 const STOP_REASON: Record<StopActor, string> = { owner: 'Stopped by the owner', lead: 'Stopped by Lead', relay: 'Stopped by Relay' };
 type OutcomeRow = { title: string; code: string | null; message: string | null; landedTo: string | null; runId: string | null; leadSessionId: string | null; runCreatedAt: number | null };
 
 type OnUsage = { id: string; detail: string | null; slug: string };
 type Availability = NonNullable<ReturnType<typeof availabilityOf>>;
 type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert' | 'pipeline.resolve'
-  | 'pipeline.runWorkflow' | 'release.decide'>;
+  | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'release.decide'>;
 
 const BUILDING_AT_ONCE = 4; // slices built at once, as the host's default agent lease cap; more wait queued
 const WATCHDOG_INTERVAL_MS = 15_000;
@@ -133,6 +137,8 @@ function startHold(workflow: Workflow | undefined, slug: string, availability: A
 
 export class PipelineCoordinator {
   readonly handlers: PipelineHandlers;
+  /** The runs outside any slice (playbooks, A/B tests) this engine drives: each stops, resumes, is reaped and drains on its own. */
+  private readonly sideRuns: readonly SideRuns[];
   private readonly conn: SqlConnection;
   private readonly runner: WorkflowRunner;
   private readonly releases: Releases;
@@ -154,6 +160,7 @@ export class PipelineCoordinator {
     this.runner = new WorkflowRunner({ conn, adapters: options.steps, now: this.now, get replanStep() { return replanStepOf(options.snapshots()); } });
     this.releases = new Releases({ conn, adapters: options.release, now: this.now, workflows: () => options.snapshots().workflows?.workflows });
     this.runtime = new RuntimeStore(conn);
+    this.sideRuns = [options.playbooks, options.abTests].filter((side) => side !== undefined);
     options.mergeQueue.on('wake', (sliceId) => this.drive(sliceId));
     options.mergeQueue.on('landed', (landed) => recordLanded(conn, this.now, landed));
     this.handlers = {
@@ -164,9 +171,14 @@ export class PipelineCoordinator {
         if (!options.playbooks) throw new Error('This engine runs no playbooks');
         return Promise.resolve(options.playbooks.run(input));
       },
+      'pipeline.abTest': (input) => {
+        if (!options.abTests) throw new Error('This engine runs no A/B tests');
+        return options.abTests.handle(input);
+      },
       'pipeline.stop': async (input) => {
-        // A playbook run builds no slice: it stops on its own.
-        if (input.target === 'run' && options.playbooks?.owns(input.runId)) return (await options.playbooks.stop(input.runId, input.actor ?? 'owner'), DONE);
+        // A playbook or A/B run builds no slice: it stops on its own.
+        const own = input.target === 'run' ? this.sideRuns.find((side) => side.owns(input.runId)) : undefined;
+        if (input.target === 'run' && own) return (await own.stop(input.runId, input.actor ?? 'owner'), DONE);
         const sliceId = input.target === 'slice' ? input.sliceId : this.sliceOfRun(input.runId);
         const unqueue = () => this.conn.transaction(() => writeMove(this.conn, { sliceId, event: 'unqueued', from: 'queued', to: 'planned', at: this.now() }));
         await (input.target === 'slice' && input.unqueue ? unqueue() : this.stop(sliceId, input.actor ?? 'owner'));
@@ -220,7 +232,7 @@ export class PipelineCoordinator {
     this.lift(routable);
     this.lift(routable, ON_MODEL);
     this.options.mergeQueue.resume();
-    this.options.playbooks?.resume();
+    for (const side of this.sideRuns) side.resume();
     for (const sliceId of this.runtime.activeSlices()) this.drive(sliceId);
     for (const { id, state } of this.releases.open()) {
       if (state === 'pending') this.prepareRelease(id);
@@ -250,7 +262,7 @@ export class PipelineCoordinator {
       this.runner.interrupt(id, 'The engine stopped while this step ran');
       this.releases.interrupt(id, 'The engine stopped while this step ran');
     }
-    await this.options.playbooks?.close();
+    await Promise.all(this.sideRuns.map((side) => side.close()));
     while (this.driving.size > 0) await Promise.allSettled([...this.driving.values()]);
     await this.options.settled();
   }
@@ -269,7 +281,7 @@ export class PipelineCoordinator {
       for (const { id, reason } of sweepStaleDispatches(this.conn, this.now())) {
         this.runner.abort(id, reason);
         this.releases.abort(id, reason);
-        this.options.playbooks?.abort(id, reason);
+        for (const side of this.sideRuns) side.abort(id, reason);
         this.options.abortDispatch?.(id, reason);
       }
     } catch (error) { fail('watchdog sweep')(error); }

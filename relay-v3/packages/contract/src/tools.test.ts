@@ -132,6 +132,16 @@ test('workflow save holds a workflow\'s nested steps to their roles, models (eff
   expect(save({ ...workflow, steps: [{ ...step, step_type: undefined }] })).toEqual(['workflow.steps[0].step_type: missing']);
 });
 
+test('workflow abtest_start takes a challenger model and 1 to 3 slices or a count, and abtest_apply one of its targets', () => {
+  const start = { action: 'abtest_start', slug: 'feature', stepName: 'review', challenger: { runner: 'codex', model: 'gpt', effort: 'high' } };
+  expect(issues('workflow', { ...start, sliceIds: ['s-1', 's-2', 's-3'] })).toBeNull();
+  expect(issues('workflow', { ...start, sliceIds: ['s-1', 's-2', 's-3', 's-4'] })).toEqual(['sliceIds: expected at most 3 items, got 4']);
+  expect(issues('workflow', { ...start, stepName: 'merge', count: 4 })).toEqual([
+    'stepName: expected one of build, review, got "merge"', 'count: expected 3 or less, got 4',
+  ]);
+  expect(issues('workflow', { action: 'abtest_apply', runId: 'r-1', target: 'everywhere' })).toEqual(['target: expected one of project, global, keep, got "everywhere"']);
+});
+
 test('ask_user takes 1 to 4 questions of plain string options, an optional upload, and refuses a header or object options', () => {
   const asked = (count: number) => Array.from({ length: count }, (_, index) => ({ question: `Question ${index + 1}?`, options: ['Yes', 'No'] }));
   expect(issues('ask_user', { questions: asked(1) })).toBeNull();
@@ -163,7 +173,7 @@ test('a refused call names the tool, lists every issue with a "did you mean" for
 });
 
 test('exactly-one-of rules, least lengths and least values are held, and the rule is listed with the fields taken', () => {
-  expect(issues('workflow', {})).toEqual(['action: missing', 'arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug | action "run" with slug, objective | action "stop" with runId, got none']);
+  expect(issues('workflow', {})).toEqual(['action: missing', 'arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug | action "run" with slug, objective | action "stop" with runId | action "abtest_candidates" with slug, stepName | action "abtest_start" with slug, stepName, challenger | action "abtest_status" with runId | action "abtest_apply" with runId, target, got none']);
   expect(validateToolArgs('workflow', {})).toContain('\nGive exactly one of: action "save" with workflow | action "reset" with slug | action "remove" with slug');
   expect(issues('ask_user', { questions: [{ question: 'Go?' }], question: 'Go?' })).toEqual(['arguments: expected exactly one of questions | question, got 2']);
   expect(issues('slice_run', { action: 'retry', sliceId: 's-1' })).toBeNull();
