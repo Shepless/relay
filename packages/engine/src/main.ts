@@ -159,7 +159,8 @@ const session: EngineSession = new EngineSession({
   },
   // Knowledge packs are kept in the project folder and checked against the repository.
   knowledge,
-  exporter: new RoadmapExporter(conn, join(projectDir, 'records'), fail('exporting the records')),
+  recordsDir,
+  exporter: new RoadmapExporter(conn, recordsDir, fail('exporting the records')),
   send,
   bridge,
   tools: lead,

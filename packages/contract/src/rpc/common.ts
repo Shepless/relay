@@ -15,6 +15,7 @@ import {
   type WorkflowStep,
 } from '../pipeline';
 import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, string, type Schema } from '../schema';
+import { ATTACHMENT_NOTE_MAX_CHARS, isRecordPath } from '../records';
 import { HOLD_CODES, type HoldCode, type SliceHold } from '../slice-status';
 
 /** One RPC procedure: what it takes and what it gives back, both checked at runtime. */
@@ -76,6 +77,11 @@ export const toMilestone = object({ target: literal('milestone'), milestoneId })
 
 /** Which slice or milestone an action is aimed at. */
 export const sliceOrMilestone = discriminated('target', toSlice, toMilestone);
+
+/** A kept record's path inside `records/` (`isRecordPath`): "designs/x.html", "reports/x.md" or "qa/x.png". */
+export const recordPath = branded('record path (designs/*.html, reports/*.md or qa/*.png)', (value: string): value is string => isRecordPath(value));
+/** What to take from an attached record, in at most `ATTACHMENT_NOTE_MAX_CHARS` characters (code points, as SQLite counts them). */
+export const attachmentNote = branded(`note of at most ${ATTACHMENT_NOTE_MAX_CHARS} characters`, (value: string): value is string => [...value].length <= ATTACHMENT_NOTE_MAX_CHARS);
 
 /** One changed file in a diff. */
 export const fileChange = shared(object({

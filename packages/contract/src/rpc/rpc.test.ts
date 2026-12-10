@@ -51,7 +51,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(104);
+  expect(names.length).toBeLessThanOrEqual(106);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -122,6 +122,10 @@ const GOVERNOR = {
 const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; bad: unknown; badPath: string }[] = [
   { name: 'global.projects.add', input: { op: 'init', path: '/w/new', name: 'New' }, output: { projectId: 'p1', said: null }, bad: { op: 'init', name: 'New' }, badPath: '$.path' },
   { name: 'roadmap.tick', input: { sliceId: SLICE, task: 2, done: true }, output: { ok: true }, bad: { sliceId: 'S-1', task: 2, done: true }, badPath: '$.sliceId' },
+  {
+    name: 'roadmap.attach', input: { target: 'slice', sliceId: SLICE, path: 'designs/board.html', note: 'Use its header' }, output: { ok: true },
+    bad: { target: 'slice', sliceId: SLICE, path: 'designs/board.html', note: 'x'.repeat(281) }, badPath: '$.note',
+  },
   {
     name: 'pipeline.runs',
     input: { scope: 'one', runId: RUN },

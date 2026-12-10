@@ -8,7 +8,7 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, RPC_CATALOG, TOOL_REGISTRY, type EngineToServer, type Workflow } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { sh, tempRepo } from '../git/fixture';
@@ -221,8 +221,9 @@ function leadParity() {
   const snapshots: Snapshots = { workflows: { workflows: [FEATURE], catalog: [] }, agents: [CODER, HELPER], quota: { subscriptions: [] }, config: null };
   const knowledge = { dir: join(root, 'knowledge'), repoDir: repo };
   const blobs = new BlobStore(join(root, 'blobs'));
+  const recordsDir = join(root, 'records');
   const assembled = assembleLeadTools({
-    conn, blobs, knowledge, recordsDir: join(root, 'records'), post: approve, snapshots: () => snapshots,
+    conn, blobs, knowledge, recordsDir, post: approve, snapshots: () => snapshots,
     now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => (reached.push({ name, input }), Promise.resolve((PROCEDURE_OUTPUT[name] ?? { ok: true }) as never)) },
     worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve(), removeForRun: (runId) => (removed.push(runId), Promise.resolve()) },
@@ -240,7 +241,7 @@ function leadParity() {
     if (!outcome.ok) throw new Error(`${tool} ${JSON.stringify(args)}: ${outcome.error}`);
     return outcome.value;
   };
-  return { conn, blobs, repo, knowledgeDir: knowledge.dir, server, removed, call, executeApproval: () => assembled.executeApproval(LEAD) };
+  return { conn, blobs, repo, knowledgeDir: knowledge.dir, recordsDir, server, removed, call, executeApproval: () => assembled.executeApproval(LEAD) };
 }
 
 type Parity = ReturnType<typeof leadParity>;
@@ -292,6 +293,16 @@ const PLAN: readonly Plan[] = [
     ],
     proves: (_, p) => expect(count(p, "SELECT count(*) AS n FROM slices WHERE title = 'Follow-up' AND milestone_id = ?", M1)).toBe(1),
   },
+  ...(['milestone', 'slice'] as const).map((tool): Plan => ({
+    tool,
+    calls: (p) => {
+      mkdirSync(join(p.recordsDir, 'designs'), { recursive: true });
+      writeFileSync(join(p.recordsDir, 'designs', 'board.html'), '<main>board</main>');
+      const owner = tool === 'slice' ? { sliceId: S1 } : { milestoneId: M1 };
+      return [{ action: 'attach', ...owner, path: 'designs/board.html', note: 'Use its header' }, { action: 'detach', ...owner, path: 'designs/board.html' }];
+    },
+    proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM record_attachments')).toBe(0),
+  })),
   {
     tool: 'slice_run',
     calls: () => [

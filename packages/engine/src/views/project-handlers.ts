@@ -8,6 +8,7 @@ import { efficiencyReport } from '../efficiency/report';
 import { loadPacks } from '../knowledge/packs';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import { checkPacks } from '../knowledge/upkeep';
+import { assertSavedRecord } from '../tools/records';
 import type { Changes, ViewSource } from './hub';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 import { searchRoadmap } from './roadmap-search';
@@ -80,10 +81,11 @@ function eventDetail({ data, toState }: Pick<EventRow, 'data' | 'toState'>): str
   return parts.length > 0 ? parts.join(' · ') : toState ?? '';
 }
 
-type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.search' | 'roadmap.item' | 'roadmap.remove' | 'roadmap.archiveMilestone' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
+type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.search' | 'roadmap.item' | 'roadmap.remove' | 'roadmap.attach' | 'roadmap.detach' | 'roadmap.archiveMilestone' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
   | 'efficiency.stepRankings' | 'efficiency.runMeasures' | 'efficiency.report' | 'efficiency.releaseSlices' | 'efficiency.sliceWaterfall'>;
 
-export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: Blobs): ProjectProcedures {
+/** `recordsDir`: the project's kept records, which `roadmap.attach` finds the record in; without it, attaching is refused. */
+export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: Blobs, recordsDir?: string): ProjectProcedures {
   const roadmap = new RoadmapStore(conn, now);
   const efficiency = new EfficiencyStore(conn, now);
   const item = (target: Target): { title: string; plan: string; revision: number } => {
@@ -92,6 +94,9 @@ export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: 
     if (!row) throw new Error(`No ${target.target} ${id}`);
     return row;
   };
+  /** The owner table and id of `target`, at its current revision. */
+  const owner = (target: Target): [table: 'slices' | 'milestones', id: string, revision: number] =>
+    [target.target === 'slice' ? 'slices' : 'milestones', target.target === 'slice' ? target.sliceId : target.milestoneId, item(target).revision];
   return {
     'roadmap.search': (input) => Promise.resolve(searchRoadmap(conn, input)),
     'roadmap.item': (target) => { const { title, plan } = item(target); return Promise.resolve({ title, plan }); },
@@ -99,6 +104,17 @@ export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: 
       const { revision } = item(target);
       if (target.target === 'slice') roadmap.removeSlice(target.sliceId, revision);
       else roadmap.removeMilestone(target.milestoneId, revision);
+      return Promise.resolve(DONE);
+    },
+    'roadmap.attach': async ({ path, note, ...target }) => {
+      if (recordsDir === undefined) throw new Error('this engine keeps no records');
+      await assertSavedRecord(recordsDir, path);
+      roadmap.attachRecord(...owner(target), path, note);
+      return DONE;
+    },
+    // No disk check: a record whose file has gone can still be detached.
+    'roadmap.detach': ({ path, ...target }) => {
+      roadmap.detachRecord(...owner(target), path);
       return Promise.resolve(DONE);
     },
     'roadmap.archiveMilestone': ({ milestoneId, archived }) => {

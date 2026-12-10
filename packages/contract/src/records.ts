@@ -35,3 +35,9 @@ export interface SliceAttachment {
   readonly note: string;
   readonly source: 'slice' | 'milestone';
 }
+
+/** A title from a record's file name: "designs/m47-v2.html" is "M47 v2". */
+export function recordTitleOf(path: string): string {
+  const words = (path.split('/').pop() ?? path).replace(/\.[^.]+$/, '').split(/[-_\s]+/).filter(Boolean).join(' ');
+  return words.charAt(0).toUpperCase() + words.slice(1) || path; // a stem of only separators still needs a title
+}

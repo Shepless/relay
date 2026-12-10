@@ -4,7 +4,7 @@ import {
 } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapExporter, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -575,6 +575,38 @@ test('slice move moves only a planned slice, and never into or out of a shipped 
     INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at, released_at) VALUES ('rel1', '${OLD}', 'k1', 'v1', 'git-tag', 'done', 1, 1, 1)`);
   await expect(move(SLICE, NEW)).rejects.toThrow(`Milestone ${OLD} is shipped`);
   expect(place()).toEqual([{ m: OLD }, { m: NEW }]);
+});
+
+test('milestone and slice attach only a saved record inside records/ (symlinks followed), replace its note, and detach one whose file is gone', async () => {
+  const engine = await leadEngine(async () => undefined);
+  const roadmap = new RoadmapStore(engine.conn, () => 1);
+  roadmap.addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
+  roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
+  const records = join(engine.dir, 'records');
+  mkdirSync(join(records, 'designs'), { recursive: true });
+  writeFileSync(join(records, 'designs', 'board.html'), '<main>board</main>');
+  writeFileSync(join(engine.dir, 'secret.html'), 'outside');
+  symlinkSync(join(engine.dir, 'secret.html'), join(records, 'designs', 'leak.html'));
+  const attached = () => engine.conn.prepare('SELECT path, note, slice_id AS s, milestone_id AS m FROM record_attachments ORDER BY id').all();
+
+  expect(await asLead(engine, 'milestone', { action: 'attach', milestoneId: OLD, path: 'designs/board.html' }))
+    .toEqual({ milestoneId: OLD, path: 'designs/board.html', attached: true });
+  await asLead(engine, 'slice', { action: 'attach', sliceId: SLICE, path: 'designs/board.html', note: 'Header only' });
+  await asLead(engine, 'slice', { action: 'attach', sliceId: SLICE, path: 'designs/board.html', note: 'Header and rail' }); // the note is replaced, not added
+  expect(attached()).toEqual([{ path: 'designs/board.html', note: '', s: null, m: OLD }, { path: 'designs/board.html', note: 'Header and rail', s: SLICE, m: null }]);
+
+  // missing, climbing, linked out of records/, or not a record at all: refused before anything is written
+  await expect(asLead(engine, 'slice', { action: 'attach', sliceId: SLICE, path: 'designs/nope.html' })).rejects.toThrow('no saved record at designs/nope.html');
+  await expect(asLead(engine, 'slice', { action: 'attach', sliceId: SLICE, path: 'designs/leak.html' })).rejects.toThrow('no saved record at designs/leak.html');
+  await expect(asLead(engine, 'slice', { action: 'attach', sliceId: SLICE, path: 'designs/../secret.html' })).rejects.toThrow('expected record path');
+  await expect(asLead(engine, 'slice', { action: 'attach', sliceId: SLICE, path: 'designs/board.html', note: 'x'.repeat(281) })).rejects.toThrow('note of at most 280');
+  expect(attached()).toHaveLength(2);
+
+  rmSync(join(records, 'designs', 'board.html'));
+  expect(await asLead(engine, 'slice', { action: 'detach', sliceId: SLICE, path: 'designs/board.html' })).toEqual({ sliceId: SLICE, path: 'designs/board.html', attached: false });
+  await asLead(engine, 'milestone', { action: 'detach', milestoneId: OLD, path: 'designs/board.html' });
+  await expect(asLead(engine, 'milestone', { action: 'detach', milestoneId: OLD, path: 'designs/board.html' })).rejects.toThrow('is not attached');
+  expect(attached()).toEqual([]);
 });
 
 test('a turn nets each entity\'s roadmap changes: created then removed is dropped, edited then removed is removed, removed then created is edited', () => {

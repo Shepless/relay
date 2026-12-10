@@ -6,6 +6,7 @@
  */
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { LIFECYCLE_STATES } from './lifecycle';
+import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
 
@@ -165,11 +166,18 @@ const PROJECT_SETTINGS = [
   'notifyEvents.previewFailed', 'notifyEvents.leadReplied',
 ];
 /** What `project` `setup` does to the project's set-up items. */
+/** The record attached or detached, and what to take from it: the same two fields on the `milestone` and `slice` tools. */
+const recordPath = text('The saved record ("attach", "detach"): "designs/x.html", "reports/x.md" or "qa/x.png", as artifact answers it.');
+const ATTACH_NOTE = `what to take from the record ("attach"; at most ${ATTACHMENT_NOTE_MAX_CHARS} characters)`;
+const ATTACHED = 'a saved record (mock-up, report or Visual QA screenshot), or replace the note of one attached already';
+const DETACH = { does: 'Detach a record; its file need not exist any more.' } as const;
+
 const SETUP_ACTS = ['list', 'fix', 'note', 'not_now', 'hide', 'forget'];
 
 /** The `slice` tool's description carries the canonical plan template, so a plan is written right the first time. */
 const SLICE_DESCRIPTION = [
-  'Plan the roadmap\'s slices: save one (add it to a milestone, or change a planned one by sliceId), ask the owner to remove one, or move one. '
+  'Plan the roadmap\'s slices: save one (add it to a milestone, or change a planned one by sliceId), ask the owner to remove one, move one, '
+    + 'or attach a saved record to one (or detach it) for its builders and reviewers to work from. '
     + 'Plan format (use "- [ ] " checkboxes, not plain bullets or numbers):',
   '## Outcome',
   '<what changes and why>',
@@ -202,7 +210,8 @@ const ACTION_SETS = {
       milestoneId, title: text('The milestone\'s title ("save").'), purpose: str('What the milestone is for, as the roadmap shows it ("save").'),
       sentence: text('The decision, in one sentence ("decision").'), reason: text('Why it was decided ("decision").'),
       decision: choice(['go', 'notYet', 'dismiss'], 'The release decision (default "go"): "go" asks the owner; "notYet" and "dismiss" run at once.'),
-      note: str('Why the release is put off ("notYet" only).'),
+      note: str(`Why the release is put off ("release" with "notYet" only), or ${ATTACH_NOTE}.`),
+      path: recordPath,
     },
     actions: {
       save: { does: 'Add a milestone, or change one by milestoneId.', needs: ['title'], takes: ['milestoneId', 'purpose'] },
@@ -211,21 +220,26 @@ const ACTION_SETS = {
       unarchive: { does: 'Bring an archived milestone back onto the roadmap.', needs: ['milestoneId'] },
       decision: { does: 'Record a decision on a milestone.', needs: ['milestoneId', 'sentence', 'reason'] },
       release: { does: 'Ask the owner to release a milestone, or put its release off or dismiss it.', needs: ['milestoneId'], takes: ['decision', 'note'] },
+      attach: { does: `Attach to a milestone ${ATTACHED}: every slice of it works from it.`, needs: ['milestoneId', 'path'], takes: ['note'] },
+      detach: { ...DETACH, needs: ['milestoneId', 'path'] },
     },
   },
   slice: {
     fields: {
-      sliceId: text('The slice: the one changed ("save"; none adds one), removed or moved.'), title: text('The slice\'s title.'), plan: text('The plan, in Markdown.'),
+      sliceId: text('The slice: the one changed ("save"; none adds one), removed, moved, or attached to.'), title: text('The slice\'s title.'), plan: text('The plan, in Markdown.'),
       kind: choice(SLICE_KINDS, 'What kind of change the slice is.'),
       milestoneId: text('The milestone a new slice belongs to ("save"), or the one it moves to ("move").'),
       workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
       deps: texts('The slice ids that must be merged before this one is built.'),
       afterSliceId: text('The slice it goes after ("move"); none puts it first.'),
+      path: recordPath, note: str(`The note: ${ATTACH_NOTE}.`),
     },
     actions: {
       save: { does: 'Add a slice, or change a planned one.', needs: ['title', 'plan'], takes: ['sliceId', 'kind', 'milestoneId', 'workflowSlug', 'deps'] },
       remove: { does: 'Ask the owner to remove a planned slice never run.', needs: ['sliceId'] },
       move: { does: 'Move a planned slice to another milestone.', needs: ['sliceId', 'milestoneId'], takes: ['afterSliceId'] },
+      attach: { does: `Attach to a slice ${ATTACHED}; its own note wins over its milestone's.`, needs: ['sliceId', 'path'], takes: ['note'] },
+      detach: { ...DETACH, needs: ['sliceId', 'path'] },
     },
   },
   slice_run: {
@@ -504,7 +518,7 @@ type ActionTool = keyof typeof ACTION_SETS;
 export const TOOL_SCHEMAS = {
   // The roadmap as a plan, and slices in execution
   roadmap: actionTool('Roadmap', 'Read the roadmap: where it stands, or one slice or milestone in full.', ACTION_SETS.roadmap),
-  milestone: actionTool('Milestone', 'Plan the roadmap\'s milestones: save one, record a decision, archive or unarchive one, ask to remove or release one.', ACTION_SETS.milestone),
+  milestone: actionTool('Milestone', 'Plan the roadmap\'s milestones: save one, record a decision, archive or unarchive one, ask to remove or release one, attach or detach a saved record.', ACTION_SETS.milestone),
   slice: actionTool('Slice', SLICE_DESCRIPTION, ACTION_SETS.slice),
   slice_run: actionTool('Run slice', 'Build slices, and act on those being built: retry, put back, stop, revert or settle.', ACTION_SETS.slice_run),
   tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is; their outputs together are clipped to 16,000 characters (each check run keeps its whole output).', {}, {

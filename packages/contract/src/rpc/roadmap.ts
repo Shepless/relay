@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { count, done, lifecycleState, limit, milestoneId, name, procedure, sliceHold, sliceId, sliceOrMilestone, timestamp } from './common';
+import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, procedure, recordPath, sliceHold, sliceId, sliceOrMilestone, timestamp, toMilestone, toSlice } from './common';
 
 /**
  * A live milestone or slice named exactly: its id, its code (a milestone's own, a slice's `<milestone code>/<NN>` by its
@@ -62,6 +62,20 @@ export const ROADMAP_PROCEDURES = {
   'roadmap.search': procedure(object({ query: string(), limit: optional(limit) }), object({ candidates: array(mentionCandidate) })),
   'roadmap.item': procedure(sliceOrMilestone, object({ title: string(), plan: string() })),
   'roadmap.remove': procedure(sliceOrMilestone, done),
+  /**
+   * Attaches kept record `path` (one that exists in the project's `records/`) to a slice or milestone with `note`, or
+   * replaces the note of the one already attached there. A milestone's attachments reach each of its slices.
+   */
+  'roadmap.attach': procedure(
+    discriminated(
+      'target',
+      object({ ...toSlice.shape, path: recordPath, note: optional(attachmentNote) }),
+      object({ ...toMilestone.shape, path: recordPath, note: optional(attachmentNote) }),
+    ),
+    done,
+  ),
+  /** Detaches record `path` from a slice or milestone; its file need no longer exist. */
+  'roadmap.detach': procedure(discriminated('target', object({ ...toSlice.shape, path: recordPath }), object({ ...toMilestone.shape, path: recordPath })), done),
   /** Archives a milestone (refused while a slice of it is queued or active or a release of it is open), or brings it back. */
   'roadmap.archiveMilestone': procedure(object({ milestoneId, archived: boolean() }), done),
   'roadmap.answers': procedure(

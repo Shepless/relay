@@ -126,6 +126,8 @@ export interface EngineSessionOptions {
    * `chat.files` stay unanswered, and the repository's own rules file, Dockerfiles and pull requests are not found.
    */
   readonly knowledge?: KnowledgePlaces;
+  /** The project's kept records (`records/`): what `roadmap.attach` attaches must be a file there; without it, attaching is refused. */
+  readonly recordsDir?: string;
   /** Procedures this engine answers beyond its chat, roadmap, pipeline, efficiency and knowledge ones. */
   readonly handlers?: Partial<RpcHandlerMap>;
   /** Runs chats' turns live; without it, an owner's message stays a queued turn. Closed by the drain. */
@@ -227,7 +229,7 @@ export class EngineSession {
       'release.list': () => Promise.resolve(this.hub.value({ name: 'releases' })),
       ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner, options.btw),
       'chat.search': (input) => Promise.resolve(searchChat(conn, input)),
-      ...projectHandlers(conn, this.now, options.blobs),
+      ...projectHandlers(conn, this.now, options.blobs, options.recordsDir),
       ...settingsHandlers(conn, options.knowledge?.repoDir, undefined, {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
       }),

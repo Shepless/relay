@@ -66,7 +66,7 @@ test('an action tool names each of its actions with what it needs, uses every fi
   }
   const shown = (name: string, role: 'lead' | 'chat' | 'worker') => roleSchema(name, { role }).properties?.action?.enum;
   expect([shown('preview', 'lead'), shown('preview', 'worker')]).toEqual([actionsOf('preview'), ['exec']]);
-  expect([shown('knowledge', 'worker'), shown('artifact', 'worker'), shown('slice', 'chat')]).toEqual([['propose'], ['write_report', 'save_design', 'visual_qa'], ['save', 'remove']]);
+  expect([shown('knowledge', 'worker'), shown('artifact', 'worker'), shown('slice', 'chat')]).toEqual([['propose'], ['write_report', 'save_design', 'visual_qa'], ['save', 'remove', 'attach', 'detach']]);
   expect(roleSchema('preview', { role: 'worker' }).properties).not.toHaveProperty('target');
   expect(roleSchema('tests_run', { role: 'worker' })).toBe(TOOL_REGISTRY.tests_run?.inputSchema);
 });
@@ -184,6 +184,9 @@ test('exactly-one-of rules, least lengths and least values are held, and the rul
   expect(issues('roadmap', { action: 'milestone', milestoneId: 'm-1' })).toBeNull();
   expect([issues('milestone', { action: 'archive', milestoneId: 'm-1' }), issues('roadmap', { action: 'status', includeArchived: true })]).toEqual([null, null]);
   expect(issues('milestone', { action: 'unarchive' })?.join()).toContain('action "unarchive" with milestoneId');
+  expect([issues('slice', { action: 'attach', sliceId: 's-1', path: 'designs/x.html', note: 'Use the header' }), issues('milestone', { action: 'detach', milestoneId: 'm-1', path: 'qa/x.png' })])
+    .toEqual([null, null]);
+  expect(issues('slice', { action: 'attach', sliceId: 's-1' })?.join()).toContain('action "attach" with sliceId, path');
   expect([issues('chat', { action: 'rename', chatId: 'c-1', title: 'Plans' }), issues('chat', { action: 'list', includeArchived: true }), issues('chat', { action: 'delete', chatIds: ['c-1'] })])
     .toEqual([null, null, null]);
   expect(issues('chat', { action: 'rename', chatIds: ['c-1'], title: 'Plans' })?.join()).toContain('action "rename" with chatId, title');

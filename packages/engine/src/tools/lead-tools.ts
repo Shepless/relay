@@ -2,10 +2,10 @@
 // put to the owner as cards in the chat, the roadmap read and planned, decisions, reports, designs, files shown, knowledge read and proposed, chat
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
-import { isId, readPlan, RPC_CATALOG, SLICE_KINDS, validatePlan, type CardBinding, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { isId, readPlan, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type CardBinding, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { AcpSessionOptions, RelayMcp } from '../acp/session';
 import type { RoadmapChange } from '../acp/stream';
@@ -26,7 +26,7 @@ import { approvalTools, executeApproval, type ApprovalsRun } from './approval-to
 import { coordTools } from './coord-tools';
 import { hostTools } from './host-tools';
 import { opsTools } from './ops-tools';
-import { keepRecord } from './records';
+import { assertSavedRecord, keepRecord } from './records';
 import { limitOf, transcriptPage } from './paging';
 import { idOf, optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall } from './pipeline-tools';
 import type { HostBridge } from './preview';
@@ -110,16 +110,13 @@ function depsOf({ deps }: Args): string[] | undefined {
 /** `args` checked as procedure `name` takes them, so a tool and the owner's screen accept the same thing. */
 const input = <N extends RpcName>(name: N, args: Args): RpcInput<N> => RPC_CATALOG[name].input.parse(args) as RpcInput<N>;
 
-/** A saved record, when `path` names one: a design is "designs/x.html", a report "reports/x.md", a Visual QA screenshot "qa/x.png". */
-const RECORD_PATH = /^(?:designs\/.+\.html|reports\/.+\.md|qa\/.+\.png)$/;
-const RECORD_TYPE = { designs: 'design', reports: 'report', qa: 'screenshot' } as const;
+/**
+ * A path shaped like a saved record (a design "designs/x.html", a report "reports/x.md", a Visual QA screenshot "qa/x.png"), loosely: one that
+ * climbs or nests must still be refused as no saved record (`assertSavedRecord`), never shown as a plain repository file.
+ */
+const LOOKS_LIKE_RECORD = /^(?:designs\/.+\.html|reports\/.+\.md|qa\/.+\.png)$/;
 /** Visual QA screenshots are kept in this folder of the records. */
 const QA_DIR = 'qa';
-/** A title from a record's file name: "designs/m47-v2.html" is "M47 v2". */
-const titleOf = (path: string): string => {
-  const words = (path.split('/').pop() ?? path).replace(/\.[^.]+$/, '').split(/[-_\s]+/).filter(Boolean).join(' ');
-  return words.charAt(0).toUpperCase() + words.slice(1) || path; // a stem of only separators still needs a title
-};
 
 /** One question as `ask_user` takes it: what it asks, its options (none: a written answer), and whether several may be picked. */
 function questionOf(raw: unknown, at: number): Update {
@@ -180,7 +177,7 @@ function leadTools(places: LeadToolPlaces): ToolParts {
     const selector = optionalText(args, 'waitForSelector');
     const target = text(args, 'target');
     // a saved design ("designs/x.html", as `save_design` answers) lives in the records, not the repo; the runner still keeps it inside that root
-    const root = target.startsWith('designs/') && RECORD_PATH.test(target) ? places.recordsDir : places.knowledge.repoDir;
+    const root = target.startsWith('designs/') && LOOKS_LIKE_RECORD.test(target) ? places.recordsDir : places.knowledge.repoDir;
     const result = await runVisualQa({
       target, root, outDir: join(places.recordsDir, QA_DIR),
       ...(title === undefined ? {} : { title }),
@@ -192,13 +189,8 @@ function leadTools(places: LeadToolPlaces): ToolParts {
     }, driver);
     if (!result.ok) return result;
     const captures = result.captures.map(({ viewport, tint, file }) => ({ viewport, tint, path: `${QA_DIR}/${basename(file)}` }));
-    for (const { path } of captures) showArtifact(caller, { type: 'screenshot', title: titleOf(path), path });
+    for (const { path } of captures) showArtifact(caller, { type: 'screenshot', title: recordTitleOf(path), path });
     return { ok: true, captures, issues: result.issues };
-  };
-  /** A record path must be canonical (no empty, `.` or `..` segments): it stays inside the records folder and its card opens as written. */
-  const recordFile = async (path: string): Promise<void> => {
-    const canonical = path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
-    if (!canonical || !(await stat(join(places.recordsDir, path)).then((info) => info.isFile(), () => false))) throw new Error(`no saved record at ${path}`);
   };
   /** A proposal waits for the owner: its card's notice stays `pending` until `knowledge.resolveProposal` answers it by `proposalId`. */
   const propose = (caller: ToolCaller, proposal: { pack: string; file: string; summary: string; content: string }): { id: string } => {
@@ -209,7 +201,7 @@ function leadTools(places: LeadToolPlaces): ToolParts {
   };
   const proposeFile: ToolHandler = (args, caller) => propose(caller, { pack: text(args, 'pack'), file: text(args, 'file'), summary: text(args, 'summary'), content: text(args, 'content') });
 
-  const roadmap = roadmapTools(conn, places.blobs, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows);
+  const roadmap = roadmapTools(conn, places.blobs, places.recordsDir, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows);
   return {
     ...roadmap,
     /** Puts the questions to the owner as one card in the chat; the chat waits on them once the turn ends (`ChatRunner.idle`), not while Lead is still replying. */
@@ -223,10 +215,10 @@ function leadTools(places: LeadToolPlaces): ToolParts {
       show_file: async (args, caller) => {
         const shown = text(args, 'path');
         const [, path = shown, line] = /^(.+):(\d+)$/.exec(shown) ?? []; // `src/app.ts:42` opens at its line
-        const record = RECORD_PATH.exec(path);
-        if (record) await recordFile(path);
-        const card: TurnArtifact = record
-          ? { type: RECORD_TYPE[path.slice(0, path.indexOf('/')) as keyof typeof RECORD_TYPE], title: optionalText(args, 'title') ?? titleOf(path), path }
+        if (LOOKS_LIKE_RECORD.test(path)) await assertSavedRecord(places.recordsDir, path);
+        const kind = recordKindOf(path);
+        const card: TurnArtifact = kind
+          ? { type: kind, title: optionalText(args, 'title') ?? recordTitleOf(path), path }
           : { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) };
         if (!showArtifact(caller, card)) throw new Error('show_file is only for a chat turn under way');
         return { shown };
@@ -262,9 +254,9 @@ function leadTools(places: LeadToolPlaces): ToolParts {
 /** The roadmap tools: the plan (filtered as asked), one slice or milestone in full, and milestones, slices and decisions saved. A new milestone takes the next
  * `M<n>` code; a slice's plan must be valid, its workflow one the host has, its `deps` exist and make no cycle, or nothing is written. Each save (by id: an
  * edit) is posted to the caller's turn as a `roadmap_change`: nowhere outside one, the write standing. */
-function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows']): ToolParts {
+function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows']): ToolParts {
   const roadmap = new RoadmapStore(conn, now);
-  const project = projectHandlers(conn, now, blobs);
+  const project = projectHandlers(conn, now, blobs, recordsDir);
   const count = (sql: string, ...params: string[]): number => (conn.prepare(sql).get(...params) as { n: number }).n;
   const current = <K extends keyof Current>(kind: K, of: string): Current[K] => {
     const row = conn.prepare(CURRENT[kind]).get(of) as Current[K] | undefined;
@@ -276,6 +268,22 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
     const { milestoneId } = input('roadmap.archiveMilestone', { milestoneId: args.milestoneId, archived });
     await project['roadmap.archiveMilestone']({ milestoneId, archived });
     return { milestoneId, archived };
+  };
+  /** A milestone's or slice's `attach` and `detach`, through the owner's procedures: a record attached must be saved, one detached need not be. */
+  const attachments = (target: 'milestone' | 'slice'): Record<'attach' | 'detach', ToolHandler> => {
+    const key = target === 'slice' ? 'sliceId' : 'milestoneId';
+    return {
+      attach: async (args) => {
+        const asked = input('roadmap.attach', { target, [key]: args[key], path: args.path, ...(args.note === undefined ? {} : { note: args.note }) });
+        await project['roadmap.attach'](asked);
+        return { [key]: args[key], path: asked.path, attached: true };
+      },
+      detach: async (args) => {
+        const asked = input('roadmap.detach', { target, [key]: args[key], path: args.path });
+        await project['roadmap.detach'](asked);
+        return { [key]: args[key], path: asked.path, attached: false };
+      },
+    };
   };
   /** Refuses `deps` naming a slice that does not exist, or one that already depends (at any depth) on `sliceId`. */
   const checkDeps = (sliceId: string, deps: readonly string[]): void => {
@@ -330,6 +338,7 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
         changed(caller, { sessionUpdate: 'roadmap_change', entity: 'milestone', milestoneId, op: was ? 'edited' : 'created', code, title });
         return was ? { milestoneId } : { milestoneId, code };
       },
+      ...attachments('milestone'),
       archive: (args) => archive(args, true),
       unarchive: (args) => archive(args, false),
       decision: (args) => {
@@ -342,6 +351,7 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
       },
     },
     slice: {
+      ...attachments('slice'),
       /** Saves a planned slice whose plan is valid, with its checks, tasks and deps, or nothing at all. */
       save: (args, caller) => {
         const [title, plan] = [text(args, 'title'), text(args, 'plan')];
