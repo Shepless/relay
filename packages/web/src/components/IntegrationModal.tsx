@@ -69,6 +69,44 @@ const outcomeOf = (result: { readonly ok: boolean; readonly message: string } | 
 /** The stored token's masked hint; null when none is stored. */
 const savedHintOf = (connection: IntegrationConnection | null): string | null => (connection?.hasSecret === true ? (connection.secretHint ?? '') : null);
 
+/** The integration an add starts on: the one asked for when it can be added, else the first addable one. */
+const initialKeyOf = (initialKey: string | undefined): string | undefined =>
+  ADDABLE.find((definition) => definition.key === initialKey)?.key ?? ADDABLE[0]?.key;
+
+/**
+ * Saves the draft and closes. A passed Test of these exact fields (any edit clears it) is recorded on the saved
+ * connection, so its card opens Connected; a failed save stays open and says why.
+ */
+function useSave(connection: IntegrationConnection | null, onClose: () => void) {
+  const socket = useTransport();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // a save answering after the modal closed must not close the next one opened
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => void (open.current = false);
+  }, []);
+  const save = (draft: Draft, verified: boolean) => {
+    setSaving(true);
+    setSaveError(null);
+    socket.call('integrations.connections', saveInputOf(connection, draft)).then(
+      async ({ connection: saved }) => {
+        const id = connection?.id ?? saved?.id;
+        // best-effort: the connection is saved either way, and a card's Test can run it again
+        if (verified && id !== undefined) await socket.call('integrations.connections', { op: 'test', id }).catch(() => undefined);
+        if (open.current) onClose();
+      },
+      (failure: unknown) => {
+        if (!open.current) return;
+        setSaving(false);
+        setSaveError(`Not saved: ${messageOf(failure)}`);
+      },
+    );
+  };
+  return { saving, saveError, save };
+}
+
 /**
  * Adds or edits one connection: which integration (when adding), then its fields (a registry's host, label, user and
  * access token). Test signs in with what the fields hold without saving and says how it went inline; Save after a
@@ -76,23 +114,16 @@ const savedHintOf = (connection: IntegrationConnection | null): string | null =>
  */
 export function IntegrationModal({ connection, initialKey, focusToken = false, onClose }: IntegrationModalProps) {
   const socket = useTransport();
-  const [integrationKey, setIntegrationKey] = useState<string | undefined>(ADDABLE.find((definition) => definition.key === initialKey)?.key ?? ADDABLE[0]?.key);
+  const [integrationKey, setIntegrationKey] = useState(() => initialKeyOf(initialKey));
   const [host, setHost] = useState(connection?.config.registry ?? DEFAULT_HOST);
   const [label, setLabel] = useState(connection?.label ?? '');
   const [username, setUsername] = useState(connection?.config.username ?? '');
   const [token, setToken] = useState('');
   const [clearToken, setClearToken] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const { saving, saveError, save } = useSave(connection, onClose);
   // bumped by every test and edit, so only the latest test's answer about the fields as they stand is shown
   const testRun = useRef(0);
-  // a save answering after the modal closed must not close the next one opened
-  const open = useRef(true);
-  useEffect(() => {
-    open.current = true;
-    return () => void (open.current = false);
-  }, []);
   const edit = <T,>(set: (value: T) => void) => (value: T) => {
     set(value);
     testRun.current += 1;
@@ -113,25 +144,6 @@ export function IntegrationModal({ connection, initialKey, focusToken = false, o
       (failure: unknown) => settle({ kind: 'failed', message: messageOf(failure) }),
     );
   };
-  const save = () => {
-    setSaving(true);
-    setSaveError(null);
-    // a passed Test of these exact fields (any edit clears it) is recorded on the saved connection, so its card opens Connected
-    const verified = outcome?.kind === 'passed';
-    socket.call('integrations.connections', saveInputOf(connection, draft)).then(
-      async ({ connection: saved }) => {
-        const id = connection?.id ?? saved?.id;
-        // best-effort: the connection is saved either way, and a card's Test can run it again
-        if (verified && id !== undefined) await socket.call('integrations.connections', { op: 'test', id }).catch(() => undefined);
-        if (open.current) onClose();
-      },
-      (failure: unknown) => {
-        if (!open.current) return;
-        setSaving(false);
-        setSaveError(`Not saved: ${messageOf(failure)}`);
-      },
-    );
-  };
   const title = connection === null ? 'Add integration' : `Edit ${connection.label}`;
   return (
     <Modal size="dialog" open onOpenChange={(open) => !open && onClose()} title={title} description="Pick an integration, then enter its connection details.">
@@ -150,7 +162,7 @@ export function IntegrationModal({ connection, initialKey, focusToken = false, o
         <TestOutcome outcome={outcome} host={draft.config.registry} />
         {saveError !== null && <p role="alert" className="text-sm break-words text-destructive">{saveError}</p>}
       </div>
-      <Footer draft={draft} adding={connection === null} testing={outcome?.kind === 'testing'} saving={saving} onTest={test} onCancel={onClose} onSave={save} />
+      <Footer draft={draft} adding={connection === null} testing={outcome?.kind === 'testing'} saving={saving} onTest={test} onCancel={onClose} onSave={() => save(draft, outcome?.kind === 'passed')} />
     </Modal>
   );
 }
