@@ -56,6 +56,7 @@ const button = (text: string, scope: ParentNode = document) => {
   if (found === undefined) throw new Error(`no button ${text}`);
   return found;
 };
+const pill = (text: string) => button(text, sheet());
 const click = (text: string, scope?: ParentNode) => act(() => button(text, scope).click());
 const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]') as HTMLElement;
 const row = (text: string) => Array.from(document.querySelectorAll<HTMLElement>('li')).find((each) => each.textContent?.includes(text)) as HTMLElement;
@@ -115,11 +116,33 @@ test('toggle, Run now, Delete, Edit and Add send exact triggers.* payloads for t
   choose('Architecture');
   type('Objective', '  Check the weekly build  ');
   click('On a schedule', sheet());
+  expect(sheet().querySelector('[role="status"]')?.textContent).toBe('Every day at 09:00 UTC · 0 9 * * *Next 2026-12-10 09:00 UTC · 2026-12-11 09:00 UTC · 2026-12-12 09:00 UTC');
+  click('Custom', sheet());
+  expect(control('Cron expression').value).toBe('0 9 * * *'); // Custom starts from the schedule being left
   type('Cron expression', '61 * * * *');
   expect(sheet().querySelector('[role="alert"]')?.textContent).toContain('minute');
   expect(button('Save', sheet()).disabled).toBe(true);
   type('Cron expression', '0 9 * * 1');
-  expect(sheet().querySelector('[role="status"]')?.textContent).toBe('Next run 2026-12-14 09:00 UTC');
+  expect(sheet().querySelector('[role="status"]')?.textContent).toBe('Every Mon at 09:00 UTCNext 2026-12-14 09:00 UTC · 2026-12-21 09:00 UTC · 2026-12-28 09:00 UTC'); // the words, without repeating the cron being typed
+  click('Weekly', sheet());
+  expect(pill('Mon').getAttribute('aria-pressed')).toBe('true'); // the cron read back into the builder
+  click('Mon', sheet());
+  expect(sheet().querySelector('[role="alert"]')?.textContent).toBe('Pick at least one day');
+  expect(button('Save', sheet()).disabled).toBe(true);
+  act(() => pill('Mon').focus());
+  act(() => void pill('Mon').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })));
+  expect(document.activeElement).toBe(pill('Sun'));
+  click('Wed', sheet());
+  click('Sun', sheet());
+  type('Hour (UTC)', '7');
+  type('Minute', '30');
+  expect(sheet().querySelector('[role="status"]')?.textContent).toContain('Every Wed, Sun at 07:30 UTC · 30 7 * * 0,3Next 2026-12-13 07:30 UTC');
+  click('Custom', sheet());
+  expect(control('Cron expression').value).toBe('30 7 * * 0,3');
+  type('Cron expression', '0 9 * * 1');
+  click('Weekly', sheet());
+  expect(pill('Mon').getAttribute('aria-pressed')).toBe('true');
+  expect(sheet().querySelector('[role="status"]')?.textContent).toContain('Next 2026-12-14 09:00 UTC');
   click('Save', sheet());
   await screen.answer('triggers.save', { triggerId: CRON_ID });
   expect(sheet()).toBeNull();
