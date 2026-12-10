@@ -243,3 +243,16 @@ test.skipIf(!findChromiumBinary().path)('real Chromium: a broken mobile layout i
   expect(clean.ok && clean.captures.every(({ file }) => existsSync(file) && readFileSync(file).subarray(0, 8).equals(PNG))).toBe(true);
   expect([...profiles()].filter((name) => !before.has(name))).toEqual([]);
 }, 60_000);
+
+test.skipIf(!findChromiumBinary().path)('real Chromium: reduced motion is emulated and finite animations are finished before the audit, infinite ones are left running', async () => {
+  // each rule only produces a 2000px-wide (overflowing) box once its condition holds, so the audit finding is the proof
+  const fade = '@keyframes fade{from{opacity:0;width:100px}to{opacity:1;width:2000px}}';
+  writeFileSync(join(root, 'designs', 'settled.html'), '<style>body{margin:0}div{height:10px}' + fade
+    + '.fade{animation:fade 30s forwards}.loop{width:100px;animation:fade 30s infinite}'
+    + '@media (prefers-reduced-motion: reduce){.calm{width:2000px}}</style>'
+    + '<div class="fade"></div><div class="loop"></div><div class="calm"></div>');
+
+  const result = await runVisualQa({ target: 'designs/settled.html', root, outDir: out, viewports: ['desktop'] });
+  const found = result.ok ? result.issues.map(({ kind, selector }) => [kind, selector]) : result;
+  expect(found).toEqual([['horizontal_overflow', 'body > div.fade'], ['horizontal_overflow', 'body > div.calm']]);
+}, 60_000);

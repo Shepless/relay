@@ -194,7 +194,11 @@ class CdpPage implements BrowserPage {
   }
 
   async enable(): Promise<void> {
-    await Promise.all([this.#send('Page.enable'), this.#send('Runtime.enable')]);
+    // settled screenshots: pages that honour reduced motion skip their entrance animations
+    await Promise.all([
+      this.#send('Page.enable'), this.#send('Runtime.enable'),
+      this.#send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }),
+    ]);
   }
 
   async setViewport({ width, height, mobile }: Viewport): Promise<void> {

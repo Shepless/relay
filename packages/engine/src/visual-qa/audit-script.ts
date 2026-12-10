@@ -6,13 +6,19 @@
 /** Findings kept per kind, so a broken page cannot flood the report. */
 const FINDINGS_PER_KIND = 20;
 
-/** Resolves after two painted frames (1 s fallback if rAF stalls). */
+/** Runs first so entrance fade-ins and transitions paint (and are audited) at their end state, never mid-fade. */
+const FINISH_ANIMATIONS = 'try { document.getAnimations().forEach((animation) => {'
+  + ' try { if (animation.effect.getComputedTiming().iterations !== Infinity) animation.finish(); } catch (e) {}'
+  + ' }); } catch (e) {}';
+
+/** Finishes finite animations, then resolves after two painted frames (1 s fallback if rAF stalls). */
 export const FRAMES_SCRIPT = 'new Promise((resolve) => {'
   + ' setTimeout(() => resolve(true), 1000);'
+  + ' ' + FINISH_ANIMATIONS
   + ' requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));'
   + ' })';
 
-/** Resolves once the document has loaded, its fonts are ready and two frames have painted. */
+/** Resolves once the document has loaded, its fonts are ready, finite animations are finished and two frames have painted. */
 export const SETTLE_SCRIPT = 'new Promise((resolve) => {'
   + ' const ready = () => document.fonts.ready.then(() => ' + FRAMES_SCRIPT + ').then(resolve, resolve);'
   + " if (document.readyState === 'complete') ready(); else addEventListener('load', ready, { once: true });"
