@@ -185,6 +185,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         opened={opened}
         onOpenChat={thread.select}
         onLeaveChat={thread.leave}
+        onNewChat={newChat}
         onOpenAgent={agent.open}
         onOpenSlice={slice.roadmap.openSlice}
       />

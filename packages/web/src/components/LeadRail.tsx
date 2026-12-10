@@ -46,18 +46,20 @@ interface LeadRailProps {
   readonly onOpenChat: (sessionId: SessionId) => void;
   /** A chat was archived or deleted: the screen leaves it if it is open. */
   readonly onLeaveChat: (sessionId: SessionId) => void;
+  /** Starts a new chat from the docked Chats bar's `+`. */
+  readonly onNewChat?: () => void;
   /** Opens an agent's transcript, read-only, in the screen's agent slide-over. */
   readonly onOpenAgent: (agent: RunningAgent) => void;
   /** Opens a slice in the screen's live slice slide-over. */
   readonly onOpenSlice: (sliceId: SliceId) => void;
 }
 
-/** The Lead rail: Needs you, Live work, Agents and Chats, in that order, docked on a wide screen or slid over a narrow one. */
+/** The Lead rail: Needs you, Live work and Agents, then the docked Chats bar at its foot, beside a wide screen or slid over a narrow one. */
 export function LeadRail(props: LeadRailProps) {
   const { rail } = props;
   if (rail.wide) {
     return rail.open ? (
-      <aside aria-label="Lead panel" className="flex w-78 shrink-0 flex-col overflow-y-auto border-l bg-sidebar/40">
+      <aside aria-label="Lead panel" className="flex w-78 shrink-0 flex-col border-l bg-sidebar/40">
         <RailBody {...props} onNavigate={() => undefined} />
       </aside>
     ) : null;
@@ -69,7 +71,7 @@ export function LeadRail(props: LeadRailProps) {
           <SheetTitle>Lead panel</SheetTitle>
           <SheetDescription className="sr-only">What needs you, live work, working agents and other chats</SheetDescription>
         </SheetHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="flex min-h-0 flex-1 flex-col">
           <RailBody {...props} onNavigate={() => rail.setSheet(false)} />
         </div>
       </SheetContent>
@@ -77,7 +79,7 @@ export function LeadRail(props: LeadRailProps) {
   );
 }
 
-function RailBody({ projectId, needs, leadChats, chatsKnown, runningAgents, opened, onOpenChat, onLeaveChat, onOpenAgent, onOpenSlice, onNavigate }: LeadRailProps & { readonly onNavigate: () => void }) {
+function RailBody({ projectId, needs, leadChats, chatsKnown, runningAgents, opened, onOpenChat, onLeaveChat, onNewChat, onOpenAgent, onOpenSlice, onNavigate }: LeadRailProps & { readonly onNavigate: () => void }) {
   const leadIds = useMemo(() => new Set(leadChats.map((chat) => chat.sessionId)), [leadChats]);
   const go = (action: () => void) => () => {
     action();
@@ -99,19 +101,29 @@ function RailBody({ projectId, needs, leadChats, chatsKnown, runningAgents, open
   const openSlice = (sliceId: SliceId) => go(() => onOpenSlice(sliceId));
   const needCount = (needs?.length ?? 0) + ownerSlices.length;
   return (
-    <div className="flex flex-col gap-5 p-3 pt-4">
-      <Section title="Needs you" count={needCount} empty={needs === null || work === null ? 'Loading…' : 'Nothing waits on you'}>
-        {(needs ?? []).map((need) => (
-          <Row key={need.id} icon={<CircleAlert className="text-warning" />} label={need.title} onClick={openNeed(need)} />
-        ))}
-        {ownerSlices.map(({ slice, status }) => (
-          <Row key={slice.sliceId} icon={<CircleAlert className="text-warning" />} label={slice.title} status={<SliceStatusBadge status={status} size="xs" />} onClick={openSlice(slice.sliceId)} />
-        ))}
-      </Section>
-      <LeadRailWork work={work} onOpenSlice={(sliceId) => openSlice(sliceId)()} />
-      <Agents agents={runningAgents} onOpen={(agent) => go(() => onOpenAgent(agent))()} />
-      <LeadRailChats projectId={projectId} leadChats={leadChats} known={chatsKnown} opened={opened} onOpenChat={(sessionId) => go(() => onOpenChat(sessionId))()} onLeaveChat={onLeaveChat} />
-    </div>
+    <>
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3 pt-4">
+        <Section title="Needs you" count={needCount} empty={needs === null || work === null ? 'Loading…' : 'Nothing waits on you'}>
+          {(needs ?? []).map((need) => (
+            <Row key={need.id} icon={<CircleAlert className="text-warning" />} label={need.title} onClick={openNeed(need)} />
+          ))}
+          {ownerSlices.map(({ slice, status }) => (
+            <Row key={slice.sliceId} icon={<CircleAlert className="text-warning" />} label={slice.title} status={<SliceStatusBadge status={status} size="xs" />} onClick={openSlice(slice.sliceId)} />
+          ))}
+        </Section>
+        <LeadRailWork work={work} onOpenSlice={(sliceId) => openSlice(sliceId)()} />
+        <Agents agents={runningAgents} onOpen={(agent) => go(() => onOpenAgent(agent))()} />
+      </div>
+      <LeadRailChats
+        projectId={projectId}
+        leadChats={leadChats}
+        known={chatsKnown}
+        opened={opened}
+        onOpenChat={(sessionId) => go(() => onOpenChat(sessionId))()}
+        onLeaveChat={onLeaveChat}
+        {...(onNewChat === undefined ? {} : { onNewChat: go(onNewChat) })}
+      />
+    </>
   );
 }
 

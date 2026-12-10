@@ -753,7 +753,8 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   act(() => button('New chat').click());
   expect(calls('chat.update').at(-1)).toEqual({ set: 'draft', sessionId: CHAT, text: 'unsent' });
   expect(box().value).toBe('');
-  act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('Plan M6/03'))!.click());
+  openChats();
+  act(() => textButton('Plan M6/03').click());
   expect(box().value).toBe('');
   await read(2, 'unsent');
   expect(box().value).toBe('unsent');
@@ -967,9 +968,10 @@ test('an unread Lead chat shows a dot in the rail; viewing it in a visible, conn
       type: 'view.patch', subId: screen.subOf('chats'), rev,
       view: { name: 'chats', value: { chats: [{ ...summary('idle'), unread: unread.open }, { ...summary('idle'), sessionId: FRESH, title: 'Older', unread: unread.other }], folders: [], more: false } },
     });
-  const dotted = () => Array.from(rail()?.querySelectorAll('[aria-label="Unread"]') ?? []).map((dot) => dot.closest('button')?.textContent);
+  const dotted = () => Array.from(chatsSection()?.querySelectorAll('[aria-label="Unread"]') ?? []).map((dot) => dot.closest('button')?.textContent);
   setTab('hidden');
   list(1, { open: true, other: true });
+  openChats();
   expect(dotted()).toEqual(['Plan M6/03', 'Older']);
   expect(reads(screen.sent)).toEqual([]);
 
@@ -984,6 +986,7 @@ test('an unread Lead chat shows a dot in the rail; viewing it in a visible, conn
   expect(dotted()).toEqual(['Older']);
 
   act(() => textButton('Older').click());
+  openChats();
   expect(watched(screen.sent).at(-1)).toBe(FRESH);
   expect(reads(screen.sent)).toEqual([{ set: 'read', sessionId: CHAT }, { set: 'read', sessionId: FRESH }]);
   list(3, { open: false, other: false });
@@ -1167,7 +1170,10 @@ async function manageChats(wide: boolean, archivedMore = false) {
   await screen.answer('chat.list', { chats: [ARCHIVED], folders: [], more: archivedMore });
   return { ...screen, list };
 }
-const chatsSection = () => rail()?.querySelector('section[aria-label="Chats"]');
+/** The docked Chats bar opens its chats upward in a popover: `chatsSection` is that popover, once opened. */
+const chatsBar = () => rail()?.querySelector('section[aria-label="Chats"]');
+const openChats = () => act(() => chatsBar()!.querySelector<HTMLButtonElement>('[data-slot="popover-trigger"]')!.click());
+const chatsSection = () => document.querySelector('[data-slot="popover-content"]');
 const chatRows = () => Array.from(chatsSection()?.querySelectorAll('li > button:not([aria-haspopup])') ?? []).map((row) => row.textContent);
 const chatMenu = (title: string) => act(() => button(`Chat actions for ${title}`).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
 const action = (label: string) => {
@@ -1187,6 +1193,7 @@ const openedChat = (sent: readonly Sent[]) => (sent.findLast((message) => messag
 
 test('the rail manages chats: Active | Archived with counts, rename inline (never blank), archive with Undo falling back to the newest Lead chat, guards on the primary and a running chat', async () => {
   const screen = await manageChats(true);
+  openChats();
   expect(screen.callOf('chat.list')?.call?.input).toEqual({ archived: 'only', limit: 50 });
   expect(Array.from(chatsSection()?.querySelectorAll('[role="radio"]') ?? []).map((each) => each.textContent)).toEqual(['Active 3', 'Archived 1']);
   expect(chatRows()).toEqual(['Plan M6/03', 'Older', 'Busy']);
@@ -1203,11 +1210,14 @@ test('the rail manages chats: Active | Archived with counts, rename inline (neve
   // rename inline: blank is refused, Esc leaves it, Enter saves
   act(() => textButton('Older').click());
   expect(openedChat(screen.sent)).toBe(FRESH);
+  expect(chatsSection()).toBeNull(); // opening a chat closes the popover
+  openChats();
   chatMenu('Older');
   act(() => action('Rename').click());
   typeTitle('   ');
   expect(titleBox()?.getAttribute('aria-invalid')).toBe('true');
-  act(() => void titleBox()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  act(() => void titleBox()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  expect(chatsSection()).not.toBeNull(); // Esc leaves the rename, not the popover
   expect(titleBox()).toBeNull();
   chatMenu('Older');
   act(() => action('Rename').click());
@@ -1236,6 +1246,7 @@ test('the rail manages chats: Active | Archived with counts, rename inline (neve
 
 test('Delete asks in a modal, deletes the chat and falls back to the primary Lead chat; at phone width every row keeps a 40 px ⋯', async () => {
   const screen = await manageChats(false);
+  openChats();
   const trigger = button('Chat actions for Older');
   expect(trigger.className).toContain('size-10');
   expect(trigger.className.split(' ').filter((name) => name.includes('opacity-0'))).toEqual(['xl:opacity-0']);
@@ -1249,6 +1260,7 @@ test('Delete asks in a modal, deletes the chat and falls back to the primary Lea
   expect(openedChat(screen.sent)).toBe(SHELVED);
   act(() => button('Lead panel').click());
   await screen.answer('chat.list', { chats: [ARCHIVED], folders: [], more: false });
+  openChats();
   showArchived();
 
   chatMenu('Shelved');
@@ -1260,6 +1272,7 @@ test('Delete asks in a modal, deletes the chat and falls back to the primary Lea
   expect(dialog()).toBeUndefined();
   expect(screen.callOf('chat.end')).toBeUndefined();
 
+  openChats(); // choosing Delete… closed the popover for the dialog
   chatMenu('Shelved');
   act(() => action('Delete…').click());
   act(() => textButton('Delete').click());
@@ -1269,6 +1282,7 @@ test('Delete asks in a modal, deletes the chat and falls back to the primary Lea
   expect(openedChat(screen.sent)).toBe(CHAT);
   // the archive is read again without it
   await screen.answer('chat.list', { chats: [], folders: [], more: false });
+  openChats();
   expect(chatRows()).toEqual([]);
   expect(chatsSection()?.textContent).toContain('No archived chats');
   act(() => screen.root.unmount());
@@ -1276,6 +1290,7 @@ test('Delete asks in a modal, deletes the chat and falls back to the primary Lea
 
 test('the Archived shelf pages: a full page says "Archived N+" and Load more reads before the oldest shown; an archived chat can be unarchived from its own menu', async () => {
   const screen = await manageChats(true, true);
+  openChats();
   act(() => chatsSection()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click());
   const badge = () => chatsSection()?.querySelectorAll('[role="radio"]')[1]?.textContent;
   expect(badge()).toBe('Archived 1+');

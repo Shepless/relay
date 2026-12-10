@@ -1,6 +1,6 @@
 import type { RpcOutput, SessionId } from '@relay-v3/contract';
-import { Archive, ArchiveRestore, Ellipsis, MessagesSquare, Pencil, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useState, type KeyboardEvent } from 'react';
+import { Archive, ArchiveRestore, ChevronUp, Ellipsis, MessagesSquare, Pencil, Plus, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useState, type ComponentProps, type KeyboardEvent } from 'react';
 import { useTransport } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { Button } from '../ui/button';
@@ -8,9 +8,10 @@ import { ButtonGroup } from '../ui/button-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { UndoToast } from '../ui/undo-toast';
 import { evictChatTail } from './lead-chat-state';
-import { Row, Section } from './lead-rail-parts';
+import { Row } from './lead-rail-parts';
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Shelf = 'active' | 'archived';
@@ -18,7 +19,24 @@ type Shelf = 'active' | 'archived';
 interface Undo { readonly chat: ChatSummary; readonly archived: boolean; readonly text: string; readonly seq: number }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const titleOf = (chat: ChatSummary): string => chat.title || 'Untitled chat';
+
+/**
+ * A chat title as shown: inline Markdown syntax (headings, quotes, bold, italics, strikethrough, code ticks, links)
+ * dropped, its words kept. Display only; the stored title is never rewritten.
+ */
+export function cleanChatTitle(title: string): string {
+  return title
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(?:#{1,6}|>)\s+/, '')
+    .replace(/(\*\*|__)(.+?)\1/g, '$2')
+    .replace(/~~(.+?)~~/g, '$1')
+    .replace(/(^|[^\w*])\*(?!\s)([^*]+?)\*(?!\w)/g, '$1$2')
+    .replace(/(^|\W)_(?!\s)([^_]+?)_(?!\w)/g, '$1$2')
+    .replace(/`+([^`]*)`+/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+const titleOf = (chat: ChatSummary): string => cleanChatTitle(chat.title) || 'Untitled chat';
 const isArchived = (chat: ChatSummary): boolean => (chat.archivedAt ?? null) !== null;
 
 /** Why a chat can be neither archived nor deleted, or null when it can be. */
@@ -85,6 +103,8 @@ interface LeadRailChatsProps {
   readonly onOpenChat: (sessionId: SessionId) => void;
   /** A chat was archived or deleted: if it is the open one, the screen falls back to the primary Lead chat. */
   readonly onLeaveChat: (sessionId: SessionId) => void;
+  /** Starts a new chat; the `+` shows only when given. */
+  readonly onNewChat?: () => void;
 }
 
 /** What the chosen shelf shows: its chats, its empty-state line, and any error to announce above the list. */
@@ -101,11 +121,15 @@ function shelfState(
   return { shown: archived.chats ?? [], empty, alert };
 }
 
-/** The rail's Chats: Active or Archived, each chat with a `⋯` menu to rename, archive or restore (with Undo), or delete it. */
-export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat, onLeaveChat }: LeadRailChatsProps) {
+/**
+ * The rail's Chats, docked as one line at its foot: the open chat and how many there are, opening upward a popover to
+ * switch chats, Active or Archived, each with a `⋯` menu to rename, archive or restore (with Undo), or delete it.
+ */
+export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat, onLeaveChat, onNewChat }: LeadRailChatsProps) {
   const socket = useTransport();
   const archived = useArchivedChats(socket, projectId, leadChats, known);
   const [shelf, setShelf] = useState<Shelf>('active');
+  const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState<SessionId | null>(null);
   const [deleting, setDeleting] = useState<ChatSummary | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
@@ -134,68 +158,89 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
   };
 
   const { shown, empty, alert } = shelfState(shelf, leadChats, archived, error);
+  const current = [...leadChats, ...(archived.chats ?? [])].find((chat) => chat.sessionId === opened);
+  const total = leadChats.length;
+  const unreadElsewhere = leadChats.some((chat) => chat.unread === true && chat.sessionId !== opened);
   return (
-    <>
-      {/* the toggle carries the counts, so the section's title shows none */}
-      <Section
-        title="Chats"
-        count={shown.length}
-        hideCount
-        empty={empty}
-        toolbar={
-          <>
-            <ButtonGroup
-              label="Chats shown"
-              fill
-              size="lg"
-              value={shelf}
-              onChange={setShelf}
-              options={[
-                { value: 'active', label: `Active ${leadChats.length}` },
-                { value: 'archived', label: archived.chats === null ? 'Archived' : `Archived ${archived.chats.length}${archived.more ? '+' : ''}` },
-              ]}
-            />
-            {alert !== null && (
-              <p role="alert" className="px-1 text-xs break-words text-destructive">
-                {alert}
-              </p>
-            )}
-          </>
-        }
-      >
-        {shown.map((chat) =>
-          chat.sessionId === renaming ? (
-            <RenameRow key={chat.sessionId} chat={chat} onSave={(title) => rename(chat, title)} onCancel={() => setRenaming(null)} />
-          ) : (
-            <Row
-              key={chat.sessionId}
-              icon={<MessagesSquare />}
-              label={titleOf(chat)}
-              current={chat.sessionId === opened}
-              live={chat.state === 'running'}
-              unread={chat.unread === true}
-              onClick={() => onOpenChat(chat.sessionId)}
-              actions={<ChatMenu chat={chat} onRename={() => setRenaming(chat.sessionId)} onArchive={(archive) => file(chat, archive, true)} onDelete={() => setDeleting(chat)} />}
-            />
-          ),
-        )}
-        {shelf === 'archived' && archived.more && (
-          <li className="px-1">
-            <Button variant="ghost" size="sm" className="w-full" onClick={archived.loadMore}>
-              Load more
-            </Button>
-          </li>
-        )}
-      </Section>
+    <section aria-label="Chats" className="flex shrink-0 flex-col gap-1 border-t bg-sidebar/60 p-2">
       {undo !== null && (
-        <UndoToast
-          key={undo.seq}
-          text={undo.text}
-          onUndo={() => file(undo.chat, undo.archived, false)}
-          onExpire={expireUndo}
-          className="sticky bottom-2 z-10 mx-1 -mt-3"
-        />
+        <UndoToast key={undo.seq} text={undo.text} onUndo={() => file(undo.chat, undo.archived, false)} onExpire={expireUndo} />
       )}
+      <div className="flex items-center gap-1">
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger asChild>
+            <ChatsTrigger label={barLabel(current, opened)} count={known ? total : null} unread={unreadElsewhere} />
+          </PopoverTrigger>
+          {/* Esc while renaming only leaves the rename (its box handles it), not the whole popover */}
+          <PopoverContent side="top" align="start" onEscapeKeyDown={(event) => renaming !== null && event.preventDefault()} className="flex max-h-[70vh] w-72 flex-col gap-1 p-1 text-sm">
+            <div className="flex flex-col gap-1 px-1 pb-1">
+              <ButtonGroup
+                label="Chats shown"
+                fill
+                size="lg"
+                value={shelf}
+                onChange={setShelf}
+                options={[
+                  { value: 'active', label: `Active ${leadChats.length}` },
+                  { value: 'archived', label: archived.chats === null ? 'Archived' : `Archived ${archived.chats.length}${archived.more ? '+' : ''}` },
+                ]}
+              />
+              {alert !== null && (
+                <p role="alert" className="px-1 text-xs break-words text-destructive">
+                  {alert}
+                </p>
+              )}
+            </div>
+            {shown.length === 0 ? (
+              <p className="px-2 py-1 text-xs text-muted-foreground/70">{empty}</p>
+            ) : (
+              <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
+                {shown.map((chat) =>
+                  chat.sessionId === renaming ? (
+                    <RenameRow key={chat.sessionId} chat={chat} onSave={(title) => rename(chat, title)} onCancel={() => setRenaming(null)} />
+                  ) : (
+                    <Row
+                      key={chat.sessionId}
+                      icon={<MessagesSquare />}
+                      label={titleOf(chat)}
+                      current={chat.sessionId === opened}
+                      live={chat.state === 'running'}
+                      unread={chat.unread === true}
+                      onClick={() => {
+                        setOpen(false);
+                        onOpenChat(chat.sessionId);
+                      }}
+                      actions={
+                        <ChatMenu
+                          chat={chat}
+                          onRename={() => setRenaming(chat.sessionId)}
+                          onArchive={(archive) => file(chat, archive, true)}
+                          onDelete={() => {
+                            setOpen(false);
+                            setDeleting(chat);
+                          }}
+                        />
+                      }
+                    />
+                  ),
+                )}
+                {shelf === 'archived' && archived.more && (
+                  <li className="px-1">
+                    <Button variant="ghost" size="sm" className="w-full" onClick={archived.loadMore}>
+                      Load more
+                    </Button>
+                  </li>
+                )}
+              </ul>
+            )}
+          </PopoverContent>
+        </Popover>
+        {onNewChat !== undefined && (
+          <Button variant="ghost" size="icon" aria-label="Start a new chat" className="size-10 shrink-0 text-muted-foreground xl:size-8" onClick={onNewChat}>
+            <Plus />
+          </Button>
+        )}
+      </div>
       <DeleteChat
         chat={deleting}
         onClose={() => setDeleting(null)}
@@ -207,7 +252,24 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
           setUndo((was) => (was?.chat.sessionId === chat.sessionId ? null : was));
         }}
       />
-    </>
+    </section>
+  );
+}
+
+/** What the bar calls the open chat: its title, `New chat` before one is open, else `Chats` (an archived chat not yet read). */
+const barLabel = (current: ChatSummary | undefined, opened: SessionId | null): string =>
+  current !== undefined ? titleOf(current) : opened === null ? 'New chat' : 'Chats';
+
+/** The bar's one line: the open chat's title, how many chats there are (none until the list arrives), a dot while another is unread. */
+function ChatsTrigger({ label, count, unread, ...props }: ComponentProps<typeof Button> & { readonly label: string; readonly count: number | null; readonly unread: boolean }) {
+  return (
+    <Button variant="ghost" className="h-10 min-w-0 flex-1 justify-start gap-2 px-2 font-normal xl:h-8" {...props}>
+      <MessagesSquare className="size-3.5 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 truncate">{label}</span>
+      {count !== null && <span className="shrink-0 text-xs text-muted-foreground">· {count} {count === 1 ? 'chat' : 'chats'}</span>}
+      {unread && <span aria-label="Other chats unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
+      <ChevronUp className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+    </Button>
   );
 }
 
