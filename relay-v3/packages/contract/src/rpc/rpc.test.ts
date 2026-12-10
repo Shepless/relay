@@ -14,13 +14,19 @@ const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
 /** A trigger that fires on an event, as `triggers.list` answers it. */
 const TRIGGER_ROW = {
-  triggerId: TRIGGER, workflowSlug: 'research', objective: 'Why?', eventKind: 'baseline_failed' satisfies TriggerEventKind, cron: null, enabled: true, cooldownMs: 60_000,
-  lastFiredAt: 5, lastRunId: '1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d', createdAt: 1, updatedAt: 2,
+  triggerId: TRIGGER, name: 'Triage', workflowSlug: 'research', objective: 'Why?', eventKind: 'baseline_failed' satisfies TriggerEventKind, cron: null, enabled: true, cooldownMs: 60_000,
+  lastFiredAt: 5, lastRunId: '1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d', lastRunStatus: 'completed', nextFireAt: null, lastReadAt: 6, unread: true, createdAt: 1, updatedAt: 2,
 };
 /** `value` without its `key`: a payload missing one required field. */
 const omit = (value: object, key: string) => Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
 const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a';
 const SESSION = '11111111-2222-4333-8444-555555555555';
+/** A finished run of that trigger, as `triggers.runs` answers it. */
+const TRIGGER_RUN = {
+  runId: RUN, state: 'completed', createdAt: 5, endedAt: 9, durationMs: 4, costUsd: 0.25, costSource: 'reported', unread: true, error: null,
+  steps: [{ name: 'research', type: 'agent', status: 'succeeded', sessionId: SESSION, artifacts: [{ type: 'report', title: 'Findings', path: 'reports/findings.md' }], summary: 'Done', startedAt: 5, endedAt: 9 }],
+  reportPath: 'reports/findings.md', reportMarkdown: '# Findings', reportTruncated: false,
+};
 
 interface MatrixEntry {
   readonly id: string;
@@ -66,7 +72,7 @@ test('every active rpc and http entry in the parity matrix maps to a declared pr
   expect(unmappedRpc).toEqual([]);
   expect(unmappedHttp).toEqual([]);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(102);
+  expect(names.length).toBeLessThanOrEqual(104);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -239,13 +245,16 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   {
     name: 'triggers.list',
     input: {},
-    output: { triggers: [TRIGGER_ROW, { ...TRIGGER_ROW, eventKind: null, cron: '0 6 * * *', enabled: false, lastFiredAt: null, lastRunId: null }] },
+    output: {
+      triggers: [TRIGGER_ROW, { ...TRIGGER_ROW, name: '', eventKind: null, cron: '0 6 * * *', enabled: false, lastFiredAt: null, lastRunId: null, lastRunStatus: null, lastReadAt: null, unread: false }],
+      unreadCount: 1,
+    },
     bad: { verbose: true },
     badPath: '$.verbose',
   },
   {
     name: 'triggers.save',
-    input: { on: 'event', eventKind: 'release_shipped', triggerId: TRIGGER, workflowSlug: 'research', objective: 'Why?', enabled: true, cooldownMs: 0 },
+    input: { on: 'event', eventKind: 'release_shipped', triggerId: TRIGGER, name: 'Ship notes', workflowSlug: 'research', objective: 'Why?', enabled: true, cooldownMs: 0 },
     output: { triggerId: TRIGGER },
     bad: { on: 'event', eventKind: 'slice_done', workflowSlug: 'research', objective: 'Why?' },
     badPath: '$.eventKind',
@@ -253,6 +262,8 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   { name: 'triggers.remove', input: { triggerId: TRIGGER }, output: { ok: true }, bad: { triggerId: 't-1' }, badPath: '$.triggerId' },
   { name: 'triggers.toggle', input: { triggerId: TRIGGER, enabled: false }, output: { ok: true }, bad: { triggerId: TRIGGER }, badPath: '$.enabled' },
   { name: 'triggers.test', input: { triggerId: TRIGGER }, output: { runId: RUN }, bad: { triggerId: TRIGGER, cooldown: 0 }, badPath: '$.cooldown' },
+  { name: 'triggers.runs', input: { triggerId: TRIGGER, limit: 20 }, output: { runs: [TRIGGER_RUN] }, bad: { triggerId: TRIGGER, limit: 21 }, badPath: '$.limit' },
+  { name: 'triggers.markRead', input: { triggerId: TRIGGER }, output: { ok: true }, bad: { triggerId: 't-1' }, badPath: '$.triggerId' },
 ];
 
 test('schemas round-trip valid payloads and reject malformed ones in all eleven namespaces, with no runtime dependency', () => {
@@ -600,7 +611,7 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
   expect(save.safeParse({ ...base, cron: '0 6 * * *' })).toMatchObject({ ok: false, issues: [{ path: '$.on' }] });
   expect(TRIGGER_EVENT_KINDS).toEqual(['baseline_failed', 'preview_unhealthy', 'release_shipped']);
 
-  const patch = { type: 'view.patch', subId: 's1', rev: 1, view: { name: 'triggers', value: { triggers: [TRIGGER_ROW] } } };
+  const patch = { type: 'view.patch', subId: 's1', rev: 1, view: { name: 'triggers', value: { triggers: [TRIGGER_ROW], unreadCount: 1 } } };
   expect(viewPatch.parse(patch)).toEqual(patch);
   expect(viewSub.parse({ type: 'view.sub', subId: 's1', view: { name: 'triggers', projectId: 'p1' } })).toMatchObject({ view: { name: 'triggers' } });
   expect(viewSub.safeParse({ type: 'view.sub', subId: 's1', view: { name: 'triggers' } })).toMatchObject({ ok: false, issues: [{ path: '$.view.projectId' }] });

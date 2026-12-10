@@ -43,7 +43,8 @@ const EVENT_ID = '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
 const CRON_ID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const RUN = '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
 const trigger = (triggerId: string, more: object) => ({
-  triggerId, workflowSlug: 'research', objective: 'Why did it fail?', eventKind: null, cron: null, enabled: true, cooldownMs: 0, lastFiredAt: null, lastRunId: null, createdAt: 1, updatedAt: 1, ...more,
+  triggerId, name: '', workflowSlug: 'research', objective: 'Why did it fail?', eventKind: null, cron: null, enabled: true, cooldownMs: 0, lastFiredAt: null, lastRunId: null,
+  lastRunStatus: null, nextFireAt: null, lastReadAt: null, unread: false, createdAt: 1, updatedAt: 1, ...more,
 });
 const EVENT = trigger(EVENT_ID, { eventKind: 'baseline_failed' });
 const CRON = trigger(CRON_ID, { workflowSlug: 'architecture', objective: 'Weekly review', cron: '0 9 * * 1', lastFiredAt: 1_796_637_600_000, lastRunId: RUN });
@@ -83,7 +84,7 @@ afterEach(() => {
 
 test('toggle, Run now, Delete, Edit and Add send exact triggers.* payloads for the project; a bad cron blocks Save and a good one previews its next UTC run', async () => {
   const screen = render();
-  await screen.show('triggers', { triggers: [EVENT, CRON] });
+  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 0 });
   await screen.show('projectWorkflows', WORKFLOWS);
   expect(screen.views()).toEqual([{ name: 'triggers', projectId: 'p1' }, { name: 'projectWorkflows', projectId: 'p1' }]);
   expect(row('Research').textContent).toContain('The baseline check fails');
@@ -162,10 +163,10 @@ test('toggle, Run now, Delete, Edit and Add send exact triggers.* payloads for t
 test('it shows loading and empty reads, each last run as a badge, and stays inside 390px with no hardcoded colours', async () => {
   const screen = render();
   expect(document.querySelector('.animate-pulse')).not.toBeNull();
-  await screen.show('triggers', { triggers: [] });
+  await screen.show('triggers', { triggers: [], unreadCount: 0 });
   expect(document.body.textContent).toContain('No triggers yet');
 
-  await screen.show('triggers', { triggers: [EVENT, CRON] });
+  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 0 });
   expect(['baseline', 'Weekly'].map((text) => row(text).querySelector('[data-slot="badge"]')?.getAttribute('data-tone'))).toEqual(['planned', 'completed']);
   expect(row('baseline').querySelector('[data-slot="badge"]')?.textContent).toBe('Never run');
   expect(row('Weekly').querySelector('[data-slot="badge"]')?.textContent).toMatch(/^Ran /);

@@ -357,9 +357,10 @@ const PLAN: readonly Plan[] = [
       { action: 'abtest_status', runId: PLAYBOOK_RUN }, { action: 'abtest_apply', runId: PLAYBOOK_RUN, target: 'project' },
       { action: 'list_triggers' },
       ...acts('save_trigger',
-        { slug: 'research', objective: 'Why did it fail?', eventKind: 'baseline_failed', triggerId: TRIGGER, enabled: true, cooldownMs: 60_000 },
-        { slug: 'research', objective: 'Weekly review', cron: '0 6 * * 1', triggerId: TRIGGER, enabled: false, cooldownMs: 0 }),
-      ...acts('toggle_trigger', { triggerId: TRIGGER, enabled: true }), ...acts('test_trigger', { triggerId: TRIGGER }), ...acts('remove_trigger', { triggerId: TRIGGER }),
+        { slug: 'research', objective: 'Why did it fail?', name: 'Triage', eventKind: 'baseline_failed', triggerId: TRIGGER, enabled: true, cooldownMs: 60_000 },
+        { slug: 'research', objective: 'Weekly review', name: 'Weekly', cron: '0 6 * * 1', triggerId: TRIGGER, enabled: false, cooldownMs: 0 }),
+      ...acts('toggle_trigger', { triggerId: TRIGGER, enabled: true }), ...acts('test_trigger', { triggerId: TRIGGER }),
+      ...acts('trigger_runs', { triggerId: TRIGGER, limit: 5 }), ...acts('mark_trigger_read', { triggerId: TRIGGER }), ...acts('remove_trigger', { triggerId: TRIGGER }),
     ],
   },
   {

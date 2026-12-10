@@ -90,7 +90,7 @@ test('saving, toggling, testing and removing a trigger each patch the live trigg
   const e = engine();
   expect(e.syncs()).toEqual([{ type: 'sync.triggers', nextScheduleAt: null, hasPreviewTrigger: false }]);
   await e.session.receive({ type: 'view.sub', subId: 't', view: { name: 'triggers', projectId: 'p1' } });
-  expect(e.view()).toEqual({ name: 'triggers', value: { triggers: [] } });
+  expect(e.view()).toEqual({ name: 'triggers', value: { triggers: [], unreadCount: 0 } });
 
   const { triggerId } = await e.rpc('triggers.save', { on: 'cron', cron: '0 * * * *', workflowSlug: 'research', objective: 'Sweep' }) as { triggerId: TriggerId };
   await settle();
@@ -108,7 +108,29 @@ test('saving, toggling, testing and removing a trigger each patch the live trigg
 
   expect(await e.rpc('triggers.remove', { triggerId })).toEqual({ ok: true });
   await settle();
-  expect(e.view()).toEqual({ name: 'triggers', value: { triggers: [] } });
+  expect(e.view()).toEqual({ name: 'triggers', value: { triggers: [], unreadCount: 0 } });
+});
+
+test('a trigger run ending, and the trigger being read, each patch the live view\'s unread count; its runs and name round-trip over the procedures', async () => {
+  const e = engine();
+  await e.session.receive({ type: 'view.sub', subId: 't', view: { name: 'triggers', projectId: 'p1' } });
+  const { triggerId } = await e.rpc('triggers.save', { on: 'event', eventKind: 'baseline_failed', name: 'Triage', workflowSlug: 'research', objective: 'Sweep' }) as { triggerId: TriggerId };
+  const { runId } = await e.rpc('triggers.test', { triggerId }) as { runId: RunId };
+  await settle();
+  expect(e.view()).toMatchObject({ value: { triggers: [{ triggerId, name: 'Triage', lastRunStatus: 'running', unread: false }], unreadCount: 0 } });
+
+  e.conn.transaction(() => {
+    e.conn.prepare("UPDATE runs SET state = 'completed', ended_at = ?, updated_at = ? WHERE id = ?").run(T0 + 1_000, T0 + 1_000, runId);
+    e.conn.changed('runs', runId);
+  });
+  await settle();
+  expect(e.view()).toMatchObject({ value: { triggers: [{ triggerId, lastRunStatus: 'completed', unread: true, lastReadAt: null }], unreadCount: 1 } });
+  expect(await e.rpc('triggers.runs', { triggerId, limit: 5 })).toMatchObject({ runs: [{ runId, state: 'completed', unread: true, durationMs: 1_000 }] });
+
+  expect(await e.rpc('triggers.markRead', { triggerId })).toEqual({ ok: true });
+  await settle();
+  expect(e.view()).toMatchObject({ value: { triggers: [{ triggerId, unread: false }], unreadCount: 0 } });
+  expect(await e.rpc('triggers.runs', { triggerId })).toMatchObject({ runs: [{ runId, unread: false }] });
 });
 
 test('a failed baseline commit and the host’s preview_unhealthy fire their enabled triggers; the drain stops the schedule and sends the final summary', async () => {

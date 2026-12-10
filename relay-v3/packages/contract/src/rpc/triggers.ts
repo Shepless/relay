@@ -1,5 +1,6 @@
-import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { count, done, name, none, procedure, runId, timestamp, triggerId } from './common';
+import { COST_SOURCES } from '../pricing';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
+import { count, done, name, none, procedure, runId, sessionId, timestamp, triggerId } from './common';
 
 /**
  * The internal events Relay raises that a trigger may start a workflow on. The set is also the CHECK of
@@ -10,9 +11,23 @@ export type TriggerEventKind = (typeof TRIGGER_EVENT_KINDS)[number];
 
 const eventKind = oneOf(TRIGGER_EVENT_KINDS);
 
-/** One trigger: it fires on exactly one of `eventKind` or `cron` (a 5-field UTC cron expression), the other is null. */
+/** How a trigger's run stands: open is `running`, whatever its state says. */
+const TRIGGER_RUN_STATUSES = ['running', 'completed', 'failed', 'stopped'] as const;
+export type TriggerRunStatus = (typeof TRIGGER_RUN_STATUSES)[number];
+
+const runStatus = oneOf(TRIGGER_RUN_STATUSES);
+
+/** The most runs `triggers.runs` answers with. */
+export const TRIGGER_RUNS_MAX = 20;
+
+/**
+ * One trigger: it fires on exactly one of `eventKind` or `cron` (a 5-field UTC cron expression), the other is null. `name`
+ * is the owner's title for it (empty: none). `unread` is true while a run of it ended after `lastReadAt`; `nextFireAt` is
+ * set for an enabled schedule only, `lastRunStatus` is that of the run it last started.
+ */
 const trigger = object({
   triggerId,
+  name: string(),
   workflowSlug: name,
   objective: name,
   eventKind: nullable(eventKind),
@@ -21,20 +36,57 @@ const trigger = object({
   cooldownMs: count,
   lastFiredAt: nullable(timestamp),
   lastRunId: nullable(runId),
+  lastRunStatus: nullable(runStatus),
+  nextFireAt: nullable(timestamp),
+  lastReadAt: nullable(timestamp),
+  unread: boolean(),
   createdAt: timestamp,
   updatedAt: timestamp,
 });
 
-/** What a trigger is, whichever way it fires; `triggerId` changes that trigger, none adds one (enabled, no cooldown, unless said). */
-const body = { triggerId: optional(triggerId), workflowSlug: name, objective: name, enabled: optional(boolean()), cooldownMs: optional(count) };
+/**
+ * What a trigger is, whichever way it fires; `triggerId` changes that trigger, none adds one (enabled, no cooldown, unless
+ * said). A `name` left out keeps the trigger's own (none for a new one).
+ */
+const body = { triggerId: optional(triggerId), name: optional(string()), workflowSlug: name, objective: name, enabled: optional(boolean()), cooldownMs: optional(count) };
+
+const runStep = object({
+  name,
+  type: name,
+  status: oneOf(['pending', 'running', 'succeeded', 'failed', 'stopped']),
+  /** The step session of its latest attempt, whose transcript opens; null before one starts. */
+  sessionId: nullable(sessionId),
+  /** The reports and designs its output kept. */
+  artifacts: array(object({ type: oneOf(['report', 'design']), title: name, path: name })),
+  summary: nullable(string()),
+  startedAt: nullable(timestamp),
+  endedAt: nullable(timestamp),
+});
+
+/** One run a trigger started, with its steps, what it cost and the head of its last report (cut at 16 KB, `reportTruncated` says so). */
+const triggerRun = object({
+  runId,
+  state: runStatus,
+  createdAt: timestamp,
+  endedAt: nullable(timestamp),
+  durationMs: nullable(count),
+  costUsd: number({ min: 0 }),
+  costSource: oneOf(COST_SOURCES),
+  unread: boolean(),
+  steps: array(runStep),
+  error: nullable(string()),
+  reportPath: nullable(string()),
+  reportMarkdown: nullable(string()),
+  reportTruncated: boolean(),
+});
 
 /**
  * Triggers: what starts a playbook workflow on its own, from an internal event or a cron schedule. A trigger's cron
  * must parse (`parseCron`) and its workflow must be a thinking workflow; a save that breaks either fails.
  */
 export const TRIGGER_PROCEDURES = {
-  /** Every trigger, oldest first. */
-  'triggers.list': procedure(none, object({ triggers: array(trigger) })),
+  /** Every trigger, oldest first, and how many of them are unread. */
+  'triggers.list': procedure(none, object({ triggers: array(trigger), unreadCount: count })),
   'triggers.save': procedure(
     discriminated(
       'on',
@@ -47,4 +99,8 @@ export const TRIGGER_PROCEDURES = {
   'triggers.toggle': procedure(object({ triggerId, enabled: boolean() }), done),
   /** Fires a trigger once now, as a test: starts its workflow on its objective and answers the run, leaving its cooldown and last fired time alone. */
   'triggers.test': procedure(object({ triggerId }), object({ runId })),
+  /** A trigger's newest runs (default 10, at most 20), newest first. */
+  'triggers.runs': procedure(object({ triggerId, limit: optional(number({ integer: true, min: 1, max: TRIGGER_RUNS_MAX })) }), object({ runs: array(triggerRun) })),
+  /** Marks a trigger's output read as of now, clearing its `unread` until a run of it ends after this. */
+  'triggers.markRead': procedure(object({ triggerId }), done),
 } as const;

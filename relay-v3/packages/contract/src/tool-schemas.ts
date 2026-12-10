@@ -7,7 +7,7 @@
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
-import { TRIGGER_EVENT_KINDS } from './rpc/triggers';
+import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
 
 type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
 
@@ -418,10 +418,12 @@ const ACTION_SETS = {
       count: int('How many of the latest completed slices to replay when sliceIds names none (default 3).', 1, ABTEST_MAX_SLICES),
       target: choice(ABTEST_APPLY_TARGETS, '"project": the challenger first in this project\'s step; "global": first in the host\'s; "keep": keep the Control.'),
       triggerId: text('The trigger id.'),
+      name: str('The trigger\'s title, at most 120 characters (empty: none, so it shows as its workflow\'s); left out on a change, it keeps its own.'),
       eventKind: choice(TRIGGER_EVENT_KINDS, 'The internal event that fires the trigger; give this or cron, never both.'),
       cron: text('A 5-field UTC cron expression (minute hour day-of-month month day-of-week) that fires the trigger; give this or eventKind, never both.'),
       enabled: bool('Whether the trigger fires (default true for a new one).'),
       cooldownMs: int('The least time between two firings, in milliseconds (default 0: none).', 0),
+      limit: int(`How many of the trigger's newest runs to read, 1 to ${TRIGGER_RUNS_MAX} (default 10).`, 1, TRIGGER_RUNS_MAX),
     },
     actions: {
       save: { does: 'Add a workflow, or change one, given whole.', needs: ['workflow'], takes: ['projectScoped'] },
@@ -440,14 +442,19 @@ const ACTION_SETS = {
       },
       abtest_status: { does: 'Read an A/B test\'s scorecard.', needs: ['runId'] },
       abtest_apply: { does: 'Settle an ended A/B test: put its challenger first in this project\'s step or the host\'s, or keep the Control.', needs: ['runId', 'target'] },
-      list_triggers: { does: 'List the project\'s triggers: what starts a playbook on its own, and when each last fired.' },
+      list_triggers: { does: 'List the project\'s triggers: what starts a playbook on its own, when each last fired and next fires, and which have unread output.' },
       save_trigger: {
         does: 'Add a trigger that runs a playbook on an objective when an internal event happens or a cron schedule is due, or change one.',
-        needs: ['slug', 'objective'], takes: ['triggerId', 'eventKind', 'cron', 'enabled', 'cooldownMs'],
+        needs: ['slug', 'objective'], takes: ['triggerId', 'name', 'eventKind', 'cron', 'enabled', 'cooldownMs'],
       },
       remove_trigger: { does: 'Remove a trigger.', needs: ['triggerId'] },
       toggle_trigger: { does: 'Turn a trigger on or off.', needs: ['triggerId', 'enabled'] },
       test_trigger: { does: 'Fire a trigger once now, as a test: its playbook runs on its objective, and its cooldown is left alone.', needs: ['triggerId'] },
+      trigger_runs: {
+        does: 'Read a trigger\'s newest runs, newest first: each one\'s steps, records kept, cost, error and the head of its last report.',
+        needs: ['triggerId'], takes: ['limit'],
+      },
+      mark_trigger_read: { does: 'Mark a trigger\'s output read as of now, clearing its unread mark until a run of it ends after this.', needs: ['triggerId'] },
     },
   },
   subscription: {

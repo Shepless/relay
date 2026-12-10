@@ -2,14 +2,13 @@
 // steps, the records they kept, what it cost and the head of its final report. Read in at most four statements whatever
 // the limit, and whole from `runs` + `step_dispatches` when the run's card in Lead's chat is gone (or never was: no Lead
 // chat was open). The card, when there is one, adds the records it saw kept and the run's error as it drew it.
-import type { CostSource, RunId, TriggerId, Workflow } from '@relay-v3/contract';
+import { TRIGGER_RUNS_MAX, type CostSource, type RunId, type SessionId, type TriggerId, type TriggerRunStatus, type Workflow } from '@relay-v3/contract';
 import { costSourceOf, type SqlConnection } from '@relay-v3/storage';
 import { open } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { cardKey, enabledSteps, type Artifact, type PlaybookCard } from './playbook-runner';
 
-export type TriggerRunStatus = 'running' | 'completed' | 'failed' | 'stopped';
 type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'stopped';
 
 interface TriggerRunStep {
@@ -17,7 +16,7 @@ interface TriggerRunStep {
   readonly type: string;
   readonly status: StepStatus;
   /** The step session of its latest attempt, whose transcript the viewer opens; null before one starts (and for a `command` step). */
-  readonly sessionId: string | null;
+  readonly sessionId: SessionId | null;
   readonly artifacts: readonly Artifact[];
   readonly summary: string | null;
   readonly startedAt: number | null;
@@ -63,10 +62,9 @@ interface DispatchRow {
   readonly costSource: string | null;
   readonly startedAt: number;
   readonly endedAt: number | null;
-  readonly sessionId: string | null;
+  readonly sessionId: SessionId | null;
 }
 
-const MAX_LIMIT = 20;
 const REPORT_PREVIEW_MAX_BYTES = 16_384;
 const ENDED = new Set<string>(['completed', 'failed', 'stopped']);
 
@@ -175,7 +173,7 @@ function errorOf(state: TriggerRunStatus, own: readonly DispatchRow[], card: Pla
 
 /** Trigger `triggerId`'s newest `limit` (1–20) runs, newest first; their report previews read only when `recordsDir` is given. */
 export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId, limit: number, recordsDir: string | undefined): Promise<TriggerRunItem[]> {
-  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new Error(`limit must be a whole number from 1 to ${MAX_LIMIT}`);
+  if (!Number.isInteger(limit) || limit < 1 || limit > TRIGGER_RUNS_MAX) throw new Error(`limit must be a whole number from 1 to ${TRIGGER_RUNS_MAX}`);
   const trigger = conn.prepare(TRIGGER).get(triggerId) as { lastReadAt: number | null } | undefined;
   if (!trigger) throw new Error(`No trigger ${triggerId}`);
   const runs = conn.prepare(RUNS).all(triggerId, limit) as unknown as RunRow[];

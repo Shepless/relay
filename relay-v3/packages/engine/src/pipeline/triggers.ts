@@ -5,11 +5,11 @@
 // when it is back, never a backlog, and enabling or editing a trigger never fires a slot from before the edit. A trigger
 // is unread while its newest ended run ended after the owner last read its output (`last_read_at`); reading moves only
 // that watermark, never `updated_at`, so it never moves the cron cursor.
-import { isId, nextCronRun, parseCron, type RunId, type TriggerId, type Workflow } from '@relay-v3/contract';
+import { isId, nextCronRun, parseCron, type RunId, type TriggerId, type TriggerRunStatus, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { OBJECTIVE_MAX_CHARS, type PlaybookRunner } from './playbook-runner';
-import { readTriggerRuns, runStatusOf, type TriggerRunItem, type TriggerRunStatus } from './trigger-runs';
+import { readTriggerRuns, runStatusOf, type TriggerRunItem } from './trigger-runs';
 
 const EVENT_KINDS = ['baseline_failed', 'preview_unhealthy', 'release_shipped'] as const;
 type TriggerEventKind = (typeof EVENT_KINDS)[number];

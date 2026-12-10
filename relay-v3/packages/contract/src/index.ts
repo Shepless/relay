@@ -9,7 +9,7 @@ export { ABTEST_MAX_SLICES, type AbTestArm, type AbTestCandidate, type AbTestCar
 export { SchemaError } from './schema';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 export { CARD_BINDING_KINDS, type CardBinding } from './rpc/chat';
-export { TRIGGER_EVENT_KINDS, type TriggerEventKind } from './rpc/triggers';
+export { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX, type TriggerEventKind, type TriggerRunStatus } from './rpc/triggers';
 export { HTTP_ROUTES, type HttpRoute } from './rpc/http';
 export { viewPatch, viewSub, viewUnsub, type ViewPatch, type ViewSub } from './views';
 export { streamDelta, streamSub, streamUnsub, type StreamDelta } from './streams';
