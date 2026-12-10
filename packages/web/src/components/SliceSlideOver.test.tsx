@@ -204,7 +204,7 @@ test('a gate needs a note to send back, and each owner hold resolves through its
     ...held('no_model', 'No model is available for review', { code: 'no_model', workflowSlug: 'delivery', stepName: 'review', stepType: 'review', missingSlots: [{ runner: 'codex', model: 'gpt-5.5', reason: 'signed_out' }] }),
   }));
   expect(card('No model is available for review')?.textContent).toContain('gpt-5.5');
-  expect(document.querySelector('a[href="#/subscriptions"]')).not.toBeNull();
+  expect(document.querySelector('a[href="#/settings/subscriptions?from=p1"]')).not.toBeNull();
   await screen.answer('pipeline.resolve', { ok: true });
   click('Resume');
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
@@ -212,7 +212,7 @@ test('a gate needs a note to send back, and each owner hold resolves through its
 
   await screen.show(detail({ ...held('no_reviewer', 'No reviewer outside the claude family for review', { code: 'no_reviewer', workflowSlug: 'delivery', stepName: 'review', builderFamily: 'claude', configuredCount: 2 }) }));
   expect(card('No reviewer outside the claude family for review')?.textContent).toContain('2 configured, all from the claude family.');
-  expect(document.querySelector('a[href="#/workflows"]')).not.toBeNull();
+  expect(document.querySelector('a[href="#/settings/workflows?from=p1"]')).not.toBeNull();
 });
 
 test('every hold but the gate shows its plain reason, what it carries and the control that moves it on; retrying has no card', async () => {

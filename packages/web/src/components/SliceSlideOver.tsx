@@ -1,6 +1,7 @@
 import { sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { ChevronRight, MoreHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { settingsHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -145,7 +146,7 @@ function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onClos
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 text-[13px]">
         {shown !== null ? (
           <>
-            <HoldCard {...shown} actions={actions} />
+            <HoldCard {...shown} projectId={projectId} actions={actions} />
             <SliceTabs projectId={projectId} {...shown} plan={planOf(item)} runs={runs.runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail}
               place={place} milestoneLabel={milestoneLabel} />
           </>
@@ -262,12 +263,12 @@ function Hold({ heading, children, actions }: { readonly heading: string; readon
 }
 
 /** What holds the slice, with the way on that resolves it: the gate's own card, else the hold's reason and its controls. */
-function HoldCard({ detail, status, actions }: { readonly detail: Detail; readonly status: SliceStatus; readonly actions: Actions }) {
+function HoldCard({ projectId, detail, status, actions }: { readonly projectId: string; readonly detail: Detail; readonly status: SliceStatus; readonly actions: Actions }) {
   if (!('code' in status)) return null;
   const { code } = status;
   if (code === 'waiting_owner') return <GateCard actions={actions} />;
   const found = detail.holdDetail;
-  return <ReasonCard code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} />;
+  return <ReasonCard projectId={projectId} code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} />;
 }
 
 const go = (href: string, label: string) => <a key={href} href={href} className="text-xs text-primary underline-offset-2 hover:underline">{label}</a>;
@@ -275,6 +276,7 @@ const muted = (text: string) => <p className="text-muted-foreground">{text}</p>;
 const of = <C extends HoldDetail['code']>(detail: HoldDetail | null, code: C) => (detail?.code === code ? (detail as Extract<HoldDetail, { code: C }>) : null);
 
 interface ReasonCardProps {
+  readonly projectId: string;
   readonly code: CardCode;
   /** The hold's plain words for the owner. */
   readonly reason: string;
@@ -287,6 +289,8 @@ interface ReasonCardProps {
 interface Controls {
   readonly again: (label: 'Resume' | 'Retry') => ReactNode;
   readonly settle: (label: string, settle: 'retry' | 'accept' | 'putBack', variant: 'default' | 'outline') => ReactNode;
+  /** The project whose Settings the card's links open. */
+  readonly projectId: string;
   /** The card's heading, so its body does not say it again. */
   readonly reason: string;
 }
@@ -309,10 +313,10 @@ const decide = (detail: HoldDetail | null, { settle, reason }: Controls): Way =>
   };
 };
 
-const noModel = (detail: HoldDetail | null, { again }: Controls): Way => {
+const noModel = (detail: HoldDetail | null, { again, projectId }: Controls): Way => {
   const slots = of(detail, 'no_model')?.missingSlots ?? [];
   return {
-    controls: [go('#/subscriptions', 'Open Subscriptions'), again('Resume')],
+    controls: [go(settingsHref('subscriptions', projectId), 'Open Subscriptions'), again('Resume')],
     body: slots.length > 0 && (
       <ul className="flex flex-col gap-1">
         {slots.map((slot) => (
@@ -326,9 +330,9 @@ const noModel = (detail: HoldDetail | null, { again }: Controls): Way => {
   };
 };
 
-const noReviewer = (detail: HoldDetail | null, { again }: Controls): Way => {
+const noReviewer = (detail: HoldDetail | null, { again, projectId }: Controls): Way => {
   const reviewer = of(detail, 'no_reviewer');
-  return { controls: [go('#/workflows', 'Edit workflow'), again('Resume')], body: reviewer !== null && muted(`${reviewer.configuredCount} configured, all from the ${reviewer.builderFamily} family.`) };
+  return { controls: [go(settingsHref('workflows', projectId), 'Edit workflow'), again('Resume')], body: reviewer !== null && muted(`${reviewer.configuredCount} configured, all from the ${reviewer.builderFamily} family.`) };
 };
 
 const mergeFailed = (detail: HoldDetail | null, { again }: Controls): Way => {
@@ -367,13 +371,14 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
 };
 
 /** Any hold but the gate, and a stop: its plain reason as the heading, what it carries, and the controls that move it on. */
-function ReasonCard({ code, reason, detail, actions }: ReasonCardProps) {
+function ReasonCard({ projectId, code, reason, detail, actions }: ReasonCardProps) {
   const act = (label: string, onClick: () => void, variant: 'default' | 'outline') => (
     <Button key={label} size="sm" variant={variant} className="cursor-pointer" disabled={actions.busy} onClick={onClick}>{label}</Button>
   );
   const controls: Controls = {
     again: (label) => act(label, () => void actions.retry(), 'default'),
     settle: (label, settle, variant) => act(label, () => void actions.resolve({ of: 'failure', settle }), variant),
+    projectId,
     reason,
   };
   const way = WAYS[code](detail, controls);

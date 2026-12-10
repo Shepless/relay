@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
 import { App } from '../App';
 import { ThemePreference } from '../components/theme-preference';
-import { useHashParams, workHref } from '../layouts/nav';
+import { useLocation, workHref } from '../layouts/nav';
 import { SlideOverProvider } from '../layouts/slide-over';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
@@ -594,7 +594,8 @@ test("at phone width an Agents row closes the rail's slide-over and opens the ag
 
 test('a Work link carries its parameters in the hash', () => {
   const Probe = () => {
-    const params = useHashParams();
+    const location = useLocation();
+    const params = location.kind === 'project' ? location.params : new URLSearchParams();
     return <p>{[params.get('tab'), params.get('milestone'), params.get('hl'), params.get('hlm')].join('|')}</p>;
   };
   const go = (hash: string) => act(() => void ((window.location.hash = hash), window.dispatchEvent(new HashChangeEvent('hashchange'))));

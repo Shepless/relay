@@ -7,7 +7,7 @@ import type { SliceDep } from '../components/SliceTabs';
 import { messageOf } from '../components/release-parts';
 import { FilterBar, FilterSheet, NO_FILTER, cleared, narrowed, narrows, typesOf, type WorkFilter } from '../components/WorkFilters';
 import { BuildReady, WorkRoadmap } from '../components/WorkRoadmap';
-import { hrefOf, useHashParams } from '../layouts/nav';
+import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
@@ -18,7 +18,7 @@ import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 
 /**
- * Work (`#/work`): the chosen project's Roadmap and Board over the live `plan` and `baseline` views, and one slide-over for whichever slice the owner opens. Nothing is polled: every number here is derived from
+ * Work (`#/p/<project>/work`, its tab in `?tab=board`): the chosen project's Roadmap and Board over the live `plan` and `baseline` views, and one slide-over for whichever slice the owner opens. Nothing is polled: every number here is derived from
  * the views on render. One filter state narrows the Roadmap and Board: a bar of selects and chips on desktop, a Filter
  * sheet on a phone, whose header is only the tabs and that button.
  */
@@ -28,39 +28,22 @@ type View = 'roadmap' | 'board';
 /** The ids a comma-separated hash parameter lists (`hl`, `hlm`); none when it is absent. */
 const idsOf = <Id extends string>(value: string | null): ReadonlySet<Id> => new Set(value === null ? [] : (value.split(',').filter((each) => each !== '') as Id[]));
 
-/** Clearing a highlight drops the link's parameters, leaving the owner where they are. */
-const clearHighlight = () => void (window.location.hash = hrefOf('work'));
-
-/** Whether a link's `tab` parameter asks for the Roadmap; the Board is never linked. */
-const linksRoadmap = (params: URLSearchParams) => params.get('tab') === 'roadmap';
+const NO_PARAMS = new URLSearchParams();
 
 const VIEWS = [{ value: 'roadmap', label: 'Roadmap' }, { value: 'board', label: 'Board' }] as const;
 
-export function Work({ projectId }: { readonly projectId: string | null }) {
-  if (projectId === null) {
-    return (
-      <div className="p-4 md:p-8">
-        <Card>
-          <CardHeader>
-            <CardTitle>Work</CardTitle>
-            <CardDescription>Choose a project in the sidebar to see its work.</CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
+export function Work({ projectId }: { readonly projectId: string }) {
   return <ProjectWork key={projectId} projectId={projectId} />;
 }
 
 function ProjectWork({ projectId }: { readonly projectId: string }) {
-  const params = useHashParams();
-  // a link asking for the Roadmap shows it, whether it mounts Work or the owner had moved to the Board before following it
-  const [view, setView] = useState<View>('roadmap');
-  const [linked, setLinked] = useState(params);
-  if (linked !== params) {
-    setLinked(params);
-    if (linksRoadmap(params)) setView('roadmap');
-  }
+  const location = useLocation();
+  const params = location.kind === 'project' ? location.params : NO_PARAMS;
+  // the URL is the one source of the tab, so reload, Back and Forward and links all land on the same view
+  const view: View = params.get('tab') === 'board' ? 'board' : 'roadmap';
+  const onView = (next: View) => navigate(projectHref(projectId, 'work', next === 'board' ? { tab: 'board' } : undefined));
+  // clearing a highlight replaces the link's entry, so Back does not return to it
+  const clearHighlight = () => navigate(projectHref(projectId, 'work'), { replace: true });
   const highlight = useMemo(() => ({ slices: idsOf<SliceId>(params.get('hl')), milestones: idsOf<MilestoneId>(params.get('hlm')) }), [params]);
   const [opened, setOpened] = useState<SliceId | null>(null);
   const entry = useView({ name: 'plan', projectId });
@@ -93,7 +76,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
     <div className="flex min-h-0 w-full flex-1 flex-col gap-4 px-3 py-4 md:h-full md:p-5">
       <h1 className="sr-only">Work</h1>
       <WorkHeader
-        projectId={projectId} view={view} onView={setView} index={index} shown={shown} filter={filter} onFilter={setFilter}
+        projectId={projectId} view={view} onView={onView} index={index} shown={shown} filter={filter} onFilter={setFilter}
         scopePlan={filter.scope === 'archived' ? archived.plan : plan}
       />
       {body}

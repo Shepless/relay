@@ -176,21 +176,6 @@ export function useLocation(): AppLocation {
   return useMemo(() => parseHash(hash), [hash]);
 }
 
-/** The project the location is in now, read when a link is made; null outside a project. */
-const currentProjectId = (): string | null => {
-  const location = parseHash(window.location.hash);
-  return location.kind === 'project' ? location.projectId : null;
-};
-
-/**
- * Transitional, for screens not yet handed their project's links (removed once they are): an old flat page name made
- * into a link in the project the location is in now.
- */
-export function hrefOf(route: 'work' | 'releases' | 'preview'): string {
-  const projectId = currentProjectId();
-  return projectId === null ? `#/${route}` : projectHref(projectId, route);
-}
-
 /** The roadmap items a link opens the Work screen on. */
 export interface WorkTarget {
   readonly sliceIds: readonly SliceId[];
@@ -199,24 +184,12 @@ export interface WorkTarget {
 
 /**
  * The Work screen's Roadmap opened on exactly `target`: its first milestone selected, its slices (`hl`) and milestones
- * (`hlm`) highlighted; in `projectId`, else the project the location is in now.
+ * (`hlm`) highlighted; in `projectId`.
  */
-export function workHref({ sliceIds, milestoneIds }: WorkTarget, projectId: string | null = currentProjectId()): string {
+export function workHref({ sliceIds, milestoneIds }: WorkTarget, projectId: string): string {
   const params = new URLSearchParams({ tab: 'roadmap' });
   if (milestoneIds[0] !== undefined) params.set('milestone', milestoneIds[0]);
   if (sliceIds.length > 0) params.set('hl', sliceIds.join(','));
   if (milestoneIds.length > 0) params.set('hlm', milestoneIds.join(','));
-  return withQuery(projectId === null ? '#/work' : projectPath(projectId, 'work'), params);
-}
-
-const currentQuery = () => {
-  const hash = window.location.hash;
-  const at = hash.indexOf('?');
-  return at === -1 ? '' : hash.slice(at + 1);
-};
-
-/** The parameters the location hash carries after its `?`, following back and forward. */
-export function useHashParams(): URLSearchParams {
-  const query = useSyncExternalStore(subscribe, currentQuery, () => '');
-  return useMemo(() => new URLSearchParams(query), [query]);
+  return withQuery(projectPath(projectId, 'work'), params);
 }

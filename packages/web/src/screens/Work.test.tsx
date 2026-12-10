@@ -65,7 +65,8 @@ afterEach(() => {
 const go = (hash: string) => act(() => void ((window.location.hash = hash), window.dispatchEvent(new HashChangeEvent('hashchange'))));
 
 /** Work for project p1 on a fake wire: `show` pushes a view, `fail` refuses the latest call of a name. */
-async function render() {
+async function render(hash = '#/p/p1/work') {
+  window.history.replaceState(null, '', hash);
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -145,6 +146,31 @@ test('Roadmap is the first and default tab, and main tests show as a quiet dot, 
   expect(document.body.textContent).not.toMatch(/baseline/i);
 });
 
+test('the tab lives in the URL: Board pushes ?tab=board, a reload and Back or Forward land on the same view, and Roadmap returns to the clean link', async () => {
+  const selected = () => document.querySelector('[role="radiogroup"][aria-label="Work view"] [aria-checked="true"]')?.textContent;
+  await render();
+  const entries = window.history.length;
+  await click(button('Board'));
+  expect(window.location.hash).toBe('#/p/p1/work?tab=board');
+  expect(window.history.length).toBe(entries + 1);
+  expect(selected()).toBe('Board');
+
+  go('#/p/p1/work'); // Back
+  expect(selected()).toBe('Roadmap');
+  go('#/p/p1/work?tab=board'); // Forward
+  expect(selected()).toBe('Board');
+
+  await click(button('Roadmap'));
+  expect(window.location.hash).toBe('#/p/p1/work');
+  expect(selected()).toBe('Roadmap');
+
+  // a reload mounts on the linked tab
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  await render('#/p/p1/work?tab=board');
+  expect(selected()).toBe('Board');
+});
+
 test('the Board lanes slices by status from Needs you through In progress to Done, Held only while something is, each card saying what its lane does not', async () => {
   const screen = await render();
   await click(button('Board'));
@@ -195,7 +221,7 @@ test('the Roadmap rail picks a milestone whose two-line rows carry both badges, 
   const nav = document.querySelector('nav[aria-label="Milestones"]') as HTMLElement;
   expect(nav.querySelector('[aria-current="true"]')?.textContent).toContain('1/10 merged');
   expect(document.querySelector('section h2')?.textContent).toBe('Work screen');
-  // plain `#/work` highlights nothing and offers nothing to clear
+  // plain `#/p/p1/work` highlights nothing and offers nothing to clear
   expect(document.querySelector('[data-highlighted]')).toBeNull();
   expect(document.body.textContent).not.toContain('Clear highlight');
 
@@ -244,7 +270,6 @@ test('the Roadmap rail picks a milestone whose two-line rows carry both badges, 
 test('a Lead Chat link opens the Roadmap on its milestone, highlights exactly its slices and milestones, and Clear highlight drops them', async () => {
   const scrolled: Element[] = [];
   Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
-  go('#/work');
   await render();
   await click(button('Board'));
   const HIGHLIGHT = 'border-primary/50 bg-primary/8 ring-1 ring-primary/30';
@@ -252,7 +277,7 @@ test('a Lead Chat link opens the Roadmap on its milestone, highlights exactly it
   const railItem = (code: string) => Array.from(document.querySelectorAll('nav[aria-label="Milestones"] button')).find((each) => each.textContent?.startsWith(code)) as HTMLElement;
 
   // two slices of M1 and M1 itself: only those, the other five slices and M2 stay plain
-  go(workHref({ sliceIds: [READY, RUNNING], milestoneIds: [M1] }));
+  go(workHref({ sliceIds: [READY, RUNNING], milestoneIds: [M1] }, 'p1'));
   const tabs = document.querySelector('[role="radiogroup"][aria-label="Work view"]') as HTMLElement;
   expect(tabs.querySelector('[aria-checked="true"]')?.textContent).toBe('Roadmap');
   expect(document.querySelector('section h2')?.textContent).toBe('Work screen');
@@ -264,14 +289,15 @@ test('a Lead Chat link opens the Roadmap on its milestone, highlights exactly it
   expect(scrolled).toEqual([card(READY)]);
 
   // a later link moves to its own milestone; M1 is no longer highlighted
-  go(workHref({ sliceIds: [LATER], milestoneIds: [M2] }));
+  go(workHref({ sliceIds: [LATER], milestoneIds: [M2] }, 'p1'));
   expect(document.querySelector('section h2')?.textContent).toBe('Cutover');
   expect(highlighted()).toEqual(['M7', LATER]);
   expect(railItem('M6').className).not.toContain('ring-primary/30');
 
+  const entries = window.history.length;
   await click(button('Clear highlight'));
-  expect(window.location.hash).toBe('#/work');
-  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+  expect(window.location.hash).toBe('#/p/p1/work');
+  expect(window.history.length).toBe(entries);
   expect(highlighted()).toEqual([]);
   expect(card(LATER).className).not.toContain('ring-primary/30');
   expect(document.body.textContent).not.toContain('Clear highlight');
@@ -397,7 +423,7 @@ test('at 390px the header is the tabs and one Filter button, and the Roadmap is 
     expect(rowTitles()).not.toContain(MERGED);
 
     // a Lead Chat link highlighting a completed slice auto-expands Done · 1
-    go(workHref({ sliceIds: [MERGED], milestoneIds: [M1] }));
+    go(workHref({ sliceIds: [MERGED], milestoneIds: [M1] }, 'p1'));
     expect(rowTitles()).toContain(MERGED);
 
     // the switcher names the milestone and picks another from a bottom sheet, live or archived
