@@ -147,7 +147,7 @@ export function ProjectTriggers({ projectId }: { readonly projectId: string }) {
         <p role={calls.outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('border-t px-3.5 py-3 text-sm break-words sm:px-5', calls.outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>{calls.outcome.text}</p>
       )}
       {editing !== null && (
-        <TriggerSheet key={editing.trigger?.triggerId ?? 'new'} editing={editing.trigger} workflows={workflows} busy={calls.busy === 'save'} error={sheetError} onSave={(trigger) => void save(trigger)} onClose={() => setEditing(null)} />
+        <TriggerSheet key={editing.trigger?.triggerId ?? 'new'} editing={editing.trigger} workflows={workflows} busy={calls.busy !== null} error={sheetError} onSave={(trigger) => void save(trigger)} onClose={() => setEditing(null)} />
       )}
     </Card>
   );

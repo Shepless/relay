@@ -324,9 +324,12 @@ export function groupExchanges(items: readonly ChatItem[], previous: readonly Ex
   });
 }
 
-/** An owner's run is theirs, not Lead's: it stands below the reply and footer before it, not inside that exchange. */
-const startsOwnRun = (current: Grouping, item: ChatItem): boolean =>
-  item.kind === 'notice' && current.entries.length > 0 && (playbookRunOf(item) ?? abTestRunOf(item))?.initiatedBy === 'owner';
+/** A run the owner or a trigger started is not Lead's: it stands below the reply and footer before it, not inside that exchange. */
+const startsOwnRun = (current: Grouping, item: ChatItem): boolean => {
+  if (item.kind !== 'notice' || current.entries.length === 0) return false;
+  const initiatedBy = (playbookRunOf(item) ?? abTestRunOf(item))?.initiatedBy;
+  return initiatedBy === 'owner' || initiatedBy === 'trigger';
+};
 
 const sameItems = (a: readonly ChatItem[], b: readonly ChatItem[]): boolean => a.length === b.length && a.every((item, index) => item === b[index]);
 

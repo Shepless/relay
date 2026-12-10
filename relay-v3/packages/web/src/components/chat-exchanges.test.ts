@@ -54,7 +54,7 @@ test('each turn\'s roadmap changes gather into one card where its first came, ne
   expect(second?.type === 'roadmap' && second.items.map((each) => each.turnId)).toEqual([2]);
 });
 
-test('an owner-started playbook card opens its own exchange below Lead\'s reply; one Lead or a trigger started stays inside its exchange, keeping who started it', () => {
+test('an owner- or trigger-started playbook card opens its own exchange below Lead\'s reply, keeping who started it; one Lead started stays inside its exchange', () => {
   const card = (id: number, initiatedBy: 'owner' | 'lead' | 'trigger'): ChatItem => ({
     kind: 'notice', id, ordinal: id, turnId: null, at: 1, streaming: false, noticeKind: 'playbook_run', state: 'running',
     text: JSON.stringify({ runId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d', workflowSlug: 'research', title: 'Research', objective: 'Why?', initiatedBy, state: 'running', steps: [], error: null }),
@@ -68,8 +68,7 @@ test('an owner-started playbook card opens its own exchange below Lead\'s reply;
   expect(led.map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['answer', 'playbook']]);
 
   const triggered = groupExchanges([asked, reply, card(10, 'trigger')]);
-  expect(triggered.map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['answer', 'playbook']]);
-  expect(triggered[0]?.entries.map((entry) => entry.type === 'playbook' && entry.run.initiatedBy)).toEqual([false, 'trigger']);
+  expect(triggered.map((exchange) => [exchange.prompt?.id ?? null, exchange.entries.map((entry) => entry.type === 'playbook' ? entry.run.initiatedBy : entry.type)])).toEqual([[6, ['answer']], [null, ['trigger']]]);
 
   expect(groupExchanges([card(10, 'owner')]).map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['playbook']]);
 });

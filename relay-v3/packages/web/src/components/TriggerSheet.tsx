@@ -64,7 +64,9 @@ function useTriggerForm(editing: Trigger | null, workflows: readonly Workflows[]
   const [fires, setFires] = useState<Fires>(start.fires);
   const [eventKind, setEventKind] = useState<TriggerEventKind>(start.eventKind);
   const [cron, setCron] = useState(start.cron);
-  const [workflowSlug, setWorkflowSlug] = useState(start.workflowSlug);
+  const [chosenSlug, setWorkflowSlug] = useState(start.workflowSlug);
+  // A new trigger opened before the workflows view arrived defaults to the first one as soon as it does.
+  const workflowSlug = chosenSlug || (editing === null ? (workflows[0]?.slug ?? '') : '');
   const [objective, setObjective] = useState(start.objective);
   const [cooldown, setCooldown] = useState(start.cooldown);
   const valid = workflowSlug !== '' && objective.trim() !== '' && (fires === 'event' || isValidCron(cron));
