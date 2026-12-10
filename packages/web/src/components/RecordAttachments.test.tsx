@@ -127,7 +127,7 @@ test('with nothing attached the section says where to attach, and reads no listi
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test('the picker filters by name and kind, greys out attached records, and attaches the chosen one with its note', async () => {
+test('the picker filters by name, greys out attached records, and attaches the chosen one with its note', async () => {
   const screen = await render({ attachments: [own('designs/drawer-chips.html'), inheritedOf('reports/m60-architect.md')] });
   await openPicker();
   expect(document.querySelector('[role="dialog"]')?.className).toContain('w-[min(340px,calc(100vw-2rem))]');
@@ -135,9 +135,7 @@ test('the picker filters by name and kind, greys out attached records, and attac
   const added = `M60 attachments${new Date(2).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
   expect(options()).toEqual([['Drawer chipsAttached', true], [added, false], ['M60 architectOn M60', true]]);
 
-  await click('Specs');
-  expect(options().map(([text]) => text)).toEqual(['M60 architectOn M60']);
-  await click('All');
+  expect(document.querySelector('[aria-label="Record kind"]')).toBeNull();
   await type('Filter records', 'attach');
   expect(options().map(([text]) => text)).toEqual([added]);
   await type('Filter records', 'nothing');

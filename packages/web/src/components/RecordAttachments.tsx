@@ -1,10 +1,9 @@
-import { recordTitleOf, recordUrlOf, type RecordKind, type RpcInput, type SliceAttachment } from '@relay-v3/contract';
+import { recordTitleOf, recordUrlOf, type RpcInput, type SliceAttachment } from '@relay-v3/contract';
 import { Check, Flag, Paperclip, Plus, Search, TriangleAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
 import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
@@ -176,11 +175,6 @@ function SectionRow({ row, milestoneLabel = 'milestone', busy, onOpen, onDetach 
   );
 }
 
-type KindFilter = 'all' | RecordKind;
-const KINDS = [
-  { value: 'all', label: 'All' }, { value: 'design', label: 'Designs' }, { value: 'report', label: 'Specs' }, { value: 'screenshot', label: 'QA' },
-] as const satisfies readonly { readonly value: KindFilter; readonly label: string }[];
-
 const day = (at: number): string => new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
 interface AttachRecordPopoverProps {
@@ -192,12 +186,11 @@ interface AttachRecordPopoverProps {
   readonly milestoneLabel: string | undefined;
 }
 
-/** `+ Attach`: pick one kept record (filtered by name and kind), add an optional note, and attach it. */
+/** `+ Attach`: pick one kept record (filtered by name), add an optional note, and attach it. */
 function AttachRecordPopover({ projectId, target, attachments, list, targetLabel, milestoneLabel }: AttachRecordPopoverProps) {
   const socket = useTransport();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [kind, setKind] = useState<KindFilter>('all');
   const [chosen, setChosen] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [sending, setSending] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
@@ -205,13 +198,12 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
   const toggle = (next: boolean) => {
     setOpen(next);
     if (!next) return;
-    setQuery(''); setKind('all'); setChosen(null); setNote(''); setSending({ busy: false, error: null });
+    setQuery(''); setChosen(null); setNote(''); setSending({ busy: false, error: null });
     reload(); // records kept since the last listing show up
   };
   const taken = new Map(attachments.map((each) => [each.path, inherited(each) ? `On ${milestoneLabel ?? 'milestone'}` : 'Attached']));
   const needle = query.trim().toLowerCase();
-  const shown = (list.records ?? []).filter((record) =>
-    (kind === 'all' || record.kind === kind) && (needle === '' || recordTitleOf(record.path).toLowerCase().includes(needle) || record.path.toLowerCase().includes(needle)));
+  const shown = (list.records ?? []).filter((record) => needle === '' || recordTitleOf(record.path).toLowerCase().includes(needle) || record.path.toLowerCase().includes(needle));
   const attach = () => {
     if (chosen === null) return;
     const trimmed = note.trim();
@@ -237,7 +229,6 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
             <Search aria-hidden className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" />
             <Input aria-label="Filter records" placeholder="Filter by name" value={query} onChange={(event) => setQuery(event.target.value)} className="h-8 pl-8" />
           </label>
-          <ButtonGroup label="Record kind" options={KINDS} value={kind} onChange={setKind} fill className="[&>button]:cursor-pointer" />
           <Listing list={list} shown={shown} taken={taken} chosen={chosen} onChoose={setChosen} />
           {ready && (
             <div className="flex flex-col gap-1">
