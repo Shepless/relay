@@ -23,18 +23,19 @@ export interface RunnerLaunch {
   readonly providerKey: RunnerKind;
 }
 
+/** Whether `file` is an executable regular file. */
+export function isExecutableFile(file: string): boolean {
+  try {
+    accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** Whether `program` is an executable file in one of `path`'s folders. */
 function onPath(program: string, path: string): boolean {
-  return path.split(delimiter).some((folder) => {
-    if (folder === '') return false;
-    try {
-      const candidate = join(folder, program);
-      accessSync(candidate, constants.X_OK);
-      return statSync(candidate).isFile();
-    } catch {
-      return false;
-    }
-  });
+  return path.split(delimiter).some((folder) => folder !== '' && isExecutableFile(join(folder, program)));
 }
 
 /** Built-in tool `runner`'s default launch: the installed one on `path`, else through `npx -y`; null for any other tool. */

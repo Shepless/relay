@@ -8,7 +8,7 @@
       "project": ["scripts/**/*.mjs", "fitness/**/*.mjs"]
     },
     "packages/engine": {
-      "entry": ["src/main.ts", "src/mcp.ts"]
+      "entry": ["src/main.ts", "src/mcp.ts", "src/visual-qa/cli.ts"]
     },
     "packages/storage": {
       "entry": ["src/migrator/cli.ts"]

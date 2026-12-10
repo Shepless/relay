@@ -13,6 +13,7 @@ const NODE_PROGRAMS = {
   'relay-mcp': 'packages/engine/src/mcp.ts',
   'relay-migrate-v2-to-v3': 'packages/storage/src/migrator/cli.ts',
   'relay-updater': 'packages/server/src/updater/main.ts',
+  'relay-visual-qa': 'packages/engine/src/visual-qa/cli.ts',
 };
 
 const started = performance.now();
