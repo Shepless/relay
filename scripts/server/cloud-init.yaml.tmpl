@@ -46,14 +46,13 @@ write_files:
   - path: /etc/relay/server.env
     permissions: "0640"
     content: |
-      RELAY_SERVER_HOST=0.0.0.0
-      RELAY_SERVER_PORT=__SERVER_PORT__
-      RELAY_HOME=/home/relay/.relay
+      PORT=__SERVER_PORT__
       RELAY_REGISTRY=__BRIDGE_IP__:5000
+      RELAY_PROJECTS_ROOT=/home/relay/projects
       RELAY_CF_TEAM_DOMAIN=__CF_TEAM_DOMAIN__
       RELAY_CF_AUDIENCE=__CF_AUDIENCE__
       RELAY_CF_ALLOWED_EMAILS=__CF_ALLOWED_EMAILS__
-      RELAY_PREVIEW_HOST=__PREVIEW_HOST__
+      RELAY_PREVIEW_DOMAIN=__PREVIEW_HOST__
       RELAY_VAPID_SUBJECT=__VAPID_SUBJECT__
       RELAY_SERVER_ALLOW_INSECURE=__ALLOW_INSECURE__
 
@@ -86,9 +85,13 @@ write_files:
         sed -i '/^RELAY_UPDATER_TOKEN=/d' /etc/relay/server.env
         printf 'RELAY_UPDATER_TOKEN=%s\n' "${UPDATER_TOKEN}" >> /etc/relay/server.env
       fi
-      mkdir -p /opt/relay /home/relay/projects /home/relay/.relay /home/relay/.relay/backups /home/relay/.local/bin /home/relay/.npm-global/bin
+      mkdir -p /opt/relay /home/relay/projects /home/relay/.relay-v3 /home/relay/.local/bin /home/relay/.npm-global/bin
+      # relay-v3/deploy/docker-compose.yml bind-mounts this for the updater's backups; the host share is /mnt/cold/relay-backups.
       if [[ -d /mnt/cold/relay-backups ]]; then
         chown -R relay:relay /mnt/cold/relay-backups || true
+        ln -sfn /mnt/cold/relay-backups /mnt/cold/relay-v3-backups
+      else
+        mkdir -p /mnt/cold/relay-v3-backups
       fi
       chown -R relay:relay /opt/relay /home/relay
       chown root:relay /etc/relay/server.env
@@ -97,7 +100,7 @@ write_files:
       # 3. Prepare /opt/relay/.env with VM docker group GID & shared updater token
       DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
       UPDATER_TOKEN="$(sed -n 's/^RELAY_UPDATER_TOKEN=//p' /etc/relay/server.env | tail -n 1)"
-      printf 'RELAY_REGISTRY=__BRIDGE_IP__:5000\nDOCKER_GID=%s\nRELAY_UPDATER_TOKEN=%s\n' "${DOCKER_GID}" "${UPDATER_TOKEN}" > /opt/relay/.env
+      printf 'RELAY_REGISTRY=__BRIDGE_IP__:5000\nRELAY_PROJECTS_ROOT=/home/relay/projects\nDOCKER_GID=%s\nRELAY_UPDATER_TOKEN=%s\n' "${DOCKER_GID}" "${UPDATER_TOKEN}" > /opt/relay/.env
       chown root:relay /opt/relay/.env
       chmod 0640 /opt/relay/.env
 

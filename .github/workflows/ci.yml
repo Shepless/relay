@@ -1,5 +1,4 @@
-# The tests, on each push to main, on the owner's home server (a self-hosted runner, as argus's are). Releases are
-# built by release.yml.
+# Relay v3's check, on each push to main, on the owner's home server (a self-hosted runner, as argus's are).
 name: CI
 
 on:
@@ -23,11 +22,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: relay-v3/package-lock.json
 
-      - run: npm ci
+      # (devDependencies are needed: a NODE_ENV=production runner would otherwise skip them)
+      - run: env -u NODE_ENV npm --prefix relay-v3 ci
 
       # (the tests make git repositories of their own: they need someone to commit as)
       - run: |
           git config --global user.email "ci@localhost"
           git config --global user.name "Relay CI"
-          npm test
+          env -u NODE_ENV npm --prefix relay-v3 run check
