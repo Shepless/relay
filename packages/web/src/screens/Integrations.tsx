@@ -17,7 +17,7 @@ type Definition = (typeof INTEGRATION_CATALOG)[number];
 type Area = (typeof INTEGRATION_AREAS)[number];
 
 const INTEGRATIONS = { name: 'integrations' } as const;
-const AREA_LABELS: Readonly<Record<Area, string>> = { work: 'Work', deployment: 'Deployment', preview: 'Preview', events: 'Events' };
+const AREA_LABELS: Readonly<Record<Area, string>> = { deployment: 'Deployment', preview: 'Preview', events: 'Events' };
 const STATUS: Readonly<Record<IntegrationConnection['status'], { readonly label: string; readonly tone: StatusTone }>> = {
   connected: { label: 'Connected', tone: 'completed' },
   error: { label: 'Error', tone: 'failed' },

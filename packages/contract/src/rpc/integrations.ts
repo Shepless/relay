@@ -65,7 +65,6 @@ export const INTEGRATION_PROCEDURES = {
       object({ op: literal('reset'), area }),
     ),
     object({
-      work: areaBinding,
       deployment: object({
         target: deploymentTarget,
         /** Whether `target` is the owner's saved binding or what the repository suggests while none is saved. */

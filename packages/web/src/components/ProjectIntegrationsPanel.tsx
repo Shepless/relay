@@ -25,7 +25,6 @@ type Settings = RpcOutput<'release.settings'>['settings'];
 const AREAS: Readonly<Record<Area, { readonly title: string; readonly purpose: string }>> = {
   deployment: { title: 'Deployment', purpose: 'How a finished milestone is built and shipped.' },
   preview: { title: 'Preview', purpose: 'Runs the app so you can try a build.' },
-  work: { title: 'Work', purpose: 'Where milestones and slices are tracked.' },
   events: { title: 'Events', purpose: 'Where pipeline and release events are sent.' },
 };
 
@@ -146,7 +145,6 @@ export function ProjectIntegrationsPanel({ projectId }: { readonly projectId: st
     <>
       <Deployment projectId={projectId} bindings={bindings} deployment={value.deployment} />
       <PreviewArea projectId={projectId} integrationKey={value.preview.integrationKey} />
-      <AreaPanel area="work" integrationKey={value.work.integrationKey} />
       <AreaPanel area="events" integrationKey={value.events.integrationKey} />
     </>
   );
@@ -155,7 +153,7 @@ export function ProjectIntegrationsPanel({ projectId }: { readonly projectId: st
 function Loading() {
   return (
     <div aria-busy="true" className="flex flex-col gap-4">
-      {(['deployment', 'preview', 'work'] as const).map((area) => (
+      {(['deployment', 'preview', 'events'] as const).map((area) => (
         <Panel key={area} title={AREAS[area].title}>
           <div className="border-t px-3.5 py-3 sm:px-5"><div className="h-10 w-full animate-pulse rounded bg-muted" /></div>
         </Panel>

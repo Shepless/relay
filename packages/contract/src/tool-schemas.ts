@@ -519,7 +519,7 @@ const ACTION_SETS = {
       edit: { does: 'Change a connection\'s name or registry settings; its token is left as it is.', needs: ['connectionId'], takes: ['label', 'registry', 'username', 'scheme'] },
       remove: { does: 'Ask the owner to remove a connection.', needs: ['connectionId'] },
       test: { does: 'Sign in to a saved connection\'s registry, checking push access to image when given.', needs: ['connectionId'], takes: ['image'] },
-      bindings: { does: 'Read which integration serves each Area (work, deployment, preview, events) of this project, and how the deployment publishes.' },
+      bindings: { does: 'Read which integration serves each Area (deployment, preview, events) of this project, and how the deployment publishes.' },
       bind: {
         does: 'Bind an Area of this project to an integration. A deployment through "docker-registry" needs its connectionId; through a registry it needs registry and image.',
         needs: ['area', 'integrationKey'], takes: ['connectionId', 'mode', 'command', 'registry', 'image', 'dockerfile', 'context'],

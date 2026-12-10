@@ -12,7 +12,7 @@ import type { HostBridge } from '../tools/preview';
 
 type DeploymentKey = DeploymentTarget['integrationKey'];
 type Area = (typeof INTEGRATION_AREAS)[number];
-type AreaBinding = RpcOutput<'integrations.bindings'>['work'];
+type AreaBinding = RpcOutput<'integrations.bindings'>['events'];
 /** An Area's binding as `integrations.bindings` saves it: the Area, its integration and (for a deployment) how it publishes. */
 export type BindingSave = Extract<RpcInput<'integrations.bindings'>, { op: 'save' }>['binding'];
 

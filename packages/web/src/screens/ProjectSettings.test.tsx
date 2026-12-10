@@ -73,7 +73,6 @@ afterEach(() => {
 const TAG = { integrationKey: 'relay', mode: 'tag' } as const;
 /** What `integrations.bindings` answers: `target` for the deployment Area, every other Area its default. */
 const bindings = (target: object, source = 'saved', problem: string | null = null) => ({
-  work: { integrationKey: 'relay', connectionId: null, source: 'default' },
   deployment: { target, source, problem },
   preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
   events: { integrationKey: 'relay', connectionId: null, source: 'default' },
@@ -121,7 +120,7 @@ test('General saves house rules and the check command only once changed, says a 
 
   click('Integrations');
   await screen.answer('integrations.bindings', bindings(TAG));
-  expect([region('House rules'), region('Deployment'), region('Preview'), region('Work'), region('Events')].map(Boolean)).toEqual([false, true, true, true, true]);
+  expect([region('House rules'), region('Deployment'), region('Preview'), region('Events')].map(Boolean)).toEqual([false, true, true, true]);
   click('Backups & Engine');
   expect([region('Deployment'), region('Backups'), region('Engine')].map(Boolean)).toEqual([false, true, true]);
 });
@@ -177,11 +176,11 @@ test('Integrations offers every deployment from the catalog and the connections 
   await screen.answer('release.settings', { settings: { byItself: true, pullRequests: false } });
   expect(screen.calls('release.settings')).toEqual([{ op: 'get' }, { op: 'set', changes: { byItself: true } }]);
 
-  // Work, Events and Preview name their one integration, honestly badged Built-in.
-  for (const area of ['Work', 'Events', 'Preview']) expect(region(area)?.querySelector('[data-slot="badge"]')?.textContent, area).toBe('Built-in');
+  // Events and Preview name their one integration, honestly badged Built-in.
+  for (const area of ['Events', 'Preview']) expect(region(area)?.querySelector('[data-slot="badge"]')?.textContent, area).toBe('Built-in');
   expect(document.body.textContent).not.toContain('Always active');
-  expect([region('Work'), region('Events'), region('Preview')].map((panel) => panel?.querySelector('[aria-label$="built-in"]')?.getAttribute('aria-label')))
-    .toEqual(['Work provider: Relay Roadmap, built-in', 'Events provider: Relay Internal Events, built-in', 'Preview provider: Local Docker Compose, built-in']);
+  expect([region('Events'), region('Preview')].map((panel) => panel?.querySelector('[aria-label$="built-in"]')?.getAttribute('aria-label')))
+    .toEqual(['Events provider: Relay Internal Events, built-in', 'Preview provider: Local Docker Compose, built-in']);
 
   await screen.show('preview', PREVIEW);
   expect(field('Run recipe').value).toBe('docker compose up'); // the saved recipe, read live

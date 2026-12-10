@@ -84,7 +84,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       }
       const { target, source } = await store.getDeployment(repoDir, env);
       return {
-        work: store.areaBinding('work'), deployment: { target, source, problem: deploymentProblem(target, repoDir) },
+        deployment: { target, source, problem: deploymentProblem(target, repoDir) },
         preview: store.areaBinding('preview'), events: store.areaBinding('events'),
       };
     },

@@ -84,7 +84,7 @@ test('connections show as cards in their state; Available and Built-in render fr
   expect(Array.from(card('Harbor · deploy-bot').querySelectorAll('button')).map((each) => each.textContent)).toEqual(['Add token', 'Remove']);
   expect(names('Available integrations')).toEqual(['Docker / OCI RegistryPush release images to Docker Hub, GHCR or any private registry.DeploymentAdd']);
   expect(names('Built-in integrations')).toEqual([
-    'RelayRoadmap, release tags and events inside Relay itself.WorkDeploymentEvents',
+    'RelayRoadmap, release tags and events inside Relay itself.DeploymentEvents',
     "Local DockerBuild, preview and push to this server's Docker and local registry.DeploymentPreview",
   ]);
   const logos = (list: string) => Array.from(document.querySelectorAll(`ul[aria-label="${list}"] svg`)).map((svg) => svg.getAttribute('data-integration-logo') ?? svg.getAttribute('viewBox'));

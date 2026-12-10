@@ -10,7 +10,7 @@ test('the catalog holds each integration key once, every entry self-describing a
 
 test('each area lists the integrations that serve it, built-in and external alike', () => {
   const served = Object.fromEntries(INTEGRATION_AREAS.map((area) => [area, integrationsForArea(area).map((integration) => integration.key)]));
-  expect(served).toEqual({ work: ['relay'], deployment: ['relay', 'local-docker', 'docker-registry'], preview: ['local-docker'], events: ['relay'] });
+  expect(served).toEqual({ deployment: ['relay', 'local-docker', 'docker-registry'], preview: ['local-docker'], events: ['relay'] });
 });
 
 test('a connection crosses the wire with whether it holds a secret, and refuses the secret itself', () => {

@@ -227,13 +227,12 @@ test('integrations.bindings answers every Area, binds and resets them, and refus
   symlinkSync(join(outside, 'Dockerfile'), join(engine.dir, 'Linked'));
 
   expect(await rpc(engine, 'integrations.bindings', { op: 'get' })).toMatchObject({
-    work: { integrationKey: 'relay', connectionId: null, source: 'default' },
     deployment: { source: 'detected', problem: null },
     preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
     events: { integrationKey: 'relay', connectionId: null, source: 'default' },
   });
   // An Area takes only an integration that serves it; a registry deployment needs its connection, and its build files lie inside the repository.
-  await expect(rpc(engine, 'integrations.bindings', { op: 'save', binding: { area: 'work', integrationKey: 'docker-registry' } })).rejects.toThrow('docker-registry does not serve work');
+  await expect(rpc(engine, 'integrations.bindings', { op: 'save', binding: { area: 'events', integrationKey: 'docker-registry' } })).rejects.toThrow('docker-registry does not serve events');
   await expect(rpc(engine, 'integrations.bindings', { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', registry: 'ghcr.io', image: 'team/app' } }))
     .rejects.toThrow('needs a connectionId');
   const registry = { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app' } as const;

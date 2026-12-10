@@ -270,7 +270,6 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     name: 'integrations.bindings',
     input: { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile' } },
     output: {
-      work: { integrationKey: 'relay', connectionId: null, source: 'default' },
       deployment: { target: { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app' }, source: 'saved', problem: null },
       preview: { integrationKey: 'local-docker', connectionId: null, source: 'saved' },
       events: { integrationKey: 'relay', connectionId: null, source: 'default' },

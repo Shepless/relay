@@ -5,7 +5,7 @@
 import { name, timestamp } from './rpc/common';
 import { boolean, nullable, object, oneOf, optional, record, string, type Infer } from './schema';
 
-export const INTEGRATION_AREAS = ['work', 'deployment', 'preview', 'events'] as const;
+export const INTEGRATION_AREAS = ['deployment', 'preview', 'events'] as const;
 type IntegrationArea = (typeof INTEGRATION_AREAS)[number];
 
 /** How a connection signs in. Widen with `oauth_device` when an integration needs it. */
@@ -40,7 +40,6 @@ const INTEGRATION_CONNECTION_STATUSES = ['untested', 'connected', 'error', 'need
 
 const areaLabel = { label: name };
 const integrationAreasSchema = object({
-  work: optional(object(areaLabel)),
   deployment: optional(object({ ...areaLabel, strategy: oneOf(['relay', 'oci_registry']), authenticated: boolean() })),
   preview: optional(object({ ...areaLabel, adapter: oneOf(['web-compose']) })),
   events: optional(object(areaLabel)),
@@ -85,7 +84,6 @@ export const INTEGRATION_CATALOG: readonly IntegrationDefinition[] = [
     builtIn: true,
     authMode: 'none',
     areas: {
-      work: { label: 'Relay Roadmap' },
       deployment: { label: 'Git Tag / Shell Command', strategy: 'relay', authenticated: false },
       events: { label: 'Relay Internal Events' },
     },
