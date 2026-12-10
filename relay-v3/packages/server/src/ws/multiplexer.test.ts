@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type ServerToEngine, type SessionId, type ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type ServerLifecycle, type ServerToEngine, type SessionId, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import { PreviewManager } from '../previews/manager';
@@ -11,6 +11,7 @@ const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
 
 /** A host whose engines are always awake: what the server sends them lands in `sent`; `held` counts live holds. */
 function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }) {
+  const clock = { now: 1_000 };
   const sent: [string, ServerToEngine][] = [];
   const holds = { held: 0 };
   const workflows = { value: [] as unknown[] };
@@ -26,6 +27,7 @@ function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }) {
     },
     readView: (name) => (name === 'projects' ? { name, value: { projects: projects.value } } : { name, value: { workflows: workflows.value } }) as ViewPatch['view'],
     project,
+    now: () => clock.now,
   });
   /** One browser tab: what it receives lands in `got`. */
   const tab = () => {
@@ -35,7 +37,7 @@ function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }) {
   };
   const engine = (projectId: string, message: EngineToServer) => mux.fromEngine(projectId, message);
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
-  return { mux, sent, holds, workflows, projects, tab, engine, settle };
+  return { mux, clock, sent, holds, workflows, projects, tab, engine, settle };
 }
 
 const chatDelta = (subId: string, seq: number): EngineToServer => ({
@@ -302,4 +304,23 @@ test('projectWorkflows is read from global.db with every engine cold, refuses an
   expect(b.got).toHaveLength(1);
   expect(sent).toEqual([]);
   expect(holds.held).toBe(0);
+});
+
+test('server.lifecycle reaches every open tab, is replayed to one that connects within 45 s, and not after, nor to a tab that left', () => {
+  const h = host();
+  const open = h.tab();
+  const left = h.tab();
+  left.close();
+  const event: ServerLifecycle = { type: 'server.lifecycle', mode: 'updating', fromVersion: '3.3.0', toVersion: '3.4.0', startedAt: 1_000, fromBootId: 'boot-1' };
+
+  h.mux.broadcastLifecycle(event);
+  h.clock.now += 45_000;
+  const joined = h.tab();
+  h.clock.now += 1;
+  const late = h.tab();
+
+  expect(open.got).toEqual([event]);
+  expect(left.got).toEqual([]);
+  expect(joined.got).toEqual([event]);
+  expect(late.got).toEqual([]);
 });

@@ -241,8 +241,22 @@ export const engineToServer = discriminated(
 );
 
 /**
- * Sent by the server to a browser on `/ws`: relayed RPC answers, view patches and stream deltas, and `sub.error`, the
- * server's own word that a view or stream subscription has ended (it could not start, or its engine stopped).
+ * The server's word, pushed to every open tab, that it is about to stop for an update or a restart. `fromBootId` is the
+ * `/api/health` boot id of the process that is going away, so a tab knows the new one is up once health answers another.
+ */
+const serverLifecycle = object({
+  type: literal('server.lifecycle'),
+  mode: oneOf(['updating', 'restarting']),
+  fromVersion: string(),
+  toVersion: string(),
+  startedAt: timestamp,
+  fromBootId: string(),
+});
+
+/**
+ * Sent by the server to a browser on `/ws`: relayed RPC answers, view patches and stream deltas, `sub.error`, the
+ * server's own word that a view or stream subscription has ended (it could not start, or its engine stopped), and
+ * `server.lifecycle`, that the server itself is about to update or restart.
  */
 export const serverToClient = discriminated(
   'type',
@@ -251,6 +265,7 @@ export const serverToClient = discriminated(
   viewPatch,
   streamDelta,
   object({ type: literal('sub.error'), subId: name, error: rpcError }),
+  serverLifecycle,
 );
 
 /**
@@ -266,3 +281,4 @@ export const clientWatching = object({
 export type ServerToEngine = Infer<typeof serverToEngine>;
 export type EngineToServer = Infer<typeof engineToServer>;
 export type ServerToClient = Infer<typeof serverToClient>;
+export type ServerLifecycle = Extract<ServerToClient, { type: 'server.lifecycle' }>;

@@ -292,11 +292,12 @@ function host() {
   const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [] });
   const updater = { status: vi.fn(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined), apply: vi.fn(async () => undefined) };
   const restart = vi.fn(async () => undefined);
+  const announce = vi.fn();
   const cpu = { idleMs: 300, totalMs: 400, cores: 4, load1m: 1.5 };
   const mediaTools = vi.fn(async () => ({ ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' as string | null }));
   const rpc = serverHandlers({
     store, engines: supervisor, updater, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
-    version: '3.0.0', uptimeMs: () => 42, restart, cpu: () => cpu,
+    version: '3.0.0', bootId: 'boot-1', now: () => 1234, announce, uptimeMs: () => 42, restart, cpu: () => cpu,
     memory: () => ({ totalBytes: 16e9, freeBytes: 4e9, rssBytes: 2e8 }), disk: () => ({ freeBytes: 7, totalBytes: 10 }),
     mediaTools, governor: () => leases.status(),
   });
@@ -313,7 +314,7 @@ function host() {
       live.close();
     }
   };
-  return { store, home, dataDir, hooks, spawned, supervisor, updater, restart, rpc, notes, cpu, leases };
+  return { store, home, dataDir, hooks, spawned, supervisor, updater, restart, announce, rpc, notes, cpu, leases };
 }
 
 test('restartEngine drains the running engine and resolves once a fresh one is active; the projects view carries each path', async () => {
@@ -402,6 +403,20 @@ test('server status answers without the sidecar, and each maintenance action rea
   for (const action of ['backup', 'dockerPrune', 'update', 'restart'] as const) await h.rpc['global.server.act']({ action });
 
   expect([h.updater.backup, h.updater.dockerPrune, h.updater.apply, h.restart].map((called) => called.mock.calls.length)).toEqual([1, 1, 1, 1]);
+  // only the accepted update and restart tell the tabs, each from this process
+  const from = { type: 'server.lifecycle', fromVersion: '3.0.0', startedAt: 1234, fromBootId: 'boot-1' };
+  expect(h.announce.mock.calls).toEqual([[{ ...from, mode: 'updating', toVersion: '3.0.0' }], [{ ...from, mode: 'restarting', toVersion: '3.0.0' }]]);
+});
+
+test('a failed update or restart announces nothing to the tabs', async () => {
+  const h = host();
+  h.updater.apply.mockRejectedValueOnce(new Error('sidecar down'));
+  h.restart.mockRejectedValueOnce(new Error('sidecar down'));
+
+  await expect(h.rpc['global.server.act']({ action: 'update' })).rejects.toThrow('sidecar down');
+  await expect(h.rpc['global.server.act']({ action: 'restart' })).rejects.toThrow('sidecar down');
+
+  expect(h.announce).not.toHaveBeenCalled();
 });
 
 test("an engine's host calls reach only its own project: product backups are pinned to it, another project's workflows are refused", async () => {

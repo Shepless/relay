@@ -272,3 +272,18 @@ test('a view the server ended keeps its readers, refuses a malformed sub.error, 
   say({ type: 'view.patch', subId, rev: 0, view: { name: 'projects', value: { projects: [project('new')] } } });
   expect(socket.views.get()[subId]).toEqual({ status: 'ready', rev: 0, value: { projects: [project('new')] } });
 });
+
+test('server.lifecycle is kept in the lifecycle store, and a dropped wire does not clear it', () => {
+  const { socket, say, lose, problems } = connect();
+  const event = { type: 'server.lifecycle', mode: 'restarting', fromVersion: '3.3.0', toVersion: '3.3.0', startedAt: 5, fromBootId: 'boot-1' } as const;
+  expect(socket.lifecycle.get()).toBeNull();
+
+  say({ ...event, mode: 'rebooting' });
+  expect(socket.lifecycle.get()).toBeNull();
+  expect(problems).toHaveLength(1);
+
+  say(event);
+  lose();
+
+  expect(socket.lifecycle.get()).toEqual(event);
+});

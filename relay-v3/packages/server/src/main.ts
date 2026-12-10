@@ -1,5 +1,6 @@
 // The `relay-server` program: one per host. It opens `global.db`, supervises the project engines, and serves the
 // HTTP routes and the `/ws` multiplexer behind the host's sign-in.
+import type { ServerLifecycle } from '@relay-v3/contract';
 import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -237,6 +238,13 @@ const previewSweep = setInterval(() => {
 previewSweep.unref();
 
 const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools());
+const bootId = randomUUID();
+let announcedStop = false;
+/** Tells every open tab the server is stopping, once; the multiplexer is built below, before any call can run this. */
+const announceStop = (event: ServerLifecycle): void => {
+  announcedStop = true;
+  mux.broadcastLifecycle(event);
+};
 const handlers = {
   ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases }),
   ...serverHandlers({
@@ -246,6 +254,9 @@ const handlers = {
     backups: new ProjectBackups({ home, now: Date.now }),
     home,
     version: env.version,
+    bootId,
+    now: Date.now,
+    announce: announceStop,
     uptimeMs: () => Math.floor(process.uptime() * 1000),
     cpu: cpuTimes,
     memory: () => ({ totalBytes: totalmem(), freeBytes: freemem(), rssBytes: process.memoryUsage.rss() }),
@@ -315,7 +326,7 @@ const routes = router(
   spaFallback(webDir),
 );
 
-const server = createServer(guardedHandler({ db: conn.db, auth, version: env.version, bootId: randomUUID(), serve: previews.serve(routes) }));
+const server = createServer(guardedHandler({ db: conn.db, auth, version: env.version, bootId, serve: previews.serve(routes) }));
 const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)));
 server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
 server.listen(port, () => process.stdout.write(`relay-server listening on ${port}\n`));
@@ -331,7 +342,11 @@ const stop = async (): Promise<void> => {
   conn.db.close();
   process.exit(0);
 };
-process.on('SIGTERM', () => void stop());
+process.on('SIGTERM', () => {
+  // a stop nobody asked the server for through its own update or restart (an operator, the sidecar's swap) still tells the tabs
+  if (!announcedStop) announceStop({ type: 'server.lifecycle', mode: 'restarting', fromVersion: env.version, toVersion: env.version, startedAt: Date.now(), fromBootId: bootId });
+  void stop();
+});
 process.on('SIGINT', () => void stop());
 }
 

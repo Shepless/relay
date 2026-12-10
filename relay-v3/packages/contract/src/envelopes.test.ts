@@ -189,7 +189,10 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     { type: 'view.patch', subId: 'v1', rev: 0, view: { name: 'agents', value: { agents: [] } } },
     { type: 'stream.delta', subId: 's1', seq: 0, stream: { name: 'checkLog', chunk: { lines: ['ok'] } } },
     { type: 'sub.error', subId: 'v1', error: { code: 'notFound', message: 'The plan view is not served yet' } },
+    { type: 'server.lifecycle', mode: 'updating', fromVersion: '3.3.0', toVersion: '3.4.0', startedAt: 1_700_000_000_000, fromBootId: 'boot-1' },
   ], [
+    [{ type: 'server.lifecycle', mode: 'rebooting', fromVersion: '3.3.0', toVersion: '3.3.0', startedAt: 1, fromBootId: 'b' }, '$.mode'],
+    [{ type: 'server.lifecycle', mode: 'restarting', fromVersion: '3.3.0', toVersion: '3.3.0', startedAt: 1 }, '$.fromBootId'],
     [{ type: 'sub.error', subId: '', error: { code: 'failed', message: 'x' } }, '$.subId'],
     [{ type: 'sub.error', subId: 'v1', error: { code: 'gone', message: 'x' } }, '$.error.code'],
     [{ type: 'sub.error', subId: 'v1', error: { code: 'failed' } }, '$.error.message'],

@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type ReleaseJobOutput, type RpcHandler, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type ReleaseJobOutput, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
@@ -59,6 +59,11 @@ interface ServerPlane {
   /** Relay's home: each project's data under `projects/<id>/`, its snapshots under `project-backups/<id>/`. */
   readonly home: string;
   readonly version: string;
+  /** This process's `/api/health` boot id: what a tab compares to know the restarted server is a new one. */
+  readonly bootId: string;
+  readonly now: () => number;
+  /** Tells every open tab the server is about to stop, once an update or restart has been accepted. */
+  readonly announce: (event: ServerLifecycle) => void;
   readonly uptimeMs: () => number;
   /** CPU time every core has spent, and of it idle, since boot (ms), with the core count and 1-minute load average. */
   readonly cpu: () => { readonly idleMs: number; readonly totalMs: number; readonly cores: number; readonly load1m: number };
@@ -155,6 +160,8 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
   const { store, engines, updater, backups, home } = plane;
   const cpuPercent = cpuSampler();
   const mediaProbe = plane.mediaTools ? null : new MediaToolProbe();
+  const announce = (mode: ServerLifecycle['mode'], toVersion: string): void =>
+    plane.announce({ type: 'server.lifecycle', mode, fromVersion: plane.version, toVersion, startedAt: plane.now(), fromBootId: plane.bootId });
   const projectOf = (projectId: string) => {
     const project = store.projects.get(projectId);
     if (!project) throw new CodedError('notFound', `No project ${projectId}`);
@@ -183,8 +190,15 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
     'global.server.act': async ({ action }: RpcInput<'global.server.act'>) => {
       if (action === 'backup') await updater.backup();
       else if (action === 'dockerPrune') await updater.dockerPrune();
-      else if (action === 'update') await updater.apply();
-      else await plane.restart();
+      else if (action === 'update') {
+        // read before the swap starts: afterwards the sidecar is busy and this server about to stop
+        const next = (await updater.status())?.latestDigest?.slice(0, 19) || plane.version;
+        await updater.apply();
+        announce('updating', next);
+      } else {
+        await plane.restart();
+        announce('restarting', plane.version);
+      }
       return DONE;
     },
     /** The engine is stopped and kept stopped while the project is unregistered, so nothing wakes it half-removed. */

@@ -1,4 +1,4 @@
-import { SchemaError, serverToClient, type clientWatching, type RpcInput, type RpcName, type RpcOutput, type ServerToClient, type SessionId, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
+import { SchemaError, serverToClient, type clientWatching, type RpcInput, type RpcName, type RpcOutput, type ServerLifecycle, type ServerToClient, type SessionId, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import { mayChange, opensExchange } from './chat-resume';
 import { animationFrames, FrameBatcher, type FrameScheduler } from './raf-batcher';
 import { RpcClient, RpcFailure, type RpcCallMessage } from './rpc';
@@ -96,6 +96,8 @@ const browserTimer: Timer = (callback, ms) => {
 export class RelaySocket {
   readonly views = new Store<ViewState>({});
   readonly connection = new Store<ConnectionStatus>('connecting');
+  /** The server's word that it is updating or restarting; kept across a dropped wire, which is how an update ends. */
+  readonly lifecycle = new Store<ServerLifecycle | null>(null);
   private readonly rpc: RpcClient;
   /** Each followed view by its ref's JSON, and the same by its subscription id. */
   private readonly viewsByRef = new Map<string, SharedView>();
@@ -318,6 +320,7 @@ export class RelaySocket {
     if (message.type === 'view.patch') return this.patch(message);
     if (message.type === 'stream.delta') return this.delta(message);
     if (message.type === 'sub.error') return this.subscriptionEnded(message.subId, message.error.message);
+    if (message.type === 'server.lifecycle') return this.lifecycle.update(() => message);
     this.rpc.settle(message);
   }
 

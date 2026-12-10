@@ -1,4 +1,4 @@
-import { SchemaError, type EngineToServer, type RpcHandlerMap, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
+import { SchemaError, type EngineToServer, type RpcHandlerMap, type ServerLifecycle, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
 import { CodedError, ProjectScope, type ProjectServices } from './project-served';
 import { parseClient, safeJson, WatchPresence, type ClientMessage } from './client';
 import type { Peer } from './socket';
@@ -18,7 +18,12 @@ interface MultiplexerOptions {
   readonly readView: (name: SystemViewName) => ViewPatch['view'];
   /** What the server serves itself for a project (what it owns, such as its preview): its engine is never woken for it. */
   readonly project: ProjectServices;
+  /** The clock `server.lifecycle` replays are aged by; defaults to `Date.now`. */
+  readonly now?: () => number;
 }
+
+/** How long a tab that connects after `server.lifecycle` was announced is still told of it (it may have reloaded mid-update). */
+const LIFECYCLE_REPLAY_MS = 45_000;
 
 interface Connection {
   readonly id: number;
@@ -76,16 +81,32 @@ export class Multiplexer {
   private readonly served = new Map<SystemViewName, Served>();
   private readonly dirty = new Set<SystemViewName>();
   private readonly presence = new WatchPresence();
+  /** Every open socket, so a server-wide announcement reaches each tab without looking at their subscriptions. */
+  private readonly connections = new Set<Connection>();
+  private lifecycle: { readonly event: ServerLifecycle; readonly at: number } | undefined;
   private readonly scope: ProjectScope;
 
   constructor(private readonly options: MultiplexerOptions) {
     this.scope = new ProjectScope(options.project);
   }
 
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
   /** Starts serving one socket; returns what the socket calls with each text message and when it closes. */
   connect(peer: Peer): { message(text: string): void; closed(): void } {
     const conn: Connection = { id: this.nextConnection++, peer, subs: new Map(), calls: new Set(), open: true };
+    this.connections.add(conn);
+    const announced = this.lifecycle;
+    if (announced && this.now() - announced.at <= LIFECYCLE_REPLAY_MS) this.send(conn, announced.event);
     return { message: (text) => this.receive(conn, text), closed: () => this.disconnect(conn) };
+  }
+
+  /** Tells every open tab the server is about to update or restart; a tab that connects within 45 s is told too. */
+  broadcastLifecycle(event: ServerLifecycle): void {
+    this.lifecycle = { event, at: this.now() };
+    for (const conn of this.connections) this.send(conn, event);
   }
 
   /** A committed `global.db` change to a served view: it is re-read once, after the current turn, and sent if it changed. */
@@ -334,6 +355,7 @@ export class Multiplexer {
 
   private disconnect(conn: Connection): void {
     conn.open = false;
+    this.connections.delete(conn);
     this.presence.set(conn.id, { projectId: null, sessionId: null });
     for (const subId of [...conn.subs.keys()]) this.unsubscribe(conn, subId);
     for (const engineCallId of conn.calls) this.settle(engineCallId)?.release();
