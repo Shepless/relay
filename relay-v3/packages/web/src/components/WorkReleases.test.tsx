@@ -173,3 +173,18 @@ test('a release with nothing recorded says so quietly instead of opening an empt
   await click(button('View details'));
   expect((document.querySelector('[role="region"]') as HTMLElement).textContent).toBe('No details recorded.');
 });
+
+test('a shipped release lists the slices that carry its release id across milestones, and only an unshipped one falls back to its milestone', async () => {
+  const screen = render();
+  const shipped = (n: number, title: string, releaseId: string): Slice => ({ ...slice(n, title, 'feature'), releaseId });
+  await screen.show('releases', { releases: [release(), SHIPPED, release({ releaseId: 'rel-4', milestoneId: M6, version: '3.4.0', state: 'released', releasedAt: Date.now() })] });
+  await screen.show('plan', { milestones: [
+    { milestoneId: M6, code: 'M6', title: 'Work screen', purpose: '', status: 'active', slices: [shipped(1, 'Combined A', 'rel-5'), shipped(2, 'Older', 'rel-4'), slice(4, 'In flight', 'feature')] },
+    { milestoneId: M5, code: 'M5', title: 'Settings', purpose: '', status: 'shipped', slices: [shipped(3, 'Combined B', 'rel-5')] },
+  ] });
+
+  const rows = Array.from(document.querySelectorAll('section[aria-label="Shipped"] li > button'));
+  // rel-5 spans both milestones; rel-4 reuses M6 yet does not repeat rel-5's slice
+  expect(rows.map((row) => row.textContent)).toEqual([expect.stringContaining('2 slices'), expect.stringContaining('1 slice')]);
+  expect(card().textContent).toContain('3 slices'); // the unshipped release falls back to its whole milestone
+});

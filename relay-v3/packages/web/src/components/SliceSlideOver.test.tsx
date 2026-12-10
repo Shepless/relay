@@ -45,6 +45,7 @@ afterEach(() => {
 async function open(plan = PLAN) {
   const sent: Sent[] = [];
   const opened: SliceId[] = [];
+  let closed = 0;
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
     frames: { request: () => 1, cancel: () => undefined },
@@ -56,7 +57,7 @@ async function open(plan = PLAN) {
   act(() => root.render(
     <TransportProvider socket={socket}>
       <SliceSlideOver projectId="p1" sliceId={SLICE} place="M6 · 11c" deps={[{ sliceId: DEP, place: 'M6 · 11a', status: { kind: 'merged', label: 'Merged' } }]}
-        onClose={() => undefined} onOpenSlice={(id) => void opened.push(id)} />
+        onClose={() => void (closed += 1)} onOpenSlice={(id) => void opened.push(id)} />
     </TransportProvider>,
   ));
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
@@ -64,6 +65,7 @@ async function open(plan = PLAN) {
   const named = (name: string) => sent.filter((message) => message.call?.name === name);
   const screen = {
     opened,
+    closed: () => closed,
     calls: (name: string) => named(name).map((message) => message.call?.input),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
@@ -122,9 +124,8 @@ test('the drawer header says where the slice sits, its title, type and state onc
   expect(badges()).toEqual(['Feature', 'Planned']);
   for (const word of ['Gate cards', 'Feature', 'Planned']) expect(dialog.textContent?.split(word)).toHaveLength(2);
   expect(button('Build').className).toContain('bg-primary');
-  expect(menuTrigger()).toBeNull(); // nothing else to offer
   const shown: [Partial<Detail>, string[]][] = [
-    [{ state: 'planned' }, ['Build']],
+    [{ state: 'planned' }, ['Build', '⋯Delete slice']], // only a slice that never ran can be deleted
     [{ state: 'queued' }, ['Put back', '⋯Unqueue']],
     [{ state: 'active' }, ['Put back', '⋯Stop']],
     [{ state: 'active', nextRetryAt: 5 }, ['Retry', 'Put back', '⋯Stop']],
@@ -151,6 +152,26 @@ test('the drawer header says where the slice sits, its title, type and state onc
   expect(screen.calls('pipeline.stop')).toEqual([{ target: 'slice', sliceId: SLICE, unqueue: true }]);
   await screen.fail('pipeline.stop', 'Already running');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Already running');
+});
+
+test('a planned slice is deleted only after a confirmation, then the drawer closes; a failure stays in the header', async () => {
+  const screen = await open();
+  await screen.show(detail({ state: 'planned' }));
+  choose('Delete slice');
+  expect(screen.calls('roadmap.remove')).toEqual([]);
+  click('Cancel');
+  expect(screen.calls('roadmap.remove')).toEqual([]);
+
+  choose('Delete slice');
+  click('Delete slice');
+  expect(screen.calls('roadmap.remove')).toEqual([{ target: 'slice', sliceId: SLICE }]);
+  await screen.fail('roadmap.remove', 'Slice has history');
+  expect([document.querySelector('[role="alert"]')?.textContent, screen.closed()]).toEqual(['Slice has history', 0]);
+
+  choose('Delete slice');
+  click('Delete slice');
+  await screen.answer('roadmap.remove', { ok: true });
+  expect(screen.closed()).toBe(1);
 });
 
 test('a gate needs a note to send back, and each owner hold resolves through its own card without repeating the header', async () => {

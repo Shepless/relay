@@ -116,6 +116,23 @@ test('a running build test shows the Challenger route, the head-to-head totals w
   expect(openTrial).toHaveBeenCalledWith(expect.objectContaining({ runId: RUN }), expect.objectContaining({ sliceId: SLICE_A }));
 });
 
+test('before any trial completes the card already shows the Control baseline and route, with the Challenger pending', async () => {
+  const render = mount();
+  const route = { runner: 'agy', model: 'gemini-4-neon', effort: 'medium' };
+  await render([notice({
+    trials: [
+      trial(SLICE_A, 'M37/05', 'running', { control: arm({ route, durationMs: 60_000, costUsd: 0.4, repairCount: 1 }) }),
+      trial(SLICE_B, 'M37/06', 'pending', { control: arm({ route, durationMs: 120_000, costUsd: 0.6, repairCount: 2, passed: false }) }),
+    ],
+  })], handlers());
+
+  expect(card()?.textContent).toContain('Control agy/gemini-4-neon@medium · Challenger claude/sonnet@high');
+  expect(cells('Passed')).toEqual(['1/2', '—']);
+  expect(cells('Avg duration')).toEqual(['1.5 min', '—']);
+  expect(cells('Avg repairs')).toEqual(['1.5', '—']);
+  expect(cells('Cost')).toEqual(['$1.00Reported', '—']);
+});
+
 test('Stop is disabled while asked and says why it failed; at 390 px the frame is bounded, the table keeps its columns and every name truncates', async () => {
   const { stop, apply, openTrial } = handlers();
   const render = mount();

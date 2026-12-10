@@ -41,6 +41,45 @@ const DECISION_WORD: Readonly<Record<AbTestTarget, string>> = {
 const DASH = '—';
 const tenths = (value: number | null): string => (value === null ? DASH : value.toFixed(1));
 
+const slotRoute = (slot: AbTestRun['challenger']): string => routeOf({ ...slot, effort: slot.effort ?? null, speed: slot.speed ?? null });
+
+const orNull = (values: readonly (number | undefined)[]): number | null => {
+  const known = values.filter((value): value is number => value !== undefined);
+  return known.length === 0 ? null : known.reduce((sum, value) => sum + value, 0) / known.length;
+};
+
+/** One arm's side of the scorecard: how many it passed of how many it covers, its averages and what it cost. */
+interface Totals {
+  readonly passed: number;
+  readonly of: number;
+  readonly avgMs: number | null;
+  readonly avgRepairs: number | null;
+  readonly avgFindings: number | null;
+  readonly costUsd: number;
+  readonly costSource: CostSource | null;
+}
+
+/**
+ * The Control's side. The engine's totals only cover completed trials, so before any has completed the Control's own
+ * recorded runs (known from the start) stand in as its baseline; a test whose slices recorded no Control has none.
+ */
+function controlTotals({ summary, trials }: AbTestRun): Totals {
+  const arms = summary.completedTrials > 0 ? [] : trials.flatMap((trial) => (trial.control === null ? [] : [trial.control]));
+  if (arms.length === 0) {
+    return { passed: summary.controlPassed, of: summary.completedTrials, avgMs: summary.controlAvgMs, avgRepairs: summary.controlAvgRepairs, avgFindings: summary.controlAvgFindings, costUsd: summary.controlTotalCostUsd, costSource: summary.controlCostSource };
+  }
+  const sources = new Set(arms.map((arm) => arm.costSource));
+  return {
+    passed: arms.filter((arm) => arm.passed).length,
+    of: arms.length,
+    avgMs: arms.reduce((sum, arm) => sum + arm.durationMs, 0) / arms.length,
+    avgRepairs: orNull(arms.map((arm) => arm.repairCount)),
+    avgFindings: orNull(arms.map((arm) => arm.findingsCount)),
+    costUsd: arms.reduce((sum, arm) => sum + arm.costUsd, 0),
+    costSource: sources.size === 1 ? ([...sources][0] ?? null) : 'mixed',
+  };
+}
+
 /** How one arm of a trial ended, in a word: a build passed or not; a review's verdict, or that it gave none. */
 function armWord(arm: AbTestArm | null, step: AbTestRun['stepName']): string {
   if (arm === null) return DASH;
@@ -59,7 +98,9 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
   const running = run.state === 'running';
   const style = RUN_STYLE[run.state];
   const decided = run.decision?.target ?? applied;
-  const route = routeOf({ ...run.challenger, effort: run.challenger.effort ?? null, speed: run.challenger.speed ?? null });
+  const challenger = slotRoute(run.challenger);
+  const controls = [...new Set(run.trials.flatMap((trial) => (trial.control?.route ? [slotRoute(trial.control.route)] : [])))];
+  const route = controls.length === 0 ? `Challenger ${challenger}` : `Control ${controls.join(', ')} · Challenger ${challenger}`;
   return (
     <InlineCard
       icon={running ? <RelayLoader label="A/B test running" /> : <FlaskConical />}
@@ -78,7 +119,7 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
           {run.workflowTitle} · {run.stepName}
         </span>
         <span className="truncate text-xs text-muted-foreground" title={route}>
-          Challenger {route}
+          {route}
         </span>
       </div>
       <Scorecard run={run} />
@@ -142,10 +183,14 @@ const COST_SOURCE = (source: CostSource | null): CostSource => source ?? 'unknow
 function Scorecard({ run }: { readonly run: AbTestRun }) {
   const { summary, stepName } = run;
   const built = stepName === 'build';
+  const control = controlTotals(run);
+  // nothing of the Challenger is known until a trial completes, so it reads as pending rather than as zeros
+  const pending = run.state === 'running' && summary.completedTrials === 0;
+  const challenger = (value: string): string => (pending ? DASH : value);
   const rows: readonly (readonly [string, string, string])[] = [
-    [built ? 'Passed' : 'Verdicts', `${summary.controlPassed}/${summary.completedTrials}`, `${summary.challengerPassed}/${summary.completedTrials}`],
-    ['Avg duration', span(summary.controlAvgMs), span(summary.challengerAvgMs)],
-    built ? ['Avg repairs', tenths(summary.controlAvgRepairs), DASH] : ['Avg findings', tenths(summary.controlAvgFindings), tenths(summary.challengerAvgFindings)],
+    [built ? 'Passed' : 'Verdicts', `${control.passed}/${control.of}`, challenger(`${summary.challengerPassed}/${summary.completedTrials}`)],
+    ['Avg duration', span(control.avgMs), challenger(span(summary.challengerAvgMs))],
+    built ? ['Avg repairs', tenths(control.avgRepairs), DASH] : ['Avg findings', tenths(control.avgFindings), challenger(tenths(summary.challengerAvgFindings))],
   ];
   return (
     <table className="w-full table-fixed text-sm">
@@ -167,8 +212,8 @@ function Scorecard({ run }: { readonly run: AbTestRun }) {
         ))}
         <tr>
           <th scope="row" className="py-1 text-left text-xs font-normal text-muted-foreground">Cost</th>
-          <CostCell usd={summary.controlTotalCostUsd} source={COST_SOURCE(summary.controlCostSource)} />
-          <CostCell usd={summary.challengerTotalCostUsd} source={COST_SOURCE(summary.challengerCostSource)} />
+          <CostCell usd={control.costUsd} source={COST_SOURCE(control.costSource)} />
+          {pending ? <td className="py-1 align-top">{DASH}</td> : <CostCell usd={summary.challengerTotalCostUsd} source={COST_SOURCE(summary.challengerCostSource)} />}
         </tr>
       </tbody>
     </table>

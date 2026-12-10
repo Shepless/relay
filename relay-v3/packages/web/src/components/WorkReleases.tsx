@@ -47,10 +47,22 @@ function useOpenPullRequests(projectId: string): Pulls {
   return pulls;
 }
 
-/** Each milestone's slices from the plan, or null until the plan has been read. */
-function useSlicesByMilestone(projectId: string): ReadonlyMap<string, readonly PlanSlice[]> | null {
+/** The plan's slices grouped by the release that shipped them and by milestone, or null until the plan has been read. */
+interface PlanSlices { readonly byRelease: ReadonlyMap<string, readonly PlanSlice[]>; readonly byMilestone: ReadonlyMap<string, readonly PlanSlice[]> }
+
+function useSlicesByRelease(projectId: string): ((release: Release) => readonly PlanSlice[] | null) | null {
   const plan = useLastReady(useView({ name: 'plan', projectId }));
-  return useMemo(() => (plan === null ? null : new Map(plan.milestones.map((milestone) => [milestone.milestoneId, milestone.slices]))), [plan]);
+  const grouped = useMemo((): PlanSlices | null => {
+    if (plan === null) return null;
+    const byRelease = new Map<string, PlanSlice[]>();
+    for (const slice of plan.milestones.flatMap((milestone) => milestone.slices)) {
+      if (slice.releaseId !== null) byRelease.set(slice.releaseId, [...(byRelease.get(slice.releaseId) ?? []), slice]);
+    }
+    return { byRelease, byMilestone: new Map(plan.milestones.map((milestone) => [milestone.milestoneId, milestone.slices])) };
+  }, [plan]);
+  // A combined release spans milestones and a reused milestone spans releases, so the slices that carry the release's id
+  // are its own; only a release none has shipped yet (still in flight) falls back to its milestone's slices.
+  return useMemo(() => (grouped === null ? null : (release: Release) => grouped.byRelease.get(release.releaseId) ?? grouped.byMilestone.get(release.milestoneId) ?? null), [grouped]);
 }
 
 /** Keyed on the project, so nothing read for one project (its releases, its pull requests) shows under another. */
@@ -62,7 +74,7 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
   const entry = useView({ name: 'releases', projectId });
   const value = useLastReady(entry);
   const pulls = useOpenPullRequests(projectId);
-  const slicesOf = useSlicesByMilestone(projectId);
+  const slicesOf = useSlicesByRelease(projectId);
   const [openId, setOpenId] = useState<string | null>(null);
   if (value === null) {
     return entry.status === 'error' ? <p role="alert" className="text-[13px] text-destructive">{entry.message}</p> : <p className="text-[13px] text-muted-foreground">Loading releases…</p>;
@@ -79,7 +91,7 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
   }
   const disclosure = (release: Release, at: number) => ({
     projectId, release,
-    slices: slicesOf?.get(release.milestoneId) ?? null,
+    slices: slicesOf?.(release) ?? null,
     // the open pull requests belong to the newest release still in flight
     pulls: release.state !== 'released' && at === 0 ? pulls : NO_PULLS,
     open: openId === release.releaseId,
@@ -103,7 +115,7 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
 interface DisclosureProps {
   readonly projectId: string;
   readonly release: Release;
-  /** The milestone's slices from the plan, or null until it is read or when the plan no longer holds the milestone. */
+  /** The release's slices from the plan, or null until it is read or when the plan holds neither them nor the milestone. */
   readonly slices: readonly PlanSlice[] | null;
   readonly pulls: Pulls;
   readonly open: boolean;

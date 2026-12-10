@@ -9,6 +9,7 @@ import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
 import { Textarea } from '../ui/textarea';
 import { SliceStepTrack } from './SliceStepTrack';
 import { FailureTail, SliceTabs, type Run, type SliceDep } from './SliceTabs';
+import { ConfirmModal } from './AgentEditor';
 import { messageOf } from './release-parts';
 import { NoteAction } from './WorkReleases';
 import { SliceStatusBadge } from '../ui/status-badge';
@@ -44,7 +45,7 @@ export function SliceSlideOver({ sliceId, onClose, ...body }: SliceSlideOverProp
   return (
     <Sheet open={sliceId !== null} onOpenChange={(open) => !open && onClose()}>
       <SheetContent aria-describedby={undefined} className={SHEET}>
-        {sliceId !== null && <SliceBody key={sliceId} sliceId={sliceId} {...body} />}
+        {sliceId !== null && <SliceBody key={sliceId} sliceId={sliceId} onClose={onClose} {...body} />}
       </SheetContent>
     </Sheet>
   );
@@ -127,14 +128,14 @@ function SliceHeader({ title, shown, place, failed, actions }: SliceHeaderProps)
   );
 }
 
-function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId' | 'onClose'> & { readonly sliceId: SliceId }) {
+function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onClose, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId'> & { readonly sliceId: SliceId }) {
   const socket = useTransport();
   const entry = useView({ name: 'slice', projectId, sliceId });
   const detail = useLastReady(entry);
   const item = useRead(() => socket.call('roadmap.item', { target: 'slice', sliceId }, projectId));
   const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
   const runs = useRuns(projectId, shown);
-  const actions = useActions(projectId, sliceId, onOpenSlice);
+  const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
   const failed = entry.status === 'error' && detail === null ? entry.message : (item.error ?? actions.error ?? runs.error);
   return (
     <>
@@ -160,7 +161,7 @@ const statusOf = (detail: Detail, queuePosition: number | undefined): SliceStatu
   sliceStatusOf(detail, queuePosition === undefined ? {} : { queuePosition });
 
 /** Every change the slide-over makes to its slice: one at a time, a failure said once in its header. */
-function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: SliceId) => void) {
+function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: SliceId) => void, onClose: () => void) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState<string | null>(null);
@@ -177,6 +178,10 @@ function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: 
     retry: () => run(() => socket.call('pipeline.retry', { target: 'slice', sliceId }, projectId)),
     putBack: (reason: string) => run(() => socket.call('pipeline.putBack', { sliceId, reason }, projectId)),
     revert: () => run(async () => onOpenSlice((await socket.call('pipeline.revert', { sliceId }, projectId)).sliceId)),
+    remove: () => run(async () => {
+      await socket.call('roadmap.remove', { target: 'slice', sliceId }, projectId);
+      onClose();
+    }),
     resolve: (input: Resolve) => run(() => socket.call('pipeline.resolve', { sliceId, ...input }, projectId)),
   };
 }
@@ -206,7 +211,10 @@ const allowed = (status: SliceStatus): readonly Act[] => {
 const FORWARD: ReadonlySet<Act> = new Set<Act>(['Build', 'Retry']);
 
 function StateActions({ status, actions }: { readonly status: SliceStatus; readonly actions: Actions }) {
+  const [confirming, setConfirming] = useState(false);
   const acts = allowed(status);
+  // only a slice that never ran can be deleted; anything with a run keeps its history
+  const deletable = status.kind === 'planned';
   const run: Readonly<Record<Exclude<Act, 'Put back'>, () => Promise<void>>> = {
     Build: actions.build, Unqueue: () => actions.stop(true), Stop: () => actions.stop(false), Retry: actions.retry, Revert: actions.revert,
   };
@@ -217,16 +225,28 @@ function StateActions({ status, actions }: { readonly status: SliceStatus; reado
     <div className="ml-auto flex flex-wrap items-start justify-end gap-1.5 max-md:w-full">
       {forward !== undefined && <Button size="sm" className="cursor-pointer" disabled={actions.busy} onClick={() => void run[forward]()}>{forward}</Button>}
       {acts.includes('Put back') && <NoteAction label="Put back" confirm="Put back" prompt="Why put it back" busy={actions.busy} onSend={(reason) => void actions.putBack(reason)} />}
-      {more.length > 0 && (
+      {(more.length > 0 || deletable) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button size="icon" variant="outline" className="size-8 cursor-pointer" aria-label="More actions" disabled={actions.busy}><MoreHorizontal /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {more.map((act) => <DropdownMenuItem key={act} onSelect={() => void run[act]()}>{act}</DropdownMenuItem>)}
+            {deletable && <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)}>Delete slice</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
+      <ConfirmModal
+        open={confirming}
+        title="Delete slice"
+        message="Delete this planned slice and its plan? It has never run, and this cannot be undone."
+        action="Delete slice"
+        onCancel={() => setConfirming(false)}
+        onConfirm={() => {
+          setConfirming(false);
+          void actions.remove();
+        }}
+      />
     </div>
   );
 }
