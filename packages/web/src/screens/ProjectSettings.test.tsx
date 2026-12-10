@@ -286,7 +286,7 @@ test('the app opens System settings and Project settings at their routes', async
   window.location.hash = '#/settings/general';
   const app = render((socket) => <App socket={socket} themePreference={new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket })} />);
   await act(() => import('./SystemSettings'));
-  expect(radios('Settings section')).toEqual(['General*', 'Notifications', 'Server']);
+  expect(['Appearance', 'Lead', 'Notifications', 'Server'].map((title) => region(title) !== null)).toEqual([true, true, true, false]); // the route picks General
 
   await app.show('projects', { projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] });
   await act(async () => {
