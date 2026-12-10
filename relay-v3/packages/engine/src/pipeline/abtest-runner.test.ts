@@ -11,7 +11,7 @@ import { verdictTool } from '../tools/verdict';
 import { AbTestRunner } from './abtest-runner';
 import { waitUntil } from './assembled.fixture';
 import { testProject, workflow } from './fixture';
-import { reconcileAfterRestart } from './runtime';
+import { reconcileAfterRestart, RuntimeStore } from './runtime';
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -23,8 +23,8 @@ const OPUS = { runner: 'claude', model: 'opus' } as const;
 const GPT = { runner: 'codex', model: 'gpt-5' } as const;
 const FEATURE: Workflow = workflow('feature');
 
-/** What a replayed turn does: builds `built.txt`, gives a verdict, or never answers (`hang`). */
-type Turn = 'build' | 'approve' | 'hang';
+/** What a replayed turn does: builds `built.txt`, gives a verdict, never answers (`hang`), or is reaped right as it ends (`reap`). */
+type Turn = 'build' | 'approve' | 'hang' | 'reap';
 
 /**
  * A/B runners over a real repository where slices S1 and S2 landed `feature.txt` and `other.txt` from the initial commit
@@ -55,7 +55,7 @@ function harness(turns: Record<string, Turn[]>) {
   const queues = new Map(Object.entries(turns).map(([name, each]) => [name, [...each]]));
   const server = new ToolServer({ verdict: verdictTool(conn, () => 5) });
   const spawn = () => {
-    let [token, cwd] = ['', ''];
+    let [token, cwd, reapOnKill] = ['', '', false];
     const runner = mockRunner(7, {
       notification: () => undefined,
       request: async (method, params) => {
@@ -70,11 +70,24 @@ function harness(turns: Record<string, Turn[]>) {
         prompts.push({ slice: name, text, head: sh(cwd, 'rev-parse', 'HEAD'), cwd });
         const turn = queues.get(name)?.shift();
         if (turn === 'hang') return new Promise(() => {});
+        if (turn === 'reap') reapOnKill = true;
         if (turn === 'build') writeFileSync(join(cwd, 'built.txt'), 'built\n');
         if (turn === 'approve') await server.call(token, 'verdict', { verdict: 'approve', summary: 'Fine.', findings: [{ text: 'Name it', severity: 'small' }] });
         return { stopReason: 'end_turn' };
       },
     });
+    const kill = runner.child.kill;
+    runner.child.kill = (sig) => {
+      if (reapOnKill) {
+        reapOnKill = false;
+        const open = conn.prepare('SELECT id FROM step_dispatches WHERE ended_at IS NULL').get() as { id: string } | undefined;
+        if (open) {
+          new RuntimeStore(conn).endDispatches([open.id], 'timed_out', 'Step timed out', 1_000);
+          runners.at(-1)?.abort(open.id, 'Step timed out');
+        }
+      }
+      return kill(sig);
+    };
     return runner.child;
   };
   const hostCalls: { name: string; input: unknown }[] = [];
@@ -209,4 +222,21 @@ test('a crash mid-trial keeps finished trials, mails Lead no worker interruption
 
   await restarted.handle({ op: 'apply', runId: runId as never, target: 'keep' });
   expect([h.hostCalls, (await cardOf(h, restarted, runId)).decision]).toEqual([[], { target: 'keep', at: 1_000 }]);
+});
+
+test('a watchdog reap racing with turn completion scores the unchecked timed-out build as failed with the timeout error', async () => {
+  const h = harness({ S1: ['reap'] });
+  const runner = h.start();
+  const runId = await h.begin(runner, { workflowSlug: 'feature', stepName: 'build', challenger: GPT, sliceIds: [S1 as never], initiatedBy: 'owner' });
+  await waitUntil(ended(h, runId));
+
+  expect(dispatches(h, runId)).toEqual([{ step: `${S1}:build`, attempt: 1, outcome: 'timed_out', kind: null }]);
+  expect(await cardOf(h, runner, runId)).toMatchObject({
+    state: 'completed',
+    trials: [{
+      sliceId: S1, status: 'completed',
+      challenger: { route: GPT, passed: false, error: 'Step timed out' },
+    }],
+    summary: { completedTrials: 1, challengerPassed: 0 },
+  });
 });

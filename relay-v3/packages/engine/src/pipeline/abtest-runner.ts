@@ -433,10 +433,13 @@ export class AbTestRunner {
     // A dispatch the watchdog already ended keeps how it recorded it.
     this.conn.transaction(() => this.store.finishDispatch(dispatchId, toEnd(ended.result), this.now()));
     const row = this.conn.prepare(CHALLENGER).get(dispatchId) as unknown as ArmRow;
-    const error = ended.result.outcome === 'failed' ? clip(ended.result.summary ?? 'Failed') : null;
+    const timedOut = row.outcome === 'timed_out';
+    const error = timedOut
+      ? clip(row.error ?? 'Timed out')
+      : (ended.result.outcome === 'failed' ? clip(ended.result.summary ?? 'Failed') : null);
     const challenger: AbTestArm = card.stepName === 'build'
-      ? { ...this.arm(row, ended.result.outcome === 'succeeded'), repairCount: 0, summary: clip(ended.result.summary ?? null), error }
-      : { ...this.reviewArm(row), error };
+      ? { ...this.arm(row, !timedOut && ended.result.outcome === 'succeeded'), repairCount: 0, summary: clip(ended.result.summary ?? null), error }
+      : { ...this.reviewArm(row), ...(timedOut ? { passed: false } : {}), error };
     return { status: ended.ran ? 'completed' : 'failed', challenger: { ...challenger, sessionId: challenger.sessionId ?? ended.sessionId as SessionId | null }, endedAt: this.now() };
   }
 
@@ -493,7 +496,8 @@ export class AbTestRunner {
       return { result: failed(reasonOf(error), challenger), ran: opened.sessionId !== null, sessionId: opened.sessionId };
     }
     const { sessionId } = opened;
-    if (turn.outcome === 'failed' || signal.aborted) return { result: turn, ran: true, sessionId };
+    if (signal.aborted) return { result: { ...failed(reasonOf(signal.reason), turn.route ?? challenger), ...(turn.usage ? { usage: turn.usage } : {}) }, ran: true, sessionId };
+    if (turn.outcome === 'failed') return { result: turn, ran: true, sessionId };
     const outcome = await (builds ? this.checked(worktree, dispatchId, signal) : this.judged(dispatchId));
     return { result: { ...outcome, ...(turn.route ? { route: turn.route } : {}), ...(turn.usage ? { usage: turn.usage } : {}) }, ran: true, sessionId };
   }
