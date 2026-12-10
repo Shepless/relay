@@ -99,6 +99,41 @@ test.each([
     .toEqual([{ agent: name, pack: 'engine' }]);
 });
 
+test('a review step\'s prompt names the slice\'s attached records, one missing from disk marked and the step still run', async () => {
+  const conn = reviewRun();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-records-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'records', 'designs'), { recursive: true });
+  writeFileSync(join(dir, 'records', 'designs', 'home.html'), '<p>home</p>');
+  conn.db.exec(`INSERT INTO record_attachments (slice_id, path, note, created_at) VALUES
+    ('s1', 'designs/home.html', 'Match it', 1), ('s1', 'qa/gone.png', '', 1)`);
+  const prompts: string[] = [];
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }), recordsDir: join(dir, 'records'),
+    worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    spawn: () => mockRunner(9, {
+      notification: () => undefined,
+      request: (method, params) => {
+        if (method === 'session/prompt') prompts.push((params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
+        return Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' });
+      },
+    }).child,
+  });
+
+  await adapters.steps.review.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+  });
+
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain(`# Attached records\n\n`);
+  expect(prompts[0]).toContain(`- Design: ${join(dir, 'records', 'designs/home.html')} (from slice) — Match it\n`);
+  expect(prompts[0]).toContain(`- Screenshot: ${join(dir, 'records', 'qa/gone.png')} (from slice) (missing on disk)\n`);
+  expect(prompts[0]).toMatch(/\(missing on disk\)\n\n# Step\n\nReview the change/);
+});
+
 test('liveAdapters acquires and releases agent leases for model steps and test leases for command checks', async () => {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-lease-'));

@@ -103,7 +103,7 @@ const playbooks = new PlaybookRunner({
 const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () => session.snapshots.workflows?.workflows });
 // A/B tests: a challenger replayed on completed slices in throwaway worktrees; `apply` saves the winner over the bridge.
 const abTests = new AbTestRunner({
-  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), assemble, leases,
+  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), recordsDir, assemble, leases,
   onMail: (sessionId) => scheduler.notify(sessionId),
 });
 const pipeline = new PipelineCoordinator({
@@ -116,7 +116,7 @@ const pipeline = new PipelineCoordinator({
   onReleased: (release) => triggers.onEvent('release_shipped', { releaseId: release.id, milestoneId: release.milestoneId, version: release.version }),
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
-    recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases, bridge,
+    recipe: async () => (await recipe({ op: 'get' })).recipe, recordsDir, assemble, leases, bridge,
   }),
 });
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool

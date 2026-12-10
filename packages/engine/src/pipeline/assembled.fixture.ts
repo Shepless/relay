@@ -169,7 +169,7 @@ export function assembleEngine(options: {
   const tools = new ToolServer({ ...coord.handlers, verdict: verdictTool(conn) });
   const leadToken = tools.grant(LEAD_CALLER);
   const adapters = liveAdapters({
-    conn, blobs, worktrees, spawn, tools: mcp, snapshots, now: Date.now,
+    conn, blobs, worktrees, spawn, tools: mcp, snapshots, now: Date.now, recordsDir: join(options.root, 'records'),
     recipe: () => Promise.resolve({ kind: 'none' }),
     ...(options.pipelineLeases ? { leases: options.pipelineLeases } : {}),
   });

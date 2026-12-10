@@ -33,6 +33,7 @@ import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runne
 import { clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { RuntimeStore, type SliceRuntime } from './runtime';
 import { checkRepairScope, pathsIn } from './scope-guard';
+import { buildSliceTask } from './slice-prompt';
 
 type Recipe = RpcOutput<'release.recipe'>['recipe'];
 
@@ -47,6 +48,8 @@ export interface LiveDeps {
   /** The project's release recipe, as `release.recipe` reads it. */
   readonly recipe: () => Promise<Recipe>;
   readonly now: () => number;
+  /** The project's `records/` folder: the attached records a step's prompt names are resolved under it; without it, none are named. */
+  readonly recordsDir?: string;
   /** Makes each model step's prompt from the rules and the packs for its role and the slice's lanes; without it, the step gets only its agent's instructions. */
   readonly assemble?: PromptAssembler;
   /** Global concurrency leases (`agent`/`test`) kept over IPC so active work never idles the engine. */
@@ -453,7 +456,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     const builds = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
     const scope = await buildScope(context, place.build, builds, conflicted !== undefined);
     const ask = conflicted ? resolveTask(conflicted) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed);
-    const task = `# Slice: ${source.title}\n\n${source.plan.trim()}\n\n# Step\n\n${ask}`;
+    const task = await buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build', ask);
     const end = await acp.prompt(await promptOf(deps, { sessionId, role: agent.role, instructions: agent.instructions, lanes: JSON.parse(source.lanes) as string[], task }), 'step');
     const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
     const ran = { route, usage, ...(fallback ? { fallback: true as const } : {}) };

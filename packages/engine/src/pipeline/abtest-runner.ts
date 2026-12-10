@@ -29,6 +29,7 @@ import { keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { toEnd, type StepResult } from './runner';
 import { RuntimeStore } from './runtime';
+import { buildSliceTask } from './slice-prompt';
 
 type StopActor = 'owner' | 'lead' | 'relay';
 type Start = Extract<RpcInput<'pipeline.abTest'>, { op: 'start' }>;
@@ -53,6 +54,8 @@ interface AbTestRunnerOptions {
   readonly projectId: string;
   /** Told once mail for Lead's session is kept, so its wake is queued. */
   readonly onMail: (sessionId: string) => void;
+  /** The project's `records/` folder, where a slice's attached records are named from. */
+  readonly recordsDir?: string;
   readonly assemble?: PromptAssembler;
   readonly leases?: LeaseClient;
   readonly now?: () => number;
@@ -504,7 +507,7 @@ export class AbTestRunner {
       heartbeat: () => this.store.heartbeat(dispatchId, this.now()), routed: () => undefined,
     };
     const ask = stepTask({ conn: this.conn, blobs: this.options.blobs }, context, builds, [], reviewed);
-    const task = `# Slice: ${slice.title}\n\n${slice.plan.trim()}\n\n# Step\n\n${ask}`;
+    const task = await buildSliceTask(this.conn, this.options.recordsDir, { id: trial.sliceId, title: slice.title, plan: slice.plan }, builds ? 'build' : 'review', ask);
     const opened: { sessionId: string | null } = { sessionId: null };
     let turn: StepResult;
     try {
