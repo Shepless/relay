@@ -113,7 +113,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   tests_run: change(ANY, ['pipeline.baseline', 'pipeline.tests'], OUTSIDE),
   // An agent's own: questions, artifacts, chats and mail
   ask_user: change(ANY),
-  artifact: change(ANY, [], {}, { show_file: { audiences: CHAT } }),
+  artifact: change(ANY, [], OUTSIDE, { show_file: { audiences: CHAT } }),
   chat_history: look(CHAT, ['chat.transcript', 'chat.search']),
   chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
   inbox: look(ANY),

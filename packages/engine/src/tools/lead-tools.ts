@@ -6,12 +6,15 @@ import { isId, readPlan, RPC_CATALOG, SLICE_KINDS, validatePlan, type CardBindin
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { AcpSessionOptions, RelayMcp } from '../acp/session';
 import type { RoadmapChange } from '../acp/stream';
 import type { Worktrees } from '../git/worktrees';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import type { PromptAssembler } from '../knowledge/deliver';
+import { cdpBrowserDriver } from '../visual-qa/cdp';
+import { runVisualQa } from '../visual-qa/runner';
+import type { BrowserDriver, TintAttr, ViewportName } from '../visual-qa/types';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { settleCards } from '../views/chat-queue';
 import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
@@ -48,11 +51,13 @@ interface LeadToolPlaces {
   readonly post: (sessionId: string, update: Update) => boolean;
   /** The host's latest pushes (`EngineSession.snapshots`): its subscriptions, workflows and agents. */
   readonly snapshots: () => Readonly<Snapshots>;
+  /** The browser `artifact` "visual_qa" drives; the real headless Chromium unless a test hands in its own. */
+  readonly visualQaDriver?: BrowserDriver;
   readonly now?: () => number;
 }
 
 /** What a turn showed or kept, as a `turn_artifact` notice's text (JSON): the chat draws a turn's together as one card. */
-type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: 'report' | 'design'; readonly title: string; readonly path: string }
+type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: 'report' | 'design' | 'screenshot'; readonly title: string; readonly path: string }
   | { readonly type: 'proposal'; readonly id: string; readonly pack: string; readonly file: string; readonly summary: string };
 
 /** What Lead is told on a fresh thread, before its own instructions. How to use its tools is relay-mcp's `instructions` (`mcpInstructions`), never repeated here. */
@@ -105,8 +110,11 @@ function depsOf({ deps }: Args): string[] | undefined {
 /** `args` checked as procedure `name` takes them, so a tool and the owner's screen accept the same thing. */
 const input = <N extends RpcName>(name: N, args: Args): RpcInput<N> => RPC_CATALOG[name].input.parse(args) as RpcInput<N>;
 
-/** A saved record, when `path` names one: a design is "designs/x.html", a report "reports/x.md". */
-const RECORD_PATH = /^(?:designs\/.+\.html|reports\/.+\.md)$/;
+/** A saved record, when `path` names one: a design is "designs/x.html", a report "reports/x.md", a Visual QA screenshot "qa/x.png". */
+const RECORD_PATH = /^(?:designs\/.+\.html|reports\/.+\.md|qa\/.+\.png)$/;
+const RECORD_TYPE = { designs: 'design', reports: 'report', qa: 'screenshot' } as const;
+/** Visual QA screenshots are kept in this folder of the records. */
+const QA_DIR = 'qa';
 /** A title from a record's file name: "designs/m47-v2.html" is "M47 v2". */
 const titleOf = (path: string): string => {
   const words = (path.split('/').pop() ?? path).replace(/\.[^.]+$/, '').split(/[-_\s]+/).filter(Boolean).join(' ');
@@ -164,6 +172,26 @@ function leadTools(places: LeadToolPlaces): ToolParts {
     showArtifact(caller, { type, title, path });
     return { path };
   };
+  /** Checks and screenshots `target` in a real browser; each capture is kept in the records' `qa/` folder and shown on the turn's card (nowhere outside a chat turn, the run standing). */
+  const visualQa: ToolHandler = async (args, caller) => {
+    const driver = places.visualQaDriver ?? cdpBrowserDriver();
+    // the runner validates every value, so a bad viewport, tint or selector comes back as its `invalid_request` result
+    const title = optionalText(args, 'title');
+    const selector = optionalText(args, 'waitForSelector');
+    const result = await runVisualQa({
+      target: text(args, 'target'), root: places.knowledge.repoDir, outDir: join(places.recordsDir, QA_DIR),
+      ...(title === undefined ? {} : { title }),
+      ...(args.viewports === undefined ? {} : { viewports: args.viewports as ViewportName[] }),
+      ...(args.tints === undefined ? {} : { tints: args.tints as string[] }),
+      ...(args.tintAttr === undefined ? {} : { tintAttr: args.tintAttr as TintAttr }),
+      ...(args.fullPage === undefined ? {} : { fullPage: args.fullPage === true }),
+      ...(selector === undefined ? {} : { waitForSelector: selector }),
+    }, driver);
+    if (!result.ok) return result;
+    const captures = result.captures.map(({ viewport, tint, file }) => ({ viewport, tint, path: `${QA_DIR}/${basename(file)}` }));
+    for (const { path } of captures) showArtifact(caller, { type: 'screenshot', title: titleOf(path), path });
+    return { ok: true, captures, issues: result.issues };
+  };
   /** A record path must be canonical (no empty, `.` or `..` segments): it stays inside the records folder and its card opens as written. */
   const recordFile = async (path: string): Promise<void> => {
     const canonical = path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
@@ -195,13 +223,14 @@ function leadTools(places: LeadToolPlaces): ToolParts {
         const record = RECORD_PATH.exec(path);
         if (record) await recordFile(path);
         const card: TurnArtifact = record
-          ? { type: path.startsWith('designs/') ? 'design' : 'report', title: optionalText(args, 'title') ?? titleOf(path), path }
+          ? { type: RECORD_TYPE[path.slice(0, path.indexOf('/')) as keyof typeof RECORD_TYPE], title: optionalText(args, 'title') ?? titleOf(path), path }
           : { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) };
         if (!showArtifact(caller, card)) throw new Error('show_file is only for a chat turn under way');
         return { shown };
       },
       write_report: (args, caller) => keep('report', args, caller),
       save_design: (args, caller) => keep('design', args, caller),
+      visual_qa: visualQa,
     },
     /** A bounded page of this chat, newest last, with the cursor to the page before it; or its newest matches of `query`. */
     chat_history: (args, caller) => {

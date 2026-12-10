@@ -250,11 +250,21 @@ const ACTION_SETS = {
     fields: {
       path: text('The file, from the project\'s top folder; "path:line" opens it at that line.'), title: text('The report\'s or mock-up\'s title.'),
       markdown: text('The report, in Markdown.'), html: text('The mock-up, as one HTML page.'),
+      target: text('What to check ("visual_qa"): a project .html file from the project\'s top folder, or a loopback http(s) URL such as "http://127.0.0.1:4173/".'),
+      viewports: list(choice(['desktop', 'mobile'], 'One capture size: "desktop" is 1280x800, "mobile" 390x844.'), 'The sizes to capture ("visual_qa"); none is both.'),
+      tints: list({ type: 'string', description: 'One tint value, 1-32 letters, digits, "-" or "_".' }, 'Tint values to cycle through, each captured at every size ("visual_qa"); at most 12 captures in all.'),
+      tintAttr: choice(['data-tint', 'data-theme'], 'The <html> attribute each tint is set on ("visual_qa"); none is "data-tint".'),
+      fullPage: bool('Capture the whole page, not just the first screen ("visual_qa").'),
+      waitForSelector: text('A CSS selector to wait for (up to 10 s) before checking the page ("visual_qa").'),
     },
     actions: {
-      show_file: { does: 'Show the owner a file, as a line in your reply that opens it; a saved report or mock-up ("reports/x.md", "designs/x.html") opens as its own card.', needs: ['path'], takes: ['title'] },
+      show_file: { does: 'Show the owner a file, as a line in your reply that opens it; a saved report, mock-up or Visual QA screenshot ("reports/x.md", "designs/x.html", "qa/x.png") opens as its own card.', needs: ['path'], takes: ['title'] },
       write_report: { does: 'Keep a written report in Relay\'s records.', needs: ['title', 'markdown'] },
       save_design: { does: 'Keep a mock-up for the owner to look at before a build.', needs: ['title', 'html'] },
+      visual_qa: {
+        does: 'Open a page in a real headless browser, check its layout (overflow, clipped overlays, broken images, script errors) and keep a screenshot of each size and tint as "qa/*.png" in Relay\'s records, shown on your turn\'s card.',
+        needs: ['target'], takes: ['title', 'viewports', 'tints', 'tintAttr', 'fullPage', 'waitForSelector'],
+      },
     },
   },
   chat: {

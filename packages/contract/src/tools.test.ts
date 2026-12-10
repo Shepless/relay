@@ -66,7 +66,7 @@ test('an action tool names each of its actions with what it needs, uses every fi
   }
   const shown = (name: string, role: 'lead' | 'chat' | 'worker') => roleSchema(name, { role }).properties?.action?.enum;
   expect([shown('preview', 'lead'), shown('preview', 'worker')]).toEqual([actionsOf('preview'), ['exec']]);
-  expect([shown('knowledge', 'worker'), shown('artifact', 'worker'), shown('slice', 'chat')]).toEqual([['propose'], ['write_report', 'save_design'], ['save', 'remove']]);
+  expect([shown('knowledge', 'worker'), shown('artifact', 'worker'), shown('slice', 'chat')]).toEqual([['propose'], ['write_report', 'save_design', 'visual_qa'], ['save', 'remove']]);
   expect(roleSchema('preview', { role: 'worker' }).properties).not.toHaveProperty('target');
   expect(roleSchema('tests_run', { role: 'worker' })).toBe(TOOL_REGISTRY.tests_run?.inputSchema);
 });
@@ -206,7 +206,7 @@ test('every tool has a title and complete MCP hints, every parameter a descripti
     expect(Object.keys(tool.annotations).sort(), name).toEqual(['destructiveHint', 'idempotentHint', 'openWorldHint', 'readOnlyHint']);
     expect(fieldsOf(tool.inputSchema).filter(([, field]) => !field.description?.trim()).map(([path]) => path), name).toEqual([]);
   }
-  expect(tools.filter(([, tool]) => tool.annotations.openWorldHint).map(([name]) => name).sort()).toEqual(['command_run', 'milestone', 'preview', 'subscription', 'tests_run']);
+  expect(tools.filter(([, tool]) => tool.annotations.openWorldHint).map(([name]) => name).sort()).toEqual(['artifact', 'command_run', 'milestone', 'preview', 'subscription', 'tests_run']);
 });
 
 /** A valid input for each host procedure an engine may call. */

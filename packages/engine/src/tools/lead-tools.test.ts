@@ -4,7 +4,7 @@ import {
 } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapExporter, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,7 @@ import { ChatRunner, EngineSession, serveLoopback, ToolServer } from '../index';
 import { addRevertSlice } from '../pipeline/revert';
 import { rpc } from '../views/fixture';
 import { assembleLeadTools } from './lead-tools';
+import type { BrowserDriver } from '../visual-qa/types';
 import { HostBridge } from './preview';
 
 /** The built relay-mcp program (`dist/`, made by `npm run build` before the tests in `npm run check`). */
@@ -62,7 +63,7 @@ function pipelineCalls(conn: SqlConnection): { handlers: Partial<RpcHandlerMap>;
  * in memory, its primary Lead chat open on `opus`. Each runner keeps the relay-mcp server it is given in `session/new`
  * (and its token), as the real one does, records each prompt it is sent and runs it through `onPrompt`.
  */
-async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
+async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDriver?: BrowserDriver) {
   const prompts: string[] = [];
   const opened: { method: string; relayMcp: McpServer; token: string }[] = [];
   const spawnRunner = (): RunnerProcess => {
@@ -106,7 +107,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
   });
   const pipeline = pipelineCalls(conn);
   const assembled = assembleLeadTools({
-    conn, blobs, knowledge, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update),
+    conn, blobs, knowledge, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}),
     snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
     worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve(), removeForRun: () => Promise.resolve() }, spawn: spawnRunner, tools: mcp,
     onMail: () => undefined,
@@ -137,7 +138,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
     await runner.sent(lead);
   };
   return {
-    session, sent, next, conn, bridge, lead, send: sendChat, stop: () => runner.stopped(lead), idle: () => runner.sent(lead), prompts, opened,
+    session, sent, next, conn, bridge, lead, dir, send: sendChat, stop: () => runner.stopped(lead), idle: () => runner.sent(lead), prompts, opened,
     tools: () => tools, pipeline: pipeline.calls,
     approve: (only: ReadonlySet<number>) => assembled.executeApproval(lead, only),
   };
@@ -884,4 +885,52 @@ test('artifact show_file, write_report and save_design, and knowledge propose (a
   await expect(asLead(engine, 'knowledge', { action: 'propose', pack: 'house', file: 'more.md', summary: 'More', content: 'x' })).resolves.toEqual({ id: expect.stringMatching(UUID) });
   await expect(asLead(engine, 'knowledge', { action: 'propose', pack: 'house', note: 'x', file: 'more.md' })).rejects.toThrow('not both');
   expect(notices()).toHaveLength(9);
+});
+
+test('artifact visual_qa keeps each capture under records/qa and shows it on the turn\'s card, opens qa/*.png with show_file (never through ".."), and works outside a turn', async () => {
+  const png = Buffer.from('png');
+  const closed = vi.fn();
+  const driver: BrowserDriver = {
+    open: () => Promise.resolve({
+      setViewport: () => Promise.resolve(), load: () => Promise.resolve(), evaluate: () => Promise.resolve([]), screenshot: () => Promise.resolve(png),
+      drainErrors: () => [{ kind: 'console_error', detail: 'boom' }], close: () => Promise.resolve(void closed()),
+    }),
+  };
+  let turn = true;
+  let shot: Record<string, unknown> = {};
+  const engine = await leadEngine(async ({ tools, token }) => {
+    if (!turn) return;
+    turn = false;
+    const call = async (args: Readonly<Record<string, unknown>>) => {
+      const outcome = await tools.call(token, 'artifact', args);
+      if (!outcome.ok) throw new Error(outcome.error);
+      return outcome.value as Record<string, unknown>;
+    };
+    shot = await call({ action: 'visual_qa', target: 'page.html', title: 'Home', viewports: ['mobile'], tints: ['dark'] });
+    await call({ action: 'show_file', path: 'qa/home-mobile-dark.png' });
+  }, driver);
+  writeFileSync(join(engine.dir, 'page.html'), '<main>hi</main>');
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Check the page' });
+
+  expect(shot).toEqual({
+    ok: true, captures: [{ viewport: 'mobile', tint: 'dark', path: 'qa/home-mobile-dark.png' }],
+    issues: [{ kind: 'console_error', viewport: null, tint: null, selector: '', detail: 'boom' }],
+  });
+  expect(existsSync(join(engine.dir, 'records', 'qa', 'home-mobile-dark.png'))).toBe(true);
+  const cards = engine.conn.prepare(`SELECT json_extract(payload_json, '$.text') AS text FROM items
+    WHERE session_id = ? AND kind = 'notice' AND json_extract(payload_json, '$.noticeKind') = 'turn_artifact' ORDER BY ordinal`).all(engine.lead).map((row) => JSON.parse(String(row.text)));
+  expect(cards).toEqual(Array(2).fill({ type: 'screenshot', title: 'Home mobile dark', path: 'qa/home-mobile-dark.png' }));
+
+  // outside a chat turn nothing is shown, and the run still stands
+  await expect(asLead(engine, 'artifact', { action: 'visual_qa', target: 'page.html', title: 'Home', viewports: ['mobile'] })).resolves.toMatchObject({ ok: true });
+  await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'qa/home-mobile-dark.png' })).rejects.toThrow('show_file is only for a chat turn under way');
+  await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'qa/../escape.png' })).rejects.toThrow('no saved record at qa/../escape.png');
+  await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'qa/missing.png' })).rejects.toThrow('no saved record');
+  await expect(asLead(engine, 'artifact', { action: 'visual_qa', target: 'nope.html' })).resolves.toMatchObject({ ok: false, error: 'invalid_request' });
+});
+
+test('artifact visual_qa answers browser_unavailable as a result when no browser can start', async () => {
+  const engine = await leadEngine(async () => undefined, { open: () => Promise.resolve({ unavailable: 'No Chromium is installed' }) });
+  writeFileSync(join(engine.dir, 'page.html'), '<main>hi</main>');
+  await expect(asLead(engine, 'artifact', { action: 'visual_qa', target: 'page.html' })).resolves.toEqual({ ok: false, error: 'browser_unavailable', detail: 'No Chromium is installed' });
 });
