@@ -3,11 +3,14 @@
 // owner has not said "Not yet"). What drives them, one at a time each, is the coordinator's.
 import type { Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import { ProjectIntegrationsStore } from '../integrations/registry';
 import { ReleaseRunner, type ReleaseAdapters } from '../release/runner';
 import { ReleaseStore, type ReleaseRow } from '../release/store';
 
 const OPEN_RELEASES = 'SELECT id, state FROM releases WHERE released_at IS NULL';
-const SETTINGS = "SELECT coalesce(release_target, 'none') AS target, release_by_itself AS byItself FROM project_settings WHERE id = 1";
+const BY_ITSELF = 'SELECT release_by_itself AS byItself FROM project_settings WHERE id = 1';
+/** What a release carries until its publish pins the project's deployment afresh (anything but a JSON object). */
+const UNPINNED_TARGET = 'none';
 const NOT_YET = `SELECT json_extract(CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END, '$.notYet') AS notYet
   FROM releases WHERE id = ?`;
 
@@ -40,7 +43,8 @@ export class Releases {
 
   /** A slice is done: the id of its milestone's release when it was the last slice, else null. */
   sliceDone(sliceId: string): string | null {
-    const { target } = this.settings();
+    const saved = new ProjectIntegrationsStore(this.conn).saved();
+    const target = saved === null ? UNPINNED_TARGET : JSON.stringify(saved);
     return this.conn.transaction(() => this.store.sync(sliceId, target, this.options.now()));
   }
 
@@ -91,10 +95,10 @@ export class Releases {
 
   private byItself(releaseId: string): boolean {
     const { notYet } = this.conn.prepare(NOT_YET).get(releaseId) as { notYet: number | null };
-    return this.settings().byItself === 1 && notYet !== 1;
+    return this.releasesByItself() && notYet !== 1;
   }
 
-  private settings(): { target: string; byItself: number } {
-    return this.conn.prepare(SETTINGS).get() as { target: string; byItself: number };
+  private releasesByItself(): boolean {
+    return (this.conn.prepare(BY_ITSELF).get() as { byItself: number }).byItself === 1;
   }
 }

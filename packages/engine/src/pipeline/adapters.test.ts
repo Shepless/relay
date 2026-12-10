@@ -484,7 +484,7 @@ async function republish(state: 'held' | 'running', phase: 'build' | 'push', ret
 
 test('a retry after a failed image build publishes the recipe saved since and the new main head', async () => {
   const { target, commitId, head } = await republish('held', 'build', true);
-  expect(target).toBe(JSON.stringify(NEW_RECIPE));
+  expect(target).toBe(JSON.stringify({ integrationKey: 'local-docker', registry: '10.99.0.1:5000', image: 'relay-next' }));
   expect(commitId).toBe(head);
 });
 

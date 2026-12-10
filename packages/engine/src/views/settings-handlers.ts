@@ -6,8 +6,8 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { probeGitHub, refused, runCommand, type RunCommand } from '../git/github';
+import { deploymentFromRecipe, ProjectIntegrationsStore } from '../integrations/registry';
 import { detectReleaseRecipe, normalizeImage, normalizeRegistry } from '../release/detect';
-import { ReleaseStore } from '../release/store';
 import type { Leased } from '../pipeline/containment';
 import { detectCheckCommand } from '../pipeline/detect-check';
 import { checkCommand, checkRepository, type CheckBlobs } from '../pipeline/project-check';
@@ -80,9 +80,10 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       if (input.op === 'save') {
         const recipe = validRecipe(input.recipe, repoDir);
         const target = JSON.stringify(recipe);
+        // `release_target` stays the source `get` reads until `integrations.bindings` replaces this procedure.
         conn.transaction(() => {
           write('release_target', target);
-          new ReleaseStore(conn).refreshOpenTargets(target, (check?.now ?? Date.now)());
+          new ProjectIntegrationsStore(conn).saveDeployment(deploymentFromRecipe(recipe), (check?.now ?? Date.now)());
         });
         return { recipe, source: 'saved', problem: recipeProblem(recipe, repoDir) };
       }

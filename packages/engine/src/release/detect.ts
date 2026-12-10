@@ -34,7 +34,7 @@ export function normalizeImage(raw: string): string {
 }
 
 /** A relative path that stays inside the repository on its face (links are checked when a recipe is saved). */
-const insideRepo = (path: string): boolean => {
+export const insideRepo = (path: string): boolean => {
   const normal = normalize(path);
   return path.trim() !== '' && !isAbsolute(normal) && normal !== '..' && !normal.startsWith(`..${sep}`);
 };

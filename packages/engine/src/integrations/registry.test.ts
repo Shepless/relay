@@ -1,0 +1,116 @@
+import type { DeploymentTarget } from '@relay-v3/contract';
+import { afterEach, expect, test } from 'vitest';
+import { commit, tempRepo } from '../git/fixture';
+import { addSlice, testProject } from '../pipeline/fixture';
+import type { HostBridge } from '../tools/preview';
+import { DEPLOYMENT_HANDLERS, deploymentFromRecipe, handlerFor, parsePinnedDeployment, ProjectIntegrationsStore, type DeploymentDeps } from './registry';
+
+const repos: { cleanup: () => void }[] = [];
+afterEach(() => repos.splice(0).forEach((repo) => repo.cleanup()));
+
+const IMAGE = { registry: '10.99.0.1:5000', image: 'shepless/relay', dockerfile: 'deploy/Dockerfile', context: '.' };
+const LOCAL: DeploymentTarget = { integrationKey: 'local-docker', ...IMAGE };
+const NONE: DeploymentTarget = { integrationKey: 'relay', mode: 'none' };
+
+test.each([
+  { name: 'a current relay pin', raw: '{"integrationKey":"relay","mode":"command","command":"npm run release"}', expected: { integrationKey: 'relay', mode: 'command', command: 'npm run release' } },
+  { name: 'a current local-docker pin', raw: JSON.stringify(LOCAL), expected: LOCAL },
+  { name: 'a current docker-registry pin', raw: JSON.stringify({ integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app' }), expected: { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app' } },
+  { name: 'a legacy tag pin', raw: '{"kind":"tag"}', expected: { integrationKey: 'relay', mode: 'tag' } },
+  { name: 'a legacy command pin', raw: '{"kind":"command","command":"make release"}', expected: { integrationKey: 'relay', mode: 'command', command: 'make release' } },
+  { name: 'a legacy registry pin', raw: JSON.stringify({ kind: 'registry', ...IMAGE }), expected: LOCAL },
+  { name: 'a docker-registry pin without its connection', raw: '{"integrationKey":"docker-registry","registry":"ghcr.io","image":"team/app"}', expected: NONE },
+  { name: 'a placeholder', raw: 'none', expected: NONE },
+  { name: 'nothing', raw: null, expected: NONE },
+  { name: 'JSON that is cut off', raw: '{"kind":', expected: NONE },
+])('a release pinned with $name reads as its target', ({ raw, expected }) => {
+  expect(parsePinnedDeployment(raw)).toEqual(expected);
+});
+
+/** A bridge that keeps the first sidecar job it is asked for, then refuses it so the publish stops there. */
+function stoppingBridge(): { bridge: Pick<HostBridge, 'host'>; jobs: unknown[] } {
+  const jobs: unknown[] = [];
+  const bridge = { host: (_name: string, input: unknown) => { jobs.push(input); return Promise.reject(new Error('stop')); } } as unknown as Pick<HostBridge, 'host'>;
+  return { bridge, jobs };
+}
+
+test.each([
+  { target: LOCAL, connectionId: undefined },
+  { target: { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app' } as DeploymentTarget, connectionId: 'c1' },
+])('the $target.integrationKey handler publishes through relay-updater with the connection it names', async ({ target, connectionId }) => {
+  const { bridge, jobs } = stoppingBridge();
+  const deps: DeploymentDeps = { worktrees: { project: { repoDir: '/unused', mainBranch: 'main', worktreeRoot: '/unused' }, mainHead: () => Promise.resolve('abc') }, bridge, releasePollMs: 1 };
+  await expect(handlerFor(target).publisher(deps, target).publish({
+    idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, commitId: 'abc',
+  })).rejects.toThrow('stop');
+  expect(jobs).toEqual([expect.objectContaining({ op: 'start', phase: 'build', registry: target.integrationKey === 'local-docker' ? IMAGE.registry : 'ghcr.io', ...(connectionId ? { connectionId } : {}) })]);
+  expect('connectionId' in (jobs[0] as object)).toBe(connectionId !== undefined);
+});
+
+test('a registry release with no relay-updater to build it fails with that reason, and only a tag pins its commit among the relay modes', async () => {
+  const deps: DeploymentDeps = { worktrees: { project: { repoDir: '/unused', mainBranch: 'main', worktreeRoot: '/unused' }, mainHead: () => Promise.resolve('abc') } };
+  await expect(DEPLOYMENT_HANDLERS['local-docker'].publisher(deps, LOCAL as never).publish({
+    idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal,
+  })).rejects.toThrow('cannot reach');
+  expect(['none', 'tag', 'command'].map((mode) => DEPLOYMENT_HANDLERS.relay.pinsCommit({ integrationKey: 'relay', mode, command: 'x' } as never))).toEqual([false, true, false]);
+  expect([DEPLOYMENT_HANDLERS['local-docker'].pinsCommit(LOCAL as never), DEPLOYMENT_HANDLERS['docker-registry'].pinsCommit(undefined as never)]).toEqual([true, true]);
+  expect(await DEPLOYMENT_HANDLERS.relay.publisher(deps, NONE as never).publish({
+    idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal,
+  })).toEqual({ version: 'v1', commitId: 'abc' });
+});
+
+const settings = (conn: ReturnType<typeof testProject>, target: string | null): void => {
+  conn.prepare('UPDATE project_settings SET release_target = ? WHERE id = 1').run(target);
+};
+
+test('the saved deployment is the project_integrations binding, else the legacy release_target as v2 or an earlier setting kept it', () => {
+  const conn = testProject();
+  const store = new ProjectIntegrationsStore(conn);
+  expect(store.saved()).toBeNull();
+  for (const [stored, expected] of [
+    ['tag', { integrationKey: 'relay', mode: 'tag' }],
+    ['', NONE],
+    ['npm run release', { integrationKey: 'relay', mode: 'command', command: 'npm run release' }],
+    [JSON.stringify({ kind: 'registry', ...IMAGE }), LOCAL],
+    ['{"kind":', NONE],
+  ] as const) {
+    settings(conn, stored);
+    expect(store.saved(), stored).toEqual(expected);
+  }
+  conn.prepare("INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES ('deployment', 'docker-registry', 'c1', ?, 1)")
+    .run('{"registry":"ghcr.io","image":"team/app"}');
+  expect(store.saved()).toEqual({ integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app' });
+});
+
+test('saving a deployment replaces the binding and hands it to the open releases, but refuses a build path outside the repository', () => {
+  const conn = testProject();
+  addSlice(conn, 's1', 'completed');
+  conn.db.exec("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('r1', 'm1', 'm1:1', 'Ship', 'none', 'pending', 1, 1)");
+  const store = new ProjectIntegrationsStore(conn);
+  const save = (next: DeploymentTarget, at: number): DeploymentTarget => conn.transaction(() => store.saveDeployment(next, at));
+  const target: DeploymentTarget = { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'https://ghcr.io/', image: 'team/app', dockerfile: 'Dockerfile' };
+
+  const saved = save(target, 7);
+  expect(saved).toEqual({ ...target, registry: 'ghcr.io' });
+  expect(store.saved()).toEqual(saved);
+  expect(conn.prepare("SELECT connection_id AS connectionId, config_json AS config FROM project_integrations WHERE area = 'deployment'").get())
+    .toEqual({ connectionId: 'c1', config: '{"registry":"ghcr.io","image":"team/app","dockerfile":"Dockerfile"}' });
+  expect(parsePinnedDeployment((conn.prepare("SELECT target FROM releases WHERE id = 'r1'").get() as { target: string }).target)).toEqual(saved);
+
+  expect(() => save({ ...target, context: '../elsewhere' }, 8)).toThrow('not inside the repository');
+  expect(save(NONE, 9)).toEqual(NONE);
+  expect(store.saved()).toEqual(NONE);
+});
+
+test('a project that saved nothing is offered what its repository suggests, mapped to a deployment target', async () => {
+  const repo = tempRepo();
+  repos.push(repo);
+  commit(repo.repo, { 'package.json': '{"scripts":{"release":"node release.js"}}' });
+  const conn = testProject();
+  const store = new ProjectIntegrationsStore(conn);
+  expect(await store.getDeployment(repo.repo, {})).toEqual({ target: { integrationKey: 'relay', mode: 'command', command: 'npm run release' }, source: 'detected' });
+  expect(await store.getDeployment(undefined, {})).toEqual({ target: NONE, source: 'detected' });
+  conn.transaction(() => store.saveDeployment(LOCAL, 1));
+  expect(await store.getDeployment(repo.repo, {})).toEqual({ target: LOCAL, source: 'saved' });
+  expect(deploymentFromRecipe({ kind: 'registry', registry: 'r', image: 'i' })).toEqual({ integrationKey: 'local-docker', registry: 'r', image: 'i' });
+});

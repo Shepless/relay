@@ -2,7 +2,7 @@
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's recipe). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-updater`, over `host.release.job`.
-import type { RpcOutput, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
+import type { DeploymentTarget, RpcOutput, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -16,7 +16,8 @@ import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../knowledge/deliver';
 import { ensureVersionFree, nextReleaseVersion } from '../release/version';
-import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapter, type PublishRequest } from '../release/publish';
+import { deploymentFromRecipe, handlerFor, parsePinnedDeployment } from '../integrations/registry';
+import type { PublishRequest } from '../release/publish';
 import type { ReleaseAdapters } from '../release/runner';
 import { ReleaseStore } from '../release/store';
 import { routeStep, type Availability, type StepRoute } from '../routing/router';
@@ -742,13 +743,13 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
   if (!row) throw new Error(`No release ${request.idempotencyKey}`);
   const store = new ReleaseStore(conn);
   await pinRecipe(deps, row.id);
-  const recipe = pinnedRecipe(conn, request.idempotencyKey);
+  const target = pinnedDeployment(conn, request.idempotencyKey);
   const version = await ensureVersionFree(conn, worktrees.project.repoDir, request.version, { releaseId: row.id, idempotencyKey: request.idempotencyKey }, request.signal);
-  const pinsCommit = recipe.kind === 'tag' || recipe.kind === 'registry';
-  const commitId = pinsCommit ? row.commitId ?? await worktrees.mainHead() : row.commitId;
+  const handler = handlerFor(target);
+  const commitId = handler.pinsCommit(target) ? row.commitId ?? await worktrees.mainHead() : row.commitId;
   conn.transaction(() => store.pin(row.id, { version, ...(commitId ? { commitId } : {}) }, now()));
   const onPhase = (phase: string | null): void => conn.transaction(() => store.setPhase(row.id, phase, now()));
-  const published = await publisherFor(deps, recipe).publish({ ...request, version, commitId, releaseId: row.id, onPhase });
+  const published = await handler.publisher(deps, target).publish({ ...request, version, commitId, releaseId: row.id, onPhase });
   onPhase(null);
   return published;
 }
@@ -760,17 +761,13 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
 async function pinRecipe(deps: LiveDeps, releaseId: string): Promise<void> {
   const row = deps.conn.prepare('SELECT target FROM releases WHERE id = ?').get(releaseId) as { target: string } | undefined;
   if (!row || row.target.startsWith('{')) return;
-  deps.conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(await deps.recipe()), releaseId);
+  deps.conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(deploymentFromRecipe(await deps.recipe())), releaseId);
 }
 
-/** The recipe a release pinned; a release that never pinned one (opened before this) publishes nothing beyond its version. */
-function pinnedRecipe(conn: SqlConnection, idempotencyKey: string): Recipe {
+/** The target a release pinned (a historical recipe pin reads the same); one that never pinned any publishes nothing beyond its version. */
+function pinnedDeployment(conn: SqlConnection, idempotencyKey: string): DeploymentTarget {
   const row = conn.prepare('SELECT target FROM releases WHERE idempotency_key = ?').get(idempotencyKey) as { target: string } | undefined;
-  try {
-    return row?.target.startsWith('{') ? (JSON.parse(row.target) as Recipe) : { kind: 'none' };
-  } catch {
-    return { kind: 'none' };
-  }
+  return parsePinnedDeployment(row?.target ?? null);
 }
 
 /** The release's notes, listing the completed slices it ships, and its semver version (`nextReleaseVersion`), moved past one
@@ -782,24 +779,4 @@ export async function releaseNotes(conn: Pick<SqlConnection, 'prepare'>, repoDir
   const next = await nextReleaseVersion(conn, repoDir, row.milestoneId, signal);
   const version = await ensureVersionFree(conn, repoDir, next, { releaseId, idempotencyKey: row.releaseKey }, signal);
   return { version, notes: `${row.title}\n\n${row.shipped ?? ''}`.trim() };
-}
-
-/** The publish the recipe names. */
-function publisherFor({ worktrees, bridge, releasePollMs }: LiveDeps, recipe: Recipe): PublishAdapter {
-  const { project } = worktrees;
-  switch (recipe.kind) {
-    case 'none': return { publish: async ({ version }) => ({ version, commitId: await worktrees.mainHead() }) };
-    case 'tag': return gitTagPublisher(project);
-    case 'command':
-      return commandPublisher(async (command, env, signal) => {
-        const ran = await runCommand({ command, cwd: project.repoDir, env, signal });
-        return { exitCode: ran.exitCode ?? 1, output: ran.outputTail };
-      }, recipe.command);
-    case 'registry': {
-      if (!bridge) return { publish: () => Promise.reject(new Error('A registry release is built by relay-updater, which this engine cannot reach')) };
-      const { registry, image, dockerfile, context } = recipe;
-      const target = { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}) };
-      return registryPublisher((input) => bridge.host('host.release.job', input), project, target, releasePollMs);
-    }
-  }
 }

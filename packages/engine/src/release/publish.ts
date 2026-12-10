@@ -132,6 +132,8 @@ export interface RegistryTarget {
   readonly image: string;
   readonly dockerfile?: string;
   readonly context?: string;
+  /** The stored registry connection whose credentials the host resolves for both jobs; absent for the local registry. */
+  readonly connectionId?: string;
 }
 
 /** How often a sidecar job is polled (and the dispatch's heartbeat beaten). */
@@ -195,6 +197,7 @@ export function registryPublisher(jobs: ReleaseJobs, project: TagProject, target
       const job = (phase: 'build' | 'push') => ({
         op: 'start' as const, idempotencyKey, phase, registry: target.registry, image: target.image, version, commitId: commit,
         ...(target.dockerfile ? { dockerfile: target.dockerfile } : {}), ...(target.context ? { context: target.context } : {}),
+        ...(target.connectionId ? { connectionId: target.connectionId } : {}),
       });
       onPhase?.('build');
       await runJob(jobs, job('build'), signal, beat, pollMs);

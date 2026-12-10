@@ -13,6 +13,25 @@ const INTEGRATION_AUTH_MODES = ['none', 'credentials', 'token'] as const;
 
 export const INTEGRATION_KEYS = ['relay', 'local-docker', 'docker-registry'] as const;
 
+/** An image built from the repository and pushed to a registry. */
+interface RegistryImage {
+  readonly registry: string;
+  readonly image: string;
+  readonly dockerfile?: string;
+  readonly context?: string;
+}
+
+/**
+ * What the `deployment` Area publishes a release through, as one project's binding and a pinned release carry it: Relay's
+ * own tag or shell command, this server's local registry, or a registry reached with a stored connection's credentials.
+ */
+export type DeploymentTarget =
+  | { readonly integrationKey: 'relay'; readonly mode: 'none' }
+  | { readonly integrationKey: 'relay'; readonly mode: 'tag' }
+  | { readonly integrationKey: 'relay'; readonly mode: 'command'; readonly command: string }
+  | ({ readonly integrationKey: 'local-docker' } & RegistryImage)
+  | ({ readonly integrationKey: 'docker-registry'; readonly connectionId: string } & RegistryImage);
+
 /** Which brand mark a screen draws for an integration; the web package maps each to its inline SVG. */
 const INTEGRATION_LOGOS = ['relay', 'docker', 'oci'] as const;
 

@@ -393,7 +393,7 @@ function pinnedRelease(state: string, phase: PublishPhase | null): ReturnType<ty
 const pinOf = (conn: ReturnType<typeof testProject>): unknown => conn.prepare("SELECT target, commit_id AS commitId FROM releases WHERE id = 'r1'").get();
 
 test('saving the recipe refreshes an open release before its publish reaches git, and none that is publishing, in git or in push', async () => {
-  const saved = JSON.stringify({ kind: 'command', command: 'make ship' });
+  const saved = JSON.stringify({ integrationKey: 'relay', mode: 'command', command: 'make ship' });
   const save = (conn: ReturnType<typeof testProject>): Promise<unknown> =>
     settingsHandlers(conn, undefined)['release.recipe']({ op: 'save', recipe: { kind: 'command', command: 'make ship' } });
 

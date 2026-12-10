@@ -1,0 +1,185 @@
+// How a release is published through each integration that serves the `deployment` Area: one handler per integration key
+// (`DEPLOYMENT_HANDLERS`), so a release never asks which integration is built in. `ProjectIntegrationsStore` keeps the
+// project's binding in `project_integrations`, falling back to the `release_target` a v2 import or an older save left.
+import { INTEGRATION_AREAS, RPC_CATALOG, integrationsForArea, type DeploymentTarget, type RpcOutput } from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
+import { detectReleaseRecipe, insideRepo, normalizeImage, normalizeRegistry } from '../release/detect';
+import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapter } from '../release/publish';
+import { ReleaseStore } from '../release/store';
+import { runCommand } from '../pipeline/run-command';
+import type { Worktrees } from '../git/worktrees';
+import type { HostBridge } from '../tools/preview';
+
+type Recipe = RpcOutput<'release.recipe'>['recipe'];
+type DeploymentKey = DeploymentTarget['integrationKey'];
+
+/** What a handler needs to publish: the repository, the hop to `relay-updater` and how often its jobs are polled. */
+export interface DeploymentDeps {
+  readonly worktrees: Pick<Worktrees, 'project' | 'mainHead'>;
+  readonly bridge?: Pick<HostBridge, 'host'>;
+  readonly releasePollMs?: number;
+}
+
+export interface DeploymentHandler<K extends DeploymentKey = DeploymentKey> {
+  /** Whether a release through this target is cut from one pinned commit (so a resume publishes the same one). */
+  readonly pinsCommit: (target: Extract<DeploymentTarget, { integrationKey: K }>) => boolean;
+  readonly publisher: (deps: DeploymentDeps, target: Extract<DeploymentTarget, { integrationKey: K }>) => PublishAdapter;
+}
+
+/** Both registry integrations publish the same way; only a stored connection's id differs, and it travels as an id alone. */
+function ociPublisher({ worktrees, bridge, releasePollMs }: DeploymentDeps, target: Extract<DeploymentTarget, { registry: string }>): PublishAdapter {
+  if (!bridge) return { publish: () => Promise.reject(new Error('A registry release is built by relay-updater, which this engine cannot reach')) };
+  const { registry, image, dockerfile, context } = target;
+  const connectionId = target.integrationKey === 'docker-registry' ? target.connectionId : undefined;
+  return registryPublisher((input) => bridge.host('host.release.job', input), worktrees.project,
+    { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}), ...(connectionId ? { connectionId } : {}) }, releasePollMs);
+}
+
+export const DEPLOYMENT_HANDLERS: { readonly [K in DeploymentKey]: DeploymentHandler<K> } = {
+  relay: {
+    pinsCommit: (target) => target.mode === 'tag',
+    publisher: ({ worktrees }, target) => {
+      if (target.mode === 'none') return { publish: async ({ version }) => ({ version, commitId: await worktrees.mainHead() }) };
+      if (target.mode === 'tag') return gitTagPublisher(worktrees.project);
+      return commandPublisher(async (command, env, signal) => {
+        const ran = await runCommand({ command, cwd: worktrees.project.repoDir, env, signal });
+        return { exitCode: ran.exitCode ?? 1, output: ran.outputTail };
+      }, target.command);
+    },
+  },
+  'local-docker': { pinsCommit: () => true, publisher: ociPublisher },
+  'docker-registry': { pinsCommit: () => true, publisher: ociPublisher },
+};
+
+/** The handler for `target`'s integration: the one place the key-to-handler pairing, which the map's type already guarantees, is asserted. */
+export const handlerFor = (target: DeploymentTarget): DeploymentHandler => DEPLOYMENT_HANDLERS[target.integrationKey] as DeploymentHandler;
+
+const NONE: DeploymentTarget = { integrationKey: 'relay', mode: 'none' };
+
+/** The target of a legacy recipe; a registry recipe is the local registry's, which is what it always published to. */
+export function deploymentFromRecipe(recipe: Recipe): DeploymentTarget {
+  switch (recipe.kind) {
+    case 'none': return NONE;
+    case 'tag': return { integrationKey: 'relay', mode: 'tag' };
+    case 'command': return { integrationKey: 'relay', mode: 'command', command: recipe.command };
+    case 'registry': {
+      const { registry, image, dockerfile, context } = recipe;
+      return { integrationKey: 'local-docker', registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}) };
+    }
+  }
+}
+
+const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
+
+type Fields = Readonly<Record<string, unknown>>;
+
+function relayTarget(fields: Fields): DeploymentTarget | undefined {
+  const { mode } = fields;
+  if (mode === 'none' || mode === 'tag') return { integrationKey: 'relay', mode };
+  const command = text(fields['command']);
+  return mode === 'command' && command !== undefined ? { integrationKey: 'relay', mode, command } : undefined;
+}
+
+function registryTarget(key: 'local-docker' | 'docker-registry', fields: Fields): DeploymentTarget | undefined {
+  const registry = text(fields['registry']);
+  const image = text(fields['image']);
+  if (registry === undefined || image === undefined) return undefined;
+  const dockerfile = text(fields['dockerfile']);
+  const context = text(fields['context']);
+  const build = { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}) };
+  if (key === 'local-docker') return { integrationKey: key, ...build };
+  const connectionId = text(fields['connectionId']);
+  return connectionId === undefined ? undefined : { integrationKey: key, connectionId, ...build };
+}
+
+/** A deployment target from its fields (`integrationKey` and the rest), or undefined when they are not a whole one. */
+function targetFrom(key: unknown, fields: Fields): DeploymentTarget | undefined {
+  if (key === 'relay') return relayTarget(fields);
+  return key === 'local-docker' || key === 'docker-registry' ? registryTarget(key, fields) : undefined;
+}
+
+const recipeSchema = RPC_CATALOG['release.recipe'].output;
+
+/**
+ * The target a release pinned: the current `{ integrationKey, ... }` form or a historical `{ kind, ... }` recipe, so an
+ * in-flight release outlives the change. Anything else (a release that pinned nothing, or JSON that is not a whole
+ * target) publishes nothing beyond its version, never a command.
+ */
+export function parsePinnedDeployment(raw: string | null): DeploymentTarget {
+  if (!raw?.startsWith('{')) return NONE;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if ('integrationKey' in parsed) return targetFrom(parsed['integrationKey'], parsed) ?? NONE;
+    return deploymentFromRecipe(recipeSchema.parse({ recipe: parsed }).recipe);
+  } catch {
+    return NONE;
+  }
+}
+
+/** A `release_target` as a v2 import or an earlier setting kept it: a typed recipe, a bare kind, or a plain command. */
+function parseLegacyTarget(stored: string): DeploymentTarget {
+  if (stored === '' || stored === 'none') return NONE;
+  if (stored === 'tag') return { integrationKey: 'relay', mode: 'tag' };
+  return stored.startsWith('{') ? parsePinnedDeployment(stored) : { integrationKey: 'relay', mode: 'command', command: stored };
+}
+
+/** The target as it is saved: a registry normalized to `host[:port]`, an image to a repository path, and build paths kept inside the repository. */
+function validDeployment(target: DeploymentTarget): DeploymentTarget {
+  if (!integrationsForArea(DEPLOYMENT).some(({ key }) => key === target.integrationKey)) throw new Error(`${target.integrationKey} does not serve deployment`);
+  if (!('registry' in target)) return target;
+  for (const path of [target.dockerfile, target.context]) {
+    if (path !== undefined && !insideRepo(path)) throw new Error(`${path} is not inside the repository`);
+  }
+  return { ...target, registry: normalizeRegistry(target.registry), image: normalizeImage(target.image) };
+}
+
+const DEPLOYMENT = 'deployment' satisfies (typeof INTEGRATION_AREAS)[number];
+const BOUND = 'SELECT integration_key AS key, connection_id AS connectionId, config_json AS config FROM project_integrations WHERE area = ?';
+const SAVE = `INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+  ON CONFLICT (area) DO UPDATE SET integration_key = ?2, connection_id = ?3, config_json = ?4, updated_at = ?5`;
+const LEGACY = 'SELECT release_target AS value FROM project_settings WHERE id = 1';
+
+/** Where a deployment target came from: the owner's binding, or what the repository suggests while none is saved. */
+interface DeploymentFound {
+  readonly target: DeploymentTarget;
+  readonly source: 'saved' | 'detected';
+}
+
+export class ProjectIntegrationsStore {
+  constructor(private readonly conn: SqlConnection) {}
+
+  /** The saved deployment: the `project_integrations` binding, else the legacy `release_target`; null when neither is saved. */
+  saved(): DeploymentTarget | null {
+    const row = this.conn.prepare(BOUND).get(DEPLOYMENT) as { key: string; connectionId: string | null; config: string } | undefined;
+    if (row) {
+      try {
+        const config = JSON.parse(row.config) as Record<string, unknown>;
+        return targetFrom(row.key, { ...config, ...(row.connectionId === null ? {} : { connectionId: row.connectionId }) }) ?? NONE;
+      } catch {
+        return NONE;
+      }
+    }
+    const legacy = (this.conn.prepare(LEGACY).get() as { value: string | null }).value;
+    return legacy === null ? null : parseLegacyTarget(legacy);
+  }
+
+  /** The saved deployment, else the one the repository suggests (read-only, nothing is written). */
+  async getDeployment(repoDir: string | undefined, env: Readonly<Record<string, string | undefined>>): Promise<DeploymentFound> {
+    const saved = this.saved();
+    if (saved) return { target: saved, source: 'saved' };
+    return { target: repoDir === undefined ? NONE : deploymentFromRecipe(await detectReleaseRecipe(repoDir, env)), source: 'detected' };
+  }
+
+  /**
+   * Binds the deployment Area to `target` and hands it to every open release not yet publishing. Inside a transaction,
+   * so the binding and the releases change together. Answers the target as saved.
+   */
+  saveDeployment(target: DeploymentTarget, at: number): DeploymentTarget {
+    const valid = validDeployment(target);
+    // The row names the integration and connection; `config_json` holds the rest.
+    const config = Object.fromEntries(Object.entries(valid).filter(([field]) => field !== 'integrationKey' && field !== 'connectionId'));
+    this.conn.prepare(SAVE).run(DEPLOYMENT, valid.integrationKey, 'connectionId' in valid ? valid.connectionId : null, JSON.stringify(config), at);
+    new ReleaseStore(this.conn).refreshOpenTargets(JSON.stringify(valid), at);
+    return valid;
+  }
+}
