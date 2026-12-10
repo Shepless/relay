@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { BreakdownSection } from '../components/efficiency/BreakdownSection';
 import { DiagnosticsSection } from '../components/efficiency/DiagnosticsSection';
 import { DASH, checkRunPhaseLabel, span } from '../components/efficiency/format';
+import { KpiStrip, KpiStripSkeleton } from '../components/efficiency/KpiStrip';
 import { ReleaseDrilldownSheet } from '../components/efficiency/ReleaseDrilldownSheet';
 import { ReleaseTrendsSection } from '../components/efficiency/ReleaseTrendsSection';
 import { SliceWaterfallSheet } from '../components/efficiency/SliceWaterfallSheet';
@@ -15,15 +16,16 @@ import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { cn } from '../ui/cn';
-import { RelayLoader } from '../ui/relay-logo';
+import { Skeleton } from '../ui/skeleton';
 
 type Report = RpcOutput<'efficiency.report'>;
 type CheckStat = Report['checkStats'][number];
 type Suggestion = NonNullable<Report['suggestions']>[number];
 type Window = '1d' | '7d' | '30d' | '90d';
+type Tab = 'releases' | 'spend' | 'quality';
 type Loaded =
   | { readonly status: 'loading' }
-  | { readonly status: 'ready'; readonly report: Report; readonly window: Window; readonly refreshing: boolean }
+  | { readonly status: 'ready'; readonly report: Report; readonly window: Window }
   | { readonly status: 'failed'; readonly error: string };
 
 const DAY_MS = 86_400_000;
@@ -32,6 +34,11 @@ const WINDOWS: readonly { readonly value: Window; readonly label: string }[] = [
   { value: '7d', label: '7 days' },
   { value: '30d', label: '30 days' },
   { value: '90d', label: '90 days' },
+];
+const TABS: readonly { readonly value: Tab; readonly label: string }[] = [
+  { value: 'releases', label: 'Releases' },
+  { value: 'spend', label: 'Spend & Time' },
+  { value: 'quality', label: 'Quality & Models' },
 ];
 const WINDOW_DAYS: Readonly<Record<Window, number>> = { '1d': 1, '7d': 7, '30d': 30, '90d': 90 };
 
@@ -76,7 +83,7 @@ export function Efficiency({ projectId }: { readonly projectId: string | null })
 
 /**
  * The report over the window, read again when the window changes or `reload` is called; only the latest read's answer
- * is shown. A reload keeps the report on screen (`refreshing`); a new window never shows another window's figures.
+ * is shown. Every read, a reload included, goes back to `loading` (drawn as an outline), so no read shows older figures.
  */
 function useReport(projectId: string, window: Window) {
   const socket = useTransport();
@@ -84,10 +91,10 @@ function useReport(projectId: string, window: Window) {
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
   useEffect(() => {
     let live = true;
-    setLoaded((now) => (now.status === 'ready' && now.window === window ? { ...now, refreshing: true } : { status: 'loading' }));
+    setLoaded({ status: 'loading' });
     const until = Date.now();
     socket.call('efficiency.report', { since: until - WINDOW_DAYS[window] * DAY_MS, until }, projectId).then(
-      (report) => live && setLoaded({ status: 'ready', report, window, refreshing: false }),
+      (report) => live && setLoaded({ status: 'ready', report, window }),
       (error: unknown) => live && setLoaded({ status: 'failed', error: messageOf(error) }),
     );
     return () => void (live = false);
@@ -99,7 +106,8 @@ function useReport(projectId: string, window: Window) {
 function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
   const [window, setWindow] = useState<Window>('30d');
   const { loaded, reload } = useReport(projectId, window);
-  const busy = loaded.status === 'loading' || (loaded.status === 'ready' && loaded.refreshing);
+  const [tab, setTab] = useState<Tab>('releases');
+  const busy = loaded.status === 'loading';
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 py-4 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -111,23 +119,44 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
           </Button>
         </div>
       </div>
-      {loaded.status === 'loading' && <Loading />}
+      {loaded.status === 'loading' && <Loading tab={tab} onTab={setTab} />}
       {loaded.status === 'failed' && (
         <Said alert>
           <span>{`The efficiency report could not be read: ${loaded.error}`}</span>
           <Button type="button" variant="outline" size="sm" onClick={reload}>Retry</Button>
         </Said>
       )}
-      {loaded.status === 'ready' && <ReportView projectId={projectId} report={loaded.report} refreshing={loaded.refreshing} window={window} onShowLonger={() => setWindow('30d')} />}
+      {loaded.status === 'ready' && <ReportView projectId={projectId} report={loaded.report} tab={tab} onTab={setTab} window={window} onShowLonger={() => setWindow('30d')} />}
     </div>
   );
 }
 
-function Loading() {
+/** The screen's outline while the report is read: the figures strip, the tabs and a panel's worth of blocks. */
+function Loading({ tab, onTab }: { readonly tab: Tab; readonly onTab: (tab: Tab) => void }) {
   return (
-    <p role="status" className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
-      <RelayLoader className="size-4" />Reading the efficiency report…
-    </p>
+    <div aria-busy="true" className="flex flex-col gap-4">
+      <span role="status" className="sr-only">Reading the efficiency report…</span>
+      <KpiStripSkeleton />
+      <TabBar tab={tab} onTab={onTab} />
+      {[0, 1].map((index) => (
+        <Card key={index} className="gap-0 overflow-hidden py-0">
+          <div className="px-3.5 py-3.5 sm:px-5"><Skeleton className="h-4 w-40" /></div>
+          <div className="border-t p-3.5 sm:px-5"><Skeleton className="h-36 w-full" /></div>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+function TabBar({ tab, onTab }: { readonly tab: Tab; readonly onTab: (tab: Tab) => void }) {
+  return (
+    <div role="tablist" aria-label="Efficiency views" className="grid grid-cols-3 gap-1 rounded-md bg-muted/60 p-1">
+      {TABS.map((option) => (
+        <Button key={option.value} type="button" role="tab" aria-selected={tab === option.value} size="sm" variant={tab === option.value ? 'secondary' : 'ghost'} className="h-auto min-h-8 min-w-0 cursor-pointer px-1 py-1.5 text-xs leading-tight whitespace-normal" onClick={() => onTab(option.value)}>
+          {option.label}
+        </Button>
+      ))}
+    </div>
   );
 }
 
@@ -165,10 +194,11 @@ interface Drill {
 }
 const CLOSED: Drill = { releaseId: null, sliceId: null };
 
-function ReportView({ projectId, report, refreshing, window, onShowLonger }: {
+function ReportView({ projectId, report, tab, onTab, window, onShowLonger }: {
   readonly projectId: string;
   readonly report: Report;
-  readonly refreshing: boolean;
+  readonly tab: Tab;
+  readonly onTab: (tab: Tab) => void;
   readonly window: Window;
   readonly onShowLonger: () => void;
 }) {
@@ -182,13 +212,25 @@ function ReportView({ projectId, report, refreshing, window, onShowLonger }: {
     );
   }
   return (
-    <div aria-busy={refreshing} className={cn('flex flex-col gap-4 transition-opacity', refreshing && 'opacity-60')}>
-      <ReleaseTrendsSection report={report} onSelectRelease={(releaseId) => setDrill({ releaseId, sliceId: null })} />
-      <BreakdownSection spend={report.spend} timeSplit={report.timeSplit} />
-      <DiagnosticsSection failures={report.failures} verdicts={report.verdicts} cacheByModel={report.cacheByModel} />
-      <StepComparisonSection rows={report.rows} />
-      <Checks stats={report.checkStats} />
-      <Recommendations suggestions={report.suggestions ?? []} />
+    <div className="flex flex-col gap-4">
+      <KpiStrip report={report} />
+      <TabBar tab={tab} onTab={onTab} />
+      <div role="tabpanel" aria-label={TABS.find((option) => option.value === tab)?.label} className="flex flex-col gap-4">
+        {tab === 'releases' && <ReleaseTrendsSection report={report} onSelectRelease={(releaseId) => setDrill({ releaseId, sliceId: null })} />}
+        {tab === 'spend' && (
+          <>
+            <BreakdownSection spend={report.spend} timeSplit={report.timeSplit} />
+            <Checks stats={report.checkStats} />
+          </>
+        )}
+        {tab === 'quality' && (
+          <>
+            <DiagnosticsSection failures={report.failures} verdicts={report.verdicts} cacheByModel={report.cacheByModel} />
+            <StepComparisonSection rows={report.rows} />
+            <Recommendations suggestions={report.suggestions ?? []} />
+          </>
+        )}
+      </div>
       <ReleaseDrilldownSheet
         projectId={projectId}
         releaseId={drill.sliceId === null ? drill.releaseId : null}

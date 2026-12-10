@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TooltipProvider } from '../../ui/tooltip';
 import { BreakdownSection } from './BreakdownSection';
+import { KpiStrip } from './KpiStrip';
 import { ReleaseTrendsSection } from './ReleaseTrendsSection';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -62,7 +63,7 @@ afterEach(() => {
 
 test('the release metric switches the chart, and a release row or a chart point selects that release', () => {
   const onSelect = vi.fn();
-  const at = show(<ReleaseTrendsSection report={{ releases: [V3, V2], spend: SPEND, cacheByModel: CACHE }} onSelectRelease={onSelect} />);
+  const at = show(<ReleaseTrendsSection report={{ releases: [V3, V2] }} onSelectRelease={onSelect} />);
   expect(chartTitles(at)).toEqual(['Delivery time per slice']);
   expect(legend(at)).toEqual(['Median', 'Average']);
 
@@ -81,29 +82,37 @@ test('the release metric switches the chart, and a release row or a chart point 
   expect(onSelect).toHaveBeenLastCalledWith('r-v3');
 });
 
-test('an uncosted release says No cost data rather than $0.00, and the headline figures roll the releases up', () => {
-  const at = show(<ReleaseTrendsSection report={{ releases: [V3, V2], spend: SPEND, cacheByModel: CACHE }} onSelectRelease={vi.fn()} />);
-  const rows = Array.from(at.querySelectorAll('li button')).map((row) => text(row));
+test('an uncosted release says No cost data rather than $0.00, and every release row shows it opens a drill-down', () => {
+  const at = show(<ReleaseTrendsSection report={{ releases: [V3, V2] }} onSelectRelease={vi.fn()} />);
+  const buttons = Array.from(at.querySelectorAll('li button'));
+  const rows = buttons.map((row) => text(row));
   expect(rows[0]).toContain('$4.00');
   expect(rows[0]).toContain('Mixed');
   expect(rows[1]).toContain('No cost data');
   expect(text(at)).not.toContain('$0.00');
-  const kpis = Array.from(at.querySelectorAll('[data-slot="card"]')).slice(0, 4).map((card) => text(card));
-  expect(kpis).toEqual([
+  for (const row of buttons) {
+    expect(row.className).toContain('cursor-pointer');
+    expect(row.querySelector('svg.lucide-chevron-right')).not.toBeNull();
+  }
+});
+
+test('the headline figures roll the releases up, and say so when there is nothing to roll up', () => {
+  const kpis = (node: React.ReactNode) => Array.from(show(node).querySelectorAll('[data-slot="card"]')).map((card) => text(card));
+  expect(kpis(<KpiStrip report={{ releases: [V3, V2], spend: SPEND, cacheByModel: CACHE }} />)).toEqual([
     'Total spend$4.50Mixed3 turns without cost data',
     'Delivery time15.0 minMedian 13.0 min',
     'First-pass rate75%Slices that passed first time',
     'Cache hit rate75%Prompt tokens served from cache',
   ]);
+  expect(kpis(<KpiStrip report={{ releases: [], spend: { ...SPEND, totalCostUsd: 0, costSource: 'unknown', uncostedTurns: 0 }, cacheByModel: [] }} />)[0]).toContain('No cost data');
 });
 
 test('with no releases, no costed release, or no data at all, each part says so instead of drawing', () => {
-  const none = show(<ReleaseTrendsSection report={{ releases: [], spend: { ...SPEND, totalCostUsd: 0, costSource: 'unknown', uncostedTurns: 0 }, cacheByModel: [] }} onSelectRelease={vi.fn()} />);
+  const none = show(<ReleaseTrendsSection report={{ releases: [] }} onSelectRelease={vi.fn()} />);
   expect(text(none)).toContain('No releases yet');
-  expect(text(none)).toContain('No cost data'); // total spend with no source
   expect(none.querySelector('svg')).toBeNull();
 
-  const uncosted = show(<ReleaseTrendsSection report={{ releases: [V2], spend: SPEND, cacheByModel: [] }} onSelectRelease={vi.fn()} />);
+  const uncosted = show(<ReleaseTrendsSection report={{ releases: [V2] }} onSelectRelease={vi.fn()} />);
   click(Array.from(uncosted.querySelectorAll('[role="radio"]')).find((radio) => radio.textContent === 'Cost / slice'));
   expect(text(uncosted)).toContain('No cost data for these releases.');
   expect(uncosted.querySelector('svg[role="img"]')).toBeNull();

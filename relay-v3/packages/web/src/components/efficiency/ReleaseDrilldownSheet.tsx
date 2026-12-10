@@ -29,7 +29,7 @@ function SliceRow({ slice, onSelect }: { readonly slice: Slice; readonly onSelec
         type="button"
         disabled={id === null}
         onClick={() => id !== null && onSelect(id)}
-        className="flex w-full flex-col gap-1.5 px-4 py-3 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none"
+        className="flex w-full cursor-pointer flex-col gap-1.5 px-4 py-3 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none"
       >
         <span className="flex min-w-0 items-center justify-between gap-2">
           <span className="min-w-0 truncate text-sm font-medium">{slice.title}</span>
