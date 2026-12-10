@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { afterEach, expect, test } from 'vitest';
+import { navigate } from '../layouts/nav';
+import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { AddProjectModal } from './AddProjectModal';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const button = (label: string) => {
+  const found = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === label || each.getAttribute('aria-label') === label);
+  if (found === undefined) throw new Error(`no button ${label}`);
+  return found;
+};
+const click = (label: string) => act(() => button(label).click());
+const field = (label: string) => {
+  const found = Array.from(document.querySelectorAll('label')).find((each) => each.textContent === label);
+  const input = found === undefined ? null : document.getElementById(found.htmlFor);
+  if (!(input instanceof HTMLInputElement)) throw new Error(`no field ${label}`);
+  return input;
+};
+const type = (input: HTMLInputElement, text: string) =>
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+const radios = () => Array.from(document.querySelectorAll('[role="radiogroup"][aria-label="Source"] [role="radio"]')).map((each) => `${each.textContent}${each.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
+const folders = () => Array.from(document.querySelectorAll('ul[aria-label="Folders"] button'), (each) => each.textContent);
+const alert = () => dialog()?.querySelector('[role="alert"]')?.textContent;
+
+afterEach(() => {
+  unmountPages();
+  window.location.hash = '';
+});
+
+const open = () => {
+  window.location.hash = '#/home?add=1';
+  return renderOnWire(<AddProjectModal />);
+};
+
+test('it opens only at ?add=1, offers just an existing folder or a new repository, and closing replaces the query away', () => {
+  window.location.hash = '#/home';
+  const wire = renderOnWire(<AddProjectModal />);
+  expect(dialog()).toBeNull();
+  act(() => navigate('#/home?add=1'));
+  expect(dialog()?.textContent).toContain('Add project');
+  expect(radios()).toEqual(['Existing folder*', 'New repository']);
+  expect(document.body.textContent).not.toMatch(/clone/i);
+  const before = window.history.length;
+  click('Cancel');
+  expect(dialog()).toBeNull();
+  expect(window.location.hash).toBe('#/home');
+  expect(window.history.length).toBe(before);
+  expect(wire.calls('global.projects.add')).toEqual([]);
+});
+
+test('an existing folder is added by its typed path and opens its Lead chat, without leaving ?add=1 behind', async () => {
+  const wire = open();
+  expect(button('Add project').disabled).toBe(true);
+  type(field('Folder'), ' /work/argus ');
+  act(() => button('Add project').click());
+  expect(wire.calls('global.projects.add')).toEqual([{ op: 'folder', path: '/work/argus' }]);
+  expect(button('Adding…').disabled).toBe(true);
+  await wire.answer('global.projects.add', { projectId: 'p9', said: 'Added argus' });
+  expect(window.location.hash).toBe('#/p/p9/lead');
+  expect(dialog()).toBeNull();
+});
+
+test('a duplicate or a bad folder is said inside the dialog, which stays open to try again', async () => {
+  const wire = open();
+  type(field('Folder'), '/work/argus');
+  click('Add project');
+  await wire.fail('global.projects.add', '/work/argus is already a project (argus)');
+  expect(alert()).toContain('already a project');
+  expect(button('Add project').disabled).toBe(false);
+  expect(window.location.hash).toBe('#/home?add=1');
+  click('Add project');
+  await wire.answer('global.projects.add', { projectId: null, said: 'Not a repository' });
+  expect(alert()).toBe('Not a repository');
+});
+
+test('a new repository joins its parent folder and name into one path to init', async () => {
+  const wire = open();
+  click('New repository');
+  expect(radios()).toEqual(['Existing folder', 'New repository*']);
+  type(field('Parent folder'), '/work/');
+  type(field('Repository name'), 'a/b');
+  expect(button('Add project').disabled).toBe(true);
+  type(field('Repository name'), 'fresh');
+  click('Add project');
+  expect(wire.calls('global.projects.add')).toEqual([{ op: 'init', path: '/work/fresh' }]);
+  await wire.answer('global.projects.add', { projectId: 'p10', said: null });
+  expect(window.location.hash).toBe('#/p/p10/lead');
+});
+
+test('Browse walks the host\'s folders, makes a new one, and fills the field with the folder chosen', async () => {
+  const wire = open();
+  type(field('Folder'), '/work');
+  click('Browse');
+  expect(wire.calls('global.projects.browse')).toEqual([{ op: 'list', path: '/work' }]);
+  expect(document.querySelector('ul[aria-label="Folders"]')?.getAttribute('aria-busy')).toBe('true');
+  await wire.answer('global.projects.browse', { path: '/work', entries: [{ name: 'argus', isDir: true }, { name: 'notes.md', isDir: false }] });
+  expect(folders()).toEqual(['argus']);
+  click('argus');
+  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'list', path: '/work/argus' });
+  await wire.answer('global.projects.browse', { path: '/work/argus', entries: [] });
+  expect(document.body.textContent).toContain('No folders here');
+  type(document.querySelector<HTMLInputElement>('input[aria-label="New folder name"]') as HTMLInputElement, 'src');
+  click('Create folder');
+  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'mkdir', path: '/work/argus/src' });
+  await wire.answer('global.projects.browse', { path: '/work/argus/src', entries: [] });
+  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'list', path: '/work/argus/src' });
+  await wire.answer('global.projects.browse', { path: '/work/argus/src', entries: [{ name: 'deep', isDir: true }] });
+  click('Go up one folder');
+  await wire.answer('global.projects.browse', { path: '/work/argus', entries: [] });
+  click('Use this folder');
+  expect(field('Folder').value).toBe('/work/argus');
+});
+
+test('a folder that cannot be listed is said, and the picker can still climb out of it', async () => {
+  const wire = open();
+  type(field('Folder'), '/nowhere');
+  click('Browse');
+  await wire.fail('global.projects.browse', 'ENOENT: no such directory');
+  expect(alert()).toContain('ENOENT');
+  click('Go up one folder');
+  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'list', path: '/' });
+  expect(alert()).toBeUndefined();
+});

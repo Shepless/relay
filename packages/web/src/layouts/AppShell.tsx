@@ -23,7 +23,7 @@ interface AppShellProps {
 const NONE: ReadonlySet<ProjectScreen> = new Set();
 
 /** `3.20.0` as `v3.20.0`; a version that is not semver is shown as it is. */
-const shownVersion = (version: string): string => {
+export const shownVersion = (version: string): string => {
   const semver = parseSemver(version);
   return semver === null ? version : formatSemver(semver);
 };

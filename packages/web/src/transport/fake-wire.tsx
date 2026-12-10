@@ -1,0 +1,43 @@
+import { act, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { TooltipProvider } from '../ui/tooltip';
+import { TransportProvider } from './react';
+import { RelaySocket } from './ws';
+
+type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
+
+const roots: Root[] = [];
+
+/** Unmounts every page `renderOnWire` mounted; call from `afterEach`. */
+export function unmountPages(): void {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+}
+
+/**
+ * `page` on a socket over a fake wire, for tests: `calls` reads one RPC's inputs, `answer` / `fail` settle its latest
+ * call, `show` pushes a view's value as the server would.
+ */
+export function renderOnWire(page: ReactNode) {
+  const sent: Sent[] = [];
+  let events: { opened(): void; message(text: string): void } | undefined;
+  const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
+    frames: { request: () => 1, cancel: () => undefined },
+    timer: () => () => undefined,
+  });
+  act(() => events?.opened());
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  roots.push(root);
+  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider>{page}</TooltipProvider></TransportProvider>));
+  const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
+  const revs = new Map<string, number>();
+  const named = (name: string) => sent.filter((message) => message.call?.name === name);
+  return {
+    views: () => sent.flatMap((message) => (message.view === undefined ? [] : [message.view.name])),
+    calls: (name: string) => named(name).map((message) => message.call?.input),
+    answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
+    fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
+    show: (name: string, value: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev: revs.set(name, (revs.get(name) ?? 0) + 1).get(name), view: { name, value } }),
+    failView: (name: string, message: string) => say({ type: 'sub.error', subId: sent.find((each) => each.view?.name === name)?.subId, error: { code: 'failed', message } }),
+  };
+}
