@@ -18,6 +18,7 @@ import archiveMilestonesAndChats from './016_archive_milestones_and_chats';
 import efficiencyTelemetry from './017_efficiency_telemetry';
 import openQuestionsIndex from './018_open_questions_index';
 import workflowTriggers from './019_workflow_triggers';
+import triggerOutputsAndNames from './020_trigger_outputs_and_names';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -40,4 +41,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 17, name: 'efficiency_telemetry', sql: efficiencyTelemetry },
   { version: 18, name: 'open_questions_index', sql: openQuestionsIndex },
   { version: 19, name: 'workflow_triggers', sql: workflowTriggers },
+  { version: 20, name: 'trigger_outputs_and_names', sql: triggerOutputsAndNames },
 ];

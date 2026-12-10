@@ -49,6 +49,7 @@ test('project.db migrates once, idempotently, into 27 strict tables and one FTS5
     { version: 17, name: 'efficiency_telemetry' },
     { version: 18, name: 'open_questions_index' },
     { version: 19, name: 'workflow_triggers' },
+    { version: 20, name: 'trigger_outputs_and_names' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -547,6 +548,48 @@ test('019 carries a 018 project over: a trigger fires on exactly one of event or
         i % 10 = 0, NULL, i, i FROM n;
     ANALYZE;`);
   for (const [sql, index] of TRIGGER_READS) expectIndexedRead(db, sql, index);
+  db.close();
+});
+
+/** A trigger's newest-first run history and its latest ended run (the unread rule's read): both must seek `runs_trigger_created` in order. */
+const TRIGGER_RUN_READS: readonly string[] = [
+  "SELECT id, state, created_at, ended_at FROM runs WHERE trigger_id = 't7' ORDER BY created_at DESC LIMIT 10",
+  "SELECT ended_at FROM runs WHERE trigger_id = 't7' AND ended_at IS NOT NULL ORDER BY created_at DESC LIMIT 1",
+];
+
+test('020 carries a 019 project over: each trigger keeps its last run linked, names default empty, a deleted trigger unlinks its runs, and its history reads seek their index', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 19));
+  seedProject(db);
+  db.exec(`INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, last_run_id, created_at, updated_at)
+    VALUES ('t', 'feature', 'Fix it', 'release_shipped', 'r1', 1, 1), ('idle', 'feature', 'Wait', 'baseline_failed', NULL, 1, 1)`);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 19);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  // Only the run a trigger last started is linked; the others stay unlinked, and no trigger arrives named or read.
+  expect(db.prepare('SELECT id FROM runs WHERE trigger_id IS NOT NULL').all()).toEqual([{ id: 'r1' }]);
+  expect(db.prepare("SELECT trigger_id FROM runs WHERE id = 'r1'").get()).toEqual({ trigger_id: 't' });
+  expect(db.prepare('SELECT id, name, last_read_at FROM workflow_triggers ORDER BY id').all()).toEqual([
+    { id: 'idle', name: '', last_read_at: null },
+    { id: 't', name: '', last_read_at: null },
+  ]);
+
+  // A read watermark is an epoch time (never negative); a run cannot point at a trigger that does not exist.
+  expect(() => db.exec("UPDATE workflow_triggers SET last_read_at = -1 WHERE id = 't'")).toThrow(/CHECK/);
+  db.exec("UPDATE workflow_triggers SET last_read_at = 0 WHERE id = 't'");
+  expect(() => db.exec("UPDATE runs SET trigger_id = 'missing' WHERE id = 'r1'")).toThrow(/FOREIGN KEY/);
+
+  // Deleting the trigger keeps its run and clears the link.
+  db.exec("DELETE FROM workflow_triggers WHERE id = 't'");
+  expect(count(db, 'runs', "id = 'r1' AND trigger_id IS NULL")).toBe(1);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 7)
+    INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at) SELECT 't' || i, 'feature', 'Go', 'baseline_failed', 1, 1 FROM n;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2400)
+    INSERT INTO runs (id, objective, pipeline_json, state, trigger_id, created_at, updated_at, ended_at)
+      SELECT 'tr' || i, 'Run', '[]', 'done', 't' || (i % 8), i, i, CASE WHEN i % 5 = 0 THEN NULL ELSE i END FROM n;
+    ANALYZE;`);
+  for (const sql of TRIGGER_RUN_READS) expectIndexedRead(db, sql, 'runs_trigger_created');
   db.close();
 });
 
