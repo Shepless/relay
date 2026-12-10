@@ -47,6 +47,9 @@ test('a v2 host\'s RELAY_SERVER_PORT and RELAY_PREVIEW_HOST are read when PORT a
   // the image stamps an empty RELAY_VERSION when built without one
   expect(resolveServerEnv({ RELAY_VERSION: '' }).version).toBe(resolveServerEnv({}).version);
   expect(resolveServerEnv({}).version).not.toBe('');
+  // RELAY_REGISTRY is served as the local registry, normalized to host[:port]; one that is no registry is left out
+  expect(resolveServerEnv({ RELAY_REGISTRY: ' http://10.99.0.1:5000/ ' }).localRegistry).toBe('10.99.0.1:5000');
+  expect(resolveServerEnv({ RELAY_REGISTRY: 'not a registry' }).localRegistry).toBeUndefined();
 });
 
 test('a forked engine never holds the updater token under either name, but keeps the non-secret registry settings', () => {

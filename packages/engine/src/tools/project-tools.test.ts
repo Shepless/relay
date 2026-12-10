@@ -59,7 +59,7 @@ function host(): { call: HostCall; calls: unknown[] } {
   const calls: unknown[] = [];
   const call: HostCall = (request) => {
     calls.push(request);
-    if (request.name === 'host.appRules') return Promise.resolve({ content: request.input.op === 'set' ? (rules = request.input.content) : rules });
+    if (request.name === 'global.rules') return Promise.resolve({ content: request.input.op === 'set' ? (rules = request.input.content) : rules });
     return Promise.resolve({ version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 });
   };
   return { call, calls };

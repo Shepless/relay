@@ -103,15 +103,12 @@ const HOST_RPCS = [
   'global.workflows.change',
   'global.projects.remove',
   'global.server.status',
+  'global.rules',
   'integrations.connections',
   'preview.saveRecipe',
   'preview.backup',
 ] as const satisfies readonly RpcName[];
 type HostRpc = (typeof HOST_RPCS)[number];
-
-/** The host's own house rules (`<home>/rules.md`), read or replaced, so an engine never reaches outside its project. */
-const appRulesInput = discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), content: string() }));
-const appRulesOutput = object({ content: string() });
 
 /**
  * A registry release's sidecar job (engine-only, never in the browser `RPC_CATALOG`): the server hands `start` to the
@@ -153,23 +150,19 @@ export type ReleaseJobOutput = Infer<typeof releaseJobOutput>;
 
 type HostCall =
   | { [N in HostRpc]: { readonly name: N; readonly input: RpcInput<N> } }[HostRpc]
-  | { readonly name: 'host.appRules'; readonly input: Infer<typeof appRulesInput> }
   | { readonly name: 'host.release.job'; readonly input: ReleaseJobInput };
 type HostAnswer =
   | { [N in HostRpc]: { readonly name: N; readonly output: RpcOutput<N> } }[HostRpc]
-  | { readonly name: 'host.appRules'; readonly output: Infer<typeof appRulesOutput> }
   | { readonly name: 'host.release.job'; readonly output: ReleaseJobOutput };
 
 const hostCall = byProcedure<HostCall>(
   HOST_RPCS,
   (rpc) => object({ name: literal(rpc), input: RPC_CATALOG[rpc].input }),
-  object({ name: literal('host.appRules'), input: appRulesInput }),
   object({ name: literal('host.release.job'), input: releaseJobInput }),
 );
 const hostAnswer = byProcedure<HostAnswer>(
   HOST_RPCS,
   (rpc) => object({ name: literal(rpc), output: RPC_CATALOG[rpc].output }),
-  object({ name: literal('host.appRules'), output: appRulesOutput }),
   object({ name: literal('host.release.job'), output: releaseJobOutput }),
 );
 

@@ -1,7 +1,7 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, isNewerVersion, type EngineToServer, type ReleaseJobOutput, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError, type ProjectServices } from '../ws/project-served';
@@ -44,7 +44,7 @@ interface ControlPlane {
 const DONE = { ok: true } as const;
 
 /** The `global.*` procedures that run the host itself: its sidecar, its engines' processes and their files. */
-type ServerName = 'global.server.status' | 'global.server.act' | 'global.projects.remove' | 'global.projects.restartEngine' | 'global.projects.backups';
+type ServerName = 'global.server.status' | 'global.server.act' | 'global.projects.remove' | 'global.projects.restartEngine' | 'global.projects.backups' | 'global.rules';
 
 /** What `serverHandlers` needs of the engine supervisor. */
 interface EngineControl {
@@ -63,6 +63,8 @@ interface ServerPlane {
   /** Relay's home: each project's data under `projects/<id>/`, its snapshots under `project-backups/<id>/`. */
   readonly home: string;
   readonly version: string;
+  /** The host's local Docker registry as `host[:port]` (normalized `RELAY_REGISTRY`); undefined when none is configured. */
+  readonly localRegistry?: string | undefined;
   /** This process's `/api/health` boot id: what a tab compares to know the restarted server is a new one. */
   readonly bootId: string;
   readonly now: () => number;
@@ -206,8 +208,10 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
         engines: { active: engines.active().length, total: store.projects.count() },
         mediaTools,
         ...(plane.governor ? { governor: plane.governor() } : {}),
+        ...(plane.localRegistry === undefined ? {} : { localRegistry: plane.localRegistry }),
       };
     },
+    'global.rules': (input: RpcInput<'global.rules'>) => appRules(home, input),
     'global.server.act': async ({ action }: RpcInput<'global.server.act'>) => {
       if (action === 'backup') await updater.backup();
       else if (action === 'dockerPrune') await updater.dockerPrune();
@@ -368,13 +372,12 @@ type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
 type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
 type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
 /** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
-type HostGlobalName = Exclude<HostCall['name'], 'host.appRules' | 'host.release.job' | 'preview.saveRecipe' | 'preview.backup'>;
+type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'preview.saveRecipe' | 'preview.backup'>;
 
-/** What answering an engine's `host.call` reaches: the host's own handlers, the server-served preview procedures and Relay's home. */
+/** What answering an engine's `host.call` reaches: the host's own handlers and the server-served preview procedures. */
 export interface HostRoutes {
   readonly handlers: { readonly [N in HostGlobalName]: RpcHandler<N> };
   readonly project: ProjectServices;
-  readonly home: string;
   /** The `relay-updater` sidecar's release jobs: a release image is built and pushed by it alone. */
   readonly releases: Pick<UpdaterClient, 'startReleaseJob' | 'pollReleaseJob' | 'cancelReleaseJob'>;
   /** Resolves a release job's `connectionId` to credentials, here alone: the engine only ever names the connection. */
@@ -396,8 +399,6 @@ export async function answerHostCall(routes: HostRoutes, projectId: string, { ca
 
 async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
   switch (call.name) {
-    case 'host.appRules':
-      return { name: call.name, output: await appRules(routes.home, call.input) };
     case 'host.release.job':
       return { name: call.name, output: await releaseJob(routes, projectId, call.input) };
     case 'preview.saveRecipe':
@@ -471,11 +472,21 @@ async function releaseJob(
   }
 }
 
-/** The host's own house rules, `<home>/rules.md`: none yet reads as empty. */
-async function appRules(home: string, input: Extract<HostCall, { name: 'host.appRules' }>['input']): Promise<{ content: string }> {
+/**
+ * The host's own house rules, `<home>/rules.md`: none yet reads as empty. A save writes a sibling temp file and renames
+ * it over the rules, so a crash mid-write never leaves them truncated; the temp file is removed when the save fails.
+ */
+async function appRules(home: string, input: RpcInput<'global.rules'>): Promise<RpcOutput<'global.rules'>> {
   const file = join(home, 'rules.md');
   if (input.op === 'set') {
-    await writeFile(file, input.content, 'utf8');
+    const temp = `${file}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temp, input.content, 'utf8');
+      await rename(temp, file);
+    } catch (error) {
+      await rm(temp, { force: true });
+      throw error;
+    }
     return { content: input.content };
   }
   try {

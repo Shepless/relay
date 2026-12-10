@@ -176,6 +176,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
   'global.settings.get': { settings: { theme: 'midnight', governorTestSlots: null } },
+  'global.rules': { content: '- Be plain' },
   'integrations.connections': { catalog: [], connections: [{ id: 'c1', label: 'Hub', config: { registry: 'docker.io', username: 'me' } }] },
 };
 /** What the pipeline and chat procedures answer, as the engine session would. */
@@ -342,6 +343,15 @@ const PLAN: readonly Plan[] = [
     calls: () => acts('house_rules', { scope: 'project' }, { scope: 'project', note: 'Keep it small' }),
     proves: (answers, p) => expect([answers, count(p, "SELECT count(*) AS n FROM project_settings WHERE house_rules = ?", '- Be plain\n- Keep it small\n')])
       .toEqual([[{ scope: 'project', content: '- Be plain' }, { scope: 'project', content: '- Be plain\n- Keep it small\n' }], 1]),
+  },
+  {
+    tool: 'project',
+    calls: () => acts('house_rules', { scope: 'app' }, { scope: 'app', note: 'Stay host-wide' }),
+    // the host's rules are read and saved through global.rules, the note appended to what the host answered
+    proves: (answers) => {
+      expect(answers[0]).toEqual({ scope: 'app', content: '- Be plain' });
+      expect(reached).toContainEqual({ name: 'global.rules', input: { op: 'set', content: '- Be plain\n- Stay host-wide\n' } });
+    },
   },
   { tool: 'recipe', calls: () => [{ action: 'run', start: 'npm start' }] },
   {

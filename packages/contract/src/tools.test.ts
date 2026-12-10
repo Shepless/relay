@@ -225,10 +225,10 @@ const HOST_CALLS = {
   'global.workflows.change': { op: 'remove', slug: 'quick' },
   'global.projects.remove': { projectId: 'p-a', deleteFiles: false },
   'global.server.status': {},
+  'global.rules': { op: 'set', content: '# Rules' },
   'integrations.connections': { op: 'test', id: 'c1', image: 'acme/app' },
   'preview.saveRecipe': { recipe: 'npm run dev', startNew: false },
   'preview.backup': { op: 'restore', backupId: 'b1' },
-  'host.appRules': { op: 'set', content: '# Rules' },
 };
 
 test('an engine may call only the allowed host procedures over host.call; running the host and other projects stay the owner\'s', () => {
@@ -245,8 +245,8 @@ test('an engine may call only the allowed host procedures over host.call; runnin
     expect(RPC_CATALOG[name as keyof typeof RPC_CATALOG].input.safeParse(input), name).toMatchObject({ ok: true });
     expect(hostCall(name, input), name).toMatchObject({ ok: false });
   }
-  expect(hostCall('host.appRules', { op: 'set' })).toMatchObject({ ok: false });
-  expect(serverToEngine.safeParse({ type: 'host.answer', callId: 1, answer: { name: 'host.appRules', output: { content: '# Rules' } } })).toMatchObject({ ok: true });
+  expect(hostCall('global.rules', { op: 'set' })).toMatchObject({ ok: false });
+  expect(serverToEngine.safeParse({ type: 'host.answer', callId: 1, answer: { name: 'global.rules', output: { content: '# Rules' } } })).toMatchObject({ ok: true });
   expect(serverToEngine.safeParse({ type: 'host.error', callId: 1, error: { code: 'invalid', message: 'no' } })).toMatchObject({ ok: true });
 });
 

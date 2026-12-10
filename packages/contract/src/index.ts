@@ -3,6 +3,7 @@ export * from './lifecycle';
 export { isValidCron, matchesCron, nextCronRun, parseCron, type CronSchedule } from './cron';
 export * from './slice-status';
 export { compareSemver, formatSemver, isNewerVersion, parseSemver, type Semver } from './semver';
+export { normalizeRegistry } from './registry';
 export * from './pipeline';
 export * from './subscriptions';
 export * from './acp-options';

@@ -132,7 +132,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   }),
   recipe: change(LEAD, ['preview.saveRecipe'], SAME),
   // Settings, set-up and the host's AI tools
-  project: destroy(LEAD, ['global.settings.set', 'release.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
+  project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
   ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get', 'global.agents.list', 'global.agents.read']),
   agent: destroy(LEAD, ['global.agents.change'], {}, { remove: OWNER, reset: OWNER }),
   workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead'], {}, { remove: OWNER }),

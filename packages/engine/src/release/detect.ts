@@ -2,6 +2,7 @@
 // the owner has saved no recipe (`release_target IS NULL`). Once one is saved, including `{ kind: 'none' }`, nothing
 // here runs. Precedence, first match wins: `.relay/release.json` -> `package.json` `relay.registry` -> `RELAY_REGISTRY`
 // with a standard `Dockerfile` -> a release script or Makefile target -> semver git tags -> none.
+import { normalizeRegistry } from '@relay-v3/contract';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, normalize, sep } from 'node:path';
 import { runGit } from '../git/git';
@@ -14,21 +15,12 @@ export type Recipe =
   | { readonly kind: 'registry'; readonly registry: string; readonly image: string; readonly dockerfile?: string; readonly context?: string };
 type RegistryRecipe = Extract<Recipe, { kind: 'registry' }>;
 
-/** A registry `host[:port]`: an optional `http(s)://` and trailing slashes are dropped. */
-const REGISTRY = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/;
 /** A Docker repository path (`team/app`), lower case, with no tag or digest. */
 const IMAGE = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
 const SEMVER_TAG = /^v?\d+\.\d+\.\d+$/;
 /** Where a repository keeps its Dockerfile, in order; a bounded list, never a crawl. */
 const DOCKERFILES = ['Dockerfile', 'deploy/Dockerfile', 'docker/Dockerfile', '.docker/Dockerfile'] as const;
 const SCRIPTS = ['scripts/release.sh', 'release.sh', 'bin/release', 'scripts/release'] as const;
-
-/** The registry as `host[:port]`, or why it is not one. */
-export function normalizeRegistry(raw: string): string {
-  const registry = raw.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-  if (!REGISTRY.test(registry)) throw new Error(`The registry must be a host[:port], like 10.99.0.1:5000, not ${JSON.stringify(raw)}`);
-  return registry;
-}
 
 /** The image as a repository path, or why it is not one. */
 export function normalizeImage(raw: string): string {

@@ -1,9 +1,9 @@
 // How a release is published through each integration that serves the `deployment` Area: one handler per integration key
 // (`DEPLOYMENT_HANDLERS`), so a release never asks which integration is built in. `ProjectIntegrationsStore` keeps the
 // project's binding in `project_integrations`, falling back to the `release_target` a v2 import or an older save left.
-import { INTEGRATION_AREAS, integrationByKey, integrationsForArea, type DeploymentTarget, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { INTEGRATION_AREAS, integrationByKey, integrationsForArea, normalizeRegistry, type DeploymentTarget, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { detectReleaseRecipe, insideRepo, normalizeImage, normalizeRegistry, type Recipe } from '../release/detect';
+import { detectReleaseRecipe, insideRepo, normalizeImage, type Recipe } from '../release/detect';
 import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapter } from '../release/publish';
 import { ReleaseStore } from '../release/store';
 import { runCommand } from '../pipeline/run-command';

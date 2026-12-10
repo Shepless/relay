@@ -1,8 +1,9 @@
+import { normalizeRegistry } from '@relay-v3/contract';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { sh, tempRepo } from '../git/fixture';
-import { detectPackageManager, detectReleaseRecipe, normalizeImage, normalizeRegistry } from './detect';
+import { detectPackageManager, detectReleaseRecipe, normalizeImage } from './detect';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));

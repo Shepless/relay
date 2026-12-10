@@ -165,7 +165,14 @@ export const GLOBAL_PROCEDURES = {
       engines: optional(object({ active: count, total: count })),
       mediaTools: optional(object({ ffmpeg: boolean(), ffprobe: boolean(), transcriber: nullable(name) })),
       governor: optional(governor),
+      /** The host's configured local Docker registry (`RELAY_REGISTRY`) as `host[:port]`; omitted when none is set. */
+      localRegistry: optional(name),
     }),
+  ),
+  /** The host-wide house rules every project's agents follow (`<home>/rules.md`), read or replaced; none yet reads as empty. */
+  'global.rules': procedure(
+    discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), content: string() })),
+    object({ content: string() }),
   ),
   'global.server.act': procedure(object({ action: oneOf(['backup', 'dockerPrune', 'restart', 'update']) }), done),
   'global.settings.get': procedure(none, object({ settings })),

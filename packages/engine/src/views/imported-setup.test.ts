@@ -66,12 +66,12 @@ test('roadmap.rules gives the imported house rules with when they were imported 
 
 const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
 
-/** Every Lead tool over the imported project, its host answering `host.appRules` from the v3 home's `rules.md` as the server does. */
+/** Every Lead tool over the imported project, its host answering `global.rules` from the v3 home's `rules.md` as the server does. */
 function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testEngine>): Record<string, ToolHandler> {
   const bridge: HostBridge = new HostBridge((message: EngineToServer) => {
-    if (message.type !== 'host.call' || message.call.name !== 'host.appRules') throw new Error(`no host for ${message.type}`);
+    if (message.type !== 'host.call' || message.call.name !== 'global.rules') throw new Error(`no host for ${message.type}`);
     const output = { content: readFileSync(join(v3, 'rules.md'), 'utf8') };
-    queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: 'host.appRules', output } }));
+    queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: 'global.rules', output } }));
   });
   return composeTools(assembleLeadTools({
     conn: engine.conn, blobs: engine.blobs, knowledge: { dir: join(engine.dir, 'knowledge'), repoDir: repo }, recordsDir: join(engine.dir, 'records'),

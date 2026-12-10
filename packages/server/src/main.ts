@@ -1,6 +1,6 @@
 // The `relay-server` program: one per host. It opens `global.db`, supervises the project engines, and serves the
 // HTTP routes and the `/ws` multiplexer behind the host's sign-in.
-import type { ServerLifecycle } from '@relay-v3/contract';
+import { normalizeRegistry, type ServerLifecycle } from '@relay-v3/contract';
 import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -101,7 +101,19 @@ export function resolveServerEnv(vars: EnvVars) {
     previewDomain: vars['RELAY_PREVIEW_DOMAIN']?.trim() || vars['RELAY_PREVIEW_HOST']?.trim() || null,
     previewIdleMs: positiveOr(Number(vars['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
     version: or('RELAY_VERSION', VERSION),
+    localRegistry: localRegistryOf(vars['RELAY_REGISTRY']),
   };
+}
+
+/** `RELAY_REGISTRY` as `host[:port]`; unset or blank is none, and one that is no registry is logged and left out. */
+function localRegistryOf(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  try {
+    return normalizeRegistry(raw);
+  } catch (error) {
+    console.error(`relay-server: ignoring RELAY_REGISTRY: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
 }
 
 /** The host's secrets an engine never holds: only `relay-server` asks the sidecar, so the Docker socket stays out of agents' reach. */
@@ -188,7 +200,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   route: (projectId, message) => {
     if (message.type === 'sync.triggers') triggerWake.hint(projectId, message);
     else if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
-    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, home, releases: updater, integrations }, projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases: updater, integrations }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
@@ -267,6 +279,7 @@ const handlers = {
     backups: new ProjectBackups({ home, now: Date.now }),
     home,
     version: env.version,
+    localRegistry: env.localRegistry,
     bootId,
     now: Date.now,
     announce: announceStop,

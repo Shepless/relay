@@ -222,9 +222,9 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
   const houseRules: ToolHandler = async (args) => {
     const scope = text(args, 'scope');
     const read = async (): Promise<string> =>
-      scope === 'app' ? ((await host({ name: 'host.appRules', input: { op: 'get' } })) as { content: string }).content : (await settings['roadmap.rules']({ op: 'get' })).content;
+      scope === 'app' ? ((await host({ name: 'global.rules', input: { op: 'get' } })) as { content: string }).content : (await settings['roadmap.rules']({ op: 'get' })).content;
     const write = async (content: string): Promise<string> =>
-      scope === 'app' ? ((await host({ name: 'host.appRules', input: { op: 'set', content } })) as { content: string }).content : (await settings['roadmap.rules']({ op: 'set', content })).content;
+      scope === 'app' ? ((await host({ name: 'global.rules', input: { op: 'set', content } })) as { content: string }).content : (await settings['roadmap.rules']({ op: 'set', content })).content;
     const replaced = optionalText(args, 'content');
     const note = optionalText(args, 'note');
     if (replaced === undefined && note === undefined) return { scope, content: await read() };

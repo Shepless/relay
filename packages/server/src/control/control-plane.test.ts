@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -279,7 +279,7 @@ test("projects.add 'init' makes a new repository on main with an initial commit 
  * ready at once, and exits when it is sent `lifecycle.drain`. `p-a`'s data lives in a scratch Relay home, and each of its
  * engines records the notes its database held when it started.
  */
-function host() {
+function host(localRegistry?: string) {
   const store = controlStore({ now: 1_000 });
   const home = mkdtempSync(join(tmpdir(), 'relay-host-'));
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
@@ -317,7 +317,7 @@ function host() {
     store, engines: supervisor, updater, updateAuth, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
     version: '3.0.0', bootId: 'boot-1', now: () => 1234, announce, uptimeMs: () => 42, restart, cpu: () => cpu,
     memory: () => ({ totalBytes: 16e9, freeBytes: 4e9, rssBytes: 2e8 }), disk: () => ({ freeBytes: 7, totalBytes: 10 }),
-    mediaTools, governor: () => leases.status(),
+    mediaTools, governor: () => leases.status(), localRegistry,
   });
   const dataDir = join(home, 'projects', 'p-a');
   mkdirSync(dataDir, { recursive: true });
@@ -473,7 +473,7 @@ test('integrations.connections answers its listing on every op, from the window 
   expect([added.connection?.id, added.catalog.map((each) => each.key), labels(got.at(-1))]).toEqual(['c1', ['relay', 'local-docker', 'docker-registry'], [['Hub', true]]]);
 
   // an engine reaches it over host.call, as Lead's integration tool does
-  const routes = { handlers: rpc as never, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases: notReleases, integrations: noIntegrations };
+  const routes = { handlers: rpc as never, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations };
   const message = engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'integrations.connections', input: { op: 'edit', id: 'c1', label: 'Docker Hub' } } });
   expect(await answerHostCall(routes, 'p-a', message as Extract<EngineToServer, { type: 'host.call' }>)).toMatchObject({ type: 'host.answer', answer: { output: { connection: { label: 'Docker Hub' } } } });
   await settle();
@@ -522,7 +522,7 @@ test("an engine's host calls reach only its own project: product backups are pin
   };
   const saveRecipe = vi.fn(async () => ({ ok: true as const }));
   const backup = vi.fn(async () => ({ backupId: 'b1' }));
-  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe, 'preview.backup': backup }, views: {}, streams: {} }, home: h.home, releases: notReleases, integrations: noIntegrations };
+  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe, 'preview.backup': backup }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations };
   let callId = 0;
   // each call is checked by the IPC contract first, as the engine's bridge checks it before the server routes it
   const answerOf = async (call: unknown) => {
@@ -542,16 +542,32 @@ test("an engine's host calls reach only its own project: product backups are pin
   await answerOf({ name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: true } });
   expect(saveRecipe).toHaveBeenCalledWith('p-a', { recipe: 'npm run dev', startNew: true });
 
-  // the host's house rules live in Relay's home: none yet reads as empty
-  expect(await answerOf({ name: 'host.appRules', input: { op: 'get' } })).toMatchObject({ answer: { output: { content: '' } } });
-  await answerOf({ name: 'host.appRules', input: { op: 'set', content: '# Rules' } });
+  // the host's house rules live in Relay's home, reached by the same global.rules the owner's screens call
+  await answerOf({ name: 'global.rules', input: { op: 'set', content: '# Rules' } });
+  expect(await answerOf({ name: 'global.rules', input: { op: 'get' } })).toMatchObject({ answer: { name: 'global.rules', output: { content: '# Rules' } } });
+});
+
+test('global.rules reads none as empty and saves atomically through a temp file it never leaves behind', async () => {
+  const h = host();
+  expect(await h.rpc['global.rules']({ op: 'get' })).toEqual({ content: '' });
+  expect(await h.rpc['global.rules']({ op: 'set', content: '# Rules' })).toEqual({ content: '# Rules' });
   expect(readFileSync(join(h.home, 'rules.md'), 'utf8')).toBe('# Rules');
-  expect(await answerOf({ name: 'host.appRules', input: { op: 'get' } })).toMatchObject({ answer: { output: { content: '# Rules' } } });
+  const before = readdirSync(h.home);
+  // a save whose rename fails surfaces the error and removes its temp file
+  rmSync(join(h.home, 'rules.md'));
+  mkdirSync(join(h.home, 'rules.md'));
+  await expect(h.rpc['global.rules']({ op: 'set', content: '# Lost' })).rejects.toThrow();
+  expect(readdirSync(h.home).sort()).toEqual(before.sort());
+});
+
+test('server status names the configured local registry, and leaves it out when none is set', async () => {
+  expect(await host('10.99.0.1:5000').rpc['global.server.status']({})).toMatchObject({ localRegistry: '10.99.0.1:5000' });
+  expect(await host().rpc['global.server.status']({})).not.toHaveProperty('localRegistry');
 });
 
 test("an engine's global.server.status shows only its own project's governor line; the owner's sees every project", async () => {
   const h = host();
-  const routes = { handlers: { ...h.rpc } as never, project: { rpcs: {}, views: {}, streams: {} }, home: h.home, releases: notReleases, integrations: noIntegrations };
+  const routes = { handlers: { ...h.rpc } as never, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations };
   for (const [projectId, kind] of [['p-a', 'agent'], ['p-b', 'chat']] as const) {
     h.leases.receive(projectId, { type: 'lease.request', requestId: `${projectId}-1`, kind, runId: 'run-1' as RunId });
   }
@@ -590,8 +606,8 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   const notHere = async (): Promise<never> => {
     throw new Error('not reached by a workflow change');
   };
-  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere };
-  const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases: notReleases, integrations: noIntegrations };
+  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'global.rules': notHere };
+  const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations };
   let callId = 0;
   /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */
   const hostCall = async (call: unknown) => {
@@ -656,7 +672,7 @@ test("an engine's host.release.job reaches the updater for its own project only,
     throw new Error('not reached by a release job');
   };
   const handlers = new Proxy({}, { get: () => notHere }) as HostRoutes['handlers'];
-  const routes: HostRoutes = { handlers, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases, integrations: noIntegrations };
+  const routes: HostRoutes = { handlers, project: { rpcs: {}, views: {}, streams: {} }, releases, integrations: noIntegrations };
   let callId = 0;
   const answerOf = async (input: unknown, to: HostRoutes = routes) => {
     const message = engineToServer.parse({ type: 'host.call', callId: ++callId, call: { name: 'host.release.job', input } }) as Extract<EngineToServer, { type: 'host.call' }>;

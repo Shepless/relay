@@ -48,7 +48,7 @@ const settings = settingsHandlers(conn, repoDir);
 // this project's, and the knowledge packs for its role and lanes, each pack given recorded against its session.
 const assemble = promptAssembler(conn, {
   knowledgeDir: knowledge.dir,
-  globalRules: async () => (await bridge.host('host.appRules', { op: 'get' })).content,
+  globalRules: async () => (await bridge.host('global.rules', { op: 'get' })).content,
   projectRules: async () => (await settings['roadmap.rules']({ op: 'get' })).content,
 });
 const mcp = {
