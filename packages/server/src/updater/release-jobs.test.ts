@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSy
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Updater } from './apply';
 import { commandSpawner, TAIL_BYTES } from './commands';
 import { fakeClock, relayHome, scratch, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from './fixture';
@@ -297,21 +297,20 @@ describe('registry credentials', () => {
   test('a push runs both pushes through one 0600 DOCKER_CONFIG, removed afterwards, and neither the job nor its output keeps the secret', async () => {
     const { releases, spawn } = jobs(checkout(), docker({ labels: built }).run);
     const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' }, AUTH);
-    await settle();
+    await vi.waitFor(() => expect(spawn.processes).toHaveLength(1));
     const dir = configOf(spawn.processes[0]?.extraEnv);
     expect(statSync(join(dir, 'config.json')).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))).toEqual({ auths: { 'localhost:5000': { auth: BASIC } } });
     spawn.processes[0]?.write(LEAKY);
     expect(JSON.stringify(releases.get('p-a', job.id))).not.toContain('sentinel-s3cret');
     spawn.processes[0]?.exit(0);
-    await settle();
+    await vi.waitFor(() => expect(spawn.processes).toHaveLength(2));
     expect(configOf(spawn.processes[1]?.extraEnv)).toBe(dir);
     spawn.processes[1]?.exit(0);
-    await settle();
+    await vi.waitFor(() => expect(releases.get('p-a', job.id).state).toBe('succeeded'));
 
     expect(existsSync(dir)).toBe(false);
     const done = releases.get('p-a', job.id);
-    expect(done.state).toBe('succeeded');
     expect(JSON.stringify(done)).not.toContain('sentinel-s3cret');
     expect(JSON.stringify(done)).not.toContain(BASIC);
     expect(done.output).toContain('denied for *** (Basic ***)');
@@ -321,13 +320,13 @@ describe('registry credentials', () => {
   test('a failed build redacts the secret from its output and message, and removes the folder', async () => {
     const { releases, spawn } = jobs();
     const { job } = releases.start('p-a', REQUEST, AUTH);
-    await settle();
+    await vi.waitFor(() => expect(spawn.processes).toHaveLength(1));
     const dir = configOf(spawn.processes[0]?.extraEnv);
     expect(spawn.processes[0]?.extraEnv).toMatchObject({ DOCKER_BUILDKIT: '1' });
     expect(existsSync(dir)).toBe(true);
     spawn.processes[0]?.write(LEAKY);
     spawn.processes[0]?.exit(1);
-    await settle();
+    await vi.waitFor(() => expect(releases.get('p-a', job.id).state).toBe('failed'));
 
     expect(existsSync(dir)).toBe(false);
     const done = releases.get('p-a', job.id);
@@ -336,16 +335,30 @@ describe('registry credentials', () => {
     expect(JSON.stringify(done)).not.toContain(BASIC);
   });
 
+  test('a command that throws the secret fails with it redacted from the message, and removes the folder', async () => {
+    const throwing = scriptedDocker(() => {
+      throw new Error(LEAKY.trim());
+    });
+    const { releases, spawn } = jobs(checkout(), throwing.run);
+    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' }, AUTH);
+    await vi.waitFor(() => expect(releases.get('p-a', job.id).state).toBe('failed'));
+
+    const done = releases.get('p-a', job.id);
+    expect(spawn.processes).toEqual([]);
+    expect(done).toMatchObject({ state: 'failed', message: expect.stringContaining('denied for *** (Basic ***)') });
+    expect(JSON.stringify(done)).not.toContain('sentinel-s3cret');
+    expect(JSON.stringify(done)).not.toContain(BASIC);
+  });
+
   test('a cancelled build removes the folder', async () => {
     const { releases, spawn } = jobs();
     const { job } = releases.start('p-a', REQUEST, AUTH);
-    await settle();
+    await vi.waitFor(() => expect(spawn.processes).toHaveLength(1));
     const dir = configOf(spawn.processes[0]?.extraEnv);
     expect(existsSync(dir)).toBe(true);
     releases.cancel('p-a', job.id);
-    await settle();
+    await vi.waitFor(() => expect(releases.get('p-a', job.id).state).toBe('cancelled'));
     expect(existsSync(dir)).toBe(false);
-    expect(releases.get('p-a', job.id).state).toBe('cancelled');
   });
 
   test('without credentials no DOCKER_CONFIG is set', async () => {
@@ -443,8 +456,7 @@ describe('HTTP', () => {
     // credentials in the body reach the job's Docker commands as a private DOCKER_CONFIG
     const authed = await call('POST', '/releases/p-b/jobs', { ...REQUEST, auth: { username: 'robot', password: 'pw' } });
     expect(authed.status).toBe(202);
-    await settle();
-    expect(spawn.processes.at(-1)?.extraEnv?.['DOCKER_CONFIG']).toEqual(expect.stringContaining('relay-docker-cfg-'));
+    await vi.waitFor(() => expect(spawn.processes.at(-1)?.extraEnv?.['DOCKER_CONFIG']).toEqual(expect.stringContaining('relay-docker-cfg-')));
     releases.cancel('p-b', ((await authed.json()) as { job: { id: string } }).job.id);
     await settle();
 

@@ -56,36 +56,60 @@ test('the updater status is read once per 10 s however many ask, and is null whe
   await expect(new UpdaterClient({ baseUrl: closed, token: TOKEN, now: () => 0 }).backup()).rejects.toThrow(/could not be reached/);
 });
 
-test('status with credentials asks the sidecar afresh over POST, and invalidateStatusCache forgets the cached answer', async () => {
+test('status with credentials is read over POST and cached apart from the plain one, and invalidateStatusCache drops both and any read in flight', async () => {
   const seen: { method: string; url: string; body: unknown }[] = [];
-  const status = { image: 'reg/app:latest', latestDigest: 'sha256:a', latestVersion: '1.0.0', updateAvailable: true, busy: false };
+  let version = '1.0.0';
+  // while `held` is set, a request is answered only once it resolves, after `received` fires
+  let held: { received: () => void; release: Promise<void> } | null = null;
   const stub = createServer((req, res) => {
     let raw = '';
     req.on('data', (chunk: Buffer) => (raw += chunk.toString()));
     req.on('end', () => {
       seen.push({ method: req.method ?? '', url: req.url ?? '', body: raw === '' ? null : JSON.parse(raw) });
-      res.writeHead(req.url === '/apply' ? 202 : 200, { 'content-type': 'application/json' }).end(JSON.stringify(status));
+      const status = { image: 'reg/app:latest', latestDigest: 'sha256:a', latestVersion: version, updateAvailable: true, busy: false };
+      const answer = () => res.writeHead(req.url === '/apply' ? 202 : 200, { 'content-type': 'application/json' }).end(JSON.stringify(status));
+      if (!held) return answer();
+      held.received();
+      void held.release.then(answer);
     });
   });
   await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
   onTestFinished(() => new Promise<void>((resolve) => stub.close(() => resolve())));
-  const client = new UpdaterClient({ baseUrl: `http://127.0.0.1:${(stub.address() as AddressInfo).port}`, token: TOKEN, now: () => 0 });
+  const clock = { now: 0 };
+  const client = new UpdaterClient({ baseUrl: `http://127.0.0.1:${(stub.address() as AddressInfo).port}`, token: TOKEN, now: () => clock.now });
   const auth = { username: 'robot', password: 'pw' };
+  const asked = () => seen.map(({ method, url }) => `${method} ${url}`);
 
+  const [first, second] = await Promise.all([client.status(auth), client.status(auth)]);
+  expect(second).toBe(first);
+  expect(seen).toEqual([{ method: 'POST', url: '/status', body: { auth } }]);
+  clock.now = 9_999;
+  await client.status(auth);
+  await client.status({ ...auth });
   await client.status();
-  await client.status();
-  expect(seen.map(({ method, url }) => `${method} ${url}`)).toEqual(['GET /status']);
-  expect(await client.status(auth)).toMatchObject({ latestVersion: '1.0.0' });
-  expect(seen[1]).toEqual({ method: 'POST', url: '/status', body: { auth } });
-  await client.status();
-  expect(seen).toHaveLength(2);
+  expect(asked()).toEqual(['POST /status', 'GET /status']);
+  await client.status({ username: 'robot', password: 'other' });
+  expect(asked()).toEqual(['POST /status', 'GET /status', 'POST /status']);
+
+  // a read begun before invalidation answers its caller but is not kept
+  let release = () => {};
+  const received = new Promise<void>((resolve) => (held = { received: resolve, release: new Promise((done) => (release = done)) }));
+  const stale = client.status({ username: 'late', password: 'pw' });
+  await received;
+  held = null;
   client.invalidateStatusCache();
-  await client.status();
-  expect(seen.map(({ method, url }) => `${method} ${url}`)).toEqual(['GET /status', 'POST /status', 'GET /status']);
+  version = '2.0.0';
+  release();
+  expect(await stale).toMatchObject({ latestVersion: '1.0.0' });
+  expect(await client.status({ username: 'late', password: 'pw' })).toMatchObject({ latestVersion: '2.0.0' });
+  expect(await client.status(auth)).toMatchObject({ latestVersion: '2.0.0' });
+  expect(await client.status()).toMatchObject({ latestVersion: '2.0.0' });
+  expect(seen).toHaveLength(7);
+  seen.length = 0;
 
   await client.apply();
   await client.apply(auth);
-  expect(seen.slice(3).map(({ url, body }) => ({ url, body }))).toEqual([{ url: '/apply', body: null }, { url: '/apply', body: { auth } }]);
+  expect(seen.map(({ url, body }) => ({ url, body }))).toEqual([{ url: '/apply', body: null }, { url: '/apply', body: { auth } }]);
 });
 
 test('backup, docker prune, update and restart reach the sidecar, and a job already running is refused as a conflict', async () => {

@@ -3,6 +3,7 @@
 // `ProjectBackups` keeps up to 20 single-file snapshots of each project's `project.db` under
 // `<home>/project-backups/<projectId>/`, taken and checked by SQLite on a worker thread so the server's loop never blocks.
 import type { ReleaseJobOutput } from '@relay-v3/contract';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, copyFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
@@ -43,11 +44,23 @@ const RELEASE_JOB_MS = 15_000;
 
 const describe = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** The `relay-updater` sidecar, asked over HTTP. Its status is read at most once per 10 s, however many ask. */
+/** Most distinct credentials whose status is remembered at once; a host normally has one update connection. */
+const STATUS_KEYS_MAX = 4;
+
+/** A cache key for `auth` that never holds the plaintext credential: '' without one, else a SHA-256 of it. */
+const statusKeyOf = (auth?: RegistryCredentials): string =>
+  auth === undefined ? '' : createHash('sha256').update(`${auth.username}\0${auth.password}`).digest('hex');
+
+/**
+ * The `relay-updater` sidecar, asked over HTTP. Its status is read at most once per 10 s per credential, however many
+ * ask; concurrent askers with the same credential share one request.
+ */
 export class UpdaterClient {
   private readonly baseUrl: string;
-  private cached: { readonly at: number; readonly value: UpdaterStatus | null } | null = null;
-  private pending: Promise<UpdaterStatus | null> | null = null;
+  private readonly cached = new Map<string, { readonly at: number; readonly value: UpdaterStatus | null }>();
+  private readonly pending = new Map<string, Promise<UpdaterStatus | null>>();
+  /** Bumped by `invalidateStatusCache`, so a read begun before it never writes its stale answer back. */
+  private generation = 0;
 
   constructor(private readonly options: UpdaterOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
@@ -55,26 +68,39 @@ export class UpdaterClient {
 
   /**
    * The sidecar's status, or null when it is not configured, cannot be reached or refuses: Relay runs without it.
-   * With `auth` (a private registry) it always asks the sidecar afresh, as the cached answer was read without it.
+   * Answers read with `auth` (a private registry) are cached apart from those read without it.
    */
   status(auth?: RegistryCredentials): Promise<UpdaterStatus | null> {
-    if (auth !== undefined) return this.fetchStatus(auth);
-    if (this.cached && this.options.now() - this.cached.at < STATUS_TTL_MS) return Promise.resolve(this.cached.value);
-    this.pending ??= this.fetchStatus().finally(() => {
-      this.pending = null;
-    });
-    return this.pending;
+    const key = statusKeyOf(auth);
+    const hit = this.cached.get(key);
+    if (hit && this.options.now() - hit.at < STATUS_TTL_MS) return Promise.resolve(hit.value);
+    const inFlight = this.pending.get(key);
+    if (inFlight) return inFlight;
+    const generation = this.generation;
+    const read = this.readStatus(auth)
+      .then((value) => {
+        if (generation === this.generation) this.remember(key, value);
+        return value;
+      })
+      .finally(() => {
+        if (this.pending.get(key) === read) this.pending.delete(key);
+      });
+    this.pending.set(key, read);
+    return read;
   }
 
-  /** Forgets the cached status, e.g. once the registry connection it was read through has changed. */
+  /** Forgets every cached status and in-flight read, e.g. once the registry connection it was read through changed. */
   invalidateStatusCache(): void {
-    this.cached = null;
+    this.generation++;
+    this.cached.clear();
+    this.pending.clear();
   }
 
-  private async fetchStatus(auth?: RegistryCredentials): Promise<UpdaterStatus | null> {
-    const value = await this.readStatus(auth);
-    this.cached = { at: this.options.now(), value };
-    return value;
+  private remember(key: string, value: UpdaterStatus | null): void {
+    this.cached.delete(key);
+    this.cached.set(key, { at: this.options.now(), value });
+    // Map keeps insertion order, so the first key is the least recently read
+    if (this.cached.size > STATUS_KEYS_MAX) this.cached.delete(this.cached.keys().next().value as string);
   }
 
   async backup(): Promise<void> {
