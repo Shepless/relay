@@ -5,12 +5,13 @@
 import {
   readPlan, type HoldCode as UnifiedCode, type LifecycleState, type MilestoneId, type RpcInput, type RpcOutput, type SliceHold, type SliceId,
 } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { kindOfStored, type SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 
 type Plan = RpcOutput<'roadmap.get'>;
 type MilestoneView = Plan['milestones'][number];
 type SliceView = MilestoneView['slices'][number];
+type Attachment = NonNullable<MilestoneView['attachments']>[number];
 type Archived = NonNullable<RpcInput<'roadmap.get'>['archived']>;
 
 /** A slice's unified hold and due retry as stored: its hold columns and its `pipeline_runtime` row's `next_retry_at`. */
@@ -58,6 +59,8 @@ type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRo
   readonly purpose: string;
   readonly position: number;
   readonly archivedAt: number | null;
+  /** The milestone's attached records as the JSON array SQLite built, in path order. */
+  readonly attachmentsJson: string;
 };
 
 /**
@@ -72,7 +75,9 @@ const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${HOLD_COLUMNS}, s.cur
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id) AS checksTotal,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id AND done = 1) AS tasksDone,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id) AS tasksTotal`;
-const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, m.archived_at AS archivedAt, ${SLICE_COLUMNS}
+const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, m.archived_at AS archivedAt,
+    (SELECT json_group_array(json_object('path', path, 'note', note) ORDER BY path) FROM record_attachments WHERE milestone_id = m.id) AS attachmentsJson,
+    ${SLICE_COLUMNS}
   FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id ${RUNTIME_JOIN}`;
 const PLAN_ORDER = 'ORDER BY m.position, m.id, s.position, s.id';
 
@@ -142,9 +147,18 @@ function keepSlice(old: SliceView | undefined, next: SliceView): SliceView {
   return old && sameSlice(old, next) ? old : next;
 }
 
+/** The milestone's attachments from the stored JSON: kinds come from each path's folder, and a milestone with none has no list. */
+function attachmentsOf(json: string): { attachments: Attachment[] } | Record<string, never> {
+  const stored = JSON.parse(json) as { path: string; note: string }[];
+  return stored.length === 0 ? {} : { attachments: stored.map(({ path, note }) => ({ path, kind: kindOfStored(path), note })) };
+}
+
+const sameAttachments = (a: readonly Attachment[] = [], b: readonly Attachment[] = []): boolean =>
+  a.length === b.length && a.every((item, i) => item.path === b[i]?.path && item.note === b[i].note);
+
 function keepMilestone(old: MilestoneView | undefined, next: MilestoneView): MilestoneView {
   const same = old !== undefined && old.code === next.code && old.title === next.title && old.purpose === next.purpose
-    && old.status === next.status && old.slices.length === next.slices.length
+    && old.status === next.status && sameAttachments(old.attachments, next.attachments) && old.slices.length === next.slices.length
     && old.slices.every((slice, i) => slice === next.slices[i]);
   return same ? old : next;
 }
@@ -246,12 +260,12 @@ class PlanSource implements ViewSource<Plan> {
 
   /** The milestones `rows` hold, in their order, reusing each slice and milestone of `old` that shows the same. */
   private build(rows: readonly PlanRow[], old: ReadonlyMap<string, MilestoneView>): Map<string, MilestoneView> {
-    const groups = new Map<string, { row: PlanRow; slices: SliceView[]; before: Map<string, SliceView> }>();
+    const groups = new Map<string, { row: PlanRow; attachments: ReturnType<typeof attachmentsOf>; slices: SliceView[]; before: Map<string, SliceView> }>();
     for (const row of rows) {
       let group = groups.get(row.milestoneId);
       if (!group) {
         const before = new Map((old.get(row.milestoneId)?.slices ?? []).map((slice) => [slice.sliceId as string, slice]));
-        group = { row, slices: [], before };
+        group = { row, attachments: attachmentsOf(row.attachmentsJson), slices: [], before }; // each slice row repeats the milestone's JSON: parsed once
         groups.set(row.milestoneId, group);
         this.positions.set(row.milestoneId, row.position);
       }
@@ -261,9 +275,9 @@ class PlanSource implements ViewSource<Plan> {
       this.home.set(slice.sliceId, row.milestoneId);
     }
     const built = new Map<string, MilestoneView>();
-    for (const [id, { row, slices }] of groups) {
+    for (const [id, { row, attachments, slices }] of groups) {
       const next: MilestoneView = {
-        milestoneId: id as MilestoneId, code: row.code, title: row.milestoneTitle, purpose: row.purpose, status: milestoneStatus(slices), slices,
+        milestoneId: id as MilestoneId, code: row.code, title: row.milestoneTitle, purpose: row.purpose, status: milestoneStatus(slices), ...attachments, slices,
         ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }), // a live milestone's view carries no archive time
       };
       built.set(id, keepMilestone(old.get(id), next));

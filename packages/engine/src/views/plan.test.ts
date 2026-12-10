@@ -14,7 +14,7 @@ const SLICES_EACH = 30;
 /**
  * The 300-slice benchmark project: milestones `m01`..`m10` (codes `M1`..`M10`), each with slices `mNN-s01`..`mNN-s30`,
  * all planned, each slice after the first depending on the one before it, with a two-sentence outcome, one acceptance check
- * (met on odd slices) and two tasks (the first done); and `archived` archived milestones of 30 slices each between them.
+ * (met on odd slices) and two tasks (the first done); each milestone has the `reports/spec.md` attachment; and `archived` archived milestones of 30 slices each between them.
  */
 function benchmarkProject(archived = 0): ReturnType<typeof openProjectDatabase> {
   const conn = openProjectDatabase(':memory:', () => 1);
@@ -23,11 +23,13 @@ function benchmarkProject(archived = 0): ReturnType<typeof openProjectDatabase> 
   const check = conn.db.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, met) VALUES (?, 'works', 0, 'It works', ?)");
   const task = conn.db.prepare('INSERT INTO slice_checklist (slice_id, position, text, done) VALUES (?, ?, ?, ?)');
   const dependency = conn.db.prepare('INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES (?, ?)');
+  const attachment = conn.db.prepare("INSERT INTO record_attachments (milestone_id, path, note, created_at) VALUES (?, ?, 'Scope', 1)");
   const sliceId = (id: string, s: number): string => `${id}-s${String(s).padStart(2, '0')}`;
   conn.db.exec('BEGIN');
   for (let m = 1; m <= MILESTONES; m += 1) {
     const id = `m${String(m).padStart(2, '0')}`;
     milestone.run(id, `M${m}`, `Milestone ${m}`, `Goal ${m}`, m);
+    attachment.run(id, 'reports/spec.md');
     for (let s = 1; s <= SLICES_EACH; s += 1) {
       slice.run(sliceId(id, s), id, `Slice ${s}`, s, `## Outcome\nSlice ${s} works. It is fast.\n\n## Notes\nNone.`);
       check.run(sliceId(id, s), s % 2);
@@ -99,6 +101,26 @@ test('the plan view rebuilds the 300-slice project in 1 query under 15 ms past 1
   expect(changed?.status).toBe('active');
   expect(others.every((milestone) => before.milestones.includes(milestone))).toBe(true);
   expect(changed?.slices.filter((slice, i) => slice === before.milestones[2]?.slices[i])).toHaveLength(SLICES_EACH - 1);
+});
+
+test('a milestone carries its attachments in path order, none when it has none, and a change to them re-reads only that milestone', () => {
+  const conn = benchmarkProject();
+  const source = planSource(conn);
+  const before = source.load();
+  expect(before.milestones[0]?.attachments).toEqual([{ path: 'reports/spec.md', kind: 'report', note: 'Scope' }]);
+
+  conn.db.exec(`DELETE FROM record_attachments WHERE milestone_id = 'm02';
+    INSERT INTO record_attachments (milestone_id, path, note, created_at) VALUES ('m01', 'designs/home.html', '', 2), ('m01', 'qa/home.png', 'Before', 2);`);
+  const after = source.update(before, new Map([['milestones', new Set(['m01', 'm02'])]]));
+
+  expect(after.milestones[0]?.attachments).toEqual([
+    { path: 'designs/home.html', kind: 'design', note: '' },
+    { path: 'qa/home.png', kind: 'screenshot', note: 'Before' },
+    { path: 'reports/spec.md', kind: 'report', note: 'Scope' },
+  ]);
+  expect(after.milestones[1]).not.toHaveProperty('attachments');
+  expect(after.milestones.slice(2).every((milestone, i) => milestone === before.milestones[i + 2])).toBe(true);
+  expect(source.update(after, new Map([['milestones', new Set(['m01'])]]))).toBe(after); // re-read, shows the same: nothing replaced
 });
 
 test('a milestone change re-reads only that milestone: added, renamed, archived, removed and moved-to keep plan order', () => {

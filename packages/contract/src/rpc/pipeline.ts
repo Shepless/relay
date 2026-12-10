@@ -13,6 +13,7 @@ import {
   procedure,
   runId,
   sessionId,
+  sliceAttachment,
   sliceHold,
   sliceId,
   standing,
@@ -150,6 +151,8 @@ export const PIPELINE_PROCEDURES = {
       evidence: array(evidence),
       revisions: array(revision),
       tasksDone: array(count),
+      /** The records it is built from: its own, then its milestone's (`effectiveAttachments`); absent when it has none. */
+      attachments: optional(array(sliceAttachment)),
       events: array(object({ at: timestamp, kind: name, detail: string() })),
       more: boolean(),
     }),

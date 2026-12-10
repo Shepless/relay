@@ -1,6 +1,6 @@
 import { withinBudget } from '@relay-v3/storage/testing';
 import { expect, test } from 'vitest';
-import { RevisionConflict, RoadmapStore } from '../index';
+import { RevisionConflict, RoadmapStore, readEffectiveAttachments } from '../index';
 import { count } from '../project/fixture';
 import { type Announced, plainConnection, roadmapDb } from './fixture';
 
@@ -164,8 +164,8 @@ test('records attach to a milestone or a slice under its revision, notes upsert 
   // s001 sees its own two, then m01's spec; m01's home design is overridden by s001's. s011 (also m01) inherits both.
   const prepared: string[] = [];
   const reads = await withinBudget(db, { maxQueries: 2 }, (counted) => {
-    const reader = new RoadmapStore({ ...plainConnection(counted), prepare: (sql) => (prepared.push(sql), counted.prepare(sql)) });
-    return [reader.effectiveAttachments('s001'), reader.effectiveAttachments('s011')];
+    const reader = { prepare: (sql: string) => (prepared.push(sql), counted.prepare(sql)) };
+    return [readEffectiveAttachments(reader, 's001'), readEffectiveAttachments(reader, 's011')];
   });
   expect(reads).toEqual([
     [
@@ -183,6 +183,6 @@ test('records attach to a milestone or a slice under its revision, notes upsert 
 
   // Detaching the slice's override uncovers the milestone's again.
   expect(store.detachRecord('slices', 's001', 4, 'designs/home.html')).toBe(5);
-  expect(store.effectiveAttachments('s001').map(({ path, source }) => `${source}:${path}`))
+  expect(readEffectiveAttachments(plainConnection(db), 's001').map(({ path, source }) => `${source}:${path}`))
     .toEqual(['slice:qa/home.png', 'milestone:designs/home.html', 'milestone:reports/spec.md']);
 });

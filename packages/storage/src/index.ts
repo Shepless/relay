@@ -11,6 +11,7 @@ export { EfficiencyStore } from './project/efficiency';
 export { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readTimeSplit } from './project/efficiency-breakdown';
 export { costSourceOf, readReleaseRollups, readReleaseSlices } from './project/efficiency-releases';
 export { readSliceWaterfall } from './project/efficiency-waterfall';
+export { kindOfStored, readEffectiveAttachments } from './roadmap/attachments';
 export { RevisionConflict, RoadmapStore } from './roadmap/store';
 export { RoadmapExporter } from './roadmap/export';
 export { BlobStore } from './blobs/store';

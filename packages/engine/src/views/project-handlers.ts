@@ -1,7 +1,7 @@
 // The project's roadmap, pipeline, efficiency and knowledge procedures and its `slice` and `releases` views, answered from `project.db`
 // (and the knowledge folder) through indexed, bounded reads; `roadmap.answers`, `roadmap.setup`, `roadmap.sliceFollowUp` and owner knowledge edits stay unanswered.
 import type { DispatchId, RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@relay-v3/contract';
-import { EfficiencyStore, RoadmapStore, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { efficiencyReport } from '../efficiency/report';
@@ -210,6 +210,7 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     ? conn.prepare(EVENTS).all(sliceId, limit + 1)
     : conn.prepare(EVENTS_BEFORE).all(sliceId, before, limit + 1)) as EventRow[];
   const checks = sliceChecks(conn, sliceId);
+  const attachments = readEffectiveAttachments(conn, sliceId);
   return {
     sliceId: row.sliceId, state: row.state, hold: holdOf(row), holdDetail: parsed(row.holdDetail), nextRetryAt: row.nextRetryAt,
     workflowSlug: row.workflowSlug, currentStep: row.currentStep,
@@ -217,7 +218,7 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     steps: latest === null || row.state === 'planned' || row.state === 'queued' ? [] : (conn.prepare(STEPS).all(latest) as StepRow[])
       .map(({ dispatchId, name, type, status, durationMs }) => ({ name, type, status, durationMs, dispatchId: dispatchId as DispatchId })),
     checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks),
-    tasksDone: tasks.map((task) => task.position),
+    tasksDone: tasks.map((task) => task.position), ...(attachments.length === 0 ? {} : { attachments }),
     events: events.slice(0, limit).map((event) => ({ at: event.at, kind: event.kind, detail: eventDetail(event) })), more: events.length > limit,
   };
 }
@@ -302,7 +303,7 @@ function sliceRevisions(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, c
 }
 
 /** Which of a slice's rows a batch of changes touched, by table: its own row, its runs, its runs' dispatches, its check runs, its
- * acceptance checks and its tasks.
+ * acceptance checks, its tasks and its milestone.
  * Each a single indexed probe; changes to other slices never reload it. */
 const TOUCHES: Readonly<Record<string, string>> = {
   runs: 'SELECT 1 FROM runs WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
@@ -311,6 +312,8 @@ const TOUCHES: Readonly<Record<string, string>> = {
   check_runs: 'SELECT 1 FROM check_runs WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
   acceptance_checks: 'SELECT 1 FROM acceptance_checks WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
   slice_checklist: 'SELECT 1 FROM slice_checklist WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
+  // A milestone's attachments reach its slices: only the slice's own milestone counts, found by the slice's primary key.
+  milestones: 'SELECT 1 FROM slices WHERE id = ?2 AND milestone_id IN (SELECT value FROM json_each(?1)) LIMIT 1',
 };
 
 /** The `slice` view: the slice's detail with its first page of events, re-read only when a change touched it. Once the slice is

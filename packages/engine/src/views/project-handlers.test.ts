@@ -2,6 +2,7 @@ import type { EngineToServer, RpcOutput, SliceId } from '@relay-v3/contract';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { RoadmapStore } from '@relay-v3/storage';
 import { afterEach, expect, test, vi } from 'vitest';
 import { loadPacks } from '../knowledge/packs';
 import { KnowledgeProposals } from '../knowledge/proposals';
@@ -322,12 +323,38 @@ test('the slice and releases views read within a fixed number of indexed stateme
   seedFailedCheck(engine);
   const allowScans = { json_each: 'walks only the changed ids' };
   const source = (db: typeof conn.db) => sliceSource({ prepare: (sql) => db.prepare(sql) }, SLICE, blobs);
-  const current = await withinBudget(conn.db, { maxQueries: 10 }, (db) => source(db).load());
-  // A change that touches the slice: up to three probes, then the one reload.
+  const current = await withinBudget(conn.db, { maxQueries: 11 }, (db) => source(db).load());
+  // A change that touches the slice: up to three probes, then the one reload (which reads the effective attachments too).
   const touching: Changes = new Map<string, ReadonlySet<string | number>>([['runs', new Set([RUN])], ['step_dispatches', new Set(['d1'])], ['check_runs', new Set([1])]]);
-  await withinBudget(conn.db, { maxQueries: 13, allowScans }, (db) => source(db).update(current, touching));
+  await withinBudget(conn.db, { maxQueries: 14, allowScans }, (db) => source(db).update(current, touching));
   const releaseScans = { ...allowScans, r: 'the partial releases_open index holds only the open releases, all of which the list shows' };
   await withinBudget(conn.db, { maxQueries: 3, allowScans: releaseScans }, (db) => releasesSource({ prepare: (sql) => db.prepare(sql) }).load());
+});
+
+test('a milestone\'s attachments reach the open views of its own slices live, and of no other milestone\'s', async () => {
+  const OTHER = '00000000-0000-4000-8000-0000000000a3';
+  const engine = engineOf();
+  const { conn, session, sent } = engine;
+  conn.db.exec(`${SEED}
+    INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m2', 'Elsewhere', 2, 1, 1);
+    INSERT INTO slices (id, milestone_id, title, position, state, spec_markdown, created_at, updated_at) VALUES ('${OTHER}', 'm2', 'Other', 1, 'planned', '', 1, 1);`);
+  await session.receive({ type: 'view.sub', subId: 'own', view: { name: 'slice', sliceId: SLICE, projectId: 'p1' } });
+  await session.receive({ type: 'view.sub', subId: 'other', view: { name: 'slice', sliceId: OTHER, projectId: 'p1' } });
+  const roadmap = new RoadmapStore(conn, () => 1);
+  const revision = (table: 'slices' | 'milestones', id: string): number => (conn.prepare(`SELECT revision FROM ${table} WHERE id = ?`).get(id) as { revision: number }).revision;
+  const attachments = () => (patches(sent, 'own') as RpcOutput<'pipeline.slice'>[]).map((slice) => slice.attachments);
+
+  roadmap.attachRecord('milestones', 'm1', revision('milestones', 'm1'), 'reports/spec.md', 'Scope');
+  await settle();
+  roadmap.attachRecord('slices', SLICE, revision('slices', SLICE), 'designs/home.html');
+  await settle();
+  roadmap.detachRecord('milestones', 'm1', revision('milestones', 'm1'), 'reports/spec.md');
+  await settle();
+
+  const spec = { path: 'reports/spec.md', kind: 'report', note: 'Scope', source: 'milestone' };
+  const home = { path: 'designs/home.html', kind: 'design', note: '', source: 'slice' };
+  expect(attachments()).toEqual([undefined, [spec], [home, spec], [home]]);
+  expect(patches(sent, 'other')).toHaveLength(1);
 });
 
 test('baseline, slice and releases views push their changes live, releases.state shown as stored, with the publish phase a release is in', async () => {

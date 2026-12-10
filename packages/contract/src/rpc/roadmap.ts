@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, procedure, recordPath, sliceHold, sliceId, sliceOrMilestone, timestamp, toMilestone, toSlice } from './common';
+import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, procedure, recordAttachment, recordPath, sliceHold, sliceId, sliceOrMilestone, timestamp, toMilestone, toSlice } from './common';
 
 /**
  * A live milestone or slice named exactly: its id, its code (a milestone's own, a slice's `<milestone code>/<NN>` by its
@@ -30,6 +30,8 @@ export const ROADMAP_PROCEDURES = {
           status: oneOf(['scoped', 'active', 'shipped']),
           /** When the milestone was archived: set only on an archived one, which only an `only` or `all` read answers. */
           archivedAt: optional(timestamp),
+          /** Records attached to the milestone (each reaches all its slices), in path order; absent when it has none. */
+          attachments: optional(array(recordAttachment)),
           slices: array(
             object({
               sliceId,

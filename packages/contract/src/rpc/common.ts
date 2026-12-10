@@ -83,6 +83,11 @@ export const recordPath = branded('record path (designs/*.html, reports/*.md or 
 /** What to take from an attached record, in at most `ATTACHMENT_NOTE_MAX_CHARS` characters (code points, as SQLite counts them). */
 export const attachmentNote = branded(`note of at most ${ATTACHMENT_NOTE_MAX_CHARS} characters`, (value: string): value is string => [...value].length <= ATTACHMENT_NOTE_MAX_CHARS);
 
+/** A kept record attached to a milestone or slice: where it lives, what kind it is (its folder's), and what to take from it ('' when no note). */
+export const recordAttachment = object({ path: recordPath, kind: oneOf(['design', 'report', 'screenshot']), note: string() });
+/** A record a slice is built from: its own, or inherited from its milestone (`source`). */
+export const sliceAttachment = object({ ...recordAttachment.shape, source: oneOf(['slice', 'milestone']) });
+
 /** One changed file in a diff. */
 export const fileChange = shared(object({
   path: name,
