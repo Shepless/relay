@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ProjectSelector } from './components/ProjectSelector';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
@@ -35,13 +35,23 @@ interface AppProps {
 export function App({ socket, themePreference }: AppProps) {
   const route = useRoute();
   const [projectId, setProjectId] = useState<string | null>(null);
-  const [leadUnread, setLeadUnread] = useState(false);
+  const [unreadRoutes, setUnreadRoutes] = useState<ReadonlySet<RouteId>>(NONE_UNREAD);
+  const markUnread = useCallback((unreadRoute: RouteId, unread: boolean) => {
+    setUnreadRoutes((current) => {
+      if (current.has(unreadRoute) === unread) return current;
+      const next = new Set(current);
+      if (unread) next.add(unreadRoute);
+      else next.delete(unreadRoute);
+      return next;
+    });
+  }, []);
   return (
     <TransportProvider socket={socket}>
-      {projectId !== null && <LeadUnread key={projectId} projectId={projectId} onChange={setLeadUnread} />}
+      {projectId !== null && <LeadUnread key={`lead:${projectId}`} projectId={projectId} onChange={markUnread} />}
+      {projectId !== null && <TriggersUnread key={`triggers:${projectId}`} projectId={projectId} onChange={markUnread} />}
       <TooltipProvider>
         <SlideOverProvider>
-          <AppShell route={route} projectSelector={<ProjectSelector selected={projectId} onSelect={setProjectId} />} unreadRoutes={leadUnread ? LEAD_UNREAD : NONE_UNREAD}>
+          <AppShell route={route} projectSelector={<ProjectSelector selected={projectId} onSelect={setProjectId} />} unreadRoutes={unreadRoutes}>
             <Suspense fallback={null}>
               <Page route={route} projectId={projectId} themePreference={themePreference} onProjectRemoved={() => setProjectId(null)} />
             </Suspense>
@@ -52,15 +62,30 @@ export function App({ socket, themePreference }: AppProps) {
   );
 }
 
-const LEAD_UNREAD: ReadonlySet<RouteId> = new Set(['lead']);
 const NONE_UNREAD: ReadonlySet<RouteId> = new Set();
 
+type MarkUnread = (route: RouteId, unread: boolean) => void;
+interface UnreadWatchProps {
+  readonly projectId: string;
+  readonly onChange: MarkUnread;
+}
+
 /** Says whether any of the project's Lead chats has news the owner has not read, from the `chats` view the Lead screen shares. */
-function LeadUnread({ projectId, onChange }: { readonly projectId: string; readonly onChange: (unread: boolean) => void }) {
+function LeadUnread({ projectId, onChange }: UnreadWatchProps) {
   const chats = useLastReady(useView({ name: 'chats', projectId }));
-  const unread = chats?.chats.some((chat) => chat.role === 'lead' && chat.unread === true) ?? false;
-  useEffect(() => onChange(unread), [onChange, unread]);
-  useEffect(() => () => onChange(false), [onChange]);
+  return <UnreadMark route="lead" unread={chats?.chats.some((chat) => chat.role === 'lead' && chat.unread === true) ?? false} onChange={onChange} />;
+}
+
+/** Says whether any trigger run is unread, from the `triggers` view the Triggers screen shares; it clears live as the owner reads. */
+function TriggersUnread({ projectId, onChange }: UnreadWatchProps) {
+  const triggers = useLastReady(useView({ name: 'triggers', projectId }));
+  return <UnreadMark route="triggers" unread={(triggers?.unreadCount ?? 0) > 0} onChange={onChange} />;
+}
+
+/** Reports one route's unread flag to the app, and clears it when the watcher goes away. */
+function UnreadMark({ route, unread, onChange }: { readonly route: RouteId; readonly unread: boolean; readonly onChange: MarkUnread }) {
+  useEffect(() => onChange(route, unread), [onChange, route, unread]);
+  useEffect(() => () => onChange(route, false), [onChange, route]);
   return null;
 }
 

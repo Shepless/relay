@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
 import { Button } from '../ui/button';
 import { AppShell } from './AppShell';
+import type { RouteId } from './nav';
 import { SlideOverProvider, useSlideOver } from './slide-over';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,13 +15,13 @@ function OpensSlideOver() {
 }
 
 /** The shell on the Work page, with a page that opens the slide-over. */
-function renderShell() {
+function renderShell(unreadRoutes: ReadonlySet<RouteId> = new Set()) {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
   act(() =>
     root.render(
       <SlideOverProvider>
-        <AppShell route="work" projectSelector={<div>Project selector</div>}>
+        <AppShell route="work" projectSelector={<div>Project selector</div>} unreadRoutes={unreadRoutes}>
           <OpensSlideOver />
         </AppShell>
       </SlideOverProvider>,
@@ -82,4 +83,18 @@ test('the Relay brand mark sits beside the name in both the sidebar and the phon
   renderShell();
   const homeLinks = links(document).filter((link) => link.textContent === 'Relay');
   expect(homeLinks.map((link) => link.querySelector('svg[aria-hidden="true"]') !== null)).toEqual([true, true]);
+});
+
+test('an unread page is dotted in its nav link and, on a phone, on the menu button, and nothing is dotted when none is unread', () => {
+  const dots = (within: ParentNode) => Array.from(within.querySelectorAll('[aria-label="Unread"]'));
+  let root = renderShell();
+  expect(dots(document)).toHaveLength(0);
+  act(() => root.unmount());
+  document.body.innerHTML = '';
+
+  root = renderShell(new Set<RouteId>(['triggers']));
+  const nav = find('nav[aria-label="Project"]', find('aside[aria-label="Sidebar"]'));
+  expect(links(nav).filter((link) => dots(link).length > 0).map((link) => link.textContent)).toEqual(['Triggers']);
+  expect(dots(find('button[aria-label="Open navigation"]'))).toHaveLength(1);
+  act(() => root.unmount());
 });

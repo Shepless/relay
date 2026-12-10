@@ -1,6 +1,5 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ProjectTriggers } from '../components/ProjectTriggers';
 import { SettingRow } from '../components/ThemeControls';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
@@ -14,13 +13,13 @@ import { Modal } from '../ui/modal';
 import { Switch } from '../ui/switch';
 import { Textarea } from '../ui/textarea';
 
-type Tab = 'general' | 'recipes' | 'triggers' | 'engine';
+type Tab = 'general' | 'recipes' | 'engine';
 type Recipe = RpcOutput<'release.recipe'>['recipe'];
 type Kind = Recipe['kind'];
 type Settings = RpcOutput<'release.settings'>['settings'];
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
 
-const TABS: readonly { readonly value: Tab; readonly label: string }[] = [{ value: 'general', label: 'General' }, { value: 'recipes', label: 'Recipes' }, { value: 'triggers', label: 'Triggers' }, { value: 'engine', label: 'Backups & Engine' }];
+const TABS: readonly { readonly value: Tab; readonly label: string }[] = [{ value: 'general', label: 'General' }, { value: 'recipes', label: 'Recipes' }, { value: 'engine', label: 'Backups & Engine' }];
 const KINDS: readonly { readonly value: Kind; readonly label: string }[] = [{ value: 'none', label: 'None' }, { value: 'tag', label: 'Tag' }, { value: 'command', label: 'Command' }, { value: 'registry', label: 'Registry' }];
 /** The recipe a kind starts from when it is chosen: its fields empty, so Save waits until they are filled. */
 const BLANK: Readonly<Record<Kind, Recipe>> = { none: { kind: 'none' }, tag: { kind: 'tag' }, command: { kind: 'command', command: '' }, registry: { kind: 'registry', registry: '', image: '' } };
@@ -50,7 +49,6 @@ export function ProjectSettings({ projectId, onRemoved }: { readonly projectId: 
       <ButtonGroup label="Settings section" options={TABS} value={tab} onChange={setTab} size="lg" fill />
       {tab === 'general' && <Fragment key={projectId}><HouseRules projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
       {tab === 'recipes' && <Fragment key={projectId}><Releases projectId={projectId} /><PreviewRecipe projectId={projectId} /></Fragment>}
-      {tab === 'triggers' && <ProjectTriggers key={projectId} projectId={projectId} />}
       {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} onRemoved={onRemoved} /></Fragment>}
     </div>
   );

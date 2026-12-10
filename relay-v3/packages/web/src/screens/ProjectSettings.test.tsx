@@ -71,7 +71,7 @@ afterEach(() => {
 
 test('General saves house rules and the check command only once changed, says a refused save, and the tabs swap their panels', async () => {
   const screen = renderSettings();
-  expect(radios('Settings section')).toEqual(['General*', 'Recipes', 'Triggers', 'Backups & Engine']);
+  expect(radios('Settings section')).toEqual(['General*', 'Recipes', 'Backups & Engine']);
   await screen.answer('roadmap.rules', { content: 'Be kind' });
   await screen.answer('pipeline.tests', { command: 'npm test', standing: 'failing' });
   expect(region('Checks')?.querySelector('[data-slot="badge"]')?.textContent).toBe('Failing');
@@ -93,11 +93,8 @@ test('General saves house rules and the check command only once changed, says a 
 
   click('Recipes');
   expect([region('House rules'), region('Releases'), region('Preview')].map(Boolean)).toEqual([false, true, true]);
-  click('Triggers');
-  expect([region('Releases'), region('Triggers')].map(Boolean)).toEqual([false, true]);
-  expect(screen.views().slice(1)).toEqual([{ name: 'triggers', projectId: 'p1' }, { name: 'projectWorkflows', projectId: 'p1' }]); // after the preview view the Recipes tab read
   click('Backups & Engine');
-  expect([region('Triggers'), region('Backups'), region('Engine')].map(Boolean)).toEqual([false, true, true]);
+  expect([region('Releases'), region('Backups'), region('Engine')].map(Boolean)).toEqual([false, true, true]);
 });
 
 test('Recipes saves a typed release recipe, each release switch at once, and the preview recipe; pull requests stay off with their reason', async () => {

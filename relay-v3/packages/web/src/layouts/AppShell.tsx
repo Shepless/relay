@@ -33,8 +33,9 @@ export function AppShell({ route, projectSelector, unreadRoutes = NONE, children
         <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:hidden">
           <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
             <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="Open navigation">
+              <Button variant="ghost" size="icon" aria-label="Open navigation" className="relative">
                 <Menu />
+                {unreadRoutes.size > 0 && <span aria-label="Unread" className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />}
               </Button>
             </SheetTrigger>
             <SheetContent side="left" className="gap-0 bg-sidebar p-0 text-sidebar-foreground md:w-72">
