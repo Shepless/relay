@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { BookOpen, Bot, Gauge, KeyRound, MessagesSquare, MonitorPlay, Settings, SlidersHorizontal, SquareKanban, Workflow, Zap, type LucideIcon } from 'lucide-react';
+import { BookOpen, Bot, Gauge, KeyRound, MessagesSquare, MonitorPlay, Rocket, Settings, SlidersHorizontal, SquareKanban, Workflow, Zap, type LucideIcon } from 'lucide-react';
 import { useMemo, useSyncExternalStore } from 'react';
 
 interface NavItem {
@@ -12,6 +12,7 @@ interface NavItem {
 export const PROJECT_NAV = [
   { id: 'lead', label: 'Lead', icon: MessagesSquare },
   { id: 'work', label: 'Work', icon: SquareKanban },
+  { id: 'releases', label: 'Releases', icon: Rocket },
   { id: 'preview', label: 'Preview', icon: MonitorPlay },
   { id: 'knowledge', label: 'Knowledge', icon: BookOpen },
   { id: 'triggers', label: 'Triggers', icon: Zap },
@@ -41,8 +42,11 @@ const partsOf = (hash: string): { readonly path: string; readonly query: string 
   return at === -1 ? { path: shown, query: '' } : { path: shown.slice(0, at), query: shown.slice(at + 1) };
 };
 
-/** The route a location hash names (`#/work`, `#/work?tab=roadmap`); anything unknown is home. */
-const routeOf = (hash: string): RouteId => ROUTES.get(partsOf(hash).path) ?? 'home';
+/** The route a location hash names (`#/work`, `#/work?tab=roadmap`); anything unknown is home. The legacy `#/work?tab=releases` names Releases. */
+const routeOf = (hash: string): RouteId => {
+  const { path, query } = partsOf(hash);
+  return path === 'work' && new URLSearchParams(query).get('tab') === 'releases' ? 'releases' : (ROUTES.get(path) ?? 'home');
+};
 
 /** The roadmap items a link opens the Work screen on. */
 export interface WorkTarget {

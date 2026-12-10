@@ -12,6 +12,7 @@ import { TooltipProvider } from './ui/tooltip';
 // Each screen is its own chunk, fetched the first time it is shown: the shell paints without any screen's code.
 const LeadChat = lazy(() => import('./screens/LeadChat').then((module) => ({ default: module.LeadChat })));
 const Work = lazy(() => import('./screens/Work').then((module) => ({ default: module.Work })));
+const Releases = lazy(() => import('./screens/Releases').then((module) => ({ default: module.Releases })));
 const Preview = lazy(() => import('./screens/Preview').then((module) => ({ default: module.Preview })));
 const Subscriptions = lazy(() => import('./screens/Subscriptions').then((module) => ({ default: module.Subscriptions })));
 const Agents = lazy(() => import('./screens/Agents').then((module) => ({ default: module.Agents })));
@@ -49,6 +50,7 @@ export function App({ socket, themePreference }: AppProps) {
     <TransportProvider socket={socket}>
       {projectId !== null && <LeadUnread key={`lead:${projectId}`} projectId={projectId} onChange={markUnread} />}
       {projectId !== null && <TriggersUnread key={`triggers:${projectId}`} projectId={projectId} onChange={markUnread} />}
+      {projectId !== null && <ReleasesUnread key={`releases:${projectId}`} projectId={projectId} onChange={markUnread} />}
       <TooltipProvider>
         <SlideOverProvider>
           <AppShell route={route} projectSelector={<ProjectSelector selected={projectId} onSelect={setProjectId} />} unreadRoutes={unreadRoutes}>
@@ -82,6 +84,12 @@ function TriggersUnread({ projectId, onChange }: UnreadWatchProps) {
   return <UnreadMark route="triggers" unread={(triggers?.unreadCount ?? 0) > 0} onChange={onChange} />;
 }
 
+/** Says whether any release waits on the owner (`awaiting_gate`) or failed to publish (`held`), from the `releases` view the Releases screen shares. */
+function ReleasesUnread({ projectId, onChange }: UnreadWatchProps) {
+  const releases = useLastReady(useView({ name: 'releases', projectId }));
+  return <UnreadMark route="releases" unread={releases?.releases.some((release) => release.state === 'awaiting_gate' || release.state === 'held') ?? false} onChange={onChange} />;
+}
+
 /** Reports one route's unread flag to the app, and clears it when the watcher goes away. */
 function UnreadMark({ route, unread, onChange }: { readonly route: RouteId; readonly unread: boolean; readonly onChange: MarkUnread }) {
   useEffect(() => onChange(route, unread), [onChange, route, unread]);
@@ -100,6 +108,7 @@ interface PageProps {
 const PAGES: Partial<Record<RouteId, (props: PageProps) => ReactNode>> = {
   lead: ({ projectId }) => <LeadChat projectId={projectId} />,
   work: ({ projectId }) => <Work projectId={projectId} />,
+  releases: ({ projectId }) => <Releases projectId={projectId} />,
   preview: ({ projectId }) => <Preview projectId={projectId} />,
   knowledge: ({ projectId }) => <Knowledge projectId={projectId} />,
   triggers: ({ projectId }) => <Triggers projectId={projectId} />,
