@@ -1,5 +1,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
+import { ProjectIntegrationsPanel } from '../components/ProjectIntegrationsPanel';
+import { Failure, filled, messageOf, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
 import { SettingRow } from '../components/ThemeControls';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
@@ -10,27 +12,16 @@ import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
-import { Switch } from '../ui/switch';
 import { Textarea } from '../ui/textarea';
 
-type Tab = 'general' | 'recipes' | 'engine';
-type Recipe = RpcOutput<'release.recipe'>['recipe'];
+type Tab = 'general' | 'integrations' | 'engine';
 type Tests = RpcOutput<'pipeline.tests'>;
-type Recipes = RpcOutput<'release.recipe'>;
-type Kind = Recipe['kind'];
-type Settings = RpcOutput<'release.settings'>['settings'];
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
 
-const TABS: readonly { readonly value: Tab; readonly label: string }[] = [{ value: 'general', label: 'General' }, { value: 'recipes', label: 'Recipes' }, { value: 'engine', label: 'Backups & Engine' }];
-const KINDS: readonly { readonly value: Kind; readonly label: string }[] = [{ value: 'none', label: 'None' }, { value: 'tag', label: 'Tag' }, { value: 'command', label: 'Command' }, { value: 'registry', label: 'Registry' }];
-/** The recipe a kind starts from when it is chosen: its fields empty, so Save waits until they are filled. */
-const BLANK: Readonly<Record<Kind, Recipe>> = { none: { kind: 'none' }, tag: { kind: 'tag' }, command: { kind: 'command', command: '' }, registry: { kind: 'registry', registry: '', image: '' } };
+const TABS: readonly { readonly value: Tab; readonly label: string }[] = [{ value: 'general', label: 'General' }, { value: 'integrations', label: 'Integrations' }, { value: 'engine', label: 'Backups & Engine' }];
 const STANDING = { passing: { variant: 'success', text: 'Passing' }, failing: { variant: 'destructive', text: 'Failing' } } as const;
 
-const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
-const filled = (text: string | undefined): boolean => (text ?? '').trim() !== '';
-
-/** One project's settings in four tabs: General (house rules, checks), Recipes (release, preview), Triggers and Backups & Engine. */
+/** One project's settings in three tabs: General (house rules, checks), Integrations (each Area's integration) and Backups & Engine. */
 export function ProjectSettings({ projectId, onRemoved }: { readonly projectId: string | null; readonly onRemoved: () => void }) {
   const [tab, setTab] = useState<Tab>('general');
   if (projectId === null) {
@@ -50,82 +41,10 @@ export function ProjectSettings({ projectId, onRemoved }: { readonly projectId: 
       <h1 className="sr-only">Project settings</h1>
       <ButtonGroup label="Settings section" options={TABS} value={tab} onChange={setTab} size="lg" fill />
       {tab === 'general' && <Fragment key={projectId}><HouseRules projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
-      {tab === 'recipes' && <Fragment key={projectId}><Releases projectId={projectId} /><PreviewRecipe projectId={projectId} /></Fragment>}
+      {tab === 'integrations' && <ProjectIntegrationsPanel key={projectId} projectId={projectId} />}
       {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} onRemoved={onRemoved} /></Fragment>}
     </div>
   );
-}
-
-/** A titled card; `aside` sits right of the title (a Save, a badge, a link). */
-function Panel({ title, aside, children }: { readonly title: string; readonly aside?: ReactNode; readonly children: ReactNode }) {
-  return (
-    <Card role="region" aria-label={title} className="gap-0 overflow-hidden py-0">
-      <div className="flex min-w-0 items-center gap-3 px-3.5 py-3.5 sm:px-5">
-        <h2 className="flex-1 text-sm font-semibold">{title}</h2>
-        {aside}
-      </div>
-      {children}
-    </Card>
-  );
-}
-
-const Skeleton = () => <div className="h-6 w-32 animate-pulse rounded bg-muted" />;
-/** What stands in a control's place before its value is read: a grey bar, or nothing once the read failed (its error says why). */
-const waiting = (remote: { readonly busy: boolean }) => (remote.busy ? <Skeleton /> : null);
-const Failure = ({ text }: { readonly text: string | null }) => (text === null ? null : <p role="alert" className="border-t px-3.5 py-3 text-sm text-destructive sm:px-5">{text}</p>);
-const Saving = ({ dirty, busy, onSave }: { readonly dirty: boolean; readonly busy: boolean; readonly onSave: () => void }) => (
-  <Button size="sm" disabled={!dirty || busy} onClick={onSave}>{busy ? 'Saving…' : 'Save'}</Button>
-);
-
-interface Remote<T> {
-  /** What the server last answered; null while it is read. */
-  readonly value: T | null;
-  readonly busy: boolean;
-  readonly error: string | null;
-  /** Sends a change; its answer becomes the value, a refusal keeps the value and says why. Resolves to whether it went through. */
-  readonly run: (commit: () => Promise<T>, failure?: string) => Promise<boolean>;
-}
-
-/** A value read once from the server and changed only by an explicit action, so the screen never shows what was not confirmed. */
-function useRemote<T>(read: () => Promise<T>): Remote<T> {
-  const [state, setState] = useState<{ readonly value: T | null; readonly busy: boolean; readonly error: string | null }>({ value: null, busy: false, error: null });
-  const live = useRef(true);
-  /** Bumped by every request and every unmount: only the latest request's answer is shown. */
-  const seq = useRef(0);
-  const run = useCallback(async (commit: () => Promise<T>, failure = 'Not saved') => {
-    const id = ++seq.current;
-    const current = () => live.current && id === seq.current;
-    setState((state) => ({ ...state, busy: true, error: null }));
-    try {
-      const value = await commit();
-      if (current()) setState({ value, busy: false, error: null });
-      return true;
-    } catch (error) {
-      if (current()) setState((state) => ({ ...state, busy: false, error: `${failure}: ${messageOf(error)}` }));
-      return false;
-    }
-  }, []);
-  const first = useRef(read);
-  useEffect(() => {
-    live.current = true;
-    void run(first.current, 'Could not read');
-    return () => {
-      live.current = false;
-      seq.current += 1;
-    };
-  }, [run]);
-  return { ...state, run };
-}
-
-/** The owner's edit of a saved value; a new saved value (a load, a save) replaces it. */
-function useDraft<T>(saved: T): [T, (next: T) => void] {
-  const [draft, setDraft] = useState(saved);
-  const [shown, setShown] = useState(saved);
-  if (shown !== saved) {
-    setShown(saved);
-    setDraft(saved);
-  }
-  return [draft, setDraft];
 }
 
 function HouseRules({ projectId }: { readonly projectId: string }) {
@@ -196,129 +115,6 @@ function Checks({ projectId }: { readonly projectId: string }) {
       </div>
       {detected !== undefined && detected !== saved && <DetectedCheck detected={detected} busy={tests.busy} onUse={() => use(detected)} />}
       <Failure text={tests.error} />
-    </Panel>
-  );
-}
-
-/** Whether two recipes say the same, field by field (key order aside). */
-function sameRecipe(a: Recipe, b: Recipe): boolean {
-  if (a.kind === 'command' && b.kind === 'command') return a.command === b.command;
-  if (a.kind === 'registry' && b.kind === 'registry') return a.registry === b.registry && a.image === b.image && (a.dockerfile ?? '') === (b.dockerfile ?? '') && (a.context ?? '') === (b.context ?? '');
-  return a.kind === b.kind;
-}
-
-/** A recipe whose kind's required fields are filled; the optional Dockerfile and build context are dropped when blank. */
-function ready(recipe: Recipe): Recipe | null {
-  if (recipe.kind === 'command') return filled(recipe.command) ? { kind: 'command', command: recipe.command.trim() } : null;
-  if (recipe.kind !== 'registry') return recipe;
-  if (!filled(recipe.registry) || !filled(recipe.image)) return null;
-  const dockerfile = recipe.dockerfile?.trim() ?? '';
-  const context = recipe.context?.trim() ?? '';
-  return { kind: 'registry', registry: recipe.registry.trim(), image: recipe.image.trim(), ...(dockerfile === '' ? {} : { dockerfile }), ...(context === '' ? {} : { context }) };
-}
-
-/** Whether the recipe shown is what the repository suggests (and says something) rather than the owner's saved one. */
-const isSuggestion = (recipe: Recipes | null): boolean => recipe?.source === 'detected' && recipe.recipe.kind !== 'none';
-/** Whether Save is on: the owner edited the recipe, or it is a suggestion with nothing wrong to accept as it stands. */
-const savable = (recipe: Recipes | null, edited: boolean): boolean => edited || (isSuggestion(recipe) && (recipe?.problem ?? null) === null);
-
-/** Why the recipe cannot ship as it stands, and, until the owner edits it, why Save stays off. */
-function RecipeProblem({ problem, edited }: { readonly problem: string | null; readonly edited: boolean }) {
-  return (
-    <>
-      <Failure text={problem} />
-      {problem !== null && !edited && <p className="px-3.5 pb-3 text-xs text-muted-foreground sm:px-5">Save is off until the recipe is edited to fix this.</p>}
-    </>
-  );
-}
-
-function Releases({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const recipe = useRemote(() => socket.call('release.recipe', { op: 'get' }, projectId));
-  const [draft, setDraft] = useDraft<Recipe>(recipe.value?.recipe ?? BLANK.none);
-  const next = ready(draft);
-  const dirty = recipe.value !== null && next !== null && !sameRecipe(next, recipe.value.recipe);
-  // A suggested recipe is accepted by saving it as it stands; one with a problem waits for an edit that fixes it.
-  const save = () => next !== null && void recipe.run(() => socket.call('release.recipe', { op: 'save', recipe: next }, projectId));
-  return (
-    <Panel title="Releases" aside={<>{isSuggestion(recipe.value) && <Badge variant="secondary">Auto-detected</Badge>}<Saving dirty={savable(recipe.value, dirty) && next !== null} busy={recipe.busy} onSave={save} /></>}>
-      <SettingRow label="Releases by">
-        {recipe.value === null ? waiting(recipe) : <ButtonGroup label="Releases by" options={KINDS} value={draft.kind} onChange={(kind) => setDraft(kind === recipe.value?.recipe.kind ? recipe.value.recipe : BLANK[kind])} />}
-      </SettingRow>
-      <RecipeFields recipe={draft} onChange={setDraft} />
-      <RecipeProblem problem={recipe.value?.problem ?? null} edited={dirty} />
-      <Failure text={recipe.error} />
-      <ReleaseSwitches projectId={projectId} />
-    </Panel>
-  );
-}
-
-/** Releasing by itself once a milestone finishes, and merging through pull requests; each saves at once. */
-function ReleaseSwitches({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const settings = useRemote(() => socket.call('release.settings', { op: 'get' }, projectId));
-  const pulls = useRemote(() => socket.call('release.pullRequests', {}, projectId));
-  const set = (changes: Settings) => void settings.run(() => socket.call('release.settings', { op: 'set', changes }, projectId));
-  return (
-    <>
-      <SettingRow label="Release when a milestone finishes">
-        {settings.value === null ? waiting(settings) : <Switch aria-label="Release when a milestone finishes" disabled={settings.busy} checked={settings.value.settings.byItself ?? false} onCheckedChange={(byItself) => set({ byItself })} />}
-      </SettingRow>
-      <PullRequestsRow on={settings.value === null ? null : (settings.value.settings.pullRequests ?? false)} reason={pulls.value === null || pulls.value.canOpen ? null : (pulls.value.reason ?? 'Pull requests cannot be opened')} loading={settings.busy} busy={settings.busy || pulls.value === null} onChange={(pullRequests) => set({ pullRequests })} />
-      <Failure text={settings.error ?? pulls.error} />
-    </>
-  );
-}
-
-/** The fields the chosen kind needs: a command, or a registry, image, optional Dockerfile and optional build context (`.` when blank). */
-function RecipeFields({ recipe, onChange }: { readonly recipe: Recipe; readonly onChange: (recipe: Recipe) => void }) {
-  if (recipe.kind === 'command') {
-    return (
-      <div className="border-t px-3.5 py-3 sm:px-5">
-        <Input aria-label="Release command" placeholder="npm publish" className="font-mono" value={recipe.command} onChange={(event) => onChange({ ...recipe, command: event.currentTarget.value })} />
-      </div>
-    );
-  }
-  if (recipe.kind !== 'registry') return null;
-  const field = (key: 'registry' | 'image' | 'dockerfile' | 'context', label: string, placeholder: string) => (
-    <Input key={key} aria-label={label} placeholder={placeholder} className="font-mono" value={recipe[key] ?? ''} onChange={(event) => onChange({ ...recipe, [key]: event.currentTarget.value })} />
-  );
-  return <div className="grid gap-2 border-t px-3.5 py-3 sm:grid-cols-4 sm:px-5">{[field('registry', 'Registry', 'ghcr.io'), field('image', 'Image', 'owner/app'), field('dockerfile', 'Dockerfile', 'Dockerfile'), field('context', 'Build context', '.')]}</div>;
-}
-
-/** Merging through pull requests; off and explained while the project cannot open them, locked until that is known. */
-function PullRequestsRow({ on, reason, loading, busy, onChange }: { readonly on: boolean | null; readonly reason: string | null; readonly loading: boolean; readonly busy: boolean; readonly onChange: (on: boolean) => void }) {
-  return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t px-3.5 py-3 sm:px-5">
-      <div className="min-w-[200px] flex-1">
-        <div className="text-sm font-medium">Merge through pull requests</div>
-        {reason !== null && <p id="pull-requests-reason" className="text-xs text-warning">{reason}</p>}
-      </div>
-      {on === null ? waiting({ busy: loading }) : (
-        <Switch aria-label="Merge through pull requests" aria-describedby={reason === null ? undefined : 'pull-requests-reason'} disabled={busy || reason !== null} checked={on} onCheckedChange={onChange} />
-      )}
-    </div>
-  );
-}
-
-/** The preview's run recipe. The contract has no read of the saved one, so the field starts empty and keeps what was last saved here. */
-function PreviewRecipe({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const url = useLastReady(useView({ name: 'preview', projectId }))?.url ?? null;
-  const saved = useRemote(async () => '');
-  const [recipe, setRecipe] = useDraft(saved.value ?? '');
-  const [startNew, setStartNew] = useState(false);
-  const save = () => void saved.run(() => socket.call('preview.saveRecipe', { recipe: recipe.trim(), startNew }, projectId).then(() => recipe.trim()));
-  return (
-    <Panel title="Preview" aside={url !== null && <a href={url} target="_blank" rel="noreferrer" className="max-w-48 truncate font-mono text-xs text-primary underline-offset-4 hover:underline">{url}</a>}>
-      <div className="flex flex-wrap items-center gap-2 border-t px-3.5 py-3 sm:px-5">
-        <Input aria-label="Run recipe" placeholder="docker compose up" className="min-w-0 flex-1 font-mono" value={recipe} onChange={(event) => setRecipe(event.currentTarget.value)} />
-        <Saving dirty={filled(recipe) && recipe.trim() !== (saved.value ?? '')} busy={saved.busy} onSave={save} />
-      </div>
-      <SettingRow label="Restart preview on save">
-        <Switch aria-label="Restart preview on save" checked={startNew} onCheckedChange={setStartNew} />
-      </SettingRow>
-      <Failure text={saved.error} />
     </Panel>
   );
 }

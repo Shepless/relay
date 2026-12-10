@@ -193,7 +193,7 @@ test('migration 005 adds the settings columns and the release and run indexes, w
   expect((conn.db.prepare("SELECT name FROM pragma_index_list('runs')").all() as { name: string }[]).map((row) => row.name)).not.toContain('runs_lead_session');
 });
 
-test('settings procedures keep house rules, the check, the release recipe and release settings on project_settings', async () => {
+test('settings procedures keep house rules, the check and release settings on project_settings, and suggest no registry release without a local registry', async () => {
   // The repository has a Dockerfile: with no local registry configured, nothing suggests a registry release.
   vi.stubEnv('RELAY_REGISTRY', '');
   made.push({ remove: () => { vi.unstubAllEnvs(); } });
@@ -212,28 +212,7 @@ test('settings procedures keep house rules, the check, the release recipe and re
   expect(await rpc(engine, 'pipeline.tests', { op: 'get' })).toEqual({ command: 'npm test', standing: 'failing', detectedCommand: 'make check' });
   expect(await rpc(engine, 'pipeline.baseline', {})).toEqual({ standing: 'failing', checkedAt: 7 });
 
-  expect(await rpc(engine, 'release.recipe', { op: 'get' })).toEqual({ recipe: { kind: 'none' }, source: 'detected', problem: null });
-  const registry = { kind: 'registry', registry: 'localhost:5000', image: 'relay', dockerfile: 'Dockerfile' } as const;
-  expect(await rpc(engine, 'release.recipe', { op: 'save', recipe: registry })).toEqual({ recipe: registry, source: 'saved', problem: null });
-  // A Dockerfile linked from outside the repository is not inside it, nor is a folder a Dockerfile.
-  const outside = mkdtempSync(join(tmpdir(), 'relay-outside-'));
-  made.push({ remove: () => rmSync(outside, { recursive: true, force: true }) });
-  writeFileSync(join(outside, 'Dockerfile'), 'FROM node');
-  symlinkSync(join(outside, 'Dockerfile'), join(engine.dir, 'Linked'));
-  await expect(rpc(engine, 'release.recipe', { op: 'save', recipe: { ...registry, dockerfile: 'Linked' } })).rejects.toThrow('not inside the repository');
-  await expect(rpc(engine, 'release.recipe', { op: 'save', recipe: { ...registry, dockerfile: '.relay' } })).rejects.toThrow('has no file');
-  expect(await rpc(engine, 'release.recipe', { op: 'save', recipe: { kind: 'none' } })).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: null });
-  expect(engine.conn.db.prepare('SELECT release_target FROM project_settings').get()).toEqual({ release_target: '{"kind":"none"}' });
-  // Recipes as earlier settings kept them: a bare kind, nothing, or a plain command.
-  for (const [stored, recipe] of [['tag', { kind: 'tag' }], ['', { kind: 'none' }], ['npm run release', { kind: 'command', command: 'npm run release' }]] as const) {
-    engine.conn.db.prepare('UPDATE project_settings SET release_target = ?').run(stored);
-    expect(await rpc(engine, 'release.recipe', { op: 'get' }), stored).toEqual({ recipe, source: 'saved', problem: null });
-  }
-  engine.conn.db.exec(`UPDATE project_settings SET release_target = '{"kind":'`);
-  expect(await rpc(engine, 'release.recipe', { op: 'get' })).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: expect.stringContaining('not one Relay can read') });
-  // A saved registry recipe whose Dockerfile has since gone is flagged on read, not refused.
-  engine.conn.db.prepare('UPDATE project_settings SET release_target = ?').run(JSON.stringify({ ...registry, dockerfile: 'Gone.Dockerfile' }));
-  expect(await rpc(engine, 'release.recipe', { op: 'get' })).toMatchObject({ source: 'saved', problem: 'The repository has no file Gone.Dockerfile' });
+  expect(await rpc(engine, 'integrations.bindings', { op: 'get' })).toMatchObject({ deployment: { target: { integrationKey: 'relay', mode: 'none' }, source: 'detected', problem: null } });
 
   expect(await rpc(engine, 'release.settings', { op: 'set', changes: { byItself: true } })).toEqual({ settings: { byItself: true, pullRequests: false } });
   expect(await rpc(engine, 'release.settings', { op: 'get' })).toEqual({ settings: { byItself: true, pullRequests: false } });
@@ -273,8 +252,8 @@ test('integrations.bindings answers every Area, binds and resets them, and refus
 
   expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'preview' })).toMatchObject({ preview: { source: 'default' } });
   expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'deployment' })).toMatchObject({ deployment: { source: 'detected' } });
-  // A legacy `release_target` (as migrated or saved by release.recipe) is cleared by the reset rather than read back as saved.
-  await rpc(engine, 'release.recipe', { op: 'save', recipe: { kind: 'none' } });
+  // A legacy `release_target` (as v2 or an earlier setting left it) is cleared by the reset rather than read back as saved.
+  engine.conn.db.exec(`UPDATE project_settings SET release_target = '{"kind":"none"}'`);
   expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'deployment' })).toMatchObject({ deployment: { source: 'detected' } });
 });
 

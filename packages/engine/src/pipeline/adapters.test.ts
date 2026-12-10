@@ -10,7 +10,7 @@ import { promptAssembler } from '../knowledge/deliver';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
 import type { LeaseClient } from '../views/session';
-import type { ReleaseJobOutput, RpcOutput } from '@relay-v3/contract';
+import type { DeploymentTarget, ReleaseJobOutput } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { HostBridge, HostInput } from '../tools/preview';
@@ -64,7 +64,7 @@ test.each([
   const reviewer = { name, role, instructions: 'You review.', tools: [], custom: false };
   const prompts: string[] = [];
   const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: [reviewer], config: null }),
@@ -109,7 +109,7 @@ test('a review step\'s prompt names the slice\'s attached records, one missing f
     ('s1', 'designs/home.html', 'Match it', 1), ('s1', 'qa/gone.png', '', 1)`);
   const prompts: string[] = [];
   const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }), recordsDir: join(dir, 'records'),
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), recordsDir: join(dir, 'records'),
     worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
@@ -147,7 +147,7 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
     releaseLease: (id) => { events.push(`rel:${id}`); },
   };
   const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
@@ -196,7 +196,7 @@ test('a docs-only revert (docs, .relay records, .gitignore) takes the docs-scope
   writeFileSync(join(dir, 'outside.md'), '# Outside\n');
   let spawned = 0;
   const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: {
       project: { repoDir: root },
       buildFor: () => ({ id: 'w1', path: root }),
@@ -238,7 +238,6 @@ test('a docs-only revert (docs, .relay records, .gitignore) takes the docs-scope
 });
 
 type JobInput = HostInput<'host.release.job'>;
-type Recipe = RpcOutput<'release.recipe'>['recipe'];
 
 /** Milestone `m1` with one completed slice and release `r1` pinned to a registry recipe, over a repository with an `origin`. */
 function registryRelease(): { conn: ReturnType<typeof testProject>; repo: string; root: string } {
@@ -256,7 +255,7 @@ function registryRelease(): { conn: ReturnType<typeof testProject>; repo: string
 }
 
 /** The live adapters over `conn` and the repository, with a fake sidecar behind the bridge and leases logged in `events`. */
-function releaseLive(conn: SqlConnection, root: string, repo: string, sidecar: (input: JobInput) => ReleaseJobOutput, events: string[], recipe: Recipe = { kind: 'none' }) {
+function releaseLive(conn: SqlConnection, root: string, repo: string, sidecar: (input: JobInput) => ReleaseJobOutput, events: string[], deployment: DeploymentTarget = { integrationKey: 'relay', mode: 'none' }) {
   let seq = 0;
   const leases: LeaseClient = {
     requestLease: async (kind, runId) => { const id = `${kind}:${++seq}`; events.push(`req:${id}:${runId}`); return { granted: true, leaseId: id }; },
@@ -265,7 +264,7 @@ function releaseLive(conn: SqlConnection, root: string, repo: string, sidecar: (
   };
   const bridge = { host: (_name: string, input: JobInput) => Promise.resolve(sidecar(input)) } as unknown as Pick<HostBridge, 'host'>;
   return liveAdapters({
-    conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, recipe: () => Promise.resolve(recipe),
+    conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, deployment: () => Promise.resolve(deployment),
     worktrees: testWorktrees(conn, root, repo), tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: null, quota: null, agents: null, config: null }), leases, bridge, releasePollMs: 1,
     spawn: () => { throw new Error('a release publish spawns no runner'); },
@@ -352,7 +351,7 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
   };
   const spawned: { budget: unknown }[] = [];
   const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), changedFiles: async () => [] } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
@@ -459,12 +458,13 @@ test.each([
   for (const text of lacks) expect(ask).not.toContain(text);
 });
 
-const OLD_RECIPE: Recipe = { kind: 'registry', registry: '10.99.0.1:5000', image: 'relay' };
-const NEW_RECIPE: Recipe = { kind: 'registry', registry: '10.99.0.1:5000', image: 'relay-next' };
+/** The legacy `{ kind }` pin `registryRelease` leaves, and the deployment the project is bound to since. */
+const OLD_RECIPE = { kind: 'registry', registry: '10.99.0.1:5000', image: 'relay' } as const;
+const NEW_TARGET: DeploymentTarget = { integrationKey: 'local-docker', registry: '10.99.0.1:5000', image: 'relay-next' };
 
 /**
- * Release `r1`, pinned to `OLD_RECIPE` on the current `main` head and holding or running at `phase`, while the project now says
- * `NEW_RECIPE` and `main` has moved on. Retried (when `retried`) and published; answers what the release carries after.
+ * Release `r1`, pinned to `OLD_RECIPE` on the current `main` head and holding or running at `phase`, while the project is now bound to
+ * `NEW_TARGET` and `main` has moved on. Retried (when `retried`) and published; answers what the release carries after.
  */
 async function republish(state: 'held' | 'running', phase: 'build' | 'push', retried: boolean): Promise<{ target: unknown; commitId: unknown; head: string; pinned: string }> {
   const { conn, repo, root } = registryRelease();
@@ -474,7 +474,7 @@ async function republish(state: 'held' | 'running', phase: 'build' | 'push', ret
   const adapters = releaseLive(conn, root, repo, (input) => {
     const job = input.op === 'start' ? input.phase : input.jobId as 'build' | 'push';
     return { jobId: job, phase: job, status: input.op === 'start' ? 'running' : 'succeeded', image: 'relay', digest: null, outputTail: '', error: null, durationMs: null };
-  }, [], NEW_RECIPE);
+  }, [], NEW_TARGET);
   if (retried) new ReleaseRunner({ conn, adapters: adapters.release, now: () => 5 }).retry('r1');
   await adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', heartbeat: () => undefined });
   await adapters.settled('release:r1');
@@ -482,9 +482,9 @@ async function republish(state: 'held' | 'running', phase: 'build' | 'push', ret
   return { ...row, head, pinned };
 }
 
-test('a retry after a failed image build publishes the recipe saved since and the new main head', async () => {
+test('a retry after a failed image build publishes the deployment bound since and the new main head', async () => {
   const { target, commitId, head } = await republish('held', 'build', true);
-  expect(target).toBe(JSON.stringify({ integrationKey: 'local-docker', registry: '10.99.0.1:5000', image: 'relay-next' }));
+  expect(target).toBe(JSON.stringify(NEW_TARGET));
   expect(commitId).toBe(head);
 });
 

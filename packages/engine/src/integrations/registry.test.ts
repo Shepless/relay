@@ -3,7 +3,7 @@ import { afterEach, expect, test } from 'vitest';
 import { commit, tempRepo } from '../git/fixture';
 import { addSlice, testProject } from '../pipeline/fixture';
 import type { HostBridge } from '../tools/preview';
-import { DEPLOYMENT_HANDLERS, deploymentFromRecipe, handlerFor, parsePinnedDeployment, ProjectIntegrationsStore, type DeploymentDeps } from './registry';
+import { DEPLOYMENT_HANDLERS, handlerFor, parsePinnedDeployment, ProjectIntegrationsStore, type DeploymentDeps } from './registry';
 
 const repos: { cleanup: () => void }[] = [];
 afterEach(() => repos.splice(0).forEach((repo) => repo.cleanup()));
@@ -112,5 +112,4 @@ test('a project that saved nothing is offered what its repository suggests, mapp
   expect(await store.getDeployment(undefined, {})).toEqual({ target: NONE, source: 'detected' });
   conn.transaction(() => store.saveDeployment(LOCAL, 1));
   expect(await store.getDeployment(repo.repo, {})).toEqual({ target: LOCAL, source: 'saved' });
-  expect(deploymentFromRecipe({ kind: 'registry', registry: 'r', image: 'i' })).toEqual({ integrationKey: 'local-docker', registry: 'r', image: 'i' });
 });

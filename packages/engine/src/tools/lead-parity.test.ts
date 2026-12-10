@@ -343,7 +343,7 @@ const PLAN: readonly Plan[] = [
     proves: (answers, p) => expect([answers, count(p, "SELECT count(*) AS n FROM project_settings WHERE house_rules = ?", '- Be plain\n- Keep it small\n')])
       .toEqual([[{ scope: 'project', content: '- Be plain' }, { scope: 'project', content: '- Be plain\n- Keep it small\n' }], 1]),
   },
-  { tool: 'recipe', calls: () => [{ action: 'release', how: 'tag' }, { action: 'run', start: 'npm start' }] },
+  { tool: 'recipe', calls: () => [{ action: 'run', start: 'npm start' }] },
   {
     tool: 'project',
     calls: () => Object.entries({
@@ -413,7 +413,8 @@ const PLAN: readonly Plan[] = [
       // an edit of one registry setting keeps the saved others; no call ever carries a token
       expect(sent('integrations.connections').filter((input) => (input as { op: string }).op === 'edit'))
         .toEqual([{ op: 'edit', id: 'c1', label: 'Docker Hub', config: { registry: 'docker.io', username: 'acme' } }]);
-      expect(sent('integrations.bindings')).toEqual([
+      // `project` `setup` reads the bindings too, so this tool's own calls are the last five
+      expect(sent('integrations.bindings').slice(-5)).toEqual([
         { op: 'get' },
         { op: 'save', binding: { area: 'deployment', integrationKey: 'relay', mode: 'command', command: 'make release' } },
         { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.' } },

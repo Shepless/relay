@@ -117,75 +117,73 @@ function importedEngine(recipe: string | null): { v3: string; repo: string; engi
   return { v3, repo, engine, tools: leadToolsOver(v3, repo, engine) };
 }
 
-/** Lead's `recipe` `release`. */
-const saver = (tools: Record<string, ToolHandler>) => async (args: Record<string, unknown>): Promise<unknown> => {
-  const handler = tools['recipe'];
-  if (!handler) throw new Error('Lead has no recipe tool');
-  return (await handler({ action: 'release', ...args }, lead)) as unknown;
+/** Lead's `integration` `bind` of the deployment Area. */
+const binder = (tools: Record<string, ToolHandler>) => async (args: Record<string, unknown>): Promise<unknown> => {
+  const handler = tools['integration'];
+  if (!handler) throw new Error('Lead has no integration tool');
+  return (await handler({ action: 'bind', area: 'deployment', ...args }, lead)) as unknown;
 };
 
 const storedRecipe = (engine: ReturnType<typeof testEngine>): unknown =>
   (engine.conn.db.prepare('SELECT release_target AS target FROM project_settings').get() as { target: string | null }).target;
+const NONE = { integrationKey: 'relay', mode: 'none' } as const;
 
-test('an explicit none, imported or saved, is kept as {"kind":"none"} and suppresses detection; only NULL detects', async () => {
+test('an explicit none, imported or saved, reads as Relay\'s none and suppresses detection; only NULL detects', async () => {
   const { repo, engine, tools } = importedEngine('{"kind":"none"}');
   // The repository suggests a release command and has a version tag, but the owner said none.
   commit(repo, { 'package.json': JSON.stringify({ name: 'app', scripts: { release: 'ship' } }) });
   sh(repo, 'tag', 'v1.0.0');
-  const settings = settingsHandlers(engine.conn, repo, undefined, undefined, {});
+  const deployment = async (): Promise<unknown> => (await settingsHandlers(engine.conn, repo, undefined, undefined, {})['integrations.bindings']({ op: 'get' })).deployment;
   expect(storedRecipe(engine)).toBe('{"kind":"none"}');
-  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: null });
+  expect(await deployment()).toEqual({ target: NONE, source: 'saved', problem: null });
 
-  // Nothing saved: the repository's own release script is found, every read, and saving it as `found` keeps it.
+  // Nothing saved: the repository's own release script is found, every read, until Lead binds the deployment.
   engine.conn.db.exec('UPDATE project_settings SET release_target = NULL');
-  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'command', command: 'npm run release' }, source: 'detected', problem: null });
+  expect(await deployment()).toEqual({ target: { integrationKey: 'relay', mode: 'command', command: 'npm run release' }, source: 'detected', problem: null });
   expect(storedRecipe(engine)).toBeNull();
-  const save = saver(tools);
-  expect(await save({ how: 'found' })).toEqual({ recipe: { kind: 'command', command: 'npm run release' }, source: 'saved', problem: null });
-  expect(storedRecipe(engine)).toBe('{"kind":"command","command":"npm run release"}');
-
-  expect(await save({ how: 'none' })).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: null });
-  expect(storedRecipe(engine)).toBe('{"kind":"none"}');
-  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: null });
+  await binder(tools)({ integrationKey: 'relay', mode: 'none' });
+  expect(await deployment()).toEqual({ target: NONE, source: 'saved', problem: null });
 
   // A v2 project that saved no recipe stays NULL, so it is detected.
   const fresh = importedEngine(null);
   expect(storedRecipe(fresh.engine)).toBeNull();
 });
 
-test('recipe release validates a registry recipe\'s registry, image, Dockerfile and build context against the repository', async () => {
+test('integration bind validates a registry deployment\'s registry, image, Dockerfile and build context against the repository', async () => {
   const { repo, engine, tools } = importedEngine('{"kind":"tag"}');
   commit(repo, { 'api/Dockerfile': 'FROM node\n', 'api/index.js': '' });
   const outside = mkdtempSync(join(tmpdir(), 'relay-outside-'));
   cleanups.push(() => rmSync(outside, { recursive: true, force: true }));
   mkdirSync(join(outside, 'ctx'));
   symlinkSync(join(outside, 'ctx'), join(repo, 'linked'));
-  const save = saver(tools);
-  const registry = { how: 'registry', registry: 'https://10.99.0.1:5000/', image: '/team/api/' };
+  const bind = binder(tools);
+  const registry = { integrationKey: 'local-docker', registry: 'https://10.99.0.1:5000/', image: '/team/api/' };
+  const stored = (): unknown => JSON.parse((engine.conn.db.prepare("SELECT config_json AS config FROM project_integrations WHERE area = 'deployment'").get() as { config: string }).config);
 
-  expect(await save({ ...registry, dockerfile: 'api/Dockerfile', context: 'api' }))
-    .toEqual({ recipe: { kind: 'registry', registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' }, source: 'saved', problem: null });
-  expect(JSON.parse(storedRecipe(engine) as string)).toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' });
+  expect(await bind({ ...registry, dockerfile: 'api/Dockerfile', context: 'api' })).toMatchObject({
+    deployment: { target: { integrationKey: 'local-docker', registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' }, source: 'saved', problem: null },
+  });
+  expect(stored()).toEqual({ registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' });
 
-  await expect(save({ ...registry, context: 'linked' })).rejects.toThrow('build context linked is not inside the repository');
-  await expect(save({ ...registry, context: join(repo, 'api') })).rejects.toThrow('is not inside the repository');
-  await expect(save({ ...registry, context: 'api/Dockerfile' })).rejects.toThrow('has no folder api/Dockerfile');
-  await expect(save({ ...registry, context: 'missing' })).rejects.toThrow('has no folder missing');
-  await expect(save({ ...registry, dockerfile: 'api' })).rejects.toThrow('has no file api');
-  await expect(save({ ...registry, registry: 'reg.local/team' })).rejects.toThrow('host[:port]');
-  await expect(save({ ...registry, image: 'team/api:latest' })).rejects.toThrow('repository path');
-  await expect(save({ how: 'registry', image: 'team/api' })).rejects.toThrow('registry');
+  await expect(bind({ ...registry, context: 'linked' })).rejects.toThrow('build context linked is not inside the repository');
+  await expect(bind({ ...registry, context: join(repo, 'api') })).rejects.toThrow('is not inside the repository');
+  await expect(bind({ ...registry, context: 'api/Dockerfile' })).rejects.toThrow('has no folder api/Dockerfile');
+  await expect(bind({ ...registry, context: 'missing' })).rejects.toThrow('has no folder missing');
+  await expect(bind({ ...registry, dockerfile: 'api' })).rejects.toThrow('has no file api');
+  await expect(bind({ ...registry, registry: 'reg.local/team' })).rejects.toThrow('host[:port]');
+  await expect(bind({ ...registry, image: 'team/api:latest' })).rejects.toThrow('repository path');
+  await expect(bind({ integrationKey: 'local-docker', image: 'team/api' })).rejects.toThrow('registry');
   // Nothing refused was written.
-  expect(JSON.parse(storedRecipe(engine) as string)).toMatchObject({ context: 'api' });
+  expect(stored()).toMatchObject({ context: 'api' });
 });
 
-test('reading a saved recipe is one primary-key query and touches neither the repository nor git', async () => {
+test('reading an imported recipe\'s bindings is a fixed few primary-key queries and touches neither the repository nor git', async () => {
   const { engine } = importedEngine('{"kind":"tag"}');
   // A repository that does not exist: any fs or git call would fail or find nothing.
   const gone = join(engine.dir, 'no-such-repository');
-  const read = (): Promise<unknown> => withinBudget(engine.conn.db, { maxQueries: 1 }, (db) =>
-    settingsHandlers(plainConnection(db), gone, undefined, undefined, { RELAY_REGISTRY: '10.99.0.1:5000' })['release.recipe']({ op: 'get' }));
-  expect(await read()).toEqual({ recipe: { kind: 'tag' }, source: 'saved', problem: null });
+  const read = async (): Promise<unknown> => (await withinBudget(engine.conn.db, { maxQueries: 5 }, (db) =>
+    settingsHandlers(plainConnection(db), gone, undefined, undefined, { RELAY_REGISTRY: '10.99.0.1:5000' })['integrations.bindings']({ op: 'get' }))).deployment;
+  expect(await read()).toEqual({ target: { integrationKey: 'relay', mode: 'tag' }, source: 'saved', problem: null });
   engine.conn.db.exec(`UPDATE project_settings SET release_target = '{"kind":"none"}'`);
-  expect(await read()).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: null });
+  expect(await read()).toEqual({ target: NONE, source: 'saved', problem: null });
 });

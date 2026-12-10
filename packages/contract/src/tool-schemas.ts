@@ -394,14 +394,10 @@ const ACTION_SETS = {
       install: texts('Commands that install its dependencies.'), test: str('The command that tests it: the project check.'),
       link: texts('Paths linked into each worktree.'), copy: texts('Paths copied into each worktree.'),
       ports: list(obj({ name: text('What listens on it.'), port: int('The port number.', 1) }), 'Ports it listens on.'), data: texts('Paths holding its data.'),
-      how: choice(['found', 'tag', 'command', 'registry', 'none'], 'How it is released: "found" saves what the repository suggests.'),
-      command: str('The release command ("command").'), registry: str('The image registry ("registry").'), image: str('The image name ("registry").'),
-      dockerfile: str('The Dockerfile, from the project\'s top folder.'), context: str('The docker build context, a folder in the repository.'),
     },
     actions: {
       run: { does: 'Save how the product is run.', takes: ['start', 'stop', 'url', 'content', 'backup', 'restore', 'prove'] },
       build: { does: 'Save how the product is built.', takes: ['install', 'test', 'link', 'copy', 'ports', 'data'] },
-      release: { does: 'Save how the project is released.', needs: ['how'], takes: ['command', 'registry', 'image', 'dockerfile', 'context'] },
     },
   },
   project: {
@@ -597,7 +593,7 @@ export const TOOL_SCHEMAS = {
   // The running product
   preview_read: actionTool('Read preview', 'Look at the running product: its status, its log, or a snapshot of a page.', ACTION_SETS.preview_read),
   preview: actionTool('Preview', 'Start, stop, restart, refresh or pin the running product, restart or run a command in one of its services, or back up and restore its data.', ACTION_SETS.preview),
-  recipe: actionTool('Recipe', 'Save how the product is run or built, or how the project is released.', ACTION_SETS.recipe),
+  recipe: actionTool('Recipe', 'Save how the product is run or built.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
   project: actionTool('Project', 'The project\'s settings, set-up items and house rules, and asking the owner to remove it.', ACTION_SETS.project),
   ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; its agents, the presets and registry agents a subscription can be added '

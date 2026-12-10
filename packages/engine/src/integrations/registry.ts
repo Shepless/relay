@@ -1,16 +1,15 @@
 // How a release is published through each integration that serves the `deployment` Area: one handler per integration key
 // (`DEPLOYMENT_HANDLERS`), so a release never asks which integration is built in. `ProjectIntegrationsStore` keeps the
 // project's binding in `project_integrations`, falling back to the `release_target` a v2 import or an older save left.
-import { INTEGRATION_AREAS, RPC_CATALOG, integrationByKey, integrationsForArea, type DeploymentTarget, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { INTEGRATION_AREAS, integrationByKey, integrationsForArea, type DeploymentTarget, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { detectReleaseRecipe, insideRepo, normalizeImage, normalizeRegistry } from '../release/detect';
+import { detectReleaseRecipe, insideRepo, normalizeImage, normalizeRegistry, type Recipe } from '../release/detect';
 import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapter } from '../release/publish';
 import { ReleaseStore } from '../release/store';
 import { runCommand } from '../pipeline/run-command';
 import type { Worktrees } from '../git/worktrees';
 import type { HostBridge } from '../tools/preview';
 
-type Recipe = RpcOutput<'release.recipe'>['recipe'];
 type DeploymentKey = DeploymentTarget['integrationKey'];
 type Area = (typeof INTEGRATION_AREAS)[number];
 type AreaBinding = RpcOutput<'integrations.bindings'>['work'];
@@ -61,7 +60,7 @@ export const handlerFor = (target: DeploymentTarget): DeploymentHandler => DEPLO
 const NONE: DeploymentTarget = { integrationKey: 'relay', mode: 'none' };
 
 /** The target of a legacy recipe; a registry recipe is the local registry's, which is what it always published to. */
-export function deploymentFromRecipe(recipe: Recipe): DeploymentTarget {
+function deploymentFromRecipe(recipe: Recipe): DeploymentTarget {
   switch (recipe.kind) {
     case 'none': return NONE;
     case 'tag': return { integrationKey: 'relay', mode: 'tag' };
@@ -110,8 +109,6 @@ function targetOrThrow(key: DeploymentKey, fields: Fields): DeploymentTarget {
   throw new Error(`A ${key} deployment needs ${needs}`);
 }
 
-const recipeSchema = RPC_CATALOG['release.recipe'].output;
-
 /**
  * The target a release pinned: the current `{ integrationKey, ... }` form or a historical `{ kind, ... }` recipe, so an
  * in-flight release outlives the change. Anything else (a release that pinned nothing, or JSON that is not a whole
@@ -122,7 +119,9 @@ export function parsePinnedDeployment(raw: string | null): DeploymentTarget {
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if ('integrationKey' in parsed) return targetFrom(parsed['integrationKey'], parsed) ?? NONE;
-    return deploymentFromRecipe(recipeSchema.parse({ recipe: parsed }).recipe);
+    // A historical recipe's `kind` is Relay's own mode, or (`registry`) the local registry it always published to.
+    const { kind } = parsed;
+    return targetFrom(kind === 'registry' ? 'local-docker' : 'relay', { ...parsed, mode: kind }) ?? NONE;
   } catch {
     return NONE;
   }

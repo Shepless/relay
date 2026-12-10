@@ -198,7 +198,7 @@ test('a re-test is kept as the merge dispatch\'s check run; a failing one is rep
   checkCommand('echo merge retest broke; exit 3');
   const live = liveAdapters({
     conn, worktrees, blobs: new BlobStore(join(repo.root, 'blobs')), now: clock.now, snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
-    recipe: () => Promise.reject(new Error('no release here')), spawn: () => { throw new Error('no runner here'); }, tools: undefined as never,
+    deployment: () => Promise.reject(new Error('no release here')), spawn: () => { throw new Error('no runner here'); }, tools: undefined as never,
   });
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: live.mergeQueue }, clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, s3: { 'c.txt': 'c' } });

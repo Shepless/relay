@@ -130,7 +130,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
     ...Object.fromEntries(['start', 'restart', 'stop', 'refresh', 'pin', 'unpin', 'restart_service', 'backup'].map((action) => [action, { audiences: CHAT }])),
     restore: LEAD_CARD,
   }),
-  recipe: change(LEAD, ['preview.saveRecipe', 'release.recipe'], SAME),
+  recipe: change(LEAD, ['preview.saveRecipe'], SAME),
   // Settings, set-up and the host's AI tools
   project: destroy(LEAD, ['global.settings.set', 'release.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
   ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get', 'global.agents.list', 'global.agents.read']),
@@ -258,8 +258,8 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
       + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects workers and pipeline runs.',
     ...CHAT_DETAIL,
     'Stop, revert or settle a slice with `slice_run`. Coordinate workers with `workers`, mail them with `mail` and read replies with `inbox`; reach other '
-      + 'chats with `chat`. Settings, set-up and house rules: `project`; how the product runs, builds and releases: `recipe`; the host\'s AI set-up: '
-      + '`workflow`, `agent` and `subscription`; the host\'s integrations: `integration`. Removals and other owner cards only take effect on the owner\'s click.',
+      + 'chats with `chat`. Settings, set-up and house rules: `project`; how the product runs and builds: `recipe`; the host\'s AI set-up: '
+      + '`workflow`, `agent` and `subscription`; the host\'s integrations and how the project releases: `integration`. Removals and other owner cards only take effect on the owner\'s click.',
   ].join('\n\n'),
   chat: [
     `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with \`roadmap\`. Ask the owner with \`ask_user\`. `

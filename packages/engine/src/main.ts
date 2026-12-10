@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { BtwRunner } from './acp/btw-runner';
 import { currentBranch } from './git/git';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
+import { ProjectIntegrationsStore } from './integrations/registry';
 import { promptAssembler } from './knowledge/deliver';
 import { AbTestRunner } from './pipeline/abtest-runner';
 import { liveAdapters } from './pipeline/adapters';
@@ -92,7 +93,7 @@ const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs
   // A build recipe's installs run under a `test` lease, contained by its budget, as the project check does.
   lease: leasedBy(leases, 'test'),
 });
-const recipe = settings['release.recipe'];
+const integrations = new ProjectIntegrationsStore(conn);
 const recordsDir = join(projectDir, 'records');
 // Playbooks: thinking workflows run once on an objective from a chat, their steps' reports kept beside the roadmap's records.
 const playbooks = new PlaybookRunner({
@@ -116,7 +117,7 @@ const pipeline = new PipelineCoordinator({
   onReleased: (release) => triggers.onEvent('release_shipped', { releaseId: release.id, milestoneId: release.milestoneId, version: release.version }),
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
-    recipe: async () => (await recipe({ op: 'get' })).recipe, recordsDir, assemble, leases, bridge,
+    deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, bridge,
   }),
 });
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool

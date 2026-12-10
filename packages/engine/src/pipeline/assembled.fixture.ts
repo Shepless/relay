@@ -170,7 +170,7 @@ export function assembleEngine(options: {
   const leadToken = tools.grant(LEAD_CALLER);
   const adapters = liveAdapters({
     conn, blobs, worktrees, spawn, tools: mcp, snapshots, now: Date.now, recordsDir: join(options.root, 'records'),
-    recipe: () => Promise.resolve({ kind: 'none' }),
+    deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     ...(options.pipelineLeases ? { leases: options.pipelineLeases } : {}),
   });
   const coordinator = new PipelineCoordinator({

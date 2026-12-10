@@ -1,8 +1,8 @@
 // Lead's tools over the pipeline and the project's set-up: building, stopping, reverting, putting back, moving and
 // retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
-// slice's copy or the repository, house rules, the release recipe, set-up items, and chats and their needs (through
+// slice's copy or the repository, house rules, set-up items, and chats and their needs (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
-import { isId, type EngineToServer, type Id, type MilestoneId, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
+import { isId, type EngineToServer, type Id, type MilestoneId, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadPacks } from '../knowledge/packs';
@@ -232,51 +232,30 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     return { scope, content: await write(note === undefined ? base : `${base.trimEnd()}${base.trim() === '' ? '' : '\n'}- ${note.trim()}\n`) };
   };
 
-  const releaseRecipeSave: ToolHandler = async (args) => {
-    const how = text(args, 'how');
-    if (how === 'found') {
-      // What the repository suggests (or the recipe already saved), saved so later reads never look again.
-      const { recipe: found } = await settings['release.recipe']({ op: 'get' });
-      return found.kind === 'none' ? { recipe: found } : settings['release.recipe']({ op: 'save', recipe: found });
-    }
-    const dockerfile = optionalText(args, 'dockerfile');
-    const context = optionalText(args, 'context');
-    const recipes: Record<string, () => RpcInput<'release.recipe'> & { op: 'save' }> = {
-      none: () => ({ op: 'save', recipe: { kind: 'none' } }),
-      tag: () => ({ op: 'save', recipe: { kind: 'tag' } }),
-      command: () => ({ op: 'save', recipe: { kind: 'command', command: text(args, 'command') } }),
-      registry: () => ({
-        op: 'save', recipe: { kind: 'registry', registry: text(args, 'registry'), image: text(args, 'image'),
-          ...(dockerfile === undefined ? {} : { dockerfile }), ...(context === undefined ? {} : { context }) },
-      }),
-    };
-    const recipe = recipes[how];
-    if (!recipe) throw new Error(`how must be one of found, ${Object.keys(recipes).join(', ')}`);
-    return settings['release.recipe'](recipe());
-  };
-
   /** Each set-up item, whether it is done, and what the owner said of it (`setup:<id>` in `standing_consents`). */
   const setupItems = async () => {
     const said = new Map((conn.prepare(SETUP_CONSENTS).all() as { key: string; value: string }[]).map((row) => [row.key.slice('setup:'.length), JSON.parse(row.value) as { state?: string; note?: string }]));
     const tests = await settings['pipeline.tests']({ op: 'get' });
-    const release = await settings['release.recipe']({ op: 'get' });
+    const { deployment } = await settings['integrations.bindings']({ op: 'get' });
     const done: Record<SetupId, boolean> = {
       check: tests.command !== null,
-      release: release.recipe.kind !== 'none',
+      release: !('mode' in deployment.target && deployment.target.mode === 'none'),
       rules: (await settings['roadmap.rules']({ op: 'get' })).content.trim() !== '',
       knowledge: loadPacks(places.knowledgeDir).packs.length > 0,
     };
-    /** What the repository suggests for the check, and where the release recipe came from and what is wrong with it: advice, never acted on. */
+    /** What the repository suggests for the check, and where the deployment target came from and what is wrong with it: advice, never acted on. */
     const advice: Partial<Record<SetupId, object>> = {
       check: { detected: tests.detectedCommand ?? null },
-      release: { source: release.source ?? null, problem: release.problem ?? null },
+      release: { source: deployment.source, problem: deployment.problem },
     };
     return (Object.keys(SETUP_ITEMS) as SetupId[]).map((id) => ({ id, title: SETUP_ITEMS[id], done: done[id], state: said.get(id)?.state ?? null, note: said.get(id)?.note ?? null, ...advice[id] }));
   };
   const fixes: Record<SetupId, (value: string) => Promise<unknown>> = {
     check: (command) => settings['pipeline.tests']({ op: 'set', command }),
     rules: (content) => settings['roadmap.rules']({ op: 'set', content }),
-    release: (command) => settings['release.recipe']({ op: 'save', recipe: command === 'tag' ? { kind: 'tag' } : { kind: 'command', command } }),
+    release: (command) => settings['integrations.bindings']({
+      op: 'save', binding: { area: 'deployment', integrationKey: 'relay', ...(command === 'tag' ? { mode: 'tag' } : { mode: 'command', command }) },
+    }),
     knowledge: () => Promise.reject(new Error('Add a knowledge pack with knowledge save_pack')),
   };
   const projectSetup: ToolHandler = async (args) => {
@@ -332,7 +311,6 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     slice: { move: sliceMove },
     tests_run: testsRun,
     project: { house_rules: houseRules, setup: projectSetup },
-    recipe: { release: releaseRecipeSave },
     chat: {
       ...chatActs(conn, chats, workers),
       dismiss_need: async (args) => {

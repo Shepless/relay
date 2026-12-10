@@ -197,7 +197,7 @@ test('settling a model dispatch records real time, cache and cost on step_dispat
   const slot = { runner: 'claude', model: 'opus' } as const;
   const wf = workflow('research', {}, { investigate: { models: [slot] } });
   const live = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: clock.now, recipe: () => Promise.resolve({ kind: 'none' }),
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: clock.now, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: new Worktrees(conn, { repoDir: dir, mainBranch: 'main', worktreeRoot: join(dir, 'wt') }, clock.now),
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [wf], catalog: [{ ...slot, available: true }] }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
@@ -290,7 +290,7 @@ test('docs workflow skips full check on docs-only changes in command check and m
   conn.prepare("UPDATE project_settings SET check_command = 'exit 1' WHERE id = 1").run();
   const worktrees = new Worktrees(conn, { repoDir, mainBranch: 'main', worktreeRoot }, () => 100);
   const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 100, recipe: () => Promise.resolve({ kind: 'none' }),
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 100, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees, tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: null, quota: null, agents: null, config: null }),
     spawn: () => { throw new Error('no runner needed'); },

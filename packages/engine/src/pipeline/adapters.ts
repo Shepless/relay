@@ -1,8 +1,8 @@
 // The live adapters the pipeline runs on: a model step (`agent`, `review`, `repair`) routed over its own slots and run in one ACP session in the slice's
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
-// recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's recipe). The engine
+// recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-updater`, over `host.release.job`.
-import type { DeploymentTarget, RpcOutput, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
+import type { DeploymentTarget, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -16,7 +16,7 @@ import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../knowledge/deliver';
 import { ensureVersionFree, nextReleaseVersion } from '../release/version';
-import { deploymentFromRecipe, handlerFor, parsePinnedDeployment } from '../integrations/registry';
+import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishRequest } from '../release/publish';
 import type { ReleaseAdapters } from '../release/runner';
 import { ReleaseStore } from '../release/store';
@@ -36,8 +36,6 @@ import { RuntimeStore, type SliceRuntime } from './runtime';
 import { checkRepairScope, pathsIn } from './scope-guard';
 import { buildSliceTask } from './slice-prompt';
 
-type Recipe = RpcOutput<'release.recipe'>['recipe'];
-
 export interface LiveDeps {
   readonly conn: SqlConnection;
   readonly blobs: BlobStore;
@@ -46,8 +44,8 @@ export interface LiveDeps {
   readonly tools: RelayMcp;
   /** The host's latest pushes: the workflows' catalog, the subscriptions and the agents. */
   readonly snapshots: () => Snapshots;
-  /** The project's release recipe, as `release.recipe` reads it. */
-  readonly recipe: () => Promise<Recipe>;
+  /** What the project's `deployment` Area publishes through, as `integrations.bindings` reads it. */
+  readonly deployment: () => Promise<DeploymentTarget>;
   readonly now: () => number;
   /** The project's `records/` folder: the attached records a step's prompt names are resolved under it; without it, none are named. */
   readonly recordsDir?: string;
@@ -713,12 +711,12 @@ async function finishBuild(deps: LiveDeps, build: Worktree, context: StepContext
   return ruling.kind === 'warn' && committed.outcome === 'succeeded' ? { ...committed, scopeWarning: ruling.unrelated } : committed;
 }
 
-/** The release steps: notes from the milestone, the project check on the repository, the publish through the recipe. */
+/** The release steps: notes from the milestone, the project check on the repository, the publish through the deployment target. */
 function releaseAdapters(deps: LiveDeps): ReleaseAdapters {
   const { conn, worktrees } = deps;
   return {
     notes: async ({ releaseId, signal }) => {
-      await pinRecipe(deps, releaseId);
+      await pinDeployment(deps, releaseId);
       return releaseNotes(conn, worktrees.project.repoDir, releaseId, signal);
     },
     async check({ signal, heartbeat }) {
@@ -732,7 +730,7 @@ function releaseAdapters(deps: LiveDeps): ReleaseAdapters {
 const RELEASE_OF_KEY = 'SELECT id, version, commit_id AS commitId FROM releases WHERE idempotency_key = ?';
 
 /**
- * Publishes the release through the recipe it pinned: its version checked free once more (`ensureVersionFree`) and its
+ * Publishes the release through the target it pinned: its version checked free once more (`ensureVersionFree`) and its
  * commit pinned (the main branch's head, the first time), each kept on the release before anything is published, so a
  * resume publishes the same version from the same commit. Each phase it enters is recorded (`publishPhase`) and cleared
  * once the publish succeeds.
@@ -742,7 +740,7 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
   const row = conn.prepare(RELEASE_OF_KEY).get(request.idempotencyKey) as { id: string; version: string | null; commitId: string | null } | undefined;
   if (!row) throw new Error(`No release ${request.idempotencyKey}`);
   const store = new ReleaseStore(conn);
-  await pinRecipe(deps, row.id);
+  await pinDeployment(deps, row.id);
   const target = pinnedDeployment(conn, request.idempotencyKey);
   const version = await ensureVersionFree(conn, worktrees.project.repoDir, request.version, { releaseId: row.id, idempotencyKey: request.idempotencyKey }, request.signal);
   const handler = handlerFor(target);
@@ -755,13 +753,13 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
 }
 
 /**
- * Resolves the project's recipe once, when the release is prepared (before its gate), and keeps it as the release's
- * `target`: the publish runs that recipe, whatever the repository holds by then.
+ * Resolves the project's deployment target once, when the release is prepared (before its gate), and keeps it as the
+ * release's `target`: the publish runs through that target, whatever the binding or repository holds by then.
  */
-async function pinRecipe(deps: LiveDeps, releaseId: string): Promise<void> {
+async function pinDeployment(deps: LiveDeps, releaseId: string): Promise<void> {
   const row = deps.conn.prepare('SELECT target FROM releases WHERE id = ?').get(releaseId) as { target: string } | undefined;
   if (!row || row.target.startsWith('{')) return;
-  deps.conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(deploymentFromRecipe(await deps.recipe())), releaseId);
+  deps.conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(await deps.deployment()), releaseId);
 }
 
 /** The target a release pinned (a historical recipe pin reads the same); one that never pinned any publishes nothing beyond its version. */

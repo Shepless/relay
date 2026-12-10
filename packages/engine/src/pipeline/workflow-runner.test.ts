@@ -33,7 +33,7 @@ function liveSteps(
     { server?: ToolServer; blobs?: BlobStore; agents?: { name: string; role: string; instructions: string; tools: never[]; custom: boolean }[]; onPrompt?: (cwd: string, prompt: string) => void },
 ) {
   return liveAdapters({
-    conn, blobs, worktrees, now: clock.now, recipe: () => Promise.resolve({ kind: 'none' }),
+    conn, blobs, worktrees, now: clock.now, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     spawn: (_command, _args, cwd) => mockRunner(7, {
       notification: () => undefined,

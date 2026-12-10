@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcOutput, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type DeploymentTarget, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -68,7 +68,7 @@ function project(slices: Partial<Record<Name, string>>, dependsOn: [Name, Name][
   return dir;
 }
 
-type Recipe = RpcOutput<'release.recipe'>['recipe'];
+const NO_DEPLOYMENT: DeploymentTarget = { integrationKey: 'relay', mode: 'none' };
 
 /** A build step that writes `feature.txt` (uncommitted, as an agent leaves it) in the run's build worktree. */
 const writer = (worktrees: Worktrees): StepAdapter => ({
@@ -132,10 +132,10 @@ function hanging(conn: ReturnType<typeof openProjectDatabase>, events: string[])
 }
 
 /**
- * Over `dir/repo` (a git repository on `main`, made the first time), the live adapters with `recipe`; builds write a
+ * Over `dir/repo` (a git repository on `main`, made the first time), the live adapters with `deployment`; builds write a
  * file, or, given `events`, run on a `hanging` runner, the worktrees' removal said in `events` too.
  */
-function live(conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, dir: string, recipe: Recipe, snapshots: CoordinatorOptions['snapshots'], events?: string[]) {
+function live(conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, dir: string, deployment: DeploymentTarget, snapshots: CoordinatorOptions['snapshots'], events?: string[]) {
   const repo = join(dir, 'repo');
   mkdirSync(repo, { recursive: true });
   if (read(repo, '.git/HEAD') === null) {
@@ -147,7 +147,7 @@ function live(conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, di
   const server = new ToolServer({ verdict: verdictTool(conn) });
   const heard: unknown[] = [];
   const adapters = liveAdapters({
-    conn, blobs, worktrees, snapshots, now: Date.now, recipe: () => Promise.resolve(recipe),
+    conn, blobs, worktrees, snapshots, now: Date.now, deployment: () => Promise.resolve(deployment),
     spawn: events ? hanging(conn, events) : reviewer(server, 'approve', heard), tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
   });
   if (!events) return { worktrees, repo, heard, ...adapters, steps: { ...adapters.steps, agent: writer(worktrees) } };
@@ -158,17 +158,17 @@ function live(conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, di
 
 /**
  * The engine as `main.ts` assembles it over `dir`, its steps answering from `script` and its releases publishing in
- * memory (or, given `recipe`, on the live adapters): an `EngineSession` given the coordinator's procedures, its
+ * memory (or, given `deployment`, on the live adapters): an `EngineSession` given the coordinator's procedures, its
  * snapshots, carry-ons and drain.
  */
-async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0] = {}, recipe?: Recipe, events?: string[]) {
+async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0] = {}, deployment?: DeploymentTarget, events?: string[]) {
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
   const blobs = new BlobStore(join(dir, 'blobs'));
   const { adapters, calls } = scriptedAdapters(script);
   const published: string[] = [];
   const snapshots = (): EngineSession['snapshots'] => session.snapshots;
   const worktrees = new Worktrees(conn, { repoDir: dir, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
-  const wired = recipe ? live(conn, blobs, dir, recipe, snapshots, events) : {
+  const wired = deployment ? live(conn, blobs, dir, deployment, snapshots, events) : {
     worktrees, steps: adapters, repo: dir, heard: [] as unknown[], settled: () => Promise.resolve(),
     mergeQueue: new MergeQueue({ conn, worktrees, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) }),
     release: {
@@ -558,7 +558,7 @@ describe('Work mutations run live through relay-engine', () => {
 
 describe('liveAdapters', () => {
   test('a bugfix slice is built in its worktree, its check recorded in check_runs, approved by a reviewer on another family, and landed on main', async () => {
-    const e = await engine(project({ s1: 'bugfix' }), {}, { kind: 'none' });
+    const e = await engine(project({ s1: 'bugfix' }), {}, NO_DEPLOYMENT);
     e.conn.prepare("UPDATE project_settings SET check_command = 'test -f feature.txt' WHERE id = 1").run();
     await e.connect();
 
@@ -578,7 +578,7 @@ describe('liveAdapters', () => {
 
   test('put back and drain end a live step\'s runner before its worktree is removed or the database closed', async () => {
     const events: string[] = [];
-    const e = await engine(project({ s1: 'bugfix', s2: 'bugfix' }), {}, { kind: 'none' }, events);
+    const e = await engine(project({ s1: 'bugfix', s2: 'bugfix' }), {}, NO_DEPLOYMENT, events);
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => events.at(-1) === 'prompted', true);
@@ -599,7 +599,7 @@ describe('liveAdapters', () => {
     // The recipe the release pinned when it was prepared is the one published, not whatever is saved now.
     conn.prepare("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('r1', ?, 'k', 'R', ?, 'pending', 1, 1)")
       .run(M1, JSON.stringify(recipe));
-    const { release } = live(conn, new BlobStore(join(dir, 'blobs')), dir, { kind: 'none' },
+    const { release } = live(conn, new BlobStore(join(dir, 'blobs')), dir, NO_DEPLOYMENT,
       () => ({ workflows: null, agents: null, quota: null, config: null }));
     await expect(release.publish.publish({ idempotencyKey: 'k', version: '1.0.0', notes: '', signal: new AbortController().signal }))
       .rejects.toThrow(/built by relay-updater/);

@@ -121,9 +121,10 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
   expect(await call(tools, 'project', { action: 'house_rules', scope: 'app', note: 'Be kind' })).toEqual({ scope: 'app', content: '- Be kind\n' });
   expect(calls.map((each) => (each as { input: { op: string } }).input.op)).toEqual(['get', 'set']);
 
-  // The release recipe, and the set-up items derived from it, the check, the rules and the knowledge folder.
-  expect(await call(tools, 'recipe', { action: 'release', how: 'command', command: 'npm publish' })).toEqual({ recipe: { kind: 'command', command: 'npm publish' }, source: 'saved', problem: null });
-  expect(await call(tools, 'recipe', { action: 'release', how: 'found' })).toEqual({ recipe: { kind: 'command', command: 'npm publish' }, source: 'saved', problem: null });
+  // The set-up items: the release item fixed through the deployment binding, the check, the rules and the knowledge folder.
+  await call(tools, 'project', { action: 'setup', setup: 'fix', setupItemId: 'release', value: 'npm publish' });
+  expect(row(conn, "SELECT integration_key AS key, config_json AS config FROM project_integrations WHERE area = 'deployment'"))
+    .toEqual({ key: 'relay', config: '{"mode":"command","command":"npm publish"}' });
   await call(tools, 'project', { action: 'setup', setup: 'not_now', setupItemId: 'knowledge' });
   await call(tools, 'project', { action: 'setup', setup: 'note', setupItemId: 'knowledge', value: 'After M2' });
   const setup = await call(tools, 'project', { action: 'setup', setup: 'fix', setupItemId: 'check', value: 'true' }) as { items: unknown[] };

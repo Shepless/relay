@@ -51,7 +51,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(108);
+  expect(names.length).toBeLessThanOrEqual(107);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -551,7 +551,7 @@ test('the engine sends notify events to the server, a browser says which chat it
   expect(LEAD_PARITY_EXCEPTIONS.map((exception) => exception.rpc)).toEqual(expect.arrayContaining(['chat.compact', 'chat.retry', 'chat.edit']));
 });
 
-test('releases are listed and viewed live, recipes are typed by kind, house rules and project snapshots round-trip, and Lead reaches them', () => {
+test('releases are listed and viewed live, deployment targets bind through integrations, house rules and project snapshots round-trip, and Lead reaches them', () => {
   const MILESTONE = '44444444-5555-4666-8777-888888888888';
   const release = {
     releaseId: 'rel-1', milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Screens', version: null, state: 'awaiting_gate', notes: '',
@@ -570,19 +570,14 @@ test('releases are listed and viewed live, recipes are typed by kind, house rule
   const projects = { projects: [{ projectId: 'p1', path: '/w/p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] };
   expect(viewPatch.parse({ ...patch, view: { name: 'projects', value: projects } }).view.value).toEqual(projects);
 
-  const recipe = RPC_CATALOG['release.recipe'];
-  for (const r of [{ kind: 'none' }, { kind: 'tag' }, { kind: 'command', command: 'npm publish' }, { kind: 'registry', registry: 'ghcr.io', image: 'relay', dockerfile: 'Dockerfile' }]) {
-    expect(recipe.input.parse({ op: 'save', recipe: r }), r.kind).toEqual({ op: 'save', recipe: r });
-    expect(recipe.output.parse({ recipe: r }), r.kind).toEqual({ recipe: r });
-  }
-  expect(recipe.input.safeParse({ op: 'save', recipe: { kind: 'registry', registry: 'ghcr.io' } })).toMatchObject({ ok: false, issues: [{ path: '$.recipe.image' }] });
-  expect(recipe.input.safeParse({ op: 'save', recipe: { kind: 'command', command: '' } })).toMatchObject({ ok: false, issues: [{ path: '$.recipe.command' }] });
-  expect(recipe.output.safeParse({ recipe: 'tag' })).toMatchObject({ ok: false });
-  const withContext = { kind: 'registry', registry: 'ghcr.io', image: 'relay', dockerfile: 'docker/Dockerfile', context: 'docker' };
-  expect(recipe.input.parse({ op: 'save', recipe: withContext })).toEqual({ op: 'save', recipe: withContext });
-  expect(recipe.input.safeParse({ op: 'save', recipe: { ...withContext, context: '' } })).toMatchObject({ ok: false, issues: [{ path: '$.recipe.context' }] });
-  expect(validateToolArgs('recipe', { action: 'release', how: 'registry', registry: 'ghcr.io', image: 'relay', context: 'docker' })).toBeNull();
-  expect(validateToolArgs('recipe', { action: 'release', how: 'registry', context: 7 })).not.toBeNull();
+  const bindings = RPC_CATALOG['integrations.bindings'].input;
+  const relay = [{ mode: 'none' }, { mode: 'tag' }, { mode: 'command', command: 'npm publish' }].map((target) => ({ area: 'deployment', integrationKey: 'relay', ...target }));
+  const withContext = { area: 'deployment', integrationKey: 'local-docker', registry: 'ghcr.io', image: 'relay', dockerfile: 'docker/Dockerfile', context: 'docker' };
+  for (const binding of [...relay, withContext]) expect(bindings.parse({ op: 'save', binding })).toEqual({ op: 'save', binding });
+  expect(bindings.safeParse({ op: 'save', binding: { ...withContext, context: '' } })).toMatchObject({ ok: false, issues: [{ path: '$.binding.context' }] });
+  expect(validateToolArgs('integration', { action: 'bind', area: 'deployment', integrationKey: 'local-docker', registry: 'ghcr.io', image: 'relay', context: 'docker' })).toBeNull();
+  expect(validateToolArgs('integration', { action: 'bind', area: 'deployment', integrationKey: 'local-docker', context: 7 })).not.toBeNull();
+  expect(validateToolArgs('recipe', { action: 'release', how: 'tag' })).not.toBeNull();
 
   const decide = RPC_CATALOG['release.decide'].input;
   for (const decision of ['go', 'notYet', 'dismiss']) expect(decide.parse({ milestoneId: MILESTONE, decision }), decision).toEqual({ milestoneId: MILESTONE, decision });

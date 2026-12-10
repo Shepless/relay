@@ -2,12 +2,16 @@
 // the owner has saved no recipe (`release_target IS NULL`). Once one is saved, including `{ kind: 'none' }`, nothing
 // here runs. Precedence, first match wins: `.relay/release.json` -> `package.json` `relay.registry` -> `RELAY_REGISTRY`
 // with a standard `Dockerfile` -> a release script or Makefile target -> semver git tags -> none.
-import { RPC_CATALOG, type RpcOutput } from '@relay-v3/contract';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, normalize, sep } from 'node:path';
 import { runGit } from '../git/git';
 
-type Recipe = RpcOutput<'release.recipe'>['recipe'];
+/** How a repository says it is released, in the `{ kind, ... }` form `.relay/release.json` and pre-M49 releases keep. */
+export type Recipe =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'tag' }
+  | { readonly kind: 'command'; readonly command: string }
+  | { readonly kind: 'registry'; readonly registry: string; readonly image: string; readonly dockerfile?: string; readonly context?: string };
 type RegistryRecipe = Extract<Recipe, { kind: 'registry' }>;
 
 /** A registry `host[:port]`: an optional `http(s)://` and trailing slashes are dropped. */
@@ -73,19 +77,16 @@ function registryFrom(raw: unknown, fallbackRegistry: string | undefined): Regis
   }
 }
 
-const recipeSchema = RPC_CATALOG['release.recipe'].output;
-
 /** `.relay/release.json`: a whole recipe (`{ kind, ... }`) or a registry config (`{ registry?, image, dockerfile?, context? }`). */
 function releaseJson(repoDir: string, fallbackRegistry: string | undefined): Recipe | undefined {
   const raw = readJson(join(repoDir, '.relay', 'release.json'));
   if (!raw || typeof raw !== 'object') return undefined;
   const obj = raw as Record<string, unknown>;
-  if (!('kind' in obj) || obj['kind'] === 'registry') return registryFrom(obj, fallbackRegistry);
-  try {
-    return recipeSchema.parse({ recipe: obj }).recipe;
-  } catch {
-    return undefined;
-  }
+  const { kind } = obj;
+  if (kind === undefined || kind === 'registry') return registryFrom(obj, fallbackRegistry);
+  if (kind === 'none' || kind === 'tag') return { kind };
+  const command = text(obj['command']);
+  return kind === 'command' && command !== undefined ? { kind, command } : undefined;
 }
 
 /** The image a repository with only a Dockerfile is pushed as: its package name (else folder name), under `RELAY_REGISTRY_NAMESPACE` when set. */

@@ -5,7 +5,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { RPC_CATALOG } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
 import { attachReadOnly, readJson, tablesOf } from './source';
 
@@ -204,9 +203,13 @@ function readStore(store: string): V2Store {
   }
 }
 
-/** A saved v2 release recipe, checked against v3's contract, as `project_settings.release_target` keeps it. */
+/** v2's release recipe kinds, each read by the engine's `release_target` fallback (`ProjectIntegrationsStore`). */
+const RECIPE_KINDS: readonly unknown[] = ['none', 'tag', 'command', 'registry'];
+
+/** A saved v2 release recipe, as `project_settings.release_target` keeps it; one of no known kind is refused. */
 function releaseRecipe(json: string): string {
-  const { recipe } = RPC_CATALOG['release.recipe'].output.parse({ recipe: (JSON.parse(json) as { recipe: unknown }).recipe });
+  const { recipe } = JSON.parse(json) as { recipe?: { kind?: unknown } | null };
+  if (typeof recipe !== 'object' || recipe === null || !RECIPE_KINDS.includes(recipe.kind)) throw new Error(`v2's release recipe is not one Relay can read: ${json}`);
   return JSON.stringify(recipe);
 }
 

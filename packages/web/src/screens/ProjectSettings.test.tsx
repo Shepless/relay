@@ -10,6 +10,7 @@ import { TooltipProvider } from '../ui/tooltip';
 import { ProjectSettings } from './ProjectSettings';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
 
 type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly projectId?: string; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string; readonly projectId?: string } };
 
@@ -69,9 +70,36 @@ afterEach(() => {
   removed = 0;
 });
 
+const TAG = { integrationKey: 'relay', mode: 'tag' } as const;
+/** What `integrations.bindings` answers: `target` for the deployment Area, every other Area its default. */
+const bindings = (target: object, source = 'saved', problem: string | null = null) => ({
+  work: { integrationKey: 'relay', connectionId: null, source: 'default' },
+  deployment: { target, source, problem },
+  preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
+  events: { integrationKey: 'relay', connectionId: null, source: 'default' },
+});
+const connection = (id: string, label: string, status = 'connected') => ({
+  id, integrationKey: 'docker-registry', label, config: { registry: 'docker.io', username: 'me' }, hasSecret: true, secretHint: '••••a1b2',
+  status, lastTestedAt: null, lastError: null, createdAt: 0, updatedAt: 0,
+});
+const PREVIEW = { state: 'stopped', url: 'http://10.99.0.10:4173', pinned: false, services: [], adapter: 'web-compose', target: null, targets: [], recipe: 'docker compose up' };
+const deployWith = () => document.querySelector<HTMLElement>('[role="combobox"][aria-labelledby="deploy-with"]') as HTMLElement;
+const options = () => Array.from(document.querySelectorAll('[role="option"]'));
+/** Opens Deploy with and picks the entry whose text starts with `text`. */
+const pick = (text: string) => {
+  act(() => void deployWith().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  act(() => (options().find((option) => option.textContent?.startsWith(text)) as HTMLElement).click());
+};
+const openIntegrations = async (target: object, source = 'saved', problem: string | null = null) => {
+  const screen = renderSettings();
+  click('Integrations');
+  await screen.answer('integrations.bindings', bindings(target, source, problem));
+  return screen;
+};
+
 test('General saves house rules and the check command only once changed, says a refused save, and the tabs swap their panels', async () => {
   const screen = renderSettings();
-  expect(radios('Settings section')).toEqual(['General*', 'Recipes', 'Backups & Engine']);
+  expect(radios('Settings section')).toEqual(['General*', 'Integrations', 'Backups & Engine']);
   await screen.answer('roadmap.rules', { content: 'Be kind' });
   await screen.answer('pipeline.tests', { command: 'npm test', standing: 'failing' });
   expect(region('Checks')?.querySelector('[data-slot="badge"]')?.textContent).toBe('Failing');
@@ -91,67 +119,11 @@ test('General saves house rules and the check command only once changed, says a 
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'npm run check' }]);
   expect(screen.projects()).toEqual(new Set(['p1']));
 
-  click('Recipes');
-  expect([region('House rules'), region('Releases'), region('Preview')].map(Boolean)).toEqual([false, true, true]);
+  click('Integrations');
+  await screen.answer('integrations.bindings', bindings(TAG));
+  expect([region('House rules'), region('Deployment'), region('Preview'), region('Work'), region('Events')].map(Boolean)).toEqual([false, true, true, true, true]);
   click('Backups & Engine');
-  expect([region('Releases'), region('Backups'), region('Engine')].map(Boolean)).toEqual([false, true, true]);
-});
-
-test('Recipes saves a typed release recipe, each release switch at once, and the preview recipe; pull requests stay off with their reason', async () => {
-  const screen = renderSettings();
-  click('Recipes');
-  await screen.answer('release.recipe', { recipe: { kind: 'tag' } });
-  await screen.answer('release.settings', { settings: { byItself: false, pullRequests: false } });
-  await screen.answer('release.pullRequests', { canOpen: false, reason: 'No GitHub remote', open: [] });
-  expect(radios('Releases by')).toEqual(['None', 'Tag*', 'Command', 'Registry']);
-
-  click('Registry');
-  type('Registry', 'ghcr.io');
-  const save = button('Save', region('Releases') as HTMLElement);
-  expect(save.disabled).toBe(true); // an image is still missing
-  type('Image', 'owner/app');
-  act(() => save.click());
-  await screen.answer('release.recipe', { recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app' } });
-  expect(screen.calls('release.recipe')).toEqual([{ op: 'get' }, { op: 'save', recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app' } }]);
-  expect(save.disabled).toBe(true);
-
-  const pulls = button('Merge through pull requests');
-  expect(pulls.disabled).toBe(true);
-  expect(document.getElementById(pulls.getAttribute('aria-describedby') ?? '')?.textContent).toBe('No GitHub remote');
-  click('Release when a milestone finishes');
-  await screen.answer('release.settings', { settings: { byItself: true, pullRequests: false } });
-  expect(button('Release when a milestone finishes').getAttribute('aria-checked')).toBe('true');
-  expect(screen.calls('release.settings')).toEqual([{ op: 'get' }, { op: 'set', changes: { byItself: true } }]);
-
-  type('Run recipe', 'docker compose up');
-  click('Restart preview on save');
-  click('Save', region('Preview') as HTMLElement);
-  expect(screen.calls('preview.saveRecipe')).toEqual([{ recipe: 'docker compose up', startNew: true }]);
-});
-
-test('Recipes shows a registry recipe’s saved build context, saves an edited one trimmed, and drops it when cleared', async () => {
-  const screen = renderSettings();
-  click('Recipes');
-  await screen.answer('release.recipe', { recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app', context: 'docker' } });
-  expect([field('Build context').value, field('Build context').getAttribute('placeholder')]).toEqual(['docker', '.']);
-  const save = button('Save', region('Releases') as HTMLElement);
-  expect(save.disabled).toBe(true); // nothing changed yet
-
-  type('Build context', '  relay-v3 ');
-  expect(save.disabled).toBe(false);
-  act(() => save.click());
-  await screen.answer('release.recipe', { recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app', context: 'relay-v3' } });
-  expect(save.disabled).toBe(true);
-
-  type('Build context', ' ');
-  act(() => save.click());
-  await screen.answer('release.recipe', { recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app' } });
-  expect(screen.calls('release.recipe')).toEqual([
-    { op: 'get' },
-    { op: 'save', recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app', context: 'relay-v3' } },
-    { op: 'save', recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app' } },
-  ]);
-  expect(field('Build context').value).toBe('');
+  expect([region('Deployment'), region('Backups'), region('Engine')].map(Boolean)).toEqual([false, true, true]);
 });
 
 test('Checks accepts the detected command in one click, then runs the saved check inline', async () => {
@@ -174,32 +146,106 @@ test('Checks accepts the detected command in one click, then runs the saved chec
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'pnpm run check' }, { op: 'run' }]);
 });
 
-test('Releases badges a detected recipe and saves it as it stands', async () => {
-  const screen = renderSettings();
-  click('Recipes');
-  const detected = { kind: 'command', command: 'make release' } as const;
-  await screen.answer('release.recipe', { recipe: detected, source: 'detected', problem: null });
-  const releases = region('Releases') as HTMLElement;
-  expect(releases.querySelector('[data-slot="badge"]')?.textContent).toBe('Auto-detected');
-  const save = button('Save', releases);
-  expect(save.disabled).toBe(false);
+test('Integrations offers every deployment from the catalog and the connections in one Select, saves a connection binding, each release switch at once and the preview recipe', async () => {
+  const screen = await openIntegrations(TAG);
+  await screen.answer('release.settings', { settings: { byItself: false, pullRequests: false } });
+  await screen.answer('release.pullRequests', { canOpen: false, reason: 'No GitHub remote', open: [] });
+  await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me'), connection('ghcr', 'GHCR · ci', 'error')] });
+  expect(deployWith().textContent).toBe('Relay · Git Tag');
+  act(() => void deployWith().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  expect(Array.from(document.querySelectorAll('[data-slot="select-label"]')).map((label) => label.textContent)).toEqual(['Built-in', 'Connected']);
+  expect(options().map((option) => option.textContent)).toEqual([
+    'None', 'Relay · Git Tag', 'Relay · Shell Command', 'Local Docker · Local OCI Registry', 'Docker Hub · medocker.io', 'GHCR · cidocker.ioError', 'Manage connections →',
+  ]);
+  act(() => (options().find((option) => option.textContent?.startsWith('Docker Hub')) as HTMLElement).click());
+
+  const deployment = region('Deployment') as HTMLElement;
+  const save = button('Save', deployment);
+  expect(save.disabled).toBe(true); // an image is still missing
+  type('Image', ' me/app ');
+  expect(deployment.textContent).toContain('Pushes docker.io/me/app:<version> and :latest.');
   act(() => save.click());
-  await screen.answer('release.recipe', { recipe: detected, source: 'saved', problem: null });
-  expect([releases.querySelector('[data-slot="badge"]'), save.disabled]).toEqual([null, true]);
+  const saved = { integrationKey: 'docker-registry', connectionId: 'hub', registry: 'docker.io', image: 'me/app' };
+  await screen.answer('integrations.bindings', bindings(saved));
+  expect(screen.calls('integrations.bindings')).toEqual([{ op: 'get' }, { op: 'save', binding: { area: 'deployment', ...saved } }]);
+  expect(save.disabled).toBe(true);
+
+  const pulls = button('Merge through pull requests');
+  expect(pulls.disabled).toBe(true);
+  expect(document.getElementById(pulls.getAttribute('aria-describedby') ?? '')?.textContent).toBe('No GitHub remote');
+  click('Release when a milestone finishes');
+  await screen.answer('release.settings', { settings: { byItself: true, pullRequests: false } });
+  expect(screen.calls('release.settings')).toEqual([{ op: 'get' }, { op: 'set', changes: { byItself: true } }]);
+
+  // Work, Events and Preview name their one integration, honestly badged Built-in.
+  for (const area of ['Work', 'Events', 'Preview']) expect(region(area)?.querySelector('[data-slot="badge"]')?.textContent, area).toBe('Built-in');
+  expect(document.body.textContent).not.toContain('Always active');
+  expect([region('Work'), region('Events'), region('Preview')].map((panel) => panel?.querySelector('[aria-label$="built-in"]')?.getAttribute('aria-label')))
+    .toEqual(['Work provider: Relay Roadmap, built-in', 'Events provider: Relay Internal Events, built-in', 'Preview provider: Local Docker Compose, built-in']);
+
+  await screen.show('preview', PREVIEW);
+  expect(field('Run recipe').value).toBe('docker compose up'); // the saved recipe, read live
+  expect(button('Save', region('Preview') as HTMLElement).disabled).toBe(true);
+  type('Run recipe', 'npm run dev');
+  click('Restart preview on save');
+  click('Save', region('Preview') as HTMLElement);
+  expect(screen.calls('preview.saveRecipe')).toEqual([{ recipe: 'npm run dev', startNew: true }]);
 });
 
-test('Releases says what is wrong with a recipe and keeps Save off until an edit fixes it', async () => {
-  const screen = renderSettings();
-  click('Recipes');
-  const broken = { kind: 'registry', registry: 'ghcr.io', image: 'owner/app', dockerfile: 'Gone' } as const;
-  await screen.answer('release.recipe', { recipe: broken, source: 'saved', problem: 'The repository has no file Gone' });
-  const releases = region('Releases') as HTMLElement;
-  const save = button('Save', releases);
-  expect(releases.querySelector('[role="alert"]')?.textContent).toBe('The repository has no file Gone');
-  expect(releases.textContent).toContain('Save is off until the recipe is edited to fix this.');
+test('Deployment keeps typed build paths across providers, saves a local registry binding trimmed without blank paths, and resets to detected', async () => {
+  const screen = await openIntegrations({ integrationKey: 'local-docker', registry: '10.99.0.1:5000', image: 'owner/app', context: 'docker' });
+  expect([field('Build context').value, field('Build context').getAttribute('placeholder')]).toEqual(['docker', '.']);
+  const save = button('Save', region('Deployment') as HTMLElement);
+  expect(save.disabled).toBe(true); // nothing changed yet
+
+  pick('Relay · Shell Command');
+  expect(field('Build context')).toBeNull();
+  type('Release command', 'make ship');
+  pick('Local Docker');
+  expect(field('Build context').value).toBe('docker'); // switching back keeps what was there
+  type('Build context', ' ');
+  type('Dockerfile', ' deploy/Dockerfile ');
+  act(() => save.click());
+  const local = { integrationKey: 'local-docker', registry: '10.99.0.1:5000', image: 'owner/app', dockerfile: 'deploy/Dockerfile' };
+  await screen.answer('integrations.bindings', bindings(local));
+
+  click('Reset to detected');
+  await screen.answer('integrations.bindings', bindings(TAG, 'detected'));
+  expect(screen.calls('integrations.bindings')).toEqual([{ op: 'get' }, { op: 'save', binding: { area: 'deployment', ...local } }, { op: 'reset', area: 'deployment' }]);
+  expect(() => button('Reset to detected')).toThrow(); // nothing saved to reset
+});
+
+test('Deployment badges a detected target and saves it as it stands', async () => {
+  const screen = await openIntegrations({ integrationKey: 'relay', mode: 'command', command: 'make release' }, 'detected');
+  const deployment = region('Deployment') as HTMLElement;
+  expect(deployment.querySelector('[data-slot="badge"]')?.textContent).toBe('Auto-detected');
+  const save = button('Save', deployment);
+  expect(save.disabled).toBe(false);
+  act(() => save.click());
+  await screen.answer('integrations.bindings', bindings({ integrationKey: 'relay', mode: 'command', command: 'make release' }));
+  expect([deployment.querySelector('[data-slot="badge"]'), save.disabled]).toEqual([null, true]);
+});
+
+test('Deployment says what is wrong with a target and keeps Save off until an edit fixes it', async () => {
+  await openIntegrations({ integrationKey: 'local-docker', registry: 'ghcr.io', image: 'owner/app', dockerfile: 'Gone' }, 'saved', 'The repository has no file Gone');
+  const deployment = region('Deployment') as HTMLElement;
+  const save = button('Save', deployment);
+  expect(deployment.querySelector('[role="alert"]')?.textContent).toBe('The repository has no file Gone');
+  expect(deployment.textContent).toContain('Save is off until the deployment is edited to fix this.');
   expect(save.disabled).toBe(true);
   type('Dockerfile', 'Dockerfile');
-  expect([save.disabled, releases.textContent?.includes('Save is off')]).toEqual([false, false]);
+  expect([save.disabled, deployment.textContent?.includes('Save is off')]).toEqual([false, false]);
+});
+
+test('Deployment warns when its bound connection was removed and asks for another provider', async () => {
+  const screen = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'gone', registry: 'docker.io', image: 'me/app' });
+  await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')] });
+  const deployment = region('Deployment') as HTMLElement;
+  expect(deployment.querySelector('[data-slot="badge"]')?.textContent?.trim()).toBe('Connection removed');
+  expect(deployment.querySelector('[role="alert"]')?.textContent).toContain('was removed, so releases can’t push');
+  expect([deployWith().textContent, deployWith().getAttribute('aria-invalid'), button('Save', deployment).disabled]).toEqual(['Choose a provider…', 'true', true]);
+  pick('Docker Hub');
+  expect([deployWith().getAttribute('aria-invalid'), field('Image').value, button('Save', deployment).disabled]).toEqual(['false', 'me/app', false]);
 });
 
 test('Backups & Engine lists snapshots newest first, takes one, restores one and removes the project only after asking; files are kept unless ticked', async () => {
