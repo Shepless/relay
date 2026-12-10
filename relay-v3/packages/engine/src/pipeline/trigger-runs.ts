@@ -89,8 +89,7 @@ export function runStatusOf(state: string, endedAt: number | null): TriggerRunSt
   return ENDED.has(state) ? state as TriggerRunStatus : null;
 }
 
-function stepStatusOf(latest: DispatchRow | undefined, runOpen: boolean): StepStatus {
-  if (!latest) return 'pending';
+function stepStatusOf(latest: DispatchRow, runOpen: boolean): StepStatus {
   if (latest.endedAt === null) return 'running';
   if (latest.outcome === 'succeeded') return 'succeeded';
   // An interrupted attempt of an open run (the engine drained) runs again on resume.
@@ -119,6 +118,13 @@ function cardsOf(conn: SqlConnection, runs: readonly RunRow[]): Map<string, Play
   }));
 }
 
+/** A step as its latest attempt left it; pending with nothing yet when it has had none. */
+function stepOf(name: string, type: string, latest: DispatchRow | undefined, artifacts: readonly Artifact[], runOpen: boolean): TriggerRunStep {
+  if (!latest) return { name, type, status: 'pending', sessionId: null, artifacts, summary: null, startedAt: null, endedAt: null };
+  const { sessionId, summary, startedAt, endedAt } = latest;
+  return { name, type, status: stepStatusOf(latest, runOpen), sessionId, artifacts, summary, startedAt, endedAt };
+}
+
 /** The run's steps in workflow order, else (no steps in its snapshot) in the order they were first dispatched. */
 function stepsOf(run: RunRow, dispatches: readonly DispatchRow[], card: PlaybookCard | undefined): TriggerRunStep[] {
   const snapshot = JSON.parse(run.pipelineJson) as Partial<Workflow>;
@@ -129,10 +135,7 @@ function stepsOf(run: RunRow, dispatches: readonly DispatchRow[], card: Playbook
   return named.map(({ name, type }) => {
     const latest = dispatches.findLast((each) => each.stepName === name);
     const artifacts = card?.steps.find((each) => each.name === name)?.artifacts ?? keptIn(latest?.summary ?? null);
-    return {
-      name, type, status: stepStatusOf(latest, run.endedAt === null), sessionId: latest?.sessionId ?? null, artifacts,
-      summary: latest?.summary ?? null, startedAt: latest?.startedAt ?? null, endedAt: latest?.endedAt ?? null,
-    };
+    return stepOf(name, type, latest, artifacts, run.endedAt === null);
   });
 }
 
@@ -140,8 +143,9 @@ function stepsOf(run: RunRow, dispatches: readonly DispatchRow[], card: Playbook
  * The first REPORT_PREVIEW_MAX_BYTES of report `path` (relative to `recordsDir`), cut on a character boundary. Nothing for
  * a path outside the records' `reports/`, or a report gone or unreadable: the history reads on without it.
  */
-async function previewOf(recordsDir: string, path: string): Promise<{ reportMarkdown: string | null; reportTruncated: boolean }> {
+async function previewOf(recordsDir: string | undefined, path: string | null): Promise<{ reportMarkdown: string | null; reportTruncated: boolean }> {
   const none = { reportMarkdown: null, reportTruncated: false };
+  if (recordsDir === undefined || path === null) return none;
   const file = resolve(recordsDir, path);
   if (!file.startsWith(resolve(recordsDir, 'reports') + sep)) return none;
   try {
@@ -159,6 +163,14 @@ async function previewOf(recordsDir: string, path: string): Promise<{ reportMark
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`relay-engine: reading report ${path}:`, error);
     return none;
   }
+}
+
+/** The run's error: as its card drew it when it has one, else the summary (or error) of its last failed attempt when it failed. */
+function errorOf(state: TriggerRunStatus, own: readonly DispatchRow[], card: PlaybookCard | undefined): string | null {
+  if (card) return card.error;
+  if (state !== 'failed') return null;
+  const failedLast = own.findLast((each) => each.outcome === 'failed');
+  return failedLast?.summary ?? failedLast?.lastError ?? null;
 }
 
 /** Trigger `triggerId`'s newest `limit` (1–20) runs, newest first; their report previews read only when `recordsDir` is given. */
@@ -181,13 +193,12 @@ export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId,
     const card = cards.get(cardKey(run.runId));
     const steps = stepsOf(run, own, card);
     const state = runStatusOf(run.state, run.endedAt) ?? 'failed';
-    const failedLast = own.findLast((each) => each.outcome === 'failed');
-    const error = card ? card.error : state === 'failed' ? failedLast?.summary ?? failedLast?.lastError ?? null : null;
     const reportPath = steps.flatMap((step) => step.artifacts).findLast((each) => each.type === 'report')?.path ?? null;
-    const preview = recordsDir === undefined || reportPath === null ? { reportMarkdown: null, reportTruncated: false } : await previewOf(recordsDir, reportPath);
+    const { endedAt } = run;
     return {
-      runId: run.runId, state, createdAt: run.createdAt, endedAt: run.endedAt, durationMs: run.endedAt === null ? null : Math.max(0, run.endedAt - run.createdAt),
-      ...costOf(own), unread: run.endedAt !== null && run.endedAt > (trigger.lastReadAt ?? 0), steps, error, reportPath, ...preview,
+      runId: run.runId, state, createdAt: run.createdAt, endedAt, durationMs: endedAt === null ? null : Math.max(0, endedAt - run.createdAt),
+      ...costOf(own), unread: endedAt !== null && endedAt > (trigger.lastReadAt ?? 0), steps, error: errorOf(state, own, card), reportPath,
+      ...await previewOf(recordsDir, reportPath),
     };
   }));
 }
