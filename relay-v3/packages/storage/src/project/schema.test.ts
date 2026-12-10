@@ -13,13 +13,13 @@ const TABLES = [
   ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events'],
   ...['sessions', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
-  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings'],
+  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers'],
 ];
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test('project.db migrates once, idempotently, into 26 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
+test('project.db migrates once, idempotently, into 27 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
   dir = mkdtempSync(join(tmpdir(), 'relay-project-'));
   const path = join(dir, 'project.db');
 
@@ -48,6 +48,7 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
     { version: 16, name: 'archive_milestones_and_chats' },
     { version: 17, name: 'efficiency_telemetry' },
     { version: 18, name: 'open_questions_index' },
+    { version: 19, name: 'workflow_triggers' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -504,6 +505,48 @@ test('018 carries a 017 project over: open cards (settled ones excluded, non-JSO
       SELECT 'w', 'bulk' || i, i + 100, CASE WHEN i % 3 = 0 THEN 'question' ELSE 'assistant_message' END, '{"state":"settled"}', i, i FROM n;
     ANALYZE;`);
   for (const [sql, index] of OPEN_QUESTION_READS) expectIndexedRead(db, sql, index);
+  db.close();
+});
+
+/** What an event and the cron scheduler read (enabled triggers only, spelling the indexes' predicates), and the trigger list (the run link's index is proved by the every-foreign-key-indexed test). */
+const TRIGGER_READS: readonly (readonly [sql: string, index: string])[] = [
+  ["SELECT id FROM workflow_triggers WHERE enabled = 1 AND event_kind = 'baseline_failed' ORDER BY created_at, id", 'workflow_triggers_enabled_event'],
+  ['SELECT id, cron_expr FROM workflow_triggers WHERE enabled = 1 AND cron_expr IS NOT NULL ORDER BY created_at, id', 'workflow_triggers_enabled_cron'],
+  ['SELECT id FROM workflow_triggers ORDER BY created_at, id', 'workflow_triggers_created'],
+];
+
+test('019 carries a 018 project over: a trigger fires on exactly one of event or cron, a deleted run unlinks it, and its reads seek their index', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 18));
+  seedProject(db);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 18);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  const insert = (cols: string, vals: string): void =>
+    db.exec(`INSERT INTO workflow_triggers (id, workflow_slug, objective, ${cols}, created_at, updated_at) VALUES ('t', 'feature', 'Fix it', ${vals}, 1, 1)`);
+  insert('event_kind', "'baseline_failed'");
+  db.exec("DELETE FROM workflow_triggers WHERE id = 't'");
+  insert('cron_expr, cooldown_ms', "'0 * * * *', 60000");
+  db.exec("DELETE FROM workflow_triggers WHERE id = 't'");
+  expect(() => insert('event_kind, cron_expr', "'baseline_failed', '0 * * * *'")).toThrow(/CHECK/);
+  expect(() => insert('cooldown_ms', '0')).toThrow(/CHECK/);
+  expect(() => insert('event_kind', "'webhook'")).toThrow(/CHECK/);
+  expect(() => insert('event_kind, cooldown_ms', "'release_shipped', -1")).toThrow(/CHECK/);
+  expect(() => insert('event_kind, enabled', "'release_shipped', 2")).toThrow(/CHECK/);
+
+  // A trigger keeps living when the run it started is deleted; a run that does not exist is refused.
+  insert('event_kind, last_run_id', "'release_shipped', 'r1'");
+  expect(() => db.exec("UPDATE workflow_triggers SET last_run_id = 'missing' WHERE id = 't'")).toThrow(/FOREIGN KEY/);
+  db.exec("DELETE FROM runs WHERE id = 'r1'");
+  expect(count(db, 'workflow_triggers', "id = 't' AND last_run_id IS NULL")).toBe(1);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+    INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, cron_expr, enabled, last_run_id, created_at, updated_at)
+      SELECT 'bulk' || i, 'feature', 'Go', CASE WHEN i % 2 = 0 THEN 'baseline_failed' END, CASE WHEN i % 2 = 1 THEN '0 * * * *' END,
+        i % 10 = 0, NULL, i, i FROM n;
+    ANALYZE;`);
+  for (const [sql, index] of TRIGGER_READS) expectIndexedRead(db, sql, index);
   db.close();
 });
 
