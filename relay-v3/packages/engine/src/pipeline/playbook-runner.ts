@@ -3,7 +3,8 @@
 // left (at most HANDOFF_MAX_BYTES), each attempt a `step_dispatches` row carrying its deadlines so the watchdog reaps it. Its
 // progress is one notice card (`playbook:<runId>`) in the chat it was started from, written whole in one statement on each
 // change. Everything a restart needs is in `project.db`: a restarted engine resumes each open run at its first step not yet
-// succeeded. Its copy is removed whenever it stops being driven, and only a run Lead started mails Lead its outcome.
+// succeeded. Its copy is removed whenever it stops being driven, and only a run Lead started mails Lead its outcome. A run a
+// trigger started (`runTriggered`) has its card in the project's Lead chat when one is open, and wakes no one.
 import { isId, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -24,7 +25,7 @@ import { toEnd, type StepResult } from './runner';
 import { RuntimeStore } from './runtime';
 
 type StopActor = 'owner' | 'lead' | 'relay';
-type Starter = RpcInput<'pipeline.runWorkflow'>['initiatedBy'];
+type Starter = RpcInput<'pipeline.runWorkflow'>['initiatedBy'] | 'trigger';
 type RunState = 'completed' | 'failed' | 'stopped';
 
 interface PlaybookRunnerOptions {
@@ -104,7 +105,7 @@ interface Handed { readonly step: string; readonly summary: string | null }
 const HANDOFF_MAX_BYTES = 12 * 1024;
 /** At most this much of one step's output is kept on its dispatch. */
 const OUTPUT_MAX_BYTES = 4000;
-const OBJECTIVE_MAX_CHARS = 8000;
+export const OBJECTIVE_MAX_CHARS = 8000;
 /** The card shows at most this much of the objective and of why the run failed. */
 const CARD_TEXT_BYTES = 400;
 const RUNNABLE = new Set<WorkflowStep['step_type']>(['agent', 'review', 'command']);
@@ -113,6 +114,9 @@ const DRAINED = 'The engine stopped while this step ran';
 const CODE_DONE = 'Leave your work in this folder, then end your reply saying what you did.';
 
 const OPEN_CHAT = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND ended_at IS NULL';
+/** The project's primary Lead chat when open and unarchived, else its newest open, unarchived top-level Lead chat. */
+const LEAD_CHAT = `SELECT id FROM sessions WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL
+  AND (is_primary_lead = 1 OR lower(agent_name) = 'lead') ORDER BY is_primary_lead DESC, updated_at DESC LIMIT 1`;
 const ADD_RUN = `INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
   VALUES (?, ?, ?, ?, 'active', ?, ?, 'thinking', ?, ?)`;
 const RUN = `SELECT id AS runId, lead_session_id AS sessionId, objective, pipeline_json AS playbook, ended_at AS endedAt FROM runs
@@ -196,6 +200,28 @@ export class PlaybookRunner {
 
   /** Starts a playbook run of workflow `slug` on `objective`, its card in chat `sessionId`; answers its id at once and runs it in the background. */
   run({ slug, objective, sessionId, initiatedBy }: RpcInput<'pipeline.runWorkflow'>): { runId: RunId } {
+    return this.launch(slug, objective, initiatedBy, () => {
+      if (!this.conn.prepare(OPEN_CHAT).get(sessionId)) throw new Error(`No open chat ${sessionId}`);
+      return sessionId;
+    });
+  }
+
+  /**
+   * Starts a playbook run a trigger fired, its card in the project's Lead chat when one is open (else in no chat).
+   * `onInserted` runs inside the transaction that adds the run, so what it writes commits with the run, and what it
+   * throws leaves neither.
+   */
+  runTriggered({ slug, objective, onInserted }: { slug: string; objective: string; onInserted: (runId: RunId, at: number) => void }): { runId: RunId } {
+    return this.launch(slug, objective, 'trigger', () => (this.conn.prepare(LEAD_CHAT).get() as { id: string } | undefined)?.id ?? null, onInserted);
+  }
+
+  /**
+   * Checks the workflow can run as a playbook now, then adds its run (and its card, in the chat `chatOf` names) in one
+   * transaction with what `onInserted` writes, and drives it. Nothing is written when the check, `chatOf` or `onInserted` throws.
+   */
+  private launch(
+    slug: string, objective: string, initiatedBy: Starter, chatOf: () => string | null, onInserted?: (runId: RunId, at: number) => void,
+  ): { runId: RunId } {
     if (this.closed) throw new Error('The engine is draining: nothing new is started');
     if (objective.length > OBJECTIVE_MAX_CHARS) throw new Error(`objective must be at most ${OBJECTIVE_MAX_CHARS} characters`);
     const snapshots = this.options.snapshots();
@@ -208,8 +234,9 @@ export class PlaybookRunner {
     const playbook: Playbook = { ...workflow, initiatedBy };
     const at = this.now();
     this.conn.transaction(() => {
-      if (!this.conn.prepare(OPEN_CHAT).get(sessionId)) throw new Error(`No open chat ${sessionId}`);
+      const sessionId = chatOf();
       this.conn.prepare(ADD_RUN).run(runId, sessionId, objective, JSON.stringify(playbook), workflow.id, workflow.slug, at, at);
+      onInserted?.(runId, at);
       this.conn.changed('runs', runId);
       this.saveCard(sessionId, this.freshCard({ runId, sessionId, objective, playbook, endedAt: null }), at);
     });

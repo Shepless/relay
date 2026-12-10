@@ -37,6 +37,8 @@ export interface ReleaseRunnerOptions {
   readonly conn: SqlConnection;
   readonly adapters: ReleaseAdapters;
   readonly now?: () => number;
+  /** Told once, right after the transaction that releases a release commits, with the release as released. */
+  readonly onReleased?: (release: ReleaseRow) => void;
 }
 
 /** Where a release stands after one `advance`. `waiting`: at its gate, for the owner's go. */
@@ -100,6 +102,7 @@ export class ReleaseRunner {
     const step = nextStep(workflow, attempts);
     if (!step) {
       this.conn.transaction(() => this.store.release(release, runId, this.now()));
+      this.options.onReleased?.(this.load(releaseId));
       return { status: 'done' };
     }
     if (step.step_type === 'gate') return this.enterGate(release);

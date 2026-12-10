@@ -32,12 +32,13 @@ test('Releases.sync opens one release, in one indexed query, only when the merge
   expect(conn.prepare('SELECT id, idempotency_key AS key, state FROM releases').all()).toEqual([{ id: releaseId, key: 'm1:1', state: 'pending' }]);
 });
 
-test('"Not yet" with a note is kept and announced; a later go forgets it, passes the gate and publishes', async () => {
+test('"Not yet" with a note is kept and announced; a later go forgets it, passes the gate, publishes and is told released once', async () => {
   const conn = milestone('completed');
   const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s2', 'git-tag', 1));
   if (releaseId === null) throw new Error('the milestone should be ready to release');
   const published: string[] = [];
-  const runner = new ReleaseRunner({ conn, now: testClock().now, adapters: {
+  const released: unknown[] = [];
+  const runner = new ReleaseRunner({ conn, now: testClock().now, onReleased: ({ id, state, version }) => released.push({ id, state, version }), adapters: {
     notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
     check: () => Promise.resolve(),
     publish: { publish: ({ idempotencyKey, version }) => (published.push(idempotencyKey), Promise.resolve({ version, commitId: null })) },
@@ -56,7 +57,8 @@ test('"Not yet" with a note is kept and announced; a later go forgets it, passes
   runner.decide('m1', 'go');
   expect(await runner.run(releaseId)).toEqual({ status: 'done' });
   expect(notYet()).toEqual({ state: 'released', notYet: null, note: null });
-  expect(published).toEqual(['m1:1']);
+  expect(await runner.run(releaseId)).toEqual({ status: 'done' });
+  expect([published, released]).toEqual([['m1:1'], [{ id: releaseId, state: 'released', version: 'v1.0.0' }]]);
 });
 
 test('a retried held release gets its failed step\'s full retry budget again before it holds once more', async () => {

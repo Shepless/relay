@@ -4,7 +4,7 @@
 import type { Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { ReleaseRunner, type ReleaseAdapters } from '../release/runner';
-import { ReleaseStore } from '../release/store';
+import { ReleaseStore, type ReleaseRow } from '../release/store';
 
 const OPEN_RELEASES = 'SELECT id, state FROM releases WHERE released_at IS NULL';
 const SETTINGS = "SELECT coalesce(release_target, 'none') AS target, release_by_itself AS byItself FROM project_settings WHERE id = 1";
@@ -17,6 +17,8 @@ interface ReleasesOptions {
   /** The host's workflows, as it last sent them: the release runs on the one of kind `release`. */
   readonly workflows: () => readonly Workflow[] | undefined;
   readonly now: () => number;
+  /** Told once each release is released, right after that commits. */
+  readonly onReleased?: (release: ReleaseRow) => void;
 }
 
 export class Releases {
@@ -26,7 +28,8 @@ export class Releases {
 
   constructor(private readonly options: ReleasesOptions) {
     this.conn = options.conn;
-    this.runner = new ReleaseRunner({ conn: options.conn, adapters: options.adapters, now: options.now });
+    const { conn, adapters, now, onReleased } = options;
+    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}) });
     this.store = new ReleaseStore(options.conn);
   }
 
