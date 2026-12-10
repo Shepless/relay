@@ -130,6 +130,8 @@ const releaseJobInput = discriminated(
     commitId: name,
     dockerfile: optional(name),
     context: optional(name),
+    /** The stored registry connection whose credentials the server resolves for this job; only its id crosses IPC, never a secret. */
+    connectionId: optional(name),
   }),
   object({ op: literal('poll'), jobId: name }),
   object({ op: literal('cancel'), jobId: name }),

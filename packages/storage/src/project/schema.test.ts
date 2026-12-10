@@ -13,13 +13,13 @@ const TABLES = [
   ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events'],
   ...['sessions', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
-  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments'],
+  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations'],
 ];
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test('project.db migrates once, idempotently, into 28 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
+test('project.db migrates once, idempotently, into 29 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
   dir = mkdtempSync(join(tmpdir(), 'relay-project-'));
   const path = join(dir, 'project.db');
 
@@ -52,6 +52,7 @@ test('project.db migrates once, idempotently, into 28 strict tables and one FTS5
     { version: 20, name: 'trigger_outputs_and_names' },
     { version: 21, name: 'rebase_repairs' },
     { version: 22, name: 'record_attachments' },
+    { version: 23, name: 'project_integrations' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

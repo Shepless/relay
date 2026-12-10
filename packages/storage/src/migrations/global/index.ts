@@ -14,6 +14,7 @@ import workflowStepPlaybooks from './012_workflow_step_playbooks';
 import trimBuiltinWorkflows from './013_trim_builtin_workflows';
 import uidesignerVisualQa from './014_uidesigner_visual_qa';
 import uidesignerResponsivePreview from './015_uidesigner_responsive_preview';
+import integrations from './016_integrations';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -32,4 +33,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 13, name: 'trim_builtin_workflows', sql: trimBuiltinWorkflows },
   { version: 14, name: 'uidesigner_visual_qa', sql: uidesignerVisualQa },
   { version: 15, name: 'uidesigner_responsive_preview', sql: uidesignerResponsivePreview },
+  { version: 16, name: 'integrations', sql: integrations },
 ];

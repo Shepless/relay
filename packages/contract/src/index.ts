@@ -5,6 +5,7 @@ export * from './slice-status';
 export * from './pipeline';
 export * from './subscriptions';
 export * from './acp-options';
+export type { IntegrationConnection } from './integrations';
 export { ABTEST_MAX_SLICES, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial } from './abtest';
 export { SchemaError } from './schema';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';

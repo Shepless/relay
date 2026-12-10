@@ -2,6 +2,7 @@ import { openConnection } from '../core/connection';
 import { GLOBAL_MIGRATIONS } from '../migrations/global';
 import { migrate, type SqlConnection } from '../migrations/runner';
 import { Agents } from './agents';
+import { IntegrationsStore } from './integrations';
 import { Leases } from './leases';
 import { Previews } from './previews';
 import { Projects } from './projects';
@@ -16,6 +17,7 @@ export class GlobalStore {
   readonly previews: Previews;
   readonly agents: Agents;
   readonly subscriptions: SubscriptionsStore;
+  readonly integrations: IntegrationsStore;
   readonly pushSubscriptions: PushSubscriptions;
   readonly settings: SettingsStore;
   readonly leases: Leases;
@@ -27,6 +29,7 @@ export class GlobalStore {
     this.previews = new Previews(conn);
     this.agents = new Agents(conn, now);
     this.subscriptions = new SubscriptionsStore(conn, now);
+    this.integrations = new IntegrationsStore(conn, now);
     this.pushSubscriptions = new PushSubscriptions(conn, now);
     this.settings = new SettingsStore(conn);
     this.leases = new Leases(conn, now);

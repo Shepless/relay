@@ -34,6 +34,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 13, name: 'trim_builtin_workflows' },
     { version: 14, name: 'uidesigner_visual_qa' },
     { version: 15, name: 'uidesigner_responsive_preview' },
+    { version: 16, name: 'integrations' },
   ]);
   // a fresh host seeds the built-ins with no retired read_only column
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -45,7 +46,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
   expect(tables).toEqual(
     [
-      'agents', 'concurrency_leases', 'previews', 'projects', 'push_subscriptions', 'schema_migrations', 'settings',
+      'agents', 'concurrency_leases', 'integration_connections', 'previews', 'projects', 'push_subscriptions', 'schema_migrations', 'settings',
       'subscription_quota_windows', 'subscriptions', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
