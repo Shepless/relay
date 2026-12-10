@@ -19,10 +19,11 @@ HTMLElement.prototype.scrollTo = function (this: HTMLElement, options?: ScrollTo
   queueMicrotask(() => this.dispatchEvent(new Event('scroll')));
 };
 
-/** The file route, faked: a report is Markdown, a design a web page, anything else 1,000 numbered lines of text. */
+/** The file route, faked: a report is Markdown, a design a web page, a screenshot an image, anything else 1,000 numbered lines of text. */
 const FILES: Readonly<Record<string, { type: string; body: string }>> = {
   '/api/file/p-a@records/reports/audit.md': { type: 'text/markdown; charset=utf-8', body: '# Audit\n\nAll **clear**' },
   '/api/file/p-a@records/designs/home.html': { type: 'text/html; charset=utf-8', body: '<h1>Home</h1>' },
+  '/api/file/p-a@records/qa/home.png': { type: 'image/png', body: 'png' },
 };
 
 beforeEach(() => {
@@ -120,7 +121,7 @@ test('one file shown is its own File card; several in a turn are one "Files" car
   expect(dialog()?.querySelector('[aria-current="true"]')?.textContent).toBe('42line 42');
 });
 
-test('a turn that shows a file, keeps a report and a design, and proposes knowledge draws one card of four rows, each opening or answering', async () => {
+test('a turn that shows a file, keeps a report, a design and a screenshot, and proposes knowledge draws one card of five rows, each opening or answering', async () => {
   const resolveProposal = vi.fn<ArtifactActions['resolveProposal']>(() => Promise.resolve());
   const recordUrl = (path: string) => `/api/file/p-a@records/${path}`;
   await render(
@@ -128,19 +129,21 @@ test('a turn that shows a file, keeps a report and a design, and proposes knowle
       artifact(1, { type: 'file', path: 'src/app.ts', line: 3 }),
       artifact(2, { type: 'report', title: 'Audit', path: 'reports/audit.md' }),
       artifact(3, { type: 'design', title: 'Home page', path: 'designs/home.html' }),
-      artifact(4, { type: 'proposal', id: 'prop-1', pack: 'v3-architecture', file: 'notes.md', summary: 'Records live beside the roadmap' }),
+      artifact(4, { type: 'screenshot', title: 'Home QA', path: 'qa/home.png' }),
+      artifact(5, { type: 'proposal', id: 'prop-1', pack: 'v3-architecture', file: 'notes.md', summary: 'Records live beside the roadmap' }),
     ],
     { recordUrl, resolveProposal },
   );
   expect(cards()).toHaveLength(1);
   const card = cards()[0] as HTMLElement;
-  expect(card.querySelectorAll('li')).toHaveLength(4);
+  expect(card.querySelectorAll('li')).toHaveLength(5);
   expect(card.textContent?.match(/Saved & shared/g)).toHaveLength(1);
-  const opens = ['app.ts:3', 'Audit', 'Home page'].map((title) => button(title, card) as HTMLElement);
+  const opens = ['app.ts:3', 'Audit', 'Home page', 'Home QA'].map((title) => button(title, card) as HTMLElement);
   // every control shows it is clickable, and every row's text truncates rather than widening the card at 360 px
   expect([...opens, button('Accept', card), button('Dismiss', card)].every((each) => each?.className.includes('cursor-pointer'))).toBe(true);
   expect(Array.from(card.querySelectorAll('li')).every((row) => row.className.includes('min-w-0') && row.querySelector('.truncate') !== null)).toBe(true);
   expect(card.textContent?.match(/Saved report/g)).toHaveLength(1);
+  expect(card.textContent?.match(/Visual QA screenshot/g)).toHaveLength(1);
 
   await act(async () => opens[0]?.click());
   await settle();
@@ -157,6 +160,11 @@ test('a turn that shows a file, keeps a report and a design, and proposes knowle
   const frame = dialog()?.querySelector('iframe');
   expect(frame?.hasAttribute('srcdoc')).toBe(true); // read as text, never run under the file route's own CSP
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
+  closeDialog();
+
+  await act(async () => opens[3]?.click());
+  await settle();
+  expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe('/api/file/p-a@records/qa/home.png');
   closeDialog();
 
   await act(async () => button('Accept', card)?.click());

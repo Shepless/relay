@@ -42,15 +42,17 @@ type NoticeItem = Of<'notice'>;
 
 /**
  * What a turn showed or kept, as the engine's `turn_artifact` notice carries it (JSON): a file shown at its line, a
- * report or design kept in the records folder, or a knowledge proposal waiting for the owner.
+ * report, design or Visual QA screenshot kept in the records folder, or a knowledge proposal waiting for the owner.
  */
 export type TurnArtifact =
   | { readonly type: 'file'; readonly path: string; readonly line: number | null }
-  | { readonly type: 'report' | 'design'; readonly title: string; readonly path: string }
+  | { readonly type: RecordType; readonly title: string; readonly path: string }
   /** `answered`: how the owner answered it, as its notice's state says (kept on the server); null while it waits. */
   | { readonly type: 'proposal'; readonly id: string; readonly pack: string; readonly file: string; readonly summary: string; readonly answered: ProposalAnswer | null };
 
-type RecordArtifact = Extract<TurnArtifact, { type: 'report' | 'design' }>;
+type RecordType = 'report' | 'design' | 'screenshot';
+type RecordArtifact = Extract<TurnArtifact, { type: RecordType }>;
+const RECORD_TYPES: ReadonlySet<unknown> = new Set<RecordType>(['report', 'design', 'screenshot']);
 type PlaybookStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'stopped';
 
 /** One step of a playbook run as its card shows it (engine `PlaybookCard.steps`). */
@@ -58,7 +60,7 @@ export interface PlaybookStep {
   readonly name: string;
   readonly type: string;
   readonly status: PlaybookStepStatus;
-  /** The reports and designs it kept. */
+  /** The reports, designs and screenshots it kept. */
   readonly artifacts: readonly RecordArtifact[];
   /** The session its latest model attempt ran in; null before one starts, for a `command` step, and on older cards. */
   readonly sessionId: SessionId | null;
@@ -102,11 +104,14 @@ function turnArtifactOf(item: NoticeItem): TurnArtifact | null {
   }
 }
 
+const isRecordType = (type: unknown): type is RecordType => RECORD_TYPES.has(type);
+const isRecordArtifact = (artifact: TurnArtifact | null): artifact is RecordArtifact => artifact !== null && isRecordType(artifact.type);
+
 /** A `turn_artifact` notice's fields as the artifact they name; null when one it needs is missing. */
 function artifactFrom(raw: Record<string, unknown>, state: string | null): TurnArtifact | null {
   const { type, path, title, line } = raw;
   if (type === 'file') return str(path) ? { type, path, line: typeof line === 'number' ? line : null } : null;
-  if (type === 'report' || type === 'design') return str(path) && str(title) ? { type, title, path } : null;
+  if (isRecordType(type)) return str(path) && str(title) ? { type, title, path } : null;
   return type === 'proposal' ? proposalFrom(raw, state) : null;
 }
 
@@ -151,7 +156,7 @@ function playbookStepFrom(raw: unknown): PlaybookStep[] {
   if (!str(name) || typeof status !== 'string' || !STEP_STATUSES.has(status)) return [];
   const kept = Array.isArray(artifacts) ? artifacts.flatMap((each: unknown) => {
     const artifact = typeof each === 'object' && each !== null ? artifactFrom(each as Record<string, unknown>, null) : null;
-    return artifact?.type === 'report' || artifact?.type === 'design' ? [artifact] : [];
+    return isRecordArtifact(artifact) ? [artifact] : [];
   }) : [];
   return [{
     name, type: str(type) ? type : 'agent', status: status as PlaybookStepStatus, artifacts: kept,

@@ -1,6 +1,6 @@
 import type { MilestoneId, RunId, SliceId } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { findAbTestRun, groupExchanges, mergeItems, wakeOf, type ChatItem } from './chat-exchanges';
+import { findAbTestRun, findPlaybookRun, groupExchanges, mergeItems, wakeOf, type ChatItem } from './chat-exchanges';
 import { netChanges } from './roadmap-card-model';
 
 const answer = (text: string, streaming = true): ChatItem => ({ kind: 'assistant_message', id: 7, ordinal: 3, turnId: 1, at: 1, streaming, text });
@@ -71,6 +71,19 @@ test('an owner- or trigger-started playbook card opens its own exchange below Le
   expect(triggered.map((exchange) => [exchange.prompt?.id ?? null, exchange.entries.map((entry) => entry.type === 'playbook' ? entry.run.initiatedBy : entry.type)])).toEqual([[6, ['answer']], [null, ['trigger']]]);
 
   expect(groupExchanges([card(10, 'owner')]).map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['playbook']]);
+});
+
+test('a screenshot is a kept record: a turn_artifact notice and a playbook step both read it, and one with no title or path is dropped', () => {
+  const shot = { type: 'screenshot', title: 'Home QA', path: 'qa/home.png' };
+  const notice = (id: number, text: object): ChatItem => ({ kind: 'notice', id, ordinal: id, turnId: 1, at: 1, streaming: false, noticeKind: 'turn_artifact', state: null, text: JSON.stringify(text) });
+  const [exchange] = groupExchanges([asked, notice(10, shot), notice(11, { type: 'screenshot', title: 'No path' })]);
+  expect(exchange?.entries.flatMap((entry) => (entry.type === 'artifacts' ? [entry.artifacts] : []))).toEqual([[shot]]);
+
+  const run: ChatItem = {
+    kind: 'notice', id: 12, ordinal: 12, turnId: null, at: 1, streaming: false, noticeKind: 'playbook_run', state: 'completed',
+    text: JSON.stringify({ runId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d', workflowSlug: 'qa', title: 'QA', objective: '', initiatedBy: 'owner', state: 'completed', steps: [{ name: 'shoot', status: 'succeeded', artifacts: [shot] }], error: null }),
+  };
+  expect(findPlaybookRun([run], '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' as RunId)?.steps[0]?.artifacts).toEqual([shot]);
 });
 
 test('an A/B test notice is one scorecard entry, read once per revision; an owner-started one opens its own exchange; unreadable ones stay plain notices', () => {

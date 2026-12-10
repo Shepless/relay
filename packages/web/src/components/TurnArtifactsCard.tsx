@@ -1,4 +1,4 @@
-import { Check, FileCode, FileText, Files, Globe, Lightbulb, Loader2, Package, X } from 'lucide-react';
+import { Check, FileCode, FileText, Files, Globe, Image, Lightbulb, Loader2, Package, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button } from '../ui/button';
 import { baseName, type TurnArtifact } from './chat-exchanges';
@@ -21,7 +21,7 @@ interface TurnArtifactsCardProps {
   readonly fileUrl: (path: string) => string;
   /** Opens a project file in the viewer, at its line. */
   readonly openFile: (path: string, line: number | null) => void;
-  /** Opens a kept report or design in the viewer; null where records cannot be opened. */
+  /** Opens a kept report, design or screenshot in the viewer; null where records cannot be opened. */
   readonly openRecord: ((path: string) => void) | null;
   readonly resolveProposal: ArtifactActions['resolveProposal'] | null;
   /** How the owner answered each proposal here, by its id: a hint until its notice's server state says so. */
@@ -46,14 +46,7 @@ export function TurnArtifactsCard({ artifacts, ids, fileUrl, openFile, openRecor
             {artifact.type === 'file' && (
               <OpenRow icon={<FileCode />} title={`${baseName(artifact.path)}${artifact.line === null ? '' : `:${artifact.line}`}`} detail={folderOf(artifact.path)} onOpen={() => openFile(artifact.path, artifact.line)} />
             )}
-            {(artifact.type === 'report' || artifact.type === 'design') && (
-              <OpenRow
-                icon={artifact.type === 'report' ? <FileText /> : <Globe />}
-                title={artifact.title}
-                detail={artifact.type === 'report' ? 'Saved report' : 'Saved design'}
-                onOpen={openRecord === null ? null : () => openRecord(artifact.path)}
-              />
-            )}
+            {isRecord(artifact) && <RecordRow artifact={artifact} openRecord={openRecord} />}
             {artifact.type === 'proposal' && <ProposalRow proposal={artifact} resolve={resolveProposal} answered={artifact.answered ?? answered[artifact.id]} onAnswered={onAnswered} />}
           </li>
         ))}
@@ -83,7 +76,7 @@ function RowText({ title, detail }: { readonly title: string; readonly detail: s
 }
 
 /** A row that opens what it names in the viewer; without `onOpen`, it only names it. */
-export function OpenRow({ icon, title, detail, onOpen }: { readonly icon: ReactNode; readonly title: string; readonly detail: string | null; readonly onOpen: (() => void) | null }) {
+function OpenRow({ icon, title, detail, onOpen }: { readonly icon: ReactNode; readonly title: string; readonly detail: string | null; readonly onOpen: (() => void) | null }) {
   if (onOpen === null) {
     return (
       <div className={ROW}>
@@ -98,6 +91,21 @@ export function OpenRow({ icon, title, detail, onOpen }: { readonly icon: ReactN
       <RowText title={title} detail={detail} />
     </Button>
   );
+}
+
+type RecordArtifact = Exclude<TurnArtifact, { type: 'file' | 'proposal' }>;
+const isRecord = (artifact: TurnArtifact): artifact is RecordArtifact => artifact.type !== 'file' && artifact.type !== 'proposal';
+
+const RECORD_ROW: Readonly<Record<RecordArtifact['type'], { readonly icon: ReactNode; readonly detail: string }>> = {
+  report: { icon: <FileText />, detail: 'Saved report' },
+  design: { icon: <Globe />, detail: 'Saved design' },
+  screenshot: { icon: <Image />, detail: 'Visual QA screenshot' },
+};
+
+/** A kept report, design or Visual QA screenshot; it opens in the viewer where records can be opened. */
+export function RecordRow({ artifact, openRecord }: { readonly artifact: RecordArtifact; readonly openRecord: ((path: string) => void) | null }) {
+  const { icon, detail } = RECORD_ROW[artifact.type];
+  return <OpenRow icon={icon} title={artifact.title} detail={detail} onOpen={openRecord === null ? null : () => openRecord(artifact.path)} />;
 }
 
 type ProposalArtifact = Extract<TurnArtifact, { type: 'proposal' }>;

@@ -1,5 +1,5 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { FileText, Globe } from 'lucide-react';
+import { FileText, Globe, Image } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChatMarkdown } from '../components/ChatMarkdown';
 import { useFileMeta } from '../components/FileCard';
@@ -13,7 +13,7 @@ import { cn } from '../ui/cn';
 
 /**
  * Knowledge & Records (`#/knowledge`): the project's knowledge packs, the proposals waiting on the owner, and the
- * reports and designs agents kept, newest first. A design only ever runs inside the file viewer's sandboxed frame.
+ * reports, designs and Visual QA screenshots agents kept, newest first. A design only ever runs inside the file viewer's sandboxed frame.
  */
 export function Knowledge({ projectId }: { readonly projectId: string | null }) {
   if (projectId === null) {
@@ -240,15 +240,23 @@ function Proposals({ proposals, busy, error, onResolve }: { readonly proposals: 
   );
 }
 
-/** A file in the records folder: `reports/<name>` or `designs/<name>`. */
+type RecordKind = 'report' | 'design' | 'screenshot';
+
+/** A file in the records folder: `reports/<name>`, `designs/<name>` or `qa/<name>` (a Visual QA screenshot). */
 interface RecordFile {
   readonly path: string;
   readonly url: string;
-  readonly design: boolean;
+  readonly kind: RecordKind;
   readonly mtimeMs: number;
 }
 
-const RECORD_FOLDERS = ['reports', 'designs'] as const;
+const RECORD_FOLDERS = ['reports', 'designs', 'qa'] as const;
+const FOLDER_KIND: Readonly<Record<(typeof RECORD_FOLDERS)[number], RecordKind>> = { reports: 'report', designs: 'design', qa: 'screenshot' };
+const KIND_STYLE: Readonly<Record<RecordKind, { readonly icon: ReactNode; readonly label: string }>> = {
+  report: { icon: <FileText className="size-4 shrink-0" />, label: 'Report' },
+  design: { icon: <Globe className="size-4 shrink-0" />, label: 'Design' },
+  screenshot: { icon: <Image className="size-4 shrink-0" />, label: 'Screenshot' },
+};
 type Listed = { readonly entries: readonly { readonly name: string; readonly isDir: boolean; readonly mtimeMs: number }[] };
 
 /** One records folder's files; a folder nothing was kept in yet does not exist, and reads as empty. */
@@ -258,10 +266,10 @@ async function listFolder(projectId: string, folder: (typeof RECORD_FOLDERS)[num
   if (response.status === 404) return [];
   if (!response.ok) throw new Error(`The ${folder} could not be listed (${response.status}).`);
   const { entries } = (await response.json()) as Listed;
-  return entries.filter((entry) => !entry.isDir).map((entry) => ({ path: `${folder}/${entry.name}`, url: `${base}${encodeURIComponent(entry.name)}`, design: folder === 'designs', mtimeMs: entry.mtimeMs }));
+  return entries.filter((entry) => !entry.isDir).map((entry) => ({ path: `${folder}/${entry.name}`, url: `${base}${encodeURIComponent(entry.name)}`, kind: FOLDER_KIND[folder], mtimeMs: entry.mtimeMs }));
 }
 
-/** Reports and designs together, newest first (by name between equals, so the order is the same on every read). */
+/** Reports, designs and screenshots together, newest first (by name between equals, so the order is the same on every read). */
 async function listRecords(projectId: string): Promise<RecordFile[]> {
   const folders = await Promise.all(RECORD_FOLDERS.map((folder) => listFolder(projectId, folder)));
   return folders.flat().sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path));
@@ -278,24 +286,24 @@ function Records({ projectId }: { readonly projectId: string }) {
   };
   const close = () => setOpened(null);
   return (
-    <Loads state={records} what="reports and designs">
+    <Loads state={records} what="records">
       {(list) =>
         list.length === 0 ? (
-          <Said>No reports or designs have been kept yet.</Said>
+          <Said>No reports, designs or screenshots have been kept yet.</Said>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2">
             {failed !== null && <Said alert>{failed}</Said>}
-            <ul aria-label="Reports and designs" className="flex flex-col gap-0.5">
+            <ul aria-label="Reports, designs and screenshots" className="flex flex-col gap-0.5">
               {list.map((record) => (
                 <li key={record.path}>
                   <Choice chosen={false} onClick={() => open(record)}>
                     <span className="flex min-w-0 items-center gap-2">
-                      {record.design ? <Globe className="size-4 shrink-0" /> : <FileText className="size-4 shrink-0" />}
+                      {KIND_STYLE[record.kind].icon}
                       <span className="min-w-0 truncate">{record.path.slice(record.path.indexOf('/') + 1)}</span>
                     </span>
                     <span className="flex shrink-0 items-center gap-2">
                       <span className="hidden text-xs text-muted-foreground sm:inline">{dateOf(record.mtimeMs)}</span>
-                      <Badge variant="secondary">{record.design ? 'Design' : 'Report'}</Badge>
+                      <Badge variant="secondary">{KIND_STYLE[record.kind].label}</Badge>
                     </span>
                   </Choice>
                 </li>

@@ -36,12 +36,14 @@ function renderKnowledge(page: (socket: RelaySocket) => ReactNode = () => <Knowl
   return { calls, answer };
 }
 
-/** The records file route, faked: two folder listings, then each file's type by `HEAD` and its body by `GET`. */
+/** The records file route, faked: three folder listings, then each file's type by `HEAD` and its body by `GET`. */
 const ROUTE: Readonly<Record<string, { type: string; body: string }>> = {
   '/api/file/p-a@records/reports/': { type: 'application/json', body: JSON.stringify({ entries: [{ name: 'old.md', isDir: false, mtimeMs: 1000 }, { name: 'drafts', isDir: true, mtimeMs: 9000 }, { name: 'new.md', isDir: false, mtimeMs: 3000 }] }) },
   '/api/file/p-a@records/designs/': { type: 'application/json', body: JSON.stringify({ entries: [{ name: 'home.html', isDir: false, mtimeMs: 2000 }] }) },
+  '/api/file/p-a@records/qa/': { type: 'application/json', body: JSON.stringify({ entries: [{ name: 'home.png', isDir: false, mtimeMs: 4000 }] }) },
   '/api/file/p-a@records/reports/new.md': { type: 'text/markdown; charset=utf-8', body: '# Findings\n\nAll **good**' },
   '/api/file/p-a@records/designs/home.html': { type: 'text/html; charset=utf-8', body: '<script>parent.x = 1</script>' },
+  '/api/file/p-a@records/qa/home.png': { type: 'image/png', body: 'png' },
 };
 
 beforeEach(() => {
@@ -130,12 +132,13 @@ test('accepting a proposal resolves it and reads the packs again; dismissing one
   expect(button('Database').textContent).toContain('Fresh'); // the accepted proposal's pack is listed
 });
 
-test('lists reports and designs newest first; a report opens as Markdown and a design only in the sandboxed frame', async () => {
+test('lists reports, designs and screenshots newest first; a report opens as Markdown, a design only in the sandboxed frame and a screenshot as an image', async () => {
   renderKnowledge();
   click('Reports & Designs');
   await settle();
-  const listed = Array.from(document.querySelectorAll('[aria-label="Reports and designs"] li')).map((each) => each.querySelector('.truncate')?.textContent);
-  expect(listed).toEqual(['new.md', 'home.html', 'old.md']); // folders are left out
+  const listed = Array.from(document.querySelectorAll('[aria-label="Reports, designs and screenshots"] li')).map((each) => each.querySelector('.truncate')?.textContent);
+  expect(listed).toEqual(['home.png', 'new.md', 'home.html', 'old.md']); // folders are left out
+  expect(document.querySelector('[aria-label="Reports, designs and screenshots"] li')?.textContent).toContain('Screenshot');
 
   click('new.md');
   await settle();
@@ -152,6 +155,12 @@ test('lists reports and designs newest first; a report opens as Markdown and a d
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
   expect(frame?.hasAttribute('srcdoc')).toBe(true); // read as text, never run under the file route's own CSP
   expect(design?.querySelector('[aria-label="Open raw"]')).toBeNull(); // never launched outside the sandbox
+  act(() => (design?.querySelector('[aria-label="Close"]') as HTMLButtonElement | null)?.click());
+  await settle();
+
+  click('home.png');
+  await settle();
+  expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/api/file/p-a@records/qa/home.png');
 });
 
 test('Knowledge and Project Settings say when the project was imported from v2, and say nothing when it never was', async () => {

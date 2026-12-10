@@ -1,5 +1,5 @@
 import type { RpcOutput, RunId } from '@relay-v3/contract';
-import { ChevronRight, FileText, Globe, Square, Workflow } from 'lucide-react';
+import { ChevronRight, Square, Workflow } from 'lucide-react';
 import { useState } from 'react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -8,7 +8,7 @@ import { StatusBadge } from '../ui/status-badge';
 import { STEP_STATUS_TONE, StatusDot, type StatusTone } from '../ui/status-dot';
 import type { PlaybookRun, PlaybookStep } from './chat-exchanges';
 import { InlineCard } from './InlineCard';
-import { OpenRow } from './TurnArtifactsCard';
+import { RecordRow } from './TurnArtifactsCard';
 
 /** What a playbook card does, given by the screen that knows the project; a feed without them only shows the run. */
 export interface PlaybookActions {
@@ -21,7 +21,7 @@ export interface PlaybookActions {
 interface PlaybookRunCardProps {
   readonly run: PlaybookRun;
   readonly actions: PlaybookActions | null;
-  /** Opens a kept report or design in the viewer; null where records cannot be opened. */
+  /** Opens a kept report, design or screenshot in the viewer; null where records cannot be opened. */
   readonly openRecord: ((path: string) => void) | null;
 }
 
@@ -73,12 +73,7 @@ export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardPro
               <ul className="flex min-w-0 flex-col gap-0.5 pl-4">
                 {step.artifacts.map((artifact) => (
                   <li key={artifact.path} className="min-w-0">
-                    <OpenRow
-                      icon={artifact.type === 'report' ? <FileText /> : <Globe />}
-                      title={artifact.title}
-                      detail={artifact.type === 'report' ? 'Saved report' : 'Saved design'}
-                      onOpen={openRecord === null ? null : () => openRecord(artifact.path)}
-                    />
+                    <RecordRow artifact={artifact} openRecord={openRecord} />
                   </li>
                 ))}
               </ul>
