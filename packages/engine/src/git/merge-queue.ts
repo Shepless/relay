@@ -95,10 +95,17 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const main = await worktrees.mainHead();
     // Already on main: a restart after landing but before the runner settled. Landing again would be a no-op.
     if (await isAncestor(repo, tip, main)) return this.finish(context, build, main, main, false);
-    // Main has not moved since the build was tested: the tested tree lands as it is, with no second test run. A merge
-    // recovery still pending (rebased onto main but not yet confirmed by its check) was never tested: it is re-tested.
-    if (await isAncestor(repo, main, tip) && !(await pendingResolution(worktrees, runId))) return this.finish(context, build, main, tip, false);
+    if (await this.landsAsTested(runId, main, tip)) return this.finish(context, build, main, tip, false);
     return this.landRebased(context, build, build.branch, main);
+  }
+
+  /**
+   * Main has not moved since the build was tested, so the tested tree lands as it is, with no second test run. A merge
+   * recovery still pending (rebased onto main but not yet confirmed by its check) was never tested: it is re-tested.
+   */
+  private async landsAsTested(runId: string, main: string, tip: string): Promise<boolean> {
+    const { worktrees } = this.options;
+    return (await isAncestor(worktrees.project.repoDir, main, tip)) && !(await pendingResolution(worktrees, runId));
   }
 
   /** Rebases the build onto `main`, tests it again and lands it if it passes; gives way on a conflict. */
