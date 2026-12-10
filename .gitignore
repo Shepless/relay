@@ -1,13 +1,10 @@
-node_modules
+node_modules/
 dist/
 out/
-*.vsix
 *.map
-.vscode-test/
 .DS_Store
-test-fixtures/ws/.relay/agents/
 
-# Built by webpack from webview/ (npm run compile)
-resources/roadmap/flow.bundle.js
-resources/roadmap/flow.bundle.js.LICENSE.txt
-release-build/
+# Root Compose runtime data
+/relay-data/
+/projects/
+/relay-backups/
