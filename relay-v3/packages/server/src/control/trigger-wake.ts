@@ -4,7 +4,7 @@ import type { EngineState } from '../supervisor/lifecycle';
 type Hints = Extract<EngineToServer, { type: 'sync.triggers' }>;
 
 /** What `TriggerWake` needs of the supervisor. */
-export interface WakeableEngines {
+interface WakeableEngines {
   state(projectId: string): EngineState;
   wake(projectId: string): Promise<void>;
   send(projectId: string, message: ServerToEngine): void;
