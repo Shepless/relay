@@ -51,9 +51,6 @@ interface WorktreeSpec {
 
 /** The project's git service: its main branch, and the worktrees made from it. */
 export class Worktrees {
-  /** Serialises git worktree admin commands (`add`, `prune`, `list`) against the shared `.git/worktrees` dir. */
-  private worktreeOp: Promise<void> = Promise.resolve();
-
   constructor(
     private readonly conn: SqlConnection,
     readonly project: GitProject,
@@ -122,7 +119,7 @@ export class Worktrees {
     }
     const target = worktree.branch ? ['-b', worktree.branch] : ['--detach'];
     try {
-      await this.runWorktreeOp(() => runGit(this.project.repoDir, ['worktree', 'add', ...target, worktree.path, worktree.baseCommit]));
+      await runGit(this.project.repoDir, ['worktree', 'add', ...target, worktree.path, worktree.baseCommit]);
       await prepare?.(worktree.path);
     } catch (error) {
       await this.remove(worktree);
@@ -185,13 +182,11 @@ export class Worktrees {
   async remove(worktree: Worktree, final: 'removed' | 'merged' = 'removed'): Promise<void> {
     const repo = this.project.repoDir;
     await rm(worktree.path, { recursive: true, force: true });
-    await this.runWorktreeOp(async () => {
-      await runGit(repo, ['worktree', 'prune']);
-      const ref = worktree.branch && `refs/heads/${worktree.branch}`;
-      if (ref && !(await runGit(repo, ['worktree', 'list', '--porcelain'])).split('\n').includes(`branch ${ref}`)) {
-        await runGit(repo, ['update-ref', '-d', ref]);
-      }
-    });
+    await runGit(repo, ['worktree', 'prune']);
+    const ref = worktree.branch && `refs/heads/${worktree.branch}`;
+    if (ref && !(await runGit(repo, ['worktree', 'list', '--porcelain'])).split('\n').includes(`branch ${ref}`)) {
+      await runGit(repo, ['update-ref', '-d', ref]);
+    }
     this.markRemoved(worktree, final);
   }
 
@@ -253,13 +248,7 @@ export class Worktrees {
         swept += 1;
       }
     }
-    if (swept > 0) await this.runWorktreeOp(() => runGit(this.project.repoDir, ['worktree', 'prune']));
-  }
-
-  private runWorktreeOp<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.worktreeOp.then(fn, fn);
-    this.worktreeOp = next.then(() => undefined, () => undefined);
-    return next;
+    if (swept > 0) await runGit(this.project.repoDir, ['worktree', 'prune']);
   }
 
   private markRemoved(worktree: Worktree, final: 'removed' | 'merged'): void {

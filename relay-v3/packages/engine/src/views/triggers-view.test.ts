@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { workflow } from '../pipeline/fixture';
+import { addSlice, testProject, workflow } from '../pipeline/fixture';
+import { Releases } from '../pipeline/releases';
 import type { TriggerItem } from '../pipeline/triggers';
 import { TriggerEngine } from '../pipeline/triggers';
 import { EngineSession } from './session';
@@ -20,6 +21,19 @@ const ADD_RUN = "INSERT INTO runs (id, objective, pipeline_json, state, created_
 /** Lets the session's post-commit work, view flush and `sync.*` debounce (0 ms here) run. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** The playbook runner a trigger starts runs on: each run a plain `runs` row, left open. */
+const openRuns = (conn: ReturnType<typeof openProjectDatabase>) => ({
+  runTriggered: ({ objective, onInserted }: { objective: string; onInserted: (runId: RunId, at: number) => void }) => {
+    const runId = randomUUID() as RunId;
+    conn.transaction(() => {
+      conn.prepare(ADD_RUN).run(runId, objective, T0, T0);
+      onInserted(runId, T0);
+      conn.changed('runs', runId);
+    });
+    return { runId };
+  },
+});
+
 /**
  * An engine session serving its project's triggers over a real `TriggerEngine`, whose playbook runs are plain `runs`
  * rows (open until ended by hand) and whose minute timer is held here: `ticking()` says whether it still runs.
@@ -29,17 +43,7 @@ function engine() {
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
   const sent: EngineToServer[] = [];
   let ticking = false;
-  const playbooks = {
-    runTriggered: ({ objective, onInserted }: { objective: string; onInserted: (runId: RunId, at: number) => void }) => {
-      const runId = randomUUID() as RunId;
-      conn.transaction(() => {
-        conn.prepare(ADD_RUN).run(runId, objective, T0, T0);
-        onInserted(runId, T0);
-        conn.changed('runs', runId);
-      });
-      return { runId };
-    },
-  };
+  const playbooks = openRuns(conn);
   const triggers = new TriggerEngine({
     conn, playbooks, workflows: () => [workflow('research')], now: () => T0,
     every: () => ((ticking = true), () => void (ticking = false)),
@@ -135,4 +139,32 @@ test('a failed baseline commit and the host’s preview_unhealthy fire their ena
   await e.session.drain();
   expect(e.ticking()).toBe(false);
   expect(e.sent.slice(-2)).toEqual([{ type: 'sync.triggers', nextScheduleAt: null, hasPreviewTrigger: true }, { type: 'lifecycle.drained' }]);
+});
+
+test('a milestone release completing fires an enabled release_shipped trigger with its release, milestone and version', async () => {
+  const conn = testProject();
+  addSlice(conn, 's1', 'completed');
+  const triggers = new TriggerEngine({ conn, playbooks: openRuns(conn), workflows: () => [workflow('research')], now: () => T0 });
+  const releases = new Releases({
+    conn, now: () => T0, workflows: () => [workflow('release')],
+    onReleased: (release) => triggers.onEvent('release_shipped', { releaseId: release.id, milestoneId: release.milestoneId, version: release.version }),
+    adapters: {
+      notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
+      check: () => Promise.resolve(),
+      publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) },
+    },
+  });
+  triggers.save({ eventKind: 'release_shipped', workflowSlug: 'research', objective: 'After release' });
+  triggers.save({ eventKind: 'release_shipped', workflowSlug: 'research', objective: 'Disabled', enabled: false });
+
+  const releaseId = releases.sliceDone('s1');
+  if (releaseId === null) throw new Error('the milestone should be ready to release');
+  expect(releases.prepare(releaseId)).toBe(true);
+  await releases.advance(releaseId, () => true);
+  expect(conn.prepare('SELECT objective FROM runs WHERE release_id IS NULL').all()).toEqual([]);
+  releases.decide('m1', 'go');
+  await releases.advance(releaseId, () => true);
+
+  const objectives = (conn.prepare('SELECT objective FROM runs WHERE release_id IS NULL').all() as { objective: string }[]).map((row) => row.objective);
+  expect(objectives).toEqual([expect.stringMatching(new RegExp(`^After release[\\s\\S]*- releaseId: ${releaseId}\\n- milestoneId: m1\\n- version: v1\\.0\\.0$`))]);
 });
