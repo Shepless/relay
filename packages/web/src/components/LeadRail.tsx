@@ -1,7 +1,7 @@
 import type { RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
 import { CircleAlert, MessageSquare, Rocket } from 'lucide-react';
 import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { hrefOf } from '../layouts/nav';
+import { projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
@@ -115,8 +115,8 @@ function RailBody({ projectId, needs, leadChats, runningAgents, onOpenChat, onOp
     onNavigate();
   };
   const openSlice = go(onOpenSlice);
-  const workLink: RailLink = { label: 'Open Work', href: hrefOf('work'), onClick: onNavigate };
-  const releasesLink: RailLink = { label: 'Review', href: hrefOf('releases'), onClick: onNavigate };
+  const workLink: RailLink = { label: 'Open Work', href: projectHref(projectId, 'work'), onClick: onNavigate };
+  const releasesLink: RailLink = { label: 'Review', href: projectHref(projectId, 'releases'), onClick: onNavigate };
   const { work, gates, ownerSlices, running, queued, needCount } = facts;
 
   const live =

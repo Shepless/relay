@@ -598,11 +598,11 @@ test('a Work link carries its parameters in the hash', () => {
     return <p>{[params.get('tab'), params.get('milestone'), params.get('hl'), params.get('hlm')].join('|')}</p>;
   };
   const go = (hash: string) => act(() => void ((window.location.hash = hash), window.dispatchEvent(new HashChangeEvent('hashchange'))));
-  go(workHref({ sliceIds: [SLICE as SliceId, OTHER_SLICE as SliceId], milestoneIds: [MILESTONE as MilestoneId] }));
+  go(workHref({ sliceIds: [SLICE as SliceId, OTHER_SLICE as SliceId], milestoneIds: [MILESTONE as MilestoneId] }, 'p-a'));
   const probe = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => probe.render(<Probe />));
   expect(document.body.textContent).toBe(`roadmap|${MILESTONE}|${SLICE},${OTHER_SLICE}|${MILESTONE}`);
-  go('#/work');
+  go('#/p/p-a/work');
   expect(document.body.textContent).toBe('|||');
   go('');
   act(() => probe.unmount());
@@ -647,7 +647,7 @@ test('a live card row and a slice card open the slice slide-over in Lead Chat, a
   const screen = renderLeadChat();
   await roadmapTurn(screen);
   act(() => textButton('Open in Roadmap').click());
-  expect(window.location.hash).toBe(`#/work?tab=roadmap&milestone=${MILESTONE}&hl=${SLICE}%2C${OTHER_SLICE}&hlm=${MILESTONE}`);
+  expect(window.location.hash).toBe(`#/p/p-a/work?tab=roadmap&milestone=${MILESTONE}&hl=${SLICE}%2C${OTHER_SLICE}&hlm=${MILESTONE}`);
   act(() => (document.querySelector(`[data-slice="${OTHER_SLICE}"] button`) as HTMLButtonElement).click());
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: OTHER_SLICE });
@@ -1134,7 +1134,7 @@ test('a tool-posted release approval is one live card that follows the releases 
   show([releaseRow({ state: 'released', releasedAt: 6_000, commitId: 'abcdef1234567890' })]);
   expect(feedText()).toContain('Released');
   act(() => textButton('Releases').click());
-  expect(window.location.hash).toBe('#/releases');
+  expect(window.location.hash).toBe('#/p/p-a/releases');
   window.location.hash = '';
   expect(screen.sent.filter((message) => message.view?.name === 'releases')).toHaveLength(1);
   act(() => screen.root.unmount());
@@ -1466,7 +1466,7 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   expect(status()).toBeNull();
 
   await press(type('/preview'));
-  expect(window.location.hash).toBe('#/preview');
+  expect(window.location.hash).toBe('#/p/p-a/preview');
   window.location.hash = '';
   await press(type('/new'));
   await press(type('Hello'));

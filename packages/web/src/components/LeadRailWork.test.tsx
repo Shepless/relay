@@ -134,7 +134,7 @@ test('a Needs you or Active row unfolds in place to its full title, facts and li
   expect(agents).toEqual(['Fix the parser']);
 
   act(() => (rows('Needs you')[0] as HTMLButtonElement).click());
-  expect(link('Review').getAttribute('href')).toBe('#/releases');
+  expect(link('Review').getAttribute('href')).toBe('#/p/p1/releases');
 });
 
 test('Recent lists the finished slices with a calm dot and age (no status pills) and the shipped releases, which unfold', () => {
@@ -144,7 +144,7 @@ test('Recent lists the finished slices with a calm dot and age (no status pills)
   expect(labels()).toEqual(['Recent']);
   expect(texts('Recent').map((text) => text?.replace(/\d+[smhd]$/, ''))).toEqual(['Shipped one', 'Merged one', 'Merged two', 'Merged three', 'v3.13.0 · Rail']);
   expect(section('Recent')?.textContent).not.toMatch(/Released|Merged$/);
-  expect(link('Open Work').getAttribute('href')).toBe('#/work');
+  expect(link('Open Work').getAttribute('href')).toBe('#/p/p1/work');
   act(() => (rows('Recent')[0] as HTMLButtonElement).click());
   expect(opened).toEqual([sliceId(9)]);
   act(() => (rows('Recent')[4] as HTMLButtonElement).click());
@@ -157,7 +157,7 @@ test('with nothing live the rail says one calm "All quiet" with a way to Work, n
   expect(rail()?.querySelector('[role="tabpanel"]')?.textContent).toBe('All quietOpen Work');
   const cta = link('Open Work');
   expect(cta.tagName).toBe('A');
-  expect(cta.getAttribute('href')).toBe('#/work');
+  expect(cta.getAttribute('href')).toBe('#/p/p1/work');
   expect(cta.className).toContain('border-input');
   expect(cta.className).toMatch(/(^| )h-8( |$)/);
   expect(cta.className).not.toContain('underline-offset-4');

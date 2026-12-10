@@ -23,36 +23,23 @@ import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import { StatusCard } from '../components/StatusCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
-import { hrefOf, workHref } from '../layouts/nav';
+import { projectHref, workHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import type { RelaySocket } from '../transport/ws';
 import { Button } from '../ui/button';
-import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { StatusBadge } from '../ui/status-badge';
 import { StatusDot } from '../ui/status-dot';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 
-/** The Lead chat of the chosen project; with none chosen, it says to choose one. */
-export function LeadChat({ projectId }: { readonly projectId: string | null }) {
-  if (projectId === null) {
-    return (
-      <div className="p-4 md:p-8">
-        <Card>
-          <CardHeader>
-            <CardTitle>Lead</CardTitle>
-            <CardDescription>Choose a project in the sidebar to talk to its Lead.</CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
-  return <ProjectLeadChat key={projectId} projectId={projectId} />;
-}
-
 const whole = <T,>(value: T): T => value;
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** The Lead chat of `projectId`; remounted per project so no thread state crosses over. */
+export function LeadChat({ projectId }: { readonly projectId: string }) {
+  return <ProjectLeadChat key={projectId} projectId={projectId} />;
+}
 
 function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
@@ -403,7 +390,7 @@ function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActio
       projectId,
       decide: (milestoneId, decision, note) => socket.call('release.decide', { milestoneId, decision, ...(note === undefined || note === '' ? {} : { note }) }, projectId),
       retry: (milestoneId) => socket.call('pipeline.retry', { target: 'milestone', milestoneId }, projectId),
-      openReleases: () => void (window.location.hash = hrefOf('releases')),
+      openReleases: () => void (window.location.hash = projectHref(projectId, 'releases')),
     }),
     [socket, projectId],
   );
@@ -563,7 +550,7 @@ function useSlashSource(
           cards.showStatus();
           return;
         case 'preview':
-          window.location.hash = hrefOf('preview');
+          window.location.hash = projectHref(projectId, 'preview');
           return;
         case 'new':
           runs.newChat();
@@ -592,7 +579,7 @@ function useSliceOpener(projectId: string) {
   const [shown, setShown] = useState<SliceId | null>(null);
   const close = useCallback(() => setShown(null), []);
   const roadmap = useMemo<RoadmapOpens>(
-    () => ({ projectId, openSlice: setShown, openRoadmap: (target) => void (window.location.hash = workHref(target)) }),
+    () => ({ projectId, openSlice: setShown, openRoadmap: (target) => void (window.location.hash = workHref(target, projectId)) }),
     [projectId],
   );
   return { shown, close, roadmap };
