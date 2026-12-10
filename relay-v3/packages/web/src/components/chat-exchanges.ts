@@ -72,8 +72,8 @@ export interface PlaybookRun {
   readonly workflowSlug: string;
   readonly title: string;
   readonly objective: string;
-  /** Who started it: the owner from the box, or Lead. */
-  readonly initiatedBy: 'owner' | 'lead';
+  /** Who started it: the owner from the box, Lead, or one of the project's triggers. */
+  readonly initiatedBy: 'owner' | 'lead' | 'trigger';
   readonly state: 'running' | 'completed' | 'failed' | 'stopped';
   readonly steps: readonly PlaybookStep[];
   /** Why it failed or who stopped it. */
@@ -140,7 +140,7 @@ function playbookRunOf(item: NoticeItem): PlaybookRun | null {
 function playbookFrom({ runId, workflowSlug, title, objective, initiatedBy, state, steps, error }: Record<string, unknown>): PlaybookRun | null {
   if (!str(runId) || !isId('run', runId) || !str(workflowSlug) || typeof state !== 'string' || !RUN_STATES.has(state) || !Array.isArray(steps)) return null;
   return {
-    runId, workflowSlug, title: str(title) ? title : workflowSlug, objective: typeof objective === 'string' ? objective : '', initiatedBy: initiatedBy === 'owner' ? 'owner' : 'lead',
+    runId, workflowSlug, title: str(title) ? title : workflowSlug, objective: typeof objective === 'string' ? objective : '', initiatedBy: initiatedBy === 'owner' || initiatedBy === 'trigger' ? initiatedBy : 'lead',
     state: state as PlaybookRun['state'], steps: steps.flatMap(playbookStepFrom), error: str(error) ? error : null,
   };
 }

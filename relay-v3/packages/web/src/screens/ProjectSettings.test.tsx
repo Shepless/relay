@@ -11,7 +11,7 @@ import { ProjectSettings } from './ProjectSettings';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly projectId?: string; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
+type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly projectId?: string; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string; readonly projectId?: string } };
 
 const roots: Root[] = [];
 
@@ -33,6 +33,7 @@ function render(page: (socket: RelaySocket) => ReactNode) {
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
   const named = (name: string) => sent.filter((message) => message.call?.name === name);
   return {
+    views: () => sent.flatMap((message) => (message.view === undefined ? [] : [message.view])),
     calls: (name: string) => named(name).map((message) => message.call?.input),
     projects: () => new Set(sent.filter((message) => message.call !== undefined).map((message) => message.projectId ?? (message.call?.input as { projectId?: string }).projectId)),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
@@ -70,7 +71,7 @@ afterEach(() => {
 
 test('General saves house rules and the check command only once changed, says a refused save, and the tabs swap their panels', async () => {
   const screen = renderSettings();
-  expect(radios('Settings section')).toEqual(['General*', 'Recipes', 'Backups & Engine']);
+  expect(radios('Settings section')).toEqual(['General*', 'Recipes', 'Triggers', 'Backups & Engine']);
   await screen.answer('roadmap.rules', { content: 'Be kind' });
   await screen.answer('pipeline.tests', { command: 'npm test', standing: 'failing' });
   expect(region('Checks')?.querySelector('[data-slot="badge"]')?.textContent).toBe('Failing');
@@ -92,8 +93,11 @@ test('General saves house rules and the check command only once changed, says a 
 
   click('Recipes');
   expect([region('House rules'), region('Releases'), region('Preview')].map(Boolean)).toEqual([false, true, true]);
+  click('Triggers');
+  expect([region('Releases'), region('Triggers')].map(Boolean)).toEqual([false, true]);
+  expect(screen.views().slice(1)).toEqual([{ name: 'triggers', projectId: 'p1' }, { name: 'projectWorkflows', projectId: 'p1' }]); // after the preview view the Recipes tab read
   click('Backups & Engine');
-  expect([region('Releases'), region('Backups'), region('Engine')].map(Boolean)).toEqual([false, true, true]);
+  expect([region('Triggers'), region('Backups'), region('Engine')].map(Boolean)).toEqual([false, true, true]);
 });
 
 test('Recipes saves a typed release recipe, each release switch at once, and the preview recipe; pull requests stay off with their reason', async () => {

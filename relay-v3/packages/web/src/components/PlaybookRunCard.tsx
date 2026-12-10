@@ -1,6 +1,7 @@
 import type { RunId } from '@relay-v3/contract';
 import { ChevronRight, FileText, Globe, Square, Workflow } from 'lucide-react';
 import { useState } from 'react';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { RelayLoader } from '../ui/relay-logo';
 import { StatusBadge } from '../ui/status-badge';
@@ -34,7 +35,7 @@ const RUN_STYLE: Readonly<Record<PlaybookRun['state'], { readonly tone: StatusTo
 const STEP_WORD: Readonly<Record<PlaybookStep['status'], string>> = { pending: 'Pending', running: 'Running', succeeded: 'Succeeded', failed: 'Failed', stopped: 'Stopped' };
 
 /**
- * A playbook run Lead or the owner started from this chat: its workflow, what it was asked, each step as it goes (a step
+ * A playbook run Lead, the owner or one of the project's triggers started in this chat: its workflow, what it was asked, each step as it goes (a step
  * that ran opens its transcript), what each step kept, and Stop while it runs. The engine rewrites the one card in place.
  */
 export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardProps) {
@@ -47,6 +48,7 @@ export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardPro
       badge={
         <>
           <StatusBadge tone={style.tone}>{style.word}</StatusBadge>
+          {run.initiatedBy === 'trigger' && <Badge variant="outline">Trigger</Badge>}
           <span className="ml-auto text-xs text-muted-foreground tabular-nums">
             {done}/{run.steps.length} steps
           </span>

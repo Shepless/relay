@@ -1,5 +1,6 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ProjectTriggers } from '../components/ProjectTriggers';
 import { SettingRow } from '../components/ThemeControls';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
@@ -13,13 +14,13 @@ import { Modal } from '../ui/modal';
 import { Switch } from '../ui/switch';
 import { Textarea } from '../ui/textarea';
 
-type Tab = 'general' | 'recipes' | 'engine';
+type Tab = 'general' | 'recipes' | 'triggers' | 'engine';
 type Recipe = RpcOutput<'release.recipe'>['recipe'];
 type Kind = Recipe['kind'];
 type Settings = RpcOutput<'release.settings'>['settings'];
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
 
-const TABS: readonly { readonly value: Tab; readonly label: string }[] = [{ value: 'general', label: 'General' }, { value: 'recipes', label: 'Recipes' }, { value: 'engine', label: 'Backups & Engine' }];
+const TABS: readonly { readonly value: Tab; readonly label: string }[] = [{ value: 'general', label: 'General' }, { value: 'recipes', label: 'Recipes' }, { value: 'triggers', label: 'Triggers' }, { value: 'engine', label: 'Backups & Engine' }];
 const KINDS: readonly { readonly value: Kind; readonly label: string }[] = [{ value: 'none', label: 'None' }, { value: 'tag', label: 'Tag' }, { value: 'command', label: 'Command' }, { value: 'registry', label: 'Registry' }];
 /** The recipe a kind starts from when it is chosen: its fields empty, so Save waits until they are filled. */
 const BLANK: Readonly<Record<Kind, Recipe>> = { none: { kind: 'none' }, tag: { kind: 'tag' }, command: { kind: 'command', command: '' }, registry: { kind: 'registry', registry: '', image: '' } };
@@ -28,7 +29,7 @@ const STANDING = { passing: { variant: 'success', text: 'Passing' }, failing: { 
 const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 const filled = (text: string | undefined): boolean => (text ?? '').trim() !== '';
 
-/** One project's settings in three tabs: General (house rules, checks), Recipes (release, preview) and Backups & Engine. */
+/** One project's settings in four tabs: General (house rules, checks), Recipes (release, preview), Triggers and Backups & Engine. */
 export function ProjectSettings({ projectId, onRemoved }: { readonly projectId: string | null; readonly onRemoved: () => void }) {
   const [tab, setTab] = useState<Tab>('general');
   if (projectId === null) {
@@ -46,9 +47,10 @@ export function ProjectSettings({ projectId, onRemoved }: { readonly projectId: 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 py-4 md:p-6">
       <h1 className="sr-only">Project settings</h1>
-      <ButtonGroup label="Settings section" options={TABS} value={tab} onChange={setTab} size="lg" />
+      <ButtonGroup label="Settings section" options={TABS} value={tab} onChange={setTab} size="lg" fill />
       {tab === 'general' && <Fragment key={projectId}><HouseRules projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
       {tab === 'recipes' && <Fragment key={projectId}><Releases projectId={projectId} /><PreviewRecipe projectId={projectId} /></Fragment>}
+      {tab === 'triggers' && <ProjectTriggers key={projectId} projectId={projectId} />}
       {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} onRemoved={onRemoved} /></Fragment>}
     </div>
   );

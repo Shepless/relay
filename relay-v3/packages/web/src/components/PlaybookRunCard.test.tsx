@@ -49,9 +49,9 @@ const STEP_SESSION = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const step = (name: string, status: string, more: Record<string, unknown> = {}) => ({ name, type: 'agent', output: 'report', status, artifacts: [], sessionId: null, startedAt: null, endedAt: null, ...more });
 
 /** The engine's `playbook_run` notice (item 1), as `PlaybookRunner.saveCard` writes it. */
-const notice = (state: string, steps: readonly object[], error: string | null = null): ChatItem => ({
+const notice = (state: string, steps: readonly object[], error: string | null = null, initiatedBy = 'owner'): ChatItem => ({
   kind: 'notice', id: 1, ordinal: 1, turnId: null, at: 1_796_637_600_000, streaming: false, noticeKind: 'playbook_run', state,
-  text: JSON.stringify({ runId: RUN, workflowSlug: 'investigate', title: 'Investigate', objective: 'Why is the build slow?', initiatedBy: 'owner', state, steps, error }),
+  text: JSON.stringify({ runId: RUN, workflowSlug: 'investigate', title: 'Investigate', objective: 'Why is the build slow?', initiatedBy, state, steps, error }),
 });
 
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -125,4 +125,13 @@ test('a failed or stopped run says why without Stop; without actions nothing ope
   await render([{ kind: 'notice', id: 1, ordinal: 1, turnId: null, at: 0, streaming: false, noticeKind: 'playbook_run', state: 'running', text: 'not json' }]);
   expect(card()).toBeNull();
   expect(document.body.textContent).toContain('not json');
+});
+
+test('a run a trigger started says so beside its state; one the owner started does not', async () => {
+  const render = mount();
+  const badges = () => Array.from(card()?.querySelectorAll('[data-slot="badge"]') ?? []).map((badge) => badge.textContent);
+  await render([notice('running', [], null, 'trigger')]);
+  expect(badges()).toEqual(['Running', 'Trigger']);
+  await render([notice('running', [], null, 'owner')]);
+  expect(badges()).toEqual(['Running']);
 });
