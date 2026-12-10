@@ -432,15 +432,20 @@ export class AbTestRunner {
     }
     // A dispatch the watchdog already ended keeps how it recorded it.
     this.conn.transaction(() => this.store.finishDispatch(dispatchId, toEnd(ended.result), this.now()));
+    const challenger = this.challengerArm(card, dispatchId, ended.result);
+    return { status: ended.ran ? 'completed' : 'failed', challenger: { ...challenger, sessionId: challenger.sessionId ?? ended.sessionId as SessionId | null }, endedAt: this.now() };
+  }
+
+  /** The challenger's arm as the recorded dispatch has it: a dispatch the watchdog timed out stays failed whatever the step said. */
+  private challengerArm(card: AbTestCard, dispatchId: DispatchId, result: StepResult): AbTestArm {
     const row = this.conn.prepare(CHALLENGER).get(dispatchId) as unknown as ArmRow;
     const timedOut = row.outcome === 'timed_out';
     const error = timedOut
       ? clip(row.error ?? 'Timed out')
-      : (ended.result.outcome === 'failed' ? clip(ended.result.summary ?? 'Failed') : null);
-    const challenger: AbTestArm = card.stepName === 'build'
-      ? { ...this.arm(row, !timedOut && ended.result.outcome === 'succeeded'), repairCount: 0, summary: clip(ended.result.summary ?? null), error }
+      : (result.outcome === 'failed' ? clip(result.summary ?? 'Failed') : null);
+    return card.stepName === 'build'
+      ? { ...this.arm(row, !timedOut && result.outcome === 'succeeded'), repairCount: 0, summary: clip(result.summary ?? null), error }
       : { ...this.reviewArm(row), ...(timedOut ? { passed: false } : {}), error };
-    return { status: ended.ran ? 'completed' : 'failed', challenger: { ...challenger, sessionId: challenger.sessionId ?? ended.sessionId as SessionId | null }, endedAt: this.now() };
   }
 
   /**

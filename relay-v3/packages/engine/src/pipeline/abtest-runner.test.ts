@@ -54,6 +54,11 @@ function harness(turns: Record<string, Turn[]>) {
   const prompts: { slice: string; text: string; head: string; cwd: string }[] = [];
   const queues = new Map(Object.entries(turns).map(([name, each]) => [name, [...each]]));
   const server = new ToolServer({ verdict: verdictTool(conn, () => 5) });
+  /** What a scripted turn does in the session's worktree. */
+  const act = async (turn: Turn | undefined, token: string, cwd: string): Promise<void> => {
+    if (turn === 'build') writeFileSync(join(cwd, 'built.txt'), 'built\n');
+    if (turn === 'approve') await server.call(token, 'verdict', { verdict: 'approve', summary: 'Fine.', findings: [{ text: 'Name it', severity: 'small' }] });
+  };
   const spawn = () => {
     let [token, cwd, reapOnKill] = ['', '', false];
     const runner = mockRunner(7, {
@@ -70,9 +75,8 @@ function harness(turns: Record<string, Turn[]>) {
         prompts.push({ slice: name, text, head: sh(cwd, 'rev-parse', 'HEAD'), cwd });
         const turn = queues.get(name)?.shift();
         if (turn === 'hang') return new Promise(() => {});
-        if (turn === 'reap') reapOnKill = true;
-        if (turn === 'build') writeFileSync(join(cwd, 'built.txt'), 'built\n');
-        if (turn === 'approve') await server.call(token, 'verdict', { verdict: 'approve', summary: 'Fine.', findings: [{ text: 'Name it', severity: 'small' }] });
+        reapOnKill ||= turn === 'reap';
+        await act(turn, token, cwd);
         return { stopReason: 'end_turn' };
       },
     });
