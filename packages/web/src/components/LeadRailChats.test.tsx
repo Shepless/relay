@@ -103,5 +103,5 @@ test('New chat and Search this chat sit above the chats and each closes the popo
 test('Search this chat is left out while no chat is open', () => {
   renderBar({ opened: null, onSearch: null });
   act(() => trigger().click());
-  expect(Array.from(popover()!.querySelectorAll('button')).map((each) => each.textContent)).not.toContain('Search this chat');
+  expect(popover()!.textContent).not.toContain('Search this chat');
 });
