@@ -1,4 +1,5 @@
 import type { SQLInputValue } from 'node:sqlite';
+import { ATTACHMENT_NOTE_MAX_CHARS, recordKindOf, type RecordKind, type SliceAttachment } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
 
 /** The roadmap tables that carry a revision: a milestone, and a slice with every part it owns. */
@@ -108,6 +109,16 @@ const MILESTONE_IN_FLIGHT = `SELECT title,
   (SELECT count(*) FROM slices WHERE milestone_id = ?1 AND state IN ('queued', 'active')) AS slices,
   (SELECT count(*) FROM releases WHERE milestone_id = ?1 AND state IN ('awaiting_gate', 'running', 'held')) AS releases
   FROM milestones WHERE id = ?1`;
+/** The attachments column naming each owner. */
+const OWNER_COLUMN: Record<Revised, string> = { milestones: 'milestone_id', slices: 'slice_id' };
+/**
+ * Slice `?1`'s own attachments, then its milestone's not overridden by one of its own: each branch seeks its owner's
+ * unique index, and the anti-join probes the slice's. Ordered in code, so the compound needs no temp sort.
+ */
+const EFFECTIVE_ATTACHMENTS = `SELECT path, note, 'slice' AS source FROM record_attachments WHERE slice_id = ?1
+  UNION ALL
+  SELECT a.path, a.note, 'milestone' FROM slices AS s JOIN record_attachments AS a ON a.milestone_id = s.milestone_id
+  WHERE s.id = ?1 AND NOT EXISTS (SELECT 1 FROM record_attachments AS own WHERE own.slice_id = ?1 AND own.path = a.path)`;
 /** The decisions and investigations a milestone's removal takes by cascade. */
 const MILESTONE_RECORDS = `SELECT 'decisions' AS tableName, id FROM decisions WHERE milestone_id = ?1
   UNION ALL SELECT 'investigations', id FROM investigations WHERE milestone_id = ?1`;
@@ -116,7 +127,8 @@ const MILESTONE_RECORDS = `SELECT 'decisions' AS tableName, id FROM decisions WH
  * Row-level writes to the roadmap tables: each edit touches only its own rows, in one `BEGIN IMMEDIATE` transaction,
  * and never deletes and rewrites a table. Milestones and slices carry a revision: every edit names the revision it
  * was made against and fails with {@link RevisionConflict} if it is stale. A slice owns its dependencies, task list
- * and acceptance checks, so editing one of them advances the slice's revision too.
+ * and acceptance checks, and a milestone or slice its record attachments, so editing one of them advances its owner's
+ * revision too.
  *
  * Each commit announces `('slices', id)` for a slice it changed and `('milestones', id)` for a milestone whose row
  * or index (slice membership, titles, order) changed; part tables announce their own integer ids beside the slice.
@@ -241,14 +253,14 @@ export class RoadmapStore {
 
   /** Returns the slice's new revision. */
   addDependency(sliceId: string, revision: number, dependsOnId: string): number {
-    return this.editSlice(sliceId, revision, () => {
+    return this.editRow('slices', sliceId, revision, () => {
       this.conn.prepare('INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES (?, ?)').run(sliceId, dependsOnId);
     });
   }
 
   /** Returns the slice's new revision. */
   removeDependency(sliceId: string, revision: number, dependsOnId: string): number {
-    return this.editSlice(sliceId, revision, () => {
+    return this.editRow('slices', sliceId, revision, () => {
       this.changedPart('slice_dependencies', null, 'DELETE FROM slice_dependencies WHERE slice_id = ? AND depends_on_id = ?', sliceId, dependsOnId);
     });
   }
@@ -256,18 +268,18 @@ export class RoadmapStore {
   /** Returns the slice's new revision and the new item's id. */
   addChecklistItem(sliceId: string, revision: number, item: { text: string; position: number }): { revision: number; id: number } {
     let id = 0;
-    const next = this.editSlice(sliceId, revision, () => {
+    const next = this.editRow('slices', sliceId, revision, () => {
       id = this.insertPart('slice_checklist', 'INSERT INTO slice_checklist (slice_id, position, text) VALUES (?, ?, ?) RETURNING id', sliceId, item.position, item.text);
     });
     return { revision: next, id };
   }
 
   updateChecklistItem(sliceId: string, revision: number, id: number, patch: ChecklistPatch): number {
-    return this.editSlice(sliceId, revision, () => this.updatePart('slice_checklist', sliceId, id, assignments(patch, CHECKLIST_COLUMNS)));
+    return this.editRow('slices', sliceId, revision, () => this.updatePart('slice_checklist', sliceId, id, assignments(patch, CHECKLIST_COLUMNS)));
   }
 
   removeChecklistItem(sliceId: string, revision: number, id: number): number {
-    return this.editSlice(sliceId, revision, () => {
+    return this.editRow('slices', sliceId, revision, () => {
       this.changedPart('slice_checklist', id, 'DELETE FROM slice_checklist WHERE id = ? AND slice_id = ?', id, sliceId);
     });
   }
@@ -275,7 +287,7 @@ export class RoadmapStore {
   /** Returns the slice's new revision and the new check's id. */
   addAcceptanceCheck(sliceId: string, revision: number, check: NewCheck): { revision: number; id: number } {
     let id = 0;
-    const next = this.editSlice(sliceId, revision, () => {
+    const next = this.editRow('slices', sliceId, revision, () => {
       id = this.insertPart(
         'acceptance_checks',
         'INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES (?, ?, ?, ?, ?) RETURNING id',
@@ -286,21 +298,61 @@ export class RoadmapStore {
   }
 
   updateAcceptanceCheck(sliceId: string, revision: number, id: number, patch: CheckPatch): number {
-    return this.editSlice(sliceId, revision, () => this.updatePart('acceptance_checks', sliceId, id, assignments(patch, CHECK_COLUMNS)));
+    return this.editRow('slices', sliceId, revision, () => this.updatePart('acceptance_checks', sliceId, id, assignments(patch, CHECK_COLUMNS)));
   }
 
   removeAcceptanceCheck(sliceId: string, revision: number, id: number): number {
-    return this.editSlice(sliceId, revision, () => {
+    return this.editRow('slices', sliceId, revision, () => {
       this.changedPart('acceptance_checks', id, 'DELETE FROM acceptance_checks WHERE id = ? AND slice_id = ?', id, sliceId);
     });
   }
 
-  /** Advances the slice's revision, runs `edit` on one of its parts, and announces the slice: all or nothing. */
-  private editSlice(sliceId: string, revision: number, edit: () => void): number {
+  /**
+   * Attaches record `path` to milestone or slice `id` with `note`, or replaces the note of the one already attached
+   * there: one row per owner and path, however often it is attached. Returns the owner's new revision.
+   */
+  attachRecord(table: Revised, id: string, revision: number, path: string, note = ''): number {
+    if (recordKindOf(path) === undefined) throw new RangeError(`${path} is not a record: designs/<name>.html, reports/<name>.md or qa/<name>.png`);
+    if ([...note].length > ATTACHMENT_NOTE_MAX_CHARS) throw new RangeError(`An attachment note is at most ${ATTACHMENT_NOTE_MAX_CHARS} characters`);
+    return this.editRow(table, id, revision, () => {
+      const owner = OWNER_COLUMN[table];
+      this.insertPart(
+        'record_attachments',
+        `INSERT INTO record_attachments (${owner}, path, note, created_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT (${owner}, path) DO UPDATE SET note = excluded.note RETURNING id`,
+        id, path, note, this.now(),
+      );
+    });
+  }
+
+  /** Detaches record `path` from milestone or slice `id`; throws when it is not attached there. Returns the owner's new revision. */
+  detachRecord(table: Revised, id: string, revision: number, path: string): number {
+    return this.editRow(table, id, revision, () => {
+      const row = this.conn.prepare(`DELETE FROM record_attachments WHERE ${OWNER_COLUMN[table]} = ? AND path = ? RETURNING id`).get(id, path) as
+        | { id: number }
+        | undefined;
+      if (!row) throw new Error(`${path} is not attached to ${table} ${id}`);
+      this.conn.changed('record_attachments', row.id);
+    });
+  }
+
+  /**
+   * The records slice `sliceId` is built and reviewed from: its own, then those it inherits from its milestone, each
+   * in path order. A path attached to both appears once, as the slice's (its note wins). One indexed read.
+   */
+  effectiveAttachments(sliceId: string): SliceAttachment[] {
+    const rows = this.conn.prepare(EFFECTIVE_ATTACHMENTS).all(sliceId) as { path: string; note: string; source: SliceAttachment['source'] }[];
+    return rows
+      .map(({ path, note, source }) => ({ path, kind: kindOfStored(path), note, source }))
+      .sort((a, b) => (a.source === b.source ? (a.path < b.path ? -1 : 1) : a.source === 'slice' ? -1 : 1));
+  }
+
+  /** Advances the row's revision, runs `edit` on one of its parts, and announces the row: all or nothing. */
+  private editRow(table: Revised, id: string, revision: number, edit: () => void): number {
     return this.conn.transaction(() => {
-      const next = this.bump('slices', sliceId, revision, []).revision;
+      const next = this.bump(table, id, revision, []).revision;
       edit();
-      this.conn.changed('slices', sliceId);
+      this.conn.changed(table, id);
       return next;
     });
   }
@@ -352,3 +404,10 @@ export class RoadmapStore {
 
 /** What a revised write returns: the new revision and the milestone the row is (or belongs to). */
 const returned = (table: Revised): string => `revision, ${table === 'slices' ? 'milestone_id' : 'id'} AS milestoneId`;
+
+/** The kind of a stored attachment's path; the table's CHECK keeps every stored path a record, so none lacks one. */
+function kindOfStored(path: string): RecordKind {
+  const kind = recordKindOf(path);
+  if (kind === undefined) throw new Error(`Stored attachment ${path} is not a record`);
+  return kind;
+}

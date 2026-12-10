@@ -136,3 +136,53 @@ test('archiving a milestone is refused while a slice is queued or active or a re
   expect(archivedAt('m07')).toBeNull();
   expect(() => store.archiveMilestone('m07', 2, true)).toThrow(RevisionConflict);
 });
+
+test('records attach to a milestone or a slice under its revision, notes upsert in place, and a slice inherits its milestone\'s without copies, its own path winning', async () => {
+  const db = roadmapDb();
+  const announced: Announced[] = [];
+  const store = new RoadmapStore(plainConnection(db, announced), () => 5);
+
+  // BEGIN, the owner's revision bump, the upsert, COMMIT: no scan.
+  await withinBudget(db, { maxQueries: 4 }, (counted) =>
+    expect(new RoadmapStore(plainConnection(counted, announced), () => 5).attachRecord('milestones', 'm01', 1, 'designs/home.html')).toBe(2));
+  expect(store.attachRecord('milestones', 'm01', 2, 'reports/spec.md', 'Scope')).toBe(3);
+  expect(store.attachRecord('slices', 's001', 1, 'designs/home.html', 'Mobile variant')).toBe(2);
+  expect(store.attachRecord('slices', 's001', 2, 'qa/home.png')).toBe(3);
+  // Attaching again only replaces the note: still one row for the path.
+  expect(store.attachRecord('slices', 's001', 3, 'qa/home.png', 'Before')).toBe(4);
+  expect(count(db, 'record_attachments')).toBe(4);
+  expect(announced.slice(0, 2)).toEqual([['record_attachments', 1], ['milestones', 'm01']]);
+  expect(announced.slice(-2)).toEqual([['record_attachments', 4], ['slices', 's001']]);
+
+  // A stale revision, a non-record path or an over-long note writes nothing.
+  expect(() => store.attachRecord('slices', 's001', 3, 'reports/late.md')).toThrow(RevisionConflict);
+  expect(() => store.attachRecord('slices', 's001', 4, 'designs/../secret.html')).toThrow(/not a record/);
+  expect(() => store.attachRecord('slices', 's001', 4, 'reports/a.md', 'n'.repeat(281))).toThrow(/at most 280/);
+  expect(() => store.detachRecord('milestones', 'm01', 3, 'qa/none.png')).toThrow(/not attached/);
+  expect([count(db, 'record_attachments'), (db.prepare("SELECT revision FROM milestones WHERE id = 'm01'").get() as { revision: number }).revision]).toEqual([4, 3]);
+
+  // s001 sees its own two, then m01's spec; m01's home design is overridden by s001's. s011 (also m01) inherits both.
+  const prepared: string[] = [];
+  const reads = await withinBudget(db, { maxQueries: 2 }, (counted) => {
+    const reader = new RoadmapStore({ ...plainConnection(counted), prepare: (sql) => (prepared.push(sql), counted.prepare(sql)) });
+    return [reader.effectiveAttachments('s001'), reader.effectiveAttachments('s011')];
+  });
+  expect(reads).toEqual([
+    [
+      { path: 'designs/home.html', kind: 'design', note: 'Mobile variant', source: 'slice' },
+      { path: 'qa/home.png', kind: 'screenshot', note: 'Before', source: 'slice' },
+      { path: 'reports/spec.md', kind: 'report', note: 'Scope', source: 'milestone' },
+    ],
+    [
+      { path: 'designs/home.html', kind: 'design', note: '', source: 'milestone' },
+      { path: 'reports/spec.md', kind: 'report', note: 'Scope', source: 'milestone' },
+    ],
+  ]);
+  const plan = (db.prepare(`EXPLAIN QUERY PLAN ${prepared[0] ?? ''}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
+  expect(plan).not.toMatch(/TEMP B-TREE|AUTOMATIC/);
+
+  // Detaching the slice's override uncovers the milestone's again.
+  expect(store.detachRecord('slices', 's001', 4, 'designs/home.html')).toBe(5);
+  expect(store.effectiveAttachments('s001').map(({ path, source }) => `${source}:${path}`))
+    .toEqual(['slice:qa/home.png', 'milestone:designs/home.html', 'milestone:reports/spec.md']);
+});

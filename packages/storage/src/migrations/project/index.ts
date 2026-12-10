@@ -20,6 +20,7 @@ import openQuestionsIndex from './018_open_questions_index';
 import workflowTriggers from './019_workflow_triggers';
 import triggerOutputsAndNames from './020_trigger_outputs_and_names';
 import rebaseRepairs from './021_rebase_repairs';
+import recordAttachments from './022_record_attachments';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -44,4 +45,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 19, name: 'workflow_triggers', sql: workflowTriggers },
   { version: 20, name: 'trigger_outputs_and_names', sql: triggerOutputsAndNames },
   { version: 21, name: 'rebase_repairs', sql: rebaseRepairs },
+  { version: 22, name: 'record_attachments', sql: recordAttachments },
 ];

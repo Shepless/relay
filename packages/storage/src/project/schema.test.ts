@@ -13,13 +13,13 @@ const TABLES = [
   ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events'],
   ...['sessions', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
-  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers'],
+  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments'],
 ];
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test('project.db migrates once, idempotently, into 27 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
+test('project.db migrates once, idempotently, into 28 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
   dir = mkdtempSync(join(tmpdir(), 'relay-project-'));
   const path = join(dir, 'project.db');
 
@@ -51,6 +51,7 @@ test('project.db migrates once, idempotently, into 27 strict tables and one FTS5
     { version: 19, name: 'workflow_triggers' },
     { version: 20, name: 'trigger_outputs_and_names' },
     { version: 21, name: 'rebase_repairs' },
+    { version: 22, name: 'record_attachments' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -617,6 +618,50 @@ test('021 carries a 020 project over: every slice in flight starts with no rebas
         i, 'ended', i, i, i FROM n;
     ANALYZE;`);
   for (const sql of MERGE_RECOVERY_READS) expectIndexedRead(db, sql, 'step_dispatches_run_created');
+  db.close();
+});
+
+test('022 carries a 021 project over: an attachment belongs to one milestone or one slice, goes with it, names a flat record, and is read by seeking its index', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 21));
+  seedProject(db);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 21);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const actions = db.prepare("SELECT \"table\", on_delete FROM pragma_foreign_key_list('record_attachments') ORDER BY \"table\"").all();
+  expect(actions).toEqual([{ table: 'milestones', on_delete: 'CASCADE' }, { table: 'slices', on_delete: 'CASCADE' }]);
+
+  const attach = (owner: string, path: string, note = ''): void => {
+    db.prepare(`INSERT INTO record_attachments (${owner.startsWith('m') ? 'milestone_id' : 'slice_id'}, path, note, created_at) VALUES (?, ?, ?, 1)`).run(owner, path, note);
+  };
+  attach('m1', 'designs/home.html');
+  attach('s2', 'designs/home.html', 'Use the mobile variant');
+  attach('s2', 'qa/home.png');
+  attach('s1', 'reports/audit.md');
+  // Exactly one owner; one path per owner; a flat, visible record of the folder's own kind; a bounded note.
+  const refusals = [
+    "INSERT INTO record_attachments (path, created_at) VALUES ('designs/x.html', 1)",
+    "INSERT INTO record_attachments (milestone_id, slice_id, path, created_at) VALUES ('m1', 's1', 'designs/x.html', 1)",
+    ...['designs/a/b.html', 'designs/.x.html', 'designs/x.md', 'qa/x.jpg', 'reports\\x.md', 'records/x.md', '../designs/x.html']
+      .map((path) => `INSERT INTO record_attachments (slice_id, path, created_at) VALUES ('s1', '${path}', 1)`),
+    `INSERT INTO record_attachments (slice_id, path, note, created_at) VALUES ('s1', 'qa/x.png', '${'n'.repeat(281)}', 1)`,
+  ];
+  for (const sql of refusals) expect(() => db.exec(sql), sql).toThrow(/CHECK/);
+  expect(() => attach('s1', 'reports/audit.md')).toThrow(/UNIQUE/);
+
+  // Every read and each owner's cascade seeks its own index: no scan, no sort.
+  for (const [sql, index] of [
+    ["SELECT path, note FROM record_attachments WHERE slice_id = 's2'", 'record_attachments_slice'],
+    ["SELECT path, note FROM record_attachments WHERE milestone_id = 'm1'", 'record_attachments_milestone'],
+    ["SELECT 1 FROM record_attachments WHERE slice_id = 's2' AND path = 'qa/home.png'", 'record_attachments_slice'],
+  ] as const) expectIndexedRead(db, sql, index);
+
+  // A slice takes its own attachments; its milestone takes the rest.
+  db.exec("DELETE FROM runs WHERE id = 'r1'; DELETE FROM slices WHERE id = 's2'");
+  expect(db.prepare('SELECT coalesce(milestone_id, slice_id) AS owner, path FROM record_attachments ORDER BY id').all())
+    .toEqual([{ owner: 'm1', path: 'designs/home.html' }, { owner: 's1', path: 'reports/audit.md' }]);
+  db.exec("DELETE FROM slices WHERE id = 's1'; DELETE FROM releases WHERE id = 'rel1'; DELETE FROM milestones WHERE id = 'm1'");
+  expect(count(db, 'record_attachments')).toBe(0);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   db.close();
 });
 
