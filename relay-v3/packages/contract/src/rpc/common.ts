@@ -1,4 +1,4 @@
-import { isId, type DispatchId, type MilestoneId, type RunId, type SessionId, type SliceId } from '../ids';
+import { isId, type DispatchId, type MilestoneId, type RunId, type SessionId, type SliceId, type TriggerId } from '../ids';
 import { LIFECYCLE_STATES } from '../lifecycle';
 import {
   EFFORTS,
@@ -30,6 +30,7 @@ export const milestoneId = branded('milestone id', (value: string): value is Mil
 export const runId = branded('run id', (value: string): value is RunId => isId('run', value));
 export const sessionId = branded('session id', (value: string): value is SessionId => isId('session', value));
 export const dispatchId = branded('dispatch id', (value: string): value is DispatchId => isId('dispatch', value));
+export const triggerId = branded('trigger id', (value: string): value is TriggerId => isId('trigger', value));
 
 /** A name, path or other text that may not be empty. */
 export const name = string(1);

@@ -32,6 +32,8 @@ interface HostToolPlaces {
   readonly snapshots: () => Readonly<Snapshots>;
   /** The pipeline procedures playbook runs and A/B tests are started, read, settled and stopped through, as the owner's window calls them. */
   readonly pipeline: Pick<RpcHandlerMap, 'pipeline.runWorkflow' | 'pipeline.abTest' | 'pipeline.stop'>;
+  /** The trigger procedures `workflow`'s trigger actions run through, as the owner's window calls them. */
+  readonly triggers: Pick<RpcHandlerMap, 'triggers.list' | 'triggers.save' | 'triggers.remove' | 'triggers.toggle' | 'triggers.test'>;
   readonly now?: () => number;
 }
 
@@ -279,6 +281,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       })),
       stop: (args) => places.pipeline['pipeline.stop'](RPC_CATALOG['pipeline.stop'].input.parse({ target: 'run', runId: text(args, 'runId'), actor: 'lead' })),
       ...abTestActions(places.pipeline['pipeline.abTest']),
+      ...triggerActions(places.triggers),
     },
     subscription: subscriptionActions(bridge),
   };
@@ -298,6 +301,25 @@ function abTestActions(abTest: RpcHandlerMap['pipeline.abTest']): Record<string,
     }),
     abtest_status: (args) => call({ op: 'status', runId: text(args, 'runId') }),
     abtest_apply: (args) => call({ op: 'apply', runId: text(args, 'runId'), target: args.target }),
+  };
+}
+
+/** `workflow`'s trigger actions, each one `triggers.*` procedure as the owner's window sends it. */
+function triggerActions(triggers: HostToolPlaces['triggers']): Record<string, ToolHandler> {
+  const withId = <N extends 'triggers.remove' | 'triggers.test'>(name: N) =>
+    (args: Args) => triggers[name](RPC_CATALOG[name].input.parse({ triggerId: args.triggerId }) as never);
+  return {
+    list_triggers: () => triggers['triggers.list']({}),
+    save_trigger: (args) => {
+      if ((args.eventKind === undefined) === (args.cron === undefined)) throw new Error('give exactly one of eventKind or cron');
+      const when = args.cron === undefined ? { on: 'event', eventKind: args.eventKind } : { on: 'cron', cron: args.cron };
+      return triggers['triggers.save'](RPC_CATALOG['triggers.save'].input.parse(defined({
+        ...when, triggerId: args.triggerId, workflowSlug: text(args, 'slug'), objective: text(args, 'objective'), enabled: args.enabled, cooldownMs: args.cooldownMs,
+      })));
+    },
+    remove_trigger: withId('triggers.remove'),
+    toggle_trigger: (args) => triggers['triggers.toggle'](RPC_CATALOG['triggers.toggle'].input.parse({ triggerId: args.triggerId, enabled: args.enabled })),
+    test_trigger: withId('triggers.test'),
   };
 }
 

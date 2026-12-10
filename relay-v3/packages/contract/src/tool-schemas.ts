@@ -7,6 +7,7 @@
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
+import { TRIGGER_EVENT_KINDS } from './rpc/triggers';
 
 type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
 
@@ -416,6 +417,11 @@ const ACTION_SETS = {
       sliceIds: { ...texts('Completed slices to replay, from abtest_candidates (default: the latest).'), minItems: 1, maxItems: ABTEST_MAX_SLICES },
       count: int('How many of the latest completed slices to replay when sliceIds names none (default 3).', 1, ABTEST_MAX_SLICES),
       target: choice(ABTEST_APPLY_TARGETS, '"project": the challenger first in this project\'s step; "global": first in the host\'s; "keep": keep the Control.'),
+      triggerId: text('The trigger id.'),
+      eventKind: choice(TRIGGER_EVENT_KINDS, 'The internal event that fires the trigger; give this or cron, never both.'),
+      cron: text('A 5-field UTC cron expression (minute hour day-of-month month day-of-week) that fires the trigger; give this or eventKind, never both.'),
+      enabled: bool('Whether the trigger fires (default true for a new one).'),
+      cooldownMs: int('The least time between two firings, in milliseconds (default 0: none).', 0),
     },
     actions: {
       save: { does: 'Add a workflow, or change one, given whole.', needs: ['workflow'], takes: ['projectScoped'] },
@@ -434,6 +440,14 @@ const ACTION_SETS = {
       },
       abtest_status: { does: 'Read an A/B test\'s scorecard.', needs: ['runId'] },
       abtest_apply: { does: 'Settle an ended A/B test: put its challenger first in this project\'s step or the host\'s, or keep the Control.', needs: ['runId', 'target'] },
+      list_triggers: { does: 'List the project\'s triggers: what starts a playbook on its own, and when each last fired.' },
+      save_trigger: {
+        does: 'Add a trigger that runs a playbook on an objective when an internal event happens or a cron schedule is due, or change one.',
+        needs: ['slug', 'objective'], takes: ['triggerId', 'eventKind', 'cron', 'enabled', 'cooldownMs'],
+      },
+      remove_trigger: { does: 'Remove a trigger.', needs: ['triggerId'] },
+      toggle_trigger: { does: 'Turn a trigger on or off.', needs: ['triggerId', 'enabled'] },
+      test_trigger: { does: 'Fire a trigger once now, as a test: its playbook runs on its objective, and its cooldown is left alone.', needs: ['triggerId'] },
     },
   },
   subscription: {
@@ -529,7 +543,7 @@ export const TOOL_SCHEMAS = {
     agentName: str('One agent to read in full.'),
   }),
   agent: actionTool('Agent', 'Add or change an agent, or ask the owner to remove custom agents or reset a built-in one.', ACTION_SETS.agent),
-  workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), or A/B test a challenger model on a delivery step.', ACTION_SETS.workflow),
+  workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), A/B test a challenger model on a delivery step, or manage the triggers that run a playbook on an event or a schedule.', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),
   command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The command.'), summary: text('What it does and why, for the owner.') }, {
     cwd: str('The folder it runs in, from the project\'s top folder.'),

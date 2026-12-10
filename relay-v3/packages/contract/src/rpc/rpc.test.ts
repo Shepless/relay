@@ -1,16 +1,22 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, serverToClient, TOOL_REGISTRY, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
+import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, serverToClient, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
 const MATRIX = join(CONTRACT, '..', '..', '..', 'parity-matrix.json');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'knowledge', 'efficiency', 'health'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'knowledge', 'efficiency', 'triggers', 'health'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
+const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
+/** A trigger that fires on an event, as `triggers.list` answers it. */
+const TRIGGER_ROW = {
+  triggerId: TRIGGER, workflowSlug: 'research', objective: 'Why?', eventKind: 'baseline_failed' satisfies TriggerEventKind, cron: null, enabled: true, cooldownMs: 60_000,
+  lastFiredAt: 5, lastRunId: '1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d', createdAt: 1, updatedAt: 2,
+};
 /** `value` without its `key`: a payload missing one required field. */
 const omit = (value: object, key: string) => Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
 const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a';
@@ -60,7 +66,7 @@ test('every active rpc and http entry in the parity matrix maps to a declared pr
   expect(unmappedRpc).toEqual([]);
   expect(unmappedHttp).toEqual([]);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(97);
+  expect(names.length).toBeLessThanOrEqual(102);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -230,9 +236,26 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     badPath: '$.verbose',
   },
   { name: 'health.logs', input: { source: 'project', projectId: 'relay' }, output: { lines: ['up'] }, bad: { source: 'ops', lines: 1.5 }, badPath: '$.lines' },
+  {
+    name: 'triggers.list',
+    input: {},
+    output: { triggers: [TRIGGER_ROW, { ...TRIGGER_ROW, eventKind: null, cron: '0 6 * * *', enabled: false, lastFiredAt: null, lastRunId: null }] },
+    bad: { verbose: true },
+    badPath: '$.verbose',
+  },
+  {
+    name: 'triggers.save',
+    input: { on: 'event', eventKind: 'release_shipped', triggerId: TRIGGER, workflowSlug: 'research', objective: 'Why?', enabled: true, cooldownMs: 0 },
+    output: { triggerId: TRIGGER },
+    bad: { on: 'event', eventKind: 'slice_done', workflowSlug: 'research', objective: 'Why?' },
+    badPath: '$.eventKind',
+  },
+  { name: 'triggers.remove', input: { triggerId: TRIGGER }, output: { ok: true }, bad: { triggerId: 't-1' }, badPath: '$.triggerId' },
+  { name: 'triggers.toggle', input: { triggerId: TRIGGER, enabled: false }, output: { ok: true }, bad: { triggerId: TRIGGER }, badPath: '$.enabled' },
+  { name: 'triggers.test', input: { triggerId: TRIGGER }, output: { runId: RUN }, bad: { triggerId: TRIGGER, cooldown: 0 }, badPath: '$.cooldown' },
 ];
 
-test('schemas round-trip valid payloads and reject malformed ones in all ten namespaces, with no runtime dependency', () => {
+test('schemas round-trip valid payloads and reject malformed ones in all eleven namespaces, with no runtime dependency', () => {
   expect(new Set(ROUND_TRIPS.map((trip) => trip.name.split('.')[0]))).toEqual(new Set(NAMESPACES));
   for (const { name, input, output, bad, badPath } of ROUND_TRIPS) {
     const { input: inSchema, output: outSchema } = RPC_CATALOG[name] as { input: { parse(value: unknown): unknown; safeParse(value: unknown): unknown }; output: { parse(value: unknown): unknown } };
@@ -566,4 +589,19 @@ test('readPlan splits a plan into its outcome line, checks by id, tasks and ever
   const titled = readPlan('# T2/01 · Throwaway slice\n\nDocs-only placeholder.');
   expect([titled.outcome, titled.outcomeLine]).toEqual(['Docs-only placeholder.', 'Docs-only placeholder.']);
   expect(readPlan(`## Outcome\n${'x'.repeat(200)}`).outcomeLine).toBe(`${'x'.repeat(139)}…`);
+});
+
+test('a trigger save names exactly one way to fire, and the triggers view is a project view of the list', () => {
+  const save = RPC_CATALOG['triggers.save'].input;
+  const base = { triggerId: TRIGGER, workflowSlug: 'research', objective: 'Why?' };
+  expect(save.parse({ on: 'cron', cron: '0 6 * * *', ...base })).toEqual({ on: 'cron', cron: '0 6 * * *', ...base });
+  expect(save.safeParse({ on: 'cron', cron: '0 6 * * *', eventKind: 'baseline_failed', ...base })).toMatchObject({ ok: false, issues: [{ path: '$.eventKind' }] });
+  expect(save.safeParse({ on: 'event', eventKind: 'baseline_failed', cron: '0 6 * * *', ...base })).toMatchObject({ ok: false, issues: [{ path: '$.cron' }] });
+  expect(save.safeParse({ ...base, cron: '0 6 * * *' })).toMatchObject({ ok: false, issues: [{ path: '$.on' }] });
+  expect(TRIGGER_EVENT_KINDS).toEqual(['baseline_failed', 'preview_unhealthy', 'release_shipped']);
+
+  const patch = { type: 'view.patch', subId: 's1', rev: 1, view: { name: 'triggers', value: { triggers: [TRIGGER_ROW] } } };
+  expect(viewPatch.parse(patch)).toEqual(patch);
+  expect(viewSub.parse({ type: 'view.sub', subId: 's1', view: { name: 'triggers', projectId: 'p1' } })).toMatchObject({ view: { name: 'triggers' } });
+  expect(viewSub.safeParse({ type: 'view.sub', subId: 's1', view: { name: 'triggers' } })).toMatchObject({ ok: false, issues: [{ path: '$.view.projectId' }] });
 });

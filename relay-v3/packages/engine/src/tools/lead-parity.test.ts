@@ -141,6 +141,7 @@ const WORKER = '00000000-0000-4000-8000-00000000000e';
 const CHAT = '00000000-0000-4000-8000-00000000000c';
 const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
 const PLAYBOOK_RUN = '00000000-0000-4000-8000-0000000000e1';
+const TRIGGER = '00000000-0000-4000-8000-0000000000f1';
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], custom: false };
 const HELPER = { ...CODER, name: 'Helper', role: 'helper', custom: true };
 const SLOT = { runner: 'claude', model: 'opus' } as const;
@@ -354,6 +355,11 @@ const PLAN: readonly Plan[] = [
       { action: 'abtest_candidates', slug: 'feature', stepName: 'build' },
       ...acts('abtest_start', { slug: 'feature', stepName: 'review', challenger: SLOT, sliceIds: [S1] }, { slug: 'feature', stepName: 'build', challenger: { ...SLOT, effort: 'high', speed: 'fast' }, count: 2 }),
       { action: 'abtest_status', runId: PLAYBOOK_RUN }, { action: 'abtest_apply', runId: PLAYBOOK_RUN, target: 'project' },
+      { action: 'list_triggers' },
+      ...acts('save_trigger',
+        { slug: 'research', objective: 'Why did it fail?', eventKind: 'baseline_failed', triggerId: TRIGGER, enabled: true, cooldownMs: 60_000 },
+        { slug: 'research', objective: 'Weekly review', cron: '0 6 * * 1', triggerId: TRIGGER, enabled: false, cooldownMs: 0 }),
+      ...acts('toggle_trigger', { triggerId: TRIGGER, enabled: true }), ...acts('test_trigger', { triggerId: TRIGGER }), ...acts('remove_trigger', { triggerId: TRIGGER }),
     ],
   },
   {

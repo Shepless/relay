@@ -135,7 +135,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   project: destroy(LEAD, ['global.settings.set', 'release.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
   ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get', 'global.agents.list', 'global.agents.read']),
   agent: destroy(LEAD, ['global.agents.change'], {}, { remove: OWNER, reset: OWNER }),
-  workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.abTest'], {}, { remove: OWNER }),
+  workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test'], {}, { remove: OWNER }),
   subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE),
   command_run: card(LEAD, [], true, OUTSIDE),
   // Git, health and efficiency

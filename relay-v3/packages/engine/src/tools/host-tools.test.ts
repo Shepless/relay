@@ -71,7 +71,9 @@ function lead() {
     'pipeline.runWorkflow': (input: unknown) => (procedures.push({ name: 'pipeline.runWorkflow', input }), Promise.resolve({ runId: RUN })),
     'pipeline.stop': (input: unknown) => (procedures.push({ name: 'pipeline.stop', input }), Promise.resolve({ ok: true as const })),
   } as never;
-  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', snapshots: () => snapshots, pipeline, now: () => 5 })));
+  const triggers = Object.fromEntries(['list', 'save', 'remove', 'toggle', 'test'].map((name) =>
+    [`triggers.${name}`, (input: unknown) => (procedures.push({ name: `triggers.${name}`, input }), Promise.resolve({ ok: true as const }))])) as never;
+  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', snapshots: () => snapshots, pipeline, triggers, now: () => 5 })));
   const token = server.grant({ role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   /** Calls `tool` and answers its value, with what it sent over IPC (the preview command or host call alone). */
   const call = async (tool: string, args: Record<string, unknown>) => {
@@ -178,7 +180,7 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   // the host's live settings are never pushed, so they are read from it only when asked
   expect(await call('ai_tools', { include: ['settings'] })).toEqual({ value: { settings: SETTINGS }, sent: [{ name: 'global.settings.get', input: {} }] });
   await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
-  await expect(call('workflow', { action: 'save', slug: 'quick' })).rejects.toThrow('arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug | action "run" with slug, objective | action "stop" with runId | action "abtest_candidates" with slug, stepName | action "abtest_start" with slug, stepName, challenger | action "abtest_status" with runId | action "abtest_apply" with runId, target, got none');
+  await expect(call('workflow', { action: 'save', slug: 'quick' })).rejects.toThrow('arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug | action "run" with slug, objective | action "stop" with runId | action "abtest_candidates" with slug, stepName | action "abtest_start" with slug, stepName, challenger | action "abtest_status" with runId | action "abtest_apply" with runId, target | action "list_triggers" | action "save_trigger" with slug, objective | action "remove_trigger" with triggerId | action "toggle_trigger" with triggerId, enabled | action "test_trigger" with triggerId, got none');
   await expect(call('workflow', { action: 'reset', slug: 'feature', projectScoped: true })).rejects.toThrow('use workflow remove with projectScoped');
   // agent save refuses before reaching the host: unknown agents, blank roles, built-in or case-only renames, renames onto
   // an agent that is there (ignoring case), and renames of one being added.
@@ -275,4 +277,29 @@ test('workflow run starts a playbook from Lead\'s own chat as Lead\'s, and stop 
     { name: 'pipeline.runWorkflow', input: { slug: 'research', objective: 'Why is it slow?', sessionId: LEAD_CHAT, initiatedBy: 'lead' } },
     { name: 'pipeline.stop', input: { target: 'run', runId: RUN, actor: 'lead' } },
   ]);
+});
+
+const TRIGGER = '00000000-0000-4000-8000-0000000000f1';
+
+test('workflow\'s trigger actions send the triggers procedures the owner\'s window calls, and a save names exactly one of an event or a cron', async () => {
+  const { call, procedures } = lead();
+  const save = { slug: 'research', objective: 'Why did it fail?' };
+  await call('workflow', { action: 'list_triggers' });
+  await call('workflow', { action: 'save_trigger', ...save, eventKind: 'baseline_failed' });
+  await call('workflow', { action: 'save_trigger', ...save, cron: '0 6 * * *', triggerId: TRIGGER, enabled: false, cooldownMs: 3_600_000 });
+  await call('workflow', { action: 'toggle_trigger', triggerId: TRIGGER, enabled: true });
+  await call('workflow', { action: 'test_trigger', triggerId: TRIGGER });
+  await call('workflow', { action: 'remove_trigger', triggerId: TRIGGER });
+  expect(procedures).toEqual([
+    { name: 'triggers.list', input: {} },
+    { name: 'triggers.save', input: { on: 'event', eventKind: 'baseline_failed', workflowSlug: 'research', objective: 'Why did it fail?' } },
+    { name: 'triggers.save', input: { on: 'cron', cron: '0 6 * * *', triggerId: TRIGGER, workflowSlug: 'research', objective: 'Why did it fail?', enabled: false, cooldownMs: 3_600_000 } },
+    { name: 'triggers.toggle', input: { triggerId: TRIGGER, enabled: true } },
+    { name: 'triggers.test', input: { triggerId: TRIGGER } },
+    { name: 'triggers.remove', input: { triggerId: TRIGGER } },
+  ]);
+  await expect(call('workflow', { action: 'save_trigger', ...save })).rejects.toThrow('give exactly one of eventKind or cron');
+  await expect(call('workflow', { action: 'save_trigger', ...save, eventKind: 'baseline_failed', cron: '0 6 * * *' })).rejects.toThrow('give exactly one of eventKind or cron');
+  await expect(call('workflow', { action: 'toggle_trigger', triggerId: 't-1', enabled: true })).rejects.toThrow('triggerId');
+  expect(procedures).toHaveLength(6);
 });

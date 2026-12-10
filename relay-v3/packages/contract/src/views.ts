@@ -36,6 +36,7 @@ const git = projectView('git', {}, RPC_CATALOG['git.view'].output);
 const knowledge = projectView('knowledge', {}, RPC_CATALOG['knowledge.list'].output);
 const baseline = projectView('baseline', {}, RPC_CATALOG['pipeline.baseline'].output);
 const releases = projectView('releases', {}, RPC_CATALOG['release.list'].output);
+const triggers = projectView('triggers', {}, RPC_CATALOG['triggers.list'].output);
 const all = systemView('projects', projects);
 const agents = systemView('agents', RPC_CATALOG['global.agents.list'].output);
 const workflows = systemView('workflows', RPC_CATALOG['global.workflows.list'].output);
@@ -89,7 +90,7 @@ const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global
 const viewRef = discriminated(
   'name',
   plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, git.ref, knowledge.ref, baseline.ref, releases.ref, preview.ref,
-  projectWorkflows.ref,
+  projectWorkflows.ref, triggers.ref,
   all.ref, agents.ref, workflows.ref, subscriptions.ref, health.ref, server.ref,
 );
 
@@ -97,7 +98,7 @@ const viewRef = discriminated(
 const viewValue = discriminated(
   'name',
   plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, git.value, knowledge.value, baseline.value, releases.value,
-  preview.value, projectWorkflows.value,
+  preview.value, projectWorkflows.value, triggers.value,
   all.value, agents.value, workflows.value, subscriptions.value, health.value, server.value,
 );
 
