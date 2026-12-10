@@ -40,6 +40,20 @@
   --series-7: #8b9a5e;
   --series-8: #d9db7f;
   /*
+   * Project monogram tiles (Home cards, context switcher): eight pastel fills, the same on every tint, each carrying
+   * the dark `--monogram-foreground` initial at >= 4.5:1 (checked by tokens.test.ts). Kept apart from the chart-only
+   * `--series-*` and from status colours.
+   */
+  --monogram-1: #f2b8c6;
+  --monogram-2: #f5c9a0;
+  --monogram-3: #eedc9a;
+  --monogram-4: #b9e3a8;
+  --monogram-5: #a3e0d0;
+  --monogram-6: #a8d4f5;
+  --monogram-7: #c4b8f5;
+  --monogram-8: #e6b3ea;
+  --monogram-foreground: #141416;
+  /*
    * Lifecycle status colours: one per status, each reading at >= 4.5:1 on every tint's `--card` and every pair at
    * delta E >= 15 (checked by tokens.test.ts). Five alias the tint's own muted status colours; the rest are fixed here.
    * Shape tells them apart too (ui/status-dot.tsx), so colour is never the only cue.
@@ -431,6 +445,15 @@
   --color-provider-agy: var(--provider-agy);
   --color-provider-codex: var(--provider-codex);
   --color-provider-docker: var(--provider-docker);
+  --color-monogram-1: var(--monogram-1);
+  --color-monogram-2: var(--monogram-2);
+  --color-monogram-3: var(--monogram-3);
+  --color-monogram-4: var(--monogram-4);
+  --color-monogram-5: var(--monogram-5);
+  --color-monogram-6: var(--monogram-6);
+  --color-monogram-7: var(--monogram-7);
+  --color-monogram-8: var(--monogram-8);
+  --color-monogram-foreground: var(--monogram-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

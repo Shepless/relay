@@ -110,6 +110,18 @@ test('the chart series palette is one set on :root that reads on every tint’s 
   }
 });
 
+test('every project monogram tile carries the dark monogram foreground at WCAG AA (>= 4.5:1) and is never a chart series', () => {
+  const foreground = token(rootBlock, 'monogram-foreground');
+  expect(foreground).toBe('#141416');
+  const tiles = Array.from({ length: 8 }, (_, index) => token(rootBlock, `monogram-${index + 1}`));
+  for (const [index, tile] of tiles.entries()) {
+    expect(tile, `--monogram-${index + 1}`).toBeDefined();
+    expect(contrast(foreground!, tile!), `--monogram-${index + 1}`).toBeGreaterThanOrEqual(4.5);
+    expect(SERIES.map((name) => token(rootBlock, name)), `--monogram-${index + 1}`).not.toContain(tile);
+  }
+  expect(new Set(tiles).size).toBe(8);
+});
+
 test('every pair of chart series stays apart for typical vision and under deuteranopia, protanopia and tritanopia', () => {
   const series = SERIES.map((name) => token(rootBlock, name)!);
   for (const vision of Object.keys(VISIONS) as (keyof typeof VISIONS)[]) {
