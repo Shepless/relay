@@ -186,9 +186,8 @@ const currentProjectId = (): string | null => {
  * Transitional, for screens not yet handed their project's links (removed once they are): an old flat page name made
  * into a link in the project the location is in now.
  */
-export function hrefOf(route: 'work' | 'releases' | 'preview' | 'integrations'): string {
+export function hrefOf(route: 'work' | 'releases' | 'preview'): string {
   const projectId = currentProjectId();
-  if (route === 'integrations') return settingsHref('integrations', projectId);
   return projectId === null ? `#/${route}` : projectHref(projectId, route);
 }
 

@@ -43,8 +43,11 @@ function render(page: (socket: RelaySocket) => ReactNode) {
   };
 }
 
-let removed = 0;
-const renderSettings = () => render(() => <ProjectSettings projectId="p1" onRemoved={() => void (removed += 1)} />);
+const SETTINGS = '#/p/p1/settings';
+const renderSettings = (hash = SETTINGS) => {
+  window.location.hash = hash;
+  return render(() => <ProjectSettings projectId="p1" />);
+};
 
 const button = (text: string, scope: ParentNode = document) => {
   const found = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text || each.getAttribute('aria-label') === text);
@@ -67,7 +70,6 @@ afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
   window.location.hash = '';
-  removed = 0;
 });
 
 const TAG = { integrationKey: 'relay', mode: 'tag' } as const;
@@ -82,6 +84,7 @@ const connection = (id: string, label: string, status = 'connected') => ({
   status, lastTestedAt: null, lastError: null, createdAt: 0, updatedAt: 0,
 });
 const PREVIEW = { state: 'stopped', url: 'http://10.99.0.10:4173', pinned: false, services: [], adapter: 'web-compose', target: null, targets: [], recipe: 'docker compose up' };
+const SERVER = { version: '3.21.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1 };
 const deployWith = () => document.querySelector<HTMLElement>('[role="combobox"][aria-labelledby="deploy-with"]') as HTMLElement;
 const options = () => Array.from(document.querySelectorAll('[role="option"]'));
 /** Opens Deploy with and picks the entry whose text starts with `text`. */
@@ -90,44 +93,58 @@ const pick = (text: string) => {
   act(() => (options().find((option) => option.textContent?.startsWith(text)) as HTMLElement).click());
 };
 const openIntegrations = async (target: object, source = 'saved', problem: string | null = null) => {
-  const screen = renderSettings();
-  click('Integrations');
+  const screen = renderSettings(`${SETTINGS}?tab=integrations`);
   await screen.answer('integrations.bindings', bindings(target, source, problem));
   return screen;
 };
 
-test('General saves house rules and the check command only once changed, says a refused save, and the tabs swap their panels', async () => {
+test('General links house rules to Documents and saves the check command only once changed, says a refused save, and the tabs swap their panels and live in the URL', async () => {
   const screen = renderSettings();
   expect(radios('Settings section')).toEqual(['General*', 'Integrations', 'Backups & Engine']);
-  await screen.answer('roadmap.rules', { content: 'Be kind' });
   await screen.answer('pipeline.tests', { command: 'npm test', standing: 'failing' });
   expect(region('Checks')?.querySelector('[data-slot="badge"]')?.textContent).toBe('Failing');
-  expect(button('Save', region('House rules') as HTMLElement).disabled).toBe(true);
-
-  type('House rules', 'Be kinder');
-  click('Save', region('House rules') as HTMLElement);
-  await screen.fail('roadmap.rules', 'disk full');
-  expect(region('House rules')?.querySelector('[role="alert"]')?.textContent).toBe('Not saved: disk full');
-  expect(field('House rules').value).toBe('Be kinder'); // the edit is kept for another try
+  expect(field('House rules')).toBeNull(); // edited once, in Documents
+  expect(region('House rules')?.querySelector('a')?.getAttribute('href')).toBe('#/p/p1/documents?tab=rules');
+  expect(button('Save', region('Checks') as HTMLElement).disabled).toBe(true);
 
   type('Check command', '  npm run check ');
   click('Save', region('Checks') as HTMLElement);
+  await screen.fail('pipeline.tests', 'disk full');
+  expect(region('Checks')?.querySelector('[role="alert"]')?.textContent).toBe('Not saved: disk full');
+  expect(field('Check command').value).toBe('  npm run check '); // the edit is kept for another try
+  click('Save', region('Checks') as HTMLElement);
   await screen.answer('pipeline.tests', { command: 'npm run check', standing: 'unknown' });
   expect(region('Checks')?.querySelector('[data-slot="badge"]')).toBeNull();
-  expect(screen.calls('roadmap.rules')).toEqual([{ op: 'get' }, { op: 'set', content: 'Be kinder' }]);
-  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'npm run check' }]);
+  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'npm run check' }, { op: 'set', command: 'npm run check' }]);
   expect(screen.projects()).toEqual(new Set(['p1']));
 
   click('Integrations');
+  expect(window.location.hash).toBe(`${SETTINGS}?tab=integrations`);
   await screen.answer('integrations.bindings', bindings(TAG));
   expect([region('House rules'), region('Deployment'), region('Preview'), region('Events')].map(Boolean)).toEqual([false, true, true, true]);
   click('Backups & Engine');
+  expect(window.location.hash).toBe(`${SETTINGS}?tab=engine`);
   expect([region('Deployment'), region('Backups'), region('Engine')].map(Boolean)).toEqual([false, true, true]);
+});
+
+test('the tab in the URL opens on load, follows the location back and forward, and an unknown one falls back to General', async () => {
+  renderSettings(`${SETTINGS}?tab=engine`);
+  expect(radios('Settings section')).toEqual(['General', 'Integrations', 'Backups & Engine*']);
+  click('General');
+  expect(radios('Settings section')).toEqual(['General*', 'Integrations', 'Backups & Engine']);
+  // Back and Forward only change the hash; jsdom would fire its event on a later task
+  const go = (hash: string) => act(async () => {
+    window.location.hash = hash;
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  });
+  await go(`${SETTINGS}?tab=engine`);
+  expect(radios('Settings section')).toEqual(['General', 'Integrations', 'Backups & Engine*']);
+  await go(`${SETTINGS}?tab=nope`);
+  expect(radios('Settings section')).toEqual(['General*', 'Integrations', 'Backups & Engine']);
 });
 
 test('Checks accepts the detected command in one click, then runs the saved check inline', async () => {
   const screen = renderSettings();
-  await screen.answer('roadmap.rules', { content: '' });
   await screen.answer('pipeline.tests', { command: null, standing: 'unknown', detectedCommand: 'pnpm run check' });
   const checks = region('Checks') as HTMLElement;
   expect(field('Check command').getAttribute('placeholder')).toBe('pnpm run check');
@@ -247,9 +264,38 @@ test('Deployment warns when its bound connection was removed and asks for anothe
   expect([deployWith().getAttribute('aria-invalid'), field('Image').value, button('Save', deployment).disabled]).toEqual(['false', 'me/app', false]);
 });
 
+test('Deploy with Local Docker starts from the host registry, never a connection\'s docker.io, and keeps a saved custom one', async () => {
+  const screen = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'hub', registry: 'docker.io', image: 'me/app' });
+  await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')] });
+  await screen.show('server', { ...SERVER, localRegistry: 'reg.lan:5000' });
+  pick('Local Docker');
+  expect(field('Registry').value).toBe('reg.lan:5000');
+
+  // no host registry named: the built-in default
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  const bare = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'hub', registry: 'docker.io', image: 'me/app' });
+  await bare.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')] });
+  pick('Local Docker');
+  expect(field('Registry').value).toBe('10.99.0.1:5000');
+
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  const custom = await openIntegrations({ integrationKey: 'local-docker', registry: 'my.reg:5000', image: 'o/a' });
+  await custom.show('server', { ...SERVER, localRegistry: 'reg.lan:5000' });
+  expect(field('Registry').value).toBe('my.reg:5000');
+});
+
+test('Manage connections opens Settings → Integrations from this project', async () => {
+  const screen = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'gone', registry: 'docker.io', image: 'me/app' });
+  await screen.show('integrations', { catalog: [], connections: [] });
+  expect(region('Deployment')?.querySelector('[role="alert"] a')?.getAttribute('href')).toBe('#/settings/integrations?from=p1');
+  pick('Manage connections');
+  expect(window.location.hash).toBe('#/settings/integrations?from=p1');
+});
+
 test('Backups & Engine lists snapshots newest first, takes one, restores one and removes the project only after asking; files are kept unless ticked', async () => {
-  const screen = renderSettings();
-  click('Backups & Engine');
+  const screen = renderSettings(`${SETTINGS}?tab=engine`);
   await screen.answer('global.projects.backups', { backups: [] });
   expect(region('Backups')?.textContent).toContain('No backups yet');
 
@@ -278,7 +324,7 @@ test('Backups & Engine lists snapshots newest first, takes one, restores one and
   click('Remove and delete files', dialog() as HTMLElement);
   await screen.answer('global.projects.remove', { ok: true });
   expect(screen.calls('global.projects.remove')).toEqual([{ projectId: 'p1', deleteFiles: true }]);
-  expect([removed, window.location.hash]).toEqual([1, '#/']); // the removed project stops being the chosen one
+  expect(window.location.hash).toBe('#/home'); // Home replaces the removed project's page
 });
 
 test('the app opens System settings and Project settings at their routes', async () => {

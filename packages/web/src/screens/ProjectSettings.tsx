@@ -3,16 +3,15 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { ProjectIntegrationsPanel } from '../components/ProjectIntegrationsPanel';
 import { Failure, filled, messageOf, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
 import { SettingRow } from '../components/ThemeControls';
+import { homeHref, navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
-import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
-import { Textarea } from '../ui/textarea';
 
 type Tab = 'general' | 'integrations' | 'engine';
 type Tests = RpcOutput<'pipeline.tests'>;
@@ -21,46 +20,30 @@ type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
 const TABS: readonly { readonly value: Tab; readonly label: string }[] = [{ value: 'general', label: 'General' }, { value: 'integrations', label: 'Integrations' }, { value: 'engine', label: 'Backups & Engine' }];
 const STANDING = { passing: { variant: 'success', text: 'Passing' }, failing: { variant: 'destructive', text: 'Failing' } } as const;
 
-/** One project's settings in three tabs: General (house rules, checks), Integrations (each Area's integration) and Backups & Engine. */
-export function ProjectSettings({ projectId, onRemoved }: { readonly projectId: string | null; readonly onRemoved: () => void }) {
-  const [tab, setTab] = useState<Tab>('general');
-  if (projectId === null) {
-    return (
-      <div className="p-4 md:p-8">
-        <Card>
-          <CardHeader>
-            <CardTitle>Project settings</CardTitle>
-            <CardDescription>Choose a project in the sidebar to change its settings.</CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
+const isTab = (value: string | null): value is Tab => TABS.some((tab) => tab.value === value);
+
+/** One project's settings in three tabs (kept in the URL as `?tab=`): General (house rules link, checks), Integrations (each Area's integration) and Backups & Engine. */
+export function ProjectSettings({ projectId }: { readonly projectId: string }) {
+  const location = useLocation();
+  const asked = location.params.get('tab');
+  const tab = isTab(asked) ? asked : 'general';
+  const choose = (next: Tab) => navigate(projectHref(projectId, 'settings', { tab: next }));
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 py-4 md:p-6">
       <h1 className="sr-only">Project settings</h1>
-      <ButtonGroup label="Settings section" options={TABS} value={tab} onChange={setTab} size="lg" fill />
-      {tab === 'general' && <Fragment key={projectId}><HouseRules projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
+      <ButtonGroup label="Settings section" options={TABS} value={tab} onChange={choose} size="lg" fill />
+      {tab === 'general' && <Fragment key={projectId}><HouseRulesLink projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
       {tab === 'integrations' && <ProjectIntegrationsPanel key={projectId} projectId={projectId} />}
-      {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} onRemoved={onRemoved} /></Fragment>}
+      {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} /></Fragment>}
     </div>
   );
 }
 
-function HouseRules({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const rules = useRemote(() => socket.call('roadmap.rules', { op: 'get' }, projectId));
-  const [content, setContent] = useDraft(rules.value?.content ?? '');
-  const importedAt = rules.value?.importedFromV2At ?? null;
+/** House rules are edited once, in Documents; this only points there. */
+function HouseRulesLink({ projectId }: { readonly projectId: string }) {
   return (
-    <Panel title="House rules" aside={<Saving dirty={rules.value !== null && content !== rules.value.content} busy={rules.busy} onSave={() => void rules.run(() => socket.call('roadmap.rules', { op: 'set', content }, projectId))} />}>
-      <div className="border-t px-3.5 py-3 sm:px-5">
-        {rules.value === null ? waiting(rules) : (
-          <Textarea aria-label="House rules" rows={9} className="field-sizing-fixed resize-y font-mono text-xs md:text-xs" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
-        )}
-        {importedAt !== null && <p className="pt-2 text-xs text-muted-foreground">Imported from v2 on {new Date(importedAt).toLocaleDateString()}</p>}
-      </div>
-      <Failure text={rules.error} />
+    <Panel title="House rules" aside={<a className="text-sm text-primary underline-offset-4 hover:underline" href={projectHref(projectId, 'documents', { tab: 'rules' })}>Edit in Documents →</a>}>
+      <p className="border-t px-3.5 py-3 text-sm text-muted-foreground sm:px-5">The rules every agent in this project follows live under Documents → House rules.</p>
     </Panel>
   );
 }
@@ -163,8 +146,8 @@ function Backups({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** Restarting the project's engine, and removing the project from Relay (its files kept unless the owner ticks otherwise); once removed, `onRemoved` drops it as the chosen project. */
-function Engine({ projectId, onRemoved }: { readonly projectId: string; readonly onRemoved: () => void }) {
+/** Restarting the project's engine, and removing the project from Relay (its files kept unless the owner ticks otherwise); once removed, Home replaces this page. */
+function Engine({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const path = useLastReady(useView({ name: 'projects' }))?.projects.find((project) => project.projectId === projectId)?.path ?? null;
   const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
@@ -181,10 +164,7 @@ function Engine({ projectId, onRemoved }: { readonly projectId: string; readonly
   };
   const restart = () => act('restart', () => socket.call('global.projects.restartEngine', { projectId }), 'Engine restarted', 'Restart failed');
   const remove = () =>
-    act('remove', () => socket.call('global.projects.remove', { projectId, deleteFiles }).then(() => {
-      onRemoved();
-      window.location.hash = '#/';
-    }), 'Project removed', 'Remove failed');
+    act('remove', () => socket.call('global.projects.remove', { projectId, deleteFiles }).then(() => navigate(homeHref(), { replace: true })), 'Project removed', 'Remove failed');
   const ask = () => {
     setDeleteFiles(false);
     setRemoving(true);

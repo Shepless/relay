@@ -192,7 +192,7 @@ const PROJECT_PAGES: Record<ProjectScreen, (props: ProjectPageProps) => ReactNod
   triggers: ({ projectId }) => <Triggers projectId={projectId} />,
   documents: ({ projectId }) => <Documents projectId={projectId} />,
   efficiency: ({ projectId }) => <Efficiency projectId={projectId} />,
-  settings: ({ projectId }) => <ProjectSettings projectId={projectId} onRemoved={() => navigate(homeHref(), { replace: true })} />,
+  settings: ({ projectId }) => <ProjectSettings projectId={projectId} />,
 };
 
 interface SettingsPageProps {

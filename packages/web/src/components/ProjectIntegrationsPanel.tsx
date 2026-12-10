@@ -4,7 +4,7 @@
 import { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type IntegrationConnection, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { Ban, RotateCw, TriangleAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { hrefOf } from '../layouts/nav';
+import { settingsHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -33,6 +33,8 @@ const RELAY_MODES = [{ mode: 'tag', label: 'Git Tag' }, { mode: 'command', label
 const NONE = 'none';
 /** The Select's last entry, which opens System → Integrations rather than choosing anything. */
 const MANAGE = 'manage';
+/** Where Local Docker pushes when the host names no registry of its own. */
+const DEFAULT_LOCAL_REGISTRY = '10.99.0.1:5000';
 
 /** One entry of Deploy with: how it reads, and the part of the binding it decides. */
 interface Choice {
@@ -99,8 +101,13 @@ interface Draft {
   readonly context: string;
 }
 
-const draftOf = (target: Target, removed: boolean): Draft => ({
-  choice: removed ? '' : valueOf(target), command: target.command ?? '', registry: target.registry ?? '', image: target.image ?? '', dockerfile: target.dockerfile ?? '', context: target.context ?? '',
+/**
+ * A connection's registry (`docker.io`) belongs to that connection, so it never seeds the Local Docker field: a target
+ * bound to one, or with no registry yet, starts from the host's Local Docker registry; a saved Local Docker one is kept.
+ */
+const draftOf = (target: Target, removed: boolean, localRegistry: string): Draft => ({
+  choice: removed ? '' : valueOf(target), command: target.command ?? '',
+  registry: target.connectionId !== undefined || !filled(target.registry ?? '') ? localRegistry : (target.registry ?? ''), image: target.image ?? '', dockerfile: target.dockerfile ?? '', context: target.context ?? '',
 });
 
 const trimmed = (key: 'dockerfile' | 'context', text: string) => (filled(text) ? { [key]: text.trim() } : {});
@@ -123,6 +130,12 @@ const sameTarget = (binding: Binding, target: Target): boolean => FIELDS.every((
 /** Whether `target` is bound to a connection the host no longer has; unknown (false) until the connections are read. */
 const connectionGone = (target: Target, connections: readonly IntegrationConnection[] | null): boolean =>
   target.connectionId !== undefined && connections !== null && !connections.some((connection) => connection.id === target.connectionId);
+
+/** The owner's deployment edit, seeded from the saved target and the host's Local Docker registry. */
+function useDeploymentDraft(target: Target, removed: boolean): [Draft, (draft: Draft) => void] {
+  const localRegistry = useLastReady(useView({ name: 'server' }))?.localRegistry ?? DEFAULT_LOCAL_REGISTRY;
+  return useDraft(useMemo(() => draftOf(target, removed, localRegistry), [target, removed, localRegistry]));
+}
 
 /** The project's four Areas; each reads the bindings once and every save answers them all afresh. */
 export function ProjectIntegrationsPanel({ projectId }: { readonly projectId: string }) {
@@ -168,7 +181,7 @@ function Deployment({ projectId, bindings, deployment }: { readonly projectId: s
   const { target, source, problem } = deployment;
   // a bound connection since removed stays named as such, so the owner sees why releases cannot push
   const removed = connectionGone(target, connections);
-  const [draft, setDraft] = useDraft(useMemo(() => draftOf(target, removed), [target, removed]));
+  const [draft, setDraft] = useDeploymentDraft(target, removed);
   const choices = useMemo(() => choicesOf(connections ?? []), [connections]);
   const choice = [choices.none, ...choices.builtIn, ...choices.connected].find((each) => each?.value === draft.choice);
   const next = bindingOf(choice, draft);
@@ -179,13 +192,13 @@ function Deployment({ projectId, bindings, deployment }: { readonly projectId: s
   const save = () => next !== null && void bindings.run(() => socket.call('integrations.bindings', { op: 'save', binding: next }, projectId));
   const reset = () => void bindings.run(() => socket.call('integrations.bindings', { op: 'reset', area: 'deployment' }, projectId));
   const choose = (value: string) => {
-    if (value === MANAGE) window.location.hash = hrefOf('integrations');
+    if (value === MANAGE) window.location.hash = settingsHref('integrations', projectId);
     else setDraft({ ...draft, choice: value });
   };
   return (
     <Panel title={AREAS.deployment.title} description={AREAS.deployment.purpose} aside={<DeploymentBadge removed={removed} suggested={suggested} />}>
       <div className="flex flex-col gap-3 border-t px-3.5 py-3 sm:px-5">
-        {removed && <RemovedConnection />}
+        {removed && <RemovedConnection projectId={projectId} />}
         <DeployWith choices={choices} value={draft.choice} invalid={connections !== null && choice === undefined} onChange={choose} />
         {choice !== undefined && <ChoiceFields needs={choice.needs} registry={choice.base.registry} draft={draft} onChange={setDraft} />}
         <div className="flex flex-wrap justify-end gap-2">
@@ -206,11 +219,11 @@ function DeploymentBadge({ removed, suggested }: { readonly removed: boolean; re
   return suggested ? <Badge variant="info" size="xs">Auto-detected</Badge> : null;
 }
 
-function RemovedConnection() {
+function RemovedConnection({ projectId }: { readonly projectId: string }) {
   return (
     <p role="alert" className="flex items-start gap-2 rounded-md border border-warning/35 bg-warning/8 px-3 py-2 text-sm">
       <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-      <span>The connection this project deployed through was removed, so releases can’t push. Pick another provider or <a className="text-primary underline-offset-4 hover:underline" href={hrefOf('integrations')}>manage connections</a>.</span>
+      <span>The connection this project deployed through was removed, so releases can’t push. Pick another provider or <a className="text-primary underline-offset-4 hover:underline" href={settingsHref('integrations', projectId)}>manage connections</a>.</span>
     </p>
   );
 }
@@ -281,7 +294,7 @@ function ChoiceFields({ needs, registry, draft, onChange }: { readonly needs: Ch
   return (
     <>
       <div className={needs === 'registry' ? 'grid gap-2 sm:grid-cols-4' : 'grid gap-2 sm:grid-cols-3'}>
-        {needs === 'registry' && field('registry', 'Registry', '10.99.0.1:5000')}
+        {needs === 'registry' && field('registry', 'Registry', DEFAULT_LOCAL_REGISTRY)}
         {[field('image', 'Image', 'owner/app'), field('dockerfile', 'Dockerfile', 'Dockerfile'), field('context', 'Build context', '.')]}
       </div>
       {filled(host) && filled(draft.image) && (
