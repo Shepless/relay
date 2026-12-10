@@ -6,6 +6,8 @@ import { cn } from './cn';
 interface ButtonGroupOption<T extends string> {
   readonly value: T;
   readonly label: string;
+  /** Shown but not choosable; the arrow keys step past it. */
+  readonly disabled?: boolean;
 }
 
 interface ButtonGroupProps<T extends string> {
@@ -34,14 +36,19 @@ export function ButtonGroup<T extends string>({ label, options, value, onChange,
     event.preventDefault();
     const at = options.findIndex((option) => option.value === value);
     // from no choice, the arrows start at the end they point from
-    const next = at === -1 ? (step > 0 ? 0 : options.length - 1) : (at + step + options.length) % options.length;
-    const option = options[next];
-    if (option === undefined) return;
+    const from = at === -1 ? (step > 0 ? -1 : options.length) : at;
+    let next = from;
+    let option: ButtonGroupOption<T> | undefined;
+    for (let tried = 0; tried < options.length && (option === undefined || option.disabled === true); tried += 1) {
+      next = (next + step + options.length) % options.length;
+      option = options[next];
+    }
+    if (option === undefined || option.disabled === true) return;
     onChange(option.value);
     (event.currentTarget.children[next] as HTMLElement | undefined)?.focus();
   };
   // with no choice made, the first option keeps the group in the tab order
-  const focusable = Math.max(0, options.findIndex((option) => option.value === value));
+  const focusable = Math.max(0, options.findIndex((option) => option.value === value && option.disabled !== true));
   return (
     <div role="radiogroup" aria-label={label} data-slot="button-group" onKeyDown={move} className={cn('flex items-stretch', fill ? 'w-full min-w-0' : 'w-fit', className)}>
       {options.map((option, index) => {
@@ -52,6 +59,7 @@ export function ButtonGroup<T extends string>({ label, options, value, onChange,
             type="button"
             role="radio"
             aria-checked={chosen}
+            disabled={option.disabled}
             tabIndex={index === focusable ? 0 : -1}
             variant={chosen ? 'default' : 'outline'}
             size={size}

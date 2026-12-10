@@ -1,8 +1,9 @@
-import type { AbTestCard, AbTestTrial, RunId, SessionId, SliceId } from '@relay-v3/contract';
+import type { AbTestCard, AbTestTrial, RunId, SessionId, SliceId, Workflow } from '@relay-v3/contract';
 import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
+import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
 import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
@@ -115,7 +116,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const abTest = useAbTestTrials(socket, projectId, stream.items);
   const mentionSource = useMentionSource(socket, projectId);
   const cards = useComposerCards(socket, projectId, fail);
-  const slash = useSlashSource(socket, projectId, opened, cards, {
+  const workflows = useProjectWorkflows(projectId);
+  const abTestPicker = useAbTestPicker(socket, projectId, sessionFor, cards.closeAbTest);
+  const slash = useSlashSource(socket, projectId, opened, cards, workflows, {
     // a command clears the box like a send, so a draft of it still waiting to be saved is dropped first
     before: () => {
       setError(null);
@@ -155,7 +158,21 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           mentionSource={mentionSource}
           slash={slash}
           onEscape={cards.close}
-          cards={<ComposerCards cards={cards} projectId={projectId} context={context} running={running} providers={providers} route={picked.route} opened={opened} compact={compact} />}
+          cards={
+            <ComposerCards
+              cards={cards}
+              projectId={projectId}
+              context={context}
+              running={running}
+              providers={providers}
+              route={picked.route}
+              opened={opened}
+              compact={compact}
+              workflows={workflows}
+              abTestPicker={abTestPicker}
+              onProvidersOpen={onOpenChange}
+            />
+          }
         />
       </div>
       <LeadRail
@@ -389,13 +406,15 @@ function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActio
 }
 
 /**
- * The cards a command opens above the composer: one `/btw` answer (a new question stops the one still being answered)
- * and the `/status` summary, each until dismissed. Closing an answer still being written stops it; one finished is left
+ * The cards a command opens above the composer: one `/btw` answer (a new question stops the one still being answered),
+ * the `/status` summary and the `/abtest` picker, each until dismissed. Closing an answer still being written stops it; one finished is left
  * as it ended.
  */
 function useComposerCards(socket: RelaySocket, projectId: string, fail: (failure: unknown) => void) {
   const [btw, setBtw] = useState<BtwQuestion | null>(null);
   const [status, setStatus] = useState(false);
+  // the picker is keyed by how often it was opened, so `/abtest` again starts it over with its new mentions
+  const [abTest, setAbTest] = useState<{ readonly opened: number; readonly mentioned: readonly SliceId[] } | null>(null);
   const answer = useBtwAnswer(projectId, btw?.sessionId ?? null);
   const stopBtw = () => {
     if (btw !== null) socket.call('chat.end', { how: 'stop', sessionId: btw.sessionId }, projectId).catch(fail);
@@ -416,8 +435,12 @@ function useComposerCards(socket: RelaySocket, projectId: string, fail: (failure
     },
     showStatus: () => setStatus(true),
     closeStatus: () => setStatus(false),
+    abTest,
+    openAbTest: (mentioned: readonly SliceId[]) => setAbTest((now) => ({ opened: (now?.opened ?? 0) + 1, mentioned })),
+    closeAbTest: () => setAbTest(null),
     close: () => {
       setStatus(false);
+      setAbTest(null);
       closeBtw();
     },
   };
@@ -427,30 +450,64 @@ type ComposerCardsProps = Omit<ComponentProps<typeof StatusCard>, 'onDismiss' | 
   readonly cards: ReturnType<typeof useComposerCards>;
   readonly opened: SessionId | null;
   readonly compact: () => Promise<unknown>;
+  readonly workflows: readonly Workflow[] | null;
+  readonly abTestPicker: ReturnType<typeof useAbTestPicker>;
+  /** A model picker in a card was opened or closed. */
+  readonly onProvidersOpen: (open: boolean) => void;
 };
 
-/** Above the composer: the `/btw` answer and the `/status` summary (with Quick Compact once a chat is open), each while open. */
-function ComposerCards({ cards, opened, compact, ...status }: ComposerCardsProps) {
+/** Above the composer: the `/btw` answer, the `/status` summary (with Quick Compact once a chat is open) and the `/abtest` picker, each while open. */
+function ComposerCards({ cards, opened, compact, workflows, abTestPicker, onProvidersOpen, ...status }: ComposerCardsProps) {
   return (
     <>
+      {cards.abTest !== null && (
+        <AbTestPickerCard
+          key={cards.abTest.opened}
+          workflows={workflows}
+          providers={status.providers}
+          onPickerOpenChange={onProvidersOpen}
+          mentioned={cards.abTest.mentioned}
+          loadCandidates={abTestPicker.loadCandidates}
+          onStart={abTestPicker.start}
+          onDismiss={cards.closeAbTest}
+        />
+      )}
       {cards.btw !== null && <BtwCard key={cards.btw.sessionId} btw={cards.btw} answer={cards.answer} onStop={cards.stopBtw} onDismiss={cards.closeBtw} />}
       {cards.status && <StatusCard {...status} onCompact={opened === null ? null : compact} onDismiss={cards.closeStatus} />}
     </>
   );
 }
 
-/** The project's thinking workflows as `/workflow` offers them; null until read. */
-function usePlaybooks(): readonly Playbook[] | null {
-  const read = useLastReady(useView({ name: 'workflows' }));
-  return useMemo(
-    () =>
-      read?.workflows.flatMap(({ workflow }) => {
-        if (workflow.kind !== 'thinking') return [];
-        const steps = workflow.steps.filter((step) => step.enabled);
-        return [{ slug: workflow.slug, title: workflow.title, kind: workflow.kind, steps: steps.length, description: steps.map((step) => step.step_name).join(' → ') }];
-      }) ?? null,
-    [read],
+/** The workflows in effect for the project (the host's, with its own overrides and additions); null until read. */
+function useProjectWorkflows(projectId: string): readonly Workflow[] | null {
+  const read = useLastReady(useView(useMemo(() => ({ name: 'projectWorkflows', projectId }) as const, [projectId])));
+  return useMemo(() => read?.workflows.map(({ workflow }) => workflow) ?? null, [read]);
+}
+
+/** The thinking workflows as `/workflow` offers them. */
+const playbooksOf = (workflows: readonly Workflow[] | null): readonly Playbook[] | null =>
+  workflows?.flatMap((workflow) => {
+    if (workflow.kind !== 'thinking') return [];
+    const steps = workflow.steps.filter((step) => step.enabled);
+    return [{ slug: workflow.slug, title: workflow.title, kind: workflow.kind, steps: steps.length, description: steps.map((step) => step.step_name).join(' → ') }];
+  }) ?? null;
+
+/** What the `/abtest` picker reads and does in this project: the slices a workflow step can replay, and starting a replay into the chat (opening it, if new). */
+function useAbTestPicker(socket: RelaySocket, projectId: string, sessionFor: () => Promise<SessionId>, close: () => void) {
+  const loadCandidates = useCallback(
+    async (workflowSlug: string, stepName: AbTestStart['stepName']) => {
+      const answer = await socket.call('pipeline.abTest', { op: 'candidates', workflowSlug, stepName }, projectId);
+      if (answer.op !== 'candidates') throw new Error('Unexpected answer to the slices that can be replayed');
+      return answer.slices;
+    },
+    [socket, projectId],
   );
+  const start = async (replay: AbTestStart) => {
+    const sessionId = await sessionFor();
+    await socket.call('pipeline.abTest', { op: 'start', ...replay, sessionId, initiatedBy: 'owner' }, projectId);
+    close();
+  };
+  return { loadCandidates, start };
 }
 
 interface SlashRuns {
@@ -461,11 +518,18 @@ interface SlashRuns {
 }
 
 /**
- * The `/` commands in this chat: a playbook run once on its brief into the chat (opening it, if new), a side question,
- * the status card, Compact, the Preview screen and a new chat. A failure is shown, and keeps the command in the box.
+ * The `/` commands in this chat: a playbook run once on its brief into the chat (opening it, if new), the A/B test
+ * picker, a side question, the status card, Compact, the Preview screen and a new chat. A failure is shown, and keeps the command in the box.
  */
-function useSlashSource(socket: RelaySocket, projectId: string, opened: SessionId | null, cards: ReturnType<typeof useComposerCards>, runs: SlashRuns): SlashSource {
-  const playbooks = usePlaybooks();
+function useSlashSource(
+  socket: RelaySocket,
+  projectId: string,
+  opened: SessionId | null,
+  cards: ReturnType<typeof useComposerCards>,
+  workflows: readonly Workflow[] | null,
+  runs: SlashRuns,
+): SlashSource {
+  const playbooks = useMemo(() => playbooksOf(workflows), [workflows]);
   const started = (what: string): SessionId => {
     if (opened === null) throw new Error(`This chat has not started yet: ${what}`);
     return opened;
@@ -479,6 +543,9 @@ function useSlashSource(socket: RelaySocket, projectId: string, opened: SessionI
           await socket.call('pipeline.runWorkflow', { slug: command.slug, objective: withReferences(command.objective, mentions), sessionId, initiatedBy: 'owner' }, projectId);
           return;
         }
+        case 'abtest':
+          cards.openAbTest(mentions.flatMap((mention) => (mention.kind === 'slice' ? [mention.sliceId] : [])));
+          return;
         case 'btw': {
           const sessionId = started('/btw asks about its conversation');
           const { btwSessionId } = await socket.call('chat.btw', { sessionId, question: command.question }, projectId);

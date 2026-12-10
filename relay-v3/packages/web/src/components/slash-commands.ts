@@ -13,6 +13,7 @@ interface SlashCommandSpec {
 /** Every command, in the menu's order. */
 export const SLASH_COMMANDS = [
   { name: 'workflow', description: 'Run a playbook or thinking workflow from chat', args: ['playbook', 'brief'] },
+  { name: 'abtest', description: 'Replay a challenger model on finished slices; @slice mentions pre-pick them', args: [] },
   { name: 'btw', description: 'Ask a side question without derailing this thread', args: ['question'] },
   { name: 'status', description: 'Project and pipeline snapshot', args: [] },
   { name: 'compact', description: 'Compact this chat’s context', args: [], busy: 'Lead is replying — compact once it finishes' },
@@ -27,7 +28,7 @@ export type SlashCommandName = Spec['name'];
 export type SlashCommand =
   | { readonly name: 'workflow'; readonly slug: string; readonly objective: string }
   | { readonly name: 'btw'; readonly question: string }
-  | { readonly name: 'status' | 'compact' | 'preview' | 'new' };
+  | { readonly name: 'status' | 'compact' | 'preview' | 'new' | 'abtest' };
 
 /**
  * What the caret is in: a command name being typed at the very start (`/sta`), or a playbook's slug after `/workflow `,
@@ -99,6 +100,9 @@ function withArgs(name: SlashCommandName, rest: string): NonNullable<SlashRead> 
     }
     case 'btw':
       return rest === '' ? { ok: false, error: 'Ask your question after /btw.' } : { ok: true, command: { name: 'btw', question: rest } };
+    // what follows is the slices @-mentioned, read from the mentions picked rather than from the text
+    case 'abtest':
+      return { ok: true, command: { name } };
     default:
       return rest === '' ? { ok: true, command: { name } } : { ok: false, error: `/${name} takes nothing after it.` };
   }

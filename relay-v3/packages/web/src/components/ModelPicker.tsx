@@ -56,6 +56,9 @@ interface ModelPickerProps {
  */
 export const STANDARD_EFFORTS: readonly AcpOptionValue[] = EFFORTS.filter((effort) => ['low', 'medium', 'high'].includes(effort)).map((effort) => ({ id: effort, label: effort }));
 
+/** An effort a slot stores: `default` is the runner's own, which a slot says by storing none. */
+export const isEffort = (value: string): value is Exclude<(typeof EFFORTS)[number], 'default'> => value !== 'default' && (EFFORTS as readonly string[]).includes(value);
+
 /** How many of a provider's models show before "Show more", when not searching. */
 const FOLDED = 5;
 

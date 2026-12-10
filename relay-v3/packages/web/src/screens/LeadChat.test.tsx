@@ -1295,29 +1295,30 @@ test('the Archived shelf pages: a full page says "Archived N+" and Load more rea
 const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
 const chosen = () => options().find((option) => option.getAttribute('aria-selected') === 'true')?.textContent ?? '';
 const key = (box: HTMLTextAreaElement, name: string) => act(async () => void box.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })));
-const listed = (workflow: (typeof DEFAULT_WORKFLOW_TEMPLATES)[keyof typeof DEFAULT_WORKFLOW_TEMPLATES]) => ({ workflow: { id: `w-${workflow.slug}`, ...workflow }, scope: 'global', overridden: false });
+const listed = (workflow: (typeof DEFAULT_WORKFLOW_TEMPLATES)[keyof typeof DEFAULT_WORKFLOW_TEMPLATES], scope = 'global') => ({ workflow: { id: `w-${workflow.slug}`, ...workflow }, scope, overridden: false });
+/** The workflows in effect for the project: the host's, and a thinking one of the project's own. */
+const projectWorkflows = (...rows: object[]) => ({ type: 'view.patch', rev: 1, view: { name: 'projectWorkflows', value: { workflows: rows } } });
+const AUDIT = { ...DEFAULT_WORKFLOW_TEMPLATES.research, slug: 'audit', title: 'Audit' };
 
 test('/ at column 0 opens the command menu: /compact is disabled and skipped while Lead replies, /workflow picks a thinking playbook under a live hint and runs it on its brief; a path is sent as text and an unknown command says so inline', async () => {
   const screen = renderLeadChat();
   const { sent, callOf, say, subOf } = screen;
   await openChat(screen);
   screen.chats('running', 2);
-  say({
-    type: 'view.patch', subId: subOf('workflows'), rev: 1,
-    view: { name: 'workflows', value: { workflows: [listed(DEFAULT_WORKFLOW_TEMPLATES.feature), listed(DEFAULT_WORKFLOW_TEMPLATES.research), listed(DEFAULT_WORKFLOW_TEMPLATES.architecture)] } },
-  });
+  say({ ...projectWorkflows(listed(DEFAULT_WORKFLOW_TEMPLATES.feature), listed(DEFAULT_WORKFLOW_TEMPLATES.research), listed(DEFAULT_WORKFLOW_TEMPLATES.architecture), listed(AUDIT, 'project')), subId: subOf('projectWorkflows') });
 
   const box = type('/');
   expect(document.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('Commands');
-  expect(options().map((option) => option.textContent?.split(/[[A-Z]/)[0])).toEqual(['/workflow', '/btw', '/status', '/compact', '/preview', '/new']);
-  const compact = options()[3]!;
+  expect(options().map((option) => option.textContent?.split(/[[A-Z]/)[0])).toEqual(['/workflow', '/abtest', '/btw', '/status', '/compact', '/preview', '/new']);
+  const compact = options()[4]!;
   expect(compact.getAttribute('aria-disabled')).toBe('true');
   expect(compact.textContent).toContain('Lead is replying — compact once it finishes');
   await key(box, 'ArrowDown');
   await key(box, 'ArrowDown');
+  await key(box, 'ArrowDown');
   await key(box, 'ArrowDown'); // past the disabled /compact
   expect(chosen()).toContain('/preview');
-  expect(box.getAttribute('aria-activedescendant')).toBe(options()[4]!.id);
+  expect(box.getAttribute('aria-activedescendant')).toBe(options()[5]!.id);
   await key(box, 'Escape');
   expect(document.querySelector('[role="listbox"]')).toBeNull();
 
@@ -1328,7 +1329,7 @@ test('/ at column 0 opens the command menu: /compact is disabled and skipped whi
   await key(box, 'Tab');
   expect(box.value).toBe('/workflow ');
   expect(document.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('Playbooks');
-  expect(options().map((option) => option.textContent)).toEqual(['Researchresearchinvestigate1 step', 'Architecturearchitecturedesign1 step']);
+  expect(options().map((option) => option.textContent)).toEqual(['Researchresearchinvestigate1 step', 'Architecturearchitecturedesign1 step', 'Auditauditinvestigate1 step']);
   expect(options()[0]!.querySelector('[data-slot="work-type-icon"]')?.getAttribute('aria-label')).toBe('Research');
   expect(Array.from(document.querySelectorAll('[data-slash-hint] [data-state]')).map((arg) => arg.getAttribute('data-state'))).toEqual(['current', 'todo']);
   await key(box, 'Enter');
@@ -1347,6 +1348,56 @@ test('/ at column 0 opens the command menu: /compact is disabled and skipped whi
   await press(type('/deploy now'));
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('No command /deploy. Type / to see the commands.');
   expect(sent.filter((message) => message.call?.name === 'chat.send')).toHaveLength(sends);
+  act(() => screen.root.unmount());
+});
+
+const abTestCard = () => document.querySelector<HTMLElement>('section[aria-label="A/B test"]');
+const abTestSlices = [
+  { sliceId: SLICE, code: 'M48/01', title: 'Runner', landedFrom: 'a1', landedTo: 'b2', hasControl: true },
+  { sliceId: OTHER_SLICE, code: 'M48/02', title: 'Parser', landedFrom: 'b2', landedTo: 'c3', hasControl: true },
+];
+
+test('/abtest opens the A/B picker over the composer on the project\'s delivery workflows, ticks the @-mentioned slices, starts the replay into this chat as the owner and closes; Escape dismisses it', async () => {
+  Element.prototype.scrollIntoView = () => undefined; // the workflow Select scrolls its chosen option into view
+  const screen = renderLeadChat();
+  const { callOf, say, subOf, answer } = screen;
+  await openChat(screen);
+  sendSubscriptions(screen, [signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')])]);
+  say({ ...projectWorkflows(listed(DEFAULT_WORKFLOW_TEMPLATES.feature), listed(DEFAULT_WORKFLOW_TEMPLATES.research), listed(AUDIT, 'project')), subId: subOf('projectWorkflows') });
+
+  // typed in full, Enter runs it; nothing is sent to Lead
+  const box = type('/abtest');
+  await press(box);
+  expect(abTestCard()?.querySelector('[role="combobox"]')?.textContent).toBe('Feature');
+  expect(box.value).toBe('');
+  expect(callOf('chat.send')).toBeUndefined();
+  expect(callOf('pipeline.abTest')?.call?.input).toEqual({ op: 'candidates', workflowSlug: 'feature', stepName: 'build' });
+  await answer('pipeline.abTest', { op: 'candidates', slices: abTestSlices });
+  expect(abTestCard()?.textContent).toContain('Parser');
+  await key(box, 'Escape');
+  expect(abTestCard()).toBeNull();
+
+  // a slice named with it is ticked once it is listed
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); // the mention search waits for typing to rest
+  type('/abtest @M48/0');
+  act(() => void vi.advanceTimersByTime(1000));
+  vi.useRealTimers();
+  await answer('roadmap.search', { candidates: [{ kind: 'slice', sliceId: OTHER_SLICE, milestoneId: MILESTONE, code: 'M48/02', title: 'Parser' }] });
+  await key(box, 'Enter');
+  expect(box.value).toBe('/abtest @M48/02 ');
+  await press(box);
+  await answer('pipeline.abTest', { op: 'candidates', slices: abTestSlices });
+  expect(Array.from(abTestCard()!.querySelectorAll('[role="checkbox"]')).map((each) => each.getAttribute('aria-checked'))).toEqual(['false', 'true']);
+
+  act(() => abTestCard()!.querySelector('button[aria-label="Model and effort"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  act(() => menuItem('GPT-5.5').click());
+  closeMenu();
+  await act(async () => textButton('Start replay').click());
+  expect(callOf('pipeline.abTest')?.call?.input).toEqual({
+    op: 'start', workflowSlug: 'feature', stepName: 'build', challenger: { runner: 'codex', model: 'gpt-5.5', effort: 'medium' }, sliceIds: [OTHER_SLICE], sessionId: CHAT, initiatedBy: 'owner',
+  });
+  await answer('pipeline.abTest', { op: 'start', runId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' });
+  expect(abTestCard()).toBeNull();
   act(() => screen.root.unmount());
 });
 

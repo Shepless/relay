@@ -13,6 +13,7 @@ test('a command opens only at column 0 before any space or second slash; a slug 
 
   expect(insertCommand('/wo', 'workflow')).toEqual({ text: '/workflow ', caret: 10 });
   expect(insertCommand('/st then', 'status')).toEqual({ text: '/status then', caret: 7 });
+  expect(insertCommand('/ab', 'abtest')).toEqual({ text: '/abtest', caret: 7 });
   expect(insertPlaybook('/workflow re', { from: 10, to: 12 }, 'research')).toEqual({ text: '/workflow research ', caret: 19 });
 });
 
@@ -27,6 +28,8 @@ test('a message reads as a command, a path or plain text, and says why a command
   expect(readSlash('/btw', false)).toEqual({ ok: false, error: 'Ask your question after /btw.' });
   expect(readSlash('/compact', true)).toEqual({ ok: false, error: 'Lead is replying — compact once it finishes' });
   expect(readSlash('/compact', false)).toEqual({ ok: true, command: { name: 'compact' } });
+  // what follows /abtest is the slices @-mentioned, read from the mentions picked, so any of it is accepted
+  expect(readSlash('/abtest @M48/01 @M48/02', true)).toEqual({ ok: true, command: { name: 'abtest' } });
   expect(readSlash('/status please', false)).toEqual({ ok: false, error: '/status takes nothing after it.' });
 });
 

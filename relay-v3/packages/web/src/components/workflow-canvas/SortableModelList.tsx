@@ -1,21 +1,17 @@
-import { EFFORTS, type StepSlotConfig } from '@relay-v3/contract';
+import type { EFFORTS, StepSlotConfig } from '@relay-v3/contract';
 import { GripVertical, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { Button } from '../../ui/button';
 import { ButtonGroup } from '../../ui/button-group';
 import { cn } from '../../ui/cn';
-import { ModelPickerPanel, STANDARD_EFFORTS, type LeadRoute, type Provider } from '../ModelPicker';
+import { isEffort, ModelPickerPanel, STANDARD_EFFORTS, type LeadRoute, type Provider } from '../ModelPicker';
 import { modelBrandOf, ProviderLogo } from '../ProviderLogo';
 
 type Effort = (typeof EFFORTS)[number];
-type StoredEffort = Exclude<Effort, 'default'>;
 type Speed = 'standard' | 'fast';
 
 const DEFAULT_EFFORT = { value: 'default', label: 'Default' } as const;
 const SPEED_OPTIONS: readonly { readonly value: Speed; readonly label: string }[] = [{ value: 'standard', label: 'Standard' }, { value: 'fast', label: 'Fast' }];
-
-/** An effort a slot stores: `default` is the runner's own, which a slot says by storing none. */
-const isEffort = (value: string): value is StoredEffort => value !== 'default' && (EFFORTS as readonly string[]).includes(value);
 
 const pickOf = (slot: StepSlotConfig) => ({ runner: slot.runner, model: slot.model });
 const effortOf = (slot: StepSlotConfig) => (slot.effort === undefined ? {} : { effort: slot.effort });
