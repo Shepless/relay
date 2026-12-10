@@ -132,7 +132,7 @@ test('Remove asks first, warning about deploying projects and, when it is the up
 
 test('the modal has exactly host, label, username and token: Add starts on docker.io, tests the draft inline and saves; Edit keeps or clears the saved token', async () => {
   const screen = renderIntegrations();
-  await screen.show([connection('harbor', 'Harbor · deploy-bot', { status: 'needs_secret', config: { registry: 'registry.example.com:8443', username: 'deploy-bot' }, hasSecret: false, secretHint: null }), connection('hub', 'Docker Hub · shepless')]);
+  await screen.show([connection('harbor', 'Harbor · deploy-bot', { status: 'needs_secret', config: { registry: 'registry.example.com:8443', username: 'deploy-bot', scheme: 'http' }, hasSecret: false, secretHint: null }), connection('hub', 'Docker Hub · shepless')]);
 
   click('Add integration');
   const labels = () => Array.from((dialog() as HTMLElement).querySelectorAll('label')).map((each) => each.firstChild?.textContent);
@@ -152,20 +152,30 @@ test('the modal has exactly host, label, username and token: Add starts on docke
   expect(find('[role="status"]', dialog() as HTMLElement).textContent).toBe('Contacting docker.io…');
   await screen.answer('integrations.connections', { ...listing, testResult: { ok: false, status: 401, message: '401 Unauthorized: docker.io refused this username and token.', testedAt: 1 } });
   expect(find('[role="alert"]', dialog() as HTMLElement).textContent).toBe('401 Unauthorized: docker.io refused this username and token.');
+  // an edit while a test is out drops it: its late answer is about fields that have changed
+  click('Test connection');
+  fill('Username', 'me2');
+  fill('Username', 'me');
+  await screen.answer('integrations.connections', { ...listing, testResult: { ok: true, status: 200, message: 'Signed in', testedAt: 2 } });
+  expect(dialog()?.textContent).not.toContain('Signed in');
   click('Save');
   expect(screen.calls('integrations.connections')).toEqual([
+    { op: 'test', integrationKey: 'docker-registry', config: { registry: 'docker.io', username: 'me' }, secret: 'dckr_pat_1' },
     { op: 'test', integrationKey: 'docker-registry', config: { registry: 'docker.io', username: 'me' }, secret: 'dckr_pat_1' },
     { op: 'add', integrationKey: 'docker-registry', label: 'Docker Hub · me', config: { registry: 'docker.io', username: 'me' }, secret: 'dckr_pat_1' },
   ]);
   await screen.answer('integrations.connections', listing);
   expect(dialog()).toBeNull();
 
-  // a Lead-added row opens on its token; a typed token is saved
+  // a Lead-added row opens on its token; a typed token is saved, and its scheme is kept on test and save
   click('Add token', card('Harbor · deploy-bot'));
   expect(document.activeElement).toBe(field('Access token'));
   fill('Access token', 'harbor-pat');
+  click('Test connection');
+  expect(screen.calls('integrations.connections').at(-1)).toEqual({ op: 'test', id: 'harbor', config: { registry: 'registry.example.com:8443', username: 'deploy-bot', scheme: 'http' }, secret: 'harbor-pat' });
+  await screen.answer('integrations.connections', { ...listing, testResult: { ok: true, status: 200, message: 'Signed in', testedAt: 3 } });
   click('Save');
-  expect(screen.calls('integrations.connections').at(-1)).toEqual({ op: 'edit', id: 'harbor', label: 'Harbor · deploy-bot', config: { registry: 'registry.example.com:8443', username: 'deploy-bot' }, secret: 'harbor-pat' });
+  expect(screen.calls('integrations.connections').at(-1)).toEqual({ op: 'edit', id: 'harbor', label: 'Harbor · deploy-bot', config: { registry: 'registry.example.com:8443', username: 'deploy-bot', scheme: 'http' }, secret: 'harbor-pat' });
   await screen.answer('integrations.connections', listing);
 
   // a blank token keeps the saved one; Clear token drops it on save
@@ -174,6 +184,11 @@ test('the modal has exactly host, label, username and token: Add starts on docke
   expect(dialog()?.textContent).toContain('Saved token ••••a1b2');
   click('Test connection');
   expect(screen.calls('integrations.connections').at(-1)).toEqual({ op: 'test', id: 'hub', config: { registry: 'docker.io', username: 'shepless' } });
+  click('Clear token');
+  // typing a token after Clear replaces the saved one rather than clearing it
+  fill('Access token', 'new-pat');
+  expect(dialog()?.textContent).toContain('Saved token ••••a1b2');
+  fill('Access token', '');
   click('Clear token');
   click('Save');
   expect(screen.calls('integrations.connections').at(-1)).toEqual({ op: 'edit', id: 'hub', label: 'Docker Hub · shepless', config: { registry: 'docker.io', username: 'shepless' }, secret: null });

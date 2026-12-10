@@ -1,6 +1,6 @@
 import type { IntegrationConnection, RpcInput } from '@relay-v3/contract';
 import { CircleCheck, CircleX, Eye, EyeOff, LoaderCircle } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
@@ -23,7 +23,15 @@ interface IntegrationModalProps {
 }
 
 type ConnectionsInput = RpcInput<'integrations.connections'>;
-type RegistryConfig = { readonly registry: string; readonly username: string };
+type RegistryConfig = Extract<ConnectionsInput, { op: 'add' }>['config'];
+type Scheme = NonNullable<RegistryConfig['scheme']>;
+const SCHEMES: readonly Scheme[] = ['auto', 'https', 'http'];
+
+/** The saved connection's scheme, kept as it is so an edit or test reaches the registry the way it was set (by Lead or the API). */
+const schemeOf = (connection: IntegrationConnection | null): { readonly scheme?: Scheme } => {
+  const scheme = SCHEMES.find((each) => each === connection?.config.scheme);
+  return scheme === undefined ? {} : { scheme };
+};
 
 /** What the fields hold, trimmed where whitespace is never meant. */
 interface Draft {
@@ -68,26 +76,45 @@ export function IntegrationModal({ connection, focusToken = false, onClose }: In
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // bumped by every test and edit, so only the latest test's answer about the fields as they stand is shown
+  const testRun = useRef(0);
+  // a save answering after the modal closed must not close the next one opened
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => void (open.current = false);
+  }, []);
   const edit = <T,>(set: (value: T) => void) => (value: T) => {
     set(value);
-    // what the last test said is about fields that have since changed
-    setOutcome((now) => (now?.kind === 'testing' ? now : null));
+    testRun.current += 1;
+    setOutcome(null);
   };
-  const draft: Draft = { config: { registry: host.trim(), username: username.trim() }, label: label.trim(), token, clearToken };
+  const typeToken = (value: string) => {
+    edit(setToken)(value);
+    // a typed token replaces the saved one, so it is no longer being cleared
+    if (value !== '') setClearToken(false);
+  };
+  const draft: Draft = { config: { registry: host.trim(), username: username.trim(), ...schemeOf(connection) }, label: label.trim(), token, clearToken };
   const test = () => {
+    const run = ++testRun.current;
+    const settle = (next: Outcome) => run === testRun.current && setOutcome(next);
     setOutcome({ kind: 'testing' });
     socket.call('integrations.connections', testInputOf(connection, draft)).then(
-      ({ testResult }) => setOutcome(outcomeOf(testResult)),
-      (failure: unknown) => setOutcome({ kind: 'failed', message: messageOf(failure) }),
+      ({ testResult }) => settle(outcomeOf(testResult)),
+      (failure: unknown) => settle({ kind: 'failed', message: messageOf(failure) }),
     );
   };
   const save = () => {
     setSaving(true);
     setSaveError(null);
-    socket.call('integrations.connections', saveInputOf(connection, draft)).then(onClose, (failure: unknown) => {
-      setSaving(false);
-      setSaveError(`Not saved: ${messageOf(failure)}`);
-    });
+    socket.call('integrations.connections', saveInputOf(connection, draft)).then(
+      () => open.current && onClose(),
+      (failure: unknown) => {
+        if (!open.current) return;
+        setSaving(false);
+        setSaveError(`Not saved: ${messageOf(failure)}`);
+      },
+    );
   };
   const title = connection === null ? 'Add Docker / OCI Registry' : `Edit ${connection.label}`;
   return (
@@ -102,7 +129,7 @@ export function IntegrationModal({ connection, focusToken = false, onClose }: In
         <Field label="Username">
           <Input value={username} autoComplete="off" spellCheck={false} onChange={(event) => edit(setUsername)(event.target.value)} />
         </Field>
-        <TokenField token={token} saved={savedHintOf(connection)} cleared={clearToken} autoFocus={focusToken} onChange={edit(setToken)} onClear={edit(setClearToken)} />
+        <TokenField token={token} saved={savedHintOf(connection)} cleared={clearToken} autoFocus={focusToken} onChange={typeToken} onClear={edit(setClearToken)} />
         <TestOutcome outcome={outcome} host={draft.config.registry} />
         {saveError !== null && <p role="alert" className="text-sm break-words text-destructive">{saveError}</p>}
       </div>

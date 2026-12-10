@@ -1,4 +1,4 @@
-import { INTEGRATION_AREAS, INTEGRATION_CATALOG, type IntegrationConnection } from '@relay-v3/contract';
+import { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, type IntegrationConnection } from '@relay-v3/contract';
 import { Plug, Plus, RotateCw, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { IntegrationLogo } from '../components/IntegrationLogo';
@@ -28,7 +28,6 @@ const BUILT_IN = INTEGRATION_CATALOG.filter((definition) => definition.builtIn);
 const AVAILABLE = INTEGRATION_CATALOG.filter((definition) => !definition.builtIn);
 
 const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
-const definitionOf = (connection: IntegrationConnection): Definition | undefined => INTEGRATION_CATALOG.find((definition) => definition.key === connection.integrationKey);
 
 /** What the Add/Edit modal is open on: a new connection, or a saved one (token field first when it still needs one). */
 type Editing = { readonly connection: IntegrationConnection | null; readonly focusToken: boolean };
@@ -178,7 +177,7 @@ interface ConnectionCardProps {
 
 /** One saved connection: who it signs in as, its state and what it last said, the Areas it unlocks, and its actions. */
 function ConnectionCard({ connection, testing, onTest, onEdit, onRemove }: ConnectionCardProps) {
-  const definition = definitionOf(connection);
+  const definition = integrationByKey(connection.integrationKey);
   const status = STATUS[connection.status];
   const { registry, username } = connection.config;
   const needsToken = connection.status === 'needs_secret';
