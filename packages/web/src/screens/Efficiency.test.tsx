@@ -2,8 +2,6 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
-import { App } from '../App';
-import { ThemePreference } from '../components/theme-preference';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
@@ -251,16 +249,7 @@ test('a section with nothing in it says so', async () => {
   expect(region('Check telemetry')?.textContent).toContain('No check runs in this window.');
 });
 
-test('without a project the screen asks for one, and the app opens Efficiency at #/efficiency', async () => {
+test('without a project the screen asks for one', () => {
   renderPage(() => <Efficiency projectId={null} />);
   expect(text()).toContain('Choose a project in the sidebar to see how its models and checks perform.');
-  act(() => roots.splice(0).forEach((root) => root.unmount()));
-  document.body.innerHTML = '';
-
-  localStorage.clear();
-  window.location.hash = '#/efficiency';
-  renderPage((socket) => <App socket={socket} themePreference={new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket })} />);
-  await act(() => import('./Efficiency'));
-  expect(text()).toContain('Choose a project in the sidebar to see how its models and checks perform.');
-  expect(text()).not.toContain('arrives with its own screen');
 });

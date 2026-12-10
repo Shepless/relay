@@ -2,8 +2,6 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { App } from '../App';
-import { ThemePreference } from '../components/theme-preference';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
@@ -177,12 +175,4 @@ test('Knowledge and Project Settings say when the project was imported from v2, 
     await fresh.answer('roadmap.rules', { content: '', importedFromV2At: null });
     expect(document.body.textContent).not.toContain('Imported from v2');
   }
-});
-
-test('the app opens Knowledge at #/knowledge', async () => {
-  localStorage.clear();
-  window.location.hash = '#/knowledge';
-  renderKnowledge((socket) => <App socket={socket} themePreference={new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket })} />);
-  await act(() => import('./Knowledge'));
-  expect(document.body.textContent).toContain('Choose a project in the sidebar to see its knowledge and records.');
 });

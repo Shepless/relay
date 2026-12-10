@@ -3,9 +3,9 @@ import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from
 import { ProjectSelector } from './components/ProjectSelector';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
-import { useRoute, type RouteId } from './layouts/nav';
+import { homeHref, navigate, projectHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
+import { SettingsShell } from './layouts/SettingsShell';
 import { SlideOverProvider } from './layouts/slide-over';
-import { RoutePlaceholder } from './components/RoutePlaceholder';
 // Not lazy: it shows while the server is going away, when no chunk can be fetched.
 import { UpdateSplash } from './components/UpdateSplash';
 import { TransportProvider, useLastReady, useView } from './transport/react';
@@ -14,6 +14,7 @@ import type { RelaySocket } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
 
 // Each screen is its own chunk, fetched the first time it is shown: the shell paints without any screen's code.
+const Home = lazy(() => import('./screens/Home').then((module) => ({ default: module.Home })));
 const LeadChat = lazy(() => import('./screens/LeadChat').then((module) => ({ default: module.LeadChat })));
 const Work = lazy(() => import('./screens/Work').then((module) => ({ default: module.Work })));
 const Releases = lazy(() => import('./screens/Releases').then((module) => ({ default: module.Releases })));
@@ -27,7 +28,6 @@ const ProjectSettings = lazy(() => import('./screens/ProjectSettings').then((mod
 const Knowledge = lazy(() => import('./screens/Knowledge').then((module) => ({ default: module.Knowledge })));
 const Triggers = lazy(() => import('./screens/Triggers').then((module) => ({ default: module.Triggers })));
 const Efficiency = lazy(() => import('./screens/Efficiency').then((module) => ({ default: module.Efficiency })));
-const ThemeSandbox = lazy(() => import('./screens/ThemeSandbox').then((module) => ({ default: module.ThemeSandbox })));
 
 interface AppProps {
   readonly socket: RelaySocket;
@@ -35,51 +35,98 @@ interface AppProps {
 }
 
 /**
- * The web app: the shell around the page the location names. Home is the chosen project's Lead chat; with no project
- * chosen it is the Theme & Component page. Once the server announces an update or restart, the update splash replaces
- * all of it, so no half-empty shell paints while the server is away.
+ * The web app: the shell around the place the location hash names. Once the server announces an update or restart,
+ * the update splash replaces all of it, so no half-empty shell paints while the server is away.
  */
 export function App({ socket, themePreference }: AppProps) {
-  const route = useRoute();
   const lifecycle = useStore(socket.lifecycle, whole);
   const connection = useStore(socket.connection, whole);
   // Latched: the first announcement holds the splash until the page reloads, whatever the socket does meanwhile.
   const [activeLifecycle, setActiveLifecycle] = useState<ServerLifecycle | null>(null);
   if (activeLifecycle === null && lifecycle !== null) setActiveLifecycle(lifecycle);
-  const [projectId, setProjectId] = useState<string | null>(null);
-  const [unreadRoutes, setUnreadRoutes] = useState<ReadonlySet<RouteId>>(NONE_UNREAD);
-  const markUnread = useCallback((unreadRoute: RouteId, unread: boolean) => {
-    setUnreadRoutes((current) => {
-      if (current.has(unreadRoute) === unread) return current;
-      const next = new Set(current);
-      if (unread) next.add(unreadRoute);
-      else next.delete(unreadRoute);
-      return next;
-    });
-  }, []);
   if (activeLifecycle !== null) return <UpdateSplash lifecycle={activeLifecycle} wsConnected={connection === 'open'} />;
   return (
     <TransportProvider socket={socket}>
-      {projectId !== null && <LeadUnread key={`lead:${projectId}`} projectId={projectId} onChange={markUnread} />}
-      {projectId !== null && <TriggersUnread key={`triggers:${projectId}`} projectId={projectId} onChange={markUnread} />}
-      {projectId !== null && <ReleasesUnread key={`releases:${projectId}`} projectId={projectId} onChange={markUnread} />}
       <TooltipProvider>
         <SlideOverProvider>
-          <AppShell route={route} projectSelector={<ProjectSelector selected={projectId} onSelect={setProjectId} />} unreadRoutes={unreadRoutes}>
-            <Suspense fallback={null}>
-              <Page route={route} projectId={projectId} themePreference={themePreference} onProjectRemoved={() => setProjectId(null)} />
-            </Suspense>
-          </AppShell>
+          <Workspace themePreference={themePreference} />
         </SlideOverProvider>
       </TooltipProvider>
     </TransportProvider>
   );
 }
 
-const NONE_UNREAD: ReadonlySet<RouteId> = new Set();
+const PROJECTS_VIEW = { name: 'projects' } as const;
+const SERVER_VIEW = { name: 'server' } as const;
+const NONE_UNREAD: ReadonlySet<ProjectScreen> = new Set();
 const whole = <T,>(state: T): T => state;
 
-type MarkUnread = (route: RouteId, unread: boolean) => void;
+/**
+ * Where the location must be replaced to, if anywhere: an alias by its canonical hash; once the projects are known,
+ * an old project-less link by the same page of the only project (else Home), and a project that is gone by Home.
+ */
+function redirectOf(location: AppLocation, projectIds: ReadonlySet<string> | null): string | null {
+  if (location.kind !== 'legacyProject' && location.canonical !== undefined) return location.canonical;
+  if (projectIds === null) return null;
+  if (location.kind === 'legacyProject') {
+    const [only, ...others] = projectIds;
+    return only !== undefined && others.length === 0 ? projectHref(only, location.screen, Object.fromEntries(location.params)) : homeHref();
+  }
+  return location.kind === 'project' && !projectIds.has(location.projectId) ? homeHref() : null;
+}
+
+/** The shell and its page, both read from the location hash alone. */
+function Workspace({ themePreference }: { readonly themePreference: ThemePreference }) {
+  const location = useLocation();
+  const projects = useLastReady(useView(PROJECTS_VIEW));
+  const server = useLastReady(useView(SERVER_VIEW));
+  const projectIds = projects === null ? null : new Set(projects.projects.map((project) => project.projectId));
+  const target = redirectOf(location, projectIds);
+  useEffect(() => {
+    if (target !== null) navigate(target, { replace: true });
+  }, [target]);
+  // Only a project the host knows is opened: an unknown one is never subscribed to, so no engine wakes for it.
+  const known = (projectId: string | null) => (projectId !== null && projectIds?.has(projectId) === true ? projectId : null);
+  const projectId = known(location.kind === 'project' ? location.projectId : null);
+  const fromProjectId = known(location.kind === 'settings' ? location.fromProjectId : null);
+  const [unreadScreens, markUnread] = useUnreadScreens();
+  const updateTo = server?.updateAvailable ?? null;
+  return (
+    <>
+      {projectId !== null && <LeadUnread key={`lead:${projectId}`} projectId={projectId} onChange={markUnread} />}
+      {projectId !== null && <TriggersUnread key={`triggers:${projectId}`} projectId={projectId} onChange={markUnread} />}
+      {projectId !== null && <ReleasesUnread key={`releases:${projectId}`} projectId={projectId} onChange={markUnread} />}
+      <AppShell
+        location={location}
+        contextSwitcher={<ProjectSelector selected={projectId ?? fromProjectId} />}
+        unreadScreens={unreadScreens}
+        version={server?.version ?? null}
+        updateTo={updateTo}
+      >
+        <Suspense fallback={null}>
+          <Page location={location} projectId={projectId} fromProjectId={fromProjectId} updateAvailable={updateTo !== null} themePreference={themePreference} />
+        </Suspense>
+      </AppShell>
+    </>
+  );
+}
+
+type MarkUnread = (screen: ProjectScreen, unread: boolean) => void;
+
+/** The project screens with news the owner has not read, as the watchers below report them. */
+function useUnreadScreens(): readonly [ReadonlySet<ProjectScreen>, MarkUnread] {
+  const [unreadScreens, setUnreadScreens] = useState<ReadonlySet<ProjectScreen>>(NONE_UNREAD);
+  const markUnread = useCallback((screen: ProjectScreen, unread: boolean) => {
+    setUnreadScreens((current) => {
+      if (current.has(screen) === unread) return current;
+      const next = new Set(current);
+      if (unread) next.add(screen);
+      else next.delete(screen);
+      return next;
+    });
+  }, []);
+  return [unreadScreens, markUnread];
+}
 interface UnreadWatchProps {
   readonly projectId: string;
   readonly onChange: MarkUnread;
@@ -88,57 +135,77 @@ interface UnreadWatchProps {
 /** Says whether any of the project's Lead chats has news the owner has not read, from the `chats` view the Lead screen shares. */
 function LeadUnread({ projectId, onChange }: UnreadWatchProps) {
   const chats = useLastReady(useView({ name: 'chats', projectId }));
-  return <UnreadMark route="lead" unread={chats?.chats.some((chat) => chat.role === 'lead' && chat.unread === true) ?? false} onChange={onChange} />;
+  return <UnreadMark screen="lead" unread={chats?.chats.some((chat) => chat.role === 'lead' && chat.unread === true) ?? false} onChange={onChange} />;
 }
 
 /** Says whether any trigger run is unread, from the `triggers` view the Triggers screen shares; it clears live as the owner reads. */
 function TriggersUnread({ projectId, onChange }: UnreadWatchProps) {
   const triggers = useLastReady(useView({ name: 'triggers', projectId }));
-  return <UnreadMark route="triggers" unread={(triggers?.unreadCount ?? 0) > 0} onChange={onChange} />;
+  return <UnreadMark screen="triggers" unread={(triggers?.unreadCount ?? 0) > 0} onChange={onChange} />;
 }
 
 /** Says whether any release waits on the owner (`awaiting_gate`) or failed to publish (`held`), from the `releases` view the Releases screen shares. */
 function ReleasesUnread({ projectId, onChange }: UnreadWatchProps) {
   const releases = useLastReady(useView({ name: 'releases', projectId }));
-  return <UnreadMark route="releases" unread={releases?.releases.some((release) => release.state === 'awaiting_gate' || release.state === 'held') ?? false} onChange={onChange} />;
+  return <UnreadMark screen="releases" unread={releases?.releases.some((release) => release.state === 'awaiting_gate' || release.state === 'held') ?? false} onChange={onChange} />;
 }
 
-/** Reports one route's unread flag to the app, and clears it when the watcher goes away. */
-function UnreadMark({ route, unread, onChange }: { readonly route: RouteId; readonly unread: boolean; readonly onChange: MarkUnread }) {
-  useEffect(() => onChange(route, unread), [onChange, route, unread]);
-  useEffect(() => () => onChange(route, false), [onChange, route]);
+/** Reports one screen's unread flag to the app, and clears it when the watcher goes away. */
+function UnreadMark({ screen, unread, onChange }: { readonly screen: ProjectScreen; readonly unread: boolean; readonly onChange: MarkUnread }) {
+  useEffect(() => onChange(screen, unread), [onChange, screen, unread]);
+  useEffect(() => () => onChange(screen, false), [onChange, screen]);
   return null;
 }
 
 interface PageProps {
-  readonly route: RouteId;
+  readonly location: AppLocation;
+  /** The project the location names, once the host is known to have it. */
   readonly projectId: string | null;
+  readonly fromProjectId: string | null;
+  readonly updateAvailable: boolean;
   readonly themePreference: ThemePreference;
-  readonly onProjectRemoved: () => void;
 }
 
-/** Each built screen by its route; a route with none yet shows its placeholder. */
-const PAGES: Partial<Record<RouteId, (props: PageProps) => ReactNode>> = {
+/** The page the location names; nothing while an old link or an unknown project waits on its redirect. */
+function Page({ location, projectId, fromProjectId, updateAvailable, themePreference }: PageProps) {
+  if (location.kind === 'home') return <Home />;
+  if (location.kind === 'project') return projectId === null ? null : PROJECT_PAGES[location.screen]({ projectId, themePreference });
+  if (location.kind === 'legacyProject') return null;
+  return (
+    <SettingsShell section={location.section} fromProjectId={fromProjectId} updateAvailable={updateAvailable}>
+      {SETTINGS_PAGES[location.section]({ fromProjectId, themePreference })}
+    </SettingsShell>
+  );
+}
+
+interface ProjectPageProps {
+  readonly projectId: string;
+  readonly themePreference: ThemePreference;
+}
+
+/** Each project screen, given the project the location names. */
+const PROJECT_PAGES: Record<ProjectScreen, (props: ProjectPageProps) => ReactNode> = {
   lead: ({ projectId }) => <LeadChat projectId={projectId} />,
   work: ({ projectId }) => <Work projectId={projectId} />,
   releases: ({ projectId }) => <Releases projectId={projectId} />,
   preview: ({ projectId }) => <Preview projectId={projectId} />,
-  knowledge: ({ projectId }) => <Knowledge projectId={projectId} />,
   triggers: ({ projectId }) => <Triggers projectId={projectId} />,
+  documents: ({ projectId }) => <Knowledge projectId={projectId} />,
   efficiency: ({ projectId }) => <Efficiency projectId={projectId} />,
-  subscriptions: () => <Subscriptions />,
-  integrations: () => <Integrations />,
-  workflows: ({ projectId }) => <Workflows key={projectId ?? 'none'} projectId={projectId} />,
-  agents: () => <Agents />,
-  'system-settings': ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
-  'project-settings': ({ projectId, onProjectRemoved }) => <ProjectSettings projectId={projectId} onRemoved={onProjectRemoved} />,
-  home: ({ themePreference }) => <ThemeSandbox themePreference={themePreference} />,
+  settings: ({ projectId }) => <ProjectSettings projectId={projectId} onRemoved={() => navigate(homeHref(), { replace: true })} />,
 };
 
-function Page(props: PageProps) {
-  // Home is the chosen project's Lead chat.
-  const route = props.route === 'home' && props.projectId !== null ? 'lead' : props.route;
-  const page = PAGES[route];
-  if (page !== undefined) return page(props);
-  return route === 'home' ? null : <RoutePlaceholder route={route} />;
+interface SettingsPageProps {
+  readonly fromProjectId: string | null;
+  readonly themePreference: ThemePreference;
 }
+
+/** Each Settings section; Workflows offers the project Settings was opened from its overrides. */
+const SETTINGS_PAGES: Record<SettingsSection, (props: SettingsPageProps) => ReactNode> = {
+  general: ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
+  subscriptions: () => <Subscriptions />,
+  integrations: () => <Integrations />,
+  workflows: ({ fromProjectId }) => <Workflows key={fromProjectId ?? 'none'} projectId={fromProjectId} />,
+  agents: () => <Agents />,
+  server: ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
+};

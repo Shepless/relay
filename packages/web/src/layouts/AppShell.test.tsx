@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
 import { Button } from '../ui/button';
 import { AppShell } from './AppShell';
-import type { RouteId } from './nav';
+import { parseHash, type ProjectScreen } from './nav';
+import { SettingsShell } from './SettingsShell';
 import { SlideOverProvider, useSlideOver } from './slide-over';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,15 +15,20 @@ function OpensSlideOver() {
   return <Button onClick={() => slideOver.open({ title: 'Slice detail', description: 'One slice', body: 'Its plan' })}>Details</Button>;
 }
 
-/** The shell on the Work page, with a page that opens the slide-over. */
-function renderShell(unreadRoutes: ReadonlySet<RouteId> = new Set()) {
-  const host = document.body.appendChild(document.createElement('div'));
-  const root = createRoot(host);
+interface ShellOptions {
+  readonly unread?: ReadonlySet<ProjectScreen>;
+  readonly updateTo?: string | null;
+  readonly children?: ReactNode;
+}
+
+/** The shell at `hash`, running v3.20.0, with a page that opens the slide-over. */
+function renderShell(hash: string, { unread = new Set(), updateTo = '3.21.0', children = <OpensSlideOver /> }: ShellOptions = {}) {
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() =>
     root.render(
       <SlideOverProvider>
-        <AppShell route="work" projectSelector={<div>Project selector</div>} unreadRoutes={unreadRoutes}>
-          <OpensSlideOver />
+        <AppShell location={parseHash(hash)} contextSwitcher={<div>Context switcher</div>} unreadScreens={unread} version="3.20.0" updateTo={updateTo}>
+          {children}
         </AppShell>
       </SlideOverProvider>,
     ),
@@ -30,71 +36,98 @@ function renderShell(unreadRoutes: ReadonlySet<RouteId> = new Set()) {
   return root;
 }
 
-/** The one element matching `selector` inside `within`; the test fails if there is none. */
 function find(selector: string, within: ParentNode = document): HTMLElement {
   const element = within.querySelector<HTMLElement>(selector);
   if (element === null) throw new Error(`nothing matches ${selector}`);
   return element;
 }
 
-function byText(text: string): HTMLElement {
-  const match = Array.from(document.querySelectorAll<HTMLElement>('button, a')).find((element) => element.textContent?.trim() === text);
-  if (match === undefined) throw new Error(`nothing reads ${text}`);
-  return match;
-}
-
 const links = (within: ParentNode): HTMLAnchorElement[] => Array.from(within.querySelectorAll('a'));
-const labels = (nav: HTMLElement) => links(nav).map((link) => link.textContent);
 const click = (element: HTMLElement) => act(() => element.click());
+const dots = (within: ParentNode, label: string) => within.querySelectorAll(`[aria-label="${label}"]`).length;
 
 afterEach(() => {
   document.body.innerHTML = '';
 });
 
-test('the shell has one left sidebar with the project and system nav, a drawer behind the menu button, and a contextual slide-over instead of a right panel', () => {
-  const root = renderShell();
-  const sidebar = find('aside[aria-label="Sidebar"]');
-  expect(document.querySelectorAll('aside')).toHaveLength(1);
-  expect(sidebar.textContent).toContain('Project selector');
-  expect(labels(find('nav[aria-label="Project"]', sidebar))).toEqual(['Lead', 'Work', 'Releases', 'Preview', 'Knowledge', 'Triggers', 'Efficiency', 'Project settings']);
-  expect(labels(find('nav[aria-label="System"]', sidebar))).toEqual(['Agents', 'Workflows', 'Subscriptions', 'Integrations', 'System settings']);
-  expect(find('[aria-current="page"]', sidebar).textContent).toBe('Work');
-  // Project and System links share one size: same row height, text size and icon size.
-  const sizing = (link: HTMLAnchorElement) => [link.className.match(/\b(h-\d+|text-(xs|sm|base))\b/g), link.querySelector('svg')?.getAttribute('class')?.match(/\bsize-[\d.]+\b/g)];
-  for (const name of ['Project', 'System']) {
-    for (const link of links(find(`nav[aria-label="${name}"]`, sidebar))) expect(sizing(link)).toEqual([['h-8', 'text-sm'], ['size-4']]);
+test('the slim top bar links home, holds the switcher, and keeps only the Settings gear on the right, dotted while an update waits', () => {
+  for (const hash of ['#/home', '#/p/p1/work', '#/settings/agents?from=p1']) {
+    const root = renderShell(hash);
+    const header = find('header');
+    expect(find('a[aria-label="Relay home"]', header).getAttribute('href')).toBe('#/home');
+    expect(header.textContent).toContain('Context switcher');
+    expect(header.textContent).not.toMatch(/v?3\.2[01]\.0|Update/);
+    expect(header.lastElementChild?.getAttribute('aria-label')).toBe('Settings');
+    expect(dots(find('a[aria-label="Settings"]', header), 'Update available')).toBe(1);
+    act(() => root.unmount());
+    document.body.innerHTML = '';
   }
+  const root = renderShell('#/p/p1/lead', { updateTo: null });
+  expect(dots(find('a[aria-label="Settings"]'), 'Update available')).toBe(0);
+  expect(find('a[aria-label="Settings"]').getAttribute('href')).toBe('#/settings/general?from=p1');
+  act(() => root.unmount());
+});
 
-  click(find('button[aria-label="Open navigation"]'));
-  const lead = links(find('nav[aria-label="Project"]', find('[role="dialog"]'))).find((link) => link.textContent === 'Lead');
-  expect(lead?.getAttribute('href')).toBe('#/lead');
-  click(lead ?? find('[role="dialog"]'));
+test('Home and Settings have no sidebar and no menu button', () => {
+  for (const hash of ['#/home', '#/settings/general']) {
+    const root = renderShell(hash);
+    expect(document.querySelector('aside')).toBeNull();
+    expect(document.querySelector('button[aria-label="Open project menu"]')).toBeNull();
+    act(() => root.unmount());
+  }
+});
+
+test('a project has the eight-page sidebar with its version footer, the same in the phone drawer, and a contextual slide-over', () => {
+  const root = renderShell('#/p/p1/work', { unread: new Set<ProjectScreen>(['triggers']) });
+  const sidebar = find('aside[aria-label="Sidebar"]');
+  const nav = find('nav[aria-label="Project"]', sidebar);
+  expect(links(nav).map((link) => link.textContent)).toEqual(['Lead', 'Work', 'Releases', 'Preview', 'Triggers', 'Documents', 'Efficiency', 'Project settings']);
+  expect(links(nav).map((link) => link.getAttribute('href'))).toEqual(
+    ['lead', 'work', 'releases', 'preview', 'triggers', 'documents', 'efficiency', 'settings'].map((screen) => `#/p/p1/${screen}`),
+  );
+  expect(find('[aria-current="page"]', sidebar).textContent).toBe('Work');
+  expect(links(nav).filter((link) => dots(link, 'Unread') > 0).map((link) => link.textContent)).toEqual(['Triggers']);
+  expect(sidebar.textContent).toContain('v3.20.0');
+  expect(links(sidebar).find((link) => link.textContent === 'Update to v3.21.0')?.getAttribute('href')).toBe('#/settings/server?from=p1');
+
+  const menu = find('button[aria-label="Open project menu"]');
+  expect(dots(menu, 'Unread')).toBe(1);
+  click(menu);
+  const drawer = find('[role="dialog"]');
+  expect(links(find('nav[aria-label="Project"]', drawer))).toHaveLength(8);
+  expect(drawer.textContent).toContain('v3.20.0');
+  click(links(drawer).find((link) => link.textContent === 'Update to v3.21.0') ?? drawer);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 
-  click(byText('Details'));
-  expect(find('[role="dialog"]').textContent).toContain('Slice detail');
+  click(Array.from(document.querySelectorAll<HTMLElement>('button')).find((button) => button.textContent === 'Details') ?? document.body);
   expect(find('[role="dialog"]').textContent).toContain('Its plan');
-  click(byText('Close'));
+  act(() => root.unmount());
+});
+
+test('Settings is a bordered rail-and-pane split on a desktop and a sticky section switcher over a bottom sheet on a phone', () => {
+  const settings = (
+    <SettingsShell section="workflows" fromProjectId="p1" updateAvailable>
+      <p>Workflows page</p>
+    </SettingsShell>
+  );
+  const root = renderShell('#/settings/workflows?from=p1', { children: settings });
+  const rail = find('nav[aria-label="Settings"]');
+  expect(rail.className).toMatch(/(^| )hidden( |$).*md:flex/);
+  expect(rail.parentElement?.className).toMatch(/md:grid .*md:rounded-\[14px\] md:border/);
+  expect(links(rail).map((link) => link.textContent)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Agents', 'Server & Updates']);
+  expect(links(rail).every((link) => link.getAttribute('href')?.endsWith('?from=p1'))).toBe(true);
+  expect(find('[aria-current="page"]', rail).textContent).toBe('Workflows');
+  expect(dots(rail, 'Update available')).toBe(1);
+  expect(document.querySelectorAll('section[aria-label="Workflows"]')).toHaveLength(1);
+
+  const switcher = find('button[aria-label="Switch settings section: Workflows"]');
+  expect(switcher.parentElement?.className).toMatch(/sticky .*md:hidden/);
+  click(switcher);
+  const sheet = find('[role="dialog"]');
+  expect(sheet.getAttribute('data-side')).toBe('bottom');
+  const agents = links(sheet).find((link) => link.textContent === 'Agents');
+  expect(agents?.getAttribute('href')).toBe('#/settings/agents?from=p1');
+  click(agents ?? sheet);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  act(() => root.unmount());
-});
-
-test('the Relay brand mark sits beside the name in both the sidebar and the phone top bar', () => {
-  renderShell();
-  const homeLinks = links(document).filter((link) => link.textContent === 'Relay');
-  expect(homeLinks.map((link) => link.querySelector('svg[aria-hidden="true"]') !== null)).toEqual([true, true]);
-});
-
-test('an unread page is dotted in its nav link and, on a phone, on the menu button, and nothing is dotted when none is unread', () => {
-  const dots = (within: ParentNode) => Array.from(within.querySelectorAll('[aria-label="Unread"]'));
-  let root = renderShell();
-  expect(dots(document)).toHaveLength(0);
-  act(() => root.unmount());
-  document.body.innerHTML = '';
-
-  root = renderShell(new Set<RouteId>(['triggers']));
-  const nav = find('nav[aria-label="Project"]', find('aside[aria-label="Sidebar"]'));
-  expect(links(nav).filter((link) => dots(link).length > 0).map((link) => link.textContent)).toEqual(['Triggers']);
-  expect(dots(find('button[aria-label="Open navigation"]'))).toHaveLength(1);
   act(() => root.unmount());
 });

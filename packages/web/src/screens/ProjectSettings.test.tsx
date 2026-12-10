@@ -283,15 +283,17 @@ test('Backups & Engine lists snapshots newest first, takes one, restores one and
 
 test('the app opens System settings and Project settings at their routes', async () => {
   localStorage.clear();
-  window.location.hash = '#/system-settings';
-  render((socket) => <App socket={socket} themePreference={new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket })} />);
+  window.location.hash = '#/settings/general';
+  const app = render((socket) => <App socket={socket} themePreference={new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket })} />);
   await act(() => import('./SystemSettings'));
   expect(radios('Settings section')).toEqual(['General*', 'Notifications', 'Server']);
 
+  await app.show('projects', { projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] });
   await act(async () => {
-    window.location.hash = '#/project-settings';
+    window.location.hash = '#/p/p1/settings';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     await import('./ProjectSettings');
   });
-  expect(document.body.textContent).toContain('Choose a project in the sidebar to change its settings.');
+  expect(region('House rules')).not.toBeNull();
+  window.location.hash = '';
 });

@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
 import { App } from '../App';
 import { ThemePreference } from '../components/theme-preference';
-import { useHashParams, useRoute, workHref } from '../layouts/nav';
+import { useHashParams, workHref } from '../layouts/nav';
 import { SlideOverProvider } from '../layouts/slide-over';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
@@ -592,18 +592,18 @@ test("at phone width an Agents row closes the rail's slide-over and opens the ag
   act(() => screen.root.unmount());
 });
 
-test('a Work link names its page whatever it carries after `?`, and its parameters follow the hash', () => {
+test('a Work link carries its parameters in the hash', () => {
   const Probe = () => {
     const params = useHashParams();
-    return <p>{[useRoute(), params.get('tab'), params.get('milestone'), params.get('hl'), params.get('hlm')].join('|')}</p>;
+    return <p>{[params.get('tab'), params.get('milestone'), params.get('hl'), params.get('hlm')].join('|')}</p>;
   };
   const go = (hash: string) => act(() => void ((window.location.hash = hash), window.dispatchEvent(new HashChangeEvent('hashchange'))));
   go(workHref({ sliceIds: [SLICE as SliceId, OTHER_SLICE as SliceId], milestoneIds: [MILESTONE as MilestoneId] }));
   const probe = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => probe.render(<Probe />));
-  expect(document.body.textContent).toBe(`work|roadmap|${MILESTONE}|${SLICE},${OTHER_SLICE}|${MILESTONE}`);
+  expect(document.body.textContent).toBe(`roadmap|${MILESTONE}|${SLICE},${OTHER_SLICE}|${MILESTONE}`);
   go('#/work');
-  expect(document.body.textContent).toBe('work||||');
+  expect(document.body.textContent).toBe('|||');
   go('');
   act(() => probe.unmount());
 });
@@ -1002,16 +1002,14 @@ test('an unread Lead chat shows a dot in the rail; viewing it in a visible, conn
   act(() => screen.root.unmount());
 });
 
-test("the sidebar's Lead item carries a dot, and no other item does, while any Lead chat of the chosen project is unread", () => {
-  window.location.hash = '#/work';
+test("the sidebar's Lead item carries a dot, and no other item does, while any Lead chat of the project is unread", () => {
+  window.location.hash = '#/p/p-a/work';
   const relay = fakeRelay();
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   const themePreference = new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: relay.socket });
   act(() => root.render(<App socket={relay.socket} themePreference={themePreference} />));
   const project = { projectId: 'p-a', engine: 'active', summary: { title: 'Alpha', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 0 } };
   relay.say({ type: 'view.patch', subId: relay.subOf('projects'), rev: 1, view: { name: 'projects', value: { projects: [project] } } });
-  act(() => button('Choose a project').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  act(() => menuItem('Alpha').click());
   const list = (rev: number, unread: boolean) =>
     relay.say({ type: 'view.patch', subId: relay.subOf('chats'), rev, view: { name: 'chats', value: { chats: [{ ...summary('idle'), unread }], folders: [], more: false } } });
   const dotted = () => Array.from(document.querySelectorAll('aside [aria-label="Unread"]')).map((dot) => dot.closest('a')?.textContent);

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { existsSync } from 'node:fs';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -8,9 +9,10 @@ import { RelaySocket } from './transport/ws';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-// The selector's dropdown and the page are out of scope: one button picks project p1, and the open page renders nothing.
-vi.mock('./components/ProjectSelector', () => ({ ProjectSelector: ({ onSelect }: { onSelect: (projectId: string) => void }) => <button onClick={() => onSelect('p1')}>Pick p1</button> }));
-vi.mock('./screens/Agents', () => ({ Agents: () => null }));
+// The pages are out of scope: each renders a marker, so only routing is under test.
+vi.mock('./screens/Home', () => ({ Home: () => <p>Home page</p> }));
+vi.mock('./screens/LeadChat', () => ({ LeadChat: ({ projectId }: { projectId: string }) => <p>Lead of {projectId}</p> }));
+vi.mock('./screens/Efficiency', () => ({ Efficiency: () => null }));
 
 const MILESTONE = '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
 
@@ -18,13 +20,14 @@ type Sent = { readonly type: string; readonly subId?: string; readonly view?: { 
 
 afterEach(() => {
   document.body.innerHTML = '';
-  window.location.hash = '';
+  window.history.replaceState(null, '', '#');
 });
 
-test('the Triggers nav link and the phone menu button are dotted while the triggers view has unread runs, and clear live as they are read', async () => {
-  window.location.hash = '#/agents';
+/** The app at `hash` over a socket whose views the test patches by name. */
+function renderApp(hash: string) {
+  window.history.replaceState(null, '', hash);
   const sent: Sent[] = [];
-  let events: { opened(): void; message(text: string): void } | undefined;
+  let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
     frames: { request: () => 1, cancel: () => undefined },
     timer: () => () => undefined,
@@ -32,102 +35,108 @@ test('the Triggers nav link and the phone menu button are dotted while the trigg
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} />));
-  const dotted = () => [
-    Array.from(document.querySelectorAll<HTMLElement>('aside nav[aria-label="Project"] a')).filter((link) => link.querySelector('[aria-label="Unread"]') !== null).map((link) => link.textContent),
-    document.querySelector('button[aria-label="Open navigation"] [aria-label="Unread"]') !== null,
-  ];
   let rev = 0;
-  const showTriggers = (unreadCount: number) =>
+  const patch = (name: string, value: object) =>
     act(async () => {
-      const subId = sent.findLast((message) => message.type === 'view.sub' && message.view?.name === 'triggers')?.subId;
-      events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name: 'triggers', value: { triggers: [], unreadCount } } }));
+      const subId = sent.findLast((message) => message.type === 'view.sub' && message.view?.name === name)?.subId;
+      events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name, value } }));
     });
+  const projects = (...ids: string[]) =>
+    patch('projects', { projects: ids.map((projectId) => ({ projectId, engine: 'cold', summary: { title: projectId, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } })) });
+  return { root, events, sent, patch, projects };
+}
 
-  expect(dotted()).toEqual([[], false]);
-  act(() => document.querySelector<HTMLButtonElement>('aside button')?.click());
-  await showTriggers(2);
-  expect(dotted()).toEqual([['Triggers'], true]);
-  await showTriggers(0);
-  expect(dotted()).toEqual([[], false]);
-  act(() => root.unmount());
+/** Lets lazy pages load. */
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+test('bare #/ lands on Home, replacing the entry rather than adding one', async () => {
+  const length = window.history.length;
+  const app = renderApp('#/');
+  await settle();
+  expect(window.location.hash).toBe('#/home');
+  expect(window.history.length).toBe(length);
+  expect(document.body.textContent).toContain('Home page');
+  act(() => app.root.unmount());
 });
 
-test('the Releases nav link and the phone menu button are dotted while a release is awaiting the owner or held, and clear live when none is', async () => {
-  window.location.hash = '#/agents';
-  const sent: Sent[] = [];
-  let events: { opened(): void; message(text: string): void } | undefined;
-  const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
-    frames: { request: () => 1, cancel: () => undefined },
-    timer: () => () => undefined,
-  });
-  act(() => events?.opened());
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} />));
+test('a project the host does not know replaces to Home once the projects are known, and opens no page meanwhile', async () => {
+  const app = renderApp('#/p/gone/lead');
+  await settle();
+  expect(window.location.hash).toBe('#/p/gone/lead');
+  expect(document.body.textContent).not.toContain('Lead of');
+  await app.projects('p1');
+  await settle();
+  expect(window.location.hash).toBe('#/home');
+  act(() => app.root.unmount());
+});
+
+test('an old project-less link opens the only project, else Home', async () => {
+  let app = renderApp('#/lead');
+  await app.projects('p1');
+  await settle();
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  expect(document.body.textContent).toContain('Lead of p1');
+  act(() => app.root.unmount());
+
+  app = renderApp('#/work?tab=releases');
+  await app.projects('p1');
+  expect(window.location.hash).toBe('#/p/p1/releases');
+  act(() => app.root.unmount());
+
+  app = renderApp('#/lead');
+  await app.projects('p1', 'p2');
+  expect(window.location.hash).toBe('#/home');
+  act(() => app.root.unmount());
+});
+
+test('the Theme sandbox and route placeholder are gone', () => {
+  expect(['./screens/ThemeSandbox.tsx', './components/RoutePlaceholder.tsx'].map((path) => existsSync(new URL(path, import.meta.url)))).toEqual([false, false]);
+});
+
+test('the project nav and the phone menu button are dotted while triggers are unread or a release awaits the owner, and clear live', async () => {
+  const app = renderApp('#/p/p1/efficiency');
+  await app.projects('p1');
   const dotted = () => [
     Array.from(document.querySelectorAll<HTMLElement>('aside nav[aria-label="Project"] a')).filter((link) => link.querySelector('[aria-label="Unread"]') !== null).map((link) => link.textContent),
-    document.querySelector('button[aria-label="Open navigation"] [aria-label="Unread"]') !== null,
+    document.querySelector('button[aria-label="Open project menu"] [aria-label="Unread"]') !== null,
   ];
-  let rev = 0;
-  const showReleases = (...states: string[]) =>
-    act(async () => {
-      const subId = sent.findLast((message) => message.type === 'view.sub' && message.view?.name === 'releases')?.subId;
-      const releases = states.map((state, at) => ({
+  const releases = (...states: string[]) =>
+    app.patch('releases', {
+      releases: states.map((state, at) => ({
         releaseId: `r${at}`, milestoneId: MILESTONE, milestoneCode: null, milestoneTitle: 'Work screen', version: null, state, notes: '', notYet: false, notYetNote: null, steps: [],
         commitId: null, releasedAt: null, updatedAt: 1,
-      }));
-      events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name: 'releases', value: { releases } } }));
+      })),
     });
 
-  act(() => document.querySelector<HTMLButtonElement>('aside button')?.click());
-  await showReleases('released', 'running');
   expect(dotted()).toEqual([[], false]);
-  await showReleases('awaiting_gate', 'released');
-  expect(dotted()).toEqual([['Releases'], true]);
-  await showReleases('held');
-  expect(dotted()).toEqual([['Releases'], true]);
-  await showReleases('released');
+  await app.patch('triggers', { triggers: [], unreadCount: 2 });
+  expect(dotted()).toEqual([['Triggers'], true]);
+  await app.patch('triggers', { triggers: [], unreadCount: 0 });
+  await releases('released', 'running');
   expect(dotted()).toEqual([[], false]);
-  act(() => root.unmount());
+  await releases('awaiting_gate', 'released');
+  expect(dotted()).toEqual([['Releases'], true]);
+  await releases('held');
+  expect(dotted()).toEqual([['Releases'], true]);
+  await releases('released');
+  expect(dotted()).toEqual([[], false]);
+  act(() => app.root.unmount());
 });
 
 test('a server.lifecycle frame replaces the whole app with the update splash, which stays when the connection drops', () => {
-  window.location.hash = '#/agents';
-  let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
-  const socket = new RelaySocket((handlers) => ((events = handlers), { send: () => undefined, close: () => undefined }), {
-    frames: { request: () => 1, cancel: () => undefined },
-    timer: () => () => undefined,
-  });
-  act(() => events?.opened());
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} />));
-  expect(document.querySelector('aside')).not.toBeNull();
+  const app = renderApp('#/home');
+  expect(document.querySelector('header')).not.toBeNull();
 
   const lifecycle = { type: 'server.lifecycle', mode: 'updating', fromVersion: '3.10.0', toVersion: '3.11.0', startedAt: 1, fromBootId: 'old-boot' };
-  act(() => events?.message(JSON.stringify(lifecycle)));
+  act(() => app.events?.message(JSON.stringify(lifecycle)));
   const splashOnly = () => {
     expect(document.querySelector('h1')?.textContent).toBe('Updating Relay');
-    expect(document.querySelector('aside')).toBeNull();
+    expect(document.querySelector('header a[aria-label="Settings"]')).toBeNull();
     expect(document.body.textContent).not.toMatch(/Choose a project|Reconnecting/);
   };
   splashOnly();
-  act(() => events?.closed());
+  act(() => app.events?.closed());
   splashOnly();
   expect(document.body.textContent).toContain('Previous server stopped');
-  act(() => root.unmount());
-});
-
-test('the legacy Work Releases link opens the Releases page, and Work stays on Work', () => {
-  const current = () => document.querySelector('aside [aria-current="page"]')?.textContent;
-  const socket = new RelaySocket(() => ({ send: () => undefined, close: () => undefined }), { frames: { request: () => 1, cancel: () => undefined }, timer: () => () => undefined });
-  window.location.hash = '#/work?tab=releases';
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} />));
-  expect(current()).toBe('Releases');
-  // jsdom delivers hashchange on a later task, so it is dispatched here
-  act(() => {
-    window.location.hash = '#/work?tab=roadmap';
-    window.dispatchEvent(new HashChangeEvent('hashchange'));
-  });
-  expect(current()).toBe('Work');
-  act(() => root.unmount());
+  act(() => app.root.unmount());
 });

@@ -1,4 +1,5 @@
 import { ChevronsUpDown } from 'lucide-react';
+import { navigate, projectHref } from '../layouts/nav';
 import { useView } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -6,13 +7,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadio
 
 interface ProjectSelectorProps {
   readonly selected: string | null;
-  readonly onSelect: (projectId: string) => void;
 }
 
 const PROJECTS_VIEW = { name: 'projects' } as const;
 
-/** The sidebar's project dropdown, fed by the host-wide `projects` view. */
-export function ProjectSelector({ selected, onSelect }: ProjectSelectorProps) {
+/** The top bar's project dropdown, fed by the host-wide `projects` view. */
+export function ProjectSelector({ selected }: ProjectSelectorProps) {
   const view = useView(PROJECTS_VIEW);
   const projects = view.status === 'ready' ? view.value.projects : [];
   const chosen = projects.find((project) => project.projectId === selected);
@@ -30,7 +30,7 @@ export function ProjectSelector({ selected, onSelect }: ProjectSelectorProps) {
         {view.status === 'loading' && <Note>Loading projects…</Note>}
         {view.status === 'error' && <Note>{view.message}</Note>}
         {view.status === 'ready' && projects.length === 0 && <Note>No projects yet</Note>}
-        <DropdownMenuRadioGroup value={selected ?? ''} onValueChange={onSelect}>
+        <DropdownMenuRadioGroup value={selected ?? ''} onValueChange={(projectId) => navigate(projectHref(projectId, 'lead'))}>
           {projects.map((project) => (
             <DropdownMenuRadioItem key={project.projectId} value={project.projectId}>
               <span className="truncate">{titleOf(project)}</span>

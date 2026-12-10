@@ -1,113 +1,142 @@
-import { Menu } from 'lucide-react';
+import { formatSemver, parseSemver } from '@relay-v3/contract';
+import { Menu, Settings } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { RelayLogo } from '../ui/relay-logo';
-import { Separator } from '../ui/separator';
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '../ui/sheet';
-import { hrefOf, PROJECT_NAV, SYSTEM_NAV, type RouteId } from './nav';
+import { homeHref, PROJECT_NAV, projectHref, settingsHref, type AppLocation, type ProjectScreen } from './nav';
 
 interface AppShellProps {
-  readonly route: RouteId;
-  /** The Project Selector, given by the app so the shell stays free of data. */
-  readonly projectSelector: ReactNode;
-  /** The pages with news the owner has not read, each marked with a dot; given by the app, like the selector. */
-  readonly unreadRoutes?: ReadonlySet<RouteId>;
+  readonly location: AppLocation;
+  /** The context switcher, given by the app so the shell stays free of data. */
+  readonly contextSwitcher: ReactNode;
+  /** The project screens with news the owner has not read, each marked with a dot; given by the app, like the switcher. */
+  readonly unreadScreens?: ReadonlySet<ProjectScreen>;
+  /** The running Relay's version, once the `server` view has it. */
+  readonly version: string | null;
+  /** The newer version the owner can update to, if any. */
+  readonly updateTo: string | null;
   readonly children: ReactNode;
 }
 
-const NONE: ReadonlySet<RouteId> = new Set();
+const NONE: ReadonlySet<ProjectScreen> = new Set();
+
+/** `3.20.0` as `v3.20.0`; a version that is not semver is shown as it is. */
+const shownVersion = (version: string): string => {
+  const semver = parseSemver(version);
+  return semver === null ? version : formatSemver(semver);
+};
 
 /**
- * Relay's frame: one left sidebar (on a phone, a drawer behind the menu button) and the page beside it. The page
- * column never sets a width of its own, so at 390 px nothing scrolls sideways.
+ * Relay's frame: a slim top bar on every screen (Home link, context switcher, Settings), and only inside a project a
+ * left sidebar of its pages (on a phone, a drawer behind the menu button). Home and Settings get the whole width. The
+ * page column never sets a width of its own, so at 390 px nothing scrolls sideways.
  */
-export function AppShell({ route, projectSelector, unreadRoutes = NONE, children }: AppShellProps) {
-  const [drawerOpen, setDrawerOpen] = useState(false);
+export function AppShell({ location, contextSwitcher, unreadScreens = NONE, version, updateTo, children }: AppShellProps) {
+  const project = location.kind === 'project' ? location : null;
+  const fromProjectId = project?.projectId ?? (location.kind === 'settings' ? location.fromProjectId : null);
+  const nav = project === null ? null : { projectId: project.projectId, screen: project.screen, unreadScreens, version, updateTo };
   return (
-    <div className="flex h-full min-w-0">
-      <aside aria-label="Sidebar" className="hidden w-64 shrink-0 border-r bg-sidebar text-sidebar-foreground md:flex">
-        <SidebarBody route={route} projectSelector={projectSelector} unreadRoutes={unreadRoutes} />
-      </aside>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:hidden">
-          <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
-            <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="Open navigation" className="relative">
-                <Menu />
-                {unreadRoutes.size > 0 && <span aria-label="Unread" className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />}
-              </Button>
-            </SheetTrigger>
-            <SheetContent side="left" className="gap-0 bg-sidebar p-0 text-sidebar-foreground md:w-72">
-              <SheetTitle className="sr-only">Navigation</SheetTitle>
-              <SheetDescription className="sr-only">Projects, their pages and Relay's system pages</SheetDescription>
-              <SidebarBody route={route} projectSelector={projectSelector} unreadRoutes={unreadRoutes} onNavigate={() => setDrawerOpen(false)} />
-            </SheetContent>
-          </Sheet>
-          <a href={hrefOf('home')} className="flex items-center gap-2 font-semibold">
-            <RelayLogo />
-            Relay
-          </a>
-        </header>
+    <div className="flex h-full min-w-0 flex-col">
+      <header className="flex h-13 shrink-0 items-center gap-1.5 border-b bg-sidebar px-1.5 text-sidebar-foreground md:px-2.5">
+        {nav !== null && <ProjectMenu {...nav} />}
+        <a href={homeHref()} aria-label="Relay home" className="grid size-9 shrink-0 place-items-center rounded-full outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring">
+          <RelayLogo className="size-6" />
+        </a>
+        <div className="min-w-0 max-w-[150px] md:max-w-[220px]">{contextSwitcher}</div>
+        <span className="min-w-0 flex-1" />
+        <SettingsLink fromProjectId={fromProjectId} current={location.kind === 'settings'} updateAvailable={updateTo !== null} />
+      </header>
+      <div className="flex min-h-0 min-w-0 flex-1">
+        {nav !== null && (
+          <aside aria-label="Sidebar" className="hidden w-56 shrink-0 border-r bg-sidebar text-sidebar-foreground md:flex">
+            <ProjectNav {...nav} />
+          </aside>
+        )}
         <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto">{children}</main>
       </div>
     </div>
   );
 }
 
-interface SidebarBodyProps {
-  readonly route: RouteId;
-  readonly projectSelector: ReactNode;
-  readonly unreadRoutes: ReadonlySet<RouteId>;
-  readonly onNavigate?: () => void;
-}
-
-function SidebarBody({ route, projectSelector, unreadRoutes, onNavigate }: SidebarBodyProps) {
+/** On a phone, the project's pages in a drawer behind the menu button, dotted while any page is unread. */
+function ProjectMenu(props: ProjectNavProps) {
+  const [open, setOpen] = useState(false);
   return (
-    <div className="flex h-full w-full flex-col gap-2 overflow-y-auto p-3">
-      <a href={hrefOf('home')} onClick={onNavigate} className="flex items-center gap-2 px-2 py-1 text-base font-semibold tracking-tight">
-        <RelayLogo />
-        Relay
-      </a>
-      {projectSelector}
-      <nav aria-label="Project" className="flex flex-col gap-0.5">
-        {PROJECT_NAV.map((item) => (
-          <NavLink key={item.id} item={item} active={route === item.id} unread={unreadRoutes.has(item.id)} onNavigate={onNavigate} />
-        ))}
-      </nav>
-      <div className="flex-1" />
-      <Separator />
-      <nav aria-label="System" className="flex flex-col gap-0.5 text-muted-foreground">
-        {SYSTEM_NAV.map((item) => (
-          <NavLink key={item.id} item={item} active={route === item.id} unread={unreadRoutes.has(item.id)} onNavigate={onNavigate} />
-        ))}
-      </nav>
-    </div>
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetTrigger asChild>
+        <Button variant="ghost" size="icon" aria-label="Open project menu" className="relative text-muted-foreground md:hidden">
+          <Menu />
+          {props.unreadScreens.size > 0 && <span aria-label="Unread" className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />}
+        </Button>
+      </SheetTrigger>
+      <SheetContent side="left" className="gap-0 bg-sidebar p-0 text-sidebar-foreground">
+        <SheetTitle className="sr-only">Project menu</SheetTitle>
+        <SheetDescription className="sr-only">The project's pages</SheetDescription>
+        <ProjectNav {...props} onNavigate={() => setOpen(false)} />
+      </SheetContent>
+    </Sheet>
   );
 }
 
-interface NavLinkProps {
-  readonly item: (typeof PROJECT_NAV)[number] | (typeof SYSTEM_NAV)[number];
-  readonly active: boolean;
-  readonly unread?: boolean;
-  readonly onNavigate: (() => void) | undefined;
+/** The top bar's one right-hand control: Settings, keeping the project it was opened from, dotted while an update waits. */
+function SettingsLink({ fromProjectId, current, updateAvailable }: { readonly fromProjectId: string | null; readonly current: boolean; readonly updateAvailable: boolean }) {
+  return (
+    <Button asChild variant="ghost" size="icon" className={cn('relative text-muted-foreground', current && 'bg-sidebar-accent text-primary')}>
+      <a href={settingsHref('general', fromProjectId)} aria-label="Settings" aria-current={current ? 'page' : undefined}>
+        <Settings />
+        {updateAvailable && <span aria-label="Update available" className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />}
+      </a>
+    </Button>
+  );
 }
 
-function NavLink({ item, active, unread = false, onNavigate }: NavLinkProps) {
-  const Icon = item.icon;
+interface ProjectNavProps {
+  readonly projectId: string;
+  readonly screen: ProjectScreen;
+  readonly unreadScreens: ReadonlySet<ProjectScreen>;
+  readonly version: string | null;
+  readonly updateTo: string | null;
+  readonly onNavigate?: () => void;
+}
+
+/** The project's pages, then a quiet footer: the running version and, when there is one, the update to take. */
+function ProjectNav({ projectId, screen, unreadScreens, version, updateTo, onNavigate }: ProjectNavProps) {
   return (
-    <a
-      href={hrefOf(item.id)}
-      onClick={onNavigate}
-      aria-current={active ? 'page' : undefined}
-      className={cn(
-        'flex h-8 items-center gap-2 rounded-md px-2 text-sm font-medium outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring',
-        active && 'bg-sidebar-accent text-sidebar-primary',
+    <div className="flex h-full w-full flex-col gap-2 overflow-y-auto p-2.5">
+      <nav aria-label="Project" className="flex flex-col gap-0.5">
+        {PROJECT_NAV.map((item) => {
+          const Icon = item.icon;
+          const active = item.id === screen;
+          return (
+            <a
+              key={item.id}
+              href={projectHref(projectId, item.id)}
+              onClick={onNavigate}
+              aria-current={active ? 'page' : undefined}
+              className={cn(
+                'flex h-8.5 items-center gap-2.5 rounded-md px-2.5 text-sm text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring max-md:h-10.5',
+                active && 'bg-sidebar-accent font-medium text-sidebar-accent-foreground',
+              )}
+            >
+              <Icon className="size-4" />
+              {item.label}
+              {unreadScreens.has(item.id) && <span aria-label="Unread" className="ml-auto size-1.5 shrink-0 rounded-full bg-primary" />}
+            </a>
+          );
+        })}
+      </nav>
+      {version !== null && (
+        <div className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-1 border-t px-2.5 pt-2.5 pb-1 text-xs text-muted-foreground">
+          <span className="font-mono">{shownVersion(version)}</span>
+          {updateTo !== null && (
+            <a href={settingsHref('server', projectId)} onClick={onNavigate} className="font-medium text-primary underline-offset-4 hover:underline">
+              Update to {shownVersion(updateTo)}
+            </a>
+          )}
+        </div>
       )}
-    >
-      <Icon className="size-4" />
-      {item.label}
-      {unread && <span aria-label="Unread" className="ml-auto size-1.5 shrink-0 rounded-full bg-primary" />}
-    </a>
+    </div>
   );
 }

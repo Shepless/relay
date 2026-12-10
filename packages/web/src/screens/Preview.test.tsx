@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
 import { AppShell } from '../layouts/AppShell';
+import { parseHash } from '../layouts/nav';
 import { SlideOverProvider } from '../layouts/slide-over';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
@@ -50,7 +51,7 @@ function renderPreview() {
       <TransportProvider socket={socket}>
         <TooltipProvider>
           <SlideOverProvider>
-            <AppShell route="preview" projectSelector={null}>
+            <AppShell location={parseHash(`#/p/${projectId}/preview`)} contextSwitcher={null} version={null} updateTo={null}>
               <Preview projectId={projectId} />
             </AppShell>
           </SlideOverProvider>
