@@ -164,7 +164,7 @@ test('a turn that shows a file, keeps a report, a design and a screenshot, and p
 
   await act(async () => opens[3]?.click());
   await settle();
-  expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe('/api/file/p-a@records/qa/home.png');
+  expect(document.querySelector('[role="dialog"] img[src="/api/file/p-a@records/qa/home.png"]')).not.toBeNull();
   closeDialog();
 
   await act(async () => button('Accept', card)?.click());

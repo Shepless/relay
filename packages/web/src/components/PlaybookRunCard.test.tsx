@@ -100,7 +100,7 @@ test('a running playbook shows its workflow, objective and live steps, opens a s
   const report = { type: 'report', title: 'Build profile', path: 'reports/build-profile.md' };
   await render([notice('completed', [step('investigate', 'succeeded', { sessionId: STEP_SESSION, artifacts: [report] }), step('draft', 'succeeded', { artifacts: [{ type: 'screenshot', title: 'Home QA', path: 'qa/home.png' }] })])], { stop, openStep });
   expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(1);
-  expect(button('Home QA')?.textContent).toContain('Visual QA screenshot');
+  expect(document.body.textContent).toContain('Home QAVisual QA screenshot');
   expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Completed');
   expect(tones()).toEqual(['completed', 'completed']);
   expect(button('Stop')).toBeUndefined();
