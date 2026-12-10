@@ -33,6 +33,12 @@ const notReleases = {
   pollReleaseJob: () => Promise.reject(new Error('no release job here')),
   cancelReleaseJob: () => Promise.reject(new Error('no release job here')),
 };
+/** Registry connections, for a test whose release jobs name none. */
+const noIntegrations = {
+  resolveRegistryAuth: (): never => {
+    throw new Error('no registry connection here');
+  },
+};
 
 const sentTypes = (engines: ReturnType<typeof fakeEngines>) => engines.sent.map(([projectId, message]) => [projectId, message.type]);
 const customTool = { command: 'opencode', args: ['acp'], env: {} };
@@ -434,7 +440,7 @@ test("an engine's host calls reach only its own project: product backups are pin
   const handlers = { ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc };
   const saveRecipe = vi.fn(async () => ({ ok: true as const }));
   const backup = vi.fn(async () => ({ backupId: 'b1' }));
-  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe, 'preview.backup': backup }, views: {}, streams: {} }, home: h.home, releases: notReleases };
+  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe, 'preview.backup': backup }, views: {}, streams: {} }, home: h.home, releases: notReleases, integrations: noIntegrations };
   let callId = 0;
   // each call is checked by the IPC contract first, as the engine's bridge checks it before the server routes it
   const answerOf = async (call: unknown) => {
@@ -463,7 +469,7 @@ test("an engine's host calls reach only its own project: product backups are pin
 
 test("an engine's global.server.status shows only its own project's governor line; the owner's sees every project", async () => {
   const h = host();
-  const routes = { handlers: { ...h.rpc } as never, project: { rpcs: {}, views: {}, streams: {} }, home: h.home, releases: notReleases };
+  const routes = { handlers: { ...h.rpc } as never, project: { rpcs: {}, views: {}, streams: {} }, home: h.home, releases: notReleases, integrations: noIntegrations };
   for (const [projectId, kind] of [['p-a', 'agent'], ['p-b', 'chat']] as const) {
     h.leases.receive(projectId, { type: 'lease.request', requestId: `${projectId}-1`, kind, runId: 'run-1' as RunId });
   }
@@ -503,7 +509,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
     throw new Error('not reached by a workflow change');
   };
   const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere };
-  const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases: notReleases };
+  const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases: notReleases, integrations: noIntegrations };
   let callId = 0;
   /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */
   const hostCall = async (call: unknown) => {
@@ -568,7 +574,7 @@ test("an engine's host.release.job reaches the updater for its own project only,
     throw new Error('not reached by a release job');
   };
   const handlers = new Proxy({}, { get: () => notHere }) as HostRoutes['handlers'];
-  const routes: HostRoutes = { handlers, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases };
+  const routes: HostRoutes = { handlers, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases, integrations: noIntegrations };
   let callId = 0;
   const answerOf = async (input: unknown, to: HostRoutes = routes) => {
     const message = engineToServer.parse({ type: 'host.call', callId: ++callId, call: { name: 'host.release.job', input } }) as Extract<EngineToServer, { type: 'host.call' }>;

@@ -13,9 +13,11 @@ import { cloudflareAccessProvider } from './auth/cloudflare';
 import { localProvider } from './auth/provider';
 import { engineArgs } from './control/engines';
 import { coreOverridesOf, ResourceGovernor } from './control/governor';
+import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
 import { answerHostCall, globalHandlers, serverHandlers } from './control/rpcs';
+import { SecretBox, loadIntegrationKey } from './control/secret-box';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
 import { TriggerWake } from './control/trigger-wake';
@@ -146,6 +148,8 @@ const cpuTimes = () => {
   return { idleMs: sum((t) => t.idle), totalMs: sum((t) => t.user + t.nice + t.sys + t.idle + t.irq), cores: cores.length, load1m: loadavg()[0] ?? 0 };
 };
 const updater = new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, now: Date.now });
+// integration secrets are sealed with this host-local key, which backups never copy
+const integrations = new IntegrationsService(store, new SecretBox(await loadIntegrationKey(home)));
 
 // one governor for every hosted project: live host pressure sizes each kind's cap and each grant's budget
 const hostCpus = usableCpus();
@@ -183,7 +187,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   route: (projectId, message) => {
     if (message.type === 'sync.triggers') triggerWake.hint(projectId, message);
     else if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
-    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, home, releases: updater }, projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, home, releases: updater, integrations }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },

@@ -1,0 +1,196 @@
+// The host's integration connections: the only code that seals, opens or hands out their secrets. Every answer carries
+// a connection's masked hint at most; a secret leaves this module only as the credentials of one sidecar request.
+import type { IntegrationConnection } from '@relay-v3/contract';
+import type { GlobalStore } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+import { registryEndpoint, sameRegistry, testRegistryConnection, type RegistryTestResult } from '../updater/registry';
+import { CodedError } from '../ws/project-served';
+import type { SecretBox } from './secret-box';
+import type { RegistryCredentials } from './server-ops';
+
+type Fetch = typeof fetch;
+type RegistryScheme = 'auto' | 'http' | 'https';
+
+/** A Docker / OCI registry connection's non-secret settings. */
+interface RegistryConfig {
+  readonly registry: string;
+  readonly username: string;
+  readonly scheme?: RegistryScheme;
+}
+
+interface AddInput {
+  readonly integrationKey: 'docker-registry';
+  readonly label: string;
+  readonly config: RegistryConfig;
+  readonly secret?: string;
+}
+
+/** `secret` left out keeps the stored one; null clears it. */
+interface EditInput {
+  readonly id: string;
+  readonly label?: string;
+  readonly config?: RegistryConfig;
+  readonly secret?: string | null;
+}
+
+/** Tests the stored connection `id`, or (without one) an unsaved `config`; `config` and `secret` override what is stored. */
+interface TestInput {
+  readonly id?: string;
+  readonly config?: RegistryConfig;
+  readonly secret?: string;
+  readonly image?: string;
+}
+
+const MAX_FIELD = 4_096;
+const SCHEMES: readonly string[] = ['auto', 'http', 'https'];
+const UNREADABLE = 'Re-enter the access token in Integrations: it cannot be read with this host\'s key';
+
+/** `value` as a non-empty bounded string, else an `invalid` refusal naming `what` (never echoing the value). */
+function field(value: unknown, what: string): string {
+  if (typeof value !== 'string' || value.trim() === '' || value.length > MAX_FIELD) throw new CodedError('invalid', `${what} must be a non-empty text`);
+  return value.trim();
+}
+
+/** An access token exactly as given (never trimmed: it is compared byte for byte), refused when empty or oversized. */
+function secretOf(value: unknown): string {
+  if (typeof value !== 'string' || value.trim() === '' || value.length > MAX_FIELD) throw new CodedError('invalid', 'Access token must be a non-empty text');
+  return value;
+}
+
+/** The config as stored: registry host lower-cased and checked, user name usable in a Basic credential. */
+function registryConfig(config: { readonly [K in keyof RegistryConfig]?: unknown }): RegistryConfig {
+  const registry = field(config.registry, 'Registry host').toLowerCase();
+  try {
+    registryEndpoint(registry);
+  } catch {
+    throw new CodedError('invalid', 'Registry host must be host[:port], e.g. docker.io or ghcr.io');
+  }
+  const username = field(config.username, 'Username');
+  // a colon cannot be told apart from the separator in a Basic credential
+  if (username.includes(':')) throw new CodedError('invalid', 'Username must not contain ":"');
+  const { scheme } = config;
+  if (scheme !== undefined && (typeof scheme !== 'string' || !SCHEMES.includes(scheme))) throw new CodedError('invalid', 'Scheme must be auto, http or https');
+  return { registry, username, ...(scheme === undefined ? {} : { scheme: scheme as RegistryScheme }) };
+}
+
+/** Sealed secret rows the service reads: the store's own shape. */
+type SecretRow = NonNullable<ReturnType<GlobalStore['integrations']['secretRow']>>;
+
+/** The host's Docker / OCI registry connections: listed, changed, tested and (for the sidecar only) resolved to credentials. */
+export class IntegrationsService {
+  constructor(
+    private readonly store: GlobalStore,
+    private readonly box: SecretBox,
+    private readonly get: Fetch = fetch,
+    private readonly now: () => number = Date.now,
+    private readonly newId: () => string = randomUUID,
+  ) {}
+
+  /** Every connection with its masked hint at most, in label order. */
+  list(): IntegrationConnection[] {
+    return this.store.integrations.list();
+  }
+
+  add(input: AddInput): IntegrationConnection {
+    const id = this.newId();
+    const secret = input.secret === undefined ? undefined : this.box.seal(id, secretOf(input.secret));
+    this.store.integrations.save({ id, integrationKey: input.integrationKey, label: field(input.label, 'Label'), config: { ...registryConfig(input.config) }, ...(secret ? { secret } : {}) });
+    return this.connection(id);
+  }
+
+  edit(input: EditInput): IntegrationConnection {
+    const stored = this.connection(input.id);
+    const secret = input.secret === undefined ? undefined : input.secret === null ? null : this.box.seal(input.id, secretOf(input.secret));
+    this.store.integrations.save({
+      id: input.id,
+      integrationKey: stored.integrationKey,
+      label: input.label === undefined ? stored.label : field(input.label, 'Label'),
+      config: { ...registryConfig(input.config ?? stored.config) },
+      ...(secret === undefined ? {} : { secret }),
+    });
+    return this.connection(input.id);
+  }
+
+  remove(id: string): void {
+    if (!this.store.integrations.remove(id)) throw new CodedError('notFound', `No connection ${id}`);
+  }
+
+  /**
+   * Signs in to the registry. Only a test of a stored connection exactly as stored records its outcome: one with
+   * unsaved edits says nothing about what is saved.
+   */
+  async test(input: TestInput): Promise<RegistryTestResult & { testedAt: number }> {
+    const row = input.id === undefined ? undefined : this.secretRow(input.id);
+    if (row === undefined && input.config === undefined) throw new CodedError('invalid', 'Test a saved connection by id, or give a config to test');
+    const config = registryConfig(input.config ?? row!.config);
+    const secret = this.secretToTest(input, row);
+    if (secret === null) return { ok: false, status: null, message: UNREADABLE, testedAt: this.now() };
+    const auth = secret === undefined ? undefined : { username: config.username, password: secret };
+    const result = await testRegistryConnection(this.get, config.registry, auth, input.image, config.scheme);
+    if (row !== undefined && input.config === undefined && input.secret === undefined) {
+      this.store.integrations.recordTest(row.id, { status: result.ok ? 'connected' : 'error', error: result.ok ? null : result.message });
+    }
+    return { ...result, testedAt: this.now() };
+  }
+
+  /** The secret a test signs in with: the one given, else the stored one; undefined for none, null when unreadable. */
+  private secretToTest(input: TestInput, row: SecretRow | undefined): string | null | undefined {
+    if (input.secret !== undefined) return secretOf(input.secret);
+    return row?.secretBlob ? this.open(row, row.secretBlob) : undefined;
+  }
+
+  /**
+   * The credentials a release job pushes to `registry` with. Refused when the connection is gone, is not a registry
+   * connection, or is for another host: an engine can never point a connection's credentials at a registry it was not
+   * saved for.
+   */
+  resolveRegistryAuth(connectionId: string, registry: string): RegistryCredentials {
+    const row = this.store.integrations.secretRow(connectionId);
+    if (row === undefined) throw new CodedError('notFound', `Registry connection ${connectionId} was removed: choose another in Project Settings`);
+    if (row.integrationKey !== 'docker-registry') throw new CodedError('invalid', `Connection ${row.label} is not a Docker / OCI registry connection`);
+    const saved = registryConfig(row.config);
+    let matches = false;
+    try {
+      matches = sameRegistry(saved.registry, registry);
+    } catch {
+      // an invalid host from the engine matches nothing
+    }
+    if (!matches) throw new CodedError('invalid', `Connection ${row.label} is for ${saved.registry}, not ${registry.slice(0, 100)}`);
+    return this.credentials(row, saved);
+  }
+
+  /** The credentials the self-update reads Relay's image with: none when no update connection is chosen. */
+  resolveUpdateAuth(connectionId: string | null | undefined): RegistryCredentials | undefined {
+    if (connectionId === null || connectionId === undefined) return undefined;
+    const row = this.store.integrations.secretRow(connectionId);
+    if (row === undefined) throw new CodedError('notFound', `Update connection ${connectionId} was removed: choose another in System Settings`);
+    if (row.integrationKey !== 'docker-registry') throw new CodedError('invalid', `Connection ${row.label} is not a Docker / OCI registry connection`);
+    return this.credentials(row, registryConfig(row.config));
+  }
+
+  private credentials(row: SecretRow, config: RegistryConfig): RegistryCredentials {
+    if (row.secretBlob === null) throw new CodedError('invalid', `Connection ${row.label} has no access token: enter it in Integrations`);
+    const password = this.open(row, row.secretBlob);
+    if (password === null) throw new CodedError('invalid', `Connection ${row.label}: ${UNREADABLE}`);
+    return { username: config.username, password };
+  }
+
+  /** The secret `blob` seals, or null when this host's key cannot open it (the connection is then marked `needs_secret`). */
+  private open(row: SecretRow, blob: Uint8Array): string | null {
+    const secret = this.box.open(row.id, blob, row.keyVersion);
+    if (secret === null) this.store.integrations.recordTest(row.id, { status: 'needs_secret', error: UNREADABLE });
+    return secret;
+  }
+
+  private secretRow(id: string): SecretRow {
+    const row = this.store.integrations.secretRow(id);
+    if (row === undefined) throw new CodedError('notFound', `No connection ${id}`);
+    return row;
+  }
+
+  private connection(id: string): IntegrationConnection {
+    const connection = this.store.integrations.get(id);
+    if (connection === undefined) throw new CodedError('notFound', `No connection ${id}`);
+    return connection;
+  }
+}

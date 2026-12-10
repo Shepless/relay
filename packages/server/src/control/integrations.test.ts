@@ -1,0 +1,99 @@
+import { engineToServer, type EngineToServer } from '@relay-v3/contract';
+import { randomBytes } from 'node:crypto';
+import { expect, test, vi } from 'vitest';
+import { controlStore } from './fixture';
+import { IntegrationsService } from './integrations';
+import { answerHostCall, type HostRoutes } from './rpcs';
+import { SecretBox } from './secret-box';
+
+const SECRET = 'dckr_pat_SENTINEL_a1b2';
+const HUB = { registry: 'docker.io', username: 'me' };
+
+/** A registry at `https://registry-1.docker.io` answering `GET /v2/` 200 only to `me` + `SECRET` over Basic auth. */
+const hubFetch = (async (_url: string | URL | Request, init?: RequestInit) =>
+  new Headers(init?.headers).get('authorization') === `Basic ${Buffer.from(`me:${SECRET}`).toString('base64')}`
+    ? Response.json({})
+    : new Response(`denied ${SECRET}`, { status: 401, headers: { 'www-authenticate': 'Basic realm="hub"' } })) as typeof fetch;
+
+function service(key = randomBytes(32), store = controlStore({ now: 1_000 })) {
+  let id = 0;
+  return { store, key, integrations: new IntegrationsService(store, new SecretBox(key), hubFetch, () => 2_000, () => `conn-${++id}`) };
+}
+
+/** Whatever `work` returns or throws, as text, so a leaked secret anywhere in it is found. */
+async function seen(work: () => unknown): Promise<string> {
+  try {
+    return JSON.stringify(await work());
+  } catch (error) {
+    return error instanceof Error ? `${error.message}` : String(error);
+  }
+}
+
+test('add, edit, list, test and their refusals never carry the secret; the stored secret is sealed and masked', async () => {
+  const { store, integrations } = service();
+  const outputs = [
+    await seen(() => integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET })),
+    await seen(() => integrations.list()),
+    await seen(() => integrations.test({ id: 'conn-1' })),
+    await seen(() => integrations.test({ config: HUB, secret: `${SECRET}x` })),
+    await seen(() => integrations.edit({ id: 'conn-1', label: 'Docker Hub', secret: SECRET })),
+    await seen(() => integrations.add({ integrationKey: 'docker-registry', label: 'Bad', config: { registry: 'evil.io/../x', username: 'me' }, secret: SECRET })),
+    await seen(() => integrations.resolveRegistryAuth('conn-1', 'ghcr.io')),
+  ];
+  expect(outputs.join('\n')).not.toContain('SENTINEL');
+  expect(store.integrations.get('conn-1')).toMatchObject({ label: 'Docker Hub', hasSecret: true, secretHint: '••••a1b2', status: 'untested' });
+  expect(Buffer.from(store.integrations.secretRow('conn-1')!.secretBlob!).toString('latin1')).not.toContain('SENTINEL');
+});
+
+test('only a test of a stored connection as stored records its outcome; clearing the secret leaves it without one', async () => {
+  const { store, integrations } = service();
+  integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET });
+  expect(await integrations.test({ id: 'conn-1' })).toEqual({ ok: true, status: 200, message: 'Connected to docker.io', testedAt: 2_000 });
+  expect(store.integrations.get('conn-1')).toMatchObject({ status: 'connected', lastError: null });
+  // an unsaved override says nothing about what is saved
+  expect(await integrations.test({ id: 'conn-1', secret: 'wrong-token' })).toMatchObject({ ok: false, status: 401 });
+  expect(store.integrations.get('conn-1')?.status).toBe('connected');
+
+  integrations.edit({ id: 'conn-1', secret: null });
+  expect(store.integrations.get('conn-1')).toMatchObject({ hasSecret: false, secretHint: null });
+  expect(await integrations.test({ id: 'conn-1' })).toMatchObject({ ok: false, message: 'The registry needs credentials' });
+  expect(store.integrations.get('conn-1')).toMatchObject({ status: 'error', lastError: 'The registry needs credentials' });
+});
+
+test('release credentials resolve only for the host the connection was saved for, and never for a removed or unreadable one', async () => {
+  const { store, key, integrations } = service();
+  integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET });
+  expect(integrations.resolveRegistryAuth('conn-1', 'registry-1.docker.io')).toEqual({ username: 'me', password: SECRET });
+  expect(integrations.resolveUpdateAuth('conn-1')).toEqual({ username: 'me', password: SECRET });
+  expect(integrations.resolveUpdateAuth(null)).toBeUndefined();
+  expect(() => integrations.resolveRegistryAuth('conn-1', 'ghcr.io')).toThrow('Connection Hub is for docker.io, not ghcr.io');
+  expect(() => integrations.resolveRegistryAuth('conn-1', 'not a host')).toThrow(/is for docker.io/);
+
+  // restored onto a host with another key: refused plainly, and the connection asks for its token again
+  const elsewhere = new IntegrationsService(store, new SecretBox(randomBytes(32)), hubFetch);
+  expect(() => elsewhere.resolveRegistryAuth('conn-1', 'docker.io')).toThrow(/Re-enter the access token/);
+  expect(store.integrations.get('conn-1')?.status).toBe('needs_secret');
+  expect(new IntegrationsService(store, new SecretBox(key)).resolveRegistryAuth('conn-1', 'docker.io').password).toBe(SECRET);
+
+  integrations.remove('conn-1');
+  expect(() => integrations.resolveRegistryAuth('conn-1', 'docker.io')).toThrow(/was removed/);
+  expect(() => integrations.remove('conn-1')).toThrow(/No connection conn-1/);
+});
+
+test("an engine's release job names a connection by id; the server alone turns it into credentials for that registry", async () => {
+  const { integrations } = service();
+  integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET });
+  const startReleaseJob = vi.fn(async () => ({ jobId: 'j1', phase: 'push' as const, status: 'running' as const, image: 'docker.io/me/app:1.0.0', digest: null, outputTail: '', error: null, durationMs: null }));
+  const routes = { releases: { startReleaseJob }, integrations } as unknown as HostRoutes;
+  const start = (registry: string) => {
+    const input = { op: 'start', idempotencyKey: 'rel-1', phase: 'push', registry, image: 'me/app', version: '1.0.0', commitId: 'abc', connectionId: 'conn-1' };
+    return answerHostCall(routes, 'p-a', engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'host.release.job', input } }) as Extract<EngineToServer, { type: 'host.call' }>);
+  };
+  expect(await start('docker.io')).toMatchObject({ type: 'host.answer' });
+  expect(startReleaseJob).toHaveBeenCalledWith('p-a', expect.objectContaining({ registry: 'docker.io', auth: { username: 'me', password: SECRET } }));
+
+  const refused = await start('evil.example');
+  expect(refused).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  expect(JSON.stringify(refused)).not.toContain('SENTINEL');
+  expect(startReleaseJob).toHaveBeenCalledTimes(1);
+});

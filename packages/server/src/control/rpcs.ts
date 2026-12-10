@@ -7,6 +7,7 @@ import { projectDataDir } from '../http/layout';
 import { CodedError, type ProjectServices } from '../ws/project-served';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
 import { pushAgents, pushTo, pushWorkflows, type ActiveEngines } from './engines';
+import type { IntegrationsService } from './integrations';
 import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
 import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
@@ -333,6 +334,8 @@ export interface HostRoutes {
   readonly home: string;
   /** The `relay-updater` sidecar's release jobs: a release image is built and pushed by it alone. */
   readonly releases: Pick<UpdaterClient, 'startReleaseJob' | 'pollReleaseJob' | 'cancelReleaseJob'>;
+  /** Resolves a release job's `connectionId` to credentials, here alone: the engine only ever names the connection. */
+  readonly integrations: Pick<IntegrationsService, 'resolveRegistryAuth'>;
 }
 
 /**
@@ -353,7 +356,7 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
     case 'host.appRules':
       return { name: call.name, output: await appRules(routes.home, call.input) };
     case 'host.release.job':
-      return { name: call.name, output: await releaseJob(routes.releases, projectId, call.input) };
+      return { name: call.name, output: await releaseJob(routes, projectId, call.input) };
     case 'preview.saveRecipe':
       return { name: call.name, output: await servedPreview(routes, call.name, 'Saving a run recipe')(projectId, call.input) };
     case 'preview.backup':
@@ -400,20 +403,22 @@ async function answerGlobal(routes: HostRoutes, call: Extract<HostCall, { name: 
 
 /**
  * A release job for the calling engine's project alone: the project is the one the IPC channel belongs to, and the
- * fields sent on are named one by one, so nothing the engine sends can point the sidecar at another project.
+ * fields sent on are named one by one, so nothing the engine sends can point the sidecar at another project. A named
+ * connection's credentials are resolved here, only for the registry it was saved for.
  */
 async function releaseJob(
-  releases: HostRoutes['releases'],
+  { releases, integrations }: Pick<HostRoutes, 'releases' | 'integrations'>,
   projectId: string,
   input: Extract<HostCall, { name: 'host.release.job' }>['input'],
 ): Promise<ReleaseJobOutput> {
   switch (input.op) {
     case 'start': {
-      const { idempotencyKey, phase, registry, image, version, commitId, dockerfile, context } = input;
+      const { idempotencyKey, phase, registry, image, version, commitId, dockerfile, context, connectionId } = input;
       return releases.startReleaseJob(projectId, {
         idempotencyKey, phase, registry, image, version, commitId,
         ...(dockerfile === undefined ? {} : { dockerfile }),
         ...(context === undefined ? {} : { context }),
+        ...(connectionId === undefined ? {} : { auth: integrations.resolveRegistryAuth(connectionId, registry) }),
       });
     }
     case 'poll':

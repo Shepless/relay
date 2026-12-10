@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { scratch } from './fixture';
-import { latestDigest, parseAuthBody, registryEndpoint, registryVersion, sweepDockerConfigs } from './registry';
+import { latestDigest, parseAuthBody, registryEndpoint, registryVersion, sameRegistry, sweepDockerConfigs, testRegistryConnection } from './registry';
 
 interface Seen {
   readonly method: string;
@@ -38,6 +38,13 @@ test('local registries speak plain HTTP, Docker Hub maps to its API and auth key
   expect(registryEndpoint('ghcr.io')).toEqual({ apiBase: 'https://ghcr.io', dockerAuthKey: 'ghcr.io', scheme: 'https' });
   expect(registryEndpoint('10.0.0.5', 'https').apiBase).toBe('https://10.0.0.5');
   expect(() => registryEndpoint('evil.io/../x')).toThrow(/Invalid registry host/);
+});
+
+test('registries are the same as Docker resolves them: Docker Hub aliases match, other hosts and ports do not', () => {
+  expect(sameRegistry('docker.io', 'Registry-1.Docker.io')).toBe(true);
+  expect(sameRegistry('ghcr.io', 'GHCR.io')).toBe(true);
+  expect(sameRegistry('ghcr.io', 'docker.io')).toBe(false);
+  expect(sameRegistry('reg:5000', 'reg:5001')).toBe(false);
 });
 
 test('a plain-HTTP local registry answers the digest and the version without any auth', async () => {
@@ -112,4 +119,61 @@ test('the start-up sweep removes only stale relay-docker-cfg folders', async () 
   expect(await sweepDockerConfigs(dir)).toBe(2);
   expect(readdirSync(dir)).toEqual(['keep-me']);
   expect(existsSync(join(dir, 'keep-me', 'inner'))).toBe(true);
+});
+
+/** What an upstream registry might put in an error body; no test message may ever carry it. */
+const UPSTREAM = 'upstream-body-SENTINEL';
+const AUTH = { username: 'me', password: 'pw-SENTINEL' };
+
+test('the connection test signs in with GET /v2/ (GHCR answers HEAD 405), exchanging a Bearer token without a scope', async () => {
+  const realm = 'https://ghcr.io/token';
+  const { get, calls } = mockRegistry({
+    [realm]: ({ authorization }) => (authorization === basic(AUTH.username, AUTH.password) ? Response.json({ token: 'gt' }) : new Response(null, { status: 401 })),
+    'https://ghcr.io/v2/': (seen) => (seen.method === 'HEAD' ? new Response(null, { status: 405 }) : bearer('gt', realm, () => Response.json({}))(seen)),
+  });
+  expect(await testRegistryConnection(get, 'ghcr.io', AUTH)).toEqual({ ok: true, status: 200, message: 'Connected to ghcr.io' });
+  expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  expect(new URL(calls.find((call) => call.url.startsWith(realm))!.url).searchParams.has('scope')).toBe(false);
+  // naming an image asks the token for pull access to it (Docker Hub's official images live under library/)
+  const hub = mockRegistry({
+    'https://auth.docker.io/token': () => Response.json({ token: 'ht' }),
+    'https://registry-1.docker.io/v2/': bearer('ht', 'https://auth.docker.io/token', () => Response.json({})),
+  });
+  expect((await testRegistryConnection(hub.get, 'docker.io', AUTH, 'nginx')).ok).toBe(true);
+  expect(new URL(hub.calls[1]!.url).searchParams.get('scope')).toBe('repository:library/nginx:pull');
+});
+
+test('the connection test answers a Basic challenge once, over plain HTTP to a private registry', async () => {
+  const { get, calls } = mockRegistry({
+    'http://10.0.0.5:5000/v2/': ({ authorization }) =>
+      authorization === basic(AUTH.username, AUTH.password) ? Response.json({}) : new Response(null, { status: 401, headers: { 'www-authenticate': 'Basic realm="reg"' } }),
+  });
+  expect((await testRegistryConnection(get, '10.0.0.5:5000', AUTH)).ok).toBe(true);
+  expect(calls).toHaveLength(2);
+});
+
+test('a failed connection test says what failed in Relay\'s words, never the upstream body or the secret', async () => {
+  const answering = (status: number, headers: Record<string, string> = {}) => mockRegistry({ 'https://reg.example/v2/': () => new Response(UPSTREAM, { status, headers }) }).get;
+  const challenge = { 'www-authenticate': 'Basic realm="reg"' };
+  const results = [
+    await testRegistryConnection(answering(401, challenge), 'reg.example', AUTH),
+    await testRegistryConnection(answering(401, challenge), 'reg.example'),
+    await testRegistryConnection(answering(403), 'reg.example', AUTH),
+    await testRegistryConnection(answering(500), 'reg.example', AUTH),
+    // a Bearer token service that turns the credentials down is a refusal, not an unreachable registry
+    await testRegistryConnection(mockRegistry({
+      'https://reg.example/v2/': bearer('t', 'https://reg.example/token', () => Response.json({})),
+      'https://reg.example/token': () => new Response(UPSTREAM, { status: 401 }),
+    }).get, 'reg.example', AUTH),
+    await testRegistryConnection(async () => Promise.reject(new Error(`refused ${AUTH.password}`)), 'reg.example', AUTH),
+  ];
+  expect(results.map(({ ok, status, message }) => [ok, status, message])).toEqual([
+    [false, 401, 'The registry refused these credentials'],
+    [false, 401, 'The registry needs credentials'],
+    [false, 403, 'These credentials are not allowed to use this registry'],
+    [false, 500, 'The registry answered HTTP 500'],
+    [false, 401, 'The registry refused these credentials'],
+    [false, null, 'Could not reach reg.example: refused ***'],
+  ]);
+  expect(JSON.stringify(results)).not.toMatch(/SENTINEL/);
 });

@@ -156,6 +156,13 @@ async function authorize(get: Fetch, url: string, challenge: Challenge, auth: Re
   return challenge.scheme === 'bearer' ? `Bearer ${await bearerToken(get, url, challenge.params, auth, scopeHint)}` : null;
 }
 
+/** The token service turned the credentials down: the sign-in failed, not the network. */
+class TokenRefused extends Error {
+  constructor(readonly status: number) {
+    super(`registry token service answered ${status}`);
+  }
+}
+
 /**
  * A token from the challenge's realm, asked with Basic credentials when there are any (anonymous otherwise). The realm
  * must be HTTPS whenever the registry is, so a credential is never downgraded to plain HTTP.
@@ -164,9 +171,11 @@ async function bearerToken(get: Fetch, url: string, params: Readonly<Record<stri
   const realm = new URL(params['realm'] ?? '');
   if (new URL(url).protocol === 'https:' && realm.protocol !== 'https:') throw new Error('registry token realm is not HTTPS; refusing to send credentials');
   if (params['service'] !== undefined) realm.searchParams.set('service', params['service']);
-  realm.searchParams.set('scope', params['scope'] ?? scopeHint);
+  // the `/v2/` probe names no repository: its token is asked without a scope
+  const scope = params['scope'] ?? scopeHint;
+  if (scope !== '') realm.searchParams.set('scope', scope);
   const answer = await send(get, realm.href, { method: 'GET', accept: 'application/json' }, auth === undefined ? undefined : `Basic ${basic(auth)}`);
-  if (!answer.ok) throw new Error(`registry token service answered ${answer.status}`);
+  if (!answer.ok) throw new TokenRefused(answer.status);
   const { token, access_token: accessToken } = (await boundedJson(answer)) as { token?: unknown; access_token?: unknown };
   const found = [token, accessToken].find((value): value is string => typeof value === 'string' && value !== '');
   if (found === undefined) throw new Error('registry token service answered no token');
@@ -174,26 +183,74 @@ async function bearerToken(get: Fetch, url: string, params: Readonly<Record<stri
 }
 
 /**
- * Requests for one image's `/v2/<image>/…` paths. A `401` is answered once from its challenge; the authorization won
- * is kept, so the next request of the same look skips the token exchange.
+ * `request` to `url`, answering a `401` once from its challenge. Answers the response and the authorization it was
+ * finally sent with, so a caller can reuse that for the next request and skip the token exchange.
  */
+async function sendChallenged(
+  get: Fetch, url: string, request: Request, auth: RegistryAuth | undefined, scopeHint: string, authorization?: string,
+): Promise<{ readonly answer: Response; readonly authorization: string | undefined }> {
+  const first = await send(get, url, request, authorization);
+  if (first.status !== 401) return { answer: first, authorization };
+  const challenge = parseChallenge(first.headers.get('www-authenticate'));
+  const fresh = challenge === null ? null : await authorize(get, url, challenge, auth, scopeHint);
+  if (fresh === null) return { answer: first, authorization };
+  await first.body?.cancel();
+  return { answer: await send(get, url, request, fresh), authorization: fresh };
+}
+
+/** The repository path the registry knows `image` by: Docker Hub keeps its official images under `library/`. */
+const repositoryOf = (registry: string, image: string): string =>
+  DOCKER_HUB.has(registry.trim().toLowerCase()) && !image.includes('/') ? `library/${image}` : image;
+
+/** Requests for one image's `/v2/<image>/…` paths; the authorization one wins is kept for the next. */
 function imageClient(get: Fetch, registry: string, image: string, auth: RegistryAuth | undefined, scheme: RegistryScheme) {
-  const endpoint = registryEndpoint(registry, scheme);
-  // Docker Hub keeps its official images under `library/`
-  const repository = DOCKER_HUB.has(registry.trim().toLowerCase()) && !image.includes('/') ? `library/${image}` : image;
-  const base = `${endpoint.apiBase}/v2/${repository}`;
+  const repository = repositoryOf(registry, image);
+  const base = `${registryEndpoint(registry, scheme).apiBase}/v2/${repository}`;
   let authorization: string | undefined;
   return async (path: string, request: Request): Promise<Response> => {
-    const url = `${base}/${path}`;
-    const first = await send(get, url, request, authorization);
-    if (first.status !== 401) return first;
-    const challenge = parseChallenge(first.headers.get('www-authenticate'));
-    const fresh = challenge === null ? null : await authorize(get, url, challenge, auth, `repository:${repository}:pull`);
-    if (fresh === null) return first;
-    await first.body?.cancel();
-    authorization = fresh;
-    return send(get, url, request, authorization);
+    const sent = await sendChallenged(get, `${base}/${path}`, request, auth, `repository:${repository}:pull`, authorization);
+    authorization = sent.authorization;
+    return sent.answer;
   };
+}
+
+/** Whether `a` and `b` name the same registry, as Docker resolves them (`docker.io` and its aliases are one). */
+export const sameRegistry = (a: string, b: string): boolean => registryEndpoint(a).dockerAuthKey === registryEndpoint(b).dockerAuthKey;
+
+/** What a connection test found; `message` is Relay's own words, never the registry's answer body. */
+export interface RegistryTestResult {
+  readonly ok: boolean;
+  /** The registry's final HTTP status, or null when it could not be reached. */
+  readonly status: number | null;
+  readonly message: string;
+}
+
+const REFUSED: Readonly<Record<number, string>> = {
+  401: 'The registry refused these credentials',
+  403: 'These credentials are not allowed to use this registry',
+  404: 'No registry API answers at this host',
+};
+
+/**
+ * Signs in to `registry` as a client would: `GET /v2/` (never `HEAD`, which GHCR answers 405), answering its Basic
+ * or Bearer challenge once. With `image`, the Bearer token is asked for pull access to it. The registry's answer body
+ * is never read, so nothing it says reaches the owner.
+ */
+export async function testRegistryConnection(
+  get: Fetch, registry: string, auth?: RegistryAuth, image?: string, scheme: RegistryScheme = 'auto',
+): Promise<RegistryTestResult> {
+  try {
+    const url = `${registryEndpoint(registry, scheme).apiBase}/v2/`;
+    const scopeHint = image === undefined ? '' : `repository:${repositoryOf(registry, image)}:pull`;
+    const { answer } = await sendChallenged(get, url, { method: 'GET', accept: 'application/json' }, auth, scopeHint);
+    await answer.body?.cancel();
+    if (answer.ok) return { ok: true, status: answer.status, message: `Connected to ${registry}` };
+    const message = answer.status === 401 && auth === undefined ? 'The registry needs credentials' : (REFUSED[answer.status] ?? `The registry answered HTTP ${answer.status}`);
+    return { ok: false, status: answer.status, message };
+  } catch (error) {
+    if (error instanceof TokenRefused) return { ok: false, status: error.status, message: REFUSED[error.status] ?? error.message };
+    return { ok: false, status: null, message: redactSecret(`Could not reach ${registry}: ${error instanceof Error ? error.message : String(error)}`, auth) };
+  }
 }
 
 /** The registry's digest for `image:tag`, or null when the registry cannot say. */
