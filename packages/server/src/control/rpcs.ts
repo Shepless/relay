@@ -401,11 +401,8 @@ export async function answerHostCall(routes: HostRoutes, projectId: string, { ca
 
 async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
   switch (call.name) {
-    case 'host.release.job': {
-      const output = await releaseJob(routes, projectId, call.input);
-      if (output.phase === 'push' && output.status === 'succeeded') routes.onReleasePushed?.();
-      return { name: call.name, output };
-    }
+    case 'host.release.job':
+      return { name: call.name, output: await observedReleaseJob(routes, projectId, call.input) };
     case 'preview.saveRecipe':
       return { name: call.name, output: await servedPreview(routes, call.name, 'Saving a run recipe')(projectId, call.input) };
     case 'preview.backup':
@@ -455,6 +452,17 @@ async function answerGlobal(routes: HostRoutes, call: Extract<HostCall, { name: 
  * fields sent on are named one by one, so nothing the engine sends can point the sidecar at another project. A named
  * connection's credentials are resolved here, only for the registry it was saved for.
  */
+/** Runs `releaseJob`, telling `onReleasePushed` whenever the answer shows a push job succeeded. */
+async function observedReleaseJob(
+  routes: HostRoutes,
+  projectId: string,
+  input: Extract<HostCall, { name: 'host.release.job' }>['input'],
+): Promise<ReleaseJobOutput> {
+  const output = await releaseJob(routes, projectId, input);
+  if (output.phase === 'push' && output.status === 'succeeded') routes.onReleasePushed?.();
+  return output;
+}
+
 async function releaseJob(
   { releases, integrations }: Pick<HostRoutes, 'releases' | 'integrations'>,
   projectId: string,
