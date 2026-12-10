@@ -33,6 +33,8 @@ interface Sidecar {
   readonly containers: Map<string, Container[]>;
   /** Where each project's web service answers once started. */
   readonly upstreams: Map<string, string>;
+  /** Projects whose preview has crashed: it lists its containers, and itself, as `failed`. */
+  readonly failing: Set<string>;
   /** False plays v2's `relay-updater`, which has no preview routes and answers every one 404. */
   serves: boolean;
 }
@@ -51,11 +53,12 @@ async function bodyOf(req: IncomingMessage): Promise<Record<string, unknown>> {
 
 async function mockSidecar(opened: Server[]): Promise<Sidecar> {
   const running = new Set<string>();
-  const sidecar: Omit<Sidecar, 'url'> = { calls: [], containers: new Map(), upstreams: new Map(), serves: true };
+  const sidecar: Omit<Sidecar, 'url'> = { calls: [], containers: new Map(), upstreams: new Map(), serves: true, failing: new Set() };
   const preview = (projectId: string) => {
     const up = running.has(projectId);
-    const containers = sidecar.containers.get(projectId) ?? [{ id: 'aaaaaaaaaaaa', service: 'web', project: projectId, preview: true, state: 'running' }];
-    return { state: up ? 'running' : 'stopped', upstream: up ? (sidecar.upstreams.get(projectId) ?? null) : null, containers: up ? containers : [] };
+    const crashed = sidecar.failing.has(projectId);
+    const containers = sidecar.containers.get(projectId) ?? [{ id: 'aaaaaaaaaaaa', service: 'web', project: projectId, preview: true, state: crashed ? 'failed' : 'running' }];
+    return { state: up ? (crashed ? 'failed' : 'running') : 'stopped', upstream: up ? (sidecar.upstreams.get(projectId) ?? null) : null, containers: up ? containers : [] };
   };
   const server = createServer((req, res) => {
     void (async () => {
@@ -88,7 +91,7 @@ function webApp(name: string, opened: Server[]): Promise<string> {
  * Projects `p-a` and `p-b` with saved recipes and web apps `A` and `B`, a manager on `example.test`, served at `url`.
  * Web/Compose (the sidecar) is the default adapter; `worktrees` holds each project folder's branches/worktrees.
  */
-export async function previewHost() {
+export async function previewHost(onUnhealthy?: (projectId: string, detail: string) => void) {
   const opened: Server[] = [];
   const clock = { now: 1_000_000 };
   const store = controlStore(clock);
@@ -104,6 +107,7 @@ export async function previewHost() {
     domain: 'example.test',
     idleMs: IDLE_MS,
     now: () => clock.now,
+    ...(onUnhealthy ? { onUnhealthy } : {}),
   });
   manager.saveRecipe('p-a', 'docker-compose.yml');
   manager.saveRecipe('p-b', 'docker-compose.yml');

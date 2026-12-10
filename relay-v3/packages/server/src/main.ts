@@ -16,6 +16,7 @@ import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pre
 import { answerHostCall, globalHandlers, serverHandlers } from './control/rpcs';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
+import { TriggerWake } from './control/trigger-wake';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
 import { projectDataDir } from './http/layout';
@@ -42,7 +43,7 @@ const VERSION = '3.0.0';
 const GB = 1024 ** 3;
 /** `value` when it is a positive finite number (an unset or invalid setting is NaN), else `fallback`. */
 const positiveOr = (value: number, fallback: number): number => (Number.isFinite(value) && value > 0 ? value : fallback);
-/** How often idle previews are looked for. */
+/** How often previews are health-checked and idle ones stopped, and due triggers' cold engines woken. */
 const PREVIEW_SWEEP_MS = 60_000;
 
 /**
@@ -178,12 +179,15 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
     return child;
   },
   route: (projectId, message) => {
-    if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
+    if (message.type === 'sync.triggers') triggerWake.hint(projectId, message);
+    else if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, home, releases: updater }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
 });
+/** Wakes hibernated engines for due schedules and (only those that watch for it) failed previews, from the hints they last sent. */
+const triggerWake = new TriggerWake({ engines: supervisor, exists: (projectId) => store.projects.get(projectId) !== undefined, now: Date.now });
 /**
  * The `projects` view shows each engine's state, which no `global.db` write marks: it is re-read as an engine starts,
  * becomes ready and exits. These listeners are added before the supervisor's own, so the multiplexer ends what the
@@ -215,8 +219,20 @@ const previews = new PreviewManager({
   domain: env.previewDomain,
   idleMs: env.previewIdleMs,
   now: Date.now,
+  onUnhealthy: (projectId, detail) => triggerWake.unhealthy(projectId, detail),
 });
-const previewSweep = setInterval(() => void previews.stopIdle(), PREVIEW_SWEEP_MS);
+const previewSweep = setInterval(() => {
+  // in order, so a crash is reported before the idle sweep stops that preview; one step's failure never skips the rest
+  void (async () => {
+    for (const step of [() => previews.checkActive(), () => previews.stopIdle(), () => triggerWake.sweep()]) {
+      try {
+        await step();
+      } catch (error) {
+        console.error('relay-server: a sweep step failed:', error);
+      }
+    }
+  })();
+}, PREVIEW_SWEEP_MS);
 previewSweep.unref();
 
 const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools());

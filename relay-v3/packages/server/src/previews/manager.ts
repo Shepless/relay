@@ -42,6 +42,8 @@ interface PreviewManagerOptions {
   /** How long a preview may go unvisited before it is stopped, unless pinned. */
   readonly idleMs: number;
   readonly now: () => number;
+  /** Told once each time a starting or running preview turns `failed`, with why; not again while it stays failed. */
+  readonly onUnhealthy?: (projectId: string, detail: string) => void;
 }
 
 /** A preview's activity is written at most this often (or twice per idle window), so a busy page does not write `global.db` per request. */
@@ -73,6 +75,8 @@ export class PreviewManager {
   private readonly stateWrites = new Map<string, number>();
   /** The idle sweep under way, so sweeps never overlap. */
   private sweeping: Promise<string[]> | null = null;
+  /** The health check under way, so checks never overlap. */
+  private checking: Promise<void> | null = null;
 
   constructor(private readonly options: PreviewManagerOptions) {
     this.hostSuffix = options.domain === null ? null : `.preview.${options.domain.toLowerCase()}`;
@@ -94,7 +98,7 @@ export class PreviewManager {
     const adapter = this.adapterOf(projectId);
     const [status, targets] = await Promise.all([adapter.status(projectId), this.options.targets(this.folderOf(projectId))]);
     if ((this.stateWrites.get(projectId) ?? 0) !== writes) return this.status(projectId);
-    const { state, pinned } = this.settle(projectId, status.state);
+    const { state, pinned } = this.settle(projectId, status);
     return {
       ...status,
       state,
@@ -107,10 +111,10 @@ export class PreviewManager {
   }
 
   /** The preview's state now (`starting` while a start is under way, else what the adapter read), recorded when it changed. */
-  private settle(projectId: string, read: Status['state']): { state: Status['state']; pinned: boolean } {
+  private settle(projectId: string, read: Pick<Status, 'state' | 'services'>): { state: Status['state']; pinned: boolean } {
     const row = this.options.store.previews.get(projectId);
-    const state = this.starting.has(projectId) ? 'starting' : read;
-    if ((row?.state ?? 'stopped') !== state) this.save(projectId, { state });
+    const state = this.starting.has(projectId) ? 'starting' : read.state;
+    if ((row?.state ?? 'stopped') !== state) this.save(projectId, { state }, failureOf(read.services));
     return { state, pinned: row?.pinned ?? false };
   }
 
@@ -140,6 +144,29 @@ export class PreviewManager {
   stopIdle(): Promise<string[]> {
     this.sweeping ??= this.sweep().finally(() => (this.sweeping = null));
     return this.sweeping;
+  }
+
+  /**
+   * Reads the state of each preview this server started that is recorded as running, so one that crashed with no tab
+   * on the Preview screen is recorded as `failed` (and reported to `onUnhealthy`) within a sweep.
+   */
+  checkActive(): Promise<void> {
+    this.checking ??= this.check().finally(() => (this.checking = null));
+    return this.checking;
+  }
+
+  private async check(): Promise<void> {
+    for (const projectId of [...this.shown.keys()]) {
+      if (this.options.store.previews.get(projectId)?.state !== 'running') continue;
+      const writes = this.stateWrites.get(projectId) ?? 0;
+      try {
+        const read = await this.adapterOf(projectId).status(projectId);
+        // a start, stop or refresh that overtook the read is newer than it
+        if ((this.stateWrites.get(projectId) ?? 0) === writes) this.settle(projectId, read);
+      } catch (error) {
+        console.error(`relay-server: the preview of ${projectId} could not be checked:`, error);
+      }
+    }
   }
 
   private async sweep(): Promise<string[]> {
@@ -229,7 +256,7 @@ export class PreviewManager {
       started = await adapter.start(projectId, { recipe, folder: target?.path ?? this.folderOf(projectId), target });
     } catch (error) {
       this.starting.delete(projectId);
-      this.save(projectId, { state: 'failed' });
+      this.save(projectId, { state: 'failed' }, reasonOf(error));
       throw error;
     }
     this.starting.delete(projectId);
@@ -337,15 +364,30 @@ export class PreviewManager {
     return this.options.store.previews.get(projectId);
   }
 
-  private save(projectId: string, change: { state?: Status['state']; pinned?: boolean; recipe?: string; lastActiveAt?: number }): void {
+  /** Writes the change to the preview's row; `failure` is why, when the change turns a starting or running preview `failed`. */
+  private save(
+    projectId: string,
+    change: { state?: Status['state']; pinned?: boolean; recipe?: string; lastActiveAt?: number },
+    failure = 'The preview failed',
+  ): void {
     const fresh = { state: 'stopped', pinned: false, recipe: null, lastActiveAt: null } as const;
-    const next = { ...fresh, ...this.options.store.previews.get(projectId), ...change };
+    const before = this.options.store.previews.get(projectId);
+    const next = { ...fresh, ...before, ...change };
     const running = isActive(next.state);
     // a started preview always has an activity time, or idle auto-stop could never match it
     const lastActiveAt = next.lastActiveAt ?? (running ? this.options.now() : null);
     if (change.state !== undefined) this.stateWrites.set(projectId, (this.stateWrites.get(projectId) ?? 0) + 1);
     this.options.store.previews.save({ ...next, projectId, lastActiveAt, url: running ? this.urlOf(projectId) : null });
+    if (change.state === 'failed' && isActive(before?.state ?? 'stopped')) this.options.onUnhealthy?.(projectId, failure);
   }
 }
+
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Why a preview is failed: the services the adapter read as failed, else a plain statement. */
+const failureOf = (services: Status['services']): string => {
+  const failed = services.filter((service) => service.state === 'failed').map((service) => service.name);
+  return failed.length === 0 ? 'The preview failed' : `${failed.join(', ')} failed`;
+};
 
 const isActive = (state: Status['state']): boolean => state === 'starting' || state === 'running';
