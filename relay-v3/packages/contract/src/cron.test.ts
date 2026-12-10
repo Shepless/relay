@@ -1,5 +1,5 @@
-import { expect, test } from 'vitest';
-import { isId, isValidCron, matchesCron, nextCronRun, parseCron, type CronSchedule } from './index';
+import { expect, expectTypeOf, test } from 'vitest';
+import { isId, isValidCron, matchesCron, nextCronRun, parseCron, type CronSchedule, type TriggerId } from './index';
 
 const schedule = (expression: string): CronSchedule => {
   const parsed = parseCron(expression);
@@ -93,8 +93,10 @@ test('nextCronRun stays under 1 ms for the worst-case search', () => {
   expect(performance.now() - started).toBeLessThan(1);
 });
 
-test('isId validates a trigger id as a canonical lowercase UUID', () => {
-  expect(isId('trigger', '3ee14b36-3683-4423-9eec-5da906c85dea')).toBe(true);
+test('isId validates a trigger id as a canonical lowercase UUID and narrows it to TriggerId', () => {
+  const raw: string = '3ee14b36-3683-4423-9eec-5da906c85dea';
+  expect(isId('trigger', raw)).toBe(true);
+  if (isId('trigger', raw)) expectTypeOf(raw).toEqualTypeOf<TriggerId>();
   expect(isId('trigger', '3EE14B36-3683-4423-9EEC-5DA906C85DEA')).toBe(false);
   expect(isId('trigger', 'trg_1')).toBe(false);
 });
