@@ -325,7 +325,51 @@ export function groupExchanges(items: readonly ChatItem[], previous: readonly Ex
   return groups.map((group, index) => {
     const before = previous[index];
     if (before !== undefined && before.key === group.key && sameItems(before.items, group.items)) return before;
-    return { key: group.key, prompt: group.prompt, entries: group.entries, items: group.items, streaming: group.streaming, turnId: group.turnId };
+    return { key: group.key, prompt: group.prompt, entries: floatCards(group.entries), items: group.items, streaming: group.streaming, turnId: group.turnId };
+  });
+}
+
+/** The turn a card entry belongs to; undefined for entries that are not turn cards (work, answers, dividers). */
+function cardTurnId(entry: Building): number | null | undefined {
+  switch (entry.type) {
+    case 'release':
+    case 'playbook':
+    case 'abtest':
+      return entry.item.turnId;
+    case 'questions':
+    case 'artifacts':
+    case 'roadmap':
+      return entry.items[0]?.turnId ?? null;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Lead's cards read below its explanation ("see the card below"), though a tool posts them while it works, before the
+ * text: each turn's cards move to just after that turn's last answer, in the order they were posted. Only a turn that has
+ * an answer is touched, so cards of a streaming turn or an owner/trigger run (no turn, or no answer yet) stay where they came.
+ */
+function floatCards(entries: Building[]): Building[] {
+  const lastAnswer = new Map<number, number>();
+  entries.forEach((entry, index) => {
+    if (entry.type === 'answer' && entry.item.turnId !== null) lastAnswer.set(entry.item.turnId, index);
+  });
+  if (lastAnswer.size === 0) return entries;
+  const floated = new Map<number, Building[]>();
+  const rest: Array<{ readonly entry: Building; readonly index: number }> = [];
+  entries.forEach((entry, index) => {
+    const turnId = cardTurnId(entry);
+    if (turnId === undefined || turnId === null || !lastAnswer.has(turnId)) {
+      rest.push({ entry, index });
+      return;
+    }
+    floated.set(turnId, [...(floated.get(turnId) ?? []), entry]);
+  });
+  if (floated.size === 0) return entries;
+  return rest.flatMap(({ entry, index }) => {
+    const turnId = entry.type === 'answer' ? entry.item.turnId : null;
+    return turnId !== null && lastAnswer.get(turnId) === index ? [entry, ...(floated.get(turnId) ?? [])] : [entry];
   });
 }
 

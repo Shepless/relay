@@ -48,8 +48,8 @@ test('each turn\'s roadmap changes gather into one card where its first came, ne
 
   const [exchange] = groupExchanges([asked, change(7, 1, 'created'), later, change(10, 1, 'edited'), retry, change(12, 2, 'edited')]);
 
-  expect(exchange?.entries.map((entry) => entry.type)).toEqual(['roadmap', 'answer', 'answer', 'roadmap']);
-  const [first, , , second] = exchange?.entries ?? [];
+  expect(exchange?.entries.map((entry) => entry.type)).toEqual(['answer', 'roadmap', 'answer', 'roadmap']);
+  const [, first, , second] = exchange?.entries ?? [];
   expect(first?.type === 'roadmap' && netChanges(first.items).slices).toEqual([expect.objectContaining({ sliceId: slice, op: 'created', title: 'Slice edited' })]);
   expect(second?.type === 'roadmap' && second.items.map((each) => each.turnId)).toEqual([2]);
 });
@@ -121,6 +121,28 @@ test('a question bound to a release is its own release entry, never in the wizar
   expect(exchange?.entries.map((entry) => entry.type)).toEqual(['questions', 'release']);
   expect(exchange?.entries.at(1)).toMatchObject({ type: 'release', key: 8, milestoneId: milestone });
   expect(exchange?.entries.flatMap((entry) => (entry.type === 'questions' ? entry.items.map((item) => item.id) : []))).toEqual([7, 9, 10, 11]);
+});
+
+test('a turn\'s cards float below that turn\'s last answer in posting order, while work, dividers and later turns keep their place; a turn with no answer keeps its cards where they came', () => {
+  const milestone = '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b' as MilestoneId;
+  const base = { ordinal: 0, at: 1, streaming: false } as const;
+  const approval = (id: number, turnId: number): ChatItem => ({
+    ...base, kind: 'question', id, turnId, title: 'Release?', questionKind: 'approval', state: 'open', answer: null, options: [{ id: '1', label: 'Release' }], binding: { kind: 'release', id: milestone },
+  });
+  const file = (id: number, turnId: number): ChatItem => ({ ...base, kind: 'notice', id, turnId, noticeKind: 'turn_artifact', state: null, text: JSON.stringify({ type: 'file', path: 'a.ts', line: null }) });
+  const work = (id: number, turnId: number): ChatItem => ({ ...base, kind: 'tool_call', id, turnId, title: 'ls', toolKind: 'execute' } as ChatItem);
+  const said = (id: number, turnId: number): ChatItem => ({ ...answer('Text', false), id, ordinal: id, turnId });
+  const wakeBanner: ChatItem = { ...base, kind: 'user_message', id: 20, turnId: 2, source: 'system', attachments: [], text: 'You have 1 new message:\n\n[note from Relay] hi' };
+  const types = (items: readonly ChatItem[]) => groupExchanges(items)[0]?.entries.map((entry) => entry.type);
+
+  // one turn: a release card and an artifact card posted before the text land after it, work stays before
+  expect(types([asked, work(2, 1), approval(3, 1), file(4, 1), said(5, 1)])).toEqual(['work', 'answer', 'release', 'artifacts']);
+  // two wakes in one exchange: each turn's cards sit under its own answer, never past the next wake banner
+  expect(types([asked, approval(3, 1), said(5, 1), wakeBanner, file(21, 2), said(22, 2)])).toEqual(['answer', 'release', 'activity', 'answer', 'artifacts']);
+  // streaming (no answer yet): cards stay where they came
+  expect(types([asked, approval(3, 1), file(4, 1)])).toEqual(['release', 'artifacts']);
+  // a card of a turn other than the one answering is left alone
+  expect(types([asked, approval(3, 2), said(5, 1)])).toEqual(['release', 'answer']);
 });
 
 // Each note verbatim as the engine writes it (coordinator `outcomeNote`, coord-tools `finishWorker` and `reportOf`), joined as wakes.ts `compose` joins them.
