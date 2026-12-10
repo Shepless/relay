@@ -4,6 +4,7 @@ import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/s
 import type { MergeQueue } from '../git/merge-queue';
 import type { Worktrees } from '../git/worktrees';
 import type { ReleaseAdapters } from '../release/runner';
+import type { ReleaseRow } from '../release/store';
 import { preflight } from '../routing/router';
 import type { Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
@@ -35,6 +36,8 @@ export interface CoordinatorOptions {
   readonly playbooks?: Pick<PlaybookRunner, 'run' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
   /** Replay A/B tests (a challenger replayed on completed slices outside any slice's run): started, stopped, resumed, reaped and drained with the pipeline. */
   readonly abTests?: Pick<AbTestRunner, 'handle' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
+  /** Told once each milestone release is released, right after that commits (the `release_shipped` triggers fire on it). */
+  readonly onReleased?: (release: ReleaseRow) => void;
   readonly now?: () => number;
   readonly watchdogIntervalMs?: number;
 }
@@ -158,7 +161,10 @@ export class PipelineCoordinator {
     this.now = options.now ?? Date.now;
     // Read at each failure, so a replan runs on the host's workflows as last pushed (they arrive after the engine starts).
     this.runner = new WorkflowRunner({ conn, adapters: options.steps, now: this.now, get replanStep() { return replanStepOf(options.snapshots()); } });
-    this.releases = new Releases({ conn, adapters: options.release, now: this.now, workflows: () => options.snapshots().workflows?.workflows });
+    this.releases = new Releases({
+      conn, adapters: options.release, now: this.now, workflows: () => options.snapshots().workflows?.workflows,
+      ...(options.onReleased ? { onReleased: options.onReleased } : {}),
+    });
     this.runtime = new RuntimeStore(conn);
     this.sideRuns = [options.playbooks, options.abTests].filter((side) => side !== undefined);
     options.mergeQueue.on('wake', (sliceId) => this.drive(sliceId));

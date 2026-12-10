@@ -14,6 +14,7 @@ import { AbTestRunner } from './pipeline/abtest-runner';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { PlaybookRunner } from './pipeline/playbook-runner';
+import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
@@ -98,6 +99,8 @@ const playbooks = new PlaybookRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases,
   onMail: (sessionId) => scheduler.notify(sessionId),
 });
+// Workflow triggers: playbooks started on their own by Relay's events or a cron schedule, on the host's workflows as last pushed.
+const triggers = new TriggerEngine({ conn, playbooks, workflows: () => session.snapshots.workflows?.workflows });
 // A/B tests: a challenger replayed on completed slices in throwaway worktrees; `apply` saves the winner over the bridge.
 const abTests = new AbTestRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), assemble, leases,
@@ -110,6 +113,7 @@ const pipeline = new PipelineCoordinator({
   abortDispatch: (dispatchId, reason) => lead.abortDispatch(dispatchId, reason),
   playbooks,
   abTests,
+  onReleased: (release) => triggers.onEvent('release_shipped', { releaseId: release.id, milestoneId: release.milestoneId, version: release.version }),
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
     recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases, bridge,
@@ -143,12 +147,15 @@ const session: EngineSession = new EngineSession({
   btw: new BtwRunner({ conn, blobs, spawn: spawnRunner, cwd: repoDir, subscriptions: () => session.snapshots.quota?.subscriptions ?? null, leases }),
   pipeline,
   wakes: scheduler,
+  triggers,
   handlers: pipeline.handlers,
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
-  // Deliver crash-interruption wakes only after the server has pushed initial host snapshots (config, workflows, agents, quota).
+  // Deliver crash-interruption wakes, and start the trigger schedules (catching up a slot missed while cold), only after
+  // the server has pushed initial host snapshots (config, workflows, agents, quota): a triggered run needs its workflow.
   onQuota: () => {
     for (const sessionId of pendingMailedLeads) scheduler.notify(sessionId);
     pendingMailedLeads = [];
+    triggers.start();
   },
   // Knowledge packs are kept in the project folder and checked against the repository.
   knowledge,

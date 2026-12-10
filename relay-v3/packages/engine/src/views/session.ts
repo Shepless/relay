@@ -16,6 +16,7 @@ import { planSource, roadmapPlan } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
 import { knowledgeHandlers, projectHandlers, releasesSource, sliceSource, type KnowledgePlaces } from './project-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
+import { baselineFailure, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
 import { workRailSource } from './work-rail';
 
 type ProjectConnection = ReturnType<typeof openProjectDatabase>;
@@ -144,6 +145,12 @@ export interface EngineSessionOptions {
    * so a tool call still waiting on the host is refused rather than left hanging.
    */
   readonly bridge?: { receive(reply: BridgeReply): void; close(reason: Error): void };
+  /**
+   * The project's workflow triggers: served as the `triggers` view and procedures, fired by a failed baseline commit and
+   * the host's `event.internal`, and summed up for the host as `sync.triggers` whenever one is written. Closed first by
+   * the drain, which sends their final summary.
+   */
+  readonly triggers?: Triggers;
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
   readonly wakes?: { close(): void };
   /** The agents' tools: the drain ends the workers, consults and checks they started (after the chats' runners). */
@@ -154,7 +161,7 @@ export interface EngineSessionOptions {
   readonly onQuota?: () => void;
   /** Called once the drain has closed the database: the process may exit. */
   readonly onClosed: () => void;
-  /** Debounce window for `sync.summary` pushes after slice or release changes. */
+  /** Debounce window for `sync.summary` and `sync.triggers` pushes after the changes each sums up. */
   readonly summaryDebounceMs?: number;
   /** Global concurrency leases: a run of the project check (`pipeline.tests` `run`) holds a `test` lease; without it, it runs unleased. */
   readonly leases?: LeaseClient;
@@ -185,11 +192,13 @@ export class EngineSession {
   private readonly stopCalls = new AbortController();
   private readonly stopExport: () => void;
   private summaryTimer: NodeJS.Timeout | undefined;
+  /** The `sync.*` messages the debounce sends when it fires. */
+  private readonly unsynced = new Set<'sync.summary' | 'sync.triggers'>();
   private draining: Promise<void> | null = null;
   private readonly now: () => number;
 
   constructor(private readonly options: EngineSessionOptions) {
-    const { conn, send } = options;
+    const { conn, send, triggers } = options;
     this.now = options.now ?? Date.now;
     backfillBlobSearch(conn, options.blobs); // once per project; afterwards one lookup by key
     backfillToolCallSummaries(conn, options.blobs); // reads only the blobs of tool calls still lacking their summary
@@ -202,6 +211,7 @@ export class EngineSession {
       workRail: () => workRailSource(conn),
       baseline: () => baselineSource(conn),
       releases: () => releasesSource(conn),
+      ...(triggers ? { triggers: () => triggersSource(triggers) } : {}),
       ...chatViews(reads),
       ...options.views,
     }, send);
@@ -223,14 +233,20 @@ export class EngineSession {
       }),
       ...knowledgeHandlers(conn, options.knowledge, this.now),
       ...(options.knowledge ? chatFileHandlers(options.knowledge.repoDir) : {}),
+      ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
     };
     this.stopExport = conn.onChange((change) => {
       options.exporter.noteChange(change);
-      if (change.table === 'slices' || change.table === 'releases') this.scheduleSummary();
+      if (change.table === 'slices' || change.table === 'releases') this.scheduleSync('sync.summary');
+      if (!triggers) return;
+      if (change.table === 'workflow_triggers') this.scheduleSync('sync.triggers');
+      // After the committer's own work: a trigger's run is its own transaction, and its failure is never the committer's.
+      if (change.table === 'baselines') queueMicrotask(() => this.fireOnBaseline(triggers, change.entityId));
     });
     options.runner?.onNotify((event) => send({ type: 'notify.event', ...event }));
     send({ type: 'lifecycle.ready', version: options.version });
+    if (triggers) send(this.triggersSync(triggers));
   }
 
   /** What each message from the server does; the compiler holds it to every message the contract names. */
@@ -262,6 +278,7 @@ export class EngineSession {
     'lifecycle.drain': () => this.drain(),
     'lifecycle.shutdown': () => this.drain(),
     'lifecycle.wake': () => undefined, // already awake
+    'event.internal': ({ event, detail, at }) => this.options.triggers?.onEvent(event, { detail, at: new Date(at).toISOString() }),
     // The contract has no stream error to send: a stream this engine does not serve is the server's to route elsewhere.
     'stream.sub': ({ subId, stream }) => (this.streams.serves(stream) ? this.streams.subscribe(subId, stream) : undefined),
     'stream.unsub': ({ subId }) => this.streams.unsubscribe(subId),
@@ -347,10 +364,12 @@ export class EngineSession {
    * called even when a step fails (a closed IPC channel, a failed flush); `lifecycle.drained` is sent only on success.
    */
   private async close(): Promise<void> {
-    const { conn, exporter, send } = this.options;
+    const { conn, exporter, send, triggers } = this.options;
     this.options.wakes?.close();
+    triggers?.close(); // no schedule or event starts a run while the drain ends the rest
     clearTimeout(this.summaryTimer);
     this.summaryTimer = undefined;
+    this.unsynced.clear();
     for (const answer of this.leases.values()) answer({ granted: false, reason: 'expired' }); // their grants are no longer received
     this.leases.clear();
     this.abandonedLeases.clear();
@@ -366,6 +385,7 @@ export class EngineSession {
         await exporter.flush();
         conn.maintain();
         send({ type: 'sync.summary', summary: this.summary() });
+        if (triggers) send(this.triggersSync(triggers));
       } finally {
         this.hub.close();
         this.streams.close();
@@ -394,14 +414,36 @@ export class EngineSession {
     this.leases.delete(requestId);
   }
 
-  private scheduleSummary(): void {
+  private scheduleSync(type: 'sync.summary' | 'sync.triggers'): void {
     if (this.draining) return;
+    this.unsynced.add(type);
     clearTimeout(this.summaryTimer);
     this.summaryTimer = setTimeout(() => {
       this.summaryTimer = undefined;
-      if (!this.draining && this.options.conn.db.isOpen) this.options.send({ type: 'sync.summary', summary: this.summary() });
+      const { triggers, send, conn } = this.options;
+      if (!this.draining && conn.db.isOpen) {
+        if (this.unsynced.has('sync.summary')) send({ type: 'sync.summary', summary: this.summary() });
+        if (this.unsynced.has('sync.triggers') && triggers) send(this.triggersSync(triggers));
+      }
+      this.unsynced.clear();
     }, this.options.summaryDebounceMs ?? SUMMARY_DEBOUNCE_MS);
     this.summaryTimer.unref();
+  }
+
+  /** What the host wakes this engine by once it hibernates: its next schedule and whether a preview crash fires anything. */
+  private triggersSync(triggers: Triggers): Extract<EngineToServer, { type: 'sync.triggers' }> {
+    return { type: 'sync.triggers', ...triggers.scheduleSummary() };
+  }
+
+  /** Fires the `baseline_failed` triggers when baseline `baselineId` was kept as failed. */
+  private fireOnBaseline(triggers: Triggers, baselineId: string | number): void {
+    if (this.draining) return;
+    try {
+      const facts = baselineFailure(this.options.conn, baselineId);
+      if (facts) triggers.onEvent('baseline_failed', facts);
+    } catch (error) {
+      console.error('relay-engine: the baseline_failed triggers did not fire:', error);
+    }
   }
 
   private summary(): Extract<EngineToServer, { type: 'sync.summary' }>['summary'] {

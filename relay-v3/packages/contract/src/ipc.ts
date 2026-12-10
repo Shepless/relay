@@ -1,5 +1,5 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-import { agentBehavior, count, modelAvailability, name, pressureLevel, runId, sessionId, workflowSchema } from './rpc/common';
+import { agentBehavior, count, modelAvailability, name, pressureLevel, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
@@ -196,6 +196,8 @@ export const serverToEngine = discriminated(
   object({ type: literal('host.answer'), callId, answer: hostAnswer }),
   object({ type: literal('host.error'), callId, error: rpcError }),
   object({ type: literal('rpc.call'), callId, call: rpcCall }),
+  /** A host-observed Relay event (a running preview that has failed) for the engine's workflow triggers to fire on. */
+  object({ type: literal('event.internal'), event: oneOf(['preview_unhealthy']), detail: string(), at: timestamp }),
   viewSub,
   viewUnsub,
   streamSub,
@@ -209,6 +211,11 @@ export const engineToServer = discriminated(
   object({ type: literal('lifecycle.drained') }),
   object({ type: literal('sync.summary'), summary: projectSummary }),
   object({ type: literal('sync.models'), models: array(modelAvailability) }),
+  /**
+   * What the server needs to wake this engine once it hibernates: when its next scheduled trigger comes due, and
+   * whether a preview turning unhealthy fires any trigger, so the server never opens `project.db` to learn either.
+   */
+  object({ type: literal('sync.triggers'), nextScheduleAt: nullable(timestamp), hasPreviewTrigger: boolean() }),
   object({ type: literal('lease.request'), requestId: name, kind: leaseKind, runId }),
   /** Keeps a long-running lease alive; answered by `lease.grant`, or `lease.deny` with `expired` once it has lapsed. */
   object({ type: literal('lease.renew'), requestId: name, leaseId: name, kind: leaseKind }),
