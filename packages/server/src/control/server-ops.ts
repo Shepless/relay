@@ -28,6 +28,12 @@ export interface UpdaterOptions {
   readonly now: () => number;
 }
 
+/** A registry credential, sent to the sidecar for one request and never kept here. */
+export interface RegistryCredentials {
+  readonly username: string;
+  readonly password: string;
+}
+
 const STATUS_TTL_MS = 10_000;
 const STATUS_MS = 5_000;
 const BACKUP_MS = 60_000;
@@ -47,18 +53,28 @@ export class UpdaterClient {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
   }
 
-  /** The sidecar's status, or null when it is not configured, cannot be reached or refuses: Relay runs without it. */
-  status(): Promise<UpdaterStatus | null> {
+  /**
+   * The sidecar's status, or null when it is not configured, cannot be reached or refuses: Relay runs without it.
+   * With `auth` (a private registry) it always asks the sidecar afresh, as the cached answer was read without it.
+   */
+  status(auth?: RegistryCredentials): Promise<UpdaterStatus | null> {
+    if (auth !== undefined) return this.fetchStatus(auth);
     if (this.cached && this.options.now() - this.cached.at < STATUS_TTL_MS) return Promise.resolve(this.cached.value);
-    this.pending ??= this.readStatus()
-      .then((value) => {
-        this.cached = { at: this.options.now(), value };
-        return value;
-      })
-      .finally(() => {
-        this.pending = null;
-      });
+    this.pending ??= this.fetchStatus().finally(() => {
+      this.pending = null;
+    });
     return this.pending;
+  }
+
+  /** Forgets the cached status, e.g. once the registry connection it was read through has changed. */
+  invalidateStatusCache(): void {
+    this.cached = null;
+  }
+
+  private async fetchStatus(auth?: RegistryCredentials): Promise<UpdaterStatus | null> {
+    const value = await this.readStatus(auth);
+    this.cached = { at: this.options.now(), value };
+    return value;
   }
 
   async backup(): Promise<void> {
@@ -70,8 +86,8 @@ export class UpdaterClient {
   }
 
   /** Starts an update; the sidecar answers 202 at once and replaces this container shortly after. */
-  async apply(): Promise<void> {
-    await this.call('POST', '/apply', START_MS);
+  async apply(auth?: RegistryCredentials): Promise<void> {
+    await this.call('POST', '/apply', START_MS, auth === undefined ? undefined : { auth });
   }
 
   async restart(): Promise<void> {
@@ -94,10 +110,11 @@ export class UpdaterClient {
     return releaseJobOf(await this.call('POST', `${releaseJobPath(projectId, jobId)}/cancel`, RELEASE_JOB_MS));
   }
 
-  private async readStatus(): Promise<UpdaterStatus | null> {
+  private async readStatus(auth?: RegistryCredentials): Promise<UpdaterStatus | null> {
     if (this.options.token === '') return null;
     try {
-      const body = (await this.call('GET', '/status', STATUS_MS)) as Record<string, unknown>;
+      // credentials travel in a POST body, never a URL
+      const body = (await (auth === undefined ? this.call('GET', '/status', STATUS_MS) : this.call('POST', '/status', STATUS_MS, { auth }))) as Record<string, unknown>;
       return {
         image: typeof body['image'] === 'string' ? body['image'] : '',
         latestDigest: typeof body['latestDigest'] === 'string' ? body['latestDigest'] : null,
@@ -144,6 +161,8 @@ export interface ReleaseJobRequest {
   readonly commitId: string;
   readonly dockerfile?: string;
   readonly context?: string;
+  /** The registry's credentials, when it needs them; used for this run only. */
+  readonly auth?: RegistryCredentials;
 }
 
 const safeSegment = (value: string, label: string): string => {

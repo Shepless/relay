@@ -6,6 +6,7 @@
 // Only `node:*` modules may be imported here.
 import { createHash } from 'node:crypto';
 import { TAIL_BYTES, trimTailBytes, type RunCommand, type SpawnCommand, type SpawnedCommand } from './commands';
+import { redactSecret, withDockerConfig, type RegistryAuth } from './registry';
 import { checkoutOf, contextInsideCheckout, insideCheckout, isValidProjectId, Refusal, type ProjectPath } from './workspace';
 
 type Phase = 'build' | 'push';
@@ -49,6 +50,8 @@ interface Job {
   cancelled: boolean;
   current: SpawnedCommand | null;
   log: string;
+  /** Scrubs the request's credentials from text; the credentials themselves are never kept, and this is reset when the job ends. */
+  scrub: (text: string) => string;
 }
 
 export interface ReleaseJobDeps {
@@ -165,8 +168,9 @@ export class ReleaseJobs {
   /**
    * Starts the job `body` names, or attaches to it when it is already running or has succeeded. A failed or cancelled
    * job with the same id runs again. Refused with 409 while another release job of the same project is running.
+   * `auth` is used by this run's Docker commands only, through a private `DOCKER_CONFIG`; the job never holds it.
    */
-  start(projectId: string, body: Record<string, unknown>): { status: 200 | 202; job: ReleaseJobView } {
+  start(projectId: string, body: Record<string, unknown>, auth?: RegistryAuth): { status: 200 | 202; job: ReleaseJobView } {
     const request = releaseRequestOf(body);
     const checkout = checkoutOf(this.deps.projectPath, projectId);
     const id = releaseJobId(projectId, request);
@@ -186,12 +190,12 @@ export class ReleaseJobs {
         commitId: request.commitId, idempotencyKey: request.idempotencyKey, skipped: false, digest: null, message: null, output: '',
         startedAt: this.now(), finishedAt: null,
       },
-      request, cancelled: false, current: null, log: '',
+      request, cancelled: false, current: null, log: '', scrub: (text) => redactSecret(text, auth),
     };
     this.jobs.delete(id);
     this.jobs.set(id, job);
     this.evict();
-    void this.execute(job, paths).then(
+    void withDockerConfig(request.registry, auth, (extraEnv) => this.execute(job, paths, extraEnv)).then(
       (done) => this.finish(job, job.cancelled ? 'cancelled' : 'succeeded', done),
       (error: unknown) => this.finish(job, job.cancelled ? 'cancelled' : 'failed', { message: error instanceof Error ? error.message : String(error) }),
     );
@@ -246,26 +250,28 @@ export class ReleaseJobs {
   }
 
   private tailOf(job: Job, more: string): string {
-    return trimTailBytes(Buffer.from(`${job.log}${more}`, 'utf8'), TAIL_BYTES).toString('utf8');
+    return trimTailBytes(Buffer.from(job.scrub(`${job.log}${more}`), 'utf8'), TAIL_BYTES).toString('utf8');
   }
 
   private finish(job: Job, state: JobState, done: { skipped?: boolean; digest?: string | null; message?: string }): void {
     job.current = null;
     job.view = {
       ...job.view, state, skipped: done.skipped ?? false, digest: done.digest ?? null,
-      message: state === 'cancelled' ? 'Cancelled' : (done.message ?? null), output: this.tailOf(job, ''), finishedAt: this.now(),
+      message: state === 'cancelled' ? 'Cancelled' : (done.message === undefined ? null : job.scrub(done.message)),
+      output: this.tailOf(job, ''), finishedAt: this.now(),
     };
+    job.scrub = (text) => text;
     this.evict();
   }
 
-  private async execute(job: Job, paths: { dockerfile: string; context: string } | null): Promise<{ skipped?: boolean; digest?: string | null }> {
-    return paths ? this.build(job, paths) : this.push(job);
+  private async execute(job: Job, paths: { dockerfile: string; context: string } | null, env: Readonly<Record<string, string>>): Promise<{ skipped?: boolean; digest?: string | null }> {
+    return paths ? this.build(job, paths, env) : this.push(job, env);
   }
 
   /** Runs one long command as the job's current step, failing the job on a non-zero exit. */
-  private async step(job: Job, args: readonly string[], timeoutMs: number, extraEnv?: Record<string, string>): Promise<void> {
+  private async step(job: Job, args: readonly string[], timeoutMs: number, extraEnv: Readonly<Record<string, string>>): Promise<void> {
     if (job.cancelled) throw new Error('Cancelled');
-    const command = this.deps.spawn('docker', args, { timeoutMs, ...(extraEnv && { extraEnv }) });
+    const command = this.deps.spawn('docker', args, { timeoutMs, extraEnv });
     job.current = command;
     const result = await command.done;
     job.current = null;
@@ -291,7 +297,7 @@ export class ReleaseJobs {
     return labels?.[KEY_LABEL] === request.idempotencyKey && labels[COMMIT_LABEL] === request.commitId;
   }
 
-  private async build(job: Job, paths: { dockerfile: string; context: string }): Promise<{ skipped: boolean }> {
+  private async build(job: Job, paths: { dockerfile: string; context: string }, env: Readonly<Record<string, string>>): Promise<{ skipped: boolean }> {
     const { request } = job;
     const base = baseOf(request);
     if (this.matches(await this.labelsOf(`${base}:${request.version}`), request)) {
@@ -310,17 +316,17 @@ export class ReleaseJobs {
       '-t', `${base}:${request.version}`,
       '-t', `${base}:latest`,
       paths.context,
-    ], BUILD_MS, { DOCKER_BUILDKIT: '1' });
+    ], BUILD_MS, { ...env, DOCKER_BUILDKIT: '1' });
     return { skipped: false };
   }
 
-  private async push(job: Job): Promise<{ digest: string | null }> {
+  private async push(job: Job, env: Readonly<Record<string, string>>): Promise<{ digest: string | null }> {
     const { request } = job;
     const base = baseOf(request);
     const image = `${base}:${request.version}`;
     if (!this.matches(await this.labelsOf(image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
-    await this.step(job, ['push', image], PUSH_MS);
-    await this.step(job, ['push', `${base}:latest`], PUSH_MS);
+    await this.step(job, ['push', image], PUSH_MS, env);
+    await this.step(job, ['push', `${base}:latest`], PUSH_MS, env);
     const digest = await this.digestOf(image, base);
     await this.cleanUp(base, request.version);
     return { digest };
