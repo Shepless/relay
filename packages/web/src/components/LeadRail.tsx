@@ -1,11 +1,10 @@
 import type { RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
 import { CircleAlert, MessageSquare, Rocket } from 'lucide-react';
-import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
 import { SliceStatusDot, StatusDot } from '../ui/status-dot';
 import { Cue, DisclosureRow, Section, Tile, type RailLink } from './lead-rail-parts';
 import { ActiveWork, Quiet, QueuedWork, RecentWork, useRailWork, type RailSlice } from './LeadRailWork';
@@ -17,33 +16,11 @@ type Need = RpcOutput<'chat.inbox'>['needs'][number];
 type Release = RpcOutput<'release.list'>['releases'][number];
 type Tab = 'live' | 'recent';
 
-/** Where the rail sits beside the chat instead of sliding over it. */
-const WIDE = '(min-width: 1280px)';
 /** How many shipped releases Recent lists; the Releases screen has the rest. */
 const RECENT_RELEASES = 3;
 
-function subscribeWide(onChange: () => void): () => void {
-  const query = typeof window.matchMedia === 'function' ? window.matchMedia(WIDE) : null;
-  query?.addEventListener('change', onChange);
-  return () => query?.removeEventListener('change', onChange);
-}
-const isWide = (): boolean => typeof window.matchMedia === 'function' && window.matchMedia(WIDE).matches;
-
-/**
- * Whether the Lead rail shows, and its one toggle: on a wide screen it sits beside the chat, open until the owner folds
- * it; on a narrower one (a phone at 390 px) it is a slide-over, closed until opened.
- */
-export function useLeadRail() {
-  const wide = useSyncExternalStore(subscribeWide, isWide, () => false);
-  const [docked, setDocked] = useState(true);
-  const [sheet, setSheet] = useState(false);
-  const toggle = useCallback(() => (wide ? setDocked((open) => !open) : setSheet((open) => !open)), [wide]);
-  return { wide, open: wide ? docked : sheet, toggle, setSheet };
-}
-
 interface LeadRailProps {
   readonly projectId: string;
-  readonly rail: ReturnType<typeof useLeadRail>;
   readonly needs: readonly Need[] | null;
   /** The active Lead chats: a need raised in one of them opens it. */
   readonly leadChats: readonly ChatSummary[];
@@ -55,28 +32,12 @@ interface LeadRailProps {
   readonly onOpenSlice: (sliceId: SliceId) => void;
 }
 
-/** The Lead rail, all work and no chats: Live (Needs you, Active, Queued) or Recent, beside a wide screen or slid over a narrow one. */
+/** The Lead rail, all work and no chats: Live (Needs you, Active, Queued) or Recent, docked beside the chat from `xl` up; narrower screens have no rail. */
 export function LeadRail(props: LeadRailProps) {
-  const { rail } = props;
-  if (rail.wide) {
-    return rail.open ? (
-      <aside aria-label="Lead panel" className="flex w-78 shrink-0 flex-col border-l bg-sidebar/40">
-        <RailBody {...props} onNavigate={() => undefined} />
-      </aside>
-    ) : null;
-  }
   return (
-    <Sheet open={rail.open} onOpenChange={rail.setSheet}>
-      <SheetContent side="right" className="gap-0 md:w-[85vw] md:max-w-sm">
-        <SheetHeader>
-          <SheetTitle>Lead panel</SheetTitle>
-          <SheetDescription className="sr-only">What needs you, the work in flight and queued, and what just finished</SheetDescription>
-        </SheetHeader>
-        <div className="flex min-h-0 flex-1 flex-col">
-          <RailBody {...props} onNavigate={() => rail.setSheet(false)} />
-        </div>
-      </SheetContent>
-    </Sheet>
+    <aside aria-label="Lead panel" className="hidden w-78 shrink-0 flex-col border-l bg-sidebar/40 xl:flex">
+      <RailBody {...props} />
+    </aside>
   );
 }
 
@@ -107,16 +68,11 @@ function useRailFacts(projectId: string, needList: readonly Need[] | null, agent
   };
 }
 
-function RailBody({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice, onNavigate }: LeadRailProps & { readonly onNavigate: () => void }) {
+function RailBody({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice }: LeadRailProps) {
   const [tab, setTab] = useState<Tab>('live');
   const facts = useRailFacts(projectId, needs, runningAgents);
-  const go = <A extends unknown[]>(action: (...args: A) => void) => (...args: A) => {
-    action(...args);
-    onNavigate();
-  };
-  const openSlice = go(onOpenSlice);
-  const workLink: RailLink = { label: 'Open Work', href: projectHref(projectId, 'work'), onClick: onNavigate };
-  const releasesLink: RailLink = { label: 'Review', href: projectHref(projectId, 'releases'), onClick: onNavigate };
+  const workLink: RailLink = { label: 'Open Work', href: projectHref(projectId, 'work') };
+  const releasesLink: RailLink = { label: 'Review', href: projectHref(projectId, 'releases') };
   const { work, gates, ownerSlices, running, queued, needCount } = facts;
 
   const live =
@@ -128,16 +84,16 @@ function RailBody({ projectId, needs, leadChats, runningAgents, onOpenChat, onOp
           <Section title="Needs you" count={needCount} listClassName="ml-0.5 gap-0 border-l-2 border-status-needs-user">
             {gates.map((release) => <GateRow key={release.releaseId} release={release} review={releasesLink} />)}
             {facts.needs.map((need) => (
-              <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={go(onOpenChat)} onOpenSlice={openSlice} />
+              <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
             ))}
-            {ownerSlices.map((owned) => <OwnerSliceRow key={owned.slice.sliceId} {...owned} onOpenSlice={openSlice} />)}
+            {ownerSlices.map((owned) => <OwnerSliceRow key={owned.slice.sliceId} {...owned} onOpenSlice={onOpenSlice} />)}
           </Section>
         )}
-        <ActiveWork running={running} agents={runningAgents} onOpenSlice={openSlice} onOpenAgent={go(onOpenAgent)} />
-        <QueuedWork queued={queued} onOpenSlice={openSlice} />
+        <ActiveWork running={running} agents={runningAgents} onOpenSlice={onOpenSlice} onOpenAgent={onOpenAgent} />
+        <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
       </>
     );
-  const recent = work === null ? <Loading /> : <RecentWork recent={work.recent} shipped={facts.shipped} workLink={workLink} releasesLink={releasesLink} onOpenSlice={openSlice} />;
+  const recent = work === null ? <Loading /> : <RecentWork recent={work.recent} shipped={facts.shipped} workLink={workLink} releasesLink={releasesLink} onOpenSlice={onOpenSlice} />;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-4 pb-3">

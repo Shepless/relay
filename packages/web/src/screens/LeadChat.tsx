@@ -1,5 +1,5 @@
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
-import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
@@ -14,8 +14,8 @@ import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
-import { LeadRail, useLeadRail } from '../components/LeadRail';
-import { LeadRailChats } from '../components/LeadRailChats';
+import { LeadRail } from '../components/LeadRail';
+import { LeadRailChats, openChatTitle } from '../components/LeadRailChats';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
@@ -30,7 +30,6 @@ import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import type { RelaySocket } from '../transport/ws';
 import { Button } from '../ui/button';
-import { StatusBadge } from '../ui/status-badge';
 import { StatusDot } from '../ui/status-dot';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 
@@ -49,7 +48,6 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const running = thread.summary?.state === 'running';
   const stream = useChatItems(socket, projectId, opened);
   const needs = useNeeds(projectId);
-  const rail = useLeadRail();
   const { providers, onOpenChange } = useProviders(socket);
   const [error, setError] = useState<string | null>(null);
   const clearError = useCallback(() => setError(null), []);
@@ -121,11 +119,8 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
         <ChatHeader
-          switcher={<LeadRailChats projectId={projectId} leadChats={thread.leadChats} known={thread.known} opened={opened} onOpenChat={thread.select} onLeaveChat={thread.leave} />}
-          railOpen={rail.open}
-          onToggleRail={rail.toggle}
-          onNewChat={newChat}
-          onSearch={search.open}
+          title={openChatTitle(thread.leadChats, opened)}
+          chats={<LeadRailChats projectId={projectId} leadChats={thread.leadChats} known={thread.known} opened={opened} onOpenChat={thread.select} onLeaveChat={thread.leave} onNewChat={newChat} onSearch={search.open} />}
         />
         <SearchBar search={search} />
         {/* catch-up pages are held until the last arrives, so the feed opens once, at the bottom, never walking down */}
@@ -172,7 +167,6 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
       </div>
       <LeadRail
         projectId={projectId}
-        rail={rail}
         needs={needs.list}
         leadChats={thread.leadChats}
         runningAgents={thread.runningAgents}
@@ -725,52 +719,30 @@ function useQueueActions(socket: RelaySocket, projectId: string, sessionId: Sess
 }
 
 interface ChatHeaderProps {
-  /** The chat switcher, which names the open chat. */
-  readonly switcher: ReactNode;
-  readonly railOpen: boolean;
-  readonly onToggleRail: () => void;
-  readonly onNewChat: () => void;
-  /** Opens search in the open chat; null while no chat is open. */
-  readonly onSearch: (() => void) | null;
+  /** The open chat's title. */
+  readonly title: string;
+  /** The chats dropdown: switch chats, start a new one, search this one. */
+  readonly chats: ReactNode;
 }
 
-/** Every chat control in one bar: switch, search, start a new chat, and show or hide the Lead rail. On a desktop they sit in the app's top bar; on a phone, in a bar of their own. */
-function ChatHeader({ switcher, railOpen, onToggleRail, onNewChat, onSearch }: ChatHeaderProps) {
+/** Lead Chat's bar: the connection dot, the open chat's title (ellipsized), and the chats dropdown. On a desktop it sits in the app's top bar; on a phone, in a bar of its own. */
+function ChatHeader({ title, chats }: ChatHeaderProps) {
   const socket = useTransport();
   const connection = useStore(socket.connection, whole);
   const online = connection === 'open';
-  const connectionTone = online ? 'completed' : 'retrying';
   const connectionWord = online ? 'Connected' : 'Reconnecting';
   const controls = (
     <>
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <h1 className="flex min-w-0">{switcher}</h1>
-        <StatusBadge tone={connectionTone} dot className="hidden sm:inline-flex">
-          {connectionWord}
-        </StatusBadge>
-        <StatusDot tone={connectionTone} label={connectionWord} className="sm:hidden" />
-      </div>
-      {onSearch !== null && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label="Search this chat" onClick={onSearch}>
-              <Search />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Search this chat (Ctrl/⌘ + F)</TooltipContent>
-        </Tooltip>
-      )}
-      <Button variant="outline" size="sm" onClick={onNewChat} aria-label="New chat">
-        <Plus /> <span className="hidden sm:inline">New chat</span>
-      </Button>
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button variant="ghost" size="icon" aria-label="Lead panel" aria-pressed={railOpen} onClick={onToggleRail}>
-            <PanelRight />
-          </Button>
+          <span className="flex shrink-0 items-center">
+            <StatusDot tone={online ? 'completed' : 'retrying'} label={connectionWord} className="animate-pulse motion-reduce:animate-none" />
+          </span>
         </TooltipTrigger>
-        <TooltipContent>{railOpen ? 'Hide the Lead panel' : 'Show the Lead panel'}</TooltipContent>
+        <TooltipContent>{connectionWord}</TooltipContent>
       </Tooltip>
+      <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h1>
+      {chats}
     </>
   );
   return <HeaderSlot fallback={<header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:px-4">{controls}</header>}>{controls}</HeaderSlot>;

@@ -125,6 +125,12 @@ const textButton = (text: string) => {
   return found;
 };
 
+/** A command in the header's chats dropdown (New chat, Search this chat), opened first. */
+const dropdownAction = (label: string) => {
+  act(() => document.querySelector<HTMLButtonElement>('header [data-slot="popover-trigger"]')!.click());
+  act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="popover-content"] button')).find((each) => each.textContent?.startsWith(label))!.click());
+};
+
 const button = (label: string) => {
   const found = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   if (found === null) throw new Error(`no button labelled ${label}`);
@@ -141,7 +147,7 @@ function type(text: string) {
   return box;
 }
 
-/** A screen as wide as a desktop (or not): the rail docks beside the chat on one, and slides over a narrower one. */
+/** A screen as wide as a desktop (or not). */
 function screenWidth(wide: boolean) {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: wide, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 }
@@ -448,7 +454,7 @@ test("New chat from a chat already on a model starts on the owner's Lead default
   await screen.answer('global.settings.get', { settings: { leadDefault: { runner: 'claude', model: 'sonnet', effort: 'high' } } });
   expect(button('Model and effort').textContent).toContain('opus');
 
-  act(() => button('New chat').click());
+  dropdownAction('New chat');
   expect(button('Model and effort').textContent).toContain('sonnet');
   expect(button('Model and effort').textContent).toContain('high');
   await press(type('Hello'));
@@ -457,7 +463,7 @@ test("New chat from a chat already on a model starts on the owner's Lead default
   act(() => screen.root.unmount());
 });
 
-const rail = () => document.querySelector('aside[aria-label="Lead panel"], [role="dialog"]');
+const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
 const railSections = () => Array.from(rail()?.querySelectorAll('section') ?? []).map((section) => section.getAttribute('aria-label'));
 /** Live's groups for a chat need and a running slice: no chats, and no group left empty. */
 const RAIL_SECTIONS = ['Needs you', 'Active'];
@@ -473,32 +479,35 @@ function feedRail(screen: ReturnType<typeof renderLeadChat>) {
   screen.say({ type: 'view.patch', subId: screen.subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [composer], queued: [], recent: [] } } });
 }
 
-test('on a wide screen the Lead rail is docked open beside the chat on the bounded work rail, in the owner\'s section order, and folds with one click', async () => {
+test('the Lead rail is docked beside the chat (shown from xl up) on the bounded work rail, in the owner\'s section order, with no toggle', async () => {
   screenWidth(true);
   const screen = renderLeadChat();
   await openChat(screen);
   feedRail(screen);
-  expect(rail()?.tagName).toBe('ASIDE');
+  expect(rail()?.className).toContain('xl:flex');
   expect(railSections()).toEqual(RAIL_SECTIONS);
   expect(screen.subOf('plan')).toBeUndefined();
   expect(rail()?.querySelector('section[aria-label="Active"]')?.textContent).toContain('Composer');
-  // the chat switcher lives in the top bar, so folding the rail never hides it
-  expect(document.querySelector('header [data-slot="popover-trigger"]')).not.toBeNull();
-  act(() => button('Lead panel').click());
-  expect(rail()).toBeNull();
   act(() => screen.root.unmount());
 });
 
-test('inside the app on a desktop every chat control sits in the top bar with no second header, and a phone or a bare screen keeps its own compact header', async () => {
-  const controls = ['Search this chat', 'New chat', 'Lead panel'];
-  const inBar = (label: string) => document.querySelector(`header[class*="bg-sidebar"] [aria-label="${label}"]`) !== null;
+test('inside the app on a desktop the top bar holds a pulsing connection dot, the long ellipsized title and one chats dropdown with New chat and Search, with no second header, badge or panel toggle; a phone or a bare screen keeps its own compact header', async () => {
+  const inBar = (selector: string) => document.querySelector(`header[class*="bg-sidebar"] ${selector}`);
   // jsdom has no matchMedia, which reads as a desktop; `screenWidth(true)` would match the below-md query too
   const wide = renderLeadChat(true);
   await openChat(wide);
   expect(document.querySelectorAll('header')).toHaveLength(1);
-  expect(inBar('Connected') || inBar('Reconnecting')).toBe(true);
-  expect(document.querySelector('header [data-slot="popover-trigger"]')).not.toBeNull();
-  for (const label of controls) expect(inBar(label)).toBe(true);
+  const dot = inBar('[data-slot="status-dot"]');
+  expect(dot?.getAttribute('aria-label')).toMatch(/^(Connected|Reconnecting)$/);
+  expect(dot?.className).toContain('animate-pulse');
+  expect(dot?.className).toContain('motion-reduce:animate-none');
+  expect(dot!.compareDocumentPosition(inBar('h1')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(inBar('[data-slot="status-badge"]')).toBeNull();
+  expect(inBar('h1')?.className).toContain('min-w-0 flex-1 truncate');
+  expect(inBar('[aria-label="Lead panel"]')).toBeNull();
+  expect(inBar('[aria-label="Search this chat"]')).toBeNull();
+  expect(inBar('[aria-label="New chat"]')).toBeNull();
+  expect(document.querySelectorAll('header [data-slot="popover-trigger"]')).toHaveLength(1);
   act(() => wide.root.unmount());
   document.body.innerHTML = '';
 
@@ -506,8 +515,8 @@ test('inside the app on a desktop every chat control sits in the top bar with no
   const phone = renderLeadChat(true);
   const headers = document.querySelectorAll('header');
   expect(headers).toHaveLength(2);
-  expect(headers[0]?.querySelector('[aria-label="New chat"]')).toBeNull();
-  expect(headers[1]?.querySelector('[aria-label="New chat"]')).not.toBeNull();
+  expect(headers[0]?.querySelector('[data-slot="popover-trigger"]')).toBeNull();
+  expect(headers[1]?.querySelector('[data-slot="popover-trigger"]')).not.toBeNull();
   act(() => phone.root.unmount());
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
@@ -515,25 +524,23 @@ test('inside the app on a desktop every chat control sits in the top bar with no
   const bare = renderLeadChat();
   await openChat(bare);
   expect(document.querySelectorAll('header')).toHaveLength(1);
-  for (const label of controls) expect(document.querySelector(`header [aria-label="${label}"]`)).not.toBeNull();
+  expect(document.querySelector('header [data-slot="popover-trigger"]')).not.toBeNull();
   act(() => bare.root.unmount());
 });
 
-test('at phone width the Lead rail reads nothing until opened, then slides over, and a running slice opens in the slice slide-over', async () => {
-  screenWidth(false);
+test('the chats dropdown starts a new chat and opens search, closing itself, and Ctrl/⌘ + F still opens search', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
-  expect(rail()).toBeNull();
-  expect(screen.subOf('workRail')).toBeUndefined();
-  act(() => button('Lead panel').click());
-  feedRail(screen);
-  expect(rail()?.getAttribute('role')).toBe('dialog');
-  expect(railSections()).toEqual(RAIL_SECTIONS);
-  act(() => Array.from(rail()!.querySelectorAll('button')).find((each) => each.textContent?.startsWith('Composer'))!.click());
-  act(() => textButton('Open slice').click());
-  expect(screen.subOf('slice')).toBeDefined();
-  expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: SLICE });
-  expect(screen.subOf('plan')).toBeUndefined();
+  dropdownAction('Search this chat');
+  expect(document.querySelector('input[aria-label="Search messages"]')).not.toBeNull();
+  expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+  act(() => void document.querySelector('input[aria-label="Search messages"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(document.querySelector('input[aria-label="Search messages"]')).toBeNull();
+  act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
+  expect(document.querySelector('input[aria-label="Search messages"]')).not.toBeNull();
+  dropdownAction('New chat');
+  expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+  expect(document.querySelector('header h1')?.textContent).toBe('New chat');
   act(() => screen.root.unmount());
 });
 
@@ -607,25 +614,6 @@ test("the rail's Agents section lists Lead's working agents live from the chats 
   // a worker that fails is marked so in its row
   runningPatch(screen, 5, [worker('failed', 61_000)]);
   expect(runningRow('Fix the parser').textContent).toContain('failed');
-  act(() => screen.root.unmount());
-});
-
-test("at phone width an Agents row closes the rail's slide-over and opens the agent's transcript in its place", async () => {
-  screenWidth(false);
-  const screen = renderLeadChat();
-  await openChat(screen);
-  runningPatch(screen, 2, [sideChat]);
-  act(() => button('Lead panel').click());
-  openAgent('Where should caching live');
-  expect(runningSection()).toBeFalsy();
-  expect(shown()).toContain('Architect');
-  expect(inTranscript('textarea')).toEqual([]);
-  expect(inTranscript('[aria-label="Running"]')).toHaveLength(1);
-
-  // the side chat ends and drops off the view: its open transcript stops showing it running
-  runningPatch(screen, 3);
-  expect(inTranscript('[aria-label="Running"]')).toEqual([]);
-  expect(shown()).toContain('done');
   act(() => screen.root.unmount());
 });
 
@@ -796,7 +784,7 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
 
   // New chat saves the unsent draft at once and starts empty; back on the chat, only this visit's read puts it back
   type('unsent');
-  act(() => button('New chat').click());
+  dropdownAction('New chat');
   expect(calls('chat.update').at(-1)).toEqual({ set: 'draft', sessionId: CHAT, text: 'unsent' });
   expect(box().value).toBe('');
   openChats();
@@ -957,7 +945,7 @@ test('Retry re-runs the latest reply and Edit sends the latest message edited; t
   streamChunk(screen, 4, [inTurn(2, item(3, 'assistant_message', 'Planned again.'))], [turnMeta(1, 'retried'), turnMeta(2, null, 1)]);
   expect(feedText()).toContain('Planned.');
   expect(feedText()).toContain('Planned again.');
-  const retried = Array.from(document.querySelectorAll('.opacity-75'));
+  const retried = Array.from(document.querySelectorAll('[role="list"] .opacity-75'));
   expect(retried.map((each) => each.textContent)).toEqual([expect.stringContaining('RetriedPlanned.')]);
   expect(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.trim() === 'Retry')).toHaveLength(1);
 

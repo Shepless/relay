@@ -57,7 +57,7 @@ export function Cue({ dot, children }: { readonly dot: ReactNode; readonly child
 }
 
 /** One way on from an unfolded row: a callback, or a link to another screen. */
-export type RailLink = { readonly label: string; readonly onClick: () => void } | { readonly label: string; readonly href: string; readonly onClick?: () => void };
+export type RailLink = { readonly label: string; readonly onClick: () => void } | { readonly label: string; readonly href: string };
 
 /** Quiet primary links (`Open slice`, `View transcript`, `Review`, `Open Work`); `button` renders them as outline buttons for a lone call to action. */
 export function RailLinks({ links, button = false }: { readonly links: readonly RailLink[]; readonly button?: boolean }) {
@@ -67,7 +67,7 @@ export function RailLinks({ links, button = false }: { readonly links: readonly 
       {links.map((link) =>
         'href' in link ? (
           <Button key={link.label} asChild {...look}>
-            <a href={link.href} onClick={link.onClick}>
+            <a href={link.href}>
               {link.label}
             </a>
           </Button>

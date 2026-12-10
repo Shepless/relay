@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
-import { cleanChatTitle, LeadRailChats } from './LeadRailChats';
+import { cleanChatTitle, LeadRailChats, openChatTitle } from './LeadRailChats';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,6 +28,7 @@ function renderBar(props: Partial<Parameters<typeof LeadRailChats>[0]> = {}) {
   });
   act(() => events?.opened());
   const opened: SessionId[] = [];
+  const calls: string[] = [];
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
   act(() =>
@@ -40,12 +41,14 @@ function renderBar(props: Partial<Parameters<typeof LeadRailChats>[0]> = {}) {
           opened={A}
           onOpenChat={(id) => void opened.push(id)}
           onLeaveChat={() => undefined}
+          onNewChat={() => void calls.push('new')}
+          onSearch={() => void calls.push('search')}
           {...props}
         />
       </TransportProvider>,
     ),
   );
-  return { opened };
+  return { opened, calls };
 }
 
 const trigger = () => document.querySelector<HTMLButtonElement>('[data-slot="popover-trigger"]')!;
@@ -58,10 +61,16 @@ test('cleanChatTitle drops inline Markdown syntax and keeps the words', () => {
   expect(cleanChatTitle('plain title')).toBe('plain title');
 });
 
-test('the switcher says the open chat (Markdown stripped), its count from sm up and an unread dot, and opens the chats downward; picking one opens it and closes the popover', () => {
+test('openChatTitle names the open chat (Markdown stripped), New chat before one is open, else Lead', () => {
+  const chats = [chat(A, 'I just added **relay** (`/home/relay`)'), chat(B, '# Plan the release')];
+  expect(openChatTitle(chats, A)).toBe('I just added relay (/home/relay)');
+  expect(openChatTitle(chats, null)).toBe('New chat');
+  expect(openChatTitle(chats, '99999999-0000-4000-8000-000000000000' as SessionId)).toBe('Lead');
+});
+
+test('the dropdown says how many chats there are and a dot while another is unread, and opens the chats downward; picking one opens it and closes the popover', () => {
   const { opened } = renderBar();
-  expect(trigger().textContent).toBe('I just added relay (/home/relay)· 2 chats');
-  expect(trigger().querySelector('.sm\\:inline')?.textContent).toBe('· 2 chats');
+  expect(trigger().textContent).toBe('2 chats');
   expect(trigger().querySelector('[aria-label="Other chats unread"]')).not.toBeNull();
   expect(popover()).toBeNull();
 
@@ -73,7 +82,20 @@ test('the switcher says the open chat (Markdown stripped), its count from sm up 
   expect(popover()).toBeNull();
 });
 
-test('before a chat is open the switcher reads New chat', () => {
-  renderBar({ opened: null, leadChats: [chat(A, 'Only one')] });
-  expect(trigger().textContent).toBe('New chat· 1 chat');
+test('New chat and Search this chat sit above the chats and each closes the popover', () => {
+  const { calls } = renderBar();
+  const action = (label: string) => Array.from(popover()!.querySelectorAll('button')).find((each) => each.textContent?.startsWith(label))!;
+  act(() => trigger().click());
+  act(() => action('New chat').click());
+  expect(popover()).toBeNull();
+  act(() => trigger().click());
+  act(() => action('Search this chat').click());
+  expect(popover()).toBeNull();
+  expect(calls).toEqual(['new', 'search']);
+});
+
+test('Search this chat is left out while no chat is open', () => {
+  renderBar({ opened: null, onSearch: null });
+  act(() => trigger().click());
+  expect(Array.from(popover()!.querySelectorAll('button')).map((each) => each.textContent)).not.toContain('Search this chat');
 });

@@ -2,7 +2,7 @@
 import type { RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { LeadRail } from './LeadRail';
@@ -53,8 +53,8 @@ afterEach(() => {
 type Fed = { readonly work: object; readonly releases: readonly object[]; readonly needs: RpcOutput<'chat.inbox'>['needs']; readonly agents: readonly RunningAgent[] };
 const BUSY: Fed = { work: WORK, releases: RELEASES, needs: [{ id: 'n1', sessionId: null, sliceId: sliceId(3), title: 'Approve the gate', at: 0 }], agents: [AGENT] };
 
-/** The rail on a fake wire, docked (`wide`) or slid open over a phone, with the work rail and releases views sent. */
-function renderRail(wide: boolean, fed: Fed = BUSY) {
+/** The docked rail on a fake wire, with the work rail and releases views sent. */
+function renderRail(fed: Fed = BUSY) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -64,13 +64,12 @@ function renderRail(wide: boolean, fed: Fed = BUSY) {
   act(() => events?.opened());
   const opened: SliceId[] = [];
   const agents: string[] = [];
-  const setSheet = vi.fn();
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
   act(() => root.render(
     <TransportProvider socket={socket}>
       <LeadRail
-        projectId="p1" rail={{ wide, open: true, toggle: () => undefined, setSheet }} needs={fed.needs} leadChats={[]} runningAgents={fed.agents}
+        projectId="p1" needs={fed.needs} leadChats={[]} runningAgents={fed.agents}
         onOpenChat={() => undefined} onOpenAgent={(agent) => void agents.push(agent.title)} onOpenSlice={(id) => void opened.push(id)}
       />
     </TransportProvider>,
@@ -81,10 +80,10 @@ function renderRail(wide: boolean, fed: Fed = BUSY) {
   };
   patch('workRail', fed.work);
   patch('releases', { releases: fed.releases });
-  return { sent, opened, agents, setSheet };
+  return { sent, opened, agents };
 }
 
-const rail = () => document.querySelector('aside[aria-label="Lead panel"], [role="dialog"]');
+const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
 const section = (title: string) => rail()?.querySelector(`section[aria-label="${title}"]`);
 const labels = () => Array.from(rail()?.querySelectorAll('section') ?? []).map((each) => each.getAttribute('aria-label'));
 const rows = (title: string) => Array.from(section(title)?.querySelectorAll('li > button, li > [data-slot="collapsible"] > button') ?? []);
@@ -93,9 +92,10 @@ const tabs = () => Array.from(rail()?.querySelectorAll('[role="tab"]') ?? []) as
 const link = (label: string) => Array.from(rail()?.querySelectorAll<HTMLElement>('[data-slot="button"]') ?? []).find((each) => each.textContent === label)!;
 
 test('the docked rail is all work: Live holds Needs you (amber rule), Active slices and agents and Queued; no chats, no Held', () => {
-  const { sent } = renderRail(true);
+  const { sent } = renderRail();
   expect(sent.filter((message) => message.type === 'view.sub').map((message) => message.view?.name)).toEqual(['workRail', 'releases']);
   expect(rail()?.className).toContain('w-78');
+  expect(rail()?.className).toContain('xl:flex');
   expect(tabs().map((tab) => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([['Live8', 'true'], ['Recent5', 'false']]);
   expect(labels()).toEqual(['Needs you', 'Active', 'Queued']);
 
@@ -115,7 +115,7 @@ test('the docked rail is all work: Live holds Needs you (amber rule), Active sli
 });
 
 test('a Needs you or Active row unfolds in place to its full title, facts and links, and folds again', () => {
-  const { opened, agents } = renderRail(true);
+  const { opened, agents } = renderRail();
   const composer = () => rows('Active')[0] as HTMLButtonElement;
   expect(composer().getAttribute('aria-expanded')).toBe('false');
   expect(composer().querySelector('span.truncate')?.className).toContain('group-data-[state=open]:whitespace-normal');
@@ -138,7 +138,7 @@ test('a Needs you or Active row unfolds in place to its full title, facts and li
 });
 
 test('Recent lists the finished slices with a calm dot and age (no status pills) and the shipped releases, which unfold', () => {
-  const { opened } = renderRail(true);
+  const { opened } = renderRail();
   act(() => tabs()[1]!.click());
   expect(tabs()[1]?.getAttribute('aria-selected')).toBe('true');
   expect(labels()).toEqual(['Recent']);
@@ -152,7 +152,7 @@ test('Recent lists the finished slices with a calm dot and age (no status pills)
 });
 
 test('with nothing live the rail says one calm "All quiet" with a way to Work, never a run of empty sections', () => {
-  renderRail(true, { work: { active: [], queued: [], recent: [] }, releases: [], needs: [], agents: [] });
+  renderRail({ work: { active: [], queued: [], recent: [] }, releases: [], needs: [], agents: [] });
   expect(labels()).toEqual([]);
   expect(rail()?.querySelector('[role="tabpanel"]')?.textContent).toBe('All quietOpen Work');
   const cta = link('Open Work');
@@ -161,16 +161,4 @@ test('with nothing live the rail says one calm "All quiet" with a way to Work, n
   expect(cta.className).toContain('border-input');
   expect(cta.className).toMatch(/(^| )h-8( |$)/);
   expect(cta.className).not.toContain('underline-offset-4');
-});
-
-test('at phone width the rail is a slide-over of 44 px touch rows that closes as a slice opens', () => {
-  const { opened, setSheet } = renderRail(false);
-  expect(rail()?.getAttribute('role')).toBe('dialog');
-  expect(rail()?.className).toContain('w-[85vw]');
-  const row = rows('Queued')[0] as HTMLButtonElement;
-  expect(row.className).toMatch(/(^| )min-h-11( |$)/);
-  expect(row.className).toContain('min-w-0');
-  act(() => row.click());
-  expect(opened).toEqual([sliceId(7)]);
-  expect(setSheet).toHaveBeenCalledWith(false);
 });

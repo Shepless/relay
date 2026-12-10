@@ -1,5 +1,5 @@
 import type { RpcOutput, SessionId } from '@relay-v3/contract';
-import { Archive, ArchiveRestore, ChevronDown, Ellipsis, MessagesSquare, Pencil, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, ChevronDown, Ellipsis, MessagesSquare, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
@@ -104,6 +104,9 @@ interface LeadRailChatsProps {
   readonly onOpenChat: (sessionId: SessionId) => void;
   /** A chat was archived or deleted: if it is the open one, the screen falls back to the primary Lead chat. */
   readonly onLeaveChat: (sessionId: SessionId) => void;
+  readonly onNewChat: () => void;
+  /** Opens search in the open chat; null while no chat is open. */
+  readonly onSearch: (() => void) | null;
 }
 
 /** What the chosen shelf shows: its chats, its empty-state line, and any error to announce above the list. */
@@ -121,11 +124,12 @@ function shelfState(
 }
 
 /**
- * The chat switcher in Lead Chat's top bar: the open chat's title and how many chats there are, opening downward a
- * popover to switch chats, Active or Archived, each with a `⋯` menu to rename, archive or restore, or delete it. Undo
- * for an archive or restore is offered in the popover while it stays open; closing it lets the change stand.
+ * Lead Chat's one chats dropdown, on the right of its top bar: how many chats there are, opening downward a popover with
+ * New chat and Search this chat, then the chats to switch to, Active or Archived, each with a `⋯` menu to rename, archive
+ * or restore, or delete it. Undo for an archive or restore is offered in the popover while it stays open; closing it
+ * lets the change stand.
  */
-export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat, onLeaveChat }: LeadRailChatsProps) {
+export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat, onLeaveChat, onNewChat, onSearch }: LeadRailChatsProps) {
   const socket = useTransport();
   const archived = useArchivedChats(socket, projectId, leadChats, known);
   const [shelf, setShelf] = useState<Shelf>('active');
@@ -138,6 +142,11 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
   const show = (next: boolean) => {
     setOpen(next);
     if (!next) setUndo(null);
+  };
+
+  const leave = (action: () => void) => {
+    show(false);
+    action();
   };
 
   const rename = (chat: ChatSummary, title: string) => {
@@ -162,22 +171,31 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
   };
 
   const { shown, empty, alert } = shelfState(shelf, leadChats, archived, error);
-  const current = [...leadChats, ...(archived.chats ?? [])].find((chat) => chat.sessionId === opened);
   const total = leadChats.length;
   const unreadElsewhere = leadChats.some((chat) => chat.unread === true && chat.sessionId !== opened);
   return (
     <>
       <Popover open={open} onOpenChange={show}>
         <PopoverTrigger asChild>
-          <ChatsTrigger label={barLabel(current, opened)} count={known ? total : null} unread={unreadElsewhere} />
+          <ChatsTrigger count={known ? total : null} unread={unreadElsewhere} />
         </PopoverTrigger>
         {/* Esc while renaming only leaves the rename (its box handles it), not the whole popover */}
         <PopoverContent
           side="bottom"
-          align="start"
+          align="end"
           onEscapeKeyDown={(event) => renaming !== null && event.preventDefault()}
           className="flex max-h-[70vh] w-[min(18rem,calc(100vw-1.5rem))] flex-col gap-1 p-1 text-sm"
         >
+          <div className="flex flex-col gap-0.5">
+            <MenuAction icon={<Plus />} onSelect={() => leave(onNewChat)}>
+              New chat
+            </MenuAction>
+            {onSearch !== null && (
+              <MenuAction icon={<Search />} hint="Ctrl/⌘ F" onSelect={() => leave(onSearch)}>
+                Search this chat
+              </MenuAction>
+            )}
+          </div>
           <div className="flex flex-col gap-1 px-1 pb-1">
             {undo !== null && <UndoToast key={undo.seq} text={undo.text} onUndo={() => file(undo.chat, undo.archived, false)} onExpire={expireUndo} className="shadow-none" />}
             <ButtonGroup
@@ -251,21 +269,30 @@ export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat,
   );
 }
 
-/** What the top bar calls the open chat: its title, `New chat` before one is open, else `Lead` (an archived chat not yet read). */
-const barLabel = (current: ChatSummary | undefined, opened: SessionId | null): string =>
-  current !== undefined ? titleOf(current) : opened === null ? 'New chat' : 'Lead';
+/** What the top bar calls the open chat: its title, `New chat` before one is open, else `Lead` (an archived chat is not in the active list). */
+export const openChatTitle = (leadChats: readonly ChatSummary[], opened: SessionId | null): string => {
+  const current = leadChats.find((chat) => chat.sessionId === opened);
+  return current !== undefined ? titleOf(current) : opened === null ? 'New chat' : 'Lead';
+};
 
-/**
- * The switcher's one line: the open chat's title, how many chats there are (none until the list arrives, and only from
- * `sm` up so a phone keeps the title), a dot while another is unread.
- */
-function ChatsTrigger({ label, count, unread, ...props }: ComponentProps<typeof Button> & { readonly label: string; readonly count: number | null; readonly unread: boolean }) {
+/** The dropdown's one button: how many chats there are (just "Chats" until the list arrives), a dot while another is unread. */
+function ChatsTrigger({ count, unread, ...props }: ComponentProps<typeof Button> & { readonly count: number | null; readonly unread: boolean }) {
   return (
-    <Button variant="ghost" className="-ml-2 h-9 max-w-full min-w-0 justify-start gap-1.5 px-2" {...props}>
-      <span className="min-w-0 truncate text-sm font-semibold">{label}</span>
-      {count !== null && <span className="hidden shrink-0 text-xs font-normal text-muted-foreground sm:inline">· {count} {count === 1 ? 'chat' : 'chats'}</span>}
+    <Button variant="outline" size="sm" className="shrink-0 gap-1.5" {...props}>
+      {count === null ? 'Chats' : `${count} ${count === 1 ? 'chat' : 'chats'}`}
       {unread && <span aria-label="Other chats unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
       <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+    </Button>
+  );
+}
+
+/** A command at the top of the dropdown: 40 px tall for a finger, 32 px on a wide screen (xl), like the chat rows below. */
+function MenuAction({ icon, hint, onSelect, children }: { readonly icon: ReactNode; readonly hint?: string; readonly onSelect: () => void; readonly children: ReactNode }) {
+  return (
+    <Button variant="ghost" className="min-h-10 w-full justify-start gap-2 px-2 font-normal xl:min-h-8" onClick={onSelect}>
+      {icon}
+      <span className="min-w-0 flex-1 truncate text-left">{children}</span>
+      {hint !== undefined && <span className="shrink-0 text-xs text-muted-foreground">{hint}</span>}
     </Button>
   );
 }
