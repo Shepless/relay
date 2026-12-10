@@ -237,7 +237,7 @@ function StateActions({ status, actions }: { readonly status: SliceStatus; reado
         </DropdownMenu>
       )}
       <ConfirmModal
-        open={confirming}
+        open={confirming && deletable}
         title="Delete slice"
         message="Delete this planned slice and its plan? It has never run, and this cannot be undone."
         action="Delete slice"

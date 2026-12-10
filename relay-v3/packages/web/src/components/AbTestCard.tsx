@@ -68,7 +68,8 @@ function controlTotals({ summary, trials }: AbTestRun): Totals {
   if (arms.length === 0) {
     return { passed: summary.controlPassed, of: summary.completedTrials, avgMs: summary.controlAvgMs, avgRepairs: summary.controlAvgRepairs, avgFindings: summary.controlAvgFindings, costUsd: summary.controlTotalCostUsd, costSource: summary.controlCostSource };
   }
-  const sources = new Set(arms.map((arm) => arm.costSource));
+  // Arms with no cost source carry no cost, so only the known sources decide whether the total is mixed.
+  const sources = new Set(arms.flatMap((arm) => (arm.costSource === null ? [] : [arm.costSource])));
   return {
     passed: arms.filter((arm) => arm.passed).length,
     of: arms.length,
@@ -76,7 +77,7 @@ function controlTotals({ summary, trials }: AbTestRun): Totals {
     avgRepairs: orNull(arms.map((arm) => arm.repairCount)),
     avgFindings: orNull(arms.map((arm) => arm.findingsCount)),
     costUsd: arms.reduce((sum, arm) => sum + arm.costUsd, 0),
-    costSource: sources.size === 1 ? ([...sources][0] ?? null) : 'mixed',
+    costSource: sources.size === 0 ? null : sources.size === 1 ? ([...sources][0] ?? null) : 'mixed',
   };
 }
 

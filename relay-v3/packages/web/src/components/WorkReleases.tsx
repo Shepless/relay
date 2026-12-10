@@ -56,7 +56,10 @@ function useSlicesByRelease(projectId: string): ((release: Release) => readonly 
     if (plan === null) return null;
     const byRelease = new Map<string, PlanSlice[]>();
     for (const slice of plan.milestones.flatMap((milestone) => milestone.slices)) {
-      if (slice.releaseId !== null) byRelease.set(slice.releaseId, [...(byRelease.get(slice.releaseId) ?? []), slice]);
+      if (slice.releaseId === null) continue;
+      const shipped = byRelease.get(slice.releaseId);
+      if (shipped === undefined) byRelease.set(slice.releaseId, [slice]);
+      else shipped.push(slice);
     }
     return { byRelease, byMilestone: new Map(plan.milestones.map((milestone) => [milestone.milestoneId, milestone.slices])) };
   }, [plan]);
