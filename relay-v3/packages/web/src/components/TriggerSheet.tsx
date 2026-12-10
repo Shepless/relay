@@ -1,5 +1,6 @@
 import { isValidCron, parseCron, TRIGGER_EVENT_KINDS, type RpcInput, type RpcOutput, type TriggerEventKind } from '@relay-v3/contract';
 import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useLastReady, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { Input } from '../ui/input';
@@ -11,6 +12,8 @@ import { CADENCES, cronToVisual, describeCron, nextCronRuns, visualToCron, WEEKD
 
 export type Trigger = RpcOutput<'triggers.list'>['triggers'][number];
 export type TriggerSave = RpcInput<'triggers.save'>;
+/** What a new trigger's sheet starts from instead of blanks (a starter example); nothing is saved until the owner says so. */
+export type TriggerPrefill = Pick<Trigger, 'name' | 'eventKind' | 'cron' | 'workflowSlug' | 'objective' | 'cooldownMs'>;
 
 export const EVENT_LABEL: Readonly<Record<TriggerEventKind, string>> = {
   baseline_failed: 'The baseline check fails',
@@ -44,7 +47,14 @@ interface Workflows {
   readonly title: string;
 }
 
+/** The thinking workflows in effect for the project: the only ones a trigger may start. */
+export function useThinkingWorkflows(projectId: string): readonly Workflows[] {
+  const rows = useLastReady(useView({ name: 'projectWorkflows', projectId }))?.workflows;
+  return useMemo(() => rows?.flatMap(({ workflow }) => (workflow.kind === 'thinking' ? [{ slug: workflow.slug, title: workflow.title }] : [])) ?? [], [rows]);
+}
+
 interface Values {
+  readonly name: string;
   readonly fires: Fires;
   readonly eventKind: TriggerEventKind;
   readonly schedule: VisualSchedule;
@@ -53,18 +63,19 @@ interface Values {
   readonly cooldown: string;
 }
 
-/** A trigger's values as the sheet starts from them: the saved ones, or a new trigger's blanks. */
-function startingValues(editing: Trigger | null, workflows: readonly Workflows[]): Values {
-  if (editing === null) return { fires: 'event', eventKind: TRIGGER_EVENT_KINDS[0], schedule: cronToVisual(DEFAULT_CRON), workflowSlug: workflows[0]?.slug ?? '', objective: '', cooldown: '0' };
+/** A trigger's values as the sheet starts from them: the saved ones, a starter's, or a new trigger's blanks. */
+function startingValues(from: TriggerPrefill | null, workflows: readonly Workflows[]): Values {
+  if (from === null) return { name: '', fires: 'event', eventKind: TRIGGER_EVENT_KINDS[0], schedule: cronToVisual(DEFAULT_CRON), workflowSlug: workflows[0]?.slug ?? '', objective: '', cooldown: '0' };
   return {
-    fires: editing.cron === null ? 'event' : 'cron', eventKind: editing.eventKind ?? TRIGGER_EVENT_KINDS[0], schedule: cronToVisual(editing.cron ?? DEFAULT_CRON),
-    workflowSlug: editing.workflowSlug, objective: editing.objective, cooldown: String(editing.cooldownMs),
+    name: from.name, fires: from.cron === null ? 'event' : 'cron', eventKind: from.eventKind ?? TRIGGER_EVENT_KINDS[0], schedule: cronToVisual(from.cron ?? DEFAULT_CRON),
+    workflowSlug: from.workflowSlug, objective: from.objective, cooldown: String(from.cooldownMs),
   };
 }
 
-/** The owner's edit of one trigger, from the trigger's saved values (or a blank one). */
-function useTriggerForm(editing: Trigger | null, workflows: readonly Workflows[]) {
-  const [start] = useState(() => startingValues(editing, workflows));
+/** The owner's edit of one trigger, from the trigger's saved values (or a starter's, or a blank one). */
+function useTriggerForm(editing: Trigger | null, prefill: TriggerPrefill | null, workflows: readonly Workflows[]) {
+  const [start] = useState(() => startingValues(editing ?? prefill, workflows));
+  const [name, setName] = useState(start.name);
   const [fires, setFires] = useState<Fires>(start.fires);
   const [eventKind, setEventKind] = useState<TriggerEventKind>(start.eventKind);
   const [schedule, setSchedule] = useState(start.schedule);
@@ -76,10 +87,10 @@ function useTriggerForm(editing: Trigger | null, workflows: readonly Workflows[]
   const [cooldown, setCooldown] = useState(start.cooldown);
   const valid = workflowSlug !== '' && objective.trim() !== '' && (fires === 'event' || isValidCron(cron));
   const toSave = (): TriggerSave => {
-    const common = { ...(editing === null ? {} : { triggerId: editing.triggerId }), workflowSlug, objective: objective.trim(), cooldownMs: Number(cooldown) };
+    const common = { ...(editing === null ? {} : { triggerId: editing.triggerId }), name: name.trim(), workflowSlug, objective: objective.trim(), cooldownMs: Number(cooldown) };
     return fires === 'event' ? { on: 'event', eventKind, ...common } : { on: 'cron', cron, ...common };
   };
-  return { fires, setFires, eventKind, setEventKind, schedule, setSchedule, workflowSlug, setWorkflowSlug, objective, setObjective, cooldown, setCooldown, valid, toSave };
+  return { name, setName, fires, setFires, eventKind, setEventKind, schedule, setSchedule, workflowSlug, setWorkflowSlug, objective, setObjective, cooldown, setCooldown, valid, toSave };
 }
 
 const wholeNumber = (text: string): number | null => (/^\d{1,3}$/.test(text) ? Number(text) : null);
@@ -209,6 +220,8 @@ function CooldownField({ value, onChange }: { readonly value: string; readonly o
 interface TriggerSheetProps {
   /** The trigger being changed; null adds one. */
   readonly editing: Trigger | null;
+  /** What a new trigger starts from (a starter example); ignored when editing. */
+  readonly prefill?: TriggerPrefill | null;
   /** The thinking workflows a trigger may start. */
   readonly workflows: readonly Workflows[];
   readonly busy: boolean;
@@ -218,9 +231,9 @@ interface TriggerSheetProps {
 }
 
 /** Add or change one trigger. Mounted per edit, so each opening starts from the trigger's saved values. */
-export function TriggerSheet({ editing, workflows, busy, error, onSave, onClose }: TriggerSheetProps) {
+export function TriggerSheet({ editing, prefill = null, workflows, busy, error, onSave, onClose }: TriggerSheetProps) {
   const ids = useId();
-  const form = useTriggerForm(editing, workflows);
+  const form = useTriggerForm(editing, prefill, workflows);
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()}>
       <SheetContent className="min-w-0 overflow-y-auto">
@@ -229,6 +242,9 @@ export function TriggerSheet({ editing, workflows, busy, error, onSave, onClose 
           <SheetDescription>Starts a thinking workflow by itself.</SheetDescription>
         </SheetHeader>
         <div className="flex min-w-0 flex-1 flex-col gap-4 px-4">
+          <Field label="Name" htmlFor={`${ids}-name`} hint="Optional — defaults to the workflow's title">
+            <Input id={`${ids}-name`} maxLength={120} placeholder="Weekly architecture audit" value={form.name} onChange={(event) => form.setName(event.currentTarget.value)} />
+          </Field>
           <ButtonGroup label="Fires" options={FIRES} value={form.fires} onChange={form.setFires} fill />
           {form.fires === 'event' ? <EventField id={`${ids}-event`} value={form.eventKind} onChange={form.setEventKind} /> : <CronField id={`${ids}-cron`} schedule={form.schedule} onChange={form.setSchedule} />}
           <WorkflowField id={`${ids}-workflow`} value={form.workflowSlug} workflows={workflows} onChange={form.setWorkflowSlug} />

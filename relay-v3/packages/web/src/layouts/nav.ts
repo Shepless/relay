@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { BookOpen, Bot, Gauge, KeyRound, MessagesSquare, MonitorPlay, Settings, SlidersHorizontal, SquareKanban, Workflow, type LucideIcon } from 'lucide-react';
+import { BookOpen, Bot, Gauge, KeyRound, MessagesSquare, MonitorPlay, Settings, SlidersHorizontal, SquareKanban, Workflow, Zap, type LucideIcon } from 'lucide-react';
 import { useMemo, useSyncExternalStore } from 'react';
 
 interface NavItem {
@@ -14,6 +14,7 @@ export const PROJECT_NAV = [
   { id: 'work', label: 'Work', icon: SquareKanban },
   { id: 'preview', label: 'Preview', icon: MonitorPlay },
   { id: 'knowledge', label: 'Knowledge', icon: BookOpen },
+  { id: 'triggers', label: 'Triggers', icon: Zap },
   { id: 'efficiency', label: 'Efficiency', icon: Gauge },
   { id: 'project-settings', label: 'Project settings', icon: Settings },
 ] as const satisfies readonly NavItem[];

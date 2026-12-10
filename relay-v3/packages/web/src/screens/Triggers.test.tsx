@@ -1,0 +1,219 @@
+// @vitest-environment jsdom
+import { DEFAULT_WORKFLOW_TEMPLATES } from '@relay-v3/contract';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { TransportProvider } from '../transport/react';
+import { RelaySocket } from '../transport/ws';
+import { TooltipProvider } from '../ui/tooltip';
+import { Triggers } from './Triggers';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+Element.prototype.scrollIntoView = () => undefined;
+
+type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly projectId?: string; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
+
+const roots: Root[] = [];
+
+/** `Triggers` for project `p1` on a fake wire: `calls` reads a call's inputs, `answer` settles its latest call, `show` pushes a view, `end` ends one. */
+function render() {
+  const sent: Sent[] = [];
+  let events: { opened(): void; message(text: string): void } | undefined;
+  const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
+    frames: { request: () => 1, cancel: () => undefined },
+    timer: () => () => undefined,
+  });
+  act(() => events?.opened());
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  roots.push(root);
+  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><Triggers projectId="p1" /></TooltipProvider></TransportProvider>));
+  const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
+  let rev = 0;
+  const named = (name: string) => sent.filter((message) => message.call?.name === name);
+  const subOf = (name: string) => sent.findLast((message) => message.type === 'view.sub' && message.view?.name === name)?.subId;
+  return {
+    subs: (name: string) => sent.filter((message) => message.type === 'view.sub' && message.view?.name === name).length,
+    calls: (name: string) => named(name).map((message) => ({ input: message.call?.input, projectId: message.projectId })),
+    answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
+    show: (name: string, value: object) => say({ type: 'view.patch', subId: subOf(name), rev: (rev += 1), view: { name, value } }),
+    end: (name: string) => say({ type: 'sub.error', subId: subOf(name), error: { code: 'failed', message: 'The project engine stopped' } }),
+  };
+}
+
+const EVENT_ID = '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
+const CRON_ID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+const RUN = '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
+const OLD_RUN = '2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a';
+const NEXT_RUN = '3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b';
+const SESSION = '4f5a6b7c-8d9e-4f0a-9b2c-3d4e5f6a7b8c';
+const NOW = Date.parse('2026-12-10T01:00:00Z');
+
+const trigger = (triggerId: string, more: object) => ({
+  triggerId, name: '', workflowSlug: 'research', objective: 'Why did it fail?', eventKind: null, cron: null, enabled: true, cooldownMs: 0, lastFiredAt: null, lastRunId: null,
+  lastRunStatus: null, nextFireAt: null, lastReadAt: null, unread: false, createdAt: 1, updatedAt: 1, ...more,
+});
+const EVENT = trigger(EVENT_ID, { eventKind: 'baseline_failed', cooldownMs: 900_000, lastFiredAt: NOW - 60_000, lastRunId: RUN, lastRunStatus: 'running', unread: true });
+const CRON = trigger(CRON_ID, { name: 'Weekly review', workflowSlug: 'architecture', objective: 'Review the week', cron: '0 9 * * 1', lastRunStatus: 'completed', nextFireAt: Date.parse('2026-12-14T09:00:00Z') });
+const workflow = (slug: keyof typeof DEFAULT_WORKFLOW_TEMPLATES) => ({ workflow: { id: `w-${slug}`, ...DEFAULT_WORKFLOW_TEMPLATES[slug] }, scope: 'global', overridden: false });
+const WORKFLOWS = { workflows: [workflow('feature'), workflow('research'), workflow('architecture')] };
+
+const step = (more: object) => ({ name: 'research', type: 'agent', status: 'running', sessionId: SESSION, artifacts: [], summary: null, startedAt: NOW - 60_000, endedAt: null, ...more });
+const run = (runId: string, more: object) => ({
+  runId, state: 'completed', createdAt: NOW - 60_000, endedAt: null, durationMs: null, costUsd: 0.25, costSource: 'reported', unread: false, steps: [],
+  error: null, reportPath: null, reportMarkdown: null, reportTruncated: false, ...more,
+});
+const RUNNING = run(RUN, {
+  state: 'running', unread: true, reportPath: 'reports/triage.md', reportMarkdown: '# Findings\n\nThe **culprit** is a91c3e2.',
+  steps: [step({ artifacts: [{ type: 'design', title: 'Fix sketch', path: 'designs/fix.html' }] })],
+});
+const FAILED = run(OLD_RUN, { state: 'failed', createdAt: NOW - 86_400_000, endedAt: NOW - 86_000_000, durationMs: 400_000, costSource: 'estimated', error: 'Runner hit its usage window' });
+
+const button = (text: string, scope: ParentNode = document) => {
+  const found = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text || each.getAttribute('aria-label') === text);
+  if (found === undefined) throw new Error(`no button ${text}`);
+  return found;
+};
+const click = (text: string, scope?: ParentNode) => act(() => button(text, scope).click());
+/** Opens a list row (its first button; the second is its Enable switch). */
+const pick = (row: HTMLElement | undefined) => act(() => row?.querySelector('button')?.click());
+const rows = () => Array.from(document.querySelectorAll<HTMLElement>('ul[aria-label="Triggers"] > li'));
+const pane = () => document.querySelector<HTMLElement>('section');
+const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const field = (label: string) => document.getElementById(Array.from(document.querySelectorAll('label')).find((each) => each.textContent === label)?.htmlFor ?? '') as HTMLInputElement;
+const phone = (matches: boolean) => {
+  window.matchMedia = ((query: string) => ({ matches, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+  phone(false);
+  // FileCard reads each kept file's type and size by HEAD
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: true, status: 200, headers: new Headers({ 'content-type': 'text/markdown', 'content-length': '120' }) })));
+});
+afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  delete (window as Partial<Window>).matchMedia;
+});
+
+test('desktop lists each trigger beside the first one picked, and its Enable, Edit and Delete act on it; no hardcoded colours', async () => {
+  const screen = render();
+  expect(document.querySelector('[aria-label="Loading triggers"]')).not.toBeNull();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1 });
+
+  const [event, cron] = rows() as [HTMLElement, HTMLElement];
+  const attr = (row: HTMLElement, selector: string, name: string) => row.querySelector(selector)?.getAttribute(name);
+  expect(attr(event, '[data-slot="work-type-icon"]', 'aria-label')).toBe('Research');
+  expect([event, cron].map((row) => attr(row, '[data-slot="status-dot"]', 'data-tone'))).toEqual(['building', 'completed']);
+  expect([event, cron].map((row) => row.querySelector('[aria-label="Unread"]') !== null)).toEqual([true, false]);
+  expect(event.textContent).toContain('The baseline check fails');
+  // a named trigger shows its name, then its workflow beneath
+  expect(cron.textContent).toContain('Every Mon at 09:00 UTC');
+  expect(cron.textContent).toContain('Architecture');
+  // the first trigger is picked
+  expect(event.querySelector('[aria-current="true"]')).not.toBeNull();
+  expect(pane()?.getAttribute('aria-label')).toBe('Research');
+
+  click('Enable Weekly review', cron);
+  expect(screen.calls('triggers.toggle')).toEqual([{ input: { triggerId: CRON_ID, enabled: false }, projectId: 'p1' }]);
+
+  await pick(cron);
+  expect(pane()?.getAttribute('aria-label')).toBe('Weekly review');
+  expect(pane()?.textContent).toContain('Next 2026-12-14 09:00 UTC');
+  click('Edit', pane() as HTMLElement);
+  expect(sheet()?.textContent).toContain('Edit trigger');
+  expect(field('Name').value).toBe('Weekly review');
+  click('Cancel', sheet() as HTMLElement);
+
+  click('Delete', pane() as HTMLElement);
+  click('Confirm delete', pane() as HTMLElement);
+  expect(screen.calls('triggers.remove')).toEqual([{ input: { triggerId: CRON_ID }, projectId: 'p1' }]);
+  // once the view drops it, the pane falls back to the first trigger
+  await screen.show('triggers', { triggers: [EVENT], unreadCount: 1 });
+  expect(pane()?.getAttribute('aria-label')).toBe('Research');
+
+  expect(document.body.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|\b(?:bg|text|border)-(?:red|green|blue|yellow|orange|gray|slate|zinc|white|black)\b/);
+});
+
+test("the output pane marks a trigger read once per run, reads its runs again as its last run changes, and shows a run's report, files, steps and Stop", async () => {
+  const screen = render();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [EVENT], unreadCount: 1 });
+  expect(screen.calls('triggers.markRead')).toEqual([{ input: { triggerId: EVENT_ID }, projectId: 'p1' }]);
+  expect(screen.calls('triggers.runs')).toEqual([{ input: { triggerId: EVENT_ID, limit: 10 }, projectId: 'p1' }]);
+  expect(pane()?.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+
+  await screen.answer('triggers.runs', { runs: [RUNNING, FAILED] });
+  const output = () => document.querySelector<HTMLElement>('article[aria-label="Run output"]') as HTMLElement;
+  expect(output().querySelector('h1')?.textContent).toBe('Findings');
+  expect(output().textContent).toContain('triage.md');
+  expect(output().textContent).toContain('fix.html');
+  expect(document.querySelectorAll('ul[aria-label="Runs"] [aria-label="Unread"]')).toHaveLength(1);
+
+  click('Stop', output());
+  expect(screen.calls('pipeline.stop')).toEqual([{ input: { target: 'run', runId: RUN }, projectId: 'p1' }]);
+  click('Open research transcript', output());
+  expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((dialog) => dialog.textContent?.includes('Research · research'))).toBe(true);
+
+  // an older run, picked, shows why it failed
+  const older = Array.from(document.querySelectorAll<HTMLButtonElement>('ul[aria-label="Runs"] button'))[1] as HTMLButtonElement;
+  await act(() => older.click());
+  expect(output().querySelector('[role="alert"]')?.textContent).toBe('Runner hit its usage window');
+
+  // the same trigger again is no new read; Run now and a new last run read the runs again and mark that run read
+  await screen.show('triggers', { triggers: [{ ...EVENT }], unreadCount: 1 });
+  expect(screen.calls('triggers.markRead')).toHaveLength(1);
+  expect(screen.calls('triggers.runs')).toHaveLength(1);
+  click('Run now', pane() as HTMLElement);
+  expect(screen.calls('triggers.test')).toEqual([{ input: { triggerId: EVENT_ID }, projectId: 'p1' }]);
+  await screen.answer('triggers.test', { runId: NEXT_RUN });
+  expect(screen.calls('triggers.runs')).toHaveLength(2);
+  await screen.show('triggers', { triggers: [{ ...EVENT, lastRunId: NEXT_RUN }], unreadCount: 1 });
+  expect(screen.calls('triggers.markRead')).toHaveLength(2);
+  expect(screen.calls('triggers.runs')).toHaveLength(3);
+});
+
+test('a failed read offers Retry, and an empty project offers starters that open the sheet prefilled and save only when asked', async () => {
+  const screen = render();
+  await screen.end('triggers');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not read triggers');
+  click('Retry');
+  expect(screen.subs('triggers')).toBe(2);
+
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [], unreadCount: 0 });
+  expect(Array.from(document.querySelectorAll('ul[aria-label="Starter examples"] button')).map((each) => each.querySelector('span')?.textContent)).toEqual([
+    'Baseline failure triage', 'Preview health watch', 'Weekly architecture check',
+  ]);
+  act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('ul[aria-label="Starter examples"] button'))[2]?.click());
+  expect(field('Name').value).toBe('Weekly architecture check');
+  expect(screen.calls('triggers.save')).toEqual([]);
+  click('Save', sheet() as HTMLElement);
+  expect(screen.calls('triggers.save')).toEqual([{
+    input: { on: 'cron', cron: '0 9 * * 1', name: 'Weekly architecture check', workflowSlug: 'architecture', objective: "Review this week's changes for architectural drift, dead code and missed reuse, and list what to fix.", cooldownMs: 0 },
+    projectId: 'p1',
+  }]);
+  await screen.answer('triggers.save', { triggerId: CRON_ID });
+  expect(sheet()).toBeNull();
+});
+
+test('a phone shows the list, drills into one trigger (marking it read only then), and Back returns', async () => {
+  phone(true);
+  const screen = render();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1 });
+  expect(pane()).toBeNull();
+  expect(screen.calls('triggers.markRead')).toEqual([]);
+
+  await pick(rows()[0]);
+  expect(pane()?.getAttribute('aria-label')).toBe('Research');
+  expect(rows()).toHaveLength(0);
+  expect(screen.calls('triggers.markRead')).toHaveLength(1);
+  click('Triggers');
+  expect(pane()).toBeNull();
+  expect(rows()).toHaveLength(2);
+});

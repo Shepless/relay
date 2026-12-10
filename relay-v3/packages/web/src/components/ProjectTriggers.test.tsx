@@ -155,8 +155,8 @@ test('toggle, Run now, Delete, Edit and Add send exact triggers.* payloads for t
   await screen.answer('triggers.save', { triggerId: CRON_ID });
   expect(sheet()).toBeNull();
   expect(screen.calls('triggers.save')).toEqual([
-    { input: { on: 'event', eventKind: 'baseline_failed', triggerId: EVENT_ID, workflowSlug: 'research', objective: 'Why did it fail?', cooldownMs: 3_600_000 }, projectId: 'p1' },
-    { input: { on: 'cron', cron: '0 9 * * 1', workflowSlug: 'architecture', objective: 'Check the weekly build', cooldownMs: 0 }, projectId: 'p1' },
+    { input: { on: 'event', eventKind: 'baseline_failed', triggerId: EVENT_ID, name: '', workflowSlug: 'research', objective: 'Why did it fail?', cooldownMs: 3_600_000 }, projectId: 'p1' },
+    { input: { on: 'cron', cron: '0 9 * * 1', name: '', workflowSlug: 'architecture', objective: 'Check the weekly build', cooldownMs: 0 }, projectId: 'p1' },
   ]);
 });
 

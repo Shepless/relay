@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { StatusBadge } from '../ui/status-badge';
 import { Switch } from '../ui/switch';
-import { EVENT_LABEL, TriggerSheet, type Trigger, type TriggerSave } from './TriggerSheet';
+import { EVENT_LABEL, TriggerSheet, useThinkingWorkflows, type Trigger, type TriggerSave } from './TriggerSheet';
 
 const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -55,12 +55,6 @@ function TriggerRow({ trigger, title, busy, confirming, actions }: { readonly tr
       </div>
     </li>
   );
-}
-
-/** The thinking workflows in effect for the project: the only ones a trigger may start. */
-function useThinkingWorkflows(projectId: string): readonly { readonly slug: string; readonly title: string }[] {
-  const rows = useLastReady(useView({ name: 'projectWorkflows', projectId }))?.workflows;
-  return useMemo(() => rows?.flatMap(({ workflow }) => (workflow.kind === 'thinking' ? [{ slug: workflow.slug, title: workflow.title }] : [])) ?? [], [rows]);
 }
 
 /** Every change this tab sends, for one project: what is busy, how the last one ended, and the Delete being asked about. */

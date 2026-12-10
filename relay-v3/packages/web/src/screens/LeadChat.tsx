@@ -16,7 +16,7 @@ import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
-import type { PlaybookActions } from '../components/PlaybookRunCard';
+import { stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
 import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { SliceSlideOver } from '../components/SliceSlideOver';
@@ -603,17 +603,6 @@ function useArtifactActions(socket: RelaySocket, projectId: string): ArtifactAct
     }),
     [socket, projectId],
   );
-}
-
-const STEP_AGENT_STATE: Readonly<Record<PlaybookStep['status'], RunningAgent['state']>> = {
-  pending: 'running', running: 'running', succeeded: 'done', failed: 'failed', stopped: 'failed',
-};
-
-/** A playbook step's session as the transcript slide-over shows an agent; null before it has one. */
-function stepAgentOf(title: string, step: PlaybookStep): RunningAgent | null {
-  if (step.sessionId === null) return null;
-  const state = STEP_AGENT_STATE[step.status];
-  return { sessionId: step.sessionId, agent: step.name, title: `${title} · ${step.name}`, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt };
 }
 
 interface OpenedStep {

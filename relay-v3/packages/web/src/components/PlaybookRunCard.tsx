@@ -1,4 +1,4 @@
-import type { RunId } from '@relay-v3/contract';
+import type { RpcOutput, RunId } from '@relay-v3/contract';
 import { ChevronRight, FileText, Globe, Square, Workflow } from 'lucide-react';
 import { useState } from 'react';
 import { Badge } from '../ui/badge';
@@ -25,7 +25,8 @@ interface PlaybookRunCardProps {
   readonly openRecord: ((path: string) => void) | null;
 }
 
-const RUN_STYLE: Readonly<Record<PlaybookRun['state'], { readonly tone: StatusTone; readonly word: string }>> = {
+/** A run's state as a tone and word, shared by the chat card and the Triggers screen. */
+export const RUN_STYLE: Readonly<Record<PlaybookRun['state'], { readonly tone: StatusTone; readonly word: string }>> = {
   running: { tone: 'building', word: 'Running' },
   completed: { tone: 'completed', word: 'Completed' },
   failed: { tone: 'failed', word: 'Failed' },
@@ -94,7 +95,7 @@ export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardPro
 const ROW = 'flex w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left';
 
 /** A step: how it stands, its name and kind; it opens its transcript once it has one. */
-function StepRow({ step, onOpen }: { readonly step: PlaybookStep; readonly onOpen: (() => void) | null }) {
+export function StepRow({ step, onOpen }: { readonly step: PlaybookStep; readonly onOpen: (() => void) | null }) {
   const body = (
     <>
       <StatusDot tone={STEP_STATUS_TONE[step.status]} label={STEP_WORD[step.status]} />
@@ -114,7 +115,7 @@ function StepRow({ step, onOpen }: { readonly step: PlaybookStep; readonly onOpe
 }
 
 /** Stop, disabled while asked; why it failed if it did. The card itself shows the run stopped once the engine says so. */
-function StopRun({ runId, stop }: { readonly runId: RunId; readonly stop: PlaybookActions['stop'] }) {
+export function StopRun({ runId, stop }: { readonly runId: RunId; readonly stop: PlaybookActions['stop'] }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const onStop = () => {
@@ -137,4 +138,18 @@ function StopRun({ runId, stop }: { readonly runId: RunId; readonly stop: Playbo
       {error !== null && <span className="min-w-0 text-sm break-words text-destructive">{error}</span>}
     </div>
   );
+}
+
+/** An agent session as the transcript slide-over shows it (read from contract, not `lead-chat-state`, so no import cycle forms). */
+type RunningAgent = NonNullable<RpcOutput<'chat.list'>['running']>[number];
+
+const STEP_AGENT_STATE: Readonly<Record<PlaybookStep['status'], RunningAgent['state']>> = {
+  pending: 'running', running: 'running', succeeded: 'done', failed: 'failed', stopped: 'failed',
+};
+
+/** A playbook step's session as the transcript slide-over shows an agent; null before it has one. */
+export function stepAgentOf(title: string, step: PlaybookStep): RunningAgent | null {
+  if (step.sessionId === null) return null;
+  const state = STEP_AGENT_STATE[step.status];
+  return { sessionId: step.sessionId, agent: step.name, title: `${title} · ${step.name}`, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt };
 }

@@ -19,6 +19,7 @@ const Workflows = lazy(() => import('./screens/Workflows').then((module) => ({ d
 const SystemSettings = lazy(() => import('./screens/SystemSettings').then((module) => ({ default: module.SystemSettings })));
 const ProjectSettings = lazy(() => import('./screens/ProjectSettings').then((module) => ({ default: module.ProjectSettings })));
 const Knowledge = lazy(() => import('./screens/Knowledge').then((module) => ({ default: module.Knowledge })));
+const Triggers = lazy(() => import('./screens/Triggers').then((module) => ({ default: module.Triggers })));
 const Efficiency = lazy(() => import('./screens/Efficiency').then((module) => ({ default: module.Efficiency })));
 const ThemeSandbox = lazy(() => import('./screens/ThemeSandbox').then((module) => ({ default: module.ThemeSandbox })));
 
@@ -76,6 +77,7 @@ const PAGES: Partial<Record<RouteId, (props: PageProps) => ReactNode>> = {
   work: ({ projectId }) => <Work projectId={projectId} />,
   preview: ({ projectId }) => <Preview projectId={projectId} />,
   knowledge: ({ projectId }) => <Knowledge projectId={projectId} />,
+  triggers: ({ projectId }) => <Triggers projectId={projectId} />,
   efficiency: ({ projectId }) => <Efficiency projectId={projectId} />,
   subscriptions: () => <Subscriptions />,
   workflows: ({ projectId }) => <Workflows key={projectId ?? 'none'} projectId={projectId} />,
