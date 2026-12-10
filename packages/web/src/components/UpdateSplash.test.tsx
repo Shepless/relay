@@ -3,7 +3,7 @@ import type { ServerLifecycle } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { MAX_LOG_ENTRIES, type HealthPollResult } from './update-splash-state';
+import type { HealthPollResult } from './update-splash-state';
 import { UpdateSplash } from './UpdateSplash';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -41,6 +41,8 @@ const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const text = () => document.body.textContent ?? '';
 const heading = () => document.querySelector('h1')?.textContent;
 const button = (label: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === label);
+const logLines = () => document.querySelectorAll('section[aria-label="Update log"] li');
+const heartbeat = () => document.querySelector('section[aria-label="Update log"] .splash-hb')?.nextElementSibling?.textContent ?? '';
 const helpTrigger = () => document.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!;
 
 test('an update waits out the old boot and the restart, then reloads once the new boot answers on the new version', async () => {
@@ -50,15 +52,18 @@ test('an update waits out the old boot and the restart, then reloads once the ne
   expect(text()).toContain('v3.10.0 → v3.11.0');
 
   await advance(1_500);
-  expect(text()).toContain('#1 200 ok · waiting for old boot to stop');
+  expect(heartbeat()).toContain('Health check #1 · waiting for old server to stop');
+  expect(logLines()).toHaveLength(2); // the dying server answering adds nothing to the log
   show(UPDATING, pollHealth, { wsConnected: false });
   expect(text()).toContain('Previous server stopped · starting new container…');
   await advance(1_500 * 2);
-  expect(text()).toContain('#2 connection refused');
-  expect(text()).toContain('#3 503 starting');
+  expect(heartbeat()).toContain('Health check #3 · waiting for new boot');
+  expect(text()).toContain('Waiting for new server to answer…');
+  expect(text()).not.toContain('connection refused');
 
   await advance(1_500);
   expect(heading()).toBe('Updated to v3.11.0 · reloading…');
+  expect(text()).toContain('v3.11.0 online · reloading…');
   expect(reload).not.toHaveBeenCalled();
   await advance(400);
   expect(reload).toHaveBeenCalledOnce();
@@ -117,12 +122,11 @@ test('after 60 s with no new boot the bar turns to warning, the help opens by it
   expect(pollHealth).toHaveBeenCalledTimes(polls);
 });
 
-test('the telemetry log keeps only the newest entries however long the wait', async () => {
-  show(UPDATING, scripted(REFUSED));
-  await advance(1_500 * 100);
-  const lines = document.querySelectorAll('section[aria-label="Update log"] li');
-  expect(lines).toHaveLength(MAX_LOG_ENTRIES);
-  expect(lines[lines.length - 1]!.textContent).toContain('#100 connection refused');
+test('a long wait updates one heartbeat line and logs each stage once, never one line per failed poll', async () => {
+  show(UPDATING, scripted(REFUSED), { wsConnected: false });
+  await advance(1_500 * 20);
+  expect(logLines()).toHaveLength(4); // requested, backup, previous server stopped, waiting for the new one
+  expect(heartbeat()).toContain('Health check #20 · waiting for new boot');
 });
 
 test('unmounting aborts the poll in flight and clears every timer', async () => {

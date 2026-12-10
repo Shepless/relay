@@ -27,6 +27,7 @@ async function sidecar(stopping: Promise<void> = Promise.resolve()) {
     clock: fakeClock(),
     healthy: async () => true,
     latestDigest: async () => (registry.asked++, 'sha256:new'),
+    latestVersion: async () => '3.13.0',
   });
   const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', host: '127.0.0.1' });
   server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a', releases: new ReleaseJobs({ run: docker.run, spawn: scriptedSpawn().spawn, projectPath: () => '/work/p-a' }) }, '127.0.0.1', 0);
@@ -39,7 +40,7 @@ test('the updater status is read once per 10 s however many ask, and is null whe
   const client = new UpdaterClient({ baseUrl, token: TOKEN, now: () => clock.now });
 
   const [first, second] = await Promise.all([client.status(), client.status()]);
-  expect(first).toEqual({ image: expect.any(String), latestDigest: 'sha256:new', updateAvailable: true, busy: false });
+  expect(first).toEqual({ image: expect.any(String), latestDigest: 'sha256:new', latestVersion: '3.13.0', updateAvailable: true, busy: false });
   expect(second).toBe(first);
   clock.now = 9_999;
   await client.status();

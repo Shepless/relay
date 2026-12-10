@@ -350,7 +350,7 @@ describe('HTTP', () => {
   test('the release job routes start, read and cancel a job behind the token', async () => {
     const run = docker();
     const { releases, spawn } = jobs(checkout(), run.run);
-    const updater = new Updater({ config: testConfig(relayHome()), run: run.run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null });
+    const updater = new Updater({ config: testConfig(relayHome()), run: run.run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null, latestVersion: async () => null });
     const previews = new Previews({ run: run.run, projectPath: () => null, host: '127.0.0.1' });
     server = await listenApi({ token: TOKEN, updater, previews, run: run.run, projectPath: () => null, releases }, '127.0.0.1', 0);
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

@@ -405,13 +405,16 @@ test('server status answers without the sidecar, and each maintenance action rea
   expect(await h.rpc['global.server.status']({})).toMatchObject({ cpu: { percent: 90 } });
   h.updater.status.mockResolvedValueOnce({ image: 'relay:latest', latestDigest: 'sha256:0123456789abcdef0123', updateAvailable: true, busy: false } as never);
   expect((await h.rpc['global.server.status']({})).updateAvailable).toBe('sha256:0123456789ab');
+  // the real version wins over the digest, in the status and in what the update announces to the tabs
+  h.updater.status.mockResolvedValue({ image: 'relay:latest', latestDigest: 'sha256:0123456789abcdef0123', latestVersion: '3.13.0', updateAvailable: true, busy: false } as never);
+  expect((await h.rpc['global.server.status']({})).updateAvailable).toBe('3.13.0');
 
   for (const action of ['backup', 'dockerPrune', 'update', 'restart'] as const) await h.rpc['global.server.act']({ action });
 
   expect([h.updater.backup, h.updater.dockerPrune, h.updater.apply, h.restart].map((called) => called.mock.calls.length)).toEqual([1, 1, 1, 1]);
   // only the accepted update and restart tell the tabs, each from this process
   const from = { type: 'server.lifecycle', fromVersion: '3.0.0', startedAt: 1234, fromBootId: 'boot-1' };
-  expect(h.announce.mock.calls).toEqual([[{ ...from, mode: 'updating', toVersion: '3.0.0' }], [{ ...from, mode: 'restarting', toVersion: '3.0.0' }]]);
+  expect(h.announce.mock.calls).toEqual([[{ ...from, mode: 'updating', toVersion: '3.13.0' }], [{ ...from, mode: 'restarting', toVersion: '3.0.0' }]]);
 });
 
 test('a failed update or restart announces nothing to the tabs', async () => {

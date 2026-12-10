@@ -14,6 +14,8 @@ export interface UpdaterDeps {
   readonly healthy: () => Promise<boolean>;
   /** Asks the registry for the tag's current digest, or null when it cannot say. */
   readonly latestDigest: () => Promise<string | null>;
+  /** The `RELAY_VERSION` baked into the image behind a registry digest, or null when it cannot say. */
+  readonly latestVersion: (digest: string) => Promise<string | null>;
 }
 
 /** How the last update or restart ended. */
@@ -60,11 +62,13 @@ export class Updater {
   async status(): Promise<Record<string, unknown>> {
     const { config } = this.deps;
     const [running, latest] = await Promise.all([this.runningDigest(), this.deps.latestDigest()]);
+    const version = latest === null ? null : await this.deps.latestVersion(latest);
     return {
       ok: true,
       image: `${config.registry}/${config.image}:${config.tag}`,
       runningDigest: running,
       latestDigest: latest,
+      latestVersion: version,
       updateAvailable: latest !== null && latest !== running,
       busy: this.busy,
       lastResult: this.last,

@@ -14,6 +14,8 @@ import { CodedError } from '../ws/project-served';
 export interface UpdaterStatus {
   readonly image: string;
   readonly latestDigest: string | null;
+  /** The release the registry's newest image was built as (`RELAY_VERSION`), when it says. */
+  readonly latestVersion: string | null;
   readonly updateAvailable: boolean;
   readonly busy: boolean;
 }
@@ -99,6 +101,7 @@ export class UpdaterClient {
       return {
         image: typeof body['image'] === 'string' ? body['image'] : '',
         latestDigest: typeof body['latestDigest'] === 'string' ? body['latestDigest'] : null,
+        latestVersion: typeof body['latestVersion'] === 'string' ? body['latestVersion'] : null,
         updateAvailable: body['updateAvailable'] === true,
         busy: body['busy'] === true,
       };

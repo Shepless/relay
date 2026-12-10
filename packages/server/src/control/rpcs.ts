@@ -8,7 +8,7 @@ import { CodedError, type ProjectServices } from '../ws/project-served';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
 import { pushAgents, pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
-import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdaterClient } from './server-ops';
+import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
 
 /** The `global.*` procedures this server answers straight from `global.db`, without waking an engine. */
@@ -158,6 +158,9 @@ function cpuSampler(): (idleMs: number, totalMs: number) => number {
   };
 }
 
+/** What an update would install: the release's real version, else a digest prefix. */
+const targetOf = (sidecar: UpdaterStatus | null): string | undefined => sidecar?.latestVersion ?? sidecar?.latestDigest?.slice(0, 19);
+
 /** The host's own operations; nothing here reads more than the one project it names. */
 export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]: RpcHandler<N> } {
   const { store, engines, updater, backups, home } = plane;
@@ -181,7 +184,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
         version: plane.version,
         uptimeMs: plane.uptimeMs(),
         diskFreeBytes: disk.freeBytes,
-        updateAvailable: sidecar?.updateAvailable ? sidecar.latestDigest?.slice(0, 19) || sidecar.image || null : null,
+        updateAvailable: sidecar?.updateAvailable ? targetOf(sidecar) || sidecar.image || null : null,
         cpu: { percent: cpuPercent(cpu.idleMs, cpu.totalMs), load1m: Math.max(0, cpu.load1m), cores: cpu.cores },
         memory: { usedBytes: Math.max(0, memory.totalBytes - memory.freeBytes), totalBytes: memory.totalBytes, rssBytes: memory.rssBytes },
         disk: { freeBytes: disk.freeBytes, totalBytes: disk.totalBytes, usedBytes: Math.max(0, disk.totalBytes - disk.freeBytes) },
@@ -195,7 +198,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
       else if (action === 'dockerPrune') await updater.dockerPrune();
       else if (action === 'update') {
         // read before the swap starts: afterwards the sidecar is busy and this server about to stop
-        const next = (await updater.status())?.latestDigest?.slice(0, 19) || plane.version;
+        const next = targetOf(await updater.status()) || plane.version;
         await updater.apply();
         announce('updating', next);
       } else {

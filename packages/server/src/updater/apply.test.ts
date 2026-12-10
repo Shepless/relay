@@ -44,7 +44,7 @@ async function failedUpdate(oldHealthy: (globalDb: string) => boolean) {
     return '';
   });
   const healthy = async () => (running === 'new' ? ++newChecks === 1 : running === 'old' && oldHealthy(globalDb));
-  const updater = new Updater({ config, run: docker.run, clock: fakeClock(), healthy, latestDigest: async () => null });
+  const updater = new Updater({ config, run: docker.run, clock: fakeClock(), healthy, latestDigest: async () => null, latestVersion: async () => null });
 
   expect(updater.startApply().status).toBe(202);
   expect(updater.startApply().status).toBe(409);
@@ -73,4 +73,23 @@ test('when the previous image is unhealthy on the migrated databases, the rollba
 
   expect(outcome).toMatchObject({ ok: false, rolledBack: true, rolledBackHealthy: true });
   expect(tables(globalDb)).toEqual(['child', 'parent']);
+});
+
+test('status answers the real version of the newest image, asked once per digest it sees, and null digest means no version asked', async () => {
+  const asked: string[] = [];
+  const docker = scriptedDocker(() => '');
+  let digest: string | null = 'sha256:new';
+  const updater = new Updater({
+    config: testConfig(relayHome()),
+    run: docker.run,
+    clock: fakeClock(),
+    healthy: async () => true,
+    latestDigest: async () => digest,
+    latestVersion: async (asking) => (asked.push(asking), '3.13.0'),
+  });
+
+  expect(await updater.status()).toMatchObject({ latestDigest: 'sha256:new', latestVersion: '3.13.0', updateAvailable: true });
+  digest = null;
+  expect(await updater.status()).toMatchObject({ latestDigest: null, latestVersion: null, updateAvailable: false });
+  expect(asked).toEqual(['sha256:new']);
 });

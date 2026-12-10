@@ -194,11 +194,13 @@ function SplashHero({ state }: { readonly state: SplashState }) {
 
 const TONE_CLASS: Record<LogTone, string> = { default: 'text-foreground/85', ok: 'text-success', warn: 'text-warning', err: 'text-destructive' };
 
+/** The one live line under the log: the check count and what the polls are waiting for, never appended to the log. */
 function heartbeat(state: SplashState): string {
-  if (state.checks === 0) return 'Waiting for the first health check…';
   if (state.phase === 'done') return `Health check #${state.checks} · new boot answered`;
   if (state.phase === 'rollback') return `Health check #${state.checks} · rolled back`;
-  return `Health check #${state.checks} · waiting for new boot…`;
+  const waiting = state.phase === 'stopping' ? 'old server to stop' : 'new boot';
+  const checks = state.checks === 0 ? 'Waiting for the first health check' : `Health check #${state.checks} · waiting for ${waiting}`;
+  return `${checks} · ${formatElapsed(state.elapsedMs)}`;
 }
 
 interface ConsoleProps {
