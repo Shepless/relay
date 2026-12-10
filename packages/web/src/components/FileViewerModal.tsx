@@ -137,7 +137,7 @@ function FileView({ url, name, meta, line }: { readonly url: string; readonly na
 
 /**
  * A web page (a saved `designs/*.html` mock-up among them) under Relay's responsive preview toolbar: the sandboxed frame
- * itself is resized and re-tinted, and Code shows its source as numbered lines.
+ * itself is resized, and Code shows its source as numbered lines.
  */
 function HtmlView({ html, name }: { readonly html: string; readonly name: string }) {
   const [options, setOptions] = useState(openPreview);
@@ -147,7 +147,7 @@ function HtmlView({ html, name }: { readonly html: string; readonly name: string
         <PreviewToolbar value={options} onChange={setOptions} />
       </div>
       {options.view === 'preview' ? (
-        <HtmlFrame html={html} device={options.device} tint={options.tint} title={name} className="min-h-0 flex-1" />
+        <HtmlFrame html={html} device={options.device} title={name} className="min-h-0 flex-1" />
       ) : (
         <CodeLines text={html} line={null} />
       )}

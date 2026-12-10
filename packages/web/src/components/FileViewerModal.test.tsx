@@ -168,34 +168,26 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
 const framed = (frame: HTMLIFrameElement | null | undefined): Document =>
   new DOMParser().parseFromString(frame?.getAttribute('srcdoc') ?? '', 'text/html');
 
-test('a saved page opens under the responsive preview toolbar: the sandboxed frame itself resizes to 390 px and re-tints, and Code shows its source', async () => {
-  // tokens.css keys each tint on the root; jsdom resolves these two, so a picked tint's tokens reach the page
+test('a saved page opens under the project-agnostic preview toolbar: the sandboxed frame itself resizes to 390 px, there is no tint picker, and Code shows its source', async () => {
+  // tokens.css keys each tint on the root; the page inherits the host's, passively
   const tints = document.head.appendChild(document.createElement('style'));
-  tints.textContent = ":root[data-tint='original']{--background:#1f1f1f} :root[data-tint='carbon']{--background:#0b0b0c}";
-  document.documentElement.dataset['tint'] = 'original';
+  tints.textContent = ":root[data-tint='carbon']{--background:#0b0b0c}";
+  document.documentElement.dataset['tint'] = 'carbon';
   const page = open('html', 'designs/page.html');
   await settle();
   const frame = () => dialog()?.querySelector<HTMLIFrameElement>('iframe[sandbox="allow-scripts"]');
-  expect(frame()?.dataset['tint']).toBe('original'); // opens on the app's own tint, at desktop width
-  expect(frame()?.getAttribute('srcdoc')).toContain('--background:#1f1f1f;');
-  expect(frame()?.className).toContain('w-full');
+  expect(frame()?.className).toContain('w-full'); // opens at desktop width
+  expect(frame()?.getAttribute('srcdoc')).toContain('--background:#0b0b0c;');
+  expect(dialog()?.querySelector('[aria-label="Tint"]')).toBeNull();
+  expect(Array.from(dialog()?.querySelectorAll('[role="radiogroup"]') ?? []).map((group) => group.getAttribute('aria-label'))).toEqual(['View', 'Width']);
 
   await act(async () => button('Mobile 390px')?.click());
   expect(frame()?.className).toContain('w-[390px]');
-
-  const trigger = dialog()?.querySelector<HTMLElement>('[aria-label="Tint"]');
-  await act(async () => trigger?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  const carbon = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((each) => each.textContent === 'Carbon');
-  await act(async () => carbon?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  expect(frame()?.dataset['tint']).toBe('carbon');
-  expect(frame()?.getAttribute('srcdoc')).toContain('--background:#0b0b0c;');
-  // inside the frame the page's own root carries the tint, so Relay's tokens outrank the mock-up's bare `:root` fallbacks
+  // inside the frame the page's own root carries the host's tint, so Relay's tokens outrank the mock-up's bare `:root` fallbacks
   const inside = framed(frame());
   expect([inside.documentElement.lang, inside.documentElement.dataset['tint'], inside.documentElement.dataset['theme']]).toEqual(['en', 'carbon', 'carbon']);
   expect(inside.querySelector('style[data-relay-theme]')?.textContent).toMatch(/^:root\[data-tint\]\{/);
   expect(inside.documentElement.matches(':root[data-tint]')).toBe(true);
-  expect(frame()?.className).toContain('w-[390px]'); // the width stays as chosen
-  expect(document.documentElement.dataset['tint']).toBe('original'); // the app's own tint is untouched
 
   await act(async () => button('Code')?.click());
   expect(frame()).toBeNull();
