@@ -56,8 +56,8 @@ const runStep = object({
   status: oneOf(['pending', 'running', 'succeeded', 'failed', 'stopped']),
   /** The step session of its latest attempt, whose transcript opens; null before one starts. */
   sessionId: nullable(sessionId),
-  /** The reports and designs its output kept. */
-  artifacts: array(object({ type: oneOf(['report', 'design']), title: name, path: name })),
+  /** The reports, designs and Visual QA screenshots its output kept. */
+  artifacts: array(object({ type: oneOf(['report', 'design', 'screenshot']), title: name, path: name })),
   summary: nullable(string()),
   startedAt: nullable(timestamp),
   endedAt: nullable(timestamp),

@@ -59,7 +59,7 @@ interface Run {
 }
 
 /** A record a step kept, as its `turn_artifact` notice names it. */
-export interface Artifact { readonly type: 'report' | 'design'; readonly title: string; readonly path: string }
+export interface Artifact { readonly type: 'report' | 'design' | 'screenshot'; readonly title: string; readonly path: string }
 
 type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'stopped';
 
@@ -158,11 +158,21 @@ function playbookProblem(workflow: Workflow, snapshots: Snapshots, now: number):
   return hold === null ? null : `No model can run workflow "${slug}" now (${hold.code}: ${hold.reason})`;
 }
 
-/** The artifact a `turn_artifact` notice names, when it is a kept report or design. */
+/** The artifact a `turn_artifact` notice names, when it is a kept report, design or Visual QA screenshot. */
 function artifactOf(update: Readonly<Record<string, unknown>>): Artifact | null {
   if (update.sessionUpdate !== 'notice' || update.noticeKind !== 'turn_artifact' || typeof update.text !== 'string') return null;
   const { type, title, path } = JSON.parse(update.text) as Record<string, unknown>;
-  return (type === 'report' || type === 'design') && typeof title === 'string' && typeof path === 'string' ? { type, title, path } : null;
+  return (type === 'report' || type === 'design' || type === 'screenshot') && typeof title === 'string' && typeof path === 'string' ? { type, title, path } : null;
+}
+
+/**
+ * Keeps `artifact` in `kept` once per path: a design saved again or shown after `save_design`, as a `visual_qa` loop does,
+ * replaces its entry in place rather than adding a second row for the same record.
+ */
+function keep(kept: Artifact[], artifact: Artifact): void {
+  const at = kept.findIndex(({ path }) => path === artifact.path);
+  if (at === -1) kept.push(artifact);
+  else kept[at] = artifact;
 }
 
 /**
@@ -279,14 +289,14 @@ export class PlaybookRunner {
   }
 
   /**
-   * Writes `update` into playbook step session `sessionId`'s turn, keeping any report or design it names as that step's
+   * Writes `update` into playbook step session `sessionId`'s turn, keeping any report, design or screenshot it names as that step's
    * output; false for any other session.
    */
   post(sessionId: string, update: Readonly<Record<string, unknown>>): boolean {
     const live = this.sessions.get(sessionId);
     if (!live) return false;
     const artifact = artifactOf(update);
-    if (artifact) live.artifacts.push(artifact);
+    if (artifact) keep(live.artifacts, artifact);
     live.acp?.post(update);
     return true;
   }

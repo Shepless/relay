@@ -39,6 +39,7 @@ test('every checking or researching built-in ends on how to report, and UIDesign
   }
   expect(text('UIDesigner')).toContain('artifact "save_design" { title, html }');
   expect(text('UIDesigner')).toContain('shadcn/ui');
+  expect(text('UIDesigner')).toMatch(/:root[\s\S]*artifact "visual_qa" \{ target \}[\s\S]*preview_read[\s\S]*"browser_unavailable"/);
   expect(text('Lead')).toContain("anything the owner can do in Relay's screens, you can do with a Relay tool");
 });
 

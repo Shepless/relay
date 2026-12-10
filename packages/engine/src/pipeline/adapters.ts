@@ -509,7 +509,8 @@ const TICK_TASKS = 'Tick each of the plan\'s tasks with the relay `task_done` to
 export const OUTPUT_DONE: Readonly<Record<Exclude<StepOutputKind, 'verdict' | 'code'>, string>> = {
   none: 'End your reply when the step is done.',
   report: 'Keep what you found with the relay `artifact` tool (`write_report`), then end your reply.',
-  design: 'Keep your mock-up with the relay `artifact` tool (`save_design`, one HTML page), then end your reply.',
+  design: 'Keep your mock-up with the relay `artifact` tool (`save_design`, one HTML page), check the path it returns with '
+    + '`visual_qa` (desktop and mobile) and save again until it is clean, then end your reply.',
   slices: 'Keep the slices you propose with the relay `artifact` tool (`write_report`): one section per slice with its title, '
     + 'outcome, acceptance checks and tasks. Then end your reply.',
 };

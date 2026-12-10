@@ -390,7 +390,7 @@ test('a model step\'s task carries its playbook brief and ends as its output say
   expect(askFor(conn, 'build', true)).toMatch(/task_done.*Relay commits and checks what you leave\.$/);
   expect(askFor(conn, 'build', false)).toMatch(/`write_report`\), then end your reply\.$/);
   expect(askFor(conn, 'build', false, [], undefined, { output: 'code' })).toMatch(/`task_done` tool as you finish it, then end your reply\.$/);
-  expect(askFor(conn, 'build', true, [], undefined, { output: 'design' })).toMatch(/`save_design`, one HTML page\), then end your reply\.$/);
+  expect(askFor(conn, 'build', true, [], undefined, { output: 'design' })).toMatch(/`save_design`, one HTML page\), check the path it returns with `visual_qa` \(desktop and mobile\)[^.]*, then end your reply\.$/);
   expect(askFor(conn, 'build', false, [], undefined, { output: 'slices' })).toContain('one section per slice with its title, outcome, acceptance checks and tasks');
   expect(askFor(conn, 'build', false, [], undefined, { output: 'none' })).toMatch(/\n\nEnd your reply when the step is done\.$/);
 });

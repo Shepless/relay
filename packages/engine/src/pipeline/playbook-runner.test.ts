@@ -30,8 +30,13 @@ const step = (step_name: string, step_type: 'agent' | 'review', extra: Partial<W
 });
 const playbook = (steps: WorkflowStep[], patch: Partial<Workflow> = {}): Workflow => ({ ...workflow('research'), id: 'wf-pb', slug: 'pb', title: 'Probe', steps, ...patch });
 
-/** What a step's agent does in its turn: says `say`, keeps a report or design, gives a verdict, or never answers (`hang`). */
-interface Turn { readonly say?: string; readonly report?: string; readonly design?: true; readonly verdict?: string; readonly hang?: true; readonly wait?: Promise<void> }
+/**
+ * What a step's agent does in its turn: says `say`, keeps a report or design, saves and Visual-QA-checks its design `qa`
+ * times over, gives a verdict, or never answers (`hang`).
+ */
+interface Turn {
+  readonly say?: string; readonly report?: string; readonly design?: true; readonly qa?: number; readonly verdict?: string; readonly hang?: true; readonly wait?: Promise<void>;
+}
 
 /**
  * A playbook runner on a fresh project with Lead's chat, whose runners answer each step's prompt as `turns` says by step
@@ -47,10 +52,19 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
   const keep = (type: 'report' | 'design') => async (args: Readonly<Record<string, unknown>>, caller: { sessionId: string }) => {
     const title = String(args.title);
     const path = await keepRecord(join(dir, 'records'), type, title, String(args.markdown ?? args.html));
-    runners.forEach((each) => each.post(caller.sessionId, { sessionUpdate: 'notice', noticeKind: 'turn_artifact', text: JSON.stringify({ type, title, path }) }));
+    show(caller.sessionId, { type, title, path });
     return { path };
   };
-  const server = new ToolServer(composeTools({ verdict: verdictTool(conn, () => 5) }, { artifact: { write_report: keep('report'), save_design: keep('design') } }));
+  const show = (sessionId: string, artifact: { type: string; title: string; path: string }): void =>
+    runners.forEach((each) => each.post(sessionId, { sessionUpdate: 'notice', noticeKind: 'turn_artifact', text: JSON.stringify(artifact) }));
+  /** Visual QA as Lead's tools show it: one screenshot per size, kept under the same path on every check of the same page. */
+  const visualQa = async (_args: Readonly<Record<string, unknown>>, caller: { sessionId: string }) => {
+    for (const size of ['desktop', 'mobile']) show(caller.sessionId, { type: 'screenshot', title: `Mock ${size}`, path: `qa/mock-${size}.png` });
+    return { ok: true };
+  };
+  const server = new ToolServer(composeTools(
+    { verdict: verdictTool(conn, () => 5) }, { artifact: { write_report: keep('report'), save_design: keep('design'), visual_qa: visualQa } },
+  ));
   const snapshots = () => ({
     workflows: { workflows, catalog }, quota: { subscriptions: [subscription('claude', 0), subscription('codex', 0)] }, agents: null, config: null,
   });
@@ -80,6 +94,10 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
   const act = async (token: string, turn: Turn, say: (text: string) => void): Promise<void> => {
     if (turn.report) await server.call(token, 'artifact', { action: 'write_report', title: turn.report, markdown: `# ${turn.report}` });
     if (turn.design) await server.call(token, 'artifact', { action: 'save_design', title: 'Mock', html: '<p>Mock</p>' });
+    for (let round = 0; round < (turn.qa ?? 0); round++) {
+      await server.call(token, 'artifact', { action: 'save_design', title: 'Mock', html: `<p>Mock ${round}</p>` });
+      await server.call(token, 'artifact', { action: 'visual_qa', target: 'designs/mock.html' });
+    }
     if (turn.verdict) await server.call(token, 'verdict', { verdict: turn.verdict, summary: 'Holds up.', findings: [{ text: 'Cite the profile', severity: 'small' }] });
     if (turn.say) say(turn.say);
   };
@@ -194,6 +212,22 @@ test.each([
 
   expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', error: `Step check failed: ${why}`, steps: [{ status: 'succeeded' }, { status: 'failed' }] });
   expect([runRow(h.conn, runId), h.created, h.removed, h.mailed]).toEqual([{ state: 'failed', kind: 'thinking' }, [runId], [runId], []]);
+});
+
+test('a design step that saves and Visual-QA-checks its mock-up again and again keeps each record once, screenshots included', async () => {
+  const h = harness([playbook([step('design', 'agent', { output: 'design' })])], { design: [{ qa: 3, say: 'Clean at both sizes.' }] });
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Mock it', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(ended(h.conn, runId));
+
+  const kept = [
+    { type: 'design', title: 'Mock', path: 'designs/mock.html' },
+    { type: 'screenshot', title: 'Mock desktop', path: 'qa/mock-desktop.png' },
+    { type: 'screenshot', title: 'Mock mobile', path: 'qa/mock-mobile.png' },
+  ];
+  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'completed', steps: [{ status: 'succeeded', artifacts: kept }] });
+  expect(h.conn.prepare('SELECT summary FROM step_dispatches WHERE run_id = ?').get(runId)).toEqual({
+    summary: `${kept.map(({ type, title, path }) => `Kept ${type} "${title}": ${path}`).join('\n')}\nClean at both sizes.`,
+  });
 });
 
 test('only a thinking workflow of agent, review and command steps runs as a playbook, from an open chat', () => {

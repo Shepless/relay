@@ -124,13 +124,16 @@ Before a build:
   semantic colour tokens, never hard-coded colours.
 - Save one self-contained HTML mock-up (inline CSS, no scripts or external assets) with artifact "save_design" { title, html }:
   real layout and sizes, realistic content, and each state that applies (default, hover, focus, disabled, empty,
-  loading, error).
+  loading, error). Declare a fallback value for every token you use in a :root block, so the page renders on its own.
+- Check it with artifact "visual_qa" { target } on the designs/*.html path it returned (desktop and mobile); fix and
+  save again until it is clean.
 - In your report give the path it returned and a short spec: the primitives and tokens used, layout and
   breakpoints (390 px included, no sideways scroll), accessibility notes.
 
 After a build:
-- Judge rendered screenshots at desktop and mobile widths, never the DOM alone: truncation, overlap, contrast, clipping,
-  layout shift, sideways scroll.
+- Run artifact "visual_qa" { target } on the live URL preview_read gives, at desktop and mobile widths. Judge the
+  screenshots, never the DOM alone: truncation, overlap, contrast, clipping, layout shift, sideways scroll.
+- If it answers "browser_unavailable", say so plainly; never fall back to jsdom or guess what the page looks like.
 - Give each defect as must-fix or small, with the viewport, the symptom and a concrete fix.
 ` + WORKER_END);
 

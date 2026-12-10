@@ -79,7 +79,7 @@ const DISPATCHES = `SELECT sd.run_id AS runId, sd.step_name AS stepName, sd.step
 const CARDS = `SELECT item_key AS itemKey, payload_json AS payloadJson FROM items
   WHERE session_id IN (SELECT value FROM json_each(?1)) AND item_key IN (SELECT value FROM json_each(?2))`;
 /** A record a playbook step's output names, as `PlaybookRunner` writes it into the step's summary. */
-const KEPT = /^Kept (report|design) "([^"]+)": (\S+)$/gm;
+const KEPT = /^Kept (report|design|screenshot) "([^"]+)": (\S+)$/gm;
 
 /** A run's status as a trigger shows it: open is running, whatever its state says; null for an ended state no playbook writes. */
 export function runStatusOf(state: string, endedAt: number | null): TriggerRunStatus | null {
