@@ -305,30 +305,50 @@ export function handoffSummary(conn: Pick<SqlConnection, 'prepare'>, readBlob: R
   return [said, ownerPlaybookNote(conn, sessionId, null)].filter(Boolean).join('\n\n');
 }
 
-/** How many owner-started playbook runs a note names, how many cards it reads to find them, and how long each run's objective is. */
-const PLAYBOOK_NOTE_RUNS = 3;
-const PLAYBOOK_CARDS = 20;
+/** How many owner-started runs a note names per kind, how many cards it reads to find them, and how long each playbook objective is. */
+const OWNER_RUNS_NOTED = 3;
+const RUN_CARDS = 20;
 const PLAYBOOK_OBJECTIVE_BYTES = 200;
-// A run's card is one `notice` keyed `playbook:<runId>`, rewritten as the run goes, so `updated_at` says when it last changed.
-// `?2` is the turn about to run: only cards changed since the chat's previous completed turn began (its prompt was read then).
-const PLAYBOOK_CARDS_SINCE = `SELECT payload_json AS payload FROM items WHERE session_id = ?1 AND item_key >= 'playbook:' AND item_key < 'playbook;'
+// A run's card is one `notice` keyed `<kind>:<runId>` (`;` is the character after `:`, so the range seeks the index), rewritten as
+// the run goes, so `updated_at` says when it last changed. `?2` is the turn about to run: only cards changed since the chat's
+// previous completed turn began (its prompt was read then).
+const cardsSince = (kind: 'playbook' | 'abtest'): string => `SELECT payload_json AS payload FROM items WHERE session_id = ?1 AND item_key >= '${kind}:' AND item_key < '${kind};'
   AND updated_at > coalesce((SELECT coalesce(p.started_at, p.created_at) FROM turns AS p WHERE p.session_id = ?1 AND p.state = 'done'
     AND p.ordinal < (SELECT ordinal FROM turns WHERE id = ?2) ORDER BY p.ordinal DESC LIMIT 1), -1)
-  ORDER BY ordinal DESC LIMIT ${PLAYBOOK_CARDS}`;
+  ORDER BY ordinal DESC LIMIT ${RUN_CARDS}`;
+const PLAYBOOK_CARDS_SINCE = cardsSince('playbook');
+const ABTEST_CARDS_SINCE = cardsSince('abtest');
+
+/** The owner-started runs among the cards `sql` reads, newest first, each as one line `describe` writes. */
+function ownerRunLines(conn: Pick<SqlConnection, 'prepare'>, sql: string, sessionId: string, turnId: number | null, describe: (card: Record<string, unknown>) => string): string[] {
+  const rows = conn.prepare(sql).all(sessionId, turnId) as unknown as { payload: string | null }[];
+  return rows.flatMap(({ payload }) => {
+    const card = payload === null ? {} : payloadOf(payloadOf(payload).text as string | null);
+    return card.initiatedBy === 'owner' ? [describe(card)] : [];
+  }).slice(0, OWNER_RUNS_NOTED);
+}
+
+const playbookLine = (card: Record<string, unknown>): string => {
+  const objective = clip(text(card.objective).replace(/\s+/gu, ' ').trim(), PLAYBOOK_OBJECTIVE_BYTES);
+  return `- /${text(card.workflowSlug)} "${text(card.title)}" (runId: ${text(card.runId)}, ${text(card.state)}): ${objective}`;
+};
+
+const abTestLine = (card: Record<string, unknown>): string => {
+  const challenger = typeof card.challenger === 'object' && card.challenger !== null ? card.challenger as Record<string, unknown> : {};
+  return `- /abtest ${text(card.workflowSlug)}.${text(card.stepName)} vs ${text(challenger.runner)}/${text(challenger.model)} (runId: ${text(card.runId)}, ${text(card.state)})`;
+};
 
 /**
- * The playbook runs the owner started from the composer in chat `sessionId`, changed since its previous completed turn began (all
- * of them when `turnId` is null), so Lead never starts one the owner already has going. Empty when there is none.
+ * The playbook runs and A/B tests the owner started from the composer in chat `sessionId`, changed since its previous completed
+ * turn began (all of them when `turnId` is null), so Lead never starts one the owner already has going. Empty when there is none.
  */
 export function ownerPlaybookNote(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, turnId: number | null): string {
-  const rows = conn.prepare(PLAYBOOK_CARDS_SINCE).all(sessionId, turnId) as unknown as { payload: string | null }[];
-  const lines = rows.flatMap(({ payload }) => {
-    const card = payload === null ? {} : payloadOf(payloadOf(payload).text as string | null);
-    if (card.initiatedBy !== 'owner') return [];
-    const objective = clip(text(card.objective).replace(/\s+/gu, ' ').trim(), PLAYBOOK_OBJECTIVE_BYTES);
-    return [`- /${text(card.workflowSlug)} "${text(card.title)}" (runId: ${text(card.runId)}, ${text(card.state)}): ${objective}`];
-  }).slice(0, PLAYBOOK_NOTE_RUNS);
-  return lines.length === 0 ? '' : `The owner started these playbook runs from the composer; do not start a duplicate:\n${lines.join('\n')}`;
+  const playbooks = ownerRunLines(conn, PLAYBOOK_CARDS_SINCE, sessionId, turnId, playbookLine);
+  const abTests = ownerRunLines(conn, ABTEST_CARDS_SINCE, sessionId, turnId, abTestLine);
+  return [
+    playbooks.length === 0 ? '' : `The owner started these playbook runs from the composer; do not start a duplicate:\n${playbooks.join('\n')}`,
+    abTests.length === 0 ? '' : `The owner started these A/B tests from the composer; do not start a duplicate:\n${abTests.join('\n')}`,
+  ].filter(Boolean).join('\n\n');
 }
 
 const ACTIVE_TOOL_CALLS = 10;

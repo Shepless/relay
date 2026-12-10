@@ -142,3 +142,30 @@ test('a turn\'s prompt names the playbook runs the owner started since the chat\
 
   expect((await send('And then?')).prompt).toBe('And then?');
 });
+
+test('a turn\'s prompt names the A/B tests the owner started since the chat\'s previous completed turn began, never Lead\'s own', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { conn } = engine;
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const card = (runId: string, initiatedBy: string, updatedAt: number) => {
+    const body = { runId, workflowSlug: 'standard', stepName: 'build', challenger: { runner: 'codex', model: 'gpt-x' }, initiatedBy, state: 'running' };
+    conn.prepare("INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES (?1, ?2, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'notice', ?3, ?4, ?4)")
+      .run(sessionId, `abtest:${runId}`, JSON.stringify({ noticeKind: 'abtest_run', state: 'running', text: JSON.stringify(body) }), updatedAt);
+  };
+  const send = async (text: string) => {
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId, text });
+    const queue = new ChatQueue(conn, engine.blobs, () => 100);
+    const turnId = queue.take(sessionId) ?? 0;
+    return { turnId, prompt: queue.prompt(turnId) };
+  };
+
+  card('11111111-1111-4111-8111-111111111111', 'owner', 10);
+  card('22222222-2222-4222-8222-222222222222', 'lead', 10);
+  const first = await send('Go on');
+  expect(first.prompt.split('\n\n').slice(1).join('\n\n')).toBe(
+    'The owner started these A/B tests from the composer; do not start a duplicate:\n- /abtest standard.build vs codex/gpt-x (runId: 11111111-1111-4111-8111-111111111111, running)');
+  conn.prepare("UPDATE turns SET state = 'done', started_at = 50, ended_at = 51 WHERE id = ?").run(first.turnId);
+
+  expect((await send('And then?')).prompt).toBe('And then?');
+});
