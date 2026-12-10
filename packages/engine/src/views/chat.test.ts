@@ -607,6 +607,34 @@ test('a steer the owner sent can be retried or edited like any message they aske
   expect(engine.conn.prepare('SELECT source, supersedes_turn_id AS supersedes FROM turns WHERE id = ?').get(retried.turnId)).toEqual({ source: 'retry', supersedes: steer });
 });
 
+test('chat.open for the Lead never lands on a closed or archived primary Lead chat: it is demoted and the newest open Lead chat (else a new one) is promoted', async () => {
+  const engine = migrated();
+  const { conn } = engine;
+  const primary = () => conn.prepare('SELECT id FROM sessions WHERE is_primary_lead = 1').all().map((row) => (row as { id: string }).id);
+  const insert = conn.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at, archived_at) VALUES (?, 'Lead', 'claude', 'idle', 1, ?, ?, ?)`);
+  insert.run('older-open', 30, null, null);
+  insert.run('newest-open', 40, null, null);
+  insert.run('newer-closed', 50, 50, null);
+  insert.run('newer-archived', 60, null, 60);
+
+  conn.prepare('UPDATE sessions SET ended_at = 20 WHERE id = ?').run(lead);
+  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: 'newest-open' });
+  expect(primary()).toEqual(['newest-open']);
+  // a live primary Lead chat keeps the identity, even when a newer open Lead chat exists
+  insert.run('newest-still', 70, null, null);
+  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: 'newest-open' });
+
+  conn.prepare('UPDATE sessions SET archived_at = 80 WHERE id = ?').run('newest-open');
+  expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: 'newest-still' });
+  expect(primary()).toEqual(['newest-still']);
+
+  // with no open Lead chat left, a fresh one is created and made primary
+  conn.prepare("UPDATE sessions SET ended_at = 90 WHERE agent_name = 'Lead' AND ended_at IS NULL AND archived_at IS NULL").run();
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  expect(['older-open', 'newest-open', 'newest-still', lead]).not.toContain(sessionId);
+  expect(primary()).toEqual([sessionId]);
+});
+
 test('a chat with no title takes the first non-empty line of its first message, cut to 120 characters, once; the primary Lead chat keeps its name', async () => {
   const engine = testEngine();
   made.push(engine);

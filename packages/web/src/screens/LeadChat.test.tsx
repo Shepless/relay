@@ -1185,7 +1185,7 @@ const typeTitle = (text: string) => {
 const updates = (sent: readonly Sent[]) => sent.filter((message) => message.call?.name === 'chat.update').map((message) => message.call?.input).filter((input) => (input as { set: string }).set !== 'read');
 const openedChat = (sent: readonly Sent[]) => (sent.findLast((message) => message.type === 'stream.sub')?.stream as { sessionId?: string } | undefined)?.sessionId;
 
-test('the rail manages chats: Active | Archived with counts, rename inline (never blank), archive with Undo falling back to the primary Lead chat, guards on the primary and a running chat', async () => {
+test('the rail manages chats: Active | Archived with counts, rename inline (never blank), archive with Undo falling back to the newest Lead chat, guards on the primary and a running chat', async () => {
   const screen = await manageChats(true);
   expect(screen.callOf('chat.list')?.call?.input).toEqual({ archived: 'only', limit: 50 });
   expect(Array.from(chatsSection()?.querySelectorAll('[role="radio"]') ?? []).map((each) => each.textContent)).toEqual(['Active 3', 'Archived 1']);
@@ -1215,7 +1215,7 @@ test('the rail manages chats: Active | Archived with counts, rename inline (neve
   expect(titleBox()).toBeNull();
   expect(updates(screen.sent)).toEqual([{ set: 'title', sessionId: FRESH, title: 'Renamed' }]);
 
-  // archiving the open chat falls back to the primary Lead chat and offers Undo
+  // archiving the open chat falls back to the newest Lead chat and offers Undo
   chatMenu('Older');
   act(() => action('Archive').click());
   await screen.answer('chat.update', { ok: true });
@@ -1224,11 +1224,11 @@ test('the rail manages chats: Active | Archived with counts, rename inline (neve
   act(() => textButton('Undo').click());
   expect(updates(screen.sent).slice(1)).toEqual([{ set: 'archived', sessionId: FRESH, archived: true }, { set: 'archived', sessionId: FRESH, archived: false }]);
 
-  // a listed chat that leaves the view (archived or deleted by Lead) while open falls back too
+  // a listed chat that leaves the view (archived or deleted by Lead) while open falls back too, to the newest, not an older primary one
   act(() => textButton('Busy').click());
   expect(openedChat(screen.sent)).toBe(BUSY);
-  screen.list(2, [PRIMARY, OLDER]);
-  expect(openedChat(screen.sent)).toBe(CHAT);
+  screen.list(2, [OLDER, PRIMARY]);
+  expect(openedChat(screen.sent)).toBe(FRESH);
   // the archive is read once the list arrived, and again when the active chats changed
   expect(screen.sent.filter((message) => message.call?.name === 'chat.list')).toHaveLength(2);
   act(() => screen.root.unmount());

@@ -428,12 +428,25 @@ export class ChatWrites {
     this.conn.transaction(() => this.setSession(needId.slice(CHAT_NEED.length), "state = CASE WHEN state = 'needs_user' THEN 'idle' ELSE state END", []));
   }
 
+  /**
+   * The Lead chat `chat.open({ kind: 'lead' })` lands on. A primary Lead chat that is done or archived (an old onboarding
+   * chat) is demoted so it never keeps the identity; the newest open, unarchived top-level Lead chat takes it, else a new one.
+   */
   private primaryLead(): SessionId {
     return this.conn.transaction(() => {
-      const found = this.conn.prepare('SELECT id FROM sessions WHERE is_primary_lead = 1').get() as { id: SessionId } | undefined;
-      if (found) return found.id;
-      const id = this.insert(LEAD, '');
+      const found = this.conn.prepare('SELECT id, ended_at IS NULL AND archived_at IS NULL AS live FROM sessions WHERE is_primary_lead = 1')
+        .get() as { id: SessionId; live: number } | undefined;
+      if (found?.live === 1) return found.id;
+      if (found) {
+        this.conn.prepare('UPDATE sessions SET is_primary_lead = 0 WHERE id = ?').run(found.id);
+        this.conn.changed('sessions', found.id);
+      }
+      const newest = this.conn.prepare(`SELECT id FROM sessions INDEXED BY sessions_top_active
+        WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL AND lower(agent_name) = 'lead'
+        ORDER BY updated_at DESC LIMIT 1`).get() as { id: SessionId } | undefined;
+      const id = newest?.id ?? this.insert(LEAD, '');
       this.conn.prepare('UPDATE sessions SET is_primary_lead = 1 WHERE id = ?').run(id);
+      this.conn.changed('sessions', id);
       return id;
     });
   }

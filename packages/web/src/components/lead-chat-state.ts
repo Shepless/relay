@@ -395,9 +395,9 @@ type Selection =
 
 type LeadChatSummary = RpcOutput<'chat.list'>['chats'][number];
 
-/** Where the owner lands when the open chat goes: the primary Lead chat, else the newest, else a new chat. */
+/** Where the owner lands when the open chat goes: the newest Lead chat (never an older primary one), else a new chat. */
 function fallbackOf(leadChats: readonly LeadChatSummary[]): Selection {
-  const home = leadChats.find((chat) => chat.isPrimaryLead === true) ?? leadChats[0];
+  const home = leadChats[0];
   return home === undefined ? { kind: 'new' } : { kind: 'chosen', sessionId: home.sessionId, listed: true };
 }
 
@@ -416,7 +416,7 @@ function reconciled(selection: Selection, leadChats: readonly LeadChatSummary[])
 /**
  * The open Lead chat. It starts as the newest one, pinned the moment the chat list is first read: a dropped
  * connection, or another Lead chat becoming newest, never swaps the chat being read. `known` is false until then.
- * Once listed, a chat that leaves the list (archived or deleted, here or by Lead) falls back to the primary Lead chat;
+ * Once listed, a chat that leaves the list (archived or deleted, here or by Lead) falls back to the newest Lead chat;
  * one not listed yet (just opened, or opened from the archive) is kept until `leave` names it.
  * `runningAgents` are the agent sessions live beside it, as the same view patch carries them.
  */
