@@ -1,16 +1,34 @@
 // The project's workflow triggers as the owner's window and Lead see them: the live `triggers` view, the `triggers.*`
 // procedures, and the facts a failed baseline commit carries into the runs it starts. Each goes through the engine's one
 // `TriggerEngine`; this file only shapes its items to the contract.
-import type { RpcHandlerMap, RpcOutput } from '@relay-v3/contract';
+import type { RpcHandlerMap, RpcOutput, RunId, TriggerEventKind, TriggerId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import type { TriggerEngine, TriggerItem } from '../pipeline/triggers';
 import type { Changes, ViewSource } from './hub';
 
-/** What the session asks of the engine's triggers. */
-export type Triggers = Pick<TriggerEngine, 'list' | 'save' | 'remove' | 'toggle' | 'test' | 'onEvent' | 'scheduleSummary' | 'close'>;
 type TriggersValue = RpcOutput<'triggers.list'>;
+type Listed = TriggersValue['triggers'][number];
 type TriggerHandlers = Pick<RpcHandlerMap, 'triggers.list' | 'triggers.save' | 'triggers.remove' | 'triggers.toggle' | 'triggers.test'>;
-type EventFacts = Parameters<Triggers['onEvent']>[1];
+type EventFacts = Readonly<Record<string, string | number | null>>;
+/** A trigger as the engine lists it: the contract's item, its schedule named `cronExpr`. */
+type TriggerItem = Omit<Listed, 'cron'> & { readonly cronExpr: string | null };
+
+/**
+ * What the session asks of the engine's triggers (`TriggerEngine` fits it). Declared here, not taken from
+ * `pipeline/triggers`, because that module reaches back into `views/session` through the playbook runner.
+ */
+export interface Triggers {
+  list(): readonly TriggerItem[];
+  save(input: {
+    readonly triggerId?: TriggerId; readonly workflowSlug: string; readonly objective: string; readonly enabled?: boolean;
+    readonly cooldownMs?: number; readonly eventKind?: TriggerEventKind | null; readonly cronExpr?: string | null;
+  }): { readonly triggerId: TriggerId };
+  remove(triggerId: TriggerId): void;
+  toggle(triggerId: TriggerId, enabled: boolean): void;
+  test(triggerId: TriggerId): { runId: RunId };
+  onEvent(kind: TriggerEventKind, facts: EventFacts): void;
+  scheduleSummary(): { nextScheduleAt: number | null; hasPreviewTrigger: boolean };
+  close(): void;
+}
 
 const BASELINE = `SELECT b.outcome, b.commit_id AS commitId, c.command, c.exit_code AS exitCode
   FROM baselines b LEFT JOIN check_runs c ON c.id = b.check_run_id WHERE b.id = ?`;
