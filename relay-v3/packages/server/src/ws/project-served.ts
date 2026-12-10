@@ -107,6 +107,12 @@ export class ProjectScope {
     else void this.read(key, name, projectId, entry);
   }
 
+  /** What a served view shows changed for every project: each followed project's copy is re-read. */
+  changedAll(name: ProjectViewName): void {
+    const prefix = `${name}\n`;
+    for (const key of this.served.keys()) if (key.startsWith(prefix)) this.changed(name, key.slice(prefix.length));
+  }
+
   private async read(key: string, name: ProjectViewName, projectId: string, entry: Served): Promise<void> {
     const reader = this.services.views[name] as (projectId: string) => Promise<ViewValue>;
     entry.reading = true;

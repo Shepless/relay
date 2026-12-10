@@ -34,7 +34,9 @@ import { WebProcessAdapter } from './previews/web-process';
 import { EngineSupervisor } from './supervisor/supervisor';
 import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
+import type { ProjectServices } from './ws/project-served';
 import { systemViews, viewOfTable } from './ws/system-views';
+import { workflowServices } from './ws/workflows-served';
 
 const VERSION = '3.0.0';
 const GB = 1024 ** 3;
@@ -247,7 +249,8 @@ const repeat = (ms: number, run: () => void): (() => void) => {
 };
 
 /** The preview procedures, view and stream the server serves itself, for tabs and for engines' host calls alike. */
-const served = previewServices(previews, repeat);
+const previewServed = previewServices(previews, repeat);
+const served: ProjectServices = { ...previewServed, views: { ...previewServed.views, ...workflowServices(store).views } };
 const mux = new Multiplexer({
   global: handlers,
   engines: supervisor,
@@ -257,6 +260,8 @@ const mux = new Multiplexer({
 conn.onChange(({ table, entityId }) => {
   // a preview's row is keyed by its project
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
+  // a workflow row may be a global default or any project's override: every followed project's list is re-read
+  if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
   const view = viewOfTable(table);
   if (view) mux.changed(view);
 });

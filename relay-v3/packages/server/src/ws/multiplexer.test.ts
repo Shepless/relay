@@ -1,10 +1,11 @@
-import type { EngineToServer, ServerToEngine, SessionId, ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type ServerToEngine, type SessionId, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import { PreviewManager } from '../previews/manager';
 import { previewServices } from '../previews/served';
 import { Multiplexer } from './multiplexer';
 import type { ProjectServices } from './project-served';
+import { workflowServices } from './workflows-served';
 
 const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
 
@@ -268,4 +269,37 @@ test('preview calls are answered by the server, and the previewLog stream sends 
 
   a.say({ type: 'stream.unsub', subId: 'log' });
   expect(ticks.size).toBe(0);
+});
+
+test('projectWorkflows is read from global.db with every engine cold, refuses an unknown project, and is re-sent only to followers whose list changed', async () => {
+  const { conn, store } = openGlobalStore(':memory:', () => 1_000);
+  store.projects.add({ id: 'p-a', name: 'A', path: '/projects/a', position: 0 });
+  store.projects.add({ id: 'p-b', name: 'B', path: '/projects/b', position: 1 });
+  store.workflows.seedDefaults();
+  const { mux, sent, holds, tab, settle } = host({ rpcs: {}, streams: {}, ...workflowServices(store) });
+  conn.onChange(({ table }) => {
+    if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
+  });
+  const a = tab();
+  const b = tab();
+  const unknown = tab();
+  a.say({ type: 'view.sub', subId: 'w', view: { name: 'projectWorkflows', projectId: 'p-a' } });
+  b.say({ type: 'view.sub', subId: 'w', view: { name: 'projectWorkflows', projectId: 'p-b' } });
+  unknown.say({ type: 'view.sub', subId: 'w', view: { name: 'projectWorkflows', projectId: 'nope' } });
+  await settle();
+
+  expect(a.got).toEqual([{ type: 'view.patch', subId: 'w', rev: 0, view: { name: 'projectWorkflows', value: { workflows: store.workflows.list('p-a') } } }]);
+  expect(unknown.got).toEqual([{ type: 'sub.error', subId: 'w', error: { code: 'notFound', message: 'No project nope' } }]);
+  expect(sent).toEqual([]);
+  expect(holds.held).toBe(0);
+
+  // an override for p-a alone: p-b's list, serialised, is unchanged and so is not re-sent
+  store.workflows.save({ ...DEFAULT_WORKFLOW_TEMPLATES.feature, title: 'Mine' }, 'p-a');
+  await settle();
+
+  expect(a.got.at(-1)).toMatchObject({ type: 'view.patch', rev: 1, view: { name: 'projectWorkflows' } });
+  expect(a.got).toHaveLength(2);
+  expect(b.got).toHaveLength(1);
+  expect(sent).toEqual([]);
+  expect(holds.held).toBe(0);
 });

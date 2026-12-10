@@ -82,11 +82,14 @@ const workRailSlice = object({
 const workRail = projectView('workRail', {}, object({ active: array(workRailSlice), queued: array(workRailSlice), recent: array(workRailSlice) }));
 /** Served by the server's preview manager, yet scoped by project: each project's preview runs on its own. */
 const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output);
+/** Served from `global.db` by the server, scoped by project: the workflows in effect for it (global defaults and its overrides). */
+const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global.workflows.list'].output);
 
 /** Which view a subscription asks for, with what it is scoped to. */
 const viewRef = discriminated(
   'name',
   plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, git.ref, knowledge.ref, baseline.ref, releases.ref, preview.ref,
+  projectWorkflows.ref,
   all.ref, agents.ref, workflows.ref, subscriptions.ref, health.ref, server.ref,
 );
 
@@ -94,7 +97,7 @@ const viewRef = discriminated(
 const viewValue = discriminated(
   'name',
   plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, git.value, knowledge.value, baseline.value, releases.value,
-  preview.value,
+  preview.value, projectWorkflows.value,
   all.value, agents.value, workflows.value, subscriptions.value, health.value, server.value,
 );
 

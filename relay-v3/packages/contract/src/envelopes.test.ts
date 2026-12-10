@@ -58,14 +58,16 @@ test('view and stream envelopes round-trip, refuse malformed payloads and type e
     sub,
     { type: 'view.sub', subId: 'v2', view: { name: 'agents' } },
     { type: 'view.sub', subId: 'v3', view: { name: 'preview', projectId: 'relay' } },
+    { type: 'view.sub', subId: 'v4', view: { name: 'projectWorkflows', projectId: 'relay' } },
   ], [
     [{ ...sub, view: { name: 'slice', projectId: 'relay', sliceId: 'S-1' } }, '$.view.sliceId'],
     [{ ...sub, view: { name: 'plan' } }, '$.view.projectId'],
     [{ ...sub, view: { name: 'agents', projectId: 'relay' } }, '$.view.projectId'],
     [{ ...sub, view: { name: 'preview' } }, '$.view.projectId'],
+    [{ ...sub, view: { name: 'projectWorkflows' } }, '$.view.projectId'],
     [{ ...sub, view: { name: 'everything' } }, '$.view.name'],
   ]);
-  roundTrips(viewPatch, [patch], [
+  roundTrips(viewPatch, [patch, { type: 'view.patch', subId: 'v4', rev: 0, view: { name: 'projectWorkflows', value: { workflows: [] } } }], [
     [{ ...patch, rev: -1 }, '$.rev'],
     [{ ...patch, view: { name: 'baseline', value: { standing: 'green', checkedAt: 5 } } }, '$.view.value.standing'],
   ]);

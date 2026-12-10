@@ -99,6 +99,11 @@ export class Multiplexer {
     this.scope.changed(view, projectId);
   }
 
+  /** A committed change to what a server-served project view shows for every project: each followed copy is re-read. */
+  projectChangedAll(view: Parameters<ProjectScope['changedAll']>[0]): void {
+    this.scope.changedAll(view);
+  }
+
   /** Whether a socket's visible tab is viewing this chat now: a notification for it is held back. */
   isWatched(projectId: string, sessionId: string): boolean {
     return this.presence.isWatched(projectId, sessionId);
