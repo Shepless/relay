@@ -178,7 +178,7 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   // the host's live settings are never pushed, so they are read from it only when asked
   expect(await call('ai_tools', { include: ['settings'] })).toEqual({ value: { settings: SETTINGS }, sent: [{ name: 'global.settings.get', input: {} }] });
   await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
-  await expect(call('workflow', { action: 'save', slug: 'quick' })).rejects.toThrow('arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug | action "run" with slug, objective | action "stop" with runId, got none');
+  await expect(call('workflow', { action: 'save', slug: 'quick' })).rejects.toThrow('arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug | action "run" with slug, objective | action "stop" with runId | action "abtest_candidates" with slug, stepName | action "abtest_start" with slug, stepName, challenger | action "abtest_status" with runId | action "abtest_apply" with runId, target, got none');
   await expect(call('workflow', { action: 'reset', slug: 'feature', projectScoped: true })).rejects.toThrow('use workflow remove with projectScoped');
   // agent save refuses before reaching the host: unknown agents, blank roles, built-in or case-only renames, renames onto
   // an agent that is there (ignoring case), and renames of one being added.
