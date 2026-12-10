@@ -176,6 +176,8 @@ test('a build replay checks out landed_from detached, builds and checks once wit
 
 test('a review replay checks out landed_to without install, reviews landed_from..landed_to against the Control verdict, and applies to this project once', async () => {
   const h = harness({ S1: ['approve'] });
+  // the Control review's cost was only estimated: it is priced again from its tokens (1M input at sonnet's $2 per million), as the Challenger's is
+  h.conn.db.exec("UPDATE step_dispatches SET input_tokens = 1000000 WHERE id = 'd4'");
   const runner = h.start();
   // no slices named: the latest with a recorded Control review comes first
   const runId = await h.begin(runner, { workflowSlug: 'feature', stepName: 'review', challenger: GPT, count: 1, initiatedBy: 'owner' });
@@ -186,7 +188,7 @@ test('a review replay checks out landed_to without install, reviews landed_from.
   expect([prompt?.head, prompt?.text.includes(`Base commit: ${h.base}`), prompt?.text.includes('Changed files:\n- feature.txt\n'), h.mailed]).toEqual([h.landed1, true, true, []]);
   expect((await cardOf(h, runner, runId)).trials).toMatchObject([{
     sliceId: S1, status: 'completed',
-    control: { route: { runner: 'claude', model: 'sonnet' }, passed: true, verdict: 'changes_needed', findingsCount: 2, durationMs: 30_000, costUsd: 0.2, costSource: 'estimated' },
+    control: { route: { runner: 'claude', model: 'sonnet' }, passed: true, verdict: 'changes_needed', findingsCount: 2, durationMs: 30_000, costUsd: 2, costSource: 'estimated' },
     challenger: { route: GPT, passed: true, verdict: 'approve', findingsCount: 1, summary: 'Fine.' },
   }]);
 

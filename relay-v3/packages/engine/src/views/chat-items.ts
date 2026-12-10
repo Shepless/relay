@@ -311,9 +311,9 @@ const RUN_CARDS = 20;
 const PLAYBOOK_OBJECTIVE_BYTES = 200;
 // A run's card is one `notice` keyed `<kind>:<runId>` (`;` is the character after `:`, so the range seeks the index), rewritten as
 // the run goes, so `updated_at` says when it last changed. `?2` is the turn about to run: only cards changed since the chat's
-// previous completed turn began (its prompt was read then).
+// previous started turn began (its prompt was read then, however the turn ended: a failed or interrupted one has been told too).
 const cardsSince = (kind: 'playbook' | 'abtest'): string => `SELECT payload_json AS payload FROM items WHERE session_id = ?1 AND item_key >= '${kind}:' AND item_key < '${kind};'
-  AND updated_at > coalesce((SELECT coalesce(p.started_at, p.created_at) FROM turns AS p WHERE p.session_id = ?1 AND p.state = 'done'
+  AND updated_at > coalesce((SELECT p.started_at FROM turns AS p WHERE p.session_id = ?1 AND p.started_at IS NOT NULL
     AND p.ordinal < (SELECT ordinal FROM turns WHERE id = ?2) ORDER BY p.ordinal DESC LIMIT 1), -1)
   ORDER BY ordinal DESC LIMIT ${RUN_CARDS}`;
 const PLAYBOOK_CARDS_SINCE = cardsSince('playbook');
@@ -339,7 +339,7 @@ const abTestLine = (card: Record<string, unknown>): string => {
 };
 
 /**
- * The playbook runs and A/B tests the owner started from the composer in chat `sessionId`, changed since its previous completed
+ * The playbook runs and A/B tests the owner started from the composer in chat `sessionId`, changed since its previous started
  * turn began (all of them when `turnId` is null), so Lead never starts one the owner already has going. Empty when there is none.
  */
 export function ownerPlaybookNote(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, turnId: number | null): string {

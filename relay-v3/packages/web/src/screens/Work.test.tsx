@@ -28,7 +28,7 @@ const [M1, M2] = [id(101), id(102)] as [MilestoneId, MilestoneId];
 const HOUR = 3_600_000;
 
 const slice = (sliceId: SliceId, title: string, over: Partial<Slice> = {}): Slice => ({
-  sliceId, title, state: 'planned', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: [], ...over,
+  sliceId, title, state: 'planned', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [], ...over,
 });
 const hold = (code: HoldCode) => ({ hold: { code, reason: code, since: 1 } });
 const PLAN: Plan = {

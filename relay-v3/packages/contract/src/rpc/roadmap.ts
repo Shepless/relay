@@ -39,6 +39,8 @@ export const ROADMAP_PROCEDURES = {
               nextRetryAt: nullable(timestamp),
               currentStep: nullable(name),
               workflowSlug: name,
+              /** The release that shipped it; null until one has. */
+              releaseId: nullable(name),
               deps: array(sliceId),
               /** The plan's outcome as one line (`readPlan`'s `outcomeLine`). */
               outcome: optional(string()),

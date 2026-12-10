@@ -208,6 +208,17 @@ test('only a thinking workflow of agent, review and command steps runs as a play
   expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
 });
 
+test('a triggered run posts its card in the most recently updated open Lead chat, not the older chat still flagged primary', async () => {
+  const NEWER = '00000000-0000-4000-8000-0000000000bb';
+  const h = harness([playbook([step('first', 'agent', { output: 'none' })])], { first: [{ say: 'One.' }] });
+  h.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 0, 'open', 1, 5)").run(NEWER);
+
+  const { runId } = h.start().runTriggered({ slug: 'pb', objective: 'Fired', onInserted: () => undefined });
+  await waitUntil(ended(h.conn, runId));
+
+  expect(h.conn.prepare('SELECT lead_session_id AS id FROM runs WHERE id = ?').get(runId)).toEqual({ id: NEWER });
+});
+
 test('pipeline.stop of a playbook run ends its step interrupted, removes its copy, settles its card as stopped and tells Lead it was stopped', async () => {
   const h = harness([playbook([step('think', 'agent'), step('after', 'agent')], { usesWorktree: true })], { think: [{ hang: true }] });
   const playbooks = h.start();

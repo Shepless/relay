@@ -7,7 +7,7 @@
 // never ranks with live work) that the watchdog reaps by its deadlines. A restarted engine resumes each open run at its
 // first trial not yet ended, keeping those that did.
 import {
-  ABTEST_MAX_SLICES, isId, withoutRepeatedSlots, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial, type DispatchId,
+  ABTEST_MAX_SLICES, estimateCost, isId, withoutRepeatedSlots, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial, type DispatchId,
   type ReviewVerdict, type RpcInput, type RpcOutput, type RunId, type SessionId, type SliceId, type StepSlotConfig, type Workflow, type WorkflowStep,
 } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
@@ -90,6 +90,21 @@ interface ArmRow {
   readonly id: string; readonly seq: number; readonly outcome: string | null; readonly verdict: ReviewVerdict | null;
   readonly summary: string | null; readonly findings: string | null; readonly error: string | null; readonly costUsd: number;
   readonly costSource: CostSource; readonly durationMs: number; readonly sessionId: SessionId | null;
+  /** What priced it, for re-estimating a cost the runner did not report. */
+  readonly modelId: string | null; readonly inputTokens: number; readonly outputTokens: number;
+  readonly cacheReadTokens: number; readonly cacheWriteTokens: number; readonly thoughtTokens: number;
+}
+
+/**
+ * A Control's cost at today's list price when it was only ever estimated (or predates cost sources), so both arms price alike:
+ * early estimates under-priced some models. A reported cost, one with no tokens recorded, and one for a model Relay does not price
+ * stand as stored.
+ */
+function repriced(row: ArmRow): ArmRow {
+  if (row.costSource !== 'estimated' && row.costSource !== null) return row;
+  if (row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens + row.thoughtTokens === 0) return row;
+  const { costUsd, costSource } = estimateCost(row.modelId, row);
+  return costSource === 'estimated' ? { ...row, costUsd, costSource } : row;
 }
 
 const STOP_REASON: Record<StopActor, string> = { owner: 'Stopped by the owner', lead: 'Stopped by Lead', relay: 'Stopped by Relay' };
@@ -118,7 +133,8 @@ const CANDIDATES = `SELECT s.id AS sliceId, ${CODE} AS code, s.title, s.landed_f
 const LATEST_RUN = 'SELECT id FROM runs WHERE slice_id = ? ORDER BY created_at DESC LIMIT 1';
 /** An arm's reading of a dispatch: its time active (else its wall time), cost and where the cost came from, and its session. */
 const ARM = `SELECT d.id, d.rowid AS seq, d.outcome, d.verdict, d.summary, d.findings_json AS findings, d.last_error AS error, d.cost_usd AS costUsd,
-    d.cost_source AS costSource, CASE WHEN d.active_ms > 0 THEN d.active_ms ELSE max(0, coalesce(d.ended_at, d.created_at) - d.created_at) END AS durationMs,
+    d.cost_source AS costSource, d.model_id AS modelId, d.input_tokens AS inputTokens, d.output_tokens AS outputTokens,
+    d.cache_read_tokens AS cacheReadTokens, d.cache_write_tokens AS cacheWriteTokens, d.thought_tokens AS thoughtTokens, CASE WHEN d.active_ms > 0 THEN d.active_ms ELSE max(0, coalesce(d.ended_at, d.created_at) - d.created_at) END AS durationMs,
     (SELECT s.id FROM sessions AS s WHERE s.dispatch_id = d.id LIMIT 1) AS sessionId
   FROM step_dispatches AS d`;
 const CONTROL_BUILD = `${ARM} WHERE d.run_id = ? AND d.step_name = ? AND d.outcome IN ('succeeded', 'failed') ORDER BY d.rowid LIMIT 1`;
@@ -329,10 +345,11 @@ export class AbTestRunner {
   private controlOf(runId: string, stepName: StepName): AbTestArm | null {
     if (stepName === 'review') {
       const row = this.conn.prepare(CONTROL_REVIEW).get(runId, stepName) as ArmRow | undefined;
-      return row ? this.reviewArm(row) : null;
+      return row ? this.reviewArm(repriced(row)) : null;
     }
-    const row = this.conn.prepare(CONTROL_BUILD).get(runId, stepName) as ArmRow | undefined;
-    if (!row) return null;
+    const stored = this.conn.prepare(CONTROL_BUILD).get(runId, stepName) as ArmRow | undefined;
+    if (!stored) return null;
+    const row = repriced(stored);
     const check = this.conn.prepare(FIRST_CHECK).get(runId, row.seq) as { outcome: string } | undefined;
     const repairCount = (this.conn.prepare(REPAIRS).get(runId) as { n: number }).n;
     return { ...this.arm(row, row.outcome === 'succeeded' && (check === undefined || check.outcome === 'succeeded')), repairCount, summary: clip(row.summary) };

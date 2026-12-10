@@ -24,7 +24,7 @@ const release = (over: Partial<Release> = {}): Release => ({
 });
 const SHIPPED = release({ releaseId: 'rel-5', milestoneId: M5, milestoneCode: 'M5', milestoneTitle: 'Settings', version: '3.5.0', state: 'released', commitId: null, releasedAt: Date.now() - 3_600_000 });
 const slice = (n: number, title: string, workflowSlug: string): Slice => ({
-  sliceId: id(n) as SliceId, title, state: 'completed', hold: null, nextRetryAt: null, currentStep: null, workflowSlug, deps: [],
+  sliceId: id(n) as SliceId, title, state: 'completed', hold: null, nextRetryAt: null, currentStep: null, workflowSlug, releaseId: null, deps: [],
 });
 const PLAN = { milestones: [
   { milestoneId: M6, code: 'M6', title: 'Work screen', purpose: '', status: 'active', slices: [slice(1, 'Board', 'feature'), slice(2, 'Clipping', 'bugfix')] },

@@ -126,6 +126,8 @@ test('efficiency drill-downs answer one release\'s slices and one slice\'s water
   expect(await rpc(engine, 'efficiency.sliceWaterfall', { sliceId: SLICE, runId: RUN as never, limit: 1 })).toMatchObject({
     sliceId: SLICE, releaseId: 'rel-1', runId: RUN, truncated: true, steps: [{ dispatchId: 'd1', stepName: 'build' }],
   });
+  const plan = await rpc(engine, 'roadmap.get', {});
+  expect(plan.milestones.flatMap((milestone) => milestone.slices).map(({ sliceId, releaseId }) => [sliceId, releaseId]).find(([id]) => id === SLICE)).toEqual([SLICE, 'rel-1']);
   await expect(rpc(engine, 'efficiency.releaseSlices', { releaseId: 'nope' })).rejects.toThrow('No release nope');
   await expect(rpc(engine, 'efficiency.sliceWaterfall', { sliceId: SPARE.replace('a2', 'ff') as never })).rejects.toThrow('No slice');
 });

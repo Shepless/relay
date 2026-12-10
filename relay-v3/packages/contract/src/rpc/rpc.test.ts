@@ -278,7 +278,7 @@ test('schemas round-trip valid payloads and reject malformed ones in all eleven 
 test('the roadmap carries milestone code, purpose and status, and each slice its step, workflow, dependencies and summary', () => {
   const DEP = '33333333-4444-4555-8666-777777777777';
   const summary = { outcome: 'Rows show a summary.', checks: { met: 1, total: 3 }, tasks: { done: 0, total: 2 }, updatedAt: 5 };
-  const withoutSummary = { sliceId: SLICE, title: 'Plan view', state: 'active', hold: null, nextRetryAt: null, currentStep: 'review', workflowSlug: 'feature', deps: [DEP] };
+  const withoutSummary = { sliceId: SLICE, title: 'Plan view', state: 'active', hold: null, nextRetryAt: null, currentStep: 'review', workflowSlug: 'feature', releaseId: 'rel-1', deps: [DEP] };
   const slice = { ...withoutSummary, ...summary };
   const milestone = { milestoneId: '44444444-5555-4666-8777-888888888888', code: 'M6', title: 'Screens', purpose: 'Build the screens', status: 'active', slices: [slice] };
   const output = RPC_CATALOG['roadmap.get'].output;
@@ -295,7 +295,7 @@ test('a 300-slice roadmap parses well inside 5 ms', () => {
   const output = RPC_CATALOG['roadmap.get'].output;
   const hex = (n: number) => n.toString(16).padStart(12, '0');
   const sliceAt = (n: number) => ({
-    sliceId: `0b0f9d5e-2c1a-4f6e-9a7b-${hex(n)}`, title: `Slice ${n}`, state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature',
+    sliceId: `0b0f9d5e-2c1a-4f6e-9a7b-${hex(n)}`, title: `Slice ${n}`, state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature', releaseId: null,
     deps: [SLICE], outcome: 'Rows show a summary.', checks: { met: 1, total: 3 }, tasks: { done: 0, total: 2 }, updatedAt: 5, queuedSeq: null,
   });
   const milestones = Array.from({ length: 10 }, (_, m) => ({
@@ -327,7 +327,7 @@ test('a trusted frame is checked in full when asked, otherwise by its type alone
 test('every slice read requires the unified hold, its structured detail and next retry, and refuses the legacy hold fields', () => {
   const MILESTONE = '44444444-5555-4666-8777-888888888888';
   const roadmap = RPC_CATALOG['roadmap.get'].output;
-  const unheld = { sliceId: SLICE, title: 'Plan view', state: 'active', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: [] };
+  const unheld = { sliceId: SLICE, title: 'Plan view', state: 'active', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [] };
   const roadmapOf = (slice: object) => ({ milestones: [{ milestoneId: MILESTONE, code: null, title: 'M', purpose: '', status: 'active', slices: [slice] }] });
   for (const code of HOLD_CODES) {
     const value = roadmapOf({ ...unheld, hold: { code, reason: `held: ${code}`, since: 1 } });

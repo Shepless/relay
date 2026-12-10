@@ -22,7 +22,7 @@ const [A, B, C, D, E, OUTSIDE] = [id(1), id(2), id(3), id(4), id(5), id(9)] as [
 const MILESTONE = id(100) as MilestoneId;
 
 const slice = (sliceId: SliceId, title: string, over: Partial<Milestone['slices'][number]> = {}): Milestone['slices'][number] => ({
-  sliceId, title, state: 'planned', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: [], ...over,
+  sliceId, title, state: 'planned', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [], ...over,
 });
 const MILESTONE_ROW: Milestone = {
   milestoneId: MILESTONE, code: 'M6', title: 'Work screen', purpose: '', status: 'active',

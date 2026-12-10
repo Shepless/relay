@@ -10,7 +10,7 @@ import { WorkBoard, indexOf, type Plan } from './WorkBoard';
 type Slice = Plan['milestones'][number]['slices'][number];
 const sid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}` as SliceId;
 const slice = (n: number, title: string, over: Partial<Slice> = {}): Slice => ({
-  sliceId: sid(n), title, state: 'planned', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: [], ...over,
+  sliceId: sid(n), title, state: 'planned', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [], ...over,
 });
 const plan = (slices: Slice[]): Plan => ({
   milestones: [{ milestoneId: sid(100) as string as MilestoneId, code: 'M6', title: 'Work screen', purpose: '', status: 'active', slices }],

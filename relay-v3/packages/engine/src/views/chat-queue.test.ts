@@ -143,7 +143,7 @@ test('a turn\'s prompt names the playbook runs the owner started since the chat\
   expect((await send('And then?')).prompt).toBe('And then?');
 });
 
-test('a turn\'s prompt names the A/B tests the owner started since the chat\'s previous completed turn began, never Lead\'s own', async () => {
+test('a turn\'s prompt names the A/B tests the owner started since the chat\'s previous started turn began, never Lead\'s own', async () => {
   const engine = testEngine();
   made.push(engine);
   const { conn } = engine;
@@ -165,7 +165,8 @@ test('a turn\'s prompt names the A/B tests the owner started since the chat\'s p
   const first = await send('Go on');
   expect(first.prompt.split('\n\n').slice(1).join('\n\n')).toBe(
     'The owner started these A/B tests from the composer; do not start a duplicate:\n- /abtest standard.build vs codex/gpt-x (runId: 11111111-1111-4111-8111-111111111111, running)');
-  conn.prepare("UPDATE turns SET state = 'done', started_at = 50, ended_at = 51 WHERE id = ?").run(first.turnId);
+  // Lead was told when the turn began, so the card is not repeated even though that turn failed rather than finished
+  conn.prepare("UPDATE turns SET state = 'failed', started_at = 50, ended_at = 51 WHERE id = ?").run(first.turnId);
 
   expect((await send('And then?')).prompt).toBe('And then?');
 });
