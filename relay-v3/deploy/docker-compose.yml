@@ -3,7 +3,7 @@
   "name": "relay",
   "services": {
     "relay": {
-      "image": "${RELAY_REGISTRY:-10.99.0.1:5000}/shepless/relay-v3:latest",
+      "image": "${RELAY_REGISTRY:-10.99.0.1:5000}/shepless/relay:latest",
       "container_name": "relay",
       "user": "1000:1000",
       "restart": "unless-stopped",
@@ -24,7 +24,7 @@
       ]
     },
     "relay-updater": {
-      "image": "${RELAY_REGISTRY:-10.99.0.1:5000}/shepless/relay-v3:latest",
+      "image": "${RELAY_REGISTRY:-10.99.0.1:5000}/shepless/relay:latest",
       "container_name": "relay-updater",
       "user": "1000:1000",
       "group_add": ["${DOCKER_GID:-999}"],
@@ -49,7 +49,7 @@
         "UPDATER_PORT": "4179",
         "UPDATER_TOKEN": "${RELAY_UPDATER_TOKEN:?RELAY_UPDATER_TOKEN must be set}",
         "UPDATER_REGISTRY": "${RELAY_REGISTRY:-10.99.0.1:5000}",
-        "UPDATER_IMAGE": "shepless/relay-v3",
+        "UPDATER_IMAGE": "shepless/relay",
         "UPDATER_TAG": "latest",
         "UPDATER_COMPOSE_FILE": "/opt/relay/docker-compose.yml",
         "UPDATER_ENV_FILE": "/etc/relay/server.env",
@@ -57,7 +57,7 @@
         "UPDATER_SELF_SERVICE": "relay-updater",
         "UPDATER_HEALTH_URL": "http://127.0.0.1:8080/api/health",
         "UPDATER_RELAY_HOME": "/home/relay/.relay-v3",
-        "UPDATER_BACKUP_DIR": "/mnt/cold/relay-v3-backups",
+        "UPDATER_BACKUP_DIR": "/mnt/cold/relay-backups",
         "UPDATER_BACKUP_KEEP": "10",
         "UPDATER_DRILL_HOURS": "24",
         "UPDATER_PREVIEW_HOST": "127.0.0.1"
@@ -68,7 +68,7 @@
         "/etc/relay/server.env:/etc/relay/server.env:ro",
         "/home/relay/.relay-v3:/home/relay/.relay-v3",
         "${RELAY_PROJECTS_ROOT:-/home/relay/projects}:${RELAY_PROJECTS_ROOT:-/home/relay/projects}:ro",
-        "/mnt/cold/relay-v3-backups:/mnt/cold/relay-v3-backups"
+        "/mnt/cold/relay-backups:/mnt/cold/relay-backups"
       ]
     }
   }

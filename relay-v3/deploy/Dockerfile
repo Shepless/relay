@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Relay v3 image, with ffmpeg/ffprobe for video keyframes on upload. Build from relay-v3/: docker build -f deploy/Dockerfile -t <registry>/shepless/relay-v3 .
+# Relay v3 image, with ffmpeg/ffprobe for video keyframes on upload. Build from relay-v3/: docker build -f deploy/Dockerfile -t <registry>/shepless/relay .
 # One image runs both containers of deploy/docker-compose.yml:
 # - `relay` (UID 1000) runs relay-server and its engines and owns ~/.relay-v3 (mode 0700). It has no Docker socket.
 # - `relay-updater` (dist/relay-updater.mjs, zero dependencies) is the only container given /var/run/docker.sock.

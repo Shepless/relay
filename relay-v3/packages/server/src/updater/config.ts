@@ -61,7 +61,7 @@ export function updaterConfig(env: Env): UpdaterConfig {
     port: count(env, 'UPDATER_PORT', 4179, 0),
     token: text(env, 'UPDATER_TOKEN', ''),
     registry: text(env, 'UPDATER_REGISTRY', '10.99.0.1:5000').replace(/^https?:\/\//i, '').replace(/\/+$/, ''),
-    image: text(env, 'UPDATER_IMAGE', 'shepless/relay-v3'),
+    image: text(env, 'UPDATER_IMAGE', 'shepless/relay'),
     tag: text(env, 'UPDATER_TAG', 'latest'),
     composeFile: text(env, 'UPDATER_COMPOSE_FILE', '/opt/relay/docker-compose.yml'),
     envFile: text(env, 'UPDATER_ENV_FILE', '/etc/relay/server.env'),

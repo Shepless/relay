@@ -1,0 +1,65 @@
+# Relay: run with `docker compose up -d`, then open http://localhost:8080. No configuration required.
+# State lives next to this file: ./relay-data (global.db, project databases) and ./projects (your repositories).
+# Both are owned by UID 1000 inside the container; run `mkdir -p relay-data projects && chown 1000:1000 relay-data projects`
+# first if your host user is not UID 1000.
+#
+# Optional in-app updates: `docker compose --profile updater up -d` with RELAY_UPDATER_TOKEN set to a long random
+# secret. The updater is the only service given the Docker socket. Set RELAY_DATA_DIR and RELAY_PROJECTS_DIR to
+# absolute host paths first: the updater re-runs this file from inside its own container.
+
+name: relay
+
+services:
+  relay:
+    image: ${RELAY_REGISTRY:-docker.io}/shepless/relay:latest
+    container_name: relay
+    user: "1000:1000"
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 25s
+    network_mode: host
+    environment:
+      HOME: /home/relay
+      RELAY_GLOBAL_DB: /home/relay/.relay-v3/global.db
+      PORT: "8080"
+      RELAY_UPDATER_URL: http://127.0.0.1:4179
+      RELAY_UPDATER_TOKEN: ${RELAY_UPDATER_TOKEN:-}
+    volumes:
+      - ${RELAY_DATA_DIR:-./relay-data}:/home/relay/.relay-v3
+      - ${RELAY_PROJECTS_DIR:-./projects}:/home/relay/projects
+
+  relay-updater:
+    profiles: [updater]
+    image: ${RELAY_REGISTRY:-docker.io}/shepless/relay:latest
+    container_name: relay-updater
+    user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:-999}"
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 25s
+    network_mode: host
+    command: ["node", "/app/dist/relay-updater.mjs"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4179/status').then(() => process.exit(0), () => process.exit(1))"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    environment:
+      UPDATER_HOST: 127.0.0.1
+      UPDATER_PORT: "4179"
+      UPDATER_TOKEN: ${RELAY_UPDATER_TOKEN:-}
+      UPDATER_REGISTRY: ${RELAY_REGISTRY:-docker.io}
+      UPDATER_IMAGE: shepless/relay
+      UPDATER_TAG: latest
+      UPDATER_COMPOSE_FILE: /opt/relay/docker-compose.yml
+      UPDATER_SERVICE: relay
+      UPDATER_SELF_SERVICE: relay-updater
+      UPDATER_HEALTH_URL: http://127.0.0.1:8080/api/health
+      UPDATER_RELAY_HOME: /home/relay/.relay-v3
+      UPDATER_BACKUP_DIR: /backups
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/opt/relay:ro
+      - ${RELAY_DATA_DIR:-./relay-data}:/home/relay/.relay-v3
+      - ${RELAY_BACKUP_DIR:-./relay-backups}:/backups

@@ -61,7 +61,7 @@ test('an update whose new image fails the dual health soak is rolled back to the
     'pull relay',
     'stop relay',
     'up -d --no-deps relay',
-    'docker tag sha256:old 10.99.0.1:5000/shepless/relay-v3:latest',
+    'docker tag sha256:old 10.99.0.1:5000/shepless/relay:latest',
     'up -d --no-deps --pull never relay',
   ]);
   // the cold backup was taken while Relay was stopped, before the new image started
