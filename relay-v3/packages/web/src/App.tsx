@@ -1,3 +1,4 @@
+import type { ServerLifecycle } from '@relay-v3/contract';
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ProjectSelector } from './components/ProjectSelector';
 import type { ThemePreference } from './components/theme-preference';
@@ -5,7 +6,10 @@ import { AppShell } from './layouts/AppShell';
 import { useRoute, type RouteId } from './layouts/nav';
 import { SlideOverProvider } from './layouts/slide-over';
 import { RoutePlaceholder } from './components/RoutePlaceholder';
+// Not lazy: it shows while the server is going away, when no chunk can be fetched.
+import { UpdateSplash } from './components/UpdateSplash';
 import { TransportProvider, useLastReady, useView } from './transport/react';
+import { useStore } from './transport/store';
 import type { RelaySocket } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
 
@@ -31,10 +35,16 @@ interface AppProps {
 
 /**
  * The web app: the shell around the page the location names. Home is the chosen project's Lead chat; with no project
- * chosen it is the Theme & Component page.
+ * chosen it is the Theme & Component page. Once the server announces an update or restart, the update splash replaces
+ * all of it, so no half-empty shell paints while the server is away.
  */
 export function App({ socket, themePreference }: AppProps) {
   const route = useRoute();
+  const lifecycle = useStore(socket.lifecycle, whole);
+  const connection = useStore(socket.connection, whole);
+  // Latched: the first announcement holds the splash until the page reloads, whatever the socket does meanwhile.
+  const [activeLifecycle, setActiveLifecycle] = useState<ServerLifecycle | null>(null);
+  if (activeLifecycle === null && lifecycle !== null) setActiveLifecycle(lifecycle);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [unreadRoutes, setUnreadRoutes] = useState<ReadonlySet<RouteId>>(NONE_UNREAD);
   const markUnread = useCallback((unreadRoute: RouteId, unread: boolean) => {
@@ -46,6 +56,7 @@ export function App({ socket, themePreference }: AppProps) {
       return next;
     });
   }, []);
+  if (activeLifecycle !== null) return <UpdateSplash lifecycle={activeLifecycle} wsConnected={connection === 'open'} />;
   return (
     <TransportProvider socket={socket}>
       {projectId !== null && <LeadUnread key={`lead:${projectId}`} projectId={projectId} onChange={markUnread} />}
@@ -65,6 +76,7 @@ export function App({ socket, themePreference }: AppProps) {
 }
 
 const NONE_UNREAD: ReadonlySet<RouteId> = new Set();
+const whole = <T,>(state: T): T => state;
 
 type MarkUnread = (route: RouteId, unread: boolean) => void;
 interface UnreadWatchProps {

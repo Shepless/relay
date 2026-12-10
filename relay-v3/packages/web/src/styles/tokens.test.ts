@@ -167,6 +167,17 @@ test('sheet and overlay motion is compositor-only: translate3d for drawers, opac
   expect(css).toMatch(/\.motion-fade\s*\{[^}]*will-change:\s*opacity;/);
 });
 
+test('the update splash glow and heartbeat are compositor-only and held still under reduced motion', () => {
+  const splash = [...css.matchAll(/@keyframes (splash-[a-z-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
+  expect(splash.map(([, name]) => name)).toEqual(['splash-breathe', 'splash-heartbeat']);
+  for (const [, name, body] of splash) {
+    const properties = [...body!.matchAll(/([a-z-]+):/g)].map(([, property]) => property);
+    expect(new Set(properties), name).toEqual(new Set(['transform', 'opacity']));
+    expect(body, name).not.toMatch(/var\(/);
+  }
+  expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.splash-glow,\s*\.splash-hb\s*\{\s*animation:\s*none;/);
+});
+
 test('below md every sheet side slides vertically from the bottom, after the per-side rules so it wins at equal specificity', () => {
   const mobile = css.slice(css.indexOf('@media (max-width: 767.98px)'));
   expect(mobile).toMatch(/\[data-state='open'\]\[data-side\]\s*\{\s*animation-name:\s*sheet-in-bottom/);

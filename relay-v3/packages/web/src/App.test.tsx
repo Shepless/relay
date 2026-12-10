@@ -90,6 +90,32 @@ test('the Releases nav link and the phone menu button are dotted while a release
   act(() => root.unmount());
 });
 
+test('a server.lifecycle frame replaces the whole app with the update splash, which stays when the connection drops', () => {
+  window.location.hash = '#/agents';
+  let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
+  const socket = new RelaySocket((handlers) => ((events = handlers), { send: () => undefined, close: () => undefined }), {
+    frames: { request: () => 1, cancel: () => undefined },
+    timer: () => () => undefined,
+  });
+  act(() => events?.opened());
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} />));
+  expect(document.querySelector('aside')).not.toBeNull();
+
+  const lifecycle = { type: 'server.lifecycle', mode: 'updating', fromVersion: '3.10.0', toVersion: '3.11.0', startedAt: 1, fromBootId: 'old-boot' };
+  act(() => events?.message(JSON.stringify(lifecycle)));
+  const splashOnly = () => {
+    expect(document.querySelector('h1')?.textContent).toBe('Updating Relay');
+    expect(document.querySelector('aside')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Choose a project|Reconnecting/);
+  };
+  splashOnly();
+  act(() => events?.closed());
+  splashOnly();
+  expect(document.body.textContent).toContain('Previous server stopped');
+  act(() => root.unmount());
+});
+
 test('the legacy Work Releases link opens the Releases page, and Work stays on Work', () => {
   const current = () => document.querySelector('aside [aria-current="page"]')?.textContent;
   const socket = new RelaySocket(() => ({ send: () => undefined, close: () => undefined }), { frames: { request: () => 1, cancel: () => undefined }, timer: () => () => undefined });

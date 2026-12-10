@@ -19,12 +19,24 @@ function useDisclosure(part: string): Disclosure {
 
 const stateOf = (open: boolean) => (open ? 'open' : 'closed');
 
-/** `defaultOpen` starts it unfolded; after that only its trigger folds and unfolds it. */
-export function Collapsible({ className, defaultOpen = false, ...props }: ComponentProps<'div'> & { readonly defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
+interface CollapsibleProps {
+  /** Starts it unfolded when uncontrolled; after that only its trigger folds and unfolds it. */
+  readonly defaultOpen?: boolean;
+  /** Controls it from outside: the trigger then only asks, through `onOpenChange`. */
+  readonly open?: boolean;
+  readonly onOpenChange?: (open: boolean) => void;
+}
+
+export function Collapsible({ className, defaultOpen = false, open: controlled, onOpenChange, ...props }: ComponentProps<'div'> & CollapsibleProps) {
+  const [uncontrolled, setUncontrolled] = useState(defaultOpen);
+  const open = controlled ?? uncontrolled;
   const contentId = useId();
+  const toggle = () => {
+    if (controlled === undefined) setUncontrolled(!open);
+    onOpenChange?.(!open);
+  };
   return (
-    <DisclosureContext value={{ open, toggle: () => setOpen(!open), contentId }}>
+    <DisclosureContext value={{ open, toggle, contentId }}>
       <div data-slot="collapsible" data-state={stateOf(open)} className={className} {...props} />
     </DisclosureContext>
   );
