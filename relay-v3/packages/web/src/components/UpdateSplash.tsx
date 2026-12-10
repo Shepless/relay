@@ -39,6 +39,8 @@ async function fetchHealth(signal: AbortSignal): Promise<HealthPollResult> {
   }
 }
 
+const defaultReload = () => window.location.reload();
+
 function copyToClipboard(text: string): Promise<void> {
   const clipboard = navigator.clipboard as Clipboard | undefined;
   return clipboard === undefined ? Promise.reject(new Error('No clipboard outside a secure context')) : clipboard.writeText(text);
@@ -77,7 +79,7 @@ export function UpdateSplash({
   wsConnected,
   pollHealth = fetchHealth,
   now = Date.now,
-  reload = () => window.location.reload(),
+  reload = defaultReload,
   copyText = copyToClipboard,
   pollIntervalMs = 1_500,
   reloadDelayMs = 400,
@@ -129,11 +131,11 @@ export function UpdateSplash({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex min-h-0 flex-col items-center justify-center overflow-x-hidden overflow-y-auto bg-background px-4 py-8 text-foreground">
+    <div className="fixed inset-0 z-50 flex min-h-0 flex-col items-center overflow-x-hidden overflow-y-auto bg-background px-4 py-8 text-foreground">
       <div aria-hidden className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-hidden">
         <div className="splash-glow size-[36rem] shrink-0 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklab,var(--primary)_9%,transparent),transparent)]" />
       </div>
-      <main className="relative flex w-full max-w-md min-w-0 flex-col items-center text-center">
+      <main className="relative my-auto flex w-full max-w-md min-w-0 flex-col items-center text-center">
         <SplashHero state={state} />
         <SplashConsole state={state} reloading={reloading} onReload={reloadNow} copyText={copyText} />
       </main>
@@ -160,7 +162,7 @@ const STAGES: Record<Exclude<SplashPhase, 'rollback'>, string> = {
 };
 
 function stage(state: SplashState): string {
-  if (state.phase === 'rollback') return `The new version failed its health check, so Relay went back to ${versionLabel(state.lifecycle.fromVersion)}.`;
+  if (state.phase === 'rollback') return `Restored ${versionLabel(state.lifecycle.fromVersion)}`;
   if (state.phase === 'stopping' && state.lifecycle.mode === 'restarting') return 'Draining connections…';
   return STAGES[state.phase];
 }
@@ -183,8 +185,8 @@ function SplashHero({ state }: { readonly state: SplashState }) {
       </Badge>
       <Progress value={state.pct} tone={progressTone(phase)} aria-label="Update progress" className="mt-6 h-1 max-w-xs" />
       <div className="mt-3 flex w-full min-w-0 max-w-xs items-baseline justify-between gap-3">
-        <p className="min-w-0 truncate text-left text-[13px]">{stage(state)}</p>
-        <span className="font-mono text-xs text-muted-foreground/70 tabular-nums">{formatElapsed(state.elapsedMs)}</span>
+        <p className={cn('min-w-0 text-left text-[13px]', phase !== 'rollback' && 'truncate')}>{stage(state)}</p>
+        <span className="shrink-0 font-mono text-xs text-muted-foreground/70 tabular-nums">{formatElapsed(state.elapsedMs)}</span>
       </div>
     </>
   );
@@ -227,7 +229,6 @@ function SplashConsole({ state, reloading, onReload, copyText }: ConsoleProps) {
       <div className="flex min-w-0 items-center gap-2 border-t px-3 py-2 font-mono text-[11px] sm:text-xs">
         <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full bg-primary', !isFinal(state.phase) && 'splash-hb')} />
         <span className="min-w-0 flex-1 truncate text-muted-foreground">{heartbeat(state)}</span>
-        <span className="shrink-0 text-muted-foreground/70 tabular-nums">{formatElapsed(state.elapsedMs)}</span>
       </div>
       <SplashHelp state={state} reloading={reloading} onReload={onReload} copyText={copyText} />
     </section>

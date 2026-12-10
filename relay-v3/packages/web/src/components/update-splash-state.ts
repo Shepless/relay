@@ -95,8 +95,13 @@ export function onWsDropped(state: SplashState, elapsedMs: number): SplashState 
   return { ...state, phase: 'starting', pct: Math.max(state.pct, STARTING_FLOOR), ...logged(state, elapsedMs, { source: 'docker', text, tone: 'default' }) };
 }
 
-/** `slow` once the wait passes the threshold, else `phase`. */
-const escalated = (phase: SplashPhase, elapsedMs: number): SplashPhase => (elapsedMs >= SLOW_THRESHOLD_MS ? 'slow' : phase);
+const SLOW_LINE: Line = { source: 'client', text: 'Taking longer than usual', tone: 'warn' };
+
+/** Escalates to `slow` once the wait passes the threshold, logging the transition once regardless of which event lands first. */
+function withSlowEscalation(state: SplashState, elapsedMs: number): SplashState {
+  if (isFinal(state.phase) || state.phase === 'slow' || elapsedMs < SLOW_THRESHOLD_MS) return state;
+  return { ...state, phase: 'slow', ...logged(state, elapsedMs, SLOW_LINE) };
+}
 
 function failedText(result: Exclude<HealthPollResult, { kind: 'ok' }>, check: number): string {
   if (result.kind === 'http_error') return `#${check} ${result.status} starting`;
@@ -105,11 +110,11 @@ function failedText(result: Exclude<HealthPollResult, { kind: 'ok' }>, check: nu
 
 /** No answer: the first failure means the old server is gone, the next ones that the new one is still coming up. */
 function onPollFailed(state: SplashState, result: Exclude<HealthPollResult, { kind: 'ok' }>, elapsedMs: number, checks: number): SplashState {
-  const next: SplashPhase = state.phase === 'stopping' ? 'starting' : state.phase === 'starting' ? 'waiting' : state.phase;
-  const phase = escalated(next, elapsedMs);
+  const phase: SplashPhase = state.phase === 'stopping' ? 'starting' : state.phase === 'starting' ? 'waiting' : state.phase;
   const waitingSinceMs = state.waitingSinceMs ?? (phase === 'waiting' ? elapsedMs : null);
-  const pct = next === 'starting' ? Math.max(state.pct, STARTING_FLOOR) : state.pct;
-  return { ...state, phase, pct, checks, waitingSinceMs, ...logged(state, elapsedMs, { source: 'health', text: failedText(result, checks), tone: 'warn' }) };
+  const pct = phase === 'starting' ? Math.max(state.pct, STARTING_FLOOR) : state.pct;
+  const next: SplashState = { ...state, phase, pct, checks, waitingSinceMs, ...logged(state, elapsedMs, { source: 'health', text: failedText(result, checks), tone: 'warn' }) };
+  return withSlowEscalation(next, elapsedMs);
 }
 
 function onNewBoot(state: SplashState, result: Extract<HealthPollResult, { kind: 'ok' }>, elapsedMs: number, checks: number): SplashState {
@@ -134,7 +139,7 @@ export function onHealthPoll(state: SplashState, result: HealthPollResult, elaps
   if (result.kind !== 'ok') return onPollFailed(state, result, elapsedMs, checks);
   if (result.bootId !== state.lifecycle.fromBootId) return onNewBoot(state, result, elapsedMs, checks);
   const line: Line = { source: 'health', text: `#${checks} 200 ok · waiting for old boot to stop`, tone: 'default' };
-  return { ...state, phase: escalated(state.phase, elapsedMs), checks, ...logged(state, elapsedMs, line) };
+  return withSlowEscalation({ ...state, checks, ...logged(state, elapsedMs, line) }, elapsedMs);
 }
 
 /** Where the estimate would be now in `phase`; `slow` holds wherever it got to. */
@@ -157,13 +162,8 @@ function estimate(state: SplashState, elapsedMs: number): number {
 /** The clock moved: progress creeps (never back), and a wait past the threshold turns `slow`. */
 export function onElapsedTick(state: SplashState, elapsedMs: number): SplashState {
   if (isFinal(state.phase)) return state;
-  const phase = escalated(state.phase, elapsedMs);
   const pct = Math.min(100, Math.max(state.pct, estimate(state, elapsedMs)));
-  if (phase === 'slow' && state.phase !== 'slow') {
-    const line: Line = { source: 'client', text: 'Taking longer than usual', tone: 'warn' };
-    return { ...state, phase, pct, elapsedMs, ...logged(state, elapsedMs, line) };
-  }
-  return { ...state, phase, pct, elapsedMs };
+  return withSlowEscalation({ ...state, pct, elapsedMs }, elapsedMs);
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');

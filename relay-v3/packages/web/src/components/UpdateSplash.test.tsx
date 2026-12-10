@@ -106,6 +106,7 @@ test('after 60 s with no new boot the bar turns to warning, the help opens by it
 
   await advance(1_000);
   expect(document.querySelector('[data-slot="progress-indicator"]')!.className).toContain('bg-warning');
+  expect(document.querySelector('section[aria-label="Update log"]')?.textContent).toContain('Taking longer than usual');
   expect(helpTrigger().textContent).toBe('Taking longer than usual?');
   expect(helpTrigger().getAttribute('aria-expanded')).toBe('true');
   act(() => button('Reload now')!.click());
