@@ -691,6 +691,7 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
   const row = conn.prepare(RELEASE_OF_KEY).get(request.idempotencyKey) as { id: string; version: string | null; commitId: string | null } | undefined;
   if (!row) throw new Error(`No release ${request.idempotencyKey}`);
   const store = new ReleaseStore(conn);
+  await pinRecipe(deps, row.id);
   const recipe = pinnedRecipe(conn, request.idempotencyKey);
   const version = await ensureVersionFree(conn, worktrees.project.repoDir, request.version, { releaseId: row.id, idempotencyKey: request.idempotencyKey }, request.signal);
   const pinsCommit = recipe.kind === 'tag' || recipe.kind === 'registry';

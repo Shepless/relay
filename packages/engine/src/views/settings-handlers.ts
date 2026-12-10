@@ -7,6 +7,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { probeGitHub, refused, runCommand, type RunCommand } from '../git/github';
 import { detectReleaseRecipe, normalizeImage, normalizeRegistry } from '../release/detect';
+import { ReleaseStore } from '../release/store';
 import type { Leased } from '../pipeline/containment';
 import { checkCommand, checkRepository, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
@@ -76,7 +77,11 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     'release.recipe': async (input) => {
       if (input.op === 'save') {
         const recipe = validRecipe(input.recipe, repoDir);
-        write('release_target', JSON.stringify(recipe));
+        const target = JSON.stringify(recipe);
+        conn.transaction(() => {
+          write('release_target', target);
+          new ReleaseStore(conn).refreshOpenTargets(target, (check?.now ?? Date.now)());
+        });
         return { recipe };
       }
       // A saved recipe (`{"kind":"none"}` too) is one primary-key read; only a project that never saved one is looked at.

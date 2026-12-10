@@ -98,6 +98,20 @@ const END_OPEN_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome
     updated_at = ?1, ended_at = ?1 WHERE ended_at IS NULL AND run_id IN (SELECT id FROM runs WHERE release_id = ?2 AND ended_at IS NULL) RETURNING id`;
 const STOP_OPEN_RUNS = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE release_id = ?2 AND ended_at IS NULL RETURNING id";
 
+/**
+ * An open release whose publish has not reached git or the registry: its recipe and commit may still change. Once
+ * `publishPhase` is `git` or `push` (or the release is `running`, mid-publish or crash-resuming) both stay frozen.
+ */
+const SAFE_TO_REFRESH = `released_at IS NULL AND state IN ('pending', 'awaiting_gate', 'held')
+  AND coalesce(json_extract(${DATA}, '$.publishPhase'), '') NOT IN ('git', 'push')`;
+
+/** The target a release carries until the publish pins the project's recipe (`pinRecipe`): anything but a JSON object. */
+const UNPINNED_TARGET = 'none';
+
+const REFRESH_TARGETS = `UPDATE releases SET target = ?1, updated_at = ?2 WHERE ${SAFE_TO_REFRESH} AND target <> ?1 RETURNING id`;
+const UNPIN = `UPDATE releases SET target = ?1, commit_id = CASE WHEN ?2 THEN NULL ELSE commit_id END, updated_at = ?3
+  WHERE id = ?4 AND ${SAFE_TO_REFRESH} RETURNING id`;
+
 const RELEASE_SLICES = `UPDATE slices SET state = 'released', release_id = ?1, updated_at = ?2
   WHERE milestone_id = ?3 AND state = 'completed' RETURNING id`;
 
@@ -194,6 +208,19 @@ export class ReleaseStore {
   pin(releaseId: string, pinned: { readonly version?: string; readonly commitId?: string }, at: number): void {
     this.conn.prepare(PIN).run(pinned.version ?? null, pinned.commitId ?? null, at, releaseId);
     this.conn.changed('releases', releaseId);
+  }
+
+  /** The owner saved a new recipe: every open release not yet publishing to git or the registry takes it. Inside a transaction. */
+  refreshOpenTargets(targetJson: string, at: number): void {
+    for (const { id } of this.conn.prepare(REFRESH_TARGETS).all(targetJson, at) as { id: string }[]) this.conn.changed('releases', id);
+  }
+
+  /**
+   * Lets the publish pin the project's recipe afresh (and, with `clearCommit`, the main branch's head afresh) when the
+   * release is still safe to refresh; one already at `git` or `push` keeps both. Inside a transaction.
+   */
+  unpinBeforePublish(releaseId: string, at: number, clearCommit: boolean): void {
+    if (this.conn.prepare(UNPIN).get(UNPINNED_TARGET, Number(clearCommit), at, releaseId)) this.conn.changed('releases', releaseId);
   }
 
   /**

@@ -6,6 +6,7 @@ import { commit, sh, tempRepo } from '../git/fixture';
 import { commandPublisher, gitTagPublisher, reconcileAfterRestart, registryPublisher, ReleaseRunner, ReleaseStore, type ReleaseAdapters } from '../index';
 import { addSlice, plainConnection, testClock, testProject, workflow } from '../pipeline/fixture';
 import type { HostInput } from '../tools/preview';
+import { settingsHandlers } from '../views/settings-handlers';
 import { gitTagAndPush, type PublishPhase, type ReleaseJobs } from './publish';
 
 const repos: { cleanup: () => void }[] = [];
@@ -379,4 +380,56 @@ test('a restart demotes open running or awaiting_gate releases with no open run 
     { id: 'r4', state: 'held', phase: 'push', notYet: null },
   ]);
   expect(changes).toEqual(expect.arrayContaining([{ table: 'releases', entityId: 'r1' }, { table: 'releases', entityId: 'r2' }]));
+});
+
+/** Milestone `m1`'s release `r1`, pinned to a tag recipe on commit `c1`, in `state` with `phase` as its publish phase. */
+function pinnedRelease(state: string, phase: PublishPhase | null): ReturnType<typeof testProject> {
+  const conn = milestone('completed');
+  conn.prepare(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, commit_id, data_json, created_at, updated_at)
+    VALUES ('r1', 'm1', 'm1:1', 'Engine', ?, ?, 'c1', ?, 1, 1)`).run(JSON.stringify({ kind: 'tag' }), state, phase === null ? null : JSON.stringify({ publishPhase: phase }));
+  return conn;
+}
+
+const pinOf = (conn: ReturnType<typeof testProject>): unknown => conn.prepare("SELECT target, commit_id AS commitId FROM releases WHERE id = 'r1'").get();
+
+test('saving the recipe refreshes an open release before its publish reaches git, and none that is publishing, in git or in push', async () => {
+  const saved = JSON.stringify({ kind: 'command', command: 'make ship' });
+  const save = (conn: ReturnType<typeof testProject>): Promise<unknown> =>
+    settingsHandlers(conn, undefined)['release.recipe']({ op: 'save', recipe: { kind: 'command', command: 'make ship' } });
+
+  const waiting = pinnedRelease('awaiting_gate', null);
+  await save(waiting);
+  expect(pinOf(waiting)).toEqual({ target: saved, commitId: 'c1' });
+
+  const failedBuild = pinnedRelease('held', 'build');
+  await save(failedBuild);
+  expect(pinOf(failedBuild)).toEqual({ target: saved, commitId: 'c1' });
+
+  for (const [state, phase] of [['held', 'git'], ['held', 'push'], ['running', 'build'], ['running', null]] as const) {
+    const frozen = pinnedRelease(state, phase);
+    await save(frozen);
+    expect(pinOf(frozen), `${state} at ${String(phase)}`).toEqual({ target: JSON.stringify({ kind: 'tag' }), commitId: 'c1' });
+  }
+});
+
+const idleAdapters = (): ReleaseAdapters => ({
+  notes: () => Promise.resolve({ notes: '', version: 'v1.0.0' }), check: () => Promise.resolve(), publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) },
+});
+
+test('the owner\'s go lets the publish pin the recipe afresh but keeps the commit; retry also lets it pin the main head afresh', async () => {
+  const conn = milestone('completed');
+  const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s2', 'git-tag', 1));
+  if (releaseId === null) throw new Error('the milestone should be ready to release');
+  const runner = new ReleaseRunner({ conn, now: testClock().now, adapters: idleAdapters() });
+  runner.start(releaseId, workflow('release'));
+  expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
+  conn.prepare("UPDATE releases SET target = ?, commit_id = 'c1' WHERE id = ?").run(JSON.stringify({ kind: 'tag' }), releaseId);
+  runner.decide('m1', 'go');
+  expect(conn.prepare('SELECT state, target, commit_id AS commitId FROM releases').get()).toEqual({ state: 'running', target: 'none', commitId: 'c1' });
+
+  for (const [phase, expected] of [['build', { target: 'none', commitId: null }], ['push', { target: JSON.stringify({ kind: 'tag' }), commitId: 'c1' }]] as const) {
+    const held = pinnedRelease('held', phase);
+    new ReleaseRunner({ conn: held, now: testClock().now, adapters: idleAdapters() }).retry('r1');
+    expect(pinOf(held), `retry at ${phase}`).toEqual(expected);
+  }
 });

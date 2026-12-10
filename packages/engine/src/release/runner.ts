@@ -134,15 +134,19 @@ export class ReleaseRunner {
       if (gate?.step_type !== 'gate') throw new Error(`Release ${release.id} is not at a gate`);
       this.store.finishDispatch(release.id, this.store.openDispatch(release.id, release.runId, gate, 1, at), 'succeeded', null, at);
       this.store.clearNotYet(release.id, at);
+      this.store.unpinBeforePublish(release.id, at, false);
       this.store.setState(release.id, 'running', at);
     });
   }
 
-  /** The owner's retry of a held release: it runs again from the step that failed, with that step's full retry budget. */
+  /** The owner's retry of a held release: it runs again from the step that failed, with that step's full retry budget.
+   * A release not yet publishing to git or the registry takes the project's current recipe and main head afresh. */
   retry(releaseId: string): void {
     this.conn.transaction(() => {
       if (this.load(releaseId).state !== 'held') throw new Error(`Release ${releaseId} is not held`);
-      this.store.setState(releaseId, 'running', this.now());
+      const at = this.now();
+      this.store.unpinBeforePublish(releaseId, at, true);
+      this.store.setState(releaseId, 'running', at);
     });
   }
 
