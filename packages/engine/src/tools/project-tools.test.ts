@@ -122,14 +122,14 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
   expect(calls.map((each) => (each as { input: { op: string } }).input.op)).toEqual(['get', 'set']);
 
   // The release recipe, and the set-up items derived from it, the check, the rules and the knowledge folder.
-  expect(await call(tools, 'recipe', { action: 'release', how: 'command', command: 'npm publish' })).toEqual({ recipe: { kind: 'command', command: 'npm publish' } });
-  expect(await call(tools, 'recipe', { action: 'release', how: 'found' })).toEqual({ recipe: { kind: 'command', command: 'npm publish' } });
+  expect(await call(tools, 'recipe', { action: 'release', how: 'command', command: 'npm publish' })).toEqual({ recipe: { kind: 'command', command: 'npm publish' }, source: 'saved', problem: null });
+  expect(await call(tools, 'recipe', { action: 'release', how: 'found' })).toEqual({ recipe: { kind: 'command', command: 'npm publish' }, source: 'saved', problem: null });
   await call(tools, 'project', { action: 'setup', setup: 'not_now', setupItemId: 'knowledge' });
   await call(tools, 'project', { action: 'setup', setup: 'note', setupItemId: 'knowledge', value: 'After M2' });
   const setup = await call(tools, 'project', { action: 'setup', setup: 'fix', setupItemId: 'check', value: 'true' }) as { items: unknown[] };
   expect(setup.items).toEqual([
-    { id: 'check', title: 'The project check', done: true, state: null, note: null },
-    { id: 'release', title: 'How the project is released', done: true, state: null, note: null },
+    { id: 'check', title: 'The project check', done: true, state: null, note: null, detected: null },
+    { id: 'release', title: 'How the project is released', done: true, state: null, note: null, source: 'saved', problem: null },
     { id: 'rules', title: 'House rules', done: true, state: null, note: null },
     { id: 'knowledge', title: 'Knowledge topics', done: false, state: 'not_now', note: 'After M2' },
   ]);

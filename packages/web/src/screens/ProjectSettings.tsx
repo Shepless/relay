@@ -15,6 +15,8 @@ import { Textarea } from '../ui/textarea';
 
 type Tab = 'general' | 'recipes' | 'engine';
 type Recipe = RpcOutput<'release.recipe'>['recipe'];
+type Tests = RpcOutput<'pipeline.tests'>;
+type Recipes = RpcOutput<'release.recipe'>;
 type Kind = Recipe['kind'];
 type Settings = RpcOutput<'release.settings'>['settings'];
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
@@ -144,22 +146,55 @@ function HouseRules({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** The command that checks the project, and how its baseline stands. */
+/** The baseline badge: only for a saved check whose standing is known. */
+const standingOf = (tests: Tests | null) => (tests === null || tests.command === null || tests.standing === 'unknown' ? null : STANDING[tests.standing]);
+
+/** What the repository suggests for the check, offered as one click while it is not what is saved. */
+function DetectedCheck({ detected, busy, onUse }: { readonly detected: string; readonly busy: boolean; readonly onUse: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-t px-3.5 py-3 text-xs text-muted-foreground sm:px-5">
+      <span className="min-w-0 flex-1 break-words">Found in the repository: <code className="font-mono text-foreground">{detected}</code></span>
+      <Button size="sm" variant="outline" disabled={busy} onClick={onUse}>Use detected</Button>
+    </div>
+  );
+}
+
+/** The check command's field, its Save and its inline run (which needs a saved, unedited command). */
+function CheckForm({ command, saved, placeholder, busy, running, onChange, onSave, onRun }: {
+  readonly command: string; readonly saved: string | null; readonly placeholder: string; readonly busy: boolean; readonly running: boolean;
+  readonly onChange: (command: string) => void; readonly onSave: (command: string) => void; readonly onRun: () => void;
+}) {
+  const dirty = filled(command) && command.trim() !== (saved ?? '');
+  return (
+    <>
+      <Input aria-label="Check command" placeholder={placeholder} className="min-w-0 flex-1 font-mono" value={command} onChange={(event) => onChange(event.currentTarget.value)} />
+      <Saving dirty={dirty} busy={busy && !running} onSave={() => onSave(command.trim())} />
+      <Button size="sm" variant="outline" disabled={busy || saved === null || dirty} onClick={onRun}>{running ? 'Running…' : 'Run check'}</Button>
+    </>
+  );
+}
+
+/** The command that checks the project, how its baseline stands, and the check the repository suggests (accepted or run in one click). */
 function Checks({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const tests = useRemote(() => socket.call('pipeline.tests', { op: 'get' }, projectId));
   const [command, setCommand] = useDraft(tests.value?.command ?? '');
-  const standing = tests.value?.command == null || tests.value.standing === 'unknown' ? null : STANDING[tests.value.standing];
+  const [running, setRunning] = useState(false);
+  const { command: saved = null, detectedCommand: detected } = tests.value ?? {};
+  const use = (value: string) => void tests.run(() => socket.call('pipeline.tests', { op: 'set', command: value }, projectId));
+  const runCheck = () => {
+    setRunning(true);
+    void tests.run(() => socket.call('pipeline.tests', { op: 'run' }, projectId), 'The check could not run').finally(() => setRunning(false));
+  };
+  const standing = standingOf(tests.value);
   return (
     <Panel title="Checks" aside={standing && <Badge variant={standing.variant}>{standing.text}</Badge>}>
       <div className="flex flex-wrap items-center gap-2 border-t px-3.5 py-3 sm:px-5">
         {tests.value === null ? waiting(tests) : (
-          <>
-            <Input aria-label="Check command" placeholder="npm test" className="min-w-0 flex-1 font-mono" value={command} onChange={(event) => setCommand(event.currentTarget.value)} />
-            <Saving dirty={filled(command) && command.trim() !== (tests.value.command ?? '')} busy={tests.busy} onSave={() => void tests.run(() => socket.call('pipeline.tests', { op: 'set', command: command.trim() }, projectId))} />
-          </>
+          <CheckForm command={command} saved={saved} placeholder={detected ?? 'npm test'} busy={tests.busy} running={running} onChange={setCommand} onSave={use} onRun={runCheck} />
         )}
       </div>
+      {detected !== undefined && detected !== saved && <DetectedCheck detected={detected} busy={tests.busy} onUse={() => use(detected)} />}
       <Failure text={tests.error} />
     </Panel>
   );
@@ -182,19 +217,36 @@ function ready(recipe: Recipe): Recipe | null {
   return { kind: 'registry', registry: recipe.registry.trim(), image: recipe.image.trim(), ...(dockerfile === '' ? {} : { dockerfile }), ...(context === '' ? {} : { context }) };
 }
 
+/** Whether the recipe shown is what the repository suggests (and says something) rather than the owner's saved one. */
+const isSuggestion = (recipe: Recipes | null): boolean => recipe?.source === 'detected' && recipe.recipe.kind !== 'none';
+/** Whether Save is on: the owner edited the recipe, or it is a suggestion with nothing wrong to accept as it stands. */
+const savable = (recipe: Recipes | null, edited: boolean): boolean => edited || (isSuggestion(recipe) && (recipe?.problem ?? null) === null);
+
+/** Why the recipe cannot ship as it stands, and, until the owner edits it, why Save stays off. */
+function RecipeProblem({ problem, edited }: { readonly problem: string | null; readonly edited: boolean }) {
+  return (
+    <>
+      <Failure text={problem} />
+      {problem !== null && !edited && <p className="px-3.5 pb-3 text-xs text-muted-foreground sm:px-5">Save is off until the recipe is edited to fix this.</p>}
+    </>
+  );
+}
+
 function Releases({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const recipe = useRemote(() => socket.call('release.recipe', { op: 'get' }, projectId));
   const [draft, setDraft] = useDraft<Recipe>(recipe.value?.recipe ?? BLANK.none);
   const next = ready(draft);
   const dirty = recipe.value !== null && next !== null && !sameRecipe(next, recipe.value.recipe);
+  // A suggested recipe is accepted by saving it as it stands; one with a problem waits for an edit that fixes it.
   const save = () => next !== null && void recipe.run(() => socket.call('release.recipe', { op: 'save', recipe: next }, projectId));
   return (
-    <Panel title="Releases" aside={<Saving dirty={dirty} busy={recipe.busy} onSave={save} />}>
+    <Panel title="Releases" aside={<>{isSuggestion(recipe.value) && <Badge variant="secondary">Auto-detected</Badge>}<Saving dirty={savable(recipe.value, dirty) && next !== null} busy={recipe.busy} onSave={save} /></>}>
       <SettingRow label="Releases by">
         {recipe.value === null ? waiting(recipe) : <ButtonGroup label="Releases by" options={KINDS} value={draft.kind} onChange={(kind) => setDraft(kind === recipe.value?.recipe.kind ? recipe.value.recipe : BLANK[kind])} />}
       </SettingRow>
       <RecipeFields recipe={draft} onChange={setDraft} />
+      <RecipeProblem problem={recipe.value?.problem ?? null} edited={dirty} />
       <Failure text={recipe.error} />
       <ReleaseSwitches projectId={projectId} />
     </Panel>

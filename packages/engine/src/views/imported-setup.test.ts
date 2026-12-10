@@ -134,19 +134,19 @@ test('an explicit none, imported or saved, is kept as {"kind":"none"} and suppre
   sh(repo, 'tag', 'v1.0.0');
   const settings = settingsHandlers(engine.conn, repo, undefined, undefined, {});
   expect(storedRecipe(engine)).toBe('{"kind":"none"}');
-  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'none' } });
+  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: null });
 
   // Nothing saved: the repository's own release script is found, every read, and saving it as `found` keeps it.
   engine.conn.db.exec('UPDATE project_settings SET release_target = NULL');
-  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'command', command: 'npm run release' } });
+  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'command', command: 'npm run release' }, source: 'detected', problem: null });
   expect(storedRecipe(engine)).toBeNull();
   const save = saver(tools);
-  expect(await save({ how: 'found' })).toEqual({ recipe: { kind: 'command', command: 'npm run release' } });
+  expect(await save({ how: 'found' })).toEqual({ recipe: { kind: 'command', command: 'npm run release' }, source: 'saved', problem: null });
   expect(storedRecipe(engine)).toBe('{"kind":"command","command":"npm run release"}');
 
-  expect(await save({ how: 'none' })).toEqual({ recipe: { kind: 'none' } });
+  expect(await save({ how: 'none' })).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: null });
   expect(storedRecipe(engine)).toBe('{"kind":"none"}');
-  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'none' } });
+  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: null });
 
   // A v2 project that saved no recipe stays NULL, so it is detected.
   const fresh = importedEngine(null);
@@ -164,7 +164,7 @@ test('recipe release validates a registry recipe\'s registry, image, Dockerfile 
   const registry = { how: 'registry', registry: 'https://10.99.0.1:5000/', image: '/team/api/' };
 
   expect(await save({ ...registry, dockerfile: 'api/Dockerfile', context: 'api' }))
-    .toEqual({ recipe: { kind: 'registry', registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' } });
+    .toEqual({ recipe: { kind: 'registry', registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' }, source: 'saved', problem: null });
   expect(JSON.parse(storedRecipe(engine) as string)).toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' });
 
   await expect(save({ ...registry, context: 'linked' })).rejects.toThrow('build context linked is not inside the repository');
@@ -185,7 +185,7 @@ test('reading a saved recipe is one primary-key query and touches neither the re
   const gone = join(engine.dir, 'no-such-repository');
   const read = (): Promise<unknown> => withinBudget(engine.conn.db, { maxQueries: 1 }, (db) =>
     settingsHandlers(plainConnection(db), gone, undefined, undefined, { RELAY_REGISTRY: '10.99.0.1:5000' })['release.recipe']({ op: 'get' }));
-  expect(await read()).toEqual({ recipe: { kind: 'tag' } });
+  expect(await read()).toEqual({ recipe: { kind: 'tag' }, source: 'saved', problem: null });
   engine.conn.db.exec(`UPDATE project_settings SET release_target = '{"kind":"none"}'`);
-  expect(await read()).toEqual({ recipe: { kind: 'none' } });
+  expect(await read()).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: null });
 });

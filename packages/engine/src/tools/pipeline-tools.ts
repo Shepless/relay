@@ -258,13 +258,20 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
   /** Each set-up item, whether it is done, and what the owner said of it (`setup:<id>` in `standing_consents`). */
   const setupItems = async () => {
     const said = new Map((conn.prepare(SETUP_CONSENTS).all() as { key: string; value: string }[]).map((row) => [row.key.slice('setup:'.length), JSON.parse(row.value) as { state?: string; note?: string }]));
+    const tests = await settings['pipeline.tests']({ op: 'get' });
+    const release = await settings['release.recipe']({ op: 'get' });
     const done: Record<SetupId, boolean> = {
-      check: (await settings['pipeline.tests']({ op: 'get' })).command !== null,
-      release: (await settings['release.recipe']({ op: 'get' })).recipe.kind !== 'none',
+      check: tests.command !== null,
+      release: release.recipe.kind !== 'none',
       rules: (await settings['roadmap.rules']({ op: 'get' })).content.trim() !== '',
       knowledge: loadPacks(places.knowledgeDir).packs.length > 0,
     };
-    return (Object.keys(SETUP_ITEMS) as SetupId[]).map((id) => ({ id, title: SETUP_ITEMS[id], done: done[id], state: said.get(id)?.state ?? null, note: said.get(id)?.note ?? null }));
+    /** What the repository suggests for the check, and where the release recipe came from and what is wrong with it: advice, never acted on. */
+    const advice: Partial<Record<SetupId, object>> = {
+      check: { detected: tests.detectedCommand ?? null },
+      release: { source: release.source ?? null, problem: release.problem ?? null },
+    };
+    return (Object.keys(SETUP_ITEMS) as SetupId[]).map((id) => ({ id, title: SETUP_ITEMS[id], done: done[id], state: said.get(id)?.state ?? null, note: said.get(id)?.note ?? null, ...advice[id] }));
   };
   const fixes: Record<SetupId, (value: string) => Promise<unknown>> = {
     check: (command) => settings['pipeline.tests']({ op: 'set', command }),

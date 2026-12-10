@@ -207,11 +207,13 @@ test('settings procedures keep house rules, the check, the release recipe and re
 
   engine.conn.db.exec("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('c1', 'failed', 7)");
   expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ command: 'npm test', standing: 'failing' });
+  writeFileSync(join(engine.dir, 'Makefile'), 'check:\n\ttrue\n');
+  expect(await rpc(engine, 'pipeline.tests', { op: 'get' })).toEqual({ command: 'npm test', standing: 'failing', detectedCommand: 'make check' });
   expect(await rpc(engine, 'pipeline.baseline', {})).toEqual({ standing: 'failing', checkedAt: 7 });
 
-  expect(await rpc(engine, 'release.recipe', { op: 'get' })).toEqual({ recipe: { kind: 'none' } });
+  expect(await rpc(engine, 'release.recipe', { op: 'get' })).toEqual({ recipe: { kind: 'none' }, source: 'detected', problem: null });
   const registry = { kind: 'registry', registry: 'localhost:5000', image: 'relay', dockerfile: 'Dockerfile' } as const;
-  expect(await rpc(engine, 'release.recipe', { op: 'save', recipe: registry })).toEqual({ recipe: registry });
+  expect(await rpc(engine, 'release.recipe', { op: 'save', recipe: registry })).toEqual({ recipe: registry, source: 'saved', problem: null });
   // A Dockerfile linked from outside the repository is not inside it, nor is a folder a Dockerfile.
   const outside = mkdtempSync(join(tmpdir(), 'relay-outside-'));
   made.push({ remove: () => rmSync(outside, { recursive: true, force: true }) });
@@ -219,15 +221,18 @@ test('settings procedures keep house rules, the check, the release recipe and re
   symlinkSync(join(outside, 'Dockerfile'), join(engine.dir, 'Linked'));
   await expect(rpc(engine, 'release.recipe', { op: 'save', recipe: { ...registry, dockerfile: 'Linked' } })).rejects.toThrow('not inside the repository');
   await expect(rpc(engine, 'release.recipe', { op: 'save', recipe: { ...registry, dockerfile: '.relay' } })).rejects.toThrow('has no file');
-  expect(await rpc(engine, 'release.recipe', { op: 'save', recipe: { kind: 'none' } })).toEqual({ recipe: { kind: 'none' } });
+  expect(await rpc(engine, 'release.recipe', { op: 'save', recipe: { kind: 'none' } })).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: null });
   expect(engine.conn.db.prepare('SELECT release_target FROM project_settings').get()).toEqual({ release_target: '{"kind":"none"}' });
   // Recipes as earlier settings kept them: a bare kind, nothing, or a plain command.
   for (const [stored, recipe] of [['tag', { kind: 'tag' }], ['', { kind: 'none' }], ['npm run release', { kind: 'command', command: 'npm run release' }]] as const) {
     engine.conn.db.prepare('UPDATE project_settings SET release_target = ?').run(stored);
-    expect(await rpc(engine, 'release.recipe', { op: 'get' }), stored).toEqual({ recipe });
+    expect(await rpc(engine, 'release.recipe', { op: 'get' }), stored).toEqual({ recipe, source: 'saved', problem: null });
   }
   engine.conn.db.exec(`UPDATE project_settings SET release_target = '{"kind":'`);
-  await expect(rpc(engine, 'release.recipe', { op: 'get' })).rejects.toThrow('not one Relay can read');
+  expect(await rpc(engine, 'release.recipe', { op: 'get' })).toEqual({ recipe: { kind: 'none' }, source: 'saved', problem: expect.stringContaining('not one Relay can read') });
+  // A saved registry recipe whose Dockerfile has since gone is flagged on read, not refused.
+  engine.conn.db.prepare('UPDATE project_settings SET release_target = ?').run(JSON.stringify({ ...registry, dockerfile: 'Gone.Dockerfile' }));
+  expect(await rpc(engine, 'release.recipe', { op: 'get' })).toMatchObject({ source: 'saved', problem: 'The repository has no file Gone.Dockerfile' });
 
   expect(await rpc(engine, 'release.settings', { op: 'set', changes: { byItself: true } })).toEqual({ settings: { byItself: true, pullRequests: false } });
   expect(await rpc(engine, 'release.settings', { op: 'get' })).toEqual({ settings: { byItself: true, pullRequests: false } });

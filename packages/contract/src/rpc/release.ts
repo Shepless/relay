@@ -53,7 +53,13 @@ export const RELEASE_PROCEDURES = {
   ),
   'release.recipe': procedure(
     discriminated('op', object({ op: literal('get') }), object({ op: literal('save'), recipe: releaseRecipe })),
-    object({ recipe: releaseRecipe }),
+    object({
+      recipe: releaseRecipe,
+      /** Whether `recipe` is the owner's saved one or what the repository suggests while none is saved. */
+      source: optional(oneOf(['saved', 'detected'])),
+      /** Why `recipe` cannot ship as it stands (unreadable stored recipe, a missing Dockerfile or build context); null when nothing is wrong. */
+      problem: optional(nullable(string())),
+    }),
   ),
   'release.settings': procedure(
     discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), changes: releaseSettings })),

@@ -154,6 +154,54 @@ test('Recipes shows a registry recipe’s saved build context, saves an edited o
   expect(field('Build context').value).toBe('');
 });
 
+test('Checks accepts the detected command in one click, then runs the saved check inline', async () => {
+  const screen = renderSettings();
+  await screen.answer('roadmap.rules', { content: '' });
+  await screen.answer('pipeline.tests', { command: null, standing: 'unknown', detectedCommand: 'pnpm run check' });
+  const checks = region('Checks') as HTMLElement;
+  expect(field('Check command').getAttribute('placeholder')).toBe('pnpm run check');
+  expect(checks.textContent).toContain('Found in the repository: pnpm run check');
+  expect(button('Run check', checks).disabled).toBe(true); // nothing saved to run yet
+
+  click('Use detected', checks);
+  await screen.answer('pipeline.tests', { command: 'pnpm run check', standing: 'unknown', detectedCommand: 'pnpm run check' });
+  expect(() => button('Use detected', checks)).toThrow(); // what is saved needs no suggestion
+
+  click('Run check', checks);
+  expect(button('Running…', checks).disabled).toBe(true);
+  await screen.answer('pipeline.tests', { command: 'pnpm run check', standing: 'passing', detectedCommand: 'pnpm run check' });
+  expect(checks.querySelector('[data-slot="badge"]')?.textContent).toBe('Passing');
+  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'pnpm run check' }, { op: 'run' }]);
+});
+
+test('Releases badges a detected recipe and saves it as it stands', async () => {
+  const screen = renderSettings();
+  click('Recipes');
+  const detected = { kind: 'command', command: 'make release' } as const;
+  await screen.answer('release.recipe', { recipe: detected, source: 'detected', problem: null });
+  const releases = region('Releases') as HTMLElement;
+  expect(releases.querySelector('[data-slot="badge"]')?.textContent).toBe('Auto-detected');
+  const save = button('Save', releases);
+  expect(save.disabled).toBe(false);
+  act(() => save.click());
+  await screen.answer('release.recipe', { recipe: detected, source: 'saved', problem: null });
+  expect([releases.querySelector('[data-slot="badge"]'), save.disabled]).toEqual([null, true]);
+});
+
+test('Releases says what is wrong with a recipe and keeps Save off until an edit fixes it', async () => {
+  const screen = renderSettings();
+  click('Recipes');
+  const broken = { kind: 'registry', registry: 'ghcr.io', image: 'owner/app', dockerfile: 'Gone' } as const;
+  await screen.answer('release.recipe', { recipe: broken, source: 'saved', problem: 'The repository has no file Gone' });
+  const releases = region('Releases') as HTMLElement;
+  const save = button('Save', releases);
+  expect(releases.querySelector('[role="alert"]')?.textContent).toBe('The repository has no file Gone');
+  expect(releases.textContent).toContain('Save is off until the recipe is edited to fix this.');
+  expect(save.disabled).toBe(true);
+  type('Dockerfile', 'Dockerfile');
+  expect([save.disabled, releases.textContent?.includes('Save is off')]).toEqual([false, false]);
+});
+
 test('Backups & Engine lists snapshots newest first, takes one, restores one and removes the project only after asking; files are kept unless ticked', async () => {
   const screen = renderSettings();
   click('Backups & Engine');

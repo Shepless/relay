@@ -39,7 +39,7 @@ const insideRepo = (path: string): boolean => {
   return path.trim() !== '' && !isAbsolute(normal) && normal !== '..' && !normal.startsWith(`..${sep}`);
 };
 
-const readJson = (file: string): unknown => {
+export const readJson = (file: string): unknown => {
   try {
     return JSON.parse(readFileSync(file, 'utf8')) as unknown;
   } catch {

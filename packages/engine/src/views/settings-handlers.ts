@@ -9,6 +9,7 @@ import { probeGitHub, refused, runCommand, type RunCommand } from '../git/github
 import { detectReleaseRecipe, normalizeImage, normalizeRegistry } from '../release/detect';
 import { ReleaseStore } from '../release/store';
 import type { Leased } from '../pipeline/containment';
+import { detectCheckCommand } from '../pipeline/detect-check';
 import { checkCommand, checkRepository, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
@@ -72,7 +73,8 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         if (command === null) throw new Error('The project has no check command: set one in Project settings');
         await checkRepository(conn, repoDir, command, check);
       }
-      return { command: read(SETTING.check), standing: readBaseline(conn).standing };
+      const detectedCommand = repoDir === undefined ? undefined : detectCheckCommand(repoDir);
+      return { command: read(SETTING.check), standing: readBaseline(conn).standing, ...(detectedCommand === undefined ? {} : { detectedCommand }) };
     },
     'release.recipe': async (input) => {
       if (input.op === 'save') {
@@ -82,12 +84,16 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
           write('release_target', target);
           new ReleaseStore(conn).refreshOpenTargets(target, (check?.now ?? Date.now)());
         });
-        return { recipe };
+        return { recipe, source: 'saved', problem: recipeProblem(recipe, repoDir) };
       }
       // A saved recipe (`{"kind":"none"}` too) is one primary-key read; only a project that never saved one is looked at.
       const stored = read(SETTING.recipe);
-      if (stored !== null) return { recipe: parseRecipe(stored) };
-      return { recipe: repoDir === undefined ? { kind: 'none' } : await detectReleaseRecipe(repoDir, env) };
+      if (stored !== null) {
+        const { recipe, problem } = parseRecipe(stored);
+        return { recipe, source: 'saved', problem: problem ?? recipeProblem(recipe, repoDir) };
+      }
+      const recipe: Recipe = repoDir === undefined ? { kind: 'none' } : await detectReleaseRecipe(repoDir, env);
+      return { recipe, source: 'detected', problem: recipeProblem(recipe, repoDir) };
     },
     'release.settings': async (input) => {
       if (input.op === 'set') {
@@ -138,17 +144,28 @@ const recipeSchema = RPC_CATALOG['release.recipe'].output;
 
 /**
  * The stored recipe: a typed recipe as JSON (`{"kind":"none"}` when the owner said not to release), a bare kind
- * (`none`, `tag`) or a plain command as an earlier setting kept it. Stored JSON that is not a recipe is refused rather
- * than run as a command.
+ * (`none`, `tag`) or a plain command as an earlier setting kept it. Stored JSON that is not a recipe is never run as a
+ * command: it reads as no recipe, with the `problem` that says so, so the owner sees it and replaces it.
  */
-function parseRecipe(stored: string): Recipe {
-  if (stored === '' || stored === 'none') return { kind: 'none' };
-  if (stored === 'tag') return { kind: 'tag' };
-  if (!stored.startsWith('{')) return { kind: 'command', command: stored };
+function parseRecipe(stored: string): { recipe: Recipe; problem?: string } {
+  if (stored === '' || stored === 'none') return { recipe: { kind: 'none' } };
+  if (stored === 'tag') return { recipe: { kind: 'tag' } };
+  if (!stored.startsWith('{')) return { recipe: { kind: 'command', command: stored } };
   try {
-    return recipeSchema.parse({ recipe: JSON.parse(stored) }).recipe;
+    return { recipe: recipeSchema.parse({ recipe: JSON.parse(stored) }).recipe };
   } catch {
-    throw new Error(`The stored release recipe is not one Relay can read: ${stored}`);
+    return { recipe: { kind: 'none' }, problem: `The stored release recipe is not one Relay can read: ${stored}` };
+  }
+}
+
+/** Why a registry recipe's Dockerfile or build context cannot be used from the repository as it stands, or null. */
+function recipeProblem(recipe: Recipe, repoDir: string | undefined): string | null {
+  if (recipe.kind !== 'registry' || repoDir === undefined) return null;
+  try {
+    validRecipe(recipe, repoDir);
+    return null;
+  } catch (failure) {
+    return failure instanceof Error ? failure.message : String(failure);
   }
 }
 

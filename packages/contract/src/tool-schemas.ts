@@ -400,7 +400,7 @@ const ACTION_SETS = {
     },
     actions: {
       set_setting: { does: 'Set one of the project\'s or the host\'s settings.', needs: ['setting', 'value'] },
-      setup: { does: 'The project\'s set-up items: list them, or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
+      setup: { does: 'The project\'s set-up items: list them (the check item carries the command the repository suggests as detected; the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
       house_rules: { does: 'Read the house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },
       remove: { does: 'Ask the owner to remove the project.', needs: ['work', 'data'] },
     },
