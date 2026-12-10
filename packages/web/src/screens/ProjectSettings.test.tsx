@@ -324,7 +324,6 @@ test('Backups & Engine lists snapshots newest first, takes one, restores one and
   click('Remove and delete files', dialog() as HTMLElement);
   await screen.answer('global.projects.remove', { ok: true });
   expect(screen.calls('global.projects.remove')).toEqual([{ projectId: 'p1', deleteFiles: true }]);
-  expect(window.location.hash).toBe('#/home'); // Home replaces the removed project's page
 });
 
 test('the app opens System settings and Project settings at their routes', async () => {

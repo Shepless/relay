@@ -1,14 +1,14 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { Fragment, useState, type ReactNode } from 'react';
 import { ProjectIntegrationsPanel } from '../components/ProjectIntegrationsPanel';
+import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
 import { Failure, filled, messageOf, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
 import { SettingRow } from '../components/ThemeControls';
-import { homeHref, navigate, projectHref, useLocation } from '../layouts/nav';
+import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
-import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
@@ -146,57 +146,34 @@ function Backups({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** Restarting the project's engine, and removing the project from Relay (its files kept unless the owner ticks otherwise); once removed, Home replaces this page. */
+/** Restarting the project's engine, and removing the project from Relay; once removed, the app's redirect replaces this page with Home. */
 function Engine({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const path = useLastReady(useView({ name: 'projects' }))?.projects.find((project) => project.projectId === projectId)?.path ?? null;
   const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
-  const [busy, setBusy] = useState<'restart' | 'remove' | null>(null);
-  const [removing, setRemoving] = useState(false);
-  const [deleteFiles, setDeleteFiles] = useState(false);
-  const act = (kind: 'restart' | 'remove', call: () => Promise<unknown>, done: string, failed: string) => {
-    setRemoving(false);
-    setBusy(kind);
+  const [restarting, setRestarting] = useState(false);
+  const [removing, setRemoving] = useState<RemoveTarget | null>(null);
+  const restart = () => {
+    setRestarting(true);
     setOutcome(null);
-    call()
-      .then(() => setOutcome({ ok: true, text: done }), (error: unknown) => setOutcome({ ok: false, text: `${failed}: ${messageOf(error)}` }))
-      .finally(() => setBusy(null));
-  };
-  const restart = () => act('restart', () => socket.call('global.projects.restartEngine', { projectId }), 'Engine restarted', 'Restart failed');
-  const remove = () =>
-    act('remove', () => socket.call('global.projects.remove', { projectId, deleteFiles }).then(() => navigate(homeHref(), { replace: true })), 'Project removed', 'Remove failed');
-  const ask = () => {
-    setDeleteFiles(false);
-    setRemoving(true);
+    socket
+      .call('global.projects.restartEngine', { projectId })
+      .then(() => setOutcome({ ok: true, text: 'Engine restarted' }), (error: unknown) => setOutcome({ ok: false, text: `Restart failed: ${messageOf(error)}` }))
+      .finally(() => setRestarting(false));
   };
   return (
     <Panel title="Engine">
       <SettingRow label="Restart engine" hint="Running work resumes after the restart">
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={restart}>{busy === 'restart' ? 'Restarting…' : 'Restart'}</Button>
+        <Button size="sm" variant="outline" disabled={restarting} onClick={restart}>{restarting ? 'Restarting…' : 'Restart'}</Button>
       </SettingRow>
       <SettingRow label="Remove project">
-        <Button size="sm" variant="outline" className="border-destructive/35 text-destructive" disabled={busy !== null} onClick={ask}>{busy === 'remove' ? 'Removing…' : 'Remove'}</Button>
+        <Button size="sm" variant="outline" className="border-destructive/35 text-destructive" disabled={restarting} onClick={() => setRemoving({ projectId, path })}>Remove</Button>
       </SettingRow>
       {outcome !== null && (
         <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('border-t px-3.5 py-3 text-sm sm:px-5', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>{outcome.text}</p>
       )}
-      <Ask open={removing} title="Remove project?" go={deleteFiles ? 'Remove and delete files' : 'Remove'} onCancel={() => setRemoving(false)} onGo={remove} body={<RemoveBody path={path} deleteFiles={deleteFiles} onDeleteFiles={setDeleteFiles} />} />
+      <RemoveProjectDialog target={removing} onClose={() => setRemoving(null)} />
     </Panel>
-  );
-}
-
-/** What removing does, and the choice (off unless ticked) to delete the project's folder, named in full. */
-function RemoveBody({ path, deleteFiles, onDeleteFiles }: { readonly path: string | null; readonly deleteFiles: boolean; readonly onDeleteFiles: (on: boolean) => void }) {
-  return (
-    <>
-      <p>Relay stops tracking this project and drops its records.</p>
-      <label className="flex items-center gap-2">
-        <Checkbox checked={deleteFiles} onCheckedChange={onDeleteFiles} />
-        Delete project files
-      </label>
-      <p className="truncate font-mono text-xs text-muted-foreground" title={path ?? undefined}>{path ?? 'Path not known'}</p>
-      {deleteFiles && <p className="text-destructive">Every file in this folder is deleted for good.</p>}
-    </>
   );
 }
 

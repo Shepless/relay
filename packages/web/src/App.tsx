@@ -1,6 +1,6 @@
 import type { ServerLifecycle } from '@relay-v3/contract';
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ProjectSelector } from './components/ProjectSelector';
+import { ContextSwitcher } from './components/ContextSwitcher';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
@@ -98,7 +98,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
       {projectId !== null && <ReleasesUnread key={`releases:${projectId}`} projectId={projectId} onChange={markUnread} />}
       <AppShell
         location={location}
-        contextSwitcher={<ProjectSelector selected={projectId ?? fromProjectId} />}
+        contextSwitcher={<ContextSwitcher selected={projectId ?? fromProjectId} />}
         unreadScreens={unreadScreens}
         version={server?.version ?? null}
         updateTo={updateTo}

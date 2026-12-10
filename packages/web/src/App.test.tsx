@@ -89,8 +89,8 @@ test('an old project-less link opens the only project, else Home', async () => {
   act(() => app.root.unmount());
 });
 
-test('the Theme sandbox and route placeholder are gone', () => {
-  expect(['./screens/ThemeSandbox.tsx', './components/RoutePlaceholder.tsx'].map((path) => existsSync(new URL(path, import.meta.url)))).toEqual([false, false]);
+test('the Theme sandbox, route placeholder and project selector are gone', () => {
+  expect(['./screens/ThemeSandbox.tsx', './components/RoutePlaceholder.tsx', './components/ProjectSelector.tsx'].map((path) => existsSync(new URL(path, import.meta.url)))).toEqual([false, false, false]);
 });
 
 test('the project nav and the phone menu button are dotted while triggers are unread or a release awaits the owner, and clear live', async () => {
@@ -132,7 +132,7 @@ test('a server.lifecycle frame replaces the whole app with the update splash, wh
   const splashOnly = () => {
     expect(document.querySelector('h1')?.textContent).toBe('Updating Relay');
     expect(document.querySelector('header a[aria-label="Settings"]')).toBeNull();
-    expect(document.body.textContent).not.toMatch(/Choose a project|Reconnecting/);
+    expect(document.body.textContent).not.toMatch(/Switch context|Reconnecting/);
   };
   splashOnly();
   act(() => app.events?.closed());
