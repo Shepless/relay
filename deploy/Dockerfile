@@ -20,9 +20,10 @@ RUN node scripts/build.mjs && find dist -name '*.map' -delete && rm -rf dist/tsc
 FROM node:22-bookworm-slim AS runtime
 
 # The tools agents expect on a host: Python, sqlite3, jq, unzip, a C toolchain, the GitHub CLI, procps (ps, pgrep),
-# ripgrep (rg) and iproute2 (ss).
+# ripgrep (rg), iproute2 (ss) and headless Chromium with core fonts (CHROME_PATH) for screenshots and PDFs.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg git gnupg \
     python3 python3-pip python3-venv sqlite3 jq unzip build-essential procps ripgrep iproute2 \
+    chromium fonts-liberation fonts-dejavu-core \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
@@ -55,6 +56,7 @@ ENV NODE_ENV=production \
     HOME=/home/relay \
     RELAY_GLOBAL_DB=/home/relay/.relay-v3/global.db \
     NPM_CONFIG_YES=true \
+    CHROME_PATH=/usr/bin/chromium \
     PATH="/home/relay/.local/bin:/home/relay/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Files relay creates stay private to relay (mode 0700 / 0600).

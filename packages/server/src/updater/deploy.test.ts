@@ -59,13 +59,14 @@ test('the one runtime image carries ffmpeg/ffprobe and the pinned ACP adapter, a
 
 test('the runtime image drops onto a v2 host: its tools, PATH, a port-following healthcheck and the v2 entry paths', () => {
   const installs = [...runtimeStage.matchAll(/apt-get install -y --no-install-recommends ([^&]+)/g)].map((m) => m[1]).join(' ').split(/[\s\\]+/);
-  for (const tool of ['python3', 'python3-pip', 'python3-venv', 'sqlite3', 'jq', 'unzip', 'build-essential', 'gh', 'ffmpeg', 'git', 'docker-ce-cli', 'procps', 'ripgrep', 'iproute2']) {
+  for (const tool of ['python3', 'python3-pip', 'python3-venv', 'sqlite3', 'jq', 'unzip', 'build-essential', 'gh', 'ffmpeg', 'git', 'docker-ce-cli', 'procps', 'ripgrep', 'iproute2', 'chromium', 'fonts-liberation', 'fonts-dejavu-core']) {
     expect(installs).toContain(tool);
   }
   expect(runtimeStage).toMatch(/signed-by=\/etc\/apt\/keyrings\/githubcli-archive-keyring\.gpg\] https:\/\/cli\.github\.com\/packages /);
   expect(runtimeStage).toMatch(/^\s*PATH="\/home\/relay\/\.local\/bin:\/home\/relay\/\.npm-global\/bin:[^"]*\/usr\/local\/bin[^"]*"/m);
   // compose sets PORT; a v2 host sets RELAY_SERVER_PORT, which a baked-in PORT would hide
   expect(runtimeStage).not.toMatch(/^\s*PORT=/m);
+  expect(runtimeStage).toMatch(/^\s*CHROME_PATH=\/usr\/bin\/chromium\b/m);
   expect(runtimeStage).toMatch(/^EXPOSE 8080$/m);
   const probe = /^HEALTHCHECK [^\n]*\\\n\s*CMD (\[.*\])$/m.exec(runtimeStage)?.[1] ?? '[]';
   expect(probe).toContain("process.env.PORT || process.env.RELAY_SERVER_PORT || '8080'");
