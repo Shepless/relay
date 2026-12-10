@@ -19,15 +19,16 @@ interface ShellOptions {
   readonly unread?: ReadonlySet<ProjectScreen>;
   readonly updateTo?: string | null;
   readonly children?: ReactNode;
+  readonly closeHref?: string;
 }
 
 /** The shell at `hash`, running v3.20.0, with a page that opens the slide-over. */
-function renderShell(hash: string, { unread = new Set(), updateTo = '3.21.0', children = <OpensSlideOver /> }: ShellOptions = {}) {
+function renderShell(hash: string, { unread = new Set(), updateTo = '3.21.0', children = <OpensSlideOver />, closeHref = '#/home' }: ShellOptions = {}) {
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() =>
     root.render(
       <SlideOverProvider>
-        <AppShell location={parseHash(hash)} contextSwitcher={<div>Context switcher</div>} unreadScreens={unread} version="3.20.0" updateTo={updateTo}>
+        <AppShell location={parseHash(hash)} contextSwitcher={<div>Context switcher</div>} unreadScreens={unread} version="3.20.0" updateTo={updateTo} settingsCloseHref={closeHref}>
           {children}
         </AppShell>
       </SlideOverProvider>,
@@ -57,14 +58,24 @@ test('the slim top bar links home, holds the switcher, and keeps only the Settin
     expect(find('a[aria-label="Relay home"]', header).getAttribute('href')).toBe('#/home');
     expect(header.textContent).toContain('Context switcher');
     expect(header.textContent).not.toMatch(/v?3\.2[01]\.0|Update/);
-    expect(header.lastElementChild?.getAttribute('aria-label')).toBe('Settings');
-    expect(dots(find('a[aria-label="Settings"]', header), 'Update available')).toBe(1);
+    const gear = hash.startsWith('#/settings') ? 'Close settings' : 'Settings';
+    expect(header.lastElementChild?.getAttribute('aria-label')).toBe(gear);
+    expect(dots(find(`a[aria-label="${gear}"]`, header), 'Update available')).toBe(1);
     act(() => root.unmount());
     document.body.innerHTML = '';
   }
   const root = renderShell('#/p/p1/lead', { updateTo: null });
   expect(dots(find('a[aria-label="Settings"]'), 'Update available')).toBe(0);
   expect(find('a[aria-label="Settings"]').getAttribute('href')).toBe('#/settings/general?from=p1');
+  act(() => root.unmount());
+});
+
+test('while Settings is open the gear is a Close settings link to where Settings was opened from', () => {
+  const root = renderShell('#/settings/agents?from=p1', { closeHref: '#/p/p1/work?tab=roadmap' });
+  const gear = find('header a[aria-label="Close settings"]');
+  expect(gear.getAttribute('href')).toBe('#/p/p1/work?tab=roadmap');
+  expect(gear.getAttribute('aria-current')).toBe('page');
+  expect(document.querySelector('header a[aria-label="Settings"]')).toBeNull();
   act(() => root.unmount());
 });
 
@@ -114,6 +125,10 @@ test('Settings is a bordered rail-and-pane split on a desktop and a sticky secti
   const rail = find('nav[aria-label="Settings"]');
   expect(rail.className).toMatch(/(^| )hidden( |$).*md:flex/);
   expect(rail.parentElement?.className).toMatch(/md:grid .*md:rounded-\[14px\] md:border/);
+  const frame = rail.parentElement?.parentElement;
+  expect(frame?.className).toMatch(/(^| )w-full( |$)/);
+  expect(frame?.className).not.toMatch(/max-w-/);
+  expect(find('section[aria-label="Workflows"]').className).toContain('md:overflow-y-auto');
   expect(links(rail).map((link) => link.textContent)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Agents', 'Server & Updates']);
   expect(links(rail).every((link) => link.getAttribute('href')?.endsWith('?from=p1'))).toBe(true);
   expect(find('[aria-current="page"]', rail).textContent).toBe('Workflows');

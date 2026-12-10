@@ -51,7 +51,7 @@ function renderPreview() {
       <TransportProvider socket={socket}>
         <TooltipProvider>
           <SlideOverProvider>
-            <AppShell location={parseHash(`#/p/${projectId}/preview`)} contextSwitcher={null} version={null} updateTo={null}>
+            <AppShell location={parseHash(`#/p/${projectId}/preview`)} contextSwitcher={null} version={null} updateTo={null} settingsCloseHref="#/home">
               <Preview projectId={projectId} />
             </AppShell>
           </SlideOverProvider>

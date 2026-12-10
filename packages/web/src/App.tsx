@@ -90,6 +90,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
   const projectId = known(location.kind === 'project' ? location.projectId : null);
   const fromProjectId = known(location.kind === 'settings' ? location.fromProjectId : null);
   const [unreadScreens, markUnread] = useUnreadScreens();
+  const settingsCloseHref = useSettingsCloseHref(location, projectId, fromProjectId);
   const updateTo = server?.updateAvailable ?? null;
   return (
     <>
@@ -102,13 +103,34 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
         unreadScreens={unreadScreens}
         version={server?.version ?? null}
         updateTo={updateTo}
+        settingsCloseHref={settingsCloseHref}
       >
-        <Suspense fallback={null}>
-          <Page location={location} projectId={projectId} fromProjectId={fromProjectId} updateAvailable={updateTo !== null} themePreference={themePreference} />
-        </Suspense>
+        <Page location={location} projectId={projectId} fromProjectId={fromProjectId} updateAvailable={updateTo !== null} themePreference={themePreference} />
       </AppShell>
     </>
   );
+}
+
+interface OpenedFrom {
+  readonly hash: string;
+  readonly projectId: string | null;
+}
+
+/**
+ * Where the Settings gear closes Settings to: the exact page (and tab) it was opened from, remembered while the owner is
+ * on a settled non-settings page. After a reload, or when that page belongs to another project, it is the project's Lead
+ * chat, else Home.
+ */
+function useSettingsCloseHref(location: AppLocation, projectId: string | null, fromProjectId: string | null): string {
+  const [openedFrom, setOpenedFrom] = useState<OpenedFrom | null>(null);
+  const hash = window.location.hash;
+  // A page still waiting on its redirect (an alias, an unknown project) is not somewhere the owner can return to.
+  const settled = location.kind === 'home' ? location.canonical === undefined : location.kind === 'project' && projectId !== null && location.canonical === undefined;
+  useEffect(() => {
+    if (settled) setOpenedFrom({ hash, projectId });
+  }, [settled, hash, projectId]);
+  if (openedFrom !== null && openedFrom.projectId === fromProjectId) return openedFrom.hash;
+  return fromProjectId === null ? homeHref() : projectHref(fromProjectId, 'lead');
 }
 
 type MarkUnread = (screen: ProjectScreen, unread: boolean) => void;
@@ -168,9 +190,10 @@ interface PageProps {
 
 /** The page the location names; nothing while an old link or an unknown project waits on its redirect. */
 function Page({ location, projectId, fromProjectId, updateAvailable, themePreference }: PageProps) {
-  if (location.kind === 'home') return <Home />;
-  if (location.kind === 'project') return projectId === null ? null : PROJECT_PAGES[location.screen]({ projectId, themePreference });
+  if (location.kind === 'home') return <Suspense fallback={null}><Home /></Suspense>;
+  if (location.kind === 'project') return projectId === null ? null : <Suspense fallback={null}>{PROJECT_PAGES[location.screen]({ projectId, themePreference })}</Suspense>;
   if (location.kind === 'legacyProject') return null;
+  // Not under a Suspense of its own here: the shell holds its rail on screen while only the chosen section's chunk loads.
   return (
     <SettingsShell section={location.section} fromProjectId={fromProjectId} updateAvailable={updateAvailable}>
       {SETTINGS_PAGES[location.section]({ fromProjectId, themePreference })}

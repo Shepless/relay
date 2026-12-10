@@ -17,6 +17,8 @@ interface AppShellProps {
   readonly version: string | null;
   /** The newer version the owner can update to, if any. */
   readonly updateTo: string | null;
+  /** Where the Settings gear returns to while Settings is open; given by the app, which knows where Settings was opened from. */
+  readonly settingsCloseHref: string;
   readonly children: ReactNode;
 }
 
@@ -33,7 +35,7 @@ export const shownVersion = (version: string): string => {
  * left sidebar of its pages (on a phone, a drawer behind the menu button). Home and Settings get the whole width. The
  * page column never sets a width of its own, so at 390 px nothing scrolls sideways.
  */
-export function AppShell({ location, contextSwitcher, unreadScreens = NONE, version, updateTo, children }: AppShellProps) {
+export function AppShell({ location, contextSwitcher, unreadScreens = NONE, version, updateTo, settingsCloseHref, children }: AppShellProps) {
   const project = location.kind === 'project' ? location : null;
   const fromProjectId = project?.projectId ?? (location.kind === 'settings' ? location.fromProjectId : null);
   const nav = project === null ? null : { projectId: project.projectId, screen: project.screen, unreadScreens, version, updateTo };
@@ -46,7 +48,7 @@ export function AppShell({ location, contextSwitcher, unreadScreens = NONE, vers
         </a>
         <div className="min-w-0 max-w-[150px] md:max-w-[220px]">{contextSwitcher}</div>
         <span className="min-w-0 flex-1" />
-        <SettingsLink fromProjectId={fromProjectId} current={location.kind === 'settings'} updateAvailable={updateTo !== null} />
+        <SettingsLink fromProjectId={fromProjectId} closeHref={location.kind === 'settings' ? settingsCloseHref : null} updateAvailable={updateTo !== null} />
       </header>
       <div className="flex min-h-0 min-w-0 flex-1">
         {nav !== null && (
@@ -83,11 +85,12 @@ function ProjectMenu(props: ProjectNavProps) {
   );
 }
 
-/** The top bar's one right-hand control: Settings, keeping the project it was opened from, dotted while an update waits. */
-function SettingsLink({ fromProjectId, current, updateAvailable }: { readonly fromProjectId: string | null; readonly current: boolean; readonly updateAvailable: boolean }) {
+/** The top bar's one right-hand control: Settings, a toggle that closes it back to where it was opened from; dotted while an update waits. */
+function SettingsLink({ fromProjectId, closeHref, updateAvailable }: { readonly fromProjectId: string | null; readonly closeHref: string | null; readonly updateAvailable: boolean }) {
+  const open = closeHref !== null;
   return (
-    <Button asChild variant="ghost" size="icon" className={cn('relative text-muted-foreground', current && 'bg-sidebar-accent text-primary')}>
-      <a href={settingsHref('general', fromProjectId)} aria-label="Settings" aria-current={current ? 'page' : undefined}>
+    <Button asChild variant="ghost" size="icon" className={cn('relative text-muted-foreground', open && 'bg-sidebar-accent text-primary')}>
+      <a href={open ? closeHref : settingsHref('general', fromProjectId)} aria-label={open ? 'Close settings' : 'Settings'} aria-current={open ? 'page' : undefined}>
         <Settings />
         {updateAvailable && <span aria-label="Update available" className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" />}
       </a>

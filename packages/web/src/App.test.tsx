@@ -13,6 +13,14 @@ import { RelaySocket } from './transport/ws';
 vi.mock('./screens/Home', () => ({ Home: () => <p>Home page</p> }));
 vi.mock('./screens/LeadChat', () => ({ LeadChat: ({ projectId }: { projectId: string }) => <p>Lead of {projectId}</p> }));
 vi.mock('./screens/Efficiency', () => ({ Efficiency: () => null }));
+vi.mock('./screens/SystemSettings', () => ({ SystemSettings: () => <p>General page</p> }));
+// The Workflows chunk stays pending until the test lets it load, to watch the Settings shell meanwhile.
+const workflowsChunk = vi.hoisted(() => ({ release: () => undefined as void, loaded: undefined as unknown as Promise<void> }));
+workflowsChunk.loaded = new Promise<void>((resolve) => (workflowsChunk.release = resolve));
+vi.mock('./screens/Workflows', async () => {
+  await workflowsChunk.loaded;
+  return { Workflows: () => <p>Workflows page</p> };
+});
 
 const MILESTONE = '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
 
@@ -138,5 +146,57 @@ test('a server.lifecycle frame replaces the whole app with the update splash, wh
   act(() => app.events?.closed());
   splashOnly();
   expect(document.body.textContent).toContain('Previous server stopped');
+  act(() => app.root.unmount());
+});
+
+test('the Settings gear closes Settings back to the exact page it was opened from, else the project Lead or Home after a reload', async () => {
+  const gear = () => document.querySelector<HTMLAnchorElement>('header a[aria-label="Settings"], header a[aria-label="Close settings"]');
+  let app = renderApp('#/p/p1/lead?chat=c1');
+  await app.projects('p1');
+  await settle();
+  expect(gear()?.getAttribute('aria-label')).toBe('Settings');
+  act(() => gear()?.click());
+  await settle();
+  expect(window.location.hash).toBe('#/settings/general?from=p1');
+  expect(gear()?.getAttribute('aria-label')).toBe('Close settings');
+  expect(gear()?.getAttribute('href')).toBe('#/p/p1/lead?chat=c1');
+  act(() => gear()?.click());
+  await settle();
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
+  act(() => app.root.unmount());
+
+  app = renderApp('#/settings/agents?from=p1');
+  await app.projects('p1');
+  await settle();
+  expect(gear()?.getAttribute('href')).toBe('#/p/p1/lead');
+  act(() => app.root.unmount());
+
+  app = renderApp('#/settings/agents');
+  await app.projects('p1');
+  await settle();
+  expect(gear()?.getAttribute('href')).toBe('#/home');
+  act(() => app.root.unmount());
+});
+
+test('switching Settings sections keeps the rail mounted while the next section loads in the right pane', async () => {
+  const app = renderApp('#/settings/general');
+  await app.projects('p1');
+  await settle();
+  const rail = document.querySelector('nav[aria-label="Settings"]');
+  expect(rail).not.toBeNull();
+  expect(document.body.textContent).toContain('General page');
+
+  act(() => {
+    window.location.hash = '#/settings/workflows';
+  });
+  await settle();
+  expect(document.querySelector('nav[aria-label="Settings"]')).toBe(rail);
+  expect(document.querySelector('section[aria-label="Workflows"]')).not.toBeNull();
+  expect(document.body.textContent).not.toContain('Workflows page');
+
+  workflowsChunk.release();
+  await settle();
+  expect(document.querySelector('nav[aria-label="Settings"]')).toBe(rail);
+  expect(document.body.textContent).toContain('Workflows page');
   act(() => app.root.unmount());
 });

@@ -1,5 +1,5 @@
 import { ChevronsUpDown } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { Suspense, useState, type ReactNode } from 'react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet';
@@ -17,13 +17,14 @@ interface SettingsShellProps {
 /**
  * Settings as one bordered master–detail panel, the Roadmap's shape: the sections in a tinted rail on the left, the
  * chosen one beside it. On a phone the rail gives way to a sticky switcher naming the section, picking another from a
- * bottom sheet. CSS alone switches the two, so the section renders once.
+ * bottom sheet. CSS alone switches the two, so the section renders once. The section's lazy chunk suspends here, in the
+ * right pane, so the rail never blanks while another section loads.
  */
 export function SettingsShell({ section, fromProjectId, updateAvailable, children }: SettingsShellProps) {
   const [picking, setPicking] = useState(false);
   const label = SETTINGS_NAV.find((item) => item.id === section)?.label ?? section;
   return (
-    <div className="mx-auto w-full max-w-6xl px-3 pb-6 md:px-6 md:py-5">
+    <div className="w-full px-3 pb-6 md:flex md:h-full md:min-h-0 md:flex-col md:px-5 md:py-4">
       <div className="sticky top-0 z-10 -mx-3 mb-3 border-b border-border bg-background/95 px-3 py-2 backdrop-blur md:hidden">
         <Sheet open={picking} onOpenChange={setPicking}>
           <SheetTrigger asChild>
@@ -41,12 +42,14 @@ export function SettingsShell({ section, fromProjectId, updateAvailable, childre
           </SheetContent>
         </Sheet>
       </div>
-      <div className="min-w-0 md:grid md:min-h-[620px] md:grid-cols-[240px_minmax(0,1fr)] md:overflow-hidden md:rounded-[14px] md:border md:border-border">
-        <nav aria-label="Settings" className="hidden flex-col border-r border-border bg-card/25 p-2.5 md:flex">
+      <div className="min-w-0 md:grid md:min-h-0 md:flex-1 md:grid-cols-[220px_minmax(0,1fr)] md:overflow-hidden md:rounded-[14px] md:border md:border-border">
+        <nav aria-label="Settings" className="hidden flex-col border-r border-border bg-card/25 p-2.5 md:flex md:overflow-y-auto">
           <p className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-[.06em] text-muted-foreground uppercase">Settings</p>
           <SectionLinks section={section} fromProjectId={fromProjectId} updateAvailable={updateAvailable} />
         </nav>
-        <section aria-label={label} className="min-w-0">{children}</section>
+        <section aria-label={label} className="min-w-0 md:overflow-y-auto">
+          <Suspense fallback={null}>{children}</Suspense>
+        </section>
       </div>
     </div>
   );
