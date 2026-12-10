@@ -174,7 +174,7 @@ test('work left uncommitted in a build lands under the slice\'s title, with its 
   expect(sh(repo.repo, 'log', '-1', '--format=%b', 'main').trim()).toBe('Slice: s1');
 });
 
-test('a re-test is kept as the merge dispatch\'s check run; a failing one reruns at once while the merge step has max_retries then holds, one that did not run holds at once', async () => {
+test('a re-test is kept as the merge dispatch\'s check run; a failing one is repaired on the rebased build twice then holds, one that did not run holds at once', async () => {
   const conn = testProject();
   const clock = testClock();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
@@ -188,7 +188,7 @@ test('a re-test is kept as the merge dispatch\'s check run; a failing one reruns
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, s3: { 'c.txt': 'c' } });
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 
-  // The code's fault: kept with its exit code, kind and output, rerun at once for each of the merge step's max_retries, then held with the real error.
+  // The code's fault: kept with its exit code, kind and output, repaired on the rebased build and re-tested twice (never rerun blind), then held with the real error.
   expect(await runner.run('s2')).toEqual({ status: 'held' });
   expect(sliceRow(conn, 's2').hold).toMatchObject({ code: 'merge_failed', detail: { files: [], lastError: expect.stringContaining('merge retest broke') } });
   // The check could not run (a missing tool): no retry can fix that, so the owner is asked at once.
@@ -203,7 +203,8 @@ test('a re-test is kept as the merge dispatch\'s check run; a failing one reruns
     ...merges.slice(0, -1).map(({ id }) => ({ sliceId: 's2', dispatchId: id, outcome: 'failed', exitCode: 3, classification: 'tests_failed', kept: 1 })),
     { sliceId: 's3', dispatchId: merges.at(-1)?.id, outcome: 'failed', exitCode: 127, classification: 'did_not_run', kept: 1 },
   ]);
-  expect(merges).toHaveLength(FLOW.steps.find((step) => step.step_type === 'merge')!.max_retries + 2);
+  // s2: the first merge and one after each of its 2 rebase repairs; s3: its one merge
+  expect(merges).toHaveLength(3 + 1);
   expect(sh(repo.repo, 'ls-tree', '--name-only', 'main')).not.toContain('b.txt');
 });
 

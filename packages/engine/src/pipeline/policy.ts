@@ -11,6 +11,8 @@ export type FailureAction =
   | { readonly kind: 'switch' }
   /** A merge that conflicted with main: the slice gives up its queue place and a Coder resolves it, once. */
   | { readonly kind: 'resolve_conflict'; readonly step: WorkflowStep }
+  /** A rebased build that fails its tests: the slice gives up its queue place and a Coder repairs it on that build, a bounded number of times. */
+  | { readonly kind: 'rebase_repair'; readonly step: WorkflowStep }
   | { readonly kind: 'repair'; readonly step: WorkflowStep }
   | { readonly kind: 'replan' }
   | { readonly kind: 'owner'; readonly hold: UnifiedHold };
@@ -28,6 +30,10 @@ export const REPLAN = 'replan';
 export const RESOLVE_CONFLICT = 'resolve_conflict';
 /** Conflict resolutions a slice gets per owner retry. */
 const CONFLICT_RESOLUTIONS = 1;
+/** The step name a post-rebase repair runs under: the Coder's repair, on the rebased build whose tests failed. */
+export const REBASE_REPAIR = 'rebase_repair';
+/** Post-rebase repairs a slice gets per owner retry. */
+const MAX_REBASE_REPAIRS = 2;
 
 const RUNNER_ABORTS: ReadonlySet<string> = new Set(RUNNER_ABORT_KINDS);
 /** Whether `kind` is a runner aborting (no verdict, an error) rather than a verdict on the work. */
@@ -52,6 +58,10 @@ export interface Failure {
   readonly replanUsed: boolean;
   /** Merge-conflict resolutions already run since the owner last retried (`pipeline_runtime.conflict_resolutions`). */
   readonly conflictResolutionsUsed?: number;
+  /** Post-rebase repairs already run since the owner last retried (`pipeline_runtime.rebase_repairs`). */
+  readonly rebaseRepairsUsed?: number;
+  /** The failed check ran on a build a merge recovery (a conflict resolution or a rebase repair) just changed. */
+  readonly inMergeRecovery?: boolean;
 }
 
 /** Only a failed check or a review asking for changes is something a repair can fix. */
@@ -71,11 +81,19 @@ export function conflictStep(workflow: Workflow): WorkflowStep | undefined {
   return coder ? { ...coder, step_name: RESOLVE_CONFLICT, step_type: 'repair' } : undefined;
 }
 
+/** The step a rebased build's failing tests are repaired on: the workflow's repair step, named `rebase_repair`. */
+function rebaseRepairStep(workflow: Workflow): WorkflowStep | undefined {
+  const repair = repairStep(workflow);
+  return repair ? { ...repair, step_name: REBASE_REPAIR } : undefined;
+}
+
 /**
  * The action for `failure`, in order: a `needs_decision` verdict always goes straight to the owner; a review that ended
  * with no verdict at all never repairs or replans: a runner abort switches to the next reviewer at once, anything else
  * retries while it may and then holds; a check that did not run or timed out goes straight to the owner, with no retry
- * and no paid repair; a merge conflict is resolved once and then holds, as an empty build does at once; tests that
+ * and no paid repair; a merge conflict is resolved once and then holds, as an empty build does at once; a rebased build
+ * whose tests fail (at the merge, or on the check after a merge recovery) or a rebase repair that failed is repaired on
+ * that build at once, up to twice, then holds, never blindly retried; tests that
  * failed rerun once at once, and no more; any other failed dispatch (not a verdict) retries while its step has retries
  * left; `pause_owner` stops there, as does a merge (its failure holds); a repairable failure runs the repair step while
  * it has attempts left (1 + its `max_retries` per run); `repair_then_replan` then replans once; anything left goes to
@@ -112,6 +130,8 @@ function faultHold(failure: Failure): FailureAction | null {
   if (failureKind === 'empty_build') return mergeFailed(failure);
   // A resolution that failed has already rolled back: what is left is the owner's.
   if (step.step_name === RESOLVE_CONFLICT) return mergeFailed(failure);
+  const rebased = rebaseRepair(failure);
+  if (rebased) return rebased;
   if (failureKind !== 'merge_conflict') return null;
   const resolver = conflictStep(workflow);
   const spent = (failure.conflictResolutionsUsed ?? 0) >= CONFLICT_RESOLUTIONS;
@@ -119,14 +139,31 @@ function faultHold(failure: Failure): FailureAction | null {
 }
 
 /**
- * The step a slice stands on: one of its workflow's own, or the two the runner adds to it, the one replan (on
- * `replanStep`, as an `agent`) and the one conflict resolution; undefined when it is none of them.
+ * A rebased build that fails its tests (the merge's re-test, or the check after a merge recovery), or a rebase repair
+ * that failed: repaired on that build while repairs are left and the workflow repairs at all, else held as a failed
+ * merge, with what to do next. Null for any other failure. A retry would only re-test the same failing build.
+ */
+function rebaseRepair(failure: Failure): FailureAction | null {
+  const { step, failureKind, workflow } = failure;
+  const rebaseTestsFailed = failureKind === 'tests_failed' && (step.step_type === 'merge' || (step.step_type === 'command' && failure.inMergeRecovery === true));
+  if (!rebaseTestsFailed && step.step_name !== REBASE_REPAIR) return null;
+  const repairer = workflow.onFailure === 'pause_owner' ? undefined : rebaseRepairStep(workflow);
+  if (!repairer) return mergeFailed(failure);
+  if ((failure.rebaseRepairsUsed ?? 0) < MAX_REBASE_REPAIRS) return { kind: 'rebase_repair', step: repairer };
+  const why = failure.error.trim() || 'its tests still fail';
+  return mergeFailed(failure, `The rebased build still fails after ${MAX_REBASE_REPAIRS} rebase repairs (${why}): fix it on the slice's branch, then retry the merge`);
+}
+
+/**
+ * The step a slice stands on: one of its workflow's own, or the three the runner adds to it, the one replan (on
+ * `replanStep`, as an `agent`), the one conflict resolution and the rebase repair; undefined when it is none of them.
  */
 export function stepNamed(workflow: Workflow, name: string | null, replanStep: WorkflowStep | null): WorkflowStep | undefined {
   const own = workflow.steps.find((candidate) => candidate.step_name === name);
   if (own) return own;
   if (name === REPLAN && replanStep) return { ...replanStep, step_name: REPLAN, step_type: 'agent' };
-  return name === RESOLVE_CONFLICT ? conflictStep(workflow) : undefined;
+  if (name === RESOLVE_CONFLICT) return conflictStep(workflow);
+  return name === REBASE_REPAIR ? rebaseRepairStep(workflow) : undefined;
 }
 
 /**
@@ -146,10 +183,10 @@ function exhausted(failure: Failure): FailureAction {
   return owner({ code: 'escalation_exhausted', stepName: step.step_name, attempts: attempt, lastError: error });
 }
 
-/** Holds on a failed merge, told in the merge's own error and conflicted paths so the owner sees why it did not land. */
-function mergeFailed({ error, files = [] }: Failure): FailureAction {
+/** Holds on a failed merge, told in `reason` (else the merge's own error) and conflicted paths so the owner sees why it did not land. */
+function mergeFailed({ error, files = [] }: Failure, reason?: string): FailureAction {
   const hold = holdOf({ code: 'merge_failed', files: [...files], lastError: error });
-  return { kind: 'owner', hold: { ...hold, reason: error.trim() || hold.reason } };
+  return { kind: 'owner', hold: { ...hold, reason: reason ?? (error.trim() || hold.reason) } };
 }
 
 /** Holds for the owner on `detail`. */

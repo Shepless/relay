@@ -5,6 +5,7 @@ import { isId, type DispatchId, type HoldCode, type StoredDispatchCostSource, ty
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { keepMail } from './mail';
+import { REBASE_REPAIR, RESOLVE_CONFLICT } from './policy';
 
 /**
  * A route a step was dispatched on, kept so a retry or repair moves on to the next model in its fallback list;
@@ -32,6 +33,8 @@ export interface Counters {
   readonly mergeQueueSeq: number | null;
   /** Merge-conflict resolutions run since the owner last retried. */
   readonly conflictResolutions: number;
+  /** Post-rebase repairs run since the owner last retried. */
+  readonly rebaseRepairs: number;
 }
 
 /** One slice in flight: its lifecycle row, its counters and the workflow snapshot its run started on. */
@@ -106,6 +109,7 @@ const SELECT_RUNTIME = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s
     p.run_id AS runId, p.retry_count AS retryCount, p.failure_count AS failureCount,
     p.last_retry_at AS lastRetryAt, p.next_retry_at AS nextRetryAt, p.tried_routes_json AS triedRoutes,
     p.replan_dispatch_id AS replanDispatchId, p.merge_queue_seq AS mergeQueueSeq, p.conflict_resolutions AS conflictResolutions,
+    p.rebase_repairs AS rebaseRepairs,
     r.pipeline_json AS workflow
   FROM slices AS s JOIN pipeline_runtime AS p ON p.slice_id = s.id JOIN runs AS r ON r.id = p.run_id
   WHERE s.id = ?`;
@@ -124,13 +128,14 @@ const INSERT_RUN = `INSERT INTO runs (id, slice_id, lead_session_id, objective, 
     slice_kind, created_at, updated_at)
   SELECT ?, id, queued_by_session_id, title, ?, 'active', ?, ?, ?, slice_kind, ?, ? FROM slices WHERE id = ?`;
 
-/** A new run keeps the slice's failure count and its replan; everything scoped to a run starts over. */
+/** A new run keeps the slice's failure count and its replan; everything scoped to a run (merge recoveries too) starts over. */
 const UPSERT_RUNTIME = `INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES (?, ?, ?)
   ON CONFLICT (slice_id) DO UPDATE SET run_id = excluded.run_id, retry_count = 0, tried_routes_json = '[]',
-    last_retry_at = NULL, next_retry_at = NULL, merge_queue_seq = NULL, updated_at = excluded.updated_at`;
+    last_retry_at = NULL, next_retry_at = NULL, merge_queue_seq = NULL, conflict_resolutions = 0, rebase_repairs = 0,
+    updated_at = excluded.updated_at`;
 
 const UPDATE_COUNTERS = `UPDATE pipeline_runtime SET retry_count = ?, failure_count = ?, last_retry_at = ?, next_retry_at = ?,
-    tried_routes_json = ?, replan_dispatch_id = ?, merge_queue_seq = ?, conflict_resolutions = ?, updated_at = ?
+    tried_routes_json = ?, replan_dispatch_id = ?, merge_queue_seq = ?, conflict_resolutions = ?, rebase_repairs = ?, updated_at = ?
   WHERE slice_id = ?`;
 
 const END_RUN = 'UPDATE runs SET state = ?, updated_at = ?, ended_at = ? WHERE id = ?';
@@ -186,9 +191,20 @@ const REPAIRS = `SELECT count(*) AS n FROM step_dispatches AS d
 const NEXT_MERGE_SEQ = 'SELECT coalesce(max(merge_queue_seq), 0) + 1 AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL';
 const MERGE_HEAD = 'SELECT min(merge_queue_seq) AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL';
 
-/** The run's latest dispatch other than a check: a successful conflict resolution there means its check leads straight to the merge. */
-const RESOLVED_CONFLICT = `SELECT step_name = ?2 AND outcome = 'succeeded' AS resolved FROM step_dispatches
-  WHERE run_id = ?1 AND step_type <> 'command' AND ended_at IS NOT NULL ORDER BY rowid DESC LIMIT 1`;
+/**
+ * The run's latest settled dispatch other than a check (through `step_dispatches_run_created`): a successful merge
+ * recovery there means the check now running on its build leads straight back to the merge.
+ */
+const LAST_SETTLED = `SELECT step_name AS step, outcome FROM step_dispatches
+  WHERE run_id = ? AND step_type <> 'command' AND ended_at IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`;
+
+/**
+ * Whether a rebase repair of run `?1` since its latest review strayed out of scope (`repair_scope_warning`): its build
+ * is reviewed again before it merges. Seeks the run's dispatches by step, then each one's events.
+ */
+const RECOVERY_SCOPE_WARNED = `SELECT EXISTS (SELECT 1 FROM step_dispatches AS d JOIN pipeline_events AS e ON e.dispatch_id = d.id
+    WHERE d.run_id = ?1 AND d.step_name = ?2 AND e.kind = 'repair_scope_warning'
+      AND d.rowid > (SELECT coalesce(max(v.rowid), 0) FROM step_dispatches AS v WHERE v.run_id = ?1 AND v.step_type = 'review')) AS warned`;
 
 /** Whatever review fixes were applied by a repair no longer stand in for a review: the next review runs again. */
 const UNFIX_REVIEW = `UPDATE step_dispatches SET required_repair = 0
@@ -307,7 +323,7 @@ export class RuntimeStore {
     const c = counters;
     this.conn.prepare(UPDATE_COUNTERS).run(
       c.retryCount, c.failureCount, c.lastRetryAt, c.nextRetryAt, JSON.stringify(c.triedRoutes),
-      c.replanDispatchId, c.mergeQueueSeq, c.conflictResolutions, at, sliceId,
+      c.replanDispatchId, c.mergeQueueSeq, c.conflictResolutions, c.rebaseRepairs, at, sliceId,
     );
   }
 
@@ -356,7 +372,23 @@ export class RuntimeStore {
 
   /** Whether the run's conflict was just resolved, so the check now running on it is the last step before the merge. */
   resolvedConflict(runId: string, resolveStep: string): boolean {
-    return (this.conn.prepare(RESOLVED_CONFLICT).get(runId, resolveStep) as { resolved: number } | undefined)?.resolved === 1;
+    const last = this.lastSettled(runId);
+    return last?.step === resolveStep && last.outcome === 'succeeded';
+  }
+
+  /** Whether the run's build was just changed by a merge recovery (a conflict resolution or a rebase repair), so its check gates the merge. */
+  inMergeRecovery(runId: string): boolean {
+    const last = this.lastSettled(runId);
+    return last?.outcome === 'succeeded' && (last.step === RESOLVE_CONFLICT || last.step === REBASE_REPAIR);
+  }
+
+  /** Whether a rebase repair since the run's latest review strayed out of scope, so the recovered build is reviewed again. */
+  mergeRecoveryScopeWarned(runId: string): boolean {
+    return (this.conn.prepare(RECOVERY_SCOPE_WARNED).get(runId, REBASE_REPAIR) as { warned: number }).warned === 1;
+  }
+
+  private lastSettled(runId: string): { step: string; outcome: string | null } | undefined {
+    return this.conn.prepare(LAST_SETTLED).get(runId) as { step: string; outcome: string | null } | undefined;
   }
 
   /** A repair strayed out of scope: the review its fixes would have stood in for runs again. */

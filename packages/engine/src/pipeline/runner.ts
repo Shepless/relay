@@ -3,7 +3,7 @@
 import type { DispatchId, ReviewVerdict, StepSlotConfig, Workflow, WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { holdOf, writeMove, type HoldDetail, type UnifiedHold } from './fsm';
-import { isRunnerAbort, onFailure, REPLAN, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind } from './policy';
+import { isRunnerAbort, onFailure, REBASE_REPAIR, REPLAN, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind } from './policy';
 import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
 
 /** What a step adapter is given for one dispatch. */
@@ -365,13 +365,19 @@ export class WorkflowRunner {
   private pass(rt: SliceRuntime, step: WorkflowStep, counters: Counters, at: number): void {
     const settled = { ...counters, retryCount: 0, mergeQueueSeq: step.step_type === 'merge' ? null : counters.mergeQueueSeq };
     const merge = rt.workflow.steps.find((each) => each.enabled && each.step_type === 'merge');
-    if (step.step_name === RESOLVE_CONFLICT) {
-      // The resolved build is checked again, then merged: nothing of it changed but how it sits on main.
+    if (step.step_name === RESOLVE_CONFLICT || step.step_name === REBASE_REPAIR) {
+      // The recovered build is checked again, then merged: it already passed everything before the merge on its own.
       this.moveTo(rt, settled, rt.workflow.steps.find((each) => each.enabled && each.step_type === 'command') ?? merge ?? null, at);
-    } else if (step.step_type === 'command' && merge && this.store.resolvedConflict(rt.runId, RESOLVE_CONFLICT)) this.moveTo(rt, settled, merge, at);
+    } else if (step.step_type === 'command' && merge && this.store.inMergeRecovery(rt.runId)) this.moveTo(rt, settled, this.afterRecovery(rt, merge), at);
     else if (step.step_name === REPLAN) this.restartAfterReplan(rt, counters, at);
     else if (step.step_type === 'repair') this.moveTo(rt, settled, recheckStep(rt.workflow, this.store.fixedReview(rt.runId)) ?? null, at);
     else this.moveOn(rt, settled, step.step_name, at);
+  }
+
+  /** Where a recovered build goes once its check passes: the merge, unless a rebase repair strayed out of scope, then its review first. */
+  private afterRecovery(rt: SliceRuntime, merge: WorkflowStep): WorkflowStep {
+    if (!this.store.mergeRecoveryScopeWarned(rt.runId)) return merge;
+    return rt.workflow.steps.find((each) => each.enabled && each.step_type === 'review') ?? merge;
   }
 
   /** Moves to the step after `after` (past a review whose fixes were applied), or completes the slice when there is none. */
@@ -417,6 +423,8 @@ export class WorkflowRunner {
       workflow: rt.workflow, step, ...failure,
       retriesUsed: rt.retryCount,
       conflictResolutionsUsed: rt.conflictResolutions,
+      rebaseRepairsUsed: rt.rebaseRepairs,
+      inMergeRecovery: step.step_type === 'command' && this.store.inMergeRecovery(rt.runId),
       repairsUsed: repair ? this.store.repairs(rt.runId, repair.step_name) : 0,
       // With no replan step configured there is nothing to replan on: the owner decides instead.
       replanUsed: counters.replanDispatchId !== null || this.options.replanStep === null,
@@ -445,6 +453,11 @@ export class WorkflowRunner {
         // Out of the merge queue at once, so the slices behind it land while this one is resolved.
         this.store.saveCounters(rt.sliceId, { ...counters, retryCount: 0, mergeQueueSeq: null, nextRetryAt: null, conflictResolutions: rt.conflictResolutions + 1 }, at);
         writeMove(this.conn, { ...base, event: 'resolve_conflict', step: action.step.step_name, data: { files: [...(failure.files ?? [])] } });
+        return;
+      case 'rebase_repair':
+        // Out of the merge queue at once, as a conflict is: the slices behind it land while this one is repaired.
+        this.store.saveCounters(rt.sliceId, { ...counters, retryCount: 0, mergeQueueSeq: null, nextRetryAt: null, rebaseRepairs: rt.rebaseRepairs + 1 }, at);
+        writeMove(this.conn, { ...base, event: 'rebase_repair', step: action.step.step_name, data: { failedStep: step.step_name, attempt: rt.rebaseRepairs + 1 } });
         return;
       case 'repair':
         this.store.markRequiredRepair(failure.dispatchId);

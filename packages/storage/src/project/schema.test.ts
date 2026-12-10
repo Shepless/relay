@@ -50,6 +50,7 @@ test('project.db migrates once, idempotently, into 27 strict tables and one FTS5
     { version: 18, name: 'open_questions_index' },
     { version: 19, name: 'workflow_triggers' },
     { version: 20, name: 'trigger_outputs_and_names' },
+    { version: 21, name: 'rebase_repairs' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -590,6 +591,32 @@ test('020 carries a 019 project over: each trigger keeps its last run linked, na
       SELECT 'tr' || i, 'Run', '[]', 'done', 't' || (i % 8), i, i, CASE WHEN i % 5 = 0 THEN NULL ELSE i END FROM n;
     ANALYZE;`);
   for (const sql of TRIGGER_RUN_READS) expectIndexedRead(db, sql, 'runs_trigger_created');
+  db.close();
+});
+
+/** The engine's merge-recovery reads: a run's latest settled non-check dispatch, and a post-rebase repair's scope warning since its last review. */
+const MERGE_RECOVERY_READS: readonly string[] = [
+  "SELECT step_name, outcome FROM step_dispatches WHERE run_id = 'run7' AND step_type <> 'command' AND ended_at IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1",
+  "SELECT max(rowid) FROM step_dispatches WHERE run_id = 'run7' AND step_type = 'review'",
+];
+
+test('021 carries a 020 project over: every slice in flight starts with no rebase repairs spent, never negative, and the recovery reads seek their index', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 20));
+  seedProject(db);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 20);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare("SELECT rebase_repairs FROM pipeline_runtime WHERE slice_id = 's1'").get()).toEqual({ rebase_repairs: 0 });
+  expect(() => db.exec("UPDATE pipeline_runtime SET rebase_repairs = -1 WHERE slice_id = 's1'")).toThrow(/CHECK/);
+  db.exec("UPDATE pipeline_runtime SET rebase_repairs = 2 WHERE slice_id = 's1'");
+
+  db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run7', 'Run', '[]', 'active', 1, 1);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2400)
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
+      SELECT 'sd' || i, CASE WHEN i % 4 = 0 THEN 'run7' ELSE 'r1' END, 'step' || (i % 6), CASE i % 3 WHEN 0 THEN 'command' WHEN 1 THEN 'review' ELSE 'repair' END,
+        i, 'ended', i, i, i FROM n;
+    ANALYZE;`);
+  for (const sql of MERGE_RECOVERY_READS) expectIndexedRead(db, sql, 'step_dispatches_run_created');
   db.close();
 });
 
