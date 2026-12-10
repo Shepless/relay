@@ -113,13 +113,23 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   act(() => screen.root.unmount());
 });
 
+test('the Documents link opens the packs of the project Settings was opened from', async () => {
+  window.location.hash = '#/settings/agents?from=p1';
+  const screen = renderAgents();
+  screen.show('agents', LISTED);
+  await screen.answer('global.agents.read', agent('Lead'));
+  expect(document.querySelector('a[href="#/p/p1/documents?tab=packs"]')?.textContent).toBe('Documents');
+  window.location.hash = '';
+  act(() => screen.root.unmount());
+});
+
 test('Relay tools is a read-only summary of the context\'s real tools, packs and workspace access are gone, and leaving unsaved edits asks first', async () => {
   const screen = renderAgents();
   screen.show('agents', LISTED);
   await screen.answer('global.agents.read', agent('Lead'));
-  // knowledge is project-scoped: no project view is read here, no pack is offered, only a pointer to the Knowledge screen
+  // knowledge is project-scoped: no project view is read here, no pack is offered, only a pointer to the Documents screen
   expect(screen.subscribed()).toEqual(['agents']);
-  expect(document.querySelector('a[href="#/knowledge"]')?.textContent).toBe('Knowledge');
+  expect(document.querySelector('a[href="#/home"]')?.textContent).toBe('Documents');
 
   // the dead editable picker is gone; Lead's summary counts the tools its context really has, never the stored empty list
   for (const gone of ['Add tool', 'All tools']) expect(() => button(gone)).toThrow();

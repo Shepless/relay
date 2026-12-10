@@ -14,7 +14,7 @@ import { useTransport } from '../transport/react';
 import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
-import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
+import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { Skeleton } from '../ui/skeleton';
 
@@ -65,19 +65,7 @@ const fixed = (value: number | null): string => (value === null ? DASH : value.t
  * ranks on each workflow step, how each check ran, and the advisor's deterministic suggestions. Pull-based: read on
  * open, on a window change and on Refresh, never on a timer.
  */
-export function Efficiency({ projectId }: { readonly projectId: string | null }) {
-  if (projectId === null) {
-    return (
-      <div className="p-4 md:p-8">
-        <Card>
-          <CardHeader>
-            <CardTitle>Efficiency</CardTitle>
-            <CardDescription>Choose a project in the sidebar to see how its models and checks perform.</CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
+export function Efficiency({ projectId }: { readonly projectId: string }) {
   return <ProjectEfficiency key={projectId} projectId={projectId} />;
 }
 

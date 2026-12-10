@@ -248,8 +248,3 @@ test('a section with nothing in it says so', async () => {
   click(button('Spend & Time'));
   expect(region('Check telemetry')?.textContent).toContain('No check runs in this window.');
 });
-
-test('without a project the screen asks for one', () => {
-  renderPage(() => <Efficiency projectId={null} />);
-  expect(text()).toContain('Choose a project in the sidebar to see how its models and checks perform.');
-});

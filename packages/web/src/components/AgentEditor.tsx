@@ -1,7 +1,7 @@
 import { TOOL_REGISTRY, type RpcOutput } from '@relay-v3/contract';
 import { BookOpen, ChevronDown, ChevronLeft, RotateCcw, Trash2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import { hrefOf } from '../layouts/nav';
+import { homeHref, projectHref, useLocation } from '../layouts/nav';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
@@ -128,13 +128,16 @@ function RelayToolsField({ context }: { readonly context: ToolContext }) {
 
 /** Where knowledge packs are chosen: a project's own pack frontmatter names the roles that read it, never a global agent. */
 function KnowledgeNote() {
+  const location = useLocation();
+  const fromProjectId = location.kind === 'settings' ? location.fromProjectId : null;
+  const documentsHref = fromProjectId === null ? homeHref() : projectHref(fromProjectId, 'documents', { tab: 'packs' });
   return (
     <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
       <BookOpen aria-hidden className="mt-px size-3.5 shrink-0" />
       <span>
         Knowledge packs are chosen per project: each pack on a project’s{' '}
         <Button variant="link" asChild className="h-auto p-0 text-xs">
-          <a href={hrefOf('knowledge')}>Knowledge</a>
+          <a href={documentsHref}>Documents</a>
         </Button>{' '}
         screen names the roles that read it.
       </span>

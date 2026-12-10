@@ -13,7 +13,7 @@ type Sent = { readonly type: string; readonly subId?: string; readonly view?: { 
 const roots: Root[] = [];
 
 /** `Releases` on a fake wire; `show` pushes a view to the screen. */
-function render(projectId: string | null) {
+function render(projectId: string) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -39,11 +39,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-test('with no project it asks for one; with one it shows that project\'s releases', async () => {
-  render(null);
-  expect(document.body.textContent).toContain('Choose a project in the sidebar to see its releases.');
-  document.body.innerHTML = '';
-
+test('it shows the project\'s releases', async () => {
   const screen = render('p1');
   expect(document.querySelector('h1')?.textContent).toBe('Releases');
   expect(document.body.textContent).toContain('Loading releases…');

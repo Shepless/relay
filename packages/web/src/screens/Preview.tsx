@@ -9,27 +9,14 @@ import { Store } from '../transport/store';
 import type { ViewValue } from '../transport/ws';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
-import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Switch } from '../ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 
-/** The chosen project's running product, full canvas; with no project chosen, it says to choose one. */
-export function Preview({ projectId }: { readonly projectId: string | null }) {
+/** The chosen project's running product, full canvas. */
+export function Preview({ projectId }: { readonly projectId: string }) {
   // Each try reads the preview afresh: a remount ends the failed subscription and opens a new one.
   const [attempt, setAttempt] = useState(0);
-  if (projectId === null) {
-    return (
-      <div className="p-4 md:p-8">
-        <Card>
-          <CardHeader>
-            <CardTitle>Preview</CardTitle>
-            <CardDescription>Choose a project in the sidebar to preview its product.</CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
   return <ProjectPreview key={`${projectId}#${attempt}`} projectId={projectId} onRetry={() => setAttempt((count) => count + 1)} />;
 }
 

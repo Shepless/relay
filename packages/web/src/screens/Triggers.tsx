@@ -5,7 +5,7 @@ import { firesText, lastRunTone, TriggerOutputPane, UnreadDot } from '../compone
 import { TriggerSheet, useThinkingWorkflows, type Trigger, type TriggerPrefill, type TriggerSave } from '../components/TriggerSheet';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Button } from '../ui/button';
-import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
+import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { Skeleton } from '../ui/skeleton';
 import { StatusDot } from '../ui/status-dot';
@@ -19,20 +19,8 @@ const messageOf = (failure: unknown): string => (failure instanceof Error ? fail
  * Triggers (`#/triggers`): what starts a thinking workflow by itself, on an event or a UTC schedule, and what each run
  * of it found. A master-detail split on desktop; on a phone the list drills into one trigger and Back returns.
  */
-export function Triggers({ projectId }: { readonly projectId: string | null }) {
+export function Triggers({ projectId }: { readonly projectId: string }) {
   const [attempt, setAttempt] = useState(0);
-  if (projectId === null) {
-    return (
-      <div className="p-4 md:p-8">
-        <Card>
-          <CardHeader>
-            <CardTitle>Triggers</CardTitle>
-            <CardDescription>Choose a project in the sidebar to see its triggers.</CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
   // Retry mounts the screen afresh, which subscribes to the `triggers` view again
   return <ProjectTriggersScreen key={`${projectId}:${attempt}`} projectId={projectId} onRetry={() => setAttempt((count) => count + 1)} />;
 }
