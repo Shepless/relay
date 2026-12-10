@@ -17,7 +17,7 @@ export type TintAttr = (typeof TINT_ATTRS)[number];
 export const QA_ISSUE_KINDS = [
   'horizontal_overflow', 'zero_height_container', 'clipped_overlay', 'broken_image', 'page_error', 'console_error',
 ] as const;
-export type QaIssueKind = (typeof QA_ISSUE_KINDS)[number];
+type QaIssueKind = (typeof QA_ISSUE_KINDS)[number];
 
 /** One problem found; `viewport`/`tint` are null for page-wide errors not tied to one capture. */
 export interface QaIssue {
