@@ -13,8 +13,8 @@ export interface CronSchedule {
 }
 
 const MINUTE_MS = 60_000;
-/** Longest gap between two Feb 29ths is 8 years (e.g. 2096 → 2104); the horizon covers it. */
-const SEARCH_HORIZON_YEARS = 9;
+/** Longest Gregorian gap between matching Feb 29 + weekday firings across a non-leap century is 40 years (e.g. 2088 → 2128). */
+const SEARCH_HORIZON_YEARS = 41;
 const MAX_DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
 
 class CronSyntaxError extends Error {}
