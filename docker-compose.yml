@@ -45,7 +45,15 @@ services:
       interval: 30s
       timeout: 3s
       retries: 3
+    # The updater re-runs `docker compose` on this file from inside its container, so every variable the file
+    # interpolates is forwarded here; otherwise each update would recreate relay with the fallback defaults.
     environment:
+      RELAY_REGISTRY: ${RELAY_REGISTRY:-docker.io}
+      RELAY_UPDATER_TOKEN: ${RELAY_UPDATER_TOKEN:-}
+      RELAY_DATA_DIR: ${RELAY_DATA_DIR:-./relay-data}
+      RELAY_PROJECTS_DIR: ${RELAY_PROJECTS_DIR:-./projects}
+      RELAY_BACKUP_DIR: ${RELAY_BACKUP_DIR:-./relay-backups}
+      DOCKER_GID: ${DOCKER_GID:-999}
       UPDATER_HOST: 127.0.0.1
       UPDATER_PORT: "4179"
       UPDATER_TOKEN: ${RELAY_UPDATER_TOKEN:-}
