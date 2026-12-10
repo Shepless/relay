@@ -64,10 +64,16 @@ export async function prepareResolution(worktrees: Worktrees, build: Worktree, m
 /**
  * Prepares a rebase repair: the build replayed onto `main` (`replay`) and, when it applies cleanly, committed there. A
  * rebase repair already pending keeps the refs it recorded, so every attempt rolls back to the build as it was before
- * the first one. Conflicts (main moved again since) are left in the worktree, unresolved and uncommitted.
+ * the first one — unless a crash stopped the previous replay before anything was committed on the branch over its new
+ * base, in which case we roll back to the saved pre-resolve tip first so nothing is lost. Conflicts (main moved again
+ * since) are left in the worktree, unresolved and uncommitted.
  */
 export async function prepareRebase(worktrees: Worktrees, build: Worktree, message: string, signal: AbortSignal): Promise<Prepared> {
-  const prepared = await replay(worktrees, build, message, signal);
+  const crashedBeforeCommit = build.branch !== null && build.runId !== null
+    && await pendingResolution(worktrees, build.runId)
+    && await gitTest(build.path, ['diff', '--quiet', build.baseCommit, `refs/heads/${build.branch}`], signal);
+  const from = crashedBeforeCommit ? (await rollbackResolution(worktrees, build)) ?? build : build;
+  const prepared = await replay(worktrees, from, message, signal);
   if (prepared.conflicted.length === 0) await finishResolution(prepared.build, prepared.main, message, signal);
   return prepared;
 }

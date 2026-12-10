@@ -4,9 +4,10 @@
 // whose retry repairs the rebased build again at once.
 import type { SliceId } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
-import { commit, read, sh, tempRepo } from '../git/fixture';
+import { commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { addPlannedSlice, assembleEngine, seedProject, twoFamilyFlow, waitUntil, writeIn } from './assembled.fixture';
-import { runtimeRow, sliceRow } from './fixture';
+import { addSlice, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
+import { pendingResolution, prepareRebase } from './resolve-conflict';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -75,3 +76,38 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   expect([read(repo, 'stuck.txt'), read(repo, 'api-stuck.txt')]).toEqual(['api v2\n', 'v2\n']);
   expect(rollbackRefs()).toBe('');
 }, 30_000);
+
+test('prepareRebase recovers from a crash before commit via rollback, while preserving committed edits across normal attempts', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const conn = testProject();
+  cleanups.push(() => conn.db.close());
+  addSlice(conn, 's-crash');
+  testRunner(conn, scriptedAdapters().adapters, testClock()).start('s-crash', workflow('feature'));
+  const runId = String(runtimeRow(conn, 's-crash').run_id);
+  const worktrees = testWorktrees(conn, root, repo);
+  const build = await worktrees.createBuild(runId, 'relay/s-crash');
+  commit(build.path, { 'shared.txt': 'one\nSLICE\nthree\n', 'slice.txt': 'v1\n' }, 'slice build');
+  // Main conflicts on shared.txt, so prepareRebase leaves uncommitted conflicts and refs/heads/relay/s-crash at main.
+  commit(repo, { 'shared.txt': 'one\nMAIN\nthree\n' }, 'main edits shared');
+  const signal = new AbortController().signal;
+
+  const first = await prepareRebase(worktrees, build, 'slice build', signal);
+  expect(first.conflicted).toEqual(['shared.txt']);
+  expect(await pendingResolution(worktrees, runId)).toBe(true);
+
+  // Crash before finishResolution commits: on restart prepareRebase rolls back to the saved pre-resolve tip and replays
+  // cleanly instead of dropping the uncommitted cherry-pick and failing with an empty diff.
+  const recovered = await prepareRebase(worktrees, worktrees.buildFor(runId)!, 'slice build', signal);
+  expect(recovered.conflicted).toEqual(['shared.txt']);
+  expect(read(recovered.build.path, 'slice.txt')).toBe('v1\n');
+
+  // Normal attempt: resolve and commit edits on the rebased branch, then main moves cleanly; the next prepareRebase
+  // keeps those committed edits instead of rolling back to pre-resolve.
+  commit(recovered.build.path, { 'shared.txt': 'one\nMERGED\nthree\n', 'slice.txt': 'v2\n' }, 'attempt 1 edit');
+  commit(repo, { 'other.txt': 'from main\n' }, 'main moves cleanly');
+  const next = await prepareRebase(worktrees, worktrees.buildFor(runId)!, 'slice build', signal);
+  expect(next.conflicted).toEqual([]);
+  expect([read(next.build.path, 'shared.txt'), read(next.build.path, 'slice.txt'), read(next.build.path, 'other.txt')])
+    .toEqual(['one\nMERGED\nthree\n', 'v2\n', 'from main\n']);
+});
