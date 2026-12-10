@@ -94,12 +94,12 @@ export class PreviewManager {
    * made again rather than recorded.
    */
   async status(projectId: string): Promise<Status> {
-    const preview = this.row(projectId);
+    this.row(projectId);
     const writes = this.stateWrites.get(projectId) ?? 0;
     const adapter = this.adapterOf(projectId);
     const [status, targets] = await Promise.all([adapter.status(projectId), this.options.targets(this.folderOf(projectId))]);
     if ((this.stateWrites.get(projectId) ?? 0) !== writes) return this.status(projectId);
-    const { state, pinned } = this.settle(projectId, status);
+    const { state, pinned, recipe } = this.settle(projectId, status);
     return {
       ...status,
       state,
@@ -108,16 +108,16 @@ export class PreviewManager {
       adapter: adapter.kind,
       target: this.shown.get(projectId)?.target ?? null,
       targets,
-      recipe: preview?.recipe ?? null,
+      recipe,
     };
   }
 
   /** The preview's state now (`starting` while a start is under way, else what the adapter read), recorded when it changed. */
-  private settle(projectId: string, read: Pick<Status, 'state' | 'services'>): { state: Status['state']; pinned: boolean } {
+  private settle(projectId: string, read: Pick<Status, 'state' | 'services'>): { state: Status['state']; pinned: boolean; recipe: string | null } {
     const row = this.options.store.previews.get(projectId);
     const state = this.starting.has(projectId) ? 'starting' : read.state;
     if ((row?.state ?? 'stopped') !== state) this.save(projectId, { state }, failureOf(read.services));
-    return { state, pinned: row?.pinned ?? false };
+    return { state, pinned: row?.pinned ?? false, recipe: row?.recipe ?? null };
   }
 
   async control(projectId: string, input: Control): Promise<void> {

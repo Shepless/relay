@@ -155,6 +155,7 @@ const SAVE = `INSERT INTO project_integrations (area, integration_key, connectio
   ON CONFLICT (area) DO UPDATE SET integration_key = ?2, connection_id = ?3, config_json = ?4, updated_at = ?5`;
 const UNBIND = 'DELETE FROM project_integrations WHERE area = ?';
 const LEGACY = 'SELECT release_target AS value FROM project_settings WHERE id = 1';
+const CLEAR_LEGACY = 'UPDATE project_settings SET release_target = NULL WHERE id = 1';
 
 /** Where a deployment target came from: the owner's binding, or what the repository suggests while none is saved. */
 interface DeploymentFound {
@@ -221,8 +222,12 @@ export class ProjectIntegrationsStore {
     this.conn.prepare(SAVE).run(area, fields.integrationKey, null, '{}', at);
   }
 
-  /** Drops the Area's saved binding, so it is served by its default again (a deployment by the legacy target or what the repository suggests). */
+  /**
+   * Drops the Area's saved binding, so it is served by its default again (a deployment by what the repository
+   * suggests: the legacy `release_target` is cleared too, else `saved()` would fall back to it). Inside a transaction.
+   */
   reset(area: Area): void {
     this.conn.prepare(UNBIND).run(area);
+    if (area === DEPLOYMENT) this.conn.prepare(CLEAR_LEGACY).run();
   }
 }

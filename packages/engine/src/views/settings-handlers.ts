@@ -103,7 +103,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         if (area === 'deployment' && integrationKey !== 'relay') checkBuildPaths(repoDir, { dockerfile, context });
         conn.transaction(() => store.saveBinding(input.binding, (check?.now ?? Date.now)()));
       } else if (input.op === 'reset') {
-        store.reset(input.area);
+        conn.transaction(() => store.reset(input.area));
       }
       const { target, source } = await store.getDeployment(repoDir, env);
       return {

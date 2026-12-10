@@ -273,6 +273,9 @@ test('integrations.bindings answers every Area, binds and resets them, and refus
 
   expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'preview' })).toMatchObject({ preview: { source: 'default' } });
   expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'deployment' })).toMatchObject({ deployment: { source: 'detected' } });
+  // A legacy `release_target` (as migrated or saved by release.recipe) is cleared by the reset rather than read back as saved.
+  await rpc(engine, 'release.recipe', { op: 'save', recipe: { kind: 'none' } });
+  expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'deployment' })).toMatchObject({ deployment: { source: 'detected' } });
 });
 
 /** What `git` and `gh` printed, captured verbatim from a repository on GitHub (signed out, then signed in). */
