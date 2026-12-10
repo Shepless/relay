@@ -927,6 +927,13 @@ test('artifact visual_qa keeps each capture under records/qa and shows it on the
   await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'qa/../escape.png' })).rejects.toThrow('no saved record at qa/../escape.png');
   await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'qa/missing.png' })).rejects.toThrow('no saved record');
   await expect(asLead(engine, 'artifact', { action: 'visual_qa', target: 'nope.html' })).resolves.toMatchObject({ ok: false, error: 'invalid_request' });
+
+  // a saved design is checked where save_design kept it: the records, not the repo
+  const { path } = await asLead(engine, 'artifact', { action: 'save_design', title: 'Board', html: '<main>board</main>' });
+  expect(existsSync(join(engine.dir, String(path)))).toBe(false);
+  await expect(asLead(engine, 'artifact', { action: 'visual_qa', target: path, viewports: ['desktop'] }))
+    .resolves.toMatchObject({ ok: true, captures: [{ viewport: 'desktop', path: 'qa/board-desktop.png' }] });
+  await expect(asLead(engine, 'artifact', { action: 'visual_qa', target: 'designs/../../page.html' })).resolves.toMatchObject({ ok: false, error: 'invalid_request' });
 });
 
 test('artifact visual_qa answers browser_unavailable as a result when no browser can start', async () => {

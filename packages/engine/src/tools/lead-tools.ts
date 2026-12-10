@@ -178,8 +178,11 @@ function leadTools(places: LeadToolPlaces): ToolParts {
     // the runner validates every value, so a bad viewport, tint or selector comes back as its `invalid_request` result
     const title = optionalText(args, 'title');
     const selector = optionalText(args, 'waitForSelector');
+    const target = text(args, 'target');
+    // a saved design ("designs/x.html", as `save_design` answers) lives in the records, not the repo; the runner still keeps it inside that root
+    const root = target.startsWith('designs/') && RECORD_PATH.test(target) ? places.recordsDir : places.knowledge.repoDir;
     const result = await runVisualQa({
-      target: text(args, 'target'), root: places.knowledge.repoDir, outDir: join(places.recordsDir, QA_DIR),
+      target, root, outDir: join(places.recordsDir, QA_DIR),
       ...(title === undefined ? {} : { title }),
       ...(args.viewports === undefined ? {} : { viewports: args.viewports as ViewportName[] }),
       ...(args.tints === undefined ? {} : { tints: args.tints as string[] }),

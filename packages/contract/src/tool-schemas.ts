@@ -250,7 +250,7 @@ const ACTION_SETS = {
     fields: {
       path: text('The file, from the project\'s top folder; "path:line" opens it at that line.'), title: text('The report\'s or mock-up\'s title.'),
       markdown: text('The report, in Markdown.'), html: text('The mock-up, as one HTML page.'),
-      target: text('What to check ("visual_qa"): a project .html file from the project\'s top folder, or a loopback http(s) URL such as "http://127.0.0.1:4173/".'),
+      target: text('What to check ("visual_qa"): a saved design ("designs/x.html", as "save_design" answers), a project .html file from the project\'s top folder, or a loopback http(s) URL such as "http://127.0.0.1:4173/".'),
       viewports: list(choice(['desktop', 'mobile'], 'One capture size: "desktop" is 1280x800, "mobile" 390x844.'), 'The sizes to capture ("visual_qa"); none is both.'),
       tints: list({ type: 'string', description: 'One tint value, 1-32 letters, digits, "-" or "_".' }, 'Tint values to cycle through, each captured at every size ("visual_qa"); at most 12 captures in all.'),
       tintAttr: choice(['data-tint', 'data-theme'], 'The <html> attribute each tint is set on ("visual_qa"); none is "data-tint".'),

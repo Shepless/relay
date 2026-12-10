@@ -267,7 +267,7 @@ test('runs() reads a bounded history in at most 4 queries, whole without a chat 
       .run(id, runId, step, attempt, outcome, summary, cost[0], cost[1], T0 + attempt, T0 + attempt, T0 + 10 + attempt);
   addRun('run-done', T0 + 10_000, 'completed');
   addDispatch('d1', 'run-done', 'think', 1, 'failed', 'Timed out', [0.5, 'estimated']);
-  addDispatch('d2', 'run-done', 'think', 2, 'succeeded', 'Kept report "Final": reports/final.md\nAll good.', [0.25, 'reported']);
+  addDispatch('d2', 'run-done', 'think', 2, 'succeeded', 'Kept report "Final": reports/final.md\nKept screenshot "Final mobile": qa/final-mobile.png\nAll good.', [0.25, 'reported']);
   conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, dispatch_id, created_at, updated_at) VALUES ('s2', 'Researcher', 'claude', 'ended', 'd2', 1, 1)").run();
   addRun('run-failed', T0 + 20_000, 'failed');
   addDispatch('d3', 'run-failed', 'think', 1, 'succeeded', 'Kept report "Gone": reports/gone.md');
@@ -291,8 +291,8 @@ test('runs() reads a bounded history in at most 4 queries, whole without a chat 
   const [escape, failed, done, stopped] = history;
   expect(done).toMatchObject({
     durationMs: 500, costUsd: 0.75, costSource: 'mixed', error: null, reportPath: 'reports/final.md', reportMarkdown: 'a'.repeat(16_383), reportTruncated: true,
-    steps: [{ name: 'think', type: 'agent', status: 'succeeded', sessionId: 's2', summary: 'Kept report "Final": reports/final.md\nAll good.',
-      artifacts: [{ type: 'report', title: 'Final', path: 'reports/final.md' }], startedAt: T0 + 2, endedAt: T0 + 12 }],
+    steps: [{ name: 'think', type: 'agent', status: 'succeeded', sessionId: 's2', summary: 'Kept report "Final": reports/final.md\nKept screenshot "Final mobile": qa/final-mobile.png\nAll good.',
+      artifacts: [{ type: 'report', title: 'Final', path: 'reports/final.md' }, { type: 'screenshot', title: 'Final mobile', path: 'qa/final-mobile.png' }], startedAt: T0 + 2, endedAt: T0 + 12 }],
   });
   expect(failed).toMatchObject({ costSource: 'unknown', error: 'Tests failed', reportPath: 'reports/gone.md', reportMarkdown: null, reportTruncated: false });
   expect(escape).toMatchObject({ reportPath: 'reports/../../escape.md', reportMarkdown: null });
