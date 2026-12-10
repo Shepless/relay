@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { RelayLogo } from '../ui/relay-logo';
-import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '../ui/sheet';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet';
 import { homeHref, PROJECT_NAV, projectHref, settingsHref, type AppLocation, type ProjectScreen } from './nav';
 
 interface AppShellProps {
@@ -72,8 +72,11 @@ function ProjectMenu(props: ProjectNavProps) {
         </Button>
       </SheetTrigger>
       <SheetContent side="left" className="gap-0 bg-sidebar p-0 text-sidebar-foreground">
-        <SheetTitle className="sr-only">Project menu</SheetTitle>
-        <SheetDescription className="sr-only">The project's pages</SheetDescription>
+        {/* The header clears the sheet's corner close button so it never sits over the first page link. */}
+        <SheetHeader className="border-b border-sidebar-border py-3 pr-12">
+          <SheetTitle>Project menu</SheetTitle>
+          <SheetDescription className="sr-only">The project's pages</SheetDescription>
+        </SheetHeader>
         <ProjectNav {...props} onNavigate={() => setOpen(false)} />
       </SheetContent>
     </Sheet>
