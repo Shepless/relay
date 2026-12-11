@@ -45,13 +45,17 @@ type Entity = ComponentProps<typeof WorkflowDrawer>['entity'];
 function renderDrawer(entity: Entity, providers: readonly Provider[] = PROVIDERS, start: WorkflowDefinition = FEATURE) {
   const drafts: WorkflowDefinition[] = [];
   const onRemove = vi.fn();
+  const onMove = vi.fn();
+  const onRenamed = vi.fn();
   function Host() {
     const [draft, setDraft] = useState(start);
+    const [open, setOpen] = useState(entity);
     const change = (next: WorkflowDefinition) => (drafts.push(next), setDraft(next));
-    return <WorkflowDrawer workflow={draft} entity={entity} providers={providers} onChange={change} onRemove={onRemove} onClose={() => undefined} />;
+    return <WorkflowDrawer workflow={draft} entity={open} providers={providers} onChange={change} onRemove={onRemove} onMove={onMove}
+      onRenamed={(name) => (onRenamed(name), setOpen({ kind: 'step', step: name, label: name }))} onClose={() => undefined} />;
   }
   mount(<Host />);
-  return { drafts, onRemove, models: () => drafts.at(-1)?.steps[0]?.models };
+  return { drafts, onRemove, onMove, onRenamed, models: () => drafts.at(-1)?.steps[0]?.models };
 }
 
 const sheet = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]');
@@ -86,11 +90,11 @@ test('a step shows only its output, brief, models, folded limits, Enabled and Re
   const asStep = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
   expect(sheet()?.querySelector('h2')?.textContent).toBe('Build');
   expect(byLabel('Models')?.querySelectorAll('li')).toHaveLength(3);
-  expect(labels()).toEqual(['Output', 'Enabled']);
+  expect(labels()).toEqual(['Step name', 'Output', 'Enabled']);
   expect([fold('Step brief')?.textContent, fold('Limits')?.textContent]).toEqual(['Step briefnone', 'Limits1 retry · 30m']);
   click(fold('Limits'));
-  expect(labels()).toEqual(['Output', 'Max retries', 'Time limit (min)', 'Idle limit (min)', 'Enabled']);
-  const limits = Array.from(sheet()?.querySelectorAll('input') ?? []).map((input) => [input.type, input.min, input.step]);
+  expect(labels()).toEqual(['Step name', 'Output', 'Max retries', 'Time limit (min)', 'Idle limit (min)', 'Enabled']);
+  const limits = Array.from(sheet()?.querySelectorAll<HTMLInputElement>('input[type="number"]') ?? []).map((input) => [input.type, input.min, input.step]);
   expect(limits).toEqual([['number', '0', '1'], ['number', '1', '1'], ['number', '1', '1']]);
   expect(buttonNamed('Remove step')).toBeDefined();
   expect(sheet()?.textContent).not.toContain('Role');
@@ -98,10 +102,51 @@ test('a step shows only its output, brief, models, folded limits, Enabled and Re
   expect(asStep.onRemove).toHaveBeenCalledWith({ kind: 'step', step: 'build', label: 'Build' });
 });
 
+const nameInput = () => sheet()?.querySelector<HTMLInputElement>('input#' + CSS.escape(sheet()?.querySelector('label')?.getAttribute('for') ?? ''));
+const blur = (input: HTMLElement | null | undefined) => act(() => void input?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+
+test('Step name checks as it is typed, renames to its slug on blur and tells the screen, and refuses blank, duplicate and reserved names', () => {
+  const two = workflow('feature', [step('build', []), step('polish', [])]);
+  const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' }, PROVIDERS, two);
+  type(nameInput(), 'Final Build');
+  expect(drawer.drafts).toHaveLength(0); // nothing is saved while typing
+  blur(nameInput());
+  expect(drawer.drafts.at(-1)?.steps.map((each) => each.step_name)).toEqual(['final_build', 'polish']);
+  expect(drawer.onRenamed).toHaveBeenCalledWith('final_build');
+  for (const [text, message] of [['  ', 'Give this step a name'], ['Polish', 'Another step is already named “polish”'], ['replan', '“replan” is reserved for Relay’s own recovery steps']] as const) {
+    type(nameInput(), text);
+    expect(sheet()?.querySelector('[role="alert"]')?.textContent).toBe(message);
+    blur(nameInput());
+    expect(nameInput()?.value).toBe('final_build'); // refused: the saved name comes back
+  }
+  expect([drawer.drafts, drawer.onRenamed.mock.calls]).toHaveLength(2);
+});
+
+test('Move earlier and Move later report to the screen, each disabled where the spine ends', () => {
+  const three = workflow('feature', [step('one', []), step('two', []), step('three', [])]);
+  const middle = renderDrawer({ kind: 'step', step: 'two', label: 'Two' }, PROVIDERS, three);
+  click(buttonNamed('Move earlier'));
+  click(buttonNamed('Move later'));
+  expect(middle.onMove.mock.calls).toEqual([['two', 'earlier'], ['two', 'later']]);
+  reset();
+  renderDrawer({ kind: 'step', step: 'one', label: 'One' }, PROVIDERS, three);
+  expect([buttonNamed('Move earlier')?.disabled, buttonNamed('Move later')?.disabled]).toEqual([true, false]);
+});
+
+test('the Step brief opens by default on a Thinking playbook’s AI step, and stays folded on a Delivery one', () => {
+  const research = DEFAULT_WORKFLOW_TEMPLATES.research;
+  const agent = research.steps.find((each) => each.step_type === 'agent')!;
+  renderDrawer({ kind: 'step', step: agent.step_name, label: 'Agent' }, PROVIDERS, research);
+  expect(sheet()?.querySelector('textarea')).not.toBeNull();
+  reset();
+  renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  expect(sheet()?.querySelector('textarea')).toBeNull();
+});
+
 test('a step limit saves each valid number as it changes, and blur puts back one it refuses', () => {
   const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
   click(fold('Limits'));
-  const timeLimit = Array.from(sheet()?.querySelectorAll('input') ?? [])[1];
+  const timeLimit = Array.from(sheet()?.querySelectorAll<HTMLInputElement>('input[type="number"]') ?? [])[1];
   type(timeLimit, '45'); // as typed, or stepped by the arrows
   expect(drawer.drafts.at(-1)?.steps[0]?.timeout_ms).toBe(2_700_000);
   type(timeLimit, '0');
@@ -147,7 +192,7 @@ test('Output saves what a model step leaves; a review is locked to its verdict, 
   reset();
   const check = review.steps[1]!;
   renderDrawer({ kind: 'step', step: check.step_name, label: 'Test' }, PROVIDERS, review);
-  expect([labels(), fold('Step brief'), fold('Limits') !== undefined]).toEqual([['Enabled'], undefined, true]);
+  expect([labels(), fold('Step brief'), fold('Limits') !== undefined]).toEqual([['Step name', 'Enabled'], undefined, true]);
 });
 
 test('Output offers only what the workflow can run: a Thinking one without a worktree no code, and a Repair is locked to code', () => {

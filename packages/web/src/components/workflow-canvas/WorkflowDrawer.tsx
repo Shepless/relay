@@ -13,7 +13,7 @@ import { Button } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { Sheet } from '../relay/Templates';
 import { STEP_OUTPUT } from './step-output';
-import { reorderStepModels } from './workflow-model';
+import { moveWorkflowStep, renameWorkflowStep, reorderStepModels, stepNameProblem, slugify } from './workflow-model';
 import { SlotModelPicker, slotLabels, SlotTuning, SortableModelList } from './SortableModelList';
 
 /** The one canvas item the drawer edits: the Trigger, a step card, or one of its model circles. */
@@ -31,6 +31,10 @@ interface WorkflowDrawerProps {
   readonly onChange: (workflow: WorkflowDefinition) => void;
   /** Remove the step or the model slot shown, through the canvas trash's own removal and Undo. */
   readonly onRemove: (entity: WorkflowEntity) => void;
+  /** Swap the step with its neighbour on the spine, through the screen's own Undo. */
+  readonly onMove: (step: string, direction: 'earlier' | 'later') => void;
+  /** The open step was renamed (the draft already carries it): the screen points its selection at the new name so the drawer stays open. */
+  readonly onRenamed: (step: string) => void;
   readonly onClose: () => void;
 }
 
@@ -69,7 +73,7 @@ function titleOf(workflow: WorkflowDefinition, entity: WorkflowEntity, providers
  * The one slide-over for every canvas edit, scoped to the item clicked: a step's output, brief, models, limits, Enabled and Remove;
  * a model slot's picker, Effort, Speed and Remove; or the Trigger's summary. Nothing else shows.
  */
-export function WorkflowDrawer({ workflow, entity, providers, onChange, onRemove, onClose }: WorkflowDrawerProps) {
+export function WorkflowDrawer({ workflow, entity, providers, onChange, onRemove, onMove, onRenamed, onClose }: WorkflowDrawerProps) {
   const step = entity === null || entity.kind === 'trigger' ? undefined : workflow.steps.find((each) => each.step_name === entity.step);
   const open = entity !== null && (entity.kind === 'trigger' || (step !== undefined && (entity.kind !== 'model' || step.models[entity.slot] !== undefined)));
   return (
@@ -79,7 +83,7 @@ export function WorkflowDrawer({ workflow, entity, providers, onChange, onRemove
           {entity.kind === 'trigger' ? (
             <p className="text-sm text-muted-foreground">{TRIGGER[workflow.kind].summary}</p>
           ) : (
-            step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} onChange={onChange} onRemove={onRemove} />
+            step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} onChange={onChange} onRemove={onRemove} onMove={onMove} onRenamed={onRenamed} />
           )}
         </div>
       )}
@@ -93,10 +97,10 @@ type StepEntity = Exclude<WorkflowEntity, { readonly kind: 'trigger' }>;
 const keyOf = (entity: StepEntity): string => (entity.kind === 'model' ? `model:${entity.step}:${entity.slot}` : `${entity.kind}:${entity.step}`);
 
 /** The body for a step or model slot entity: only that entity's controls. */
-function EntityBody({ workflow, entity, step, providers, onChange, onRemove }: Omit<WorkflowDrawerProps, 'entity' | 'onClose'> & { readonly entity: StepEntity; readonly step: WorkflowStep }) {
+function EntityBody({ workflow, entity, step, providers, onChange, onRemove, onMove, onRenamed }: Omit<WorkflowDrawerProps, 'entity' | 'onClose'> & { readonly entity: StepEntity; readonly step: WorkflowStep }) {
   const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, merge(change)));
   switch (entity.kind) {
-    case 'step': return <StepBody workflow={workflow} step={step} providers={providers} onChange={onChange} onRemove={() => onRemove(entity)} />;
+    case 'step': return <StepBody workflow={workflow} step={step} providers={providers} onChange={onChange} onRemove={() => onRemove(entity)} onMove={onMove} onRenamed={onRenamed} />;
     case 'model': return <ModelBody step={step} slot={entity.slot} providers={providers} onChange={(models) => edit({ models })} onRemove={() => onRemove(entity)} />;
   }
 }
@@ -112,17 +116,24 @@ interface StepBodyProps {
   readonly providers: readonly Provider[];
   readonly onChange: (workflow: WorkflowDefinition) => void;
   readonly onRemove: () => void;
+  readonly onMove: WorkflowDrawerProps['onMove'];
+  readonly onRenamed: WorkflowDrawerProps['onRenamed'];
 }
 
-/** A step: its output and brief, its fallback models (model steps only; an adapter step has none of the three), its limits, Enabled and Remove. */
-function StepBody({ workflow, step, providers, onChange, onRemove }: StepBodyProps) {
+/** A step: its name and place on the spine, its output and brief, its fallback models (model steps only; an adapter step has none of the three), its limits, Enabled and Remove. */
+function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRenamed }: StepBodyProps) {
   const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, merge(change)));
   return (
     <>
+      <NameField
+        name={step.step_name} problem={(text) => stepNameProblem(workflow, step.step_name, text)}
+        onCommit={(text) => (onChange(renameWorkflowStep(workflow, step.step_name, text)), onRenamed(slugify(text)))}
+      />
+      <MoveRow workflow={workflow} step={step.step_name} onMove={onMove} />
       {hasModels(step) && (
         <>
           <OutputField step={step} workflow={workflow} onChange={(output) => edit({ output })} />
-          <BriefField brief={step.brief} onChange={(brief) => onChange(editStep(workflow, step.step_name, (each) => withBrief(each, brief)))} />
+          <BriefField brief={step.brief} defaultOpen={workflow.kind === 'thinking' && step.step_type === 'agent'} onChange={(brief) => onChange(editStep(workflow, step.step_name, (each) => withBrief(each, brief)))} />
           <Section title="Models">
             <SortableModelList
               slots={step.models} providers={providers}
@@ -198,13 +209,50 @@ function OutputField({ step, workflow, onChange }: { readonly step: WorkflowStep
   );
 }
 
+/**
+ * A step's name, as the engine and Lead know it. The text is checked as it is typed and saved (as its slug) on blur or
+ * Enter only when valid; the body remounts on the new name, so a rename never closes the drawer.
+ */
+function NameField({ name, problem, onCommit }: { readonly name: string; readonly problem: (text: string) => string | null; readonly onCommit: (text: string) => void }) {
+  const id = useId();
+  const errorId = useId();
+  const [text, setText] = useState(name);
+  const error = problem(text);
+  const commit = () => {
+    if (text === name) return;
+    if (error === null && slugify(text) !== name) onCommit(text);
+    else setText(name);
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">Step name</label>
+      <Input
+        id={id} value={text} aria-invalid={error !== null} aria-describedby={error === null ? undefined : errorId} className="h-8 font-mono text-xs"
+        onChange={(event) => setText(event.currentTarget.value)} onBlur={commit} onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()}
+      />
+      {error !== null && <p id={errorId} role="alert" className="text-xs text-destructive">{error}</p>}
+    </div>
+  );
+}
+
+/** Move earlier / Move later: each disabled where the spine has no neighbour that way (and always for Repair, which sits below it). */
+function MoveRow({ workflow, step, onMove }: { readonly workflow: WorkflowDefinition; readonly step: string; readonly onMove: WorkflowDrawerProps['onMove'] }) {
+  const can = (direction: 'earlier' | 'later') => moveWorkflowStep(workflow, step, direction) !== workflow;
+  return (
+    <div className="flex gap-2">
+      <Button icon="arrow-left" disabled={!can('earlier')} onClick={() => onMove(step, 'earlier')}>Move earlier</Button>
+      <Button iconRight="arrow-right" disabled={!can('later')} onClick={() => onMove(step, 'later')}>Move later</Button>
+    </div>
+  );
+}
+
 const count = (n: number): string => n.toLocaleString('en-US');
 
 /**
- * A model step's playbook brief, folded behind a two-line peek. Every keystroke commits (a blank brief commits as
+ * A model step's playbook brief, folded behind a two-line peek (open from the start on a Thinking playbook's AI step, where it is the step's job). Every keystroke commits (a blank brief commits as
  * none); one over the limit is committed too, so the screen's problems block Save while the field says why.
  */
-function BriefField({ brief, onChange }: { readonly brief: string | undefined; readonly onChange: (brief: string | undefined) => void }) {
+function BriefField({ brief, defaultOpen, onChange }: { readonly brief: string | undefined; readonly defaultOpen: boolean; readonly onChange: (brief: string | undefined) => void }) {
   const id = useId();
   const hintId = useId();
   const [text, setText] = useState(brief ?? '');
@@ -221,7 +269,7 @@ function BriefField({ brief, onChange }: { readonly brief: string | undefined; r
     if (committed(value) !== brief) onChange(committed(value));
   };
   return (
-    <Collapsible defaultOpen={over} className="group/brief flex flex-col gap-2">
+    <Collapsible defaultOpen={over || defaultOpen} className="group/brief flex flex-col gap-2">
       <FoldTrigger title="Step brief" icon={<Icon name="scroll-text" size={14} />} summary={brief === undefined ? 'none' : `${count(brief.length)} chars`} />
       {brief !== undefined && <p data-slot="brief-peek" className="line-clamp-2 text-xs text-muted-foreground italic group-data-[state=open]/brief:hidden">{brief}</p>}
       <CollapsibleContent className="flex flex-col gap-1.5">

@@ -168,7 +168,7 @@ const PALETTE: Readonly<Record<PaletteId, WorkflowStep>> = {
 };
 
 const PALETTE_TITLE: Readonly<Record<PaletteId, string>> = {
-  agent: 'Agent', review: 'Review', repair: 'Repair', check: 'Test / Check', gate: 'Human gate', merge: 'Merge', release_gate: 'Release gate', publish: 'Publish',
+  agent: 'AI step', review: 'Review', repair: 'Repair', check: 'Test / Check', gate: 'Human gate', merge: 'Merge', release_gate: 'Release gate', publish: 'Publish',
 };
 
 const isPublish = (step: WorkflowStep): boolean => step.step_type === 'command' && step.adapter === 'release-publish';
@@ -234,6 +234,42 @@ export function removeWorkflowStep(workflow: WorkflowDefinition, stepName: strin
 const mapStep = (workflow: WorkflowDefinition, stepName: string, edit: (step: WorkflowStep) => WorkflowStep): WorkflowDefinition =>
   ({ ...workflow, steps: workflow.steps.map((step) => (step.step_name === stepName ? edit(step) : step)) });
 
+/** Names the engine gives its own recovery steps (`pipeline/policy.ts`); a step of the owner's must never collide with them. */
+const RESERVED_STEP_NAMES: ReadonlySet<string> = new Set(['resolve_conflict', 'rebase_repair', 'replan']);
+
+/** Why `text` cannot name step `from` (it is saved as its slug), or null when it can: blank, reserved or another step's name. */
+export function stepNameProblem(workflow: WorkflowDefinition, from: string, text: string): string | null {
+  if (text.trim() === '') return 'Give this step a name';
+  const name = slugify(text);
+  if (name === from) return null;
+  if (RESERVED_STEP_NAMES.has(name)) return `“${name}” is reserved for Relay’s own recovery steps`;
+  return workflow.steps.some((step) => step.step_name === name) ? `Another step is already named “${name}”` : null;
+}
+
+/** `workflow` with step `from` renamed to the slug of `text`; unchanged (the same object) when `stepNameProblem` refuses it or it is already named so. */
+export function renameWorkflowStep(workflow: WorkflowDefinition, from: string, text: string): WorkflowDefinition {
+  if (stepNameProblem(workflow, from, text) !== null) return workflow;
+  const name = slugify(text);
+  return name === from ? workflow : mapStep(workflow, from, (step) => ({ ...step, step_name: name }));
+}
+
+/**
+ * `workflow` with step `stepName` swapped with its neighbour on the spine, earlier or later. Repair is off the spine
+ * (drawn below it), so it neither moves nor counts as a neighbour; the same object when there is nowhere to move.
+ */
+export function moveWorkflowStep(workflow: WorkflowDefinition, stepName: string, direction: 'earlier' | 'later'): WorkflowDefinition {
+  const { steps } = workflow;
+  const at = steps.findIndex((step) => step.step_name === stepName);
+  const step = steps[at];
+  if (step === undefined || step.step_type === 'repair') return workflow;
+  const delta = direction === 'earlier' ? -1 : 1;
+  let to = at + delta;
+  while (steps[to]?.step_type === 'repair') to += delta;
+  const other = steps[to];
+  if (other === undefined) return workflow;
+  return { ...workflow, steps: steps.map((each, index) => (index === at ? other : index === to ? step : each)) };
+}
+
 /** `workflow` with one step's model moved from rank `from` to rank `to` (0-based), the rest keeping their order. */
 export function reorderStepModels(workflow: WorkflowDefinition, stepName: string, from: number, to: number): WorkflowDefinition {
   return mapStep(workflow, stepName, (step) => {
@@ -284,7 +320,7 @@ interface WorkflowNotice {
 }
 
 /** `release_gate` as the owner reads it: `Release gate`. */
-const stepTitle = (name: string): string => {
+export const stepTitle = (name: string): string => {
   const words = name.replace(/[_-]+/g, ' ').trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
 };
@@ -292,11 +328,14 @@ const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${tex
 
 const POLICY_TITLE: Readonly<Record<FailurePolicy, string>> = { repair_then_replan: 'Repair → Replan', repair_only: 'Repair only', pause_owner: 'Pause for owner' };
 
+/** A card's title as a step: `Review step`, though the AI step's title already says so. */
+const addTitle = (id: PaletteId): string => (PALETTE_TITLE[id].endsWith(' step') ? PALETTE_TITLE[id] : `${PALETTE_TITLE[id]} step`);
+
 /** Enable the first disabled step that passes `test`, else add `id` at `at` (else where a one-click add lands). */
 function enableOrAdd(workflow: WorkflowDefinition, test: (step: WorkflowStep) => boolean, id: PaletteId, at = defaultInsertAt(workflow.steps)): QuickFix {
   const off = workflow.steps.find((step) => !step.enabled && test(step));
   if (off !== undefined) return { label: `Enable ${stepTitle(off.step_name)}`, edit: { type: 'enable', step: off.step_name } };
-  return { label: `+ Add ${PALETTE_TITLE[id]} step`, edit: { type: 'add', id, at } };
+  return { label: `+ Add ${addTitle(id)}`, edit: { type: 'add', id, at } };
 }
 
 /**

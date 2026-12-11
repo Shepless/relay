@@ -14,7 +14,7 @@ import type { CanvasEntity } from '../components/workflow-canvas/WorkflowNodes';
 import { AddStepSheet, WorkflowPickerSheet, WorkflowRail } from '../components/workflow-canvas/WorkflowPalette';
 import { DesktopToolbar, PhoneToolbar, type Removal, type Scope } from '../components/workflow-canvas/WorkflowToolbar';
 import {
-  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, removeWorkflowStep,
+  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, moveWorkflowStep, removeWorkflowStep, stepTitle,
 } from '../components/workflow-canvas/workflow-model';
 import { useSettingsHeaderTitle } from '../layouts/SettingsShell';
 import { messageOf } from '../transport/error';
@@ -266,6 +266,12 @@ function WorkflowEditor(props: WorkflowEditorProps) {
     setUndo((was) => ({ workflow, text: removed.text, seq: (was?.seq ?? 0) + 1 }));
     setSelection(null);
   };
+  const move = (step: string, direction: 'earlier' | 'later') => {
+    const next = moveWorkflowStep(workflow, step, direction);
+    if (next === workflow) return;
+    put(next);
+    setUndo((was) => ({ workflow, text: `Moved "${label(step)}" ${direction}`, seq: (was?.seq ?? 0) + 1 }));
+  };
   const fix = (each: Fix) => ('edit' in each ? put(applyWorkflowEdit(workflow, each.edit)) : select(stepSelection(label, each.openStep)));
   const problems = formatWorkflowProblems(workflow, workflowProblems(workflow));
   const change = (input: RpcInput<'global.workflows.change'>, then?: () => void) => run(() => socket.call('global.workflows.change', input), then);
@@ -327,7 +333,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
       )}
       <WorkflowDrawer
         workflow={workflow} entity={selection === null ? null : selection.entity} providers={providers}
-        onChange={put} onRemove={remove} onClose={() => setSelection(null)}
+        onChange={put} onRemove={remove} onMove={move} onRenamed={(step) => setSelection(stepSelection(stepTitle, step))} onClose={() => setSelection(null)}
       />
       <ReplaceModelDialog
         open={dialog === 'replace'} onOpenChange={closeDialog} workflows={saved} providers={providers} busy={busy} projectScoped={scope === 'project'}

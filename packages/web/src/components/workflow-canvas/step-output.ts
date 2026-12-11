@@ -7,7 +7,7 @@ export const STEP_OUTPUT: Readonly<Record<StepOutputKind, { readonly short: stri
   report: { short: 'Report', label: 'Report (Markdown)', icon: FileText, description: 'A Markdown report the next step reads.' },
   design: { short: 'Design', label: 'Design (HTML mock-up)', icon: LayoutTemplate, description: 'A saved HTML mock-up.' },
   verdict: { short: 'Verdict', label: 'Verdict (Review)', icon: Scale, description: 'Approve, changes needed… Review steps only.' },
-  slices: { short: 'Slices', label: 'Proposed Slices', icon: ListTree, description: 'Slices proposed for the roadmap.' },
+  slices: { short: 'Slices', label: 'Proposed Slices', icon: ListTree, description: 'A report proposing slices, written for Lead to take on.' },
   code: { short: 'Code', label: 'Code Changes', icon: Code2, description: 'A diff in the slice’s worktree.' },
 };
 

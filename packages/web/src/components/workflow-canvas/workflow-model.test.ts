@@ -1,7 +1,7 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, FAILURE_POLICIES, isModelStepType, workflowProblems, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import {
-  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, removeWorkflowStep, reorderStepModels, slugify, stepPalette,
+  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, moveWorkflowStep, removeWorkflowStep, renameWorkflowStep, reorderStepModels, slugify, stepNameProblem, stepPalette,
 } from './workflow-model';
 
 const TEMPLATES: readonly WorkflowDefinition[] = Object.values(DEFAULT_WORKFLOW_TEMPLATES);
@@ -182,4 +182,32 @@ test('each problem the contract adds for a kind’s limits reads in plain Englis
   expect(formatWorkflowProblems(output, problems)).toEqual([
     { text: 'Step "Build": Only a Review step gives a verdict.', fixes: [{ label: 'Open step', openStep: 'build' }] },
   ]);
+});
+
+test('renameWorkflowStep saves the slug of the new name and refuses a blank, duplicate or reserved one', () => {
+  const names = (workflow: WorkflowDefinition) => workflow.steps.map((each) => each.step_name);
+  const [first, second] = FEATURE.steps.map((each) => each.step_name) as [string, string];
+  expect(names(renameWorkflowStep(FEATURE, first, 'Build It!'))[0]).toBe('build_it');
+  expect(renameWorkflowStep(FEATURE, first, first)).toBe(FEATURE);
+  for (const text of ['   ', second, 'Resolve Conflict', 'rebase_repair', 'replan']) {
+    expect(stepNameProblem(FEATURE, first, text), text).not.toBeNull();
+    expect(renameWorkflowStep(FEATURE, first, text), text).toBe(FEATURE);
+  }
+});
+
+test('moveWorkflowStep swaps a step with its spine neighbour, passes over Repair, and never moves Repair or past either end', () => {
+  const names = (workflow: WorkflowDefinition) => workflow.steps.map((each) => each.step_name);
+  const [a, b, c] = ['a', 'b', 'c'].map((name) => ({ ...step(FEATURE, FEATURE.steps[0]!.step_name), step_name: name }));
+  const repair = { ...step(FEATURE, 'repair'), step_name: 'repair' };
+  const flow: WorkflowDefinition = { ...FEATURE, steps: [a!, repair, b!, c!] };
+  expect(names(moveWorkflowStep(flow, 'b', 'earlier'))).toEqual(['b', 'repair', 'a', 'c']);
+  expect(names(moveWorkflowStep(flow, 'a', 'later'))).toEqual(['b', 'repair', 'a', 'c']);
+  expect(moveWorkflowStep(flow, 'repair', 'later')).toBe(flow);
+  expect(moveWorkflowStep(flow, 'a', 'earlier')).toBe(flow);
+  expect(moveWorkflowStep(flow, 'c', 'later')).toBe(flow);
+});
+
+test('the quick fix that adds an AI step says so once, and the palette card is the AI step', () => {
+  const empty: WorkflowDefinition = { ...DEFAULT_WORKFLOW_TEMPLATES.research, steps: [] };
+  expect(formatWorkflowProblems(empty, workflowProblems(empty)).flatMap((notice) => notice.fixes.map((fix) => fix.label))).toEqual(['+ Add AI step']);
 });
