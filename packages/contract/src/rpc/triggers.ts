@@ -11,8 +11,8 @@ export type TriggerEventKind = (typeof TRIGGER_EVENT_KINDS)[number];
 
 const eventKind = oneOf(TRIGGER_EVENT_KINDS);
 
-/** How a trigger's run stands: open is `running`, whatever its state says. */
-const TRIGGER_RUN_STATUSES = ['running', 'completed', 'failed', 'stopped'] as const;
+/** How a trigger's run stands: open is `running`, whatever its state says, except parked at a human gate (`awaiting_gate`). */
+const TRIGGER_RUN_STATUSES = ['running', 'awaiting_gate', 'completed', 'failed', 'stopped'] as const;
 export type TriggerRunStatus = (typeof TRIGGER_RUN_STATUSES)[number];
 
 const runStatus = oneOf(TRIGGER_RUN_STATUSES);
@@ -53,7 +53,7 @@ const body = { triggerId: optional(triggerId), name: optional(string()), workflo
 const runStep = object({
   name,
   type: name,
-  status: oneOf(['pending', 'running', 'succeeded', 'failed', 'stopped']),
+  status: oneOf(['pending', 'running', 'waiting', 'succeeded', 'failed', 'stopped']),
   /** The step session of its latest attempt, whose transcript opens; null before one starts. */
   sessionId: nullable(sessionId),
   /** The reports, designs and Visual QA screenshots its output kept. */

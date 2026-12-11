@@ -86,6 +86,20 @@ test('a screenshot is a kept record: a turn_artifact notice and a playbook step 
   expect(findPlaybookRun([run], '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' as RunId)?.steps[0]?.artifacts).toEqual([shot]);
 });
 
+test('a playbook parked at its gate reads awaiting_gate with its waiting gate step, and a settled gate keeps its note', () => {
+  const runId = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' as RunId;
+  const run = (state: string, steps: readonly object[]): ChatItem => ({
+    kind: 'notice', id: 13, ordinal: 13, turnId: null, at: 1, streaming: false, noticeKind: 'playbook_run', state,
+    text: JSON.stringify({ runId, workflowSlug: 'qa', title: 'QA', objective: '', initiatedBy: 'owner', state, steps, error: null }),
+  });
+  const parked = findPlaybookRun([run('awaiting_gate', [{ name: 'approve', type: 'gate', status: 'waiting', artifacts: [] }])], runId);
+  expect(parked).toMatchObject({ state: 'awaiting_gate', steps: [{ name: 'approve', type: 'gate', status: 'waiting' }] });
+  expect(parked?.steps[0]).not.toHaveProperty('gateNote');
+
+  const settled = findPlaybookRun([run('running', [{ name: 'approve', type: 'gate', status: 'succeeded', gateNote: 'Skip the cache' }, { name: 'later', status: 'succeeded', gateNote: '' }])], runId);
+  expect(settled?.steps.map((each) => each.gateNote)).toEqual(['Skip the cache', undefined]);
+});
+
 test('an A/B test notice is one scorecard entry, read once per revision; an owner-started one opens its own exchange; unreadable ones stay plain notices', () => {
   const RUN = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' as RunId;
   const trial = { sliceId: '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f', code: 'M37/05', title: 'Runner', landedFrom: 'a1', landedTo: 'b2', status: 'running', control: null, challenger: null, startedAt: 1, endedAt: null };

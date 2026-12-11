@@ -301,3 +301,22 @@ test('runs() reads a bounded history in at most 4 queries, whole without a chat 
   expect((await triggers.runs(triggerId, 2)).map((run) => run.runId)).toEqual(['run-escape', 'run-failed']);
   await expect(triggers.runs(triggerId, 21)).rejects.toThrow('limit must be a whole number from 1 to 20');
 });
+
+test('a run parked at its gate reads awaiting_gate, with its gate step waiting and the steps around it pending or succeeded', async () => {
+  const { conn, start } = harness();
+  const { triggers } = start();
+  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective: 'Sweep', eventKind: 'release_shipped' });
+  const [think] = PROBE.steps;
+  const gated = JSON.stringify({ ...PROBE, steps: [think, { ...think, step_name: 'approve', step_type: 'gate', adapter: 'owner-gate', models: [] }, { ...think, step_name: 'publish' }] });
+  conn.prepare(`INSERT INTO runs (id, trigger_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES ('run-parked', ?, 'Sweep', ?, 'awaiting_gate', 'thinking', ?, ?)`)
+    .run(triggerId, gated, T0 + 1_000, T0 + 1_000);
+  conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, summary, cost_usd, created_at, updated_at, ended_at)
+    VALUES ('dp', 'run-parked', 'think', 'agent', 1, 'ended', 'succeeded', 'Done', 0, ?, ?, ?)`).run(T0 + 1_001, T0 + 1_001, T0 + 1_002);
+
+  conn.prepare("UPDATE workflow_triggers SET last_run_id = 'run-parked' WHERE id = ?").run(triggerId);
+
+  const [parked] = await triggers.runs(triggerId);
+  expect(parked).toMatchObject({ state: 'awaiting_gate', endedAt: null, durationMs: null });
+  expect(parked?.steps.map((step) => [step.name, step.status])).toEqual([['think', 'succeeded'], ['approve', 'waiting'], ['publish', 'pending']]);
+  expect(triggers.list().find((each) => each.triggerId === triggerId)).toMatchObject({ lastRunStatus: 'awaiting_gate' });
+});

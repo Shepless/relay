@@ -14,7 +14,7 @@ import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CostSourceBadge, costText } from './efficiency/CostSourceBadge';
 import { FileCard } from './FileCard';
-import { RUN_STYLE, StepRow, StopRun, stepAgentOf } from './PlaybookRunCard';
+import { GateControl, RUN_STYLE, StepRow, StopRun, stepAgentOf, type ResolveGate } from './PlaybookRunCard';
 import { duration } from './SliceStepTrack';
 import { describeCron } from './trigger-schedule';
 import { EVENT_LABEL, type Trigger } from './TriggerSheet';
@@ -240,7 +240,7 @@ function RunHistory({ projectId, title, history, selected, onPick }: RunHistoryP
 
 /** How long a run took, or has taken so far while it runs. */
 function RunDuration({ run }: { readonly run: TriggerRun }) {
-  const now = useNow(run.state === 'running');
+  const now = useNow(run.endedAt === null);
   return <span className="tabular-nums">{duration(run.durationMs ?? (run.endedAt ?? now) - run.createdAt)}</span>;
 }
 
@@ -271,9 +271,14 @@ function RunOutput({ projectId, title, run }: { readonly projectId: string; read
   const socket = useTransport();
   const [opened, setOpened] = useState<RunStep | null>(null);
   const running = run.state === 'running';
+  const waiting = run.state === 'awaiting_gate';
   const style = RUN_STYLE[run.state];
   const recordUrl = useCallback((path: string) => recordUrlOf(projectId, path), [projectId]);
   const stop = useCallback((runId: RunId) => socket.call('pipeline.stop', { target: 'run', runId }, projectId), [socket, projectId]);
+  const resolveGate = useCallback<ResolveGate>(
+    (runId, approve, note) => socket.call('pipeline.resolve', { of: 'playbookGate', runId, approve, ...(note === undefined ? {} : { note }) }, projectId),
+    [socket, projectId],
+  );
   // the step shown follows the run as it is read again; a step that left it stays as opened
   const watched = useMemo(() => (opened === null ? null : stepAgentOf(title, run.steps.find((step) => step.name === opened.name && step.sessionId === opened.sessionId) ?? opened)), [opened, run, title]);
   const summary = run.steps.findLast((step) => step.summary !== null)?.summary ?? null;
@@ -287,6 +292,7 @@ function RunOutput({ projectId, title, run }: { readonly projectId: string; read
         <CostSourceBadge source={run.costSource} />
         {running && <span className="ml-auto"><StopRun runId={run.runId} stop={stop} /></span>}
       </div>
+      {waiting && <GateControl runId={run.runId} resolveGate={resolveGate} />}
       {run.error !== null && <p role="alert" className="rounded-md bg-destructive/12 px-3 py-2 text-sm break-words text-destructive">{run.error}</p>}
       {run.reportMarkdown !== null ? (
         <div className="flex min-w-0 flex-col gap-2">
@@ -297,6 +303,8 @@ function RunOutput({ projectId, title, run }: { readonly projectId: string; read
         <ChatMarkdown text={summary} streaming={false} renderCard={renderNoCard} />
       ) : running ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground"><RelayLoader label="Running" /> Working on it…</p>
+      ) : run.endedAt === null ? (
+        <p className="text-sm text-muted-foreground">Nothing kept yet.</p>
       ) : (
         <p className="text-sm text-muted-foreground">This run kept no report.</p>
       )}

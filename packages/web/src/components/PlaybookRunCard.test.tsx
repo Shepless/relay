@@ -75,7 +75,7 @@ test('a running playbook shows its workflow, objective and live steps, opens a s
   const openStep = vi.fn<PlaybookActions['openStep']>();
   const render = mount();
   const running = [step('investigate', 'running', { sessionId: STEP_SESSION, startedAt: 5 }), step('draft', 'pending')];
-  await render([notice('running', running)], { stop, openStep });
+  await render([notice('running', running)], { stop, resolveGate: vi.fn(), openStep });
 
   expect(card()?.textContent).toMatch(/^Running0\/2 stepsInvestigateinvestigateWhy is the build slow\?investigateagentdraftagentStop$/);
   expect(card()?.querySelector('.relay-loader')).not.toBeNull();
@@ -98,7 +98,7 @@ test('a running playbook shows its workflow, objective and live steps, opens a s
 
   // the engine rewrites the one card: completed, no Stop, and a kept report opens in the viewer
   const report = { type: 'report', title: 'Build profile', path: 'reports/build-profile.md' };
-  await render([notice('completed', [step('investigate', 'succeeded', { sessionId: STEP_SESSION, artifacts: [report] }), step('draft', 'succeeded', { artifacts: [{ type: 'screenshot', title: 'Home QA', path: 'qa/home.png' }] })])], { stop, openStep });
+  await render([notice('completed', [step('investigate', 'succeeded', { sessionId: STEP_SESSION, artifacts: [report] }), step('draft', 'succeeded', { artifacts: [{ type: 'screenshot', title: 'Home QA', path: 'qa/home.png' }] })])], { stop, resolveGate: vi.fn(), openStep });
   expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(1);
   expect(document.body.textContent).toContain('Home QAVisual QA screenshot');
   expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Completed');
@@ -117,7 +117,7 @@ test('a failed or stopped run says why without Stop; without actions nothing ope
   expect(card()?.textContent).toContain('Step draft failed: runner crashed');
   expect(buttons()).toHaveLength(0);
 
-  await render([notice('stopped', [step('investigate', 'stopped'), step('draft', 'pending')], 'Stopped by the owner')], { stop: vi.fn(), openStep: vi.fn() });
+  await render([notice('stopped', [step('investigate', 'stopped'), step('draft', 'pending')], 'Stopped by the owner')], { stop: vi.fn(), resolveGate: vi.fn(), openStep: vi.fn() });
   expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Stopped');
   expect(tones()).toEqual(['archived', 'planned']);
   expect(card()?.textContent).toContain('Stopped by the owner');
@@ -135,4 +135,56 @@ test('a run a trigger started says so beside its state; one the owner started do
   expect(badges()).toEqual(['Running', 'Trigger']);
   await render([notice('running', [], null, 'owner')]);
   expect(badges()).toEqual(['Running']);
+});
+
+test('a run parked at its gate asks the owner: approve or stop with an optional note, busy while asked, why it failed; settled, it shows the note; read-only it shows no controls', async () => {
+  const resolveGate = vi.fn<PlaybookActions['resolveGate']>(() => Promise.reject(new Error('Run is not waiting at a gate')));
+  const actions: PlaybookActions = { stop: vi.fn(), resolveGate, openStep: vi.fn() };
+  const render = mount();
+  const parked = notice('awaiting_gate', [step('investigate', 'succeeded'), step('approve', 'waiting', { type: 'gate' })]);
+  await render([parked], actions);
+
+  expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Waiting for approval');
+  expect(tones()).toEqual(['completed', 'needs_user']);
+  expect(button('Stop')).toBeDefined();
+  expect(card()?.querySelector('.relay-loader')).toBeNull();
+
+  // Approve & continue hands the note over and says why when refused; it stays usable
+  const note = card()?.querySelector('textarea') as HTMLTextAreaElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, 'Skip the cache');
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button('Approve')?.click());
+  expect(resolveGate).toHaveBeenLastCalledWith(RUN, true, 'Skip the cache');
+  await settle();
+  expect(card()?.querySelector('[role="alert"]')?.textContent).toBe('Run is not waiting at a gate');
+  expect(button('Approve')?.disabled).toBe(false);
+
+  // controls are disabled while an answer is out
+  let answer: () => void = () => undefined;
+  resolveGate.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve(undefined); }));
+  await act(async () => button('Stop')?.click());
+  expect(resolveGate).toHaveBeenLastCalledWith(RUN, false, 'Skip the cache');
+  expect([button('Approve')?.disabled, button('Stop')?.disabled, note.disabled]).toEqual([true, true, true]);
+  await act(async () => answer());
+
+  // a blank note is no note
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, '  ');
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button('Approve')?.click());
+  expect(resolveGate).toHaveBeenLastCalledWith(RUN, true, undefined);
+
+  // settled: the owner's note stays on the gate step, and the controls are gone
+  await render([notice('running', [step('investigate', 'succeeded'), step('approve', 'succeeded', { type: 'gate', gateNote: 'Skip the cache' }), step('draft', 'running')])], actions);
+  expect(card()?.textContent).toContain('Your note: Skip the cache');
+  expect(card()?.querySelector('textarea')).toBeNull();
+
+  // read-only: the state shows, nothing to answer with
+  await render([parked], null);
+  expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Waiting for approval');
+  expect(buttons()).toHaveLength(0);
+  expect(card()?.querySelector('textarea')).toBeNull();
 });

@@ -53,7 +53,7 @@ export type TurnArtifact =
 type RecordType = 'report' | 'design' | 'screenshot';
 type RecordArtifact = Extract<TurnArtifact, { type: RecordType }>;
 const RECORD_TYPES: ReadonlySet<unknown> = new Set<RecordType>(['report', 'design', 'screenshot']);
-type PlaybookStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'stopped';
+type PlaybookStepStatus = 'pending' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopped';
 
 /** One step of a playbook run as its card shows it (engine `PlaybookCard.steps`). */
 export interface PlaybookStep {
@@ -66,6 +66,8 @@ export interface PlaybookStep {
   readonly sessionId: SessionId | null;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
+  /** What the owner said as they approved this gate step, when they said anything. */
+  readonly gateNote?: string;
 }
 
 /** A playbook run, as the engine's `playbook_run` notice carries it (JSON in its text). */
@@ -76,7 +78,7 @@ export interface PlaybookRun {
   readonly objective: string;
   /** Who started it: the owner from the box, Lead, or one of the project's triggers. */
   readonly initiatedBy: 'owner' | 'lead' | 'trigger';
-  readonly state: 'running' | 'completed' | 'failed' | 'stopped';
+  readonly state: 'running' | 'awaiting_gate' | 'completed' | 'failed' | 'stopped';
   readonly steps: readonly PlaybookStep[];
   /** Why it failed or who stopped it. */
   readonly error: string | null;
@@ -121,8 +123,8 @@ function proposalFrom({ id, pack, file, summary }: Record<string, unknown>, stat
   return { type: 'proposal', id, pack, file, summary: typeof summary === 'string' ? summary : '', answered: ANSWERS[state ?? ''] ?? null };
 }
 
-const RUN_STATES: ReadonlySet<string> = new Set<PlaybookRun['state']>(['running', 'completed', 'failed', 'stopped']);
-const STEP_STATUSES: ReadonlySet<string> = new Set<PlaybookStepStatus>(['pending', 'running', 'succeeded', 'failed', 'stopped']);
+const RUN_STATES: ReadonlySet<string> = new Set<PlaybookRun['state']>(['running', 'awaiting_gate', 'completed', 'failed', 'stopped']);
+const STEP_STATUSES: ReadonlySet<string> = new Set<PlaybookStepStatus>(['pending', 'running', 'waiting', 'succeeded', 'failed', 'stopped']);
 const time = (value: unknown): number | null => (typeof value === 'number' ? value : null);
 /** Each card read once per revision: a revised notice is a new item object, so a regroup re-reads only what changed. */
 const playbookRuns = new WeakMap<NoticeItem, PlaybookRun | null>();
@@ -152,7 +154,7 @@ function playbookFrom({ runId, workflowSlug, title, objective, initiatedBy, stat
 
 function playbookStepFrom(raw: unknown): PlaybookStep[] {
   if (typeof raw !== 'object' || raw === null) return [];
-  const { name, type, status, artifacts, sessionId, startedAt, endedAt } = raw as Record<string, unknown>;
+  const { name, type, status, artifacts, sessionId, startedAt, endedAt, gateNote } = raw as Record<string, unknown>;
   if (!str(name) || typeof status !== 'string' || !STEP_STATUSES.has(status)) return [];
   const kept = Array.isArray(artifacts) ? artifacts.flatMap((each: unknown) => {
     const artifact = typeof each === 'object' && each !== null ? artifactFrom(each as Record<string, unknown>, null) : null;
@@ -161,6 +163,7 @@ function playbookStepFrom(raw: unknown): PlaybookStep[] {
   return [{
     name, type: str(type) ? type : 'agent', status: status as PlaybookStepStatus, artifacts: kept,
     sessionId: str(sessionId) && isId('session', sessionId) ? sessionId : null, startedAt: time(startedAt), endedAt: time(endedAt),
+    ...(str(gateNote) ? { gateNote } : {}),
   }];
 }
 

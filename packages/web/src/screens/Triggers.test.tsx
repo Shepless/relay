@@ -177,6 +177,26 @@ test("the output pane marks a trigger read once per run, reads its runs again as
   expect(screen.calls('triggers.runs')).toHaveLength(3);
 });
 
+test('a run parked at its gate shows Waiting for approval with the gate controls, which answer pipeline.resolve for that run and lock while it is out', async () => {
+  const screen = render();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'awaiting_gate' }], unreadCount: 0 });
+  const parked = run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] });
+  await screen.answer('triggers.runs', { runs: [parked] });
+  const output = document.querySelector<HTMLElement>('article[aria-label="Run output"]') as HTMLElement;
+  expect(output.querySelector('[data-slot="badge"]')?.textContent).toBe('Waiting for approval');
+  expect(output.textContent).not.toContain('Working on it');
+
+  const note = output.querySelector('textarea') as HTMLTextAreaElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, 'Go ahead');
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  click('Approve & continue', output);
+  expect(screen.calls('pipeline.resolve')).toEqual([{ input: { of: 'playbookGate', runId: RUN, approve: true, note: 'Go ahead' }, projectId: 'p1' }]);
+  expect(button('Stop', output).disabled).toBe(true);
+});
+
 test('a failed read offers Retry, and an empty project offers starters that open the sheet prefilled and save only when asked', async () => {
   const screen = render();
   await screen.end('triggers');

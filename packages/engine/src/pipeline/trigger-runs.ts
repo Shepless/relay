@@ -9,7 +9,7 @@ import { resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { cardKey, enabledSteps, type Artifact, type PlaybookCard } from './playbook-runner';
 
-type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'stopped';
+type StepStatus = 'pending' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopped';
 
 interface TriggerRunStep {
   readonly name: string;
@@ -81,9 +81,9 @@ const CARDS = `SELECT item_key AS itemKey, payload_json AS payloadJson FROM item
 /** A record a playbook step's output names, as `PlaybookRunner` writes it into the step's summary. */
 const KEPT = /^Kept (report|design|screenshot) "([^"]+)": (\S+)$/gm;
 
-/** A run's status as a trigger shows it: open is running, whatever its state says; null for an ended state no playbook writes. */
+/** A run's status as a trigger shows it: open is running, whatever its state says, unless it is parked at its gate; null for an ended state no playbook writes. */
 export function runStatusOf(state: string, endedAt: number | null): TriggerRunStatus | null {
-  if (endedAt === null) return 'running';
+  if (endedAt === null) return state === 'awaiting_gate' ? 'awaiting_gate' : 'running';
   return ENDED.has(state) ? state as TriggerRunStatus : null;
 }
 
@@ -117,8 +117,8 @@ function cardsOf(conn: SqlConnection, runs: readonly RunRow[]): Map<string, Play
 }
 
 /** A step as its latest attempt left it; pending with nothing yet when it has had none. */
-function stepOf(name: string, type: string, latest: DispatchRow | undefined, artifacts: readonly Artifact[], runOpen: boolean): TriggerRunStep {
-  if (!latest) return { name, type, status: 'pending', sessionId: null, artifacts, summary: null, startedAt: null, endedAt: null };
+function stepOf(name: string, type: string, latest: DispatchRow | undefined, artifacts: readonly Artifact[], runOpen: boolean, waiting: boolean): TriggerRunStep {
+  if (!latest) return { name, type, status: waiting ? 'waiting' : 'pending', sessionId: null, artifacts, summary: null, startedAt: null, endedAt: null };
   const { sessionId, summary, startedAt, endedAt } = latest;
   return { name, type, status: stepStatusOf(latest, runOpen), sessionId, artifacts, summary, startedAt, endedAt };
 }
@@ -130,10 +130,14 @@ function stepsOf(run: RunRow, dispatches: readonly DispatchRow[], card: Playbook
   const named = declared.length > 0
     ? declared.map((step) => ({ name: step.step_name, type: step.step_type as string }))
     : [...new Map(dispatches.map((each) => [each.stepName, { name: each.stepName, type: each.stepType }])).values()];
+  // A parked run has no dispatch open at its gate: the gate is the first step that has not succeeded, and it waits for the owner.
+  const gate = run.state === 'awaiting_gate' && run.endedAt === null
+    ? named.find(({ name }) => dispatches.findLast((each) => each.stepName === name)?.outcome !== 'succeeded')
+    : undefined;
   return named.map(({ name, type }) => {
     const latest = dispatches.findLast((each) => each.stepName === name);
     const artifacts = card?.steps.find((each) => each.name === name)?.artifacts ?? keptIn(latest?.summary ?? null);
-    return stepOf(name, type, latest, artifacts, run.endedAt === null);
+    return stepOf(name, type, latest, artifacts, run.endedAt === null, type === 'gate' && gate?.name === name);
   });
 }
 
