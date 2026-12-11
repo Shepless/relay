@@ -471,12 +471,13 @@ describe('Work mutations run live through relay-engine', () => {
     const e = await engine(project({ s1: 'replanning' }), { test: ['fail', 'fail', 'fail', 'ok'] });
     await e.connect(100);
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
+    // The replan ends the run, whose teardown runs real git: wait on the poll phase too.
+    await until(() => sliceRow(e.conn, ids.s1).hold !== null, true);
     expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'active', step: 'replan', hold: { code: 'quota' } });
     expect(e.calls).toEqual(['build', 'test', 'repair', 'test', 'repair', 'test']);
 
     await e.connect(0);
-    await until(() => state(e, 's1') === 'completed');
+    await until(() => state(e, 's1') === 'completed', true);
     expect(e.calls.slice(6)).toEqual(['replan', 'build', 'test', 'merge']);
   });
 
