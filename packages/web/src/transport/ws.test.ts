@@ -71,7 +71,7 @@ test('typed RPC checks input before sending and answers against the contract; vi
   say({ type: 'view.patch', subId, rev: 2, view: { name: 'projects', value: { projects: [project('new')] } } });
   say({ type: 'view.patch', subId, rev: 1, view: { name: 'projects', value: { projects: [project('old')] } } });
   say({ type: 'view.patch', subId, rev: 3, view: { name: 'projects', value: { projects: 'not a list' } } });
-  say({ type: 'view.patch', subId, rev: 4, view: { name: 'agents', value: { agents: [] } } });
+  say({ type: 'view.patch', subId, rev: 4, view: { name: 'workflows', value: { workflows: [] } } });
   expect(socket.views.get()[subId]).toEqual({ status: 'ready', rev: 2, value: { projects: [project('new')] } });
   expect(problems).toHaveLength(3); // the answer that broke the contract, the malformed patch, and the patch for another view
 
