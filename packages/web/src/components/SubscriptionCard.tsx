@@ -1,12 +1,15 @@
 import { effectiveUsagePercent, quotaWindowsFor, type AcpCapabilities, type QuotaWindow, type Subscription } from '@relay-v3/contract';
-import { KeyRound, Pencil, RefreshCw, Search, Trash2, Undo2, ArrowUpCircle, Play } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
-import { Badge, type BadgeVariant } from '../ui/badge';
-import { Button } from '../ui/button';
-import { Card } from '../ui/card';
-import { cn } from '../ui/cn';
-import { ProviderLogo } from './ProviderLogo';
-import { UsageMeter } from './UsageMeter';
+import { useState, type ComponentProps } from 'react';
+import { Modal } from '../ui/modal';
+import { BrandIcon } from './relay/BrandIcon';
+import { brandOfProvider } from './relay/brands';
+import { Badge } from './relay/Badge';
+import { Button } from './relay/Button';
+import { Progress } from './relay/Form';
+import { Column, Divider, Row, Text } from './relay/Layout';
+import { ActionMenu } from './relay/Menu';
+import { Card } from './relay/Panel';
+import { StatusBadge, type StatusTone } from './relay/Status';
 
 /** What a card asks the screen to do with its subscription. */
 export type SubscriptionAction =
@@ -27,12 +30,14 @@ interface SubscriptionCardProps {
   readonly onAction: (action: SubscriptionAction) => void;
 }
 
-const STATUS: Readonly<Record<Subscription['status'], { readonly label: string; readonly variant: BadgeVariant }>> = {
-  ready: { label: 'Ready', variant: 'success' },
-  probing: { label: 'Probing', variant: 'info' },
-  updating: { label: 'Updating', variant: 'info' },
-  auth_required: { label: 'Sign-in needed', variant: 'warning' },
-  error: { label: 'Error', variant: 'destructive' },
+type OnAction = SubscriptionCardProps['onAction'];
+
+const STATUS: Readonly<Record<Subscription['status'], { readonly label: string; readonly tone: StatusTone }>> = {
+  ready: { label: 'Connected', tone: 'completed' },
+  probing: { label: 'Probing', tone: 'building' },
+  updating: { label: 'Updating', tone: 'building' },
+  auth_required: { label: 'Needs sign-in', tone: 'needs_user' },
+  error: { label: 'Error', tone: 'failed' },
 };
 
 const CAPABILITIES: Readonly<Record<keyof AcpCapabilities, string>> = {
@@ -44,46 +49,64 @@ const CAPABILITIES: Readonly<Record<keyof AcpCapabilities, string>> = {
   additionalDirectories: 'Extra folders',
 };
 
-/** One configured AI tool: its state, sign-in, usage windows, what it can do and offers, its connector version, and its actions. */
+/** A version as shown: `v1.2.0` for a number, any other tag (such as `latest`) as it is. */
+const versionText = (version: string): string => (/^\d/.test(version) ? `v${version}` : version);
+
+/** One configured AI tool: its state, usage windows, models and connector version, with one action and a menu for the rest. */
 export function SubscriptionCard({ subscription, busy, notice, onAction }: SubscriptionCardProps) {
   const status = STATUS[subscription.status];
+  const [confirming, setConfirming] = useState(false);
   return (
-    <Card aria-label={subscription.label} className="min-w-0 gap-3 py-4">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 px-4">
-        <ProviderLogo provider={subscription.providerKey} className="size-5" />
-        <h2 className="min-w-0 flex-1 truncate font-semibold">{subscription.label}</h2>
-        <Badge variant={status.variant}>{status.label}</Badge>
-      </div>
-      <div className="flex min-w-0 flex-col gap-3 px-4 text-sm">
-        <AccountLine subscription={subscription} busy={busy} onAction={onAction} />
-        {subscription.lastError !== null && <p className="break-words text-xs text-destructive">{subscription.lastError}</p>}
-        {notice !== null && <p role="status" className="break-words rounded-md bg-muted/60 px-2 py-1 text-xs">{notice}</p>}
-        <QuotaWindows windows={quotaWindowsFor(subscription.providerKey, subscription.quotaWindows)} busy={busy} onCarryOn={() => onAction({ op: 'carryOn' })} />
-        <CapabilityChips capabilities={subscription.capabilities} />
-        <ModelList subscription={subscription} />
-        <VersionLine version={subscription.version} busy={busy} onAction={onAction} />
-      </div>
-      <CardFooter busy={busy} onAction={onAction} />
+    <Card aria-label={subscription.label}>
+      <Row gap={3}>
+        <BrandIcon name={brandOfProvider(subscription.providerKey)} size={20} tile />
+        <Column gap={0} className="flex-1">
+          <Text variant="label" truncate as="h2">{subscription.label}</Text>
+          <Text variant="small" muted truncate>{accountText(subscription)}</Text>
+        </Column>
+        <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+        <ActionMenu label={`${subscription.label} actions`} variant="ghost" size="sm" items={menuItems(subscription, busy, onAction, () => setConfirming(true))} />
+      </Row>
+      <Body subscription={subscription} notice={notice} busy={busy} onAction={onAction} />
+      <CardFooter subscription={subscription} busy={busy} onAction={onAction} />
+      {confirming && <ConfirmRemove label={subscription.label} busy={busy} onConfirm={() => onAction({ op: 'remove' })} onClose={() => setConfirming(false)} />}
     </Card>
   );
 }
 
-function AccountLine({ subscription, busy, onAction }: Pick<SubscriptionCardProps, 'subscription' | 'busy' | 'onAction'>) {
-  const { auth } = subscription;
+/** Who the tool is signed in as, or that it is not. */
+function accountText({ id, auth }: Subscription): string {
+  if (!auth.signedIn) return `${id} · Signed out`;
   const account = [auth.account?.label, auth.account?.email, auth.account?.plan].filter((part): part is string => typeof part === 'string' && part !== '');
-  if (auth.signedIn) {
-    return <p className="truncate text-xs text-muted-foreground">{[subscription.id, ...account].join(' · ')}</p>;
-  }
-  const methods = auth.authMethods.length > 1 ? auth.authMethods : [null];
+  return [id, ...account].join(' · ');
+}
+
+/** What the ⋯ menu holds: the rarer actions, and Remove last. */
+function menuItems({ version, auth }: Subscription, busy: boolean, onAction: OnAction, onRemove: () => void): ComponentProps<typeof ActionMenu>['items'] {
+  const newer = version.available !== null && version.available !== version.current && version.trying === null ? version.available : null;
+  const undo = version.note?.undo ?? null;
+  return [
+    { id: 'edit', label: 'Edit', icon: 'pen-line', onSelect: () => onAction({ op: 'edit' }) },
+    // a signed-out card's own action is Sign in, so Probe (to check again once signed in) moves here
+    ...(auth.signedIn ? [] : [{ id: 'probe', label: 'Probe', icon: 'refresh-cw' as const, disabled: busy, onSelect: () => onAction({ op: 'probe' }) }]),
+    { id: 'usage', label: 'Refresh usage', icon: 'refresh-cw', disabled: busy, onSelect: () => onAction({ op: 'refreshUsage' }) },
+    ...(newer === null ? [] : [{ id: 'update', label: `Update to ${versionText(newer)}`, icon: 'arrow-up' as const, disabled: busy, onSelect: () => onAction({ op: 'update', targetVersion: newer }) }]),
+    ...(undo === null ? [] : [{ id: 'undo', label: `Undo to ${versionText(undo)}`, icon: 'undo-2' as const, disabled: busy, onSelect: () => onAction({ op: 'update', targetVersion: undo }) }]),
+    { id: 'remove', label: 'Remove…', icon: 'trash-2', destructive: true, onSelect: onRemove },
+  ];
+}
+
+function Body({ subscription, notice, busy, onAction }: { readonly subscription: Subscription; readonly notice: string | null; readonly busy: boolean; readonly onAction: OnAction }) {
+  const { auth, lastError, version } = subscription;
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="min-w-0 flex-1 text-xs text-muted-foreground">{subscription.id} · Not signed in</span>
-      {methods.map((method) => (
-        <Button key={method?.id ?? 'sign-in'} size="sm" disabled={busy} onClick={() => onAction(method === null ? { op: 'signIn' } : { op: 'signIn', methodId: method.id })}>
-          <KeyRound /> {method === null ? 'Sign in' : `Sign in with ${method.name}`}
-        </Button>
-      ))}
-    </div>
+    <Column gap={2}>
+      {!auth.signedIn && <Text variant="small" muted>Relay cannot reach this tool. Work that would use it spills to another subscription.</Text>}
+      {lastError !== null && <Text variant="small" className="break-words text-destructive">{lastError}</Text>}
+      {notice !== null && <p role="status" className="small m-0 break-words rounded-md bg-secondary px-2 py-1">{notice}</p>}
+      {auth.signedIn && <QuotaWindows windows={quotaWindowsFor(subscription.providerKey, subscription.quotaWindows)} busy={busy} onCarryOn={() => onAction({ op: 'carryOn' })} />}
+      <CapabilityChips capabilities={subscription.capabilities} />
+      {version.note !== null && <Text variant="small" className={version.note.bad ? 'break-words text-destructive' : 'break-words text-muted-foreground'}>{version.note.text}</Text>}
+    </Column>
   );
 }
 
@@ -94,27 +117,25 @@ const resetNote = (window: QuotaWindow, now: number): string | null => (window.r
 
 /** Each usage window as the router sees it: a window whose reset has passed counts as empty, so Carry on shows only while one in force is full. */
 function QuotaWindows({ windows, busy, onCarryOn }: { readonly windows: readonly QuotaWindow[]; readonly busy: boolean; readonly onCarryOn: () => void }) {
-  if (windows.length === 0) return <p className="text-xs text-muted-foreground">No usage reported yet</p>;
+  if (windows.length === 0) return <Text variant="small" muted>No usage reported yet</Text>;
   const now = Date.now();
   const shown = windows.map((window) => ({ window, percent: effectiveUsagePercent([window], now) ?? 0, reset: resetNote(window, now) }));
   const full = shown.some(({ percent }) => percent >= 100);
   return (
-    <ul aria-label="Usage" className="flex flex-col gap-2">
+    <ul aria-label="Usage" className="m-0 flex list-none flex-col gap-3 p-0">
       {shown.map(({ window, percent, reset }) => (
         <li key={window.id} className="flex flex-col gap-1">
-          <span className="flex min-w-0 items-baseline justify-between gap-2 text-xs">
-            <span className="min-w-0 truncate">{window.scope === null ? window.label : `${window.label} · ${window.scope}`}</span>
-            <span className="shrink-0 text-muted-foreground tabular-nums">{Math.round(percent)}%</span>
-          </span>
-          <UsageMeter label={`${window.label} used`} percent={percent} />
-          {reset !== null && <span className="break-words text-xs text-muted-foreground">{reset}</span>}
+          <Row justify="between" gap={2}>
+            <Text variant="small" truncate>{window.scope === null ? window.label : `${window.label} · ${window.scope}`}</Text>
+            <Text variant="small" muted className="shrink-0 tabular-nums">{Math.round(percent)}%</Text>
+          </Row>
+          <Progress variant="meter" warnAt={80} value={Math.min(100, Math.round(percent))} />
+          {reset !== null && <Text variant="caption" muted className="break-words">{reset}</Text>}
         </li>
       ))}
       {full && (
         <li>
-          <Button size="sm" variant="outline" disabled={busy} onClick={onCarryOn}>
-            <Play /> Carry on
-          </Button>
+          <Button size="sm" icon="play" disabled={busy} onClick={onCarryOn}>Carry on</Button>
         </li>
       )}
     </ul>
@@ -125,92 +146,80 @@ function CapabilityChips({ capabilities }: { readonly capabilities: AcpCapabilit
   const on = (Object.keys(CAPABILITIES) as (keyof AcpCapabilities)[]).filter((key) => capabilities[key]);
   if (on.length === 0) return null;
   return (
-    <ul aria-label="Capabilities" className="flex flex-wrap gap-1">
+    <ul aria-label="Capabilities" className="m-0 flex list-none flex-wrap gap-1 p-0">
       {on.map((key) => (
         <li key={key}>
-          <Badge variant="secondary">{CAPABILITIES[key]}</Badge>
+          <Badge>{CAPABILITIES[key]}</Badge>
         </li>
       ))}
     </ul>
   );
 }
 
+/** The models it offers as one line, opening to their names, and the connector's version. */
+function CardFooter({ subscription, busy, onAction }: { readonly subscription: Subscription; readonly busy: boolean; readonly onAction: OnAction }) {
+  const { auth } = subscription;
+  const methods = auth.authMethods.length > 1 ? auth.authMethods : [null];
+  return (
+    <>
+      <Divider />
+      <Row gap={2} wrap>
+        <Column gap={1} className="flex-1">
+          <ModelList subscription={subscription} />
+          <ConnectorLine version={subscription.version} />
+        </Column>
+        {auth.signedIn ? (
+          <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => onAction({ op: 'probe' })}>Probe</Button>
+        ) : (
+          methods.map((method) => (
+            <Button key={method?.id ?? 'sign-in'} size="sm" icon="key-round" disabled={busy} onClick={() => onAction(method === null ? { op: 'signIn' } : { op: 'signIn', methodId: method.id })}>
+              {method === null ? 'Sign in' : `Sign in with ${method.name}`}
+            </Button>
+          ))
+        )}
+      </Row>
+    </>
+  );
+}
+
 function ModelList({ subscription }: { readonly subscription: Subscription }) {
   const { models } = subscription;
-  if (models.length === 0) return <p className="text-xs text-muted-foreground">{subscription.status === 'probing' ? 'Reading its models…' : 'No models found yet'}</p>;
+  if (models.length === 0) {
+    const empty = subscription.status === 'probing' ? 'Reading its models…' : subscription.auth.signedIn ? 'No models found yet' : 'No models until you sign in';
+    return <Text variant="small" muted>{empty}</Text>;
+  }
   return (
-    <details className="text-xs">
+    <details className="small">
       <summary className="cursor-pointer text-muted-foreground">{models.length === 1 ? '1 model' : `${models.length} models`}</summary>
-      <ul className="mt-1 flex flex-col gap-0.5 pl-3">
+      <ul className="mt-1 mb-0 flex list-none flex-col gap-0.5 pl-3">
         {models.map((model) => (
-          <li key={model.id} className="break-words">
-            {model.label}
-          </li>
+          <li key={model.id} className="break-words">{model.label}</li>
         ))}
       </ul>
     </details>
   );
 }
 
-/** A version as shown: `v1.2.0` for a number, any other tag (such as `latest`) as it is. */
-const versionText = (version: string): string => (/^\d/.test(version) ? `v${version}` : version);
-
-function VersionLine({ version, busy, onAction }: { readonly version: Subscription['version']; readonly busy: boolean; readonly onAction: (action: SubscriptionAction) => void }) {
-  const newer = version.available !== null && version.available !== version.current && version.trying === null ? version.available : null;
-  const undo = version.note?.undo ?? null;
+function ConnectorLine({ version }: { readonly version: Subscription['version'] }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="min-w-0 flex-1 text-muted-foreground">
-          Connector {version.current === null ? 'version unknown' : versionText(version.current)}
-          {version.trying !== null && ` · trying ${versionText(version.trying)}…`}
-        </span>
-        {newer !== null && (
-          <VersionButton icon={<ArrowUpCircle />} label={`Update to ${versionText(newer)}`} disabled={busy} onClick={() => onAction({ op: 'update', targetVersion: newer })} />
-        )}
-        {undo !== null && <VersionButton icon={<Undo2 />} label={`Undo to ${versionText(undo)}`} disabled={busy} onClick={() => onAction({ op: 'update', targetVersion: undo })} />}
+    <Text variant="caption" muted>
+      Connector {version.current === null ? 'version unknown' : versionText(version.current)}
+      {version.trying !== null && ` · trying ${versionText(version.trying)}…`}
+    </Text>
+  );
+}
+
+/** Removing always asks once more before it goes. */
+function ConfirmRemove({ label, busy, onConfirm, onClose }: { readonly label: string; readonly busy: boolean; readonly onConfirm: () => void; readonly onClose: () => void }) {
+  return (
+    <Modal size="dialog" open onOpenChange={(open) => !open && onClose()} title={`Remove ${label}?`} description="Relay stops using this tool; work that would use it goes to another subscription.">
+      <div className="flex flex-col gap-3 px-4 py-3">
+        <Text variant="body">Relay stops using this tool; work that would use it goes to another subscription.</Text>
+        <Row justify="end">
+          <Button variant="ghost" autoFocus onClick={onClose}>Keep</Button>
+          <Button variant="danger" disabled={busy} onClick={onConfirm}>Confirm remove</Button>
+        </Row>
       </div>
-      {version.note !== null && <p className={cn('break-words text-xs', version.note.bad ? 'text-destructive' : 'text-muted-foreground')}>{version.note.text}</p>}
-    </div>
-  );
-}
-
-function VersionButton({ icon, label, disabled, onClick }: { readonly icon: ReactNode; readonly label: string; readonly disabled: boolean; readonly onClick: () => void }) {
-  return (
-    <Button size="sm" variant="outline" className="h-7 text-xs" disabled={disabled} onClick={onClick}>
-      {icon} {label}
-    </Button>
-  );
-}
-
-/** Probe, read usage, edit, and remove: removing asks once more before it goes. */
-function CardFooter({ busy, onAction }: { readonly busy: boolean; readonly onAction: (action: SubscriptionAction) => void }) {
-  const [confirming, setConfirming] = useState(false);
-  return (
-    <div className="flex flex-wrap gap-2 border-t px-4 pt-3">
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => onAction({ op: 'probe' })}>
-        <Search /> Probe
-      </Button>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => onAction({ op: 'refreshUsage' })}>
-        <RefreshCw /> Refresh usage
-      </Button>
-      <Button size="sm" variant="ghost" onClick={() => onAction({ op: 'edit' })}>
-        <Pencil /> Edit
-      </Button>
-      {confirming ? (
-        <>
-          <Button size="sm" variant="destructive" disabled={busy} onClick={() => onAction({ op: 'remove' })}>
-            <Trash2 /> Confirm remove
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
-            Keep
-          </Button>
-        </>
-      ) : (
-        <Button size="sm" variant="ghost" onClick={() => setConfirming(true)}>
-          <Trash2 /> Remove
-        </Button>
-      )}
-    </div>
+    </Modal>
   );
 }

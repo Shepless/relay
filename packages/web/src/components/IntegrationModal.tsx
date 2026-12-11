@@ -1,20 +1,24 @@
 import { INTEGRATION_CATALOG, type IntegrationConnection, type RpcInput } from '@relay-v3/contract';
-import { CircleCheck, CircleX, Eye, EyeOff, LoaderCircle } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useTransport } from '../transport/react';
-import { Button } from '../ui/button';
-import { cn } from '../ui/cn';
-import { Input } from '../ui/input';
-import { Modal } from '../ui/modal';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
-import { IntegrationLogo } from './IntegrationLogo';
+import { Eye, EyeOff } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { messageOf } from '../transport/error';
+import { useTransport } from '../transport/react';
+import { Button as IconToggle } from '../ui/button';
+import { cn } from '../ui/cn';
+import { Modal } from '../ui/modal';
+import { BrandIcon } from './relay/BrandIcon';
+import { Button } from './relay/Button';
+import { Field, Input, Select } from './relay/Form';
+import { Icon, type IconName } from './relay/Icon';
+import { Column, Row, Text } from './relay/Layout';
 
 /** The registry a new connection starts on: Docker Hub. */
 const DEFAULT_HOST = 'docker.io';
 
 /** What can be added: every external integration in the catalog. */
 const ADDABLE = INTEGRATION_CATALOG.filter((definition) => !definition.builtIn);
+/** The integration an add starts on. */
+const FIRST_ADDABLE = ADDABLE[0]?.key;
 
 type Outcome = { readonly kind: 'testing' } | { readonly kind: 'passed' | 'failed'; readonly message: string };
 
@@ -22,8 +26,6 @@ type Outcome = { readonly kind: 'testing' } | { readonly kind: 'passed' | 'faile
 interface IntegrationModalProps {
   /** The saved connection to edit; null adds a new one. */
   readonly connection: IntegrationConnection | null;
-  /** The integration an add starts on; the first addable one when left out or unknown. */
-  readonly initialKey?: string | undefined;
   /** Opens with the token field focused: the connection still waits on its token. */
   readonly focusToken?: boolean;
   readonly onClose: () => void;
@@ -69,10 +71,6 @@ const outcomeOf = (result: { readonly ok: boolean; readonly message: string } | 
 /** The stored token's masked hint; null when none is stored. */
 const savedHintOf = (connection: IntegrationConnection | null): string | null => (connection?.hasSecret === true ? (connection.secretHint ?? '') : null);
 
-/** The integration an add starts on: the one asked for when it can be added, else the first addable one. */
-const initialKeyOf = (initialKey: string | undefined): string | undefined =>
-  ADDABLE.find((definition) => definition.key === initialKey)?.key ?? ADDABLE[0]?.key;
-
 /**
  * Saves the draft and closes. A passed Test of these exact fields (any edit clears it) is recorded on the saved
  * connection, so its card opens Connected; a failed save stays open and says why.
@@ -112,9 +110,9 @@ function useSave(connection: IntegrationConnection | null, onClose: () => void) 
  * access token). Test signs in with what the fields hold without saving and says how it went inline; Save after a
  * passing Test records that pass on the saved connection, and the modal stays open until Save or Cancel.
  */
-export function IntegrationModal({ connection, initialKey, focusToken = false, onClose }: IntegrationModalProps) {
+export function IntegrationModal({ connection, focusToken = false, onClose }: IntegrationModalProps) {
   const socket = useTransport();
-  const [integrationKey, setIntegrationKey] = useState(() => initialKeyOf(initialKey));
+  const [integrationKey, setIntegrationKey] = useState<string | undefined>(FIRST_ADDABLE);
   const [host, setHost] = useState(connection?.config.registry ?? DEFAULT_HOST);
   const [label, setLabel] = useState(connection?.label ?? '');
   const [username, setUsername] = useState(connection?.config.username ?? '');
@@ -147,10 +145,10 @@ export function IntegrationModal({ connection, initialKey, focusToken = false, o
   const title = connection === null ? 'Add integration' : `Edit ${connection.label}`;
   return (
     <Modal size="dialog" open onOpenChange={(open) => !open && onClose()} title={title} description="Pick an integration, then enter its connection details.">
-      <div className="flex flex-col gap-3 px-4 py-3">
+      <Column gap={4} className="px-4 py-4">
         {connection === null && <IntegrationPicker value={integrationKey} onChange={setIntegrationKey} />}
-        <Field label="Registry host" hint={<>Any <span className="font-mono">host[:port]</span>, such as docker.io, ghcr.io or registry.example.com:8443.</>}>
-          <Input className="font-mono" value={host} autoComplete="off" spellCheck={false} onChange={(event) => edit(setHost)(event.target.value)} />
+        <Field label="Registry host" hint="Any host[:port], such as docker.io, ghcr.io or registry.example.com:8443.">
+          <Input code value={host} autoComplete="off" spellCheck={false} onChange={(event) => edit(setHost)(event.target.value)} />
         </Field>
         <Field label="Label">
           <Input value={label} placeholder="Docker Hub · me" onChange={(event) => setLabel(event.target.value)} />
@@ -160,8 +158,8 @@ export function IntegrationModal({ connection, initialKey, focusToken = false, o
         </Field>
         <TokenField token={token} saved={savedHintOf(connection)} cleared={clearToken} autoFocus={focusToken} onChange={typeToken} onClear={edit(setClearToken)} />
         <TestOutcome outcome={outcome} host={draft.config.registry} />
-        {saveError !== null && <p role="alert" className="text-sm break-words text-destructive">{saveError}</p>}
-      </div>
+        {saveError !== null && <div role="alert"><Text variant="small" as="p" className="break-words text-destructive">{saveError}</Text></div>}
+      </Column>
       <Footer draft={draft} adding={connection === null} testing={outcome?.kind === 'testing'} saving={saving} onTest={test} onCancel={onClose} onSave={() => save(draft, outcome?.kind === 'passed')} />
     </Modal>
   );
@@ -170,22 +168,23 @@ export function IntegrationModal({ connection, initialKey, focusToken = false, o
 /** The integration an add is for, each with its brand mark; the fields below are the chosen one's. */
 function IntegrationPicker({ value, onChange }: { readonly value: string | undefined; readonly onChange: (key: string) => void }) {
   return (
-    <div className="flex flex-col gap-1.5 text-xs font-medium">
-      <span id="integration-picker">Integration</span>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger aria-labelledby="integration-picker" className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {ADDABLE.map((definition) => (
-            <SelectItem key={definition.key} value={definition.key}>
-              <IntegrationLogo logo={definition.logo} />
+    <Field label="Integration">
+      <Select
+        aria-label="Integration"
+        value={value ?? ''}
+        onValueChange={onChange}
+        options={ADDABLE.map((definition) => ({
+          value: definition.key,
+          label: (
+            <span className="flex items-center gap-2">
+              <BrandIcon name={definition.logo} />
               {definition.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+            </span>
+          ),
+        }))}
+        className="w-full"
+      />
+    </Field>
   );
 }
 
@@ -204,22 +203,12 @@ function Footer({ draft: { config, label, token }, adding, testing, saving, onTe
   const addressed = config.registry !== '' && config.username !== '';
   const filled = addressed && label !== '' && (!adding || token !== '');
   return (
-    <div className="flex flex-wrap items-center gap-2 border-t px-4 py-3">
-      <Button size="sm" variant="outline" disabled={testing || !addressed} onClick={onTest}>{testing ? 'Testing…' : 'Test connection'}</Button>
+    <Row gap={2} wrap className="border-t border-border px-4 py-3">
+      <Button disabled={testing || !addressed} onClick={onTest}>{testing ? 'Testing…' : 'Test connection'}</Button>
       <span className="flex-1" />
-      <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
-      <Button size="sm" disabled={!filled || saving} onClick={onSave}>{saving ? 'Saving…' : 'Save'}</Button>
-    </div>
-  );
-}
-
-function Field({ label, hint, children }: { readonly label: string; readonly hint?: ReactNode; readonly children: ReactNode }) {
-  return (
-    <label className="flex min-w-0 flex-col gap-1.5 text-xs font-medium">
-      {label}
-      {children}
-      {hint !== undefined && <span className="font-normal text-muted-foreground">{hint}</span>}
-    </label>
+      <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+      <Button variant="primary" disabled={!filled || saving} onClick={onSave}>{saving ? 'Saving…' : 'Save'}</Button>
+    </Row>
   );
 }
 
@@ -242,7 +231,8 @@ function TokenField({ token, saved, cleared, autoFocus, onChange, onClear }: Tok
       <Field label="Access token" hint="Stored encrypted on this server. Relay never shows it again, and Lead never sees it.">
         <span className="relative flex">
           <Input
-            className="pr-10 font-mono"
+            className="pr-10"
+            code
             type={shown ? 'text' : 'password'}
             value={token}
             autoComplete="off"
@@ -251,39 +241,30 @@ function TokenField({ token, saved, cleared, autoFocus, onChange, onClear }: Tok
             placeholder={kept !== null ? 'Leave blank to keep existing token' : undefined}
             onChange={(event) => onChange(event.target.value)}
           />
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            className="absolute top-0 right-0"
-            aria-label={shown ? 'Hide token' : 'Show token'}
-            aria-pressed={shown}
-            onClick={() => setShown((now) => !now)}
-          >
+          <IconToggle type="button" size="icon" variant="ghost" className="absolute top-0 right-0" aria-label={shown ? 'Hide token' : 'Show token'} aria-pressed={shown} onClick={() => setShown((now) => !now)}>
             {shown ? <EyeOff /> : <Eye />}
-          </Button>
+          </IconToggle>
         </span>
       </Field>
       {saved !== null && (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {kept !== null
-            ? <span className="min-w-0 flex-1">Saved token <span className="font-mono">{kept}</span></span>
-            : <span className="min-w-0 flex-1">The saved token is cleared when you save.</span>}
+        <Row gap={2} wrap className="small text-muted-foreground">
+          {kept !== null ? <span className="min-w-0 flex-1">Saved token <span className="font-mono">{kept}</span></span> : <span className="min-w-0 flex-1">The saved token is cleared when you save.</span>}
           <Button size="sm" variant="ghost" onClick={() => onClear(!cleared)}>{cleared ? 'Keep token' : 'Clear token'}</Button>
-        </div>
+        </Row>
       )}
     </>
   );
 }
 
+const OUTCOME_ICON: Readonly<Record<Outcome['kind'], IconName>> = { testing: 'loader-circle', passed: 'circle-check', failed: 'circle-alert' };
+
 /** What the last Test said, inline; before any test, what Test does. */
 function TestOutcome({ outcome, host }: { readonly outcome: Outcome | null; readonly host: string }) {
-  if (outcome === null) return <p className="text-xs text-muted-foreground">Test checks the host, username and token against the registry without saving.</p>;
-  const tone = { testing: 'bg-muted-foreground/10 text-muted-foreground', passed: 'bg-success/10 text-success', failed: 'bg-destructive/10 text-destructive' }[outcome.kind];
-  const Icon = { testing: LoaderCircle, passed: CircleCheck, failed: CircleX }[outcome.kind];
+  if (outcome === null) return <Text variant="small" muted as="p">Test checks the host, username and token against the registry without saving.</Text>;
+  const tone = { testing: 'bg-secondary text-muted-foreground', passed: 'bg-success/12 text-success', failed: 'bg-destructive/12 text-destructive' }[outcome.kind];
   return (
-    <p role={outcome.kind === 'failed' ? 'alert' : 'status'} aria-live="polite" className={cn('flex items-start gap-2 rounded-md px-2.5 py-2 text-xs break-words', tone)}>
-      <Icon className={cn('mt-px size-3.5 shrink-0', outcome.kind === 'testing' && 'motion-safe:animate-spin')} aria-hidden />
+    <p role={outcome.kind === 'failed' ? 'alert' : 'status'} aria-live="polite" className={cn('small m-0 flex items-start gap-2 rounded-md px-2.5 py-2 break-words', tone)}>
+      <Icon name={OUTCOME_ICON[outcome.kind]} size={14} className={cn('mt-0.5 shrink-0', outcome.kind === 'testing' && 'motion-safe:animate-spin')} />
       <span className="min-w-0">{outcome.kind === 'testing' ? `Contacting ${host}…` : outcome.message}</span>
     </p>
   );

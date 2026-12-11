@@ -3,10 +3,8 @@ import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
-import { SlideOverProvider } from '../layouts/slide-over';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
-import { TooltipProvider } from '../ui/tooltip';
 import { Subscriptions } from './Subscriptions';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -26,11 +24,7 @@ function renderSubscriptions() {
   act(() =>
     root.render(
       <TransportProvider socket={socket}>
-        <TooltipProvider>
-          <SlideOverProvider>
-            <Subscriptions />
-          </SlideOverProvider>
-        </TooltipProvider>
+        <Subscriptions />
       </TransportProvider>,
     ),
   );
@@ -67,6 +61,13 @@ const fill = (label: string, value: string) => {
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
 };
+/** Opens a ⋯ menu the way a keyboard does (Radix opens on pointer down or Enter, never on a bare click), and picks its item. */
+const pick = async (menu: string, item: string) => {
+  act(() => void buttonIn(document, menu).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  const found = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((each) => each.textContent?.startsWith(item));
+  if (found === undefined) throw new Error(`no menu item ${item}`);
+  await act(async () => found.click());
+};
 const drawer = () => document.querySelector<HTMLElement>('[role="dialog"]') ?? (() => { throw new Error('no drawer open'); })();
 
 afterEach(() => {
@@ -93,16 +94,16 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
   ]);
   // a window whose reset has passed reads as empty, as the router counts it, so nothing waits on Carry on
   const claude = card('Claude Code');
-  expect(Array.from(claude.querySelectorAll('[role="meter"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['0', '40']);
+  expect(Array.from(claude.querySelectorAll('[role="progressbar"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['0', '40']);
   expect(claude.textContent).not.toContain('resets');
   expect(claude.textContent).toContain('Resets Mon 9am'); // a tool that reports its reset only as text still shows it
   expect(() => buttonIn(claude, 'Carry on')).toThrow();
   const work = card('OpenCode Work');
   expect(work.textContent).toContain('owner@example.test · Max');
-  expect(work.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')).toBe('100');
+  expect(work.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('100');
   expect(Array.from(work.querySelectorAll('[aria-label="Capabilities"] li')).map((chip) => chip.textContent)).toEqual(['Load session', 'Images']);
   expect(work.textContent).toContain('OpenCode Large');
-  expect(card('ChatGPT Pro').textContent).toContain('Sign-in needed');
+  expect(['Claude Code', 'ChatGPT Pro'].map((label) => card(label).querySelector('[data-tone]')?.textContent)).toEqual(['Connected', 'Needs sign-in']);
   const logoOf = (scope: ParentNode) => scope.querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo');
   expect([logoOf(card('Claude Code')), logoOf(work)]).toEqual(['claude', 'acp']); // each card wears its provider's logo, a custom tool the ACP glyph
 
@@ -110,12 +111,12 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
   await screen.answer('global.subscriptions.probe', { models: [], subscriptions: [] });
   click(work, 'Carry on');
   await screen.answer('global.subscriptions.change', { ok: true });
-  click(work, 'Update to v1.1.0');
+  await pick('OpenCode Work actions', 'Update to v1.1.0');
   await screen.answer('global.subscriptions.change', { ok: true });
-  click(work, 'Undo to v0.9.0');
+  await pick('OpenCode Work actions', 'Undo to v0.9.0');
   await screen.answer('global.subscriptions.change', { ok: true });
-  click(work, 'Remove');
-  click(work, 'Confirm remove');
+  await pick('OpenCode Work actions', 'Remove…');
+  click(document, 'Confirm remove');
   expect(screen.calls('global.subscriptions.probe')).toEqual([{ id: 'work', force: true }]);
   expect(screen.calls('global.subscriptions.change')).toEqual([
     { op: 'carryOn', id: 'work' },
@@ -124,16 +125,21 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
     { op: 'remove', id: 'work' },
   ]);
 
+  // the header menu acts on every tool at once
+  await pick('Subscription actions', 'Probe all');
+  await screen.answer('global.subscriptions.probe', { models: [], subscriptions: [] });
+  expect(screen.calls('global.subscriptions.probe').at(-1)).toEqual({ force: true });
+
   click(card('ChatGPT Pro'), 'Sign in');
   expect(screen.calls('global.subscriptions.signIn')).toEqual([{ id: 'codex' }]);
   await screen.answer('global.subscriptions.signIn', { status: 'command_required', command: 'codex login', message: 'Run codex login in a terminal on this host, then probe ChatGPT Pro again.' });
   expect(card('ChatGPT Pro').querySelector('[role="status"]')?.textContent).toContain('Run codex login');
-  click(card('ChatGPT Pro'), 'Probe');
+  await pick('ChatGPT Pro actions', 'Probe');
   expect(card('ChatGPT Pro').querySelector('[role="status"]')).toBeNull(); // a new action clears what the last sign-in said
   act(() => screen.root.unmount());
 });
 
-test('a tool is added from a preset, the ACP Registry or a command of the owner’s own, and edited, from slide-overs; with none the page says how to add one', async () => {
+test('a tool is added from a preset, the ACP Registry or a command of the owner’s own, and edited, from sheets; with none the page says how to add one', async () => {
   const screen = renderSubscriptions();
   screen.show([]);
   expect(document.body.textContent).toContain('No AI tools yet');
@@ -150,7 +156,7 @@ test('a tool is added from a preset, the ACP Registry or a command of the owner�
   expect(Array.from(drawer().querySelectorAll('[data-provider-logo]')).map((logo) => logo.getAttribute('data-provider-logo'))).toEqual(['claude']); // a preset shows its provider's logo
   click(drawer(), 'Add Claude Code');
   await screen.answer('global.subscriptions.change', { ok: true });
-  expect(document.querySelector('[role="dialog"]')).toBeNull(); // a change that went through closes the slide-over
+  expect(document.querySelector('[role="dialog"]')).toBeNull(); // a change that went through closes the sheet
 
   click(document, 'Add subscription');
   await screen.answer('global.subscriptions.registry', { presets: [], registry: [{ id: 'opencode', name: 'OpenCode', description: 'Open agent', website: null, launch: { command: 'npx', args: ['-y', 'opencode-ai', 'acp'], env: {} }, version: '2.0.0', packageName: 'opencode-ai', updateKind: 'npm' }], fetchedAt: 0 });
@@ -173,7 +179,7 @@ test('a tool is added from a preset, the ACP Registry or a command of the owner�
   await screen.answer('global.subscriptions.change', { ok: true });
 
   screen.show([subscription('work', 'OpenCode Work', { providerKey: 'agy' })]);
-  click(card('OpenCode Work'), 'Edit');
+  await pick('OpenCode Work actions', 'Edit');
   expect(drawer().querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo')).toBe('agy'); // the editor wears its providerKey's logo, not its id's
   fill('Name', 'OpenCode Team');
   fill('Command', 'bad;command');

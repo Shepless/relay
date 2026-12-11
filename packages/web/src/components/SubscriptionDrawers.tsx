@@ -1,13 +1,15 @@
 import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RegistryAgent, type RpcInput, type RpcOutput, type Subscription } from '@relay-v3/contract';
-import { Plus, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
-import { useTransport } from '../transport/react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
-import { cn } from '../ui/cn';
-import { Textarea } from '../ui/textarea';
-import { ProviderLogo } from './ProviderLogo';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { messageOf } from '../transport/error';
+import { useTransport } from '../transport/react';
+import { Badge } from './relay/Badge';
+import { BrandIcon } from './relay/BrandIcon';
+import { brandOfProvider } from './relay/brands';
+import { Button, IconButton } from './relay/Button';
+import { Field, Input, Textarea } from './relay/Form';
+import { Column, Row, Text } from './relay/Layout';
+import { SegmentedControl } from './relay/SegmentedControl';
+import { Sheet } from './relay/Templates';
 
 type Change = RpcInput<'global.subscriptions.change'>;
 type Catalog = RpcOutput<'global.subscriptions.registry'>;
@@ -31,23 +33,44 @@ function useChange(onDone: () => void) {
   return { send, pending, error };
 }
 
-/** Adds a tool from a built-in preset, the ACP Registry, or a command of the owner's own. */
-export function AddSubscriptionDrawer({ taken, onDone }: { readonly taken: ReadonlySet<string>; readonly onDone: () => void }) {
-  const [tab, setTab] = useState<'presets' | 'registry' | 'custom'>('presets');
-  const change = useChange(onDone);
-  const tabs = [['presets', 'Presets'], ['registry', 'ACP Registry'], ['custom', 'Custom command']] as const;
+type AddTab = 'presets' | 'registry' | 'custom';
+const ADD_TABS: readonly { readonly value: AddTab; readonly label: string }[] = [
+  { value: 'presets', label: 'Presets' },
+  { value: 'registry', label: 'ACP Registry' },
+  { value: 'custom', label: 'Custom command' },
+];
+const CUSTOM_FORM = 'subscription-launch-form';
+
+/** Adds a tool from a built-in preset, the ACP Registry, or a command of the owner's own. Only the custom command has a form to submit, so only it has an Add button in the footer. */
+export function AddSubscriptionSheet({ taken, onClose }: { readonly taken: ReadonlySet<string>; readonly onClose: () => void }) {
+  const [tab, setTab] = useState<AddTab>('presets');
+  const change = useChange(onClose);
+  const form = useLaunchForm(undefined, taken);
+  const custom = tab === 'custom';
   return (
-    <div className="flex flex-col gap-3">
-      <div role="tablist" aria-label="Add from" className="grid grid-cols-3 gap-1 rounded-md bg-muted/60 p-1">
-        {tabs.map(([id, label]) => (
-          <Button key={id} role="tab" aria-selected={tab === id} size="sm" variant={tab === id ? 'secondary' : 'ghost'} className="h-auto min-h-8 min-w-0 px-1 py-1.5 text-xs leading-tight whitespace-normal" onClick={() => setTab(id)}>
-            {label}
-          </Button>
-        ))}
-      </div>
-      {change.error !== null && <p role="alert" className="break-words text-xs text-destructive">{change.error}</p>}
-      {tab === 'custom' ? <LaunchForm submitLabel="Add subscription" pending={change.pending} taken={taken} onSubmit={(form) => change.send({ op: 'add', providerKey: ACP, ...form })} /> : <CatalogList tab={tab} taken={taken} change={change} />}
-    </div>
+    <Sheet
+      open
+      kind="form"
+      title="Add subscription"
+      onOpenChange={(open) => !open && onClose()}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          {custom && (
+            <Button variant="primary" type="submit" form={CUSTOM_FORM} disabled={change.pending || form.problems.length > 0}>
+              Add subscription
+            </Button>
+          )}
+        </>
+      }
+    >
+      <Column gap={4} className="px-4 py-4 md:px-6">
+        <Text variant="small" muted as="p">From a preset, the ACP Registry, or a command of your own.</Text>
+        <SegmentedControl aria-label="Add from" items={ADD_TABS} value={tab} onValueChange={(next) => setTab(next as AddTab)} />
+        {change.error !== null && <div role="alert"><Text variant="small" as="p" className="break-words text-destructive">{change.error}</Text></div>}
+        {custom ? <LaunchFields form={form} formId={CUSTOM_FORM} showId onSubmit={() => change.send({ op: 'add', providerKey: ACP, ...form.value })} /> : <CatalogList tab={tab} taken={taken} change={change} />}
+      </Column>
+    </Sheet>
   );
 }
 
@@ -114,34 +137,32 @@ function CatalogList({ tab, taken, change }: { readonly tab: 'presets' | 'regist
     return words === '' ? all : all.filter((entry) => `${entry.title} ${entry.description}`.toLowerCase().includes(words));
   }, [catalog, tab, taken, filter]);
   if (error !== null) return <CatalogError message={error} onRetry={refresh} />;
-  if (entries === null) return <p className="text-sm text-muted-foreground">Reading what can be added…</p>;
+  if (entries === null) return <Text variant="small" muted as="p">Reading what can be added…</Text>;
   return (
-    <div className="flex flex-col gap-2">
+    <Column gap={2}>
       {tab === 'registry' && (
-        <div className="flex gap-2">
-          <Input aria-label="Search the Registry" placeholder="Search" value={filter} onChange={(event) => setFilter(event.target.value)} />
-          <Button size="icon" variant="outline" aria-label="Refresh the Registry" onClick={refresh}>
-            <RefreshCw />
-          </Button>
-        </div>
+        <Row>
+          <Input className="flex-1" aria-label="Search the Registry" placeholder="Search" value={filter} onChange={(event) => setFilter(event.target.value)} />
+          <IconButton icon="refresh-cw" label="Refresh the Registry" variant="outline" onClick={refresh} />
+        </Row>
       )}
-      {entries.length === 0 && <p className="text-sm text-muted-foreground">{tab === 'presets' ? 'No presets' : 'No agents found'}</p>}
-      <ul className="flex flex-col gap-2">
+      {entries.length === 0 && <Text variant="small" muted as="p">{tab === 'presets' ? 'No presets' : 'No agents found'}</Text>}
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {entries.map((entry) => (
           <CatalogRow key={entry.key} entry={entry} pending={change.pending} onAdd={change.send} />
         ))}
       </ul>
-    </div>
+    </Column>
   );
 }
 
 function CatalogError({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
   return (
-    <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
-      <span className="min-w-0 flex-1 break-words">{message}</span>
-      <Button size="sm" variant="outline" onClick={onRetry}>
-        Try again
-      </Button>
+    <div role="alert">
+      <Row wrap className="small text-destructive">
+        <span className="min-w-0 flex-1 break-words">{message}</span>
+        <Button size="sm" onClick={onRetry}>Try again</Button>
+      </Row>
     </div>
   );
 }
@@ -149,41 +170,50 @@ function CatalogError({ message, onRetry }: { readonly message: string; readonly
 function CatalogRow({ entry, pending, onAdd }: { readonly entry: CatalogEntry; readonly pending: boolean; readonly onAdd: (change: Change) => void }) {
   const { change } = entry;
   return (
-    <li className="flex min-w-0 flex-col gap-1 rounded-md border p-3">
-      <span className="flex min-w-0 items-center gap-2">
-        <ProviderLogo provider={entry.provider} />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{entry.title}</span>
+    <li className="flex min-w-0 flex-col gap-1 rounded-md border border-border p-3">
+      <Row gap={2}>
+        <BrandIcon name={brandOfProvider(entry.provider)} />
+        <Text variant="label" truncate className="flex-1">{entry.title}</Text>
         {entry.tag !== null && <Badge variant="outline">{entry.tag}</Badge>}
-      </span>
-      {entry.description !== '' && <span className="break-words text-xs text-muted-foreground">{entry.description}</span>}
+      </Row>
+      {entry.description !== '' && <Text variant="small" muted className="break-words">{entry.description}</Text>}
       {change === null ? (
-        <span className="text-xs text-muted-foreground">Relay cannot start this agent</span>
+        <Text variant="small" muted>Relay cannot start this agent</Text>
       ) : (
-        <Button size="sm" className="self-start" disabled={pending} aria-label={`Add ${entry.title}`} onClick={() => onAdd(change)}>
-          <Plus /> Add
-        </Button>
+        <Button size="sm" className="self-start" icon="plus" disabled={pending} aria-label={`Add ${entry.title}`} onClick={() => onAdd(change)}>Add</Button>
       )}
     </li>
   );
 }
 
+const EDIT_FORM = 'subscription-edit-form';
+
 /** Edits a subscription's name and how its tool starts. */
-export function SubscriptionEditorDrawer({ subscription, onDone }: { readonly subscription: Subscription; readonly onDone: () => void }) {
-  const change = useChange(onDone);
+export function EditSubscriptionSheet({ subscription, onClose }: { readonly subscription: Subscription; readonly onClose: () => void }) {
+  const change = useChange(onClose);
+  const form = useLaunchForm({ label: subscription.label, launch: subscription.launch }, undefined);
   return (
-    <div className="flex flex-col gap-3">
-      <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-        <ProviderLogo provider={subscription.providerKey} className="size-5" />
-        <span className="min-w-0 truncate">{subscription.id}</span>
-      </p>
-      {change.error !== null && <p role="alert" className="break-words text-xs text-destructive">{change.error}</p>}
-      <LaunchForm
-        submitLabel="Save"
-        pending={change.pending}
-        initial={{ label: subscription.label, launch: subscription.launch }}
-        onSubmit={({ label, launch }) => change.send({ op: 'edit', id: subscription.id, label, launch })}
-      />
-    </div>
+    <Sheet
+      open
+      kind="form"
+      title={`Edit ${subscription.label}`}
+      onOpenChange={(open) => !open && onClose()}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form={EDIT_FORM} disabled={change.pending || form.problems.length > 0}>Save</Button>
+        </>
+      }
+    >
+      <Column gap={4} className="px-4 py-4 md:px-6">
+        <Row gap={2}>
+          <BrandIcon name={brandOfProvider(subscription.providerKey)} size={20} />
+          <Text variant="small" muted truncate>{subscription.id} · its name and how its tool starts</Text>
+        </Row>
+        {change.error !== null && <div role="alert"><Text variant="small" as="p" className="break-words text-destructive">{change.error}</Text></div>}
+        <LaunchFields form={form} formId={EDIT_FORM} onSubmit={() => change.send({ op: 'edit', id: subscription.id, label: form.value.label, launch: form.value.launch })} />
+      </Column>
+    </Sheet>
   );
 }
 
@@ -191,15 +221,6 @@ interface LaunchFormValue {
   readonly id?: string;
   readonly label: string;
   readonly launch: LaunchConfig;
-}
-
-interface LaunchFormProps {
-  readonly submitLabel: string;
-  readonly pending: boolean;
-  readonly initial?: { readonly label: string; readonly launch: LaunchConfig };
-  /** The ids already in use; given only when adding, which also asks for an id. */
-  readonly taken?: ReadonlySet<string>;
-  readonly onSubmit: (value: LaunchFormValue) => void;
 }
 
 const lines = (text: string): string[] => text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
@@ -219,8 +240,11 @@ function idProblem(id: string, taken: ReadonlySet<string> | undefined): string |
   return taken.has(id) ? `a subscription ${id} already exists` : null;
 }
 
-/** A name and a launch command (program, one argument per line, one `KEY=value` per line), checked as Relay will check it. */
-function LaunchForm({ submitLabel, pending, initial, taken, onSubmit }: LaunchFormProps) {
+/**
+ * A name and a launch command (program, one argument per line, one `KEY=value` per line), checked as Relay will check it.
+ * A hook, so a sheet's footer can hold the submit button and know when it must wait. `taken` is given only when adding, which also asks for an id.
+ */
+function useLaunchForm(initial: { readonly label: string; readonly launch: LaunchConfig } | undefined, taken: ReadonlySet<string> | undefined) {
   const [id, setId] = useState('');
   const [label, setLabel] = useState(initial?.label ?? '');
   const [command, setCommand] = useState(initial?.launch.command ?? '');
@@ -228,55 +252,47 @@ function LaunchForm({ submitLabel, pending, initial, taken, onSubmit }: LaunchFo
   const [env, setEnv] = useState(initial === undefined ? '' : envText(initial.launch.env));
   const launch: LaunchConfig = { command: command.trim(), args: lines(args), env: envOf(env) };
   const problems = [...(label.trim() === '' ? ['needs a name'] : []), ...[idProblem(id, taken)].filter((problem) => problem !== null), ...launchConfigProblems(launch)];
-  const submit = () => onSubmit({ ...(id === '' ? {} : { id }), label: label.trim(), launch });
+  const value: LaunchFormValue = { ...(id === '' ? {} : { id }), label: label.trim(), launch };
+  return { id, label, command, args, env, setId, setLabel, setCommand, setArgs, setEnv, problems, value };
+}
+
+interface LaunchFieldsProps {
+  readonly form: ReturnType<typeof useLaunchForm>;
+  /** The `form` attribute the sheet footer's submit button names. */
+  readonly formId: string;
+  /** Asks for an optional id too, as adding does. */
+  readonly showId?: boolean;
+  readonly onSubmit: () => void;
+}
+
+function LaunchFields({ form, formId, showId = false, onSubmit }: LaunchFieldsProps) {
   return (
-    <form className="flex flex-col gap-3" onSubmit={(event) => {
+    <form
+      id={formId}
+      className="flex min-w-0 flex-col gap-4"
+      onSubmit={(event) => {
         event.preventDefault();
-        submit();
-      }}>
-      <Labelled text="Name">
-        <Input value={label} onChange={(event) => setLabel(event.target.value)} />
-      </Labelled>
-      {taken !== undefined && (
-        <Labelled text="Id (optional)">
-          <Input value={id} placeholder="opencode" onChange={(event) => setId(event.target.value.trim())} />
-        </Labelled>
+        if (form.problems.length === 0) onSubmit();
+      }}
+    >
+      <Field label="Name">
+        <Input value={form.label} onChange={(event) => form.setLabel(event.target.value)} />
+      </Field>
+      {showId && (
+        <Field label="Id (optional)">
+          <Input value={form.id} placeholder="opencode" onChange={(event) => form.setId(event.target.value.trim())} />
+        </Field>
       )}
-      <Labelled text="Command">
-        <Input value={command} placeholder="npx" onChange={(event) => setCommand(event.target.value)} />
-      </Labelled>
-      <Labelled text="Arguments, one per line">
-        <Textarea value={args} onChange={(event) => setArgs(event.target.value)} />
-      </Labelled>
-      <Labelled text="Environment, KEY=value per line">
-        <Textarea value={env} onChange={(event) => setEnv(event.target.value)} />
-      </Labelled>
-      {problems.length > 0 && <p className="break-words text-xs text-muted-foreground">{problems.join('; ')}</p>}
-      <Button type="submit" className="self-start" disabled={pending || problems.length > 0}>
-        {submitLabel}
-      </Button>
+      <Field label="Command">
+        <Input code value={form.command} placeholder="npx" onChange={(event) => form.setCommand(event.target.value)} />
+      </Field>
+      <Field label="Arguments, one per line">
+        <Textarea code value={form.args} onChange={(event) => form.setArgs(event.target.value)} />
+      </Field>
+      <Field label="Environment, KEY=value per line">
+        <Textarea code value={form.env} onChange={(event) => form.setEnv(event.target.value)} />
+      </Field>
+      {form.problems.length > 0 && <Text variant="small" muted as="p" className="break-words">{form.problems.join('; ')}</Text>}
     </form>
-  );
-}
-
-function Labelled({ text, children }: { readonly text: string; readonly children: ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-      {text}
-      {children}
-    </label>
-  );
-}
-
-/** A one-line text box drawn as the kit's Textarea is; 16 px on phones so iOS does not zoom on focus. */
-function Input({ className, ...props }: ComponentProps<'input'>) {
-  return (
-    <input
-      className={cn(
-        'h-9 w-full min-w-0 rounded-md border border-input bg-input/30 px-3 text-[16px] text-foreground shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm',
-        className,
-      )}
-      {...props}
-    />
   );
 }

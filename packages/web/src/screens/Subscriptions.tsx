@@ -1,13 +1,19 @@
 import type { RpcInput, Subscription } from '@relay-v3/contract';
-import { ArrowUpCircle, KeyRound, Plus, RefreshCw, Search } from 'lucide-react';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
+import { Banner, Skeleton } from '../components/relay/Extras';
+import { Grid } from '../components/relay/Layout';
+import { ActionMenu } from '../components/relay/Menu';
+import { EmptyState } from '../components/relay/Panel';
+import { PageHeader } from '../components/relay/Shell';
+import { Page } from '../components/relay/Templates';
 import { SubscriptionCard, type SubscriptionAction } from '../components/SubscriptionCard';
-import { AddSubscriptionDrawer, SubscriptionEditorDrawer } from '../components/SubscriptionDrawers';
-import { useSlideOver } from '../layouts/slide-over';
+import { AddSubscriptionSheet, EditSubscriptionSheet } from '../components/SubscriptionDrawers';
+import { useSettingsHeaderTitle } from '../layouts/SettingsShell';
+import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
-import { Button } from '../ui/button';
-import { messageOf } from '../transport/error';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 /** The busy key of a call about every subscription at once. */
@@ -46,7 +52,7 @@ function useSubscriptionCalls() {
   return { socket, busy, notices, error, run, notify };
 }
 
-/** The call an action on one card makes; `edit` opens a slide-over instead, so it makes none. */
+/** The call an action on one card makes; `edit` opens a sheet instead, so it makes none. */
 function callFor(socket: RelaySocket, id: string, action: Exclude<SubscriptionAction, { op: 'edit' }>, notify: (id: string, text: string) => void): () => Promise<unknown> {
   const change = (input: RpcInput<'global.subscriptions.change'>) => () => socket.call('global.subscriptions.change', input);
   switch (action.op) {
@@ -65,68 +71,67 @@ function callFor(socket: RelaySocket, id: string, action: Exclude<SubscriptionAc
   }
 }
 
-/** Every AI tool on this host as a card, with what can be done to each and to all of them; add one from a slide-over. */
+/** Which sheet is open: adding a tool, or changing one by its id (so it follows the tool's live state); null when none is. */
+type Sheet = { readonly kind: 'add' } | { readonly kind: 'edit'; readonly id: string } | null;
+
+/** Every AI tool on this host as a card, with what can be done to each and, from the header menu, to all of them; add one from a sheet. */
 export function Subscriptions() {
-  const slideOver = useSlideOver();
+  const phone = useMediaQuery(BELOW_MD);
+  const title = useSettingsHeaderTitle('Subscriptions');
   const subscriptions = useLastReady(useView(SUBSCRIPTIONS))?.subscriptions ?? null;
   const { socket, busy, notices, error, run, notify } = useSubscriptionCalls();
+  const [sheet, setSheet] = useState<Sheet>(null);
   const taken = useMemo(() => new Set((subscriptions ?? []).map((subscription) => subscription.id)), [subscriptions]);
-  const add = () =>
-    slideOver.open({ title: 'Add subscription', description: 'From a preset, the ACP Registry, or a command of your own.', body: <AddSubscriptionDrawer taken={taken} onDone={slideOver.close} /> });
-  const edit = (subscription: Subscription) =>
-    slideOver.open({ title: `Edit ${subscription.label}`, description: 'Its name and how its tool starts.', body: <SubscriptionEditorDrawer subscription={subscription} onDone={slideOver.close} /> });
+  const editing = sheet?.kind === 'edit' ? subscriptions?.find((subscription) => subscription.id === sheet.id) : undefined;
+  const add = () => setSheet({ kind: 'add' });
   const act = (subscription: Subscription) => (action: SubscriptionAction) =>
-    action.op === 'edit' ? edit(subscription) : run(subscription.id, callFor(socket, subscription.id, action, notify));
+    action.op === 'edit' ? setSheet({ kind: 'edit', id: subscription.id }) : run(subscription.id, callFor(socket, subscription.id, action, notify));
   const allBusy = busy.has(ALL);
+  const all = (call: () => Promise<unknown>) => () => run(ALL, call);
   return (
-    <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-4 p-4 md:p-8">
-      <header className="flex flex-wrap items-center gap-2">
-        <h1 className="min-w-0 flex-1 text-lg font-semibold tracking-tight">Subscriptions</h1>
-        <Button size="sm" onClick={add}>
-          <Plus /> Add subscription
-        </Button>
-        <Button size="sm" variant="outline" disabled={allBusy} onClick={() => run(ALL, () => socket.call('global.subscriptions.change', { op: 'refreshUsage', force: true }))}>
-          <RefreshCw /> Refresh usage
-        </Button>
-        <Button size="sm" variant="outline" disabled={allBusy} onClick={() => run(ALL, () => socket.call('global.subscriptions.change', { op: 'checkUpdates' }))}>
-          <ArrowUpCircle /> Check updates
-        </Button>
-        <Button size="sm" variant="outline" disabled={allBusy} onClick={() => run(ALL, () => socket.call('global.subscriptions.probe', { force: true }))}>
-          <Search /> Probe all
-        </Button>
-      </header>
-      {error !== null && (
-        <p role="alert" className="break-words text-sm text-destructive">
-          {error}
-        </p>
-      )}
-      <SubscriptionList subscriptions={subscriptions} onAdd={add} render={(subscription) => (
-        <SubscriptionCard key={subscription.id} subscription={subscription} busy={busy.has(subscription.id)} notice={notices[subscription.id] ?? null} onAction={act(subscription)} />
-      )} />
-    </div>
+    <>
+      <PageHeader
+        title={title}
+        actions={
+          <ButtonGroup>
+            {phone ? <IconButton icon="plus" label="Add subscription" size="touch" onClick={add} /> : <Button variant="primary" icon="plus" onClick={add}>Add subscription</Button>}
+            <ActionMenu
+              label="Subscription actions"
+              size={phone ? 'touch' : 'md'}
+              items={[
+                { id: 'usage', label: 'Refresh usage', icon: 'refresh-cw', disabled: allBusy, onSelect: all(() => socket.call('global.subscriptions.change', { op: 'refreshUsage', force: true })) },
+                { id: 'updates', label: 'Check updates', icon: 'arrow-up', disabled: allBusy, onSelect: all(() => socket.call('global.subscriptions.change', { op: 'checkUpdates' })) },
+                { id: 'probe', label: 'Probe all', icon: 'search', disabled: allBusy, onSelect: all(() => socket.call('global.subscriptions.probe', { force: true })) },
+              ]}
+            />
+          </ButtonGroup>
+        }
+      />
+      {error !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{error}</span></Banner>}
+      <Page gap={4}>
+        <SubscriptionList subscriptions={subscriptions} render={(subscription) => (
+          <SubscriptionCard key={subscription.id} subscription={subscription} busy={busy.has(subscription.id)} notice={notices[subscription.id] ?? null} onAction={act(subscription)} />
+        )} />
+      </Page>
+      {sheet?.kind === 'add' && <AddSubscriptionSheet taken={taken} onClose={() => setSheet(null)} />}
+      {editing !== undefined && <EditSubscriptionSheet key={editing.id} subscription={editing} onClose={() => setSheet(null)} />}
+    </>
   );
 }
 
 interface SubscriptionListProps {
   readonly subscriptions: readonly Subscription[] | null;
-  readonly onAdd: () => void;
   readonly render: (subscription: Subscription) => ReactNode;
 }
 
-function SubscriptionList({ subscriptions, onAdd, render }: SubscriptionListProps) {
-  if (subscriptions === null) return <p className="text-sm text-muted-foreground">Loading subscriptions…</p>;
-  if (subscriptions.length === 0) {
+function SubscriptionList({ subscriptions, render }: SubscriptionListProps) {
+  if (subscriptions === null) {
     return (
-      <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-4 py-12 text-center">
-        <span className="flex size-10 items-center justify-center rounded-xl bg-primary/15 text-primary">
-          <KeyRound className="size-5" />
-        </span>
-        <p className="text-sm text-muted-foreground">No AI tools yet. Add one to give Relay something to run on.</p>
-        <Button size="sm" onClick={onAdd}>
-          <Plus /> Add subscription
-        </Button>
+      <div aria-label="Loading subscriptions" aria-busy="true">
+        <Grid cols={2}>{[0, 1].map((index) => <Skeleton key={index} className="h-40 w-full" />)}</Grid>
       </div>
     );
   }
-  return <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">{subscriptions.map(render)}</div>;
+  if (subscriptions.length === 0) return <EmptyState size="panel" icon="key-round" description="No AI tools yet. Add one to give Relay something to run on." />;
+  return <Grid cols={2}>{subscriptions.map(render)}</Grid>;
 }

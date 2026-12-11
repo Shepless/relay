@@ -87,12 +87,14 @@ export function SettingRow({ label, description, control }: SettingRowProps) {
 interface CardProps {
   /** dashed: an "add" placeholder with centred content. */
   readonly dashed?: boolean;
+  /** Names the card for assistive tech when its title is not one heading. */
+  readonly 'aria-label'?: string;
   readonly className?: string;
   readonly children: ReactNode;
 }
 
-export function Card({ dashed, className, children }: CardProps) {
-  return <article className={cn('flex min-w-0 shrink-0 flex-col gap-3 rounded-lg p-4', dashed ? 'items-center justify-center border border-dashed border-input text-muted-foreground' : 'border border-border bg-card', className)}>{children}</article>;
+export function Card({ dashed, 'aria-label': ariaLabel, className, children }: CardProps) {
+  return <article aria-label={ariaLabel} className={cn('flex min-w-0 shrink-0 flex-col gap-3 rounded-lg p-4', dashed ? 'items-center justify-center border border-dashed border-input text-muted-foreground' : 'border border-border bg-card', className)}>{children}</article>;
 }
 
 const TILE_SIZE = { sm: 'size-6', md: 'size-7', lg: 'size-10 text-foreground' } as const;
