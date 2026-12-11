@@ -241,14 +241,14 @@ function TokenField({ token, saved, cleared, autoFocus, onChange, onClear }: Tok
             placeholder={kept !== null ? 'Leave blank to keep existing token' : undefined}
             onChange={(event) => onChange(event.target.value)}
           />
-          <IconToggle type="button" size="icon" variant="ghost" className="absolute top-0 right-0" aria-label={shown ? 'Hide token' : 'Show token'} aria-pressed={shown} onClick={() => setShown((now) => !now)}>
+          <IconToggle type="button" size="icon-md" variant="ghost" className="absolute top-0 right-0" aria-label={shown ? 'Hide token' : 'Show token'} aria-pressed={shown} onClick={() => setShown((now) => !now)}>
             {shown ? <EyeOff /> : <Eye />}
           </IconToggle>
         </span>
       </Field>
       {saved !== null && (
         <Row gap={2} wrap className="small text-muted-foreground">
-          {kept !== null ? <span className="min-w-0 flex-1">Saved token <span className="font-mono">{kept}</span></span> : <span className="min-w-0 flex-1">The saved token is cleared when you save.</span>}
+          {kept !== null ? <span className="min-w-0 flex-1">Saved token {kept}</span> : <span className="min-w-0 flex-1">The saved token is cleared when you save.</span>}
           <Button size="sm" variant="ghost" onClick={() => onClear(!cleared)}>{cleared ? 'Keep token' : 'Clear token'}</Button>
         </Row>
       )}

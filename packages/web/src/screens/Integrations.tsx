@@ -179,7 +179,7 @@ function ConnectionCard({ connection, testing, onTest, onEdit, onRemove }: Conne
         <Mark definition={definition} />
         <Column gap={0} className="flex-1">
           <Text variant="label" truncate as="h3">{connection.label}</Text>
-          <Text variant="small" muted truncate>{definition?.name ?? connection.integrationKey} · <span className="font-mono">{registry}</span> · {username}</Text>
+          <Text variant="small" muted truncate>{definition?.name ?? connection.integrationKey} · {registry} · {username}</Text>
         </Column>
         <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
         <ActionMenu
@@ -188,6 +188,7 @@ function ConnectionCard({ connection, testing, onTest, onEdit, onRemove }: Conne
           size="sm"
           items={[
             { id: 'edit', label: 'Edit', icon: 'pen-line', onSelect: () => onEdit(false) },
+            'separator',
             { id: 'remove', label: 'Remove…', icon: 'trash-2', destructive: true, onSelect: onRemove },
           ]}
         />
@@ -216,7 +217,7 @@ function Detail({ connection }: { readonly connection: IntegrationConnection }) 
   }
   return (
     <Text variant="small" muted as="p" className="min-w-0 flex-1">
-      {connection.secretHint !== null ? <>Token <span className="font-mono">{connection.secretHint}</span></> : 'No token'}
+      {connection.secretHint !== null ? `Token ${connection.secretHint}` : 'No token'}
       {' · '}
       {tested === null ? 'not tested yet' : `tested ${tested}`}
     </Text>

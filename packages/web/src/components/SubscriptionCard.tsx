@@ -92,6 +92,7 @@ function menuItems({ version, auth }: Subscription, busy: boolean, onAction: OnA
     { id: 'usage', label: 'Refresh usage', icon: 'refresh-cw', disabled: busy, onSelect: () => onAction({ op: 'refreshUsage' }) },
     ...(newer === null ? [] : [{ id: 'update', label: `Update to ${versionText(newer)}`, icon: 'arrow-up' as const, disabled: busy, onSelect: () => onAction({ op: 'update', targetVersion: newer }) }]),
     ...(undo === null ? [] : [{ id: 'undo', label: `Undo to ${versionText(undo)}`, icon: 'undo-2' as const, disabled: busy, onSelect: () => onAction({ op: 'update', targetVersion: undo }) }]),
+    'separator',
     { id: 'remove', label: 'Remove…', icon: 'trash-2', destructive: true, onSelect: onRemove },
   ];
 }
