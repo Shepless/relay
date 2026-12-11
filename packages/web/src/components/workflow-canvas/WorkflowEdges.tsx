@@ -1,11 +1,11 @@
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath, type Edge, type EdgeProps } from '@xyflow/react';
 import type { StepOutputKind } from '@relay-v3/contract';
-import { Plus } from 'lucide-react';
 import type { CSSProperties, ReactNode } from 'react';
-import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import { cn } from '../../ui/cn';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '../../ui/dropdown-menu';
+import { Badge } from '../relay/Badge';
+import { Icon } from '../relay/Icon';
 import { STEP_OUTPUT } from './step-output';
 import type { layoutWorkflow } from './workflow-model';
 import { useCanvasActions, type PaletteId } from './WorkflowNodes';
@@ -84,7 +84,7 @@ function AddStepMenu({ at, label, large }: { readonly at: number; readonly label
           data-insert-at={at}
           className={cn('rounded-full', large ? 'size-7' : 'size-[18px] bg-background text-muted-foreground hover:text-foreground [&_svg]:size-3')}
         >
-          <Plus />
+          <Icon name="plus" size={large ? 16 : 12} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-56">
@@ -134,14 +134,14 @@ export function SpineEdge({ id, sourceX, sourceY, targetX, targetY, sourcePositi
 function HandoffPill({ data, x, y }: { readonly data: CanvasEdgeData | undefined; readonly x: number; readonly y: number }) {
   const output = data?.handoff;
   if (output === undefined || STEP_OUTPUT[output].short === null) return null;
-  const { short, icon: Icon } = STEP_OUTPUT[output];
+  const { short, icon: OutputIcon } = STEP_OUTPUT[output];
   return (
     <Badge
-      variant="outline" size="xs" shape="pill" data-handoff={output}
-      className="pointer-events-none absolute bg-background text-muted-foreground"
+      variant="outline" data-handoff={output}
+      className="pointer-events-none absolute rounded-full bg-background"
       style={{ transform: `translate(-50%, -100%) translate(${x}px, ${y - 12}px)` }}
     >
-      <Icon className="text-primary" />{short} →
+      <OutputIcon className="size-3 text-primary" />{short} →
     </Badge>
   );
 }
@@ -149,7 +149,7 @@ function HandoffPill({ data, x, y }: { readonly data: CanvasEdgeData | undefined
 function FirstStepHint({ x, y }: { readonly x: number; readonly y: number }) {
   return (
     <span className="pointer-events-none absolute text-xs whitespace-nowrap text-muted-foreground" style={{ transform: `translate(28px, -50%) translate(${x}px, ${y}px)` }}>
-      Click + or drag a step from the left panel
+      Click + to add the first step
     </span>
   );
 }
@@ -176,7 +176,7 @@ export function SubNodeDashedEdge({ id, target, sourceX, sourceY, targetX, targe
               onClick={() => select({ id: `pick:${step}`, kind: 'pick', step })}
               className="size-4 rounded-full bg-background text-muted-foreground hover:text-foreground [&_svg]:size-2.5"
             >
-              <Plus />
+              <Icon name="plus" size={12} />
             </Button>
           </OnEdge>
         </EdgeLabelRenderer>

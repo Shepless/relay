@@ -5,7 +5,8 @@ import { Button } from '../../ui/button';
 import { ButtonGroup } from '../../ui/button-group';
 import { cn } from '../../ui/cn';
 import { isEffort, ModelPickerPanel, STANDARD_EFFORTS, type LeadRoute, type Provider } from '../ModelPicker';
-import { modelBrandOf, ProviderLogo } from '../ProviderLogo';
+import { BrandIcon } from '../relay/BrandIcon';
+import { modelBrandOf, type BrandName } from '../relay/brands';
 
 type Effort = (typeof EFFORTS)[number];
 type Speed = 'standard' | 'fast';
@@ -56,7 +57,7 @@ export function SlotModelPicker({ providers, slot, inStack, onPick }: {
 }
 
 /** What a slot reads as: its model's label and its subscription's, as the subscription advertised them. */
-export function slotLabels(providers: readonly Provider[], slot: Pick<StepSlotConfig, 'runner' | 'model'>): { readonly model: string; readonly provider: string; readonly logo: string } {
+export function slotLabels(providers: readonly Provider[], slot: Pick<StepSlotConfig, 'runner' | 'model'>): { readonly model: string; readonly provider: string; readonly logo: BrandName } {
   const provider = providers.find((each) => each.runner === slot.runner);
   const model = provider?.models.find((each) => each.id === slot.model)?.label ?? slot.model;
   return { model, provider: provider?.label ?? slot.runner, logo: modelBrandOf(`${model} ${slot.model}`, provider?.providerKey ?? slot.runner) };
@@ -248,7 +249,7 @@ function SlotName({ slot, rank, providers }: { readonly slot: StepSlotConfig; re
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2">
       <span className="w-4 shrink-0 text-xs text-muted-foreground tabular-nums">{rank}</span>
-      <ProviderLogo provider={labels.logo} />
+      <BrandIcon name={labels.logo} />
       <span className="flex min-w-0 flex-col leading-tight">
         <span className="truncate text-sm font-medium">{labels.model}</span>
         <span className="truncate text-[11px] text-muted-foreground">{labels.provider}</span>

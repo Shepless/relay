@@ -368,7 +368,7 @@ test('canvas accents use the theme highlight: Trigger bolt and escalation icon a
   mount(<WorkflowCanvas workflow={DEFAULT_WORKFLOW_TEMPLATES.feature} selectedId={null} onSelect={vi.fn()} onRemove={vi.fn()} onToggleStep={vi.fn()} onInsert={vi.fn()} providers={PROVIDERS} />);
   const iconClass = (selector: string) => document.querySelector(selector)?.getAttribute('class') ?? '';
   const bolt = iconClass('.react-flow__node-trigger svg.lucide-zap');
-  const escalation = iconClass('.react-flow__node-escalation svg.lucide-user-round');
+  const escalation = iconClass('.react-flow__node-escalation svg');
   expect([bolt.includes('text-primary'), bolt.includes('fill-primary'), escalation.includes('text-primary')]).toEqual([true, true, true]);
   for (const accent of [bolt, escalation]) expect(accent).not.toContain('warning');
   expect(iconClass('[aria-label="Pick a model for review"]')).toContain('text-warning');

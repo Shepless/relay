@@ -116,7 +116,7 @@ test('each kind draws its custom nodes and edges, never connectable, with the + 
     reset();
     const { calls } = renderCanvas(triggerOnly(template));
     expect(count('.react-flow__node-trigger')).toBe(1);
-    expect(document.body.textContent).toContain('Click + or drag a step from the left panel');
+    expect(document.body.textContent).toContain('Click + to add the first step');
     act(() => button('Add first step').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
     const agent = all('[role="menuitemradio"]').find((item) => item.textContent === 'Agent step') as HTMLElement;
     act(() => agent.click());

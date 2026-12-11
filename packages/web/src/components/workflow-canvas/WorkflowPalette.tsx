@@ -1,27 +1,26 @@
 import { WORKFLOW_KINDS, type WorkflowDefinition } from '@relay-v3/contract';
-import { Bot, ChevronDown, Eye, FlaskConical, GitMerge, GripVertical, Hand, Rocket, ShieldCheck, Wrench, type LucideIcon } from 'lucide-react';
-import type { DragEvent } from 'react';
-import { Badge } from '../../ui/badge';
-import { Button } from '../../ui/button';
+import type { DragEvent, ReactNode } from 'react';
 import { cn } from '../../ui/cn';
-import { KIND_VARIANT, WORK_WASH } from '../../ui/work-type-badge';
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
-} from '../../ui/dropdown-menu';
+import { Icon, type IconName } from '../relay/Icon';
+import { PickRow } from '../relay/Mobile';
+import { IconTile } from '../relay/Panel';
+import { Rail, RailItem, RailLabel, Sheet } from '../relay/Templates';
+import { WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import { STEP_DRAG_TYPE } from './WorkflowCanvas';
 import type { PaletteId } from './WorkflowNodes';
 import { stepPalette } from './workflow-model';
 
 /**
- * The Workflows screen's fixed left panel: the workflow switcher, then the steps this workflow's kind may hold. A card
- * is dragged onto the canvas (the canvas reads where it lands) or clicked to add it where a one-click add lands.
- * From 1024px it sits beside the canvas; below that it slides in over it while `open`.
+ * The Workflows screen's palette: the workflows to switch between, then the steps this workflow's kind may hold. On a
+ * desktop both are one 280px `Rail` beside the canvas; on a phone the same two lists are bottom sheets opened from the
+ * toolbar. A step card is dragged onto the canvas (the canvas reads where it lands) or clicked to add it where a
+ * one-click add lands.
  */
 
 type Kind = WorkflowDefinition['kind'];
 
-/** One workflow in the switcher, with what its dots say. */
-interface SwitcherEntry {
+/** One workflow in the list, with what its dots say. */
+interface ListEntry {
   readonly workflow: WorkflowDefinition;
   readonly custom: boolean;
   /** Where it comes from, when that is worth saying: Custom, or in This Project scope Global, Override or Project only. */
@@ -32,88 +31,70 @@ interface SwitcherEntry {
   readonly needsModel: boolean;
 }
 
-interface WorkflowPaletteProps {
-  readonly entries: readonly SwitcherEntry[];
-  /** The entry shown on the canvas. */
-  readonly current: SwitcherEntry;
-  readonly onSwitch: (slug: string) => void;
-  readonly onAdd: (id: PaletteId) => void;
-  /** This Project scope: the panel's footnote says overrides are this project's alone. */
-  readonly projectScoped: boolean;
-  /** Below 1024px: whether the panel is slid in, and what closes it (a switch, an added step, a drag start or Esc). */
-  readonly open: boolean;
-  readonly onClose: () => void;
-}
-
 const KIND_LABEL: Readonly<Record<Kind, string>> = { delivery: 'Delivery', thinking: 'Thinking', release: 'Release' };
-/** A kind in the same colours as its workflows' `WorkTypeBadge`. */
-export const KindBadge = ({ kind, className }: { readonly kind: Kind; readonly className?: string }) => (
-  <Badge className={cn('border-transparent', WORK_WASH[KIND_VARIANT[kind]], className)}>{KIND_LABEL[kind]}</Badge>
-);
 
-/** What each card shows: its name, the mono type it adds, its icon and its group. */
-const CARDS: Readonly<Record<PaletteId, { readonly title: string; readonly type: string; readonly icon: LucideIcon; readonly group: 'ai' | 'checks' }>> = {
-  agent: { title: 'Agent step', type: 'agent', icon: Bot, group: 'ai' },
-  review: { title: 'Review', type: 'review', icon: Eye, group: 'ai' },
-  repair: { title: 'Repair', type: 'repair', icon: Wrench, group: 'ai' },
-  check: { title: 'Test / Check', type: 'command · project-check', icon: FlaskConical, group: 'checks' },
-  gate: { title: 'Human gate', type: 'gate · owner-gate', icon: Hand, group: 'checks' },
-  merge: { title: 'Merge', type: 'merge · merge-queue', icon: GitMerge, group: 'checks' },
-  release_gate: { title: 'Release gate', type: 'gate · release-gate', icon: ShieldCheck, group: 'checks' },
-  publish: { title: 'Publish', type: 'command · release-publish', icon: Rocket, group: 'checks' },
+/** What each card shows: its name, what it does, its icon and its group. */
+const CARDS: Readonly<Record<PaletteId, { readonly title: string; readonly hint: string; readonly icon: IconName; readonly group: 'ai' | 'checks' }>> = {
+  agent: { title: 'Agent step', hint: 'Runs an agent with a brief', icon: 'bot', group: 'ai' },
+  review: { title: 'Review', hint: 'A second model gives a verdict', icon: 'eye', group: 'ai' },
+  repair: { title: 'Repair', hint: 'Fixes what a check or review found', icon: 'wrench', group: 'ai' },
+  check: { title: 'Test / Check', hint: 'Runs the project check', icon: 'flask-conical', group: 'checks' },
+  gate: { title: 'Human gate', hint: 'Waits for the owner', icon: 'hand', group: 'checks' },
+  merge: { title: 'Merge', hint: 'Merges through the queue', icon: 'git-merge', group: 'checks' },
+  release_gate: { title: 'Release gate', hint: 'Waits for the release approval', icon: 'shield', group: 'checks' },
+  publish: { title: 'Publish', hint: 'Publishes the release', icon: 'rocket', group: 'checks' },
 };
 const GROUPS = [{ id: 'ai', title: 'AI steps' }, { id: 'checks', title: 'Checks & control' }] as const;
 
-const Dots = ({ entry }: { readonly entry: SwitcherEntry }) => (
+const Dots = ({ entry }: { readonly entry: ListEntry }) => (
   <>
     {entry.unsaved && <span role="img" aria-label="Unsaved changes" className="size-1.5 shrink-0 rounded-full bg-primary" />}
     {entry.needsModel && <span role="img" aria-label="A step needs a model" className="size-1.5 shrink-0 rounded-full bg-warning" />}
   </>
 );
 
-/** One 36px button naming the workflow shown; it opens every workflow grouped by kind, built-ins first. */
-function WorkflowSwitcher({ entries, current, onSwitch }: Pick<WorkflowPaletteProps, 'entries' | 'current' | 'onSwitch'>) {
-  const groups = WORKFLOW_KINDS
+/** Every workflow grouped by kind, built-ins first within a group. */
+function groupedByKind(entries: readonly ListEntry[]) {
+  return WORKFLOW_KINDS
     .map((kind) => ({ kind, ofKind: entries.filter((entry) => entry.workflow.kind === kind).sort((a, b) => Number(a.custom) - Number(b.custom)) }))
     .filter((group) => group.ofKind.length > 0);
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline" aria-label={`Workflow: ${current.workflow.title}`} className="h-9 w-full cursor-pointer justify-start gap-2 px-2">
-          <span className="min-w-0 flex-1 truncate text-left">{current.workflow.title}</span>
-          <Dots entry={current} />
-          <KindBadge kind={current.workflow.kind} />
-          <ChevronDown className="text-muted-foreground" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-64">
-        <DropdownMenuRadioGroup value={current.workflow.slug} onValueChange={onSwitch}>
-          {groups.map(({ kind, ofKind }, index) => (
-            <div key={kind} role="group" aria-label={KIND_LABEL[kind]}>
-              {index > 0 && <DropdownMenuSeparator />}
-              <DropdownMenuLabel className="text-xs text-muted-foreground">{KIND_LABEL[kind]}</DropdownMenuLabel>
-              {ofKind.map((entry) => (
-                <DropdownMenuRadioItem key={entry.workflow.slug} value={entry.workflow.slug} className="cursor-pointer">
-                  <span className="min-w-0 flex-1 truncate">{entry.workflow.title}</span>
-                  {entry.tag !== null && <span className="text-[11px] text-muted-foreground">{entry.tag}</span>}
-                  <Dots entry={entry} />
-                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{entry.workflow.steps.length}</span>
-                </DropdownMenuRadioItem>
-              ))}
-            </div>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
+}
+
+interface WorkflowListProps {
+  readonly entries: readonly ListEntry[];
+  /** The entry shown on the canvas. */
+  readonly current: ListEntry;
+  readonly onSwitch: (slug: string) => void;
+}
+
+/** The workflows, grouped by kind, as the rail's rows. */
+function RailWorkflows({ entries, current, onSwitch }: WorkflowListProps) {
+  return groupedByKind(entries).map(({ kind, ofKind }) => (
+    <div key={kind} role="group" aria-label={KIND_LABEL[kind]} className="flex flex-col gap-0.5">
+      <RailLabel>{KIND_LABEL[kind]}</RailLabel>
+      {ofKind.map((entry) => (
+        <RailItem key={entry.workflow.slug} selected={entry.workflow.slug === current.workflow.slug} onClick={() => onSwitch(entry.workflow.slug)}>
+          <span className="min-w-0 flex-1 [&>[data-work-type]]:text-sm [&>[data-work-type]]:text-foreground">
+            <WorkTypeLabel type={workTypeFromSlug(entry.workflow.slug)} label={entry.workflow.title} />
+          </span>
+          {entry.tag !== null && <span className="caption text-muted-foreground">{entry.tag}</span>}
+          <Dots entry={entry} />
+        </RailItem>
+      ))}
+    </div>
+  ));
+}
+
+interface StepCardProps {
+  readonly id: PaletteId;
+  readonly disabledReason: string | null;
+  readonly onAdd: (id: PaletteId) => void;
+  readonly onDragStart: () => void;
 }
 
 /** One step card: dragged onto the canvas, or clicked (Enter, Space) to add it; dimmed with its reason when it can't be added. */
-function StepCard({ id, disabledReason, onAdd, onDragStart }: {
-  readonly id: PaletteId; readonly disabledReason: string | null; readonly onAdd: (id: PaletteId) => void; readonly onDragStart: () => void;
-}) {
+function StepCard({ id, disabledReason, onAdd, onDragStart }: StepCardProps) {
   const card = CARDS[id];
-  const Icon = card.icon;
   const disabled = disabledReason !== null;
   const drag = (event: DragEvent) => {
     event.dataTransfer.setData(STEP_DRAG_TYPE, id);
@@ -129,44 +110,106 @@ function StepCard({ id, disabledReason, onAdd, onDragStart }: {
       onDragStart={drag}
       onClick={() => onAdd(id)}
       className={cn(
-        'flex w-full items-center gap-2 rounded-md border bg-card p-1.5 text-left outline-none hover:border-muted-foreground focus-visible:border-primary',
+        'flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-lg border border-border bg-card px-2 py-1.5 text-left outline-none hover:border-input focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary',
         disabled ? 'cursor-not-allowed opacity-50' : 'cursor-grab',
       )}
     >
-      <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-muted text-muted-foreground"><Icon className="size-4" /></span>
-      <span className="flex min-w-0 flex-1 flex-col leading-tight">
-        <span className="truncate text-xs font-medium">{card.title}</span>
-        <span className="truncate font-mono text-[10px] text-muted-foreground">{disabledReason ?? card.type}</span>
+      <IconTile icon={card.icon} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="label truncate">{card.title}</span>
+        <span className="caption truncate text-muted-foreground">{disabledReason ?? card.hint}</span>
       </span>
-      {!disabled && <GripVertical className="size-3.5 shrink-0 text-muted-foreground" />}
     </button>
   );
 }
 
-export function WorkflowPalette({ entries, current, onSwitch, onAdd, projectScoped, open, onClose }: WorkflowPaletteProps) {
-  const cards = stepPalette(current.workflow);
+interface StepCardsProps {
+  readonly workflow: WorkflowDefinition;
+  readonly onAdd: (id: PaletteId) => void;
+  readonly onDragStart: () => void;
+  /** Renders a group's heading: the rail's overline, or the sheet's. */
+  readonly heading: (title: string) => ReactNode;
+}
+
+/** The steps this workflow's kind may hold, in the two groups. */
+function StepCards({ workflow, onAdd, onDragStart, heading }: StepCardsProps) {
+  const cards = stepPalette(workflow);
+  return GROUPS.map((group) => (
+    <section key={group.id} aria-label={group.title} className="flex flex-col gap-1.5">
+      {heading(group.title)}
+      {cards.filter((card) => CARDS[card.id].group === group.id).map((card) => (
+        <StepCard key={card.id} id={card.id} disabledReason={card.disabledReason} onAdd={onAdd} onDragStart={onDragStart} />
+      ))}
+    </section>
+  ));
+}
+
+const footnote = (projectScoped: boolean): string => (projectScoped ? 'This project only: saving overrides the global workflow.' : 'Host-wide: every project runs these.');
+
+interface WorkflowRailProps extends WorkflowListProps {
+  readonly onAdd: (id: PaletteId) => void;
+  /** This Project scope: the footnote says overrides are this project's alone. */
+  readonly projectScoped: boolean;
+}
+
+/** The desktop's palette: the workflows, then the step cards, in one rail. */
+export function WorkflowRail({ entries, current, onSwitch, onAdd, projectScoped }: WorkflowRailProps) {
   return (
-    <aside
-      aria-label="Workflow editor panel"
-      onKeyDown={(event) => event.key === 'Escape' && onClose()}
-      className={cn(
-        'fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col gap-4 overflow-y-auto border-r bg-background p-3 transition-[transform,visibility] duration-200 motion-reduce:transition-none',
-        'lg:visible lg:static lg:z-auto lg:translate-x-0',
-        // closed below 1024px it is off-screen: hidden too, so its buttons leave the Tab order once it has slid out
-        open ? 'translate-x-0' : 'invisible -translate-x-full',
-      )}
-    >
-      <WorkflowSwitcher entries={entries} current={current} onSwitch={(slug) => (onSwitch(slug), onClose())} />
-      {GROUPS.map((group) => {
-        const own = cards.filter((card) => CARDS[card.id].group === group.id);
-        return (
-          <section key={group.id} aria-label={group.title} className="flex flex-col gap-1.5">
-            <h3 className="text-[11px] font-medium text-muted-foreground">{group.title}</h3>
-            {own.map((card) => <StepCard key={card.id} id={card.id} disabledReason={card.disabledReason} onAdd={(id) => (onAdd(id), onClose())} onDragStart={onClose} />)}
-          </section>
-        );
-      })}
-      <p className="mt-auto text-[11px] text-muted-foreground">{projectScoped ? 'This project only: saving overrides the global workflow.' : 'Host-wide: every project runs these.'}</p>
-    </aside>
+    <Rail label="Workflows" count={entries.length}>
+      <RailWorkflows entries={entries} current={current} onSwitch={onSwitch} />
+      <div className="mt-3 flex flex-col gap-1 border-t border-border pt-1">
+        <StepCards workflow={current.workflow} onAdd={onAdd} onDragStart={() => undefined} heading={(title) => <RailLabel>{title}</RailLabel>} />
+      </div>
+      <p className="caption mt-auto px-2 pt-3 text-muted-foreground">{footnote(projectScoped)}</p>
+    </Rail>
+  );
+}
+
+interface PickerSheetProps extends WorkflowListProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}
+
+/** The phone's list of workflows: a bottom sheet of touch rows grouped by kind. */
+export function WorkflowPickerSheet({ entries, current, onSwitch, open, onOpenChange }: PickerSheetProps) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange} kind="picker" side="bottom" title="Workflows">
+      {groupedByKind(entries).map(({ kind, ofKind }) => (
+        <div key={kind} role="group" aria-label={KIND_LABEL[kind]} className="flex flex-col">
+          <div className="px-2"><RailLabel>{KIND_LABEL[kind]}</RailLabel></div>
+          {ofKind.map((entry) => (
+            <PickRow
+              key={entry.workflow.slug}
+              selected={entry.workflow.slug === current.workflow.slug}
+              leading={<Icon name="workflow" size={18} className="text-muted-foreground" />}
+              trailing={<><Dots entry={entry} />{entry.tag !== null && <span className="caption text-muted-foreground">{entry.tag}</span>}</>}
+              onClick={() => (onSwitch(entry.workflow.slug), onOpenChange(false))}
+            >
+              {entry.workflow.title}
+            </PickRow>
+          ))}
+        </div>
+      ))}
+    </Sheet>
+  );
+}
+
+interface AddStepSheetProps {
+  readonly workflow: WorkflowDefinition;
+  readonly onAdd: (id: PaletteId) => void;
+  readonly projectScoped: boolean;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}
+
+/** The phone's step cards: tapping one adds it where a one-click add lands and closes the sheet. */
+export function AddStepSheet({ workflow, onAdd, projectScoped, open, onOpenChange }: AddStepSheetProps) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange} kind="picker" side="bottom" title="Add a step">
+      <div className="flex flex-col gap-3 px-4 pb-4">
+        <StepCards workflow={workflow} onAdd={(id) => (onAdd(id), onOpenChange(false))} onDragStart={() => undefined} heading={(title) => <RailLabel>{title}</RailLabel>} />
+        <p className="caption text-muted-foreground">{footnote(projectScoped)}</p>
+      </div>
+    </Sheet>
   );
 }

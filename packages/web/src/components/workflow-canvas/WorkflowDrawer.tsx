@@ -1,17 +1,17 @@
 import {
   allowedStepOutputs, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, type StepOutputKind, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep,
 } from '@relay-v3/contract';
-import { ChevronDown, ScrollText, Trash2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import { Button } from '../../ui/button';
 import { cn } from '../../ui/cn';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/collapsible';
 import { Input } from '../../ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../../ui/sheet';
 import { Switch } from '../../ui/switch';
 import { Textarea } from '../../ui/textarea';
 import type { Provider } from '../ModelPicker';
+import { Button } from '../relay/Button';
+import { Icon } from '../relay/Icon';
+import { Sheet } from '../relay/Templates';
 import { STEP_OUTPUT } from './step-output';
 import { reorderStepModels } from './workflow-model';
 import { SlotModelPicker, slotLabels, SlotTuning, SortableModelList } from './SortableModelList';
@@ -73,21 +73,15 @@ export function WorkflowDrawer({ workflow, entity, providers, onChange, onRemove
   const step = entity === null || entity.kind === 'trigger' ? undefined : workflow.steps.find((each) => each.step_name === entity.step);
   const open = entity !== null && (entity.kind === 'trigger' || (step !== undefined && (entity.kind !== 'model' || step.models[entity.slot] !== undefined)));
   return (
-    <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
+    <Sheet open={open} onOpenChange={(next) => !next && onClose()} kind="form" title={open ? titleOf(workflow, entity, providers) : ''}>
       {open && (
-        <SheetContent className="gap-0 overflow-y-auto md:w-full md:max-w-sm">
-          <SheetHeader className="border-b pr-10">
-            <SheetTitle className="truncate">{titleOf(workflow, entity, providers)}</SheetTitle>
-            <SheetDescription className="sr-only">Edit this item of the workflow.</SheetDescription>
-          </SheetHeader>
-          <div className="flex flex-col gap-4 p-4">
-            {entity.kind === 'trigger' ? (
-              <p className="text-sm text-muted-foreground">{TRIGGER[workflow.kind].summary}</p>
-            ) : (
-              step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} onChange={onChange} onRemove={onRemove} />
-            )}
-          </div>
-        </SheetContent>
+        <div className="flex flex-col gap-4 p-4">
+          {entity.kind === 'trigger' ? (
+            <p className="text-sm text-muted-foreground">{TRIGGER[workflow.kind].summary}</p>
+          ) : (
+            step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} onChange={onChange} onRemove={onRemove} />
+          )}
+        </div>
       )}
     </Sheet>
   );
@@ -159,7 +153,7 @@ function FoldTrigger({ title, icon, summary }: { readonly title: string; readonl
       {icon}
       <span>{title}</span>
       <span className="ml-auto truncate font-normal group-data-[state=open]/fold:invisible">{summary}</span>
-      <ChevronDown className="size-3.5 shrink-0 transition-transform group-data-[state=open]/fold:rotate-180" />
+      <Icon name="chevron-down" size={14} className="transition-transform group-data-[state=open]/fold:rotate-180" />
     </CollapsibleTrigger>
   );
 }
@@ -228,7 +222,7 @@ function BriefField({ brief, onChange }: { readonly brief: string | undefined; r
   };
   return (
     <Collapsible defaultOpen={over} className="group/brief flex flex-col gap-2">
-      <FoldTrigger title="Step brief" icon={<ScrollText className="size-3.5" />} summary={brief === undefined ? 'none' : `${count(brief.length)} chars`} />
+      <FoldTrigger title="Step brief" icon={<Icon name="scroll-text" size={14} />} summary={brief === undefined ? 'none' : `${count(brief.length)} chars`} />
       {brief !== undefined && <p data-slot="brief-peek" className="line-clamp-2 text-xs text-muted-foreground italic group-data-[state=open]/brief:hidden">{brief}</p>}
       <CollapsibleContent className="flex flex-col gap-1.5">
         <Textarea
@@ -331,7 +325,5 @@ function EnabledRow({ enabled, onChange }: { readonly enabled: boolean; readonly
 }
 
 const RemoveButton = ({ label, onClick }: { readonly label: string; readonly onClick: () => void }) => (
-  <Button type="button" variant="outline" size="sm" className="w-fit text-destructive hover:text-destructive" onClick={onClick}>
-    <Trash2 /> {label}
-  </Button>
+  <Button variant="danger" icon="trash-2" className="w-fit" onClick={onClick}>{label}</Button>
 );

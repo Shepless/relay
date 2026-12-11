@@ -3,10 +3,10 @@ import {
   Background, BackgroundVariant, Panel, ReactFlow, useReactFlow, useViewport, type Edge, type EdgeTypes, type Node, type NodeTypes, type OnNodesChange,
 } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
-import { LayoutGrid, Maximize, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type DragEvent } from 'react';
-import { Button } from '../../ui/button';
 import type { Provider } from '../ModelPicker';
+import { IconButton } from '../relay/Button';
+import type { IconName } from '../relay/Icon';
 import { shownOutput } from './step-output';
 import { layoutWorkflow, stepPalette } from './workflow-model';
 import { EdgeMarkers, RepairLoopEdge, SpineEdge, SubNodeDashedEdge, type CanvasEdgeData } from './WorkflowEdges';
@@ -58,6 +58,7 @@ const nodeType = (node: LayoutNode, step: WorkflowStep | undefined): CanvasNodeT
 /** What the nodes of one workflow look up: its steps by name with their index, and which may be switched from the canvas. */
 interface StepIndex {
   readonly kind: WorkflowDefinition['kind'];
+  readonly slug: string;
   readonly steps: ReadonlyMap<string, { readonly step: WorkflowStep; readonly index: number }>;
   /** Optional: disabled now, or shipped disabled by the built-in of the same slug. */
   readonly optional: ReadonlySet<string>;
@@ -66,7 +67,7 @@ interface StepIndex {
 function stepIndex(workflow: WorkflowDefinition): StepIndex {
   const builtIn = (DEFAULT_WORKFLOW_TEMPLATES as Readonly<Record<string, WorkflowDefinition | undefined>>)[workflow.slug];
   const optional = [...workflow.steps, ...(builtIn?.steps ?? [])].filter((step) => !step.enabled).map((step) => step.step_name);
-  return { kind: workflow.kind, steps: new Map(workflow.steps.map((step, index) => [step.step_name, { step, index }])), optional: new Set(optional) };
+  return { kind: workflow.kind, slug: workflow.slug, steps: new Map(workflow.steps.map((step, index) => [step.step_name, { step, index }])), optional: new Set(optional) };
 }
 
 /**
@@ -86,6 +87,7 @@ function toFlowNode(node: LayoutNode, index: StepIndex): CanvasNode {
   const data: CanvasNodeData = {
     entity: { id: node.id, kind: node.kind, step: node.step, slot: node.slot },
     workflowKind: index.kind,
+    workflowSlug: index.slug,
     step: own?.step,
     label: node.label,
     dashed: node.dashed === true || (!isStep && own?.step.enabled === false),
@@ -148,20 +150,14 @@ function dropIndex(target: EventTarget, workflow: WorkflowDefinition): number | 
   return workflow.steps.length === 0 ? 0 : undefined;
 }
 
-const CONTROL = 'size-8 bg-card';
-
 /** Fit after the next paint: by then React Flow holds the nodes just committed (a new workflow, or a Tidy). */
 const fitSoon = (fitView: () => unknown): number => requestAnimationFrame(() => void fitView());
 
-function ControlButton({ label, icon: Icon, onClick }: { readonly label: string; readonly icon: LucideIcon; readonly onClick: () => void }) {
-  return (
-    <Button type="button" variant="outline" size="icon" aria-label={label} title={label} onClick={onClick} className={CONTROL}>
-      <Icon />
-    </Button>
-  );
+function ControlButton({ label, icon, onClick }: { readonly label: string; readonly icon: IconName; readonly onClick: () => void }) {
+  return <IconButton icon={icon} label={label} variant="outline" className="bg-card" onClick={onClick} />;
 }
 
-/** Bottom-left: Fit, Zoom in, Zoom out, Tidy and the zoom level. Fits again whenever another workflow is shown. */
+/** Bottom-left, stacked: Zoom in, Zoom out, Fit, Tidy and the zoom level. Fits again whenever another workflow is shown. */
 function CanvasControls({ slug, onTidy }: { readonly slug: string; readonly onTidy: () => void }) {
   const { fitView, zoomIn, zoomOut } = useReactFlow();
   const { zoom } = useViewport();
@@ -170,12 +166,12 @@ function CanvasControls({ slug, onTidy }: { readonly slug: string; readonly onTi
     return () => cancelAnimationFrame(frame);
   }, [slug, fitView]);
   return (
-    <Panel position="bottom-left" className="flex items-center gap-1">
-      <ControlButton label="Fit" icon={Maximize} onClick={() => void fitView()} />
-      <ControlButton label="Zoom in" icon={ZoomIn} onClick={() => void zoomIn()} />
-      <ControlButton label="Zoom out" icon={ZoomOut} onClick={() => void zoomOut()} />
-      <ControlButton label="Tidy" icon={LayoutGrid} onClick={() => (onTidy(), fitSoon(fitView))} />
-      <span className="ml-1 w-10 font-mono text-xs text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
+    <Panel position="bottom-left" className="flex flex-col items-start gap-1">
+      <ControlButton label="Zoom in" icon="plus" onClick={() => void zoomIn()} />
+      <ControlButton label="Zoom out" icon="minus" onClick={() => void zoomOut()} />
+      <ControlButton label="Fit" icon="scan" onClick={() => void fitView()} />
+      <ControlButton label="Tidy" icon="layers" onClick={() => (onTidy(), fitSoon(fitView))} />
+      <span className="caption w-8 text-center font-mono text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
     </Panel>
   );
 }

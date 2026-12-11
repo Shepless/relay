@@ -24,7 +24,7 @@ const ICON: Readonly<Record<WorkTone, LucideIcon>> = {
 };
 
 /** A workflow kind's tone: what a custom workflow of that kind, and a built-in thinking one, is coloured as. */
-export const KIND_VARIANT: Readonly<Record<Kind, WorkTone>> = { delivery: 'feature', thinking: 'spike', release: 'release' };
+const KIND_VARIANT: Readonly<Record<Kind, WorkTone>> = { delivery: 'feature', thinking: 'spike', release: 'release' };
 
 const BUILT_IN: ReadonlyMap<string, { readonly word: string; readonly tone: WorkTone }> = new Map([
   ['feature', { word: 'Feature', tone: 'feature' }],

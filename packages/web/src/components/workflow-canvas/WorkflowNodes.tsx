@@ -1,16 +1,16 @@
 import type { WorkflowDefinition, WorkflowStep } from '@relay-v3/contract';
 import { Handle, Position, type Node, type NodeHandle, type NodeProps } from '@xyflow/react';
-import {
-  Bot, Eye, FlaskConical, GitMerge, Hand, Lightbulb, Package, Plus, Rocket, ScrollText, ShieldCheck, Terminal, Trash2, UserRound, Wrench, Zap, type LucideIcon,
-} from 'lucide-react';
 import { createContext, useContext, type ReactNode } from 'react';
-import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import { cn } from '../../ui/cn';
-import { Switch } from '../../ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../ui/tooltip';
 import type { Provider } from '../ModelPicker';
-import { ProviderLogo } from '../ProviderLogo';
+import { Badge } from '../relay/Badge';
+import { BrandIcon } from '../relay/BrandIcon';
+import { Icon, type IconName } from '../relay/Icon';
+import { Switch } from '../relay/Form';
+import { IconTile } from '../relay/Panel';
+import { WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import { slotLabels } from './SortableModelList';
 import { shownOutput, STEP_OUTPUT } from './step-output';
 import type { layoutWorkflow, stepPalette } from './workflow-model';
@@ -55,6 +55,8 @@ export function useCanvasActions(): CanvasActions {
 export interface CanvasNodeData extends Record<string, unknown> {
   readonly entity: CanvasEntity;
   readonly workflowKind: WorkflowDefinition['kind'];
+  /** The workflow's slug, which names its work type on the Trigger. */
+  readonly workflowSlug: string;
   readonly step?: WorkflowStep | undefined;
   readonly label?: string | undefined;
   readonly dashed: boolean;
@@ -135,7 +137,7 @@ function NodeHandles({ type }: { readonly type: CanvasNodeType }) {
 // ── Shared pieces ───────────────────────────────────────────────────────────────────────────────────────────────
 
 /** The box every node draws: a fixed 1.5px border, so selecting it adds only colour and a ring and nothing moves. */
-const BOX = 'flex size-full items-center border-[1.5px] border-muted-foreground/45 bg-card text-foreground outline-none hover:border-muted-foreground focus-visible:border-primary';
+const BOX = 'flex size-full items-center border-[1.5px] border-input bg-card text-foreground outline-none hover:border-muted-foreground focus-visible:border-primary';
 const SELECTED = 'border-primary ring-[3px] ring-primary/22 hover:border-primary';
 const DASHED = 'border-dashed opacity-60';
 
@@ -165,7 +167,7 @@ function DeleteButton({ entity, label, hint }: { readonly entity: CanvasEntity; 
           onClick={() => remove(entity)}
           className="nodrag absolute -top-2.5 -right-2.5 z-10 size-[22px] rounded-full bg-popover text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
         >
-          <Trash2 className="size-3" />
+          <Icon name="trash-2" size={12} />
         </Button>
       </TooltipTrigger>
       <TooltipContent>{hint}</TooltipContent>
@@ -177,21 +179,18 @@ function DeleteButton({ entity, label, hint }: { readonly entity: CanvasEntity; 
 function StepSwitch({ step, title }: { readonly step: WorkflowStep; readonly title: string }) {
   const { toggle } = useCanvasActions();
   return (
-    <Switch
-      checked={step.enabled}
-      aria-label={`Enable ${title}`}
-      onCheckedChange={(enabled) => toggle(step.step_name, enabled)}
-      className="nodrag absolute -top-2 -left-3 z-10"
-    />
+    <span className="nodrag absolute -top-2 -left-3 z-10">
+      <Switch checked={step.enabled} aria-label={`Enable ${title}`} onCheckedChange={(enabled) => toggle(step.step_name, enabled)} />
+    </span>
   );
 }
 
 /** Text below a node: its title and a caption. */
-function Under({ title, caption, mono = false }: { readonly title: string; readonly caption: string; readonly mono?: boolean }) {
+function Under({ title, caption, mono = false }: { readonly title: string; readonly caption: ReactNode; readonly mono?: boolean }) {
   return (
     <span className="pointer-events-none absolute top-full left-1/2 mt-1.5 flex w-28 -translate-x-1/2 flex-col items-center text-center leading-tight">
       <b className="w-full truncate text-xs font-semibold text-foreground">{title}</b>
-      <small className={cn('w-full truncate text-[11px] text-muted-foreground', mono && 'font-mono')}>{caption}</small>
+      <small className={cn('flex w-full justify-center truncate text-[11px] text-muted-foreground', mono && 'font-mono')}>{caption}</small>
     </span>
   );
 }
@@ -200,33 +199,33 @@ const insertProps = (data: CanvasNodeData) => (data.insertAfter === undefined ? 
 
 // ── Nodes ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const TRIGGER: Readonly<Record<WorkflowDefinition['kind'], { readonly label: string; readonly icon: LucideIcon }>> = {
-  delivery: { label: 'Slice ready', icon: Package },
-  thinking: { label: 'Task requested', icon: Lightbulb },
-  release: { label: 'Release prepared', icon: Rocket },
+const TRIGGER: Readonly<Record<WorkflowDefinition['kind'], { readonly label: string; readonly icon: IconName }>> = {
+  delivery: { label: 'Slice ready', icon: 'package' },
+  thinking: { label: 'Task requested', icon: 'lightbulb' },
+  release: { label: 'Release prepared', icon: 'rocket' },
 };
 
-/** The D-shaped start of every workflow: never deleted, never optional. */
+/** The start of every workflow: never deleted, never optional. It names the workflow's own work type under the event. */
 export function TriggerNode({ data, selected }: CanvasNodeProps) {
-  const { label, icon: Icon } = TRIGGER[data.workflowKind];
+  const { label, icon } = TRIGGER[data.workflowKind];
   return (
     <div className="group relative size-full" {...insertProps(data)}>
-      <SelectBox data={data} selected={selected} label={`Trigger: ${label}`} className="justify-center rounded-[40px_10px_10px_40px]">
-        <Icon className="size-6 text-muted-foreground" />
+      <SelectBox data={data} selected={selected} label={`Trigger: ${label}`} className="justify-center rounded-lg">
+        <Icon name={icon} size={20} className="text-muted-foreground" />
       </SelectBox>
-      <Zap aria-hidden="true" className="pointer-events-none absolute -top-1.5 -left-1.5 size-4 fill-primary text-primary" />
-      <Under title={label} caption={`${data.workflowKind} trigger`} />
+      <Icon name="zap" size={14} className="pointer-events-none absolute -top-1.5 -left-1.5 fill-primary text-primary" />
+      <Under title={label} caption={<WorkTypeLabel type={workTypeFromSlug(data.workflowSlug)} />} />
       <NodeHandles type="trigger" />
     </div>
   );
 }
 
-const STEP_ICON: Readonly<Record<WorkflowStep['step_type'], LucideIcon>> = { agent: Bot, review: Eye, repair: Wrench, command: Terminal, gate: Hand, merge: GitMerge };
+const STEP_ICON: Readonly<Record<WorkflowStep['step_type'], IconName>> = { agent: 'bot', review: 'eye', repair: 'wrench', command: 'terminal', gate: 'hand', merge: 'git-merge' };
 
 /** An adapter's own icon where it has one (a check, the release gate, publishing), else its step type's. */
-const ADAPTER_ICON: Readonly<Record<string, LucideIcon>> = { 'project-check': FlaskConical, 'release-gate': ShieldCheck, 'release-publish': Rocket };
+const ADAPTER_ICON: Readonly<Record<string, IconName>> = { 'project-check': 'flask-conical', 'release-gate': 'shield', 'release-publish': 'rocket' };
 
-const stepIcon = (step: WorkflowStep): LucideIcon => ADAPTER_ICON[step.adapter ?? ''] ?? STEP_ICON[step.step_type];
+const stepIcon = (step: WorkflowStep): IconName => ADAPTER_ICON[step.adapter ?? ''] ?? STEP_ICON[step.step_type];
 const minutes = (ms: number): string => `${Math.round(ms / 60_000)}m`;
 
 /** The meta pills on an AI step's card: retries, time limit, a brief cue, and "no model" while an active step has none. */
@@ -235,7 +234,7 @@ function StepMeta({ step }: { readonly step: WorkflowStep }) {
     <span className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
       <span>{step.max_retries} {step.max_retries === 1 ? 'retry' : 'retries'}</span>
       <span>{minutes(step.timeout_ms)}</span>
-      {step.brief !== undefined && <ScrollText aria-label="Has a step brief" className="size-3" />}
+      {step.brief !== undefined && <span role="img" aria-label="Has a step brief"><Icon name="scroll-text" size={12} /></span>}
       {step.enabled && step.models.length === 0 && <span className="text-warning">no model</span>}
     </span>
   );
@@ -245,10 +244,10 @@ function StepMeta({ step }: { readonly step: WorkflowStep }) {
 function OutputBadge({ step }: { readonly step: WorkflowStep }) {
   const output = shownOutput(step);
   if (output === undefined || STEP_OUTPUT[output].short === null) return null;
-  const { short, icon: Icon } = STEP_OUTPUT[output];
+  const { short, icon: OutputIcon } = STEP_OUTPUT[output];
   return (
-    <Badge variant="outline" size="xs" shape="pill" data-output={output} className="text-muted-foreground">
-      <Icon className="text-primary" />{short}
+    <Badge variant="outline" data-output={output} className="rounded-full">
+      <OutputIcon className="size-3 text-primary" />{short}
     </Badge>
   );
 }
@@ -263,11 +262,11 @@ const stepOf = (data: CanvasNodeData): WorkflowStep => {
 export function AgentStepNode({ data, selected }: CanvasNodeProps) {
   const step = stepOf(data);
   const title = data.label ?? step.step_name;
-  const Icon = stepIcon(step);
+  const glyph = stepIcon(step);
   return (
     <div className="group relative size-full" {...insertProps(data)}>
-      <SelectBox data={data} selected={selected} label={`Step ${title}`} className="gap-2.5 rounded-(--radius) px-3 text-left">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary"><Icon className="size-4 text-muted-foreground" /></span>
+      <SelectBox data={data} selected={selected} label={`Step ${title}`} className="gap-2.5 rounded-lg px-3 text-left">
+        <IconTile icon={glyph} />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-1.5">
             <b className="truncate text-sm font-semibold">{title}</b>
@@ -289,11 +288,11 @@ export function AgentStepNode({ data, selected }: CanvasNodeProps) {
 export function AdapterStepNode({ data, selected }: CanvasNodeProps) {
   const step = stepOf(data);
   const title = data.label ?? step.step_name;
-  const Icon = stepIcon(step);
+  const glyph = stepIcon(step);
   return (
     <div className="group relative size-full" {...insertProps(data)}>
-      <SelectBox data={data} selected={selected} label={`Step ${title}`} className="justify-center rounded-[18px]">
-        <Icon className="size-6 text-muted-foreground" />
+      <SelectBox data={data} selected={selected} label={`Step ${title}`} className="justify-center rounded-lg">
+        <Icon name={glyph} size={20} className="text-muted-foreground" />
       </SelectBox>
       {data.optional && <StepSwitch step={step} title={title} />}
       <DeleteButton entity={data.entity} label={`Delete ${title}`} hint="Delete step" />
@@ -315,10 +314,10 @@ function ModelCircle({ data, selected, step }: { readonly data: CanvasNodeData; 
   return (
     <>
       <SelectBox data={data} selected={selected} label={`Model ${slot + 1}: ${name}`} className={CIRCLE}>
-        <ProviderLogo provider={labels?.logo ?? ''} className="size-[26px]" />
+        <BrandIcon name={labels?.logo ?? 'acp'} size={20} />
       </SelectBox>
       {step.models.length > 1 && (
-        <Badge variant={slot === 0 ? 'default' : 'secondary'} className="pointer-events-none absolute -top-1 -left-1 size-[18px] rounded-full p-0 text-[10px]">{slot + 1}</Badge>
+        <Badge className={cn('pointer-events-none absolute -top-1 -left-1 size-[18px] justify-center rounded-full p-0', slot === 0 && 'bg-primary text-primary-foreground')}>{slot + 1}</Badge>
       )}
       <DeleteButton entity={data.entity} label={`Remove ${name} from ${step.step_name}`} hint="Remove model" />
       <Under title={name} caption={model?.effort ?? 'default'} />
@@ -335,7 +334,7 @@ export function SubNodeCircle({ data, selected }: CanvasNodeProps) {
       {data.entity.kind === 'pick' && (
         <>
           <SelectBox data={data} selected={selected} label={`Pick a model for ${step.step_name}`} className={cn(CIRCLE, 'border-dashed border-warning/70 text-warning hover:border-warning')}>
-            <Plus className="size-5" />
+            <Icon name="plus" size={20} />
           </SelectBox>
           <Under title="Pick model" caption={step.enabled ? 'required' : 'step disabled'} />
         </>
@@ -352,8 +351,8 @@ export function SubNodeCircle({ data, selected }: CanvasNodeProps) {
 export function EscalationPillNode({ data }: CanvasNodeProps) {
   return (
     <div className="relative size-full">
-      <div data-slot="escalation-pill" className="flex size-full items-center justify-center gap-1.5 rounded-full border-[1.5px] border-muted-foreground/45 bg-card px-3 text-xs text-foreground">
-        <UserRound aria-hidden="true" className="size-3.5 text-primary" />
+      <div data-slot="escalation-pill" className="flex size-full items-center justify-center gap-1.5 rounded-full border-[1.5px] border-input bg-card px-3 text-xs text-foreground">
+        <Icon name="hand" size={14} className="text-primary" />
         <span className="truncate"><span className="sr-only">On failure: </span>{data.label}</span>
       </div>
       <NodeHandles type="escalation" />

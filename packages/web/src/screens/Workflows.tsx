@@ -1,24 +1,26 @@
 import { replaceSlotModel, workflowProblems, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
-import { AlertTriangle, PanelLeft, Plus, Replace } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useProviders } from '../components/lead-chat-state';
+import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
+import { EmptyState } from '../components/relay/Panel';
+import { PageHeader } from '../components/relay/Shell';
+import { StatusDot } from '../components/relay/Status';
+import { CanvasPage } from '../components/relay/Templates';
 import { WorkflowCanvas } from '../components/workflow-canvas/WorkflowCanvas';
 import { ConfirmWorkflowDialog, NewWorkflowDialog, ReplaceModelDialog } from '../components/workflow-canvas/WorkflowDialogs';
 import { WorkflowDrawer } from '../components/workflow-canvas/WorkflowDrawer';
+import { CallError, ModelBanner, ProblemBanner, ScopeBanner, type Fix, type Label, type Origin } from '../components/workflow-canvas/WorkflowNotices';
 import type { CanvasEntity } from '../components/workflow-canvas/WorkflowNodes';
-import { KindBadge, WorkflowPalette } from '../components/workflow-canvas/WorkflowPalette';
+import { AddStepSheet, WorkflowPickerSheet, WorkflowRail } from '../components/workflow-canvas/WorkflowPalette';
+import { DesktopToolbar, PhoneToolbar, type Removal, type Scope } from '../components/workflow-canvas/WorkflowToolbar';
 import {
   applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, removeWorkflowStep,
 } from '../components/workflow-canvas/workflow-model';
-import { useLastReady, useTransport, useView } from '../transport/react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
-import { StatusBadge } from '../ui/status-badge';
-import { StatusDot } from '../ui/status-dot';
-import { UndoToast } from '../ui/undo-toast';
+import { useSettingsHeaderTitle } from '../layouts/SettingsShell';
 import { messageOf } from '../transport/error';
+import { useLastReady, useTransport, useView } from '../transport/react';
+import { UndoToast } from '../ui/undo-toast';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 /**
  * Workflows (`#/workflows`): the host's workflows, edited one at a time on a canvas. Every edit is a draft kept per
@@ -28,21 +30,15 @@ import { messageOf } from '../transport/error';
 
 type DrawerEntity = NonNullable<ComponentProps<typeof WorkflowDrawer>['entity']>;
 type Selection = { readonly id: string; readonly entity: DrawerEntity };
-type Notice = ReturnType<typeof formatWorkflowProblems>[number];
-type Fix = Notice['fixes'][number];
 type Policy = WorkflowDefinition['onFailure'];
 type Replacement = Pick<RpcInput<'global.workflows.replaceModel'>, 'from' | 'to'>;
-type Scope = 'global' | 'project';
 /** A workflow as a view lists it: where it is defined, and whether a project's override replaces a global one. */
 type ScopedRow = { readonly workflow: Workflow; readonly scope: Scope; readonly overridden: boolean };
-/** Where an entry comes from in the scope on screen: the host's own, one a project inherits, its override of one, or its own. */
-type Origin = 'global' | 'inherited' | 'override' | 'project';
 /** Every unsaved draft of both scopes, by `${scope}:${slug}`: a slug may be drafted in each at once. */
 type Drafts = Readonly<Record<string, WorkflowDefinition>>;
 type DraftState = readonly [Drafts, Dispatch<SetStateAction<Drafts>>];
 
 const WORKFLOWS = { name: 'workflows' } as const;
-const SCOPE_OPTIONS = [{ value: 'global', label: 'Global' }, { value: 'project', label: 'This Project' }] as const;
 const draftKey = (scope: Scope, slug: string): string => `${scope}:${slug}`;
 const TAGS: Readonly<Record<Origin, string | null>> = { global: null, inherited: 'Global', override: 'Override', project: 'Project only' };
 
@@ -65,9 +61,6 @@ const same = (a: WorkflowDefinition, b: WorkflowDefinition): boolean => equal(de
 const isAiStep = (step: WorkflowStep): boolean => step.step_type === 'agent' || step.step_type === 'review' || step.step_type === 'repair';
 /** Enabled AI steps with no model: they pause for the owner before running, which never blocks a save. */
 const stepsNeedingModel = (workflow: WorkflowDefinition): readonly WorkflowStep[] => workflow.steps.filter((step) => step.enabled && isAiStep(step) && step.models.length === 0);
-
-/** A step's title as the canvas draws it. */
-type Label = (step: string) => string;
 
 /** Every step's title from one layout pass, read once per workflow change rather than once per step. */
 function useStepLabels(workflow: WorkflowDefinition): Label {
@@ -100,7 +93,7 @@ function removal(workflow: WorkflowDefinition, label: Label, entity: { readonly 
 }
 
 /** What an entry's destructive button does: a built-in resets, a custom or project-only workflow is deleted, an override resets from its banner. */
-function actionOf(origin: Origin, custom: boolean): 'reset' | 'delete' | null {
+function actionOf(origin: Origin, custom: boolean): Removal | null {
   if (origin === 'global') return custom ? 'delete' : 'reset';
   return origin === 'project' ? 'delete' : null;
 }
@@ -164,20 +157,16 @@ function useCalls() {
   return { socket, busy, error, run };
 }
 
-const POLICIES: readonly { readonly value: Policy; readonly label: string; readonly deliveryOnly: boolean }[] = [
-  { value: 'repair_then_replan', label: 'Repair → Replan', deliveryOnly: true },
-  { value: 'repair_only', label: 'Repair only', deliveryOnly: true },
-  { value: 'pause_owner', label: 'Pause for owner', deliveryOnly: false },
-];
-
 type Entry = ReturnType<typeof useDrafts>['entries'][number];
 
 export function Workflows({ projectId }: { readonly projectId: string | null }) {
   const [scope, setScope] = useState<Scope>('global');
   const draftState = useState<Drafts>({});
   const providers = useProviders(useTransport());
+  // The phone's section picker, or the plain name: held here so the header stays put while a scope's rows load.
+  const title = useSettingsHeaderTitle('Workflows');
   // Keyed by scope: the other scope's view, chosen workflow and editor never show through while its rows load.
-  return <ScopedWorkflows key={scope} scope={scope} projectId={projectId} onScope={setScope} draftState={draftState} providers={providers} />;
+  return <ScopedWorkflows key={scope} scope={scope} projectId={projectId} onScope={setScope} draftState={draftState} providers={providers} title={title} />;
 }
 
 interface ScopedWorkflowsProps {
@@ -186,9 +175,10 @@ interface ScopedWorkflowsProps {
   readonly projectId: string | null;
   readonly onScope: (scope: Scope) => void;
   readonly draftState: DraftState;
+  readonly title: ReactNode;
 }
 
-function ScopedWorkflows({ scope, projectId, onScope, draftState, providers }: ScopedWorkflowsProps) {
+function ScopedWorkflows({ scope, projectId, onScope, draftState, providers, title }: ScopedWorkflowsProps) {
   const target = scope === 'project' && projectId !== null ? projectId : undefined;
   const view = useView(useMemo(() => (target === undefined ? WORKFLOWS : { name: 'projectWorkflows', projectId: target } as const), [target]));
   const rows = useLastReady(view)?.workflows ?? null;
@@ -205,13 +195,13 @@ function ScopedWorkflows({ scope, projectId, onScope, draftState, providers }: S
     if (slug !== null && rows !== null && chosen === undefined) setSlug(null);
   }, [slug, rows, chosen]);
   const current = chosen ?? drafts.entries[0];
-  if (rows === null) return <p className="p-4 text-sm text-muted-foreground md:p-8">Loading workflows…</p>;
-  if (current === undefined) return <p className="p-4 text-sm text-muted-foreground md:p-8">No workflows yet.</p>;
+  if (rows === null) return <><PageHeader title={title} /><EmptyState icon="workflow" title="Loading workflows…" description="The workflows show here once they have been read." /></>;
+  if (current === undefined) return <><PageHeader title={title} /><EmptyState icon="workflow" title="No workflows yet" description="Create one with New, or ask Lead to." /></>;
   // Keyed by workflow: switching one drops the other's selection, Undo, open dialog and panel with it.
   return (
     <WorkflowEditor
       key={current.workflow.slug} {...drafts} {...calls} current={current} saved={replaceable} providers={providers} onSwitch={setSlug}
-      scope={scope} projectId={target} canScope={projectId !== null} onScope={onScope}
+      scope={scope} projectId={target} canScope={projectId !== null} onScope={onScope} title={title}
     />
   );
 }
@@ -235,17 +225,20 @@ interface WorkflowEditorProps extends Calls {
   readonly drop: (slug: string) => void;
   readonly replaceInDrafts: (replacement: Replacement) => void;
   readonly onSwitch: (slug: string) => void;
+  readonly title: ReactNode;
 }
 
-/** One workflow being edited: its panel, header, notices, canvas, drawer and dialogs. */
+/** One workflow being edited: its header, toolbar, notices, canvas, drawer and dialogs. */
 function WorkflowEditor(props: WorkflowEditorProps) {
-  const { entries, current, saved, scope, projectId, canScope, onScope, providers: { providers, onOpenChange: askProviders }, put, drop, replaceInDrafts, onSwitch, socket, busy, error, run } = props;
+  const { entries, current, saved, scope, projectId, canScope, onScope, providers: { providers, onOpenChange: askProviders }, put, drop, replaceInDrafts, onSwitch, socket, busy, error, run, title } = props;
+  const phone = useMediaQuery(BELOW_MD);
   const [selection, setSelection] = useState<Selection | null>(null);
   /** The last removal, numbered so a newer one restarts its toast's wait. */
   const [undo, setUndo] = useState<{ readonly workflow: WorkflowDefinition; readonly text: string; readonly seq: number } | null>(null);
   const expireUndo = useCallback(() => setUndo(null), []);
   const [dialog, setDialog] = useState<'replace' | 'new' | 'confirm' | null>(null);
-  const [panelOpen, setPanelOpen] = useState(false);
+  /** The phone's two bottom sheets: the workflows to switch to, and the steps to add. */
+  const [sheet, setSheet] = useState<'workflows' | 'steps' | null>(null);
   const workflow = current.workflow;
   const label = useStepLabels(workflow);
 
@@ -272,40 +265,53 @@ function WorkflowEditor(props: WorkflowEditorProps) {
     resetOrRemove(current.action === 'delete' ? 'remove' : 'reset');
   };
   const closeDialog = (open: boolean) => !open && setDialog(null);
+  const add = (id: Parameters<typeof insertWorkflowStep>[1]) => put(insertWorkflowStep(workflow, id));
+  const toolbar = {
+    workflow, scope: canScope ? scope : null, onScope, busy, removal: current.action, onRemoval: () => setDialog('confirm'),
+    onPolicy: (onFailure: Policy) => put({ ...workflow, onFailure }),
+    onReplace: () => (askProviders(true), setDialog('replace')),
+  };
 
   return (
-    <div className="relative flex h-full min-h-0">
-      {panelOpen && <div aria-hidden className="fixed inset-0 z-30 bg-background/60 lg:hidden" onClick={() => setPanelOpen(false)} />}
-      <WorkflowPalette
-        entries={entries} current={current} onSwitch={onSwitch} onAdd={(id) => put(insertWorkflowStep(workflow, id))}
-        projectScoped={scope === 'project'} open={panelOpen} onClose={() => setPanelOpen(false)}
+    <>
+      <EditorHeader
+        title={title} phone={phone} unsaved={current.unsaved} canSave={!busy && current.unsaved && problems.length === 0}
+        onSave={() => change({ op: 'save', ...target, workflow: definitionOf(workflow) })} onNew={() => setDialog('new')}
       />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <EditorHeader
-          current={current} canSave={!busy && current.unsaved && problems.length === 0} busy={busy}
-          scope={canScope ? scope : null} onScope={onScope} onPanel={() => setPanelOpen(true)} onPolicy={(onFailure) => put({ ...workflow, onFailure })}
-          onDialog={(next) => (next === 'replace' && askProviders(true), setDialog(next))}
-          onSave={() => change({ op: 'save', ...target, workflow: definitionOf(workflow) })}
-        />
-        {error !== null && <p role="alert" className="mx-2 mt-2 break-words text-sm text-destructive">{error}</p>}
-        <ScopeBanner origin={current.origin} busy={busy} onReset={() => resetOrRemove('reset')} />
-        <ProblemBanner notices={problems} onFix={fix} />
-        <ModelBanner steps={stepsNeedingModel(workflow)} label={label} onPick={(step) => select(stepSelection(label, step))} />
-        <div className="relative min-h-80 flex-1">
+      <CanvasPage
+        rail={phone ? undefined : <WorkflowRail entries={entries} current={current} onSwitch={onSwitch} onAdd={add} projectScoped={scope === 'project'} />}
+        toolbar={
+          <>
+            {phone ? <PhoneToolbar {...toolbar} onPick={() => setSheet('workflows')} onAddStep={() => setSheet('steps')} /> : <DesktopToolbar {...toolbar} />}
+            <CallError message={error} />
+            <ScopeBanner origin={current.origin} busy={busy} onReset={() => resetOrRemove('reset')} />
+            <ProblemBanner notices={problems} onFix={fix} />
+            <ModelBanner steps={stepsNeedingModel(workflow)} label={label} onPick={(step) => select(stepSelection(label, step))} />
+          </>
+        }
+      >
+        {/* absolute, so the canvas has a definite size whatever the notices above take */}
+        <div className="absolute inset-0">
           <WorkflowCanvas
             workflow={workflow} selectedId={selection === null ? null : selection.id}
             onSelect={(entity) => select(selectionOf(label, entity))} onRemove={remove}
             onToggleStep={(step, enabled) => put({ ...workflow, steps: workflow.steps.map((each) => (each.step_name === step ? { ...each, enabled } : each)) })}
             onInsert={(id, at) => put(insertWorkflowStep(workflow, id, at))} providers={providers}
           />
-          {undo !== null && (
-            <UndoToast
-              key={undo.seq} text={undo.text} onUndo={() => (put(undo.workflow), setUndo(null))} onExpire={expireUndo}
-              className="absolute bottom-14 left-1/2 z-10 max-w-[calc(100%-1.5rem)] -translate-x-1/2 sm:bottom-3"
-            />
-          )}
         </div>
-      </div>
+        {undo !== null && (
+          <UndoToast
+            key={undo.seq} text={undo.text} onUndo={() => (put(undo.workflow), setUndo(null))} onExpire={expireUndo}
+            className="absolute inset-x-3 bottom-3 z-10 mx-auto w-fit"
+          />
+        )}
+      </CanvasPage>
+      {phone && (
+        <PhoneSheets
+          entries={entries} current={current} onSwitch={onSwitch} onAdd={add} projectScoped={scope === 'project'}
+          open={sheet} onOpenChange={(open) => !open && setSheet(null)}
+        />
+      )}
       <WorkflowDrawer
         workflow={workflow} entity={selection === null ? null : selection.entity} providers={providers}
         onChange={put} onRemove={remove} onClose={() => setSelection(null)}
@@ -321,111 +327,52 @@ function WorkflowEditor(props: WorkflowEditorProps) {
       {current.action !== null && (
         <ConfirmWorkflowDialog open={dialog === 'confirm'} onOpenChange={closeDialog} action={current.action} workflowTitle={workflow.title} onConfirm={confirm} />
       )}
-    </div>
+    </>
   );
 }
 
 interface EditorHeaderProps {
-  readonly current: Entry;
-  /** The scope on screen; null when no project is chosen, so there is nothing to switch to. */
-  readonly scope: Scope | null;
-  readonly onScope: (scope: Scope) => void;
+  readonly title: ReactNode;
+  readonly phone: boolean;
+  readonly unsaved: boolean;
   readonly canSave: boolean;
-  readonly busy: boolean;
-  readonly onPanel: () => void;
-  readonly onPolicy: (policy: Policy) => void;
-  readonly onDialog: (dialog: 'replace' | 'new' | 'confirm') => void;
   readonly onSave: () => void;
+  readonly onNew: () => void;
 }
 
-/** The bar over the canvas. From 1024px the panel's switcher names the workflow and its kind, so only below it does the bar. */
-function EditorHeader({ current, scope, onScope, canSave, busy, onPanel, onPolicy, onDialog, onSave }: EditorHeaderProps) {
-  const { workflow } = current;
+/** The top bar's part: the title, the Unsaved meta, and Save and New (New is an icon on a phone). */
+function EditorHeader({ title, phone, unsaved, canSave, onSave, onNew }: EditorHeaderProps) {
   return (
-    <header className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
-      {scope !== null && <ButtonGroup label="Workflow scope" options={SCOPE_OPTIONS} value={scope} onChange={onScope} />}
-      <Button type="button" variant="outline" size="sm" className="max-w-48 lg:hidden" aria-label="Open workflow panel" onClick={onPanel}>
-        <PanelLeft /> <span className="truncate">{workflow.title}</span>
-      </Button>
-      <KindBadge kind={workflow.kind} className="lg:hidden" />
-      {current.tag !== null && <Badge variant="outline">{current.tag}</Badge>}
-      <Badge variant="outline" className="text-muted-foreground">{workflow.usesWorktree ? 'Worktree' : 'Main checkout'}</Badge>
-      <FailurePolicySelect workflow={workflow} onChange={onPolicy} />
-      <span className="flex-1" />
-      <Button type="button" variant="outline" size="sm" onClick={() => onDialog('replace')}><Replace /> Replace model</Button>
-      <Button type="button" variant="outline" size="sm" onClick={() => onDialog('new')}><Plus /> New</Button>
-      {current.action !== null && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onDialog('confirm')}>{current.action === 'delete' ? 'Delete' : 'Reset'}</Button>}
-      <Button type="button" size="sm" disabled={!canSave} onClick={onSave}>Save</Button>
-    </header>
+    <PageHeader
+      title={title}
+      meta={unsaved && <><StatusDot tone="needs_user" /><span className="max-md:sr-only">Unsaved</span></>}
+      actions={
+        <ButtonGroup className="gap-1 md:gap-2">
+          <Button variant="primary" size={phone ? 'touch' : 'md'} disabled={!canSave} onClick={onSave}>Save</Button>
+          {phone ? <IconButton icon="plus" label="New workflow" size="touch" onClick={onNew} /> : <Button icon="plus" onClick={onNew}>New</Button>}
+        </ButtonGroup>
+      }
+    />
   );
 }
 
-/** What happens when a step fails for good; repairing and replanning are Delivery's alone. */
-function FailurePolicySelect({ workflow, onChange }: { readonly workflow: WorkflowDefinition; readonly onChange: (policy: Policy) => void }) {
-  return (
-    <Select value={workflow.onFailure} onValueChange={(value) => onChange(value as Policy)}>
-      <SelectTrigger size="sm" aria-label="On failure" className="h-8 w-auto gap-1 text-xs">
-        <span className="text-muted-foreground">On failure</span> <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {POLICIES.map((policy) => (
-          <SelectItem key={policy.value} value={policy.value} disabled={policy.deliveryOnly && workflow.kind !== 'delivery'}>{policy.label}</SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
+interface PhoneSheetsProps {
+  readonly entries: readonly Entry[];
+  readonly current: Entry;
+  readonly onSwitch: (slug: string) => void;
+  readonly onAdd: (id: Parameters<typeof insertWorkflowStep>[1]) => void;
+  readonly projectScoped: boolean;
+  /** Which sheet is open. */
+  readonly open: 'workflows' | 'steps' | null;
+  readonly onOpenChange: (open: boolean) => void;
 }
 
-/** Where This Project scope's workflow comes from: an override is reset to the global one in a click; an inherited one says saving overrides it. */
-function ScopeBanner({ origin, busy, onReset }: { readonly origin: Origin; readonly busy: boolean; readonly onReset: () => void }) {
-  if (origin === 'inherited') return <p role="status" className="mx-2 mt-2 text-[13px] text-muted-foreground">Inherited from global. Saving creates a project override.</p>;
-  if (origin !== 'override') return null;
+/** What the phone has in place of the rail: the workflows to switch to, and the steps to add. */
+function PhoneSheets({ entries, current, onSwitch, onAdd, projectScoped, open, onOpenChange }: PhoneSheetsProps) {
   return (
-    <section aria-label="Project override" className="mx-2 mt-2 flex flex-wrap items-center gap-2 rounded-md border border-primary/30 bg-card px-3 py-2 text-[13px]">
-      <Badge variant="outline" className="border-primary/40 text-primary">Project override</Badge>
-      <span className="min-w-0 flex-1">This project runs its own copy of this workflow.</span>
-      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onReset}>Reset to global</Button>
-    </section>
-  );
-}
-
-const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
-
-/** What stops a save, in plain sentences, each with the quick fixes that clear it. */
-function ProblemBanner({ notices, onFix }: { readonly notices: readonly Notice[]; readonly onFix: (fix: Fix) => void }) {
-  if (notices.length === 0) return null;
-  return (
-    <section role="alert" className="mx-2 mt-2 flex flex-col gap-1.5 rounded-md border border-destructive/30 bg-[color-mix(in_oklab,var(--destructive)_8%,var(--card))] px-3 py-2 text-[13px]">
-      <StatusBadge tone="failed" shape="pill" size="xs" className="text-[11px]"><AlertTriangle /> {plural(notices.length, 'issue', 'issues')}</StatusBadge>
-      <ul className="flex flex-col gap-1">
-        {notices.map((notice) => (
-          <li key={notice.text} className="flex flex-wrap items-center gap-2">
-            <StatusDot tone="failed" size="xs" />
-            <span className="min-w-0">{notice.text}</span>
-            {notice.fixes.map((each) => (
-              <Button key={each.label} type="button" variant="outline" size="sm" className="h-5 px-1.5 text-[11px] hover:border-primary hover:text-primary" onClick={() => onFix(each)}>
-                {each.label}
-              </Button>
-            ))}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-/** The steps with no model yet: a click on one opens its models. Never a save error. */
-function ModelBanner({ steps, label, onPick }: { readonly steps: readonly WorkflowStep[]; readonly label: Label; readonly onPick: (step: string) => void }) {
-  if (steps.length === 0) return null;
-  return (
-    <section role="status" className="mx-2 mt-2 flex flex-wrap items-center gap-2 rounded-md border border-warning/28 bg-[color-mix(in_oklab,var(--warning)_7%,var(--card))] px-3 py-2 text-[13px]">
-      <StatusBadge tone="needs_user" shape="pill" size="xs" className="text-[11px]">{plural(steps.length, 'step needs a model', 'steps need a model')}</StatusBadge>
-      {steps.map((step) => (
-        <Button key={step.step_name} type="button" variant="outline" size="sm" className="h-6 border-dashed border-warning/60 px-2 text-xs" onClick={() => onPick(step.step_name)}>
-          {label(step.step_name)}
-        </Button>
-      ))}
-      <span className="text-muted-foreground">It pauses for the owner before running. Saving is still allowed.</span>
-    </section>
+    <>
+      <WorkflowPickerSheet entries={entries} current={current} onSwitch={onSwitch} open={open === 'workflows'} onOpenChange={onOpenChange} />
+      <AddStepSheet workflow={current.workflow} onAdd={onAdd} projectScoped={projectScoped} open={open === 'steps'} onOpenChange={onOpenChange} />
+    </>
   );
 }

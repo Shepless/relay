@@ -7,7 +7,7 @@ import { Input } from '../../ui/input';
 import { Modal } from '../../ui/modal';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
 import { type Provider } from '../ModelPicker';
-import { ProviderLogo } from '../ProviderLogo';
+import { BrandIcon } from '../relay/BrandIcon';
 import { slugify } from './workflow-model';
 import { slotLabels, SpeedGroup, withSpeed } from './SortableModelList';
 
@@ -92,7 +92,7 @@ function ModelSelect({ id, models, providers, value, onChange, placeholder }: {
           const labels = slotLabels(providers, model);
           return (
             <SelectItem key={keyOf(model)} value={keyOf(model)}>
-              <ProviderLogo provider={labels.logo} />
+              <BrandIcon name={labels.logo} />
               <span className="truncate">{labels.model}</span>
             </SelectItem>
           );
