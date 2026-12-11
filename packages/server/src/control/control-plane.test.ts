@@ -305,7 +305,7 @@ function host(localRegistry?: string) {
   });
   const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [] });
   const updater = {
-    status: vi.fn<(source?: UpdateSource) => Promise<null>>(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined),
+    status: vi.fn<(source?: UpdateSource, options?: { readonly fresh?: boolean }) => Promise<null>>(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined),
     apply: vi.fn<(source?: UpdateSource) => Promise<undefined>>(async () => undefined),
   };
   const updateAuth = vi.fn((): UpdateSource | undefined => undefined);
@@ -436,7 +436,7 @@ test('status and update read and pull Relay\'s image with the update connection\
   h.updater.status.mockResolvedValue({ image: 'relay:latest', latestDigest: null, latestVersion: '3.13.0', updateAvailable: true, busy: false } as never);
   expect((await h.rpc['global.server.status']({})).updateAvailable).toBe('3.13.0');
   await h.rpc['global.server.act']({ action: 'update' });
-  expect([h.updater.status.mock.calls, h.updater.apply.mock.calls]).toEqual([[[creds], [creds]], [[creds]]]);
+  expect([h.updater.status.mock.calls, h.updater.apply.mock.calls]).toEqual([[[creds], [creds, { fresh: true }]], [[creds]]]);
 
   const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   onTestFinished(() => error.mockRestore());
@@ -485,18 +485,22 @@ test('integrations.connections answers its listing on every op, from the window 
   expect(sent.join('')).not.toContain('SENTINEL');
 });
 
-test('an older or equal release on :latest is never offered or applied; a newer one, or no readable version, defers to the sidecar', async () => {
+test('an older or equal release on :latest, or no fresh status at all, is never offered or applied; a newer one, or no readable version, defers to the sidecar', async () => {
   const h = host();
   const status = (latestVersion: string | null) => ({ image: 'relay:latest', latestDigest: 'sha256:0123456789abcdef0123', latestVersion, updateAvailable: true, busy: false }) as never;
   for (const [latest, offered] of [['v2.9.0', null], ['3.0.0', null], ['v3.1.0', 'v3.1.0'], [null, 'sha256:0123456789ab']] as const) {
     h.updater.status.mockResolvedValue(status(latest));
     expect((await h.rpc['global.server.status']({})).updateAvailable).toBe(offered);
   }
+  // the sidecar or registry unreachable: refused, never announced as an update to the running version
+  h.updater.status.mockResolvedValue(null);
+  await expect(h.rpc['global.server.act']({ action: 'update' })).rejects.toMatchObject({ code: 'failed' });
+  expect(h.updater.status).toHaveBeenLastCalledWith(undefined, { fresh: true });
   for (const stale of ['v2.9.0', '3.0.0']) {
     h.updater.status.mockResolvedValue(status(stale));
     await expect(h.rpc['global.server.act']({ action: 'update' })).rejects.toMatchObject({ code: 'conflict' });
   }
-  expect(h.updater.apply).not.toHaveBeenCalled();
+  expect([h.updater.apply, h.announce].map((called) => called.mock.calls.length)).toEqual([0, 0]);
   h.updater.status.mockResolvedValue(status('v3.1.0'));
   await h.rpc['global.server.act']({ action: 'update' });
   expect(h.updater.apply).toHaveBeenCalledTimes(1);
@@ -504,6 +508,7 @@ test('an older or equal release on :latest is never offered or applied; a newer 
 
 test('a failed update or restart announces nothing to the tabs', async () => {
   const h = host();
+  h.updater.status.mockResolvedValue({ image: 'relay:latest', latestDigest: null, latestVersion: '3.13.0', updateAvailable: true, busy: false } as never);
   h.updater.apply.mockRejectedValueOnce(new Error('sidecar down'));
   h.restart.mockRejectedValueOnce(new Error('sidecar down'));
 

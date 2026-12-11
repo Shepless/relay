@@ -135,6 +135,46 @@ test('status from an update source is read over POST and cached apart per regist
   expect(seen.map(({ url, body }) => ({ url, body }))).toEqual([{ url: '/apply', body: null }, { url: '/apply', body: auth }]);
 });
 
+test('a failed status read is never cached, a fresh read skips the cache, and a source\'s scheme reaches /status and /apply', async () => {
+  const seen: { url: string; body: unknown }[] = [];
+  let failing = false;
+  let version = '1.0.0';
+  const stub = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk: Buffer) => (raw += chunk.toString()));
+    req.on('end', () => {
+      seen.push({ url: req.url ?? '', body: raw === '' ? null : JSON.parse(raw) });
+      if (failing) return res.writeHead(503, { 'content-type': 'application/json' }).end('{"message":"registry timed out"}');
+      const status = { image: 'reg/app:latest', latestDigest: 'sha256:a', latestVersion: version, updateAvailable: true, busy: false };
+      res.writeHead(req.url === '/apply' ? 202 : 200, { 'content-type': 'application/json' }).end(JSON.stringify(status));
+    });
+  });
+  await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve) => stub.close(() => resolve())));
+  const client = new UpdaterClient({ baseUrl: `http://127.0.0.1:${(stub.address() as AddressInfo).port}`, token: TOKEN, now: () => 0, statusTtlMs: 300_000 });
+  const source = { registry: '10.0.0.5:5000', scheme: 'http' as const, auth: { username: 'me', password: 'pw' } };
+
+  failing = true;
+  expect(await client.status(source)).toBeNull();
+  failing = false;
+  // the next ask, well inside the TTL, retries rather than answering the cached failure
+  expect(await client.status(source)).toMatchObject({ latestVersion: '1.0.0' });
+  version = '2.0.0';
+  expect(await client.status(source)).toMatchObject({ latestVersion: '1.0.0' });
+  expect(await client.status(source, { fresh: true })).toMatchObject({ latestVersion: '2.0.0' });
+  // the fresh answer is kept for later askers, and a failed fresh read leaves it in place
+  failing = true;
+  expect(await client.status(source, { fresh: true })).toBeNull();
+  expect(await client.status(source)).toMatchObject({ latestVersion: '2.0.0' });
+  failing = false;
+  // the scheme is part of the cache key: the same registry and credential over another scheme is read apart
+  await client.status({ ...source, scheme: 'https' });
+  await client.apply(source);
+  expect(seen).toHaveLength(6);
+  expect(seen.slice(-2)).toEqual([{ url: '/status', body: { ...source, scheme: 'https' } }, { url: '/apply', body: source }]);
+  expect(seen.slice(0, 4).every(({ body }) => JSON.stringify(body) === JSON.stringify(source))).toBe(true);
+});
+
 test('the sidecar reads and pulls from the registry a source names, and refuses a malformed one', async () => {
   const { baseUrl, docker, registry, updater } = await sidecar();
   const client = new UpdaterClient({ baseUrl, token: TOKEN, now: () => 0 });

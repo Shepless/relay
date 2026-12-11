@@ -9,6 +9,7 @@ import { access, copyFile, mkdir, readdir, rename, rm, stat } from 'node:fs/prom
 import { delimiter, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { TRANSCRIBER_COMMANDS } from '../http/media';
+import type { RegistryScheme } from '../updater/registry';
 import { CodedError } from '../ws/project-served';
 
 /** What the server needs of the sidecar's `/status`. */
@@ -41,6 +42,8 @@ export interface RegistryCredentials {
 export interface UpdateSource {
   readonly registry: string;
   readonly auth: RegistryCredentials;
+  /** How the registry is reached, as the connection was saved and tested with; the sidecar defaults to `auto`. */
+  readonly scheme?: RegistryScheme;
 }
 
 const STATUS_TTL_MS = 10_000;
@@ -55,17 +58,18 @@ const describe = (error: unknown): string => (error instanceof Error ? error.mes
 /** Most distinct sources whose status is remembered at once; a host normally has one update connection. */
 const STATUS_KEYS_MAX = 4;
 
-/** A cache key for `source` that never holds the plaintext credential: '' without one, else a SHA-256 of it. */
+/** A cache key for `source` (registry, scheme and credential) that never holds the plaintext credential: '' without one, else a SHA-256 of it. */
 const statusKeyOf = (source?: UpdateSource): string =>
-  source === undefined ? '' : createHash('sha256').update(`${source.registry}\0${source.auth.username}\0${source.auth.password}`).digest('hex');
+  source === undefined ? '' : createHash('sha256').update(`${source.registry}\0${source.scheme ?? ''}\0${source.auth.username}\0${source.auth.password}`).digest('hex');
 
 /**
  * The `relay-updater` sidecar, asked over HTTP. Its status is read at most once per `statusTtlMs` (default 10 s) per
- * credential, however many ask; concurrent askers with the same credential share one request.
+ * credential, however many ask; concurrent askers with the same credential share one request. Only answers are kept:
+ * a failed read (null) is never cached, so one transient sidecar or network error does not hide updates for a whole TTL.
  */
 export class UpdaterClient {
   private readonly baseUrl: string;
-  private readonly cached = new Map<string, { readonly at: number; readonly value: UpdaterStatus | null }>();
+  private readonly cached = new Map<string, { readonly at: number; readonly value: UpdaterStatus }>();
   private readonly pending = new Map<string, Promise<UpdaterStatus | null>>();
   /** Bumped by `invalidateStatusCache`, so a read begun before it never writes its stale answer back. */
   private generation = 0;
@@ -79,17 +83,21 @@ export class UpdaterClient {
   /**
    * The sidecar's status, or null when it is not configured, cannot be reached or refuses: Relay runs without it.
    * Answers read through a `source` (another or private registry) are cached apart from those read without one.
+   * `fresh` skips the cache and any read in flight, for a decision that must not act on an old answer; its answer is
+   * still kept for later askers.
    */
-  status(source?: UpdateSource): Promise<UpdaterStatus | null> {
+  status(source?: UpdateSource, { fresh = false }: { readonly fresh?: boolean } = {}): Promise<UpdaterStatus | null> {
     const key = statusKeyOf(source);
-    const hit = this.cached.get(key);
-    if (hit && this.options.now() - hit.at < this.statusTtlMs) return Promise.resolve(hit.value);
-    const inFlight = this.pending.get(key);
-    if (inFlight) return inFlight;
+    if (!fresh) {
+      const hit = this.cached.get(key);
+      if (hit && this.options.now() - hit.at < this.statusTtlMs) return Promise.resolve(hit.value);
+      const inFlight = this.pending.get(key);
+      if (inFlight) return inFlight;
+    }
     const generation = this.generation;
     const read = this.readStatus(source)
       .then((value) => {
-        if (generation === this.generation) this.remember(key, value);
+        if (value !== null && generation === this.generation) this.remember(key, value);
         return value;
       })
       .finally(() => {
@@ -106,7 +114,7 @@ export class UpdaterClient {
     this.pending.clear();
   }
 
-  private remember(key: string, value: UpdaterStatus | null): void {
+  private remember(key: string, value: UpdaterStatus): void {
     this.cached.delete(key);
     this.cached.set(key, { at: this.options.now(), value });
     // Map keeps insertion order, so the first key is the least recently read

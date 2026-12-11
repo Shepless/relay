@@ -3,13 +3,12 @@
 import type { IntegrationConnection } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { registryEndpoint, sameRegistry, testRegistryConnection, type RegistryTestResult } from '../updater/registry';
+import { registryEndpoint, sameRegistry, testRegistryConnection, type RegistryScheme, type RegistryTestResult } from '../updater/registry';
 import { CodedError } from '../ws/project-served';
 import type { SecretBox } from './secret-box';
 import type { RegistryCredentials, UpdateSource } from './server-ops';
 
 type Fetch = typeof fetch;
-type RegistryScheme = 'auto' | 'http' | 'https';
 
 /** A Docker / OCI registry connection's non-secret settings. */
 interface RegistryConfig {
@@ -175,7 +174,7 @@ export class IntegrationsService {
     if (row === undefined) throw new CodedError('notFound', `Update connection ${connectionId} was removed: choose another in System Settings`);
     if (row.integrationKey !== 'docker-registry') throw new CodedError('invalid', `Connection ${row.label} is not a Docker / OCI registry connection`);
     const config = registryConfig(row.config);
-    return { registry: config.registry, auth: this.credentials(row, config) };
+    return { registry: config.registry, auth: this.credentials(row, config), ...(config.scheme === undefined ? {} : { scheme: config.scheme }) };
   }
 
   private credentials(row: SecretRow, config: RegistryConfig): RegistryCredentials {

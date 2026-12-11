@@ -218,9 +218,11 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
       else if (action === 'update') {
         // read before the swap starts: afterwards the sidecar is busy and this server about to stop
         const source = plane.updateAuth();
-        const status = await updater.status(source);
+        // fresh: a cached answer may predate a newly pushed (or rolled-back) image
+        const status = await updater.status(source, { fresh: true });
+        if (status === null) throw new CodedError('failed', 'relay-updater could not say what the registry holds, so nothing was applied: try again shortly.');
         // `:latest` can hold an older or equal release (a rollback or a re-tag): never apply it as an "update"
-        if (!isNewerVersion(status?.latestVersion, plane.version, true)) throw new CodedError('conflict', `The registry's ${status?.latestVersion} is not newer than the running ${plane.version}.`);
+        if (!isNewerVersion(status.latestVersion, plane.version, true)) throw new CodedError('conflict', `The registry's ${status.latestVersion} is not newer than the running ${plane.version}.`);
         const next = targetOf(status) || plane.version;
         await updater.apply(source);
         announce('updating', next);
