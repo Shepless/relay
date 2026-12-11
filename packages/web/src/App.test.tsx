@@ -166,13 +166,20 @@ test('the Settings gear closes Settings back to the exact page it was opened fro
   let app = renderApp('#/p/p1/lead?chat=c1');
   await app.projects('p1');
   await settle();
+  // A link click's `hashchange` arrives a few jsdom tasks later, which a 1 ms timer can beat under load: await the event itself.
+  const follow = () =>
+    act(async () => {
+      const changed = new Promise((resolve) => window.addEventListener('hashchange', resolve, { once: true }));
+      gear()?.click();
+      await changed;
+    });
   expect(gear()?.getAttribute('aria-label')).toBe('Settings');
-  act(() => gear()?.click());
+  await follow();
   await settle();
   expect(window.location.hash).toBe('#/settings/general?from=p1');
   expect(gear()?.getAttribute('aria-label')).toBe('Close settings');
   expect(gear()?.getAttribute('href')).toBe('#/p/p1/lead?chat=c1');
-  act(() => gear()?.click());
+  await follow();
   await settle();
   expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
   act(() => app.root.unmount());
