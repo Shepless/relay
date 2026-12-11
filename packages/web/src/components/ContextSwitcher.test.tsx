@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { ContextSwitcher } from './ContextSwitcher';
 
@@ -14,6 +14,7 @@ const PROJECTS = { projects: [project('p1', 'Relay', 2), project('p2', 'Billing'
 afterEach(() => {
   unmountPages();
   window.location.hash = '';
+  vi.unstubAllGlobals();
 });
 
 const trigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Switch context"]') as HTMLButtonElement;
@@ -34,8 +35,9 @@ const type = (text: string) =>
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 
-test('the trigger is one line: Home, or the project, with no path or "All projects" text', async () => {
+test('the brand column is the mark as a link Home, then a one-line trigger: Home, or the project, with no path or "All projects" text', async () => {
   await mount(null);
+  expect(document.querySelector('a[aria-label="Relay home"]')?.getAttribute('href')).toBe('#/home');
   expect(trigger().textContent).toBe('Home');
   unmountPages();
   await mount('p1');
@@ -49,7 +51,7 @@ test('the popover lists Home and each project on one line, with Needs you only w
   expect(popover()?.textContent).toContain('Switch context');
   expect(rows().map((each) => each.textContent)).toEqual(['Home', 'RRelayNeeds you', 'BBilling', 'Add project']);
   expect(popover()?.textContent).not.toContain('/work');
-  expect(row('Relay').querySelector('[aria-label="Current"]')).not.toBeNull();
+  expect(rows().filter((each) => each.getAttribute('aria-current') !== null).map((each) => each.textContent)).toEqual(['RRelayNeeds you']);
 
   type('bill');
   expect(rows().map((each) => each.textContent)).toEqual(['Home', 'BBilling', 'Add project']);
@@ -73,5 +75,39 @@ test('Home, a project and Add project navigate to their places, clearing the fil
 
   openIt();
   act(() => row('Add project').click());
+  expect(window.location.hash).toBe('#/home?add=1');
+});
+
+const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const sheetRows = () => Array.from(sheet()?.querySelectorAll('button') ?? []).filter((each) => each.getAttribute('aria-label') !== 'Close');
+const phoneTrigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Menu: switch project or go Home"]') as HTMLButtonElement;
+
+test('on a phone the mark is the menu button, morphing while it opens the Context Switcher sheet: Home, search, projects, Add project', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  await mount('p1');
+  expect(trigger()).toBeNull();
+  expect(phoneTrigger().querySelector('svg')?.getAttribute('data-open')).toBe('false');
+  act(() => phoneTrigger().click());
+  expect(phoneTrigger().querySelector('svg')?.getAttribute('data-open')).toBe('true');
+  expect(phoneTrigger().getAttribute('aria-expanded')).toBe('true');
+  expect(sheet()?.getAttribute('data-side')).toBe('bottom');
+  expect(sheet()?.textContent).toContain('Switch context');
+  expect(sheetRows().map((each) => each.textContent)).toEqual(['Home', 'RRelayNeeds you', 'BBilling', 'Add project']);
+  expect(sheetRows().filter((each) => each.getAttribute('aria-current') !== null).map((each) => each.textContent)).toEqual(['RRelayNeeds you']);
+
+  const input = sheet()?.querySelector('input') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'bill');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(sheetRows().map((each) => each.textContent)).toEqual(['Home', 'BBilling', 'Add project']);
+  act(() => sheetRows()[1]?.click());
+  expect(window.location.hash).toBe('#/p/p2/lead');
+  expect(sheet()).toBeNull();
+  expect(phoneTrigger().querySelector('svg')?.getAttribute('data-open')).toBe('false');
+
+  act(() => phoneTrigger().click());
+  expect((sheet()?.querySelector('input') as HTMLInputElement).value).toBe('');
+  act(() => sheetRows().find((each) => each.textContent === 'Add project')?.click());
   expect(window.location.hash).toBe('#/home?add=1');
 });

@@ -38,6 +38,39 @@ export function RelayLogo({ className, label }: LogoProps) {
   );
 }
 
+/** The menu's three lines, top to bottom, in the same brand colours as the arms they replace. */
+const LINES = [
+  { colour: '#f59e1b', y: 28 },
+  { colour: '#9b7bff', y: 50 },
+  { colour: '#2cb5f6', y: 72 },
+] as const;
+
+/** One 360 ms ease for every moving part; `motion-reduce` drops it so the swap is instant. */
+const MORPH = 'transition-[opacity,scale,rotate] duration-[360ms] ease-in-out motion-reduce:transition-none';
+
+interface LogoMenuProps {
+  readonly className?: string;
+  /** Whether the menu this mark opens is open: the arms give way to three lines. */
+  readonly open: boolean;
+}
+
+/**
+ * The mark as a menu button's icon: at rest the three arms, and while the menu is open they turn and shrink away as
+ * three lines draw in. Decoration only: the button around it names the action.
+ */
+export function RelayLogoMenu({ className, open }: LogoMenuProps) {
+  return (
+    <svg viewBox="0 0 100 100" data-open={open} className={cn('size-6 shrink-0', className)} aria-hidden="true">
+      <g data-part="arms" className={cn(MORPH, 'origin-center [transform-box:view-box]', open && 'rotate-90 scale-50 opacity-0')}>
+        <Mark />
+      </g>
+      {LINES.map((line) => (
+        <line key={line.colour} data-part="line" x1="20" x2="80" y1={line.y} y2={line.y} stroke={line.colour} strokeWidth="8" strokeLinecap="round" className={cn(MORPH, 'origin-center [transform-box:fill-box]', open ? 'opacity-100' : 'scale-x-50 opacity-0')} />
+      ))}
+    </svg>
+  );
+}
+
 /** A white radial fade from centre to edge, its opacity at the centre, halfway and the rim. */
 function Fade({ id, stops }: { readonly id: string; readonly stops: readonly [number, number, number] }) {
   return (

@@ -74,6 +74,12 @@ function redirectOf(location: AppLocation, projectIds: ReadonlySet<string> | nul
   return location.kind === 'project' && !projectIds.has(location.projectId) ? homeHref() : null;
 }
 
+/** The title of the project `projectId` in the host's list (its id while it has none), or null while either is unknown. */
+function projectTitleOf(projects: { readonly projects: readonly { readonly projectId: string; readonly summary: { readonly title: string } }[] } | null, projectId: string | null): string | null {
+  const project = projects?.projects.find((each) => each.projectId === projectId);
+  return project === undefined ? null : project.summary.title || project.projectId;
+}
+
 /** The shell and its page, both read from the location hash alone. */
 function Workspace({ themePreference }: { readonly themePreference: ThemePreference }) {
   const location = useLocation();
@@ -99,6 +105,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
       <AppShell
         location={location}
         contextSwitcher={<ContextSwitcher selected={projectId ?? fromProjectId} />}
+        projectTitle={projectTitleOf(projects, projectId)}
         unreadScreens={unreadScreens}
         version={host?.version ?? null}
         updateTo={updateTo}

@@ -113,13 +113,10 @@ test('the Theme sandbox, route placeholder and project selector are gone', () =>
   expect(['./screens/ThemeSandbox.tsx', './components/RoutePlaceholder.tsx', './components/ProjectSelector.tsx'].map((path) => existsSync(new URL(path, import.meta.url)))).toEqual([false, false, false]);
 });
 
-test('the project nav and the phone menu button are dotted while triggers are unread or a release awaits the owner, and clear live', async () => {
+test('the project nav is dotted while triggers are unread or a release awaits the owner, and clear live', async () => {
   const app = renderApp('#/p/p1/efficiency');
   await app.projects('p1');
-  const dotted = () => [
-    Array.from(document.querySelectorAll<HTMLElement>('aside nav[aria-label="Project"] a')).filter((link) => link.querySelector('[aria-label="Unread"]') !== null).map((link) => link.textContent),
-    document.querySelector('button[aria-label="Open project menu"] [aria-label="Unread"]') !== null,
-  ];
+  const dotted = () => Array.from(document.querySelectorAll<HTMLElement>('nav[aria-label="Navigation"] button')).filter((link) => link.querySelector('[aria-label="Unread"]') !== null).map((link) => link.textContent);
   const releases = (...states: string[]) =>
     app.patch('releases', {
       releases: states.map((state, at) => ({
@@ -128,18 +125,18 @@ test('the project nav and the phone menu button are dotted while triggers are un
       })),
     });
 
-  expect(dotted()).toEqual([[], false]);
+  expect(dotted()).toEqual([]);
   await app.patch('triggers', { triggers: [], unreadCount: 2 });
-  expect(dotted()).toEqual([['Triggers'], true]);
+  expect(dotted()).toEqual(['Triggers']);
   await app.patch('triggers', { triggers: [], unreadCount: 0 });
   await releases('released', 'running');
-  expect(dotted()).toEqual([[], false]);
+  expect(dotted()).toEqual([]);
   await releases('awaiting_gate', 'released');
-  expect(dotted()).toEqual([['Releases'], true]);
+  expect(dotted()).toEqual(['Releases']);
   await releases('held');
-  expect(dotted()).toEqual([['Releases'], true]);
+  expect(dotted()).toEqual(['Releases']);
   await releases('released');
-  expect(dotted()).toEqual([[], false]);
+  expect(dotted()).toEqual([]);
   act(() => app.root.unmount());
 });
 
@@ -162,38 +159,34 @@ test('a server.lifecycle frame replaces the whole app with the update splash, wh
 });
 
 test('the Settings gear closes Settings back to the exact page it was opened from, else the project Lead or Home after a reload', async () => {
-  const gear = () => document.querySelector<HTMLAnchorElement>('header a[aria-label="Settings"], header a[aria-label="Close settings"]');
+  const gear = () => document.querySelector<HTMLButtonElement>('header button[aria-label="Settings"]');
+  const press = async () => {
+    act(() => gear()?.click());
+    await settle();
+  };
   let app = renderApp('#/p/p1/lead?chat=c1');
   await app.projects('p1');
   await settle();
-  // A link click's `hashchange` arrives a few jsdom tasks later, which a 1 ms timer can beat under load: await the event itself.
-  const follow = () =>
-    act(async () => {
-      const changed = new Promise((resolve) => window.addEventListener('hashchange', resolve, { once: true }));
-      gear()?.click();
-      await changed;
-    });
-  expect(gear()?.getAttribute('aria-label')).toBe('Settings');
-  await follow();
-  await settle();
+  expect(gear()?.getAttribute('aria-pressed')).toBe('false');
+  await press();
   expect(window.location.hash).toBe('#/settings/general?from=p1');
-  expect(gear()?.getAttribute('aria-label')).toBe('Close settings');
-  expect(gear()?.getAttribute('href')).toBe('#/p/p1/lead?chat=c1');
-  await follow();
-  await settle();
+  expect(gear()?.getAttribute('aria-pressed')).toBe('true');
+  await press();
   expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
   act(() => app.root.unmount());
 
   app = renderApp('#/settings/workflows?from=p1');
   await app.projects('p1');
   await settle();
-  expect(gear()?.getAttribute('href')).toBe('#/p/p1/lead');
+  await press();
+  expect(window.location.hash).toBe('#/p/p1/lead');
   act(() => app.root.unmount());
 
   app = renderApp('#/settings/workflows');
   await app.projects('p1');
   await settle();
-  expect(gear()?.getAttribute('href')).toBe('#/home');
+  await press();
+  expect(window.location.hash).toBe('#/home');
   act(() => app.root.unmount());
 });
 

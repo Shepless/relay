@@ -2,7 +2,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vitest';
-import { RelayLoader, RelayLogo } from './relay-logo';
+import { RelayLoader, RelayLogo, RelayLogoMenu } from './relay-logo';
 
 const parse = (markup: string) => Object.assign(document.createElement('div'), { innerHTML: markup });
 
@@ -24,4 +24,25 @@ test('the mark is decoration unless labelled, and then an image with that name',
   const [logo, loader] = Array.from(doc.querySelectorAll('svg'));
   expect(logo!.getAttribute('aria-hidden')).toBe('true');
   expect([loader!.getAttribute('role'), loader!.getAttribute('aria-label')]).toEqual(['img', 'Replying']);
+});
+
+test('the menu mark shows the three arms at rest and three lines while open, each moving over 360 ms and instantly under reduced motion', () => {
+  const mark = (open: boolean) => parse(renderToStaticMarkup(createElement(RelayLogoMenu, { open }))).querySelector('svg')!;
+  const arms = (svg: SVGElement) => svg.querySelector('[data-part="arms"]')!;
+  const lines = (svg: SVGElement) => Array.from(svg.querySelectorAll('[data-part="line"]'));
+
+  const closed = mark(false);
+  expect(closed.getAttribute('aria-hidden')).toBe('true');
+  expect(arms(closed).querySelectorAll('path')).toHaveLength(3);
+  expect(arms(closed).classList.contains('opacity-0')).toBe(false);
+  expect(lines(closed).map((line) => line.classList.contains('opacity-0'))).toEqual([true, true, true]);
+
+  const open = mark(true);
+  expect(open.getAttribute('data-open')).toBe('true');
+  expect(arms(open).classList.contains('opacity-0')).toBe(true);
+  expect(lines(open).map((line) => line.classList.contains('opacity-0'))).toEqual([false, false, false]);
+  for (const part of [arms(open), ...lines(open)]) {
+    expect(part.classList.contains('duration-[360ms]')).toBe(true);
+    expect(part.classList.contains('motion-reduce:transition-none')).toBe(true);
+  }
 });
