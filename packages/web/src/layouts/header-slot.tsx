@@ -19,10 +19,16 @@ export function HeaderSlotProvider({ children }: { readonly children: ReactNode 
   return <SlotContext.Provider value={value}>{children}</SlotContext.Provider>;
 }
 
-/** The top bar's middle: where a `HeaderSlot`'s children land on a desktop. Empty (a spacer) while no screen fills it. */
+/** The top bar's middle: where a `HeaderSlot`'s or a `PageHeader`'s children land. Empty (a spacer) while no screen fills it. */
 export function HeaderSlotOutlet({ className }: { readonly className?: string }) {
   const { setContainer } = useContext(SlotContext);
-  return <div ref={setContainer} className={cn('flex min-w-0 flex-1 items-center gap-2', className)} />;
+  // the gaps are the top bar's own: tight on a phone, 16px from md up
+  return <div ref={setContainer} className={cn('flex h-full min-w-0 flex-1 items-center gap-1.5 md:gap-4', className)} />;
+}
+
+/** Where a screen portals its header into: the outlet's element, or null outside `AppShell` (a unit test, a standalone page). */
+export function useHeaderSlot(): HTMLElement | null {
+  return useContext(SlotContext).container;
 }
 
 interface HeaderSlotProps {
@@ -34,7 +40,7 @@ interface HeaderSlotProps {
 
 /** Puts a screen's header controls in the desktop top bar, or its `fallback` in the page below `md` and outside `AppShell`. */
 export function HeaderSlot({ children, fallback }: HeaderSlotProps) {
-  const { container } = useContext(SlotContext);
+  const container = useHeaderSlot();
   const phone = useMediaQuery(BELOW_MD);
   return container !== null && !phone ? createPortal(children, container) : fallback;
 }

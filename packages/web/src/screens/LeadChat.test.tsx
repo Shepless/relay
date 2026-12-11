@@ -109,14 +109,14 @@ async function openChat(screen: ReturnType<typeof renderLeadChat>, empty = false
 const statusText = () => document.querySelector('[role="status"]')?.textContent ?? null;
 const feedText = () => document.querySelector('[role="list"]')?.textContent ?? '';
 const press = (box: HTMLTextAreaElement) => act(async () => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-const openPicker = () => act(() => button('Model and effort').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+const openPicker = () => act(() => button('Model and effort').click());
 const closeMenu = () => act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 const menuItem = (label: string) => {
-  const found = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((each) => each.textContent === label);
-  if (found === undefined) throw new Error(`no menu item ${label}`);
+  const found = Array.from(document.querySelectorAll<HTMLElement>('[aria-label$=" models"] [role="radio"]')).find((each) => each.textContent === label);
+  if (found === undefined) throw new Error(`no model ${label}`);
   return found;
 };
-const menuText = () => document.querySelector('[role="menu"]')?.textContent ?? '';
+const menuText = () => document.querySelector('[role="dialog"]')?.textContent ?? '';
 const maybeButton = (text: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text);
 const effortRadio = (effort: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((radio) => radio.textContent === effort);
 const textButton = (text: string) => {
@@ -353,7 +353,7 @@ test("while Lead replies the composer says whether Steer steers or interrupts th
 
 const probesSent = (screen: ReturnType<typeof renderLeadChat>) => screen.sent.filter((message) => message.call?.name === 'global.subscriptions.probe');
 const logoIn = (element: Element) => element.querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo');
-const efforts = () => Array.from(document.querySelectorAll('[role="radio"]')).map((radio) => radio.textContent);
+const efforts = () => Array.from(document.querySelectorAll('[aria-label="Effort"] [role="radio"]')).map((radio) => radio.textContent);
 
 test("the picker lists every signed-in subscription, a custom ACP tool too, by its own name with its models' names, its provider's logo, its quota in force and its own efforts, and on a chat with nothing in it a pick applies at once; attached files upload and go with the message", async () => {
   const uploads: string[] = [];
@@ -376,7 +376,7 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
   act(() => button('ChatGPT Pro').click());
   expect(Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['90']);
   act(() => button('OpenCode Work').click());
-  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Gemini');
+  expect(menuText()).not.toContain('Gemini');
   // its logo is its provider key's (agy), never its id's (work would draw the plain ACP glyph)
   expect(logoIn(button('OpenCode Work'))).toBe('agy');
   expect(logoIn(menuItem('OpenCode Large'))).toBe('agy');
@@ -413,7 +413,7 @@ test("a new chat starts on the first model found, then on the owner's Lead defau
   expect(button('Model and effort').textContent).toContain('opus');
   expect(button('Model and effort').textContent).toContain('high');
   openPicker();
-  expect(document.querySelector('[role="menu"]')?.textContent).toContain('Reading its models…');
+  expect(menuText()).toContain('Reading its models…');
   expect(probesSent(screen)).toEqual([]);
   closeMenu();
   sendSubscriptions(screen, [signedIn('claude', 'Claude Max', [], { status: 'error' }), signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5')])], 2);
@@ -1474,7 +1474,7 @@ test('/abtest opens the A/B picker over the composer on the project\'s delivery 
   await answer('pipeline.abTest', { op: 'candidates', slices: abTestSlices });
   expect(Array.from(abTestCard()!.querySelectorAll('[role="checkbox"]')).map((each) => each.getAttribute('aria-checked'))).toEqual(['false', 'true']);
 
-  act(() => abTestCard()!.querySelector('button[aria-label="Model and effort"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  act(() => abTestCard()!.querySelector<HTMLButtonElement>('button[aria-label="Model and effort"]')!.click());
   act(() => menuItem('GPT-5.5').click());
   closeMenu();
   await act(async () => textButton('Start replay').click());

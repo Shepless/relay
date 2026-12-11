@@ -60,7 +60,7 @@ const byLabel = (name: string) => document.querySelector<HTMLElement>(`[aria-lab
 const groups = () => Array.from(document.querySelectorAll('[data-slot="button-group"]')).map((group) => group.getAttribute('aria-label'));
 const choice = (group: string, name: string) =>
   Array.from(document.querySelectorAll(`[data-slot="button-group"][aria-label="${group}"] [role="radio"]`)).find((item) => item.textContent === name);
-const pickModel = (name: string) => click(Array.from(document.querySelectorAll('[role="menuitemradio"]')).find((item) => item.textContent?.includes(name)));
+const pickModel = (name: string) => click(Array.from(document.querySelectorAll('[aria-label$=" models"] [role="radio"]')).find((item) => item.textContent?.includes(name)));
 const labels = () => Array.from(sheet()?.querySelectorAll('label') ?? []).map((label) => label.textContent);
 const buttonNamed = (text: string) => Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.trim() === text);
 const options = (group: string) => Array.from(document.querySelectorAll(`[data-slot="button-group"][aria-label="${group}"] [role="radio"]`)).map((item) => item.textContent);
@@ -271,7 +271,7 @@ test('each model row wears its own family\'s logo, even under a subscription hos
   };
   renderDrawer({ kind: 'model', step: 'build', slot: 0 }, [agy, ...PROVIDERS]);
   click(byLabel('Antigravity'));
-  const logos = Array.from(document.querySelectorAll('[role="menuitemradio"] [data-provider-logo]')).map((logo) => logo.getAttribute('data-provider-logo'));
+  const logos = Array.from(document.querySelectorAll('[aria-label$=" models"] [role="radio"] [data-provider-logo]')).map((logo) => logo.getAttribute('data-provider-logo'));
   expect(logos).toEqual(['claude', 'agy', 'codex', 'agy']);
   expect(byLabel('Antigravity')?.querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo')).toBe('agy'); // the rail keeps its subscription's
 });

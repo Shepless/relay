@@ -2,11 +2,19 @@
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { TooltipProvider } from '../ui/tooltip';
 import { ButtonGroup } from '../ui/button-group';
+import { TooltipProvider } from '../ui/tooltip';
+import { BELOW_MD } from '../ui/use-media-query';
 import { ModelPicker, ModelPickerPanel, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// the popover measures its anchor and arrow; jsdom has no ResizeObserver
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+
+/** A phone: the one media query the picker asks, `BELOW_MD`, matches. */
+const stubPhone = () => {
+  (window as { matchMedia?: unknown }).matchMedia = (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} });
+};
 
 const models = (...labels: string[]) => labels.map((label) => ({ id: label.toLowerCase().replace(/ /g, '-'), label }));
 const provider = (runner: string, label: string, names: string[], extra: Partial<Provider> = {}): Provider => ({
@@ -21,13 +29,13 @@ const PROVIDERS: readonly Provider[] = [
 ];
 
 /** The picker over a route it keeps, as the screen does: `routes` is every route it committed, `opened` every open or close. */
-function renderPicker(start: LeadRoute = { runner: 'claude', model: 'opus', effort: 'medium' }) {
+function renderPicker(start: LeadRoute = { runner: 'claude', model: 'opus', effort: 'medium' }, switching = false) {
   const routes: LeadRoute[] = [];
   const opened: boolean[] = [];
   function Host() {
     const [route, setRoute] = useState(start);
     const change = (next: LeadRoute) => (routes.push(next), setRoute(next));
-    return <ModelPicker providers={PROVIDERS} route={route} onChange={change} onOpenChange={(open) => opened.push(open)} />;
+    return <ModelPicker providers={PROVIDERS} route={route} switching={switching} onChange={change} onOpenChange={(open) => opened.push(open)} />;
   }
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() =>
@@ -37,13 +45,13 @@ function renderPicker(start: LeadRoute = { runner: 'claude', model: 'opus', effo
       </TooltipProvider>,
     ),
   );
-  act(() => trigger().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  act(() => trigger().click());
   return { root, routes, opened };
 }
 
 const trigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Model and effort"]') as HTMLButtonElement;
-const menu = () => document.querySelector<HTMLElement>('[role="menu"]') as HTMLElement;
-const rows = (scope: ParentNode = menu()) => Array.from(scope.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
+const menu = () => document.querySelector<HTMLElement>('[role="dialog"]') as HTMLElement;
+const rows = (scope: ParentNode = menu()) => Array.from(scope.querySelectorAll<HTMLElement>('[role="radiogroup"][aria-label$=" models"] [role="radio"]'));
 const rowLabels = (scope: ParentNode = menu()) => rows(scope).map((row) => row.textContent);
 const logos = (scope: ParentNode) => Array.from(scope.querySelectorAll('[data-provider-logo]')).map((logo) => logo.getAttribute('data-provider-logo'));
 const railTab = (label: string) => menu().querySelector<HTMLButtonElement>(`[aria-label="Providers"] button[aria-label="${label}"]`) as HTMLButtonElement;
@@ -57,6 +65,7 @@ const typeSearch = (text: string, scope: ParentNode = menu()) =>
 
 afterEach(() => {
   document.body.innerHTML = '';
+  delete (window as { matchMedia?: unknown }).matchMedia; // a test's phone ends with it
 });
 
 test('each provider wears its providerKey’s logo, not its id’s, in the trigger pill, the rail and its model rows', () => {
@@ -100,12 +109,9 @@ test('the popover opens on the route’s provider alone, with no All tab, a fold
 test('search filters the active provider’s rows without hover or typing taking focus from the box, and a model or effort pick commits a whole route', () => {
   const picker = renderPicker();
   expect(picker.opened).toEqual([true]);
-  act(() => search().focus());
-  vi.useFakeTimers(); // the menu's type-to-jump and pointer focus move focus on a timer
+  expect(document.activeElement).toBe(search()); // opening puts the cursor in the search box
   act(() => void search().dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true })));
   act(() => void rows()[1]?.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' })));
-  act(() => vi.runAllTimers());
-  vi.useRealTimers();
   expect(document.activeElement).toBe(search());
   typeSearch('son');
   expect(rowLabels()).toEqual(['Sonnet', 'Sonnet Long']);
@@ -148,7 +154,7 @@ test('the shared panel offers Workflows a Default effort that survives a provide
   );
   const effortOptions = () => Array.from(host.querySelectorAll<HTMLElement>('[aria-label="Effort"] [role="radio"]'));
   expect(effortOptions().map((each) => [each.textContent, each.getAttribute('aria-checked')])).toEqual([['Default', 'true'], ['low', 'false'], ['medium', 'false'], ['high', 'false']]);
-  expect(Array.from(host.querySelectorAll('[aria-label$="in the stack"]')).map((badge) => [badge.closest('[role="menuitemradio"]')?.textContent?.replace(/#\d/, ''), badge.textContent])).toEqual([['Opus', '#1'], ['Sonnet', '#2']]);
+  expect(Array.from(host.querySelectorAll('[aria-label$="in the stack"]')).map((badge) => [badge.closest('[role="radio"]')?.textContent?.replace(/#\d/, ''), badge.textContent])).toEqual([['Opus', '#1'], ['Sonnet', '#2']]);
   act(() => (host.querySelector('[aria-label="Providers"] button[aria-label="ChatGPT Pro"]') as HTMLButtonElement).click());
   act(() => rows(host)[0]?.click());
   expect(routes).toEqual([{ runner: 'codex', model: 'gpt-5.5', effort: 'default' }]);
@@ -178,4 +184,48 @@ test('a ButtonGroup fills only the chosen option with the highlight, and the arr
   act(() => options()[2]?.click());
   expect(chosen.at(-1)).toBe('fast');
   act(() => root.unmount());
+});
+
+test('below md the pill is a dialog button and the picker is a bottom sheet with touch-size, stacked Done and Switch for a started chat, and it never submits an enclosing form', () => {
+  stubPhone();
+  const submitted = vi.fn();
+  const routes: LeadRoute[] = [];
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  function Host() {
+    const [route, setRoute] = useState<LeadRoute>({ runner: 'claude', model: 'opus', effort: 'medium' });
+    return <ModelPicker providers={PROVIDERS} route={route} switching onChange={(next) => (routes.push(next), setRoute(next))} onOpenChange={() => undefined} />;
+  }
+  act(() => root.render(<TooltipProvider><form onSubmit={(event) => (event.preventDefault(), submitted())}><Host /></form></TooltipProvider>));
+  expect(trigger().getAttribute('aria-haspopup')).toBe('dialog');
+  expect(trigger().getAttribute('aria-expanded')).toBe('false');
+  act(() => trigger().click());
+  expect(trigger().getAttribute('aria-expanded')).toBe('true');
+  const sheet = menu();
+  expect(sheet.getAttribute('data-side')).toBe('bottom');
+  expect(sheet.querySelector('[data-slot="sheet-title"]')?.textContent).toBe('Model and effort');
+  expect(sheet.querySelector('footer')).not.toBeNull(); // the cue and buttons are the sheet's sticky footer, not inside the scroll
+  const cue = Array.from(sheet.querySelectorAll('span')).find((each) => each.textContent === 'Switching mid-chat rebuilds the prompt cache') as HTMLElement;
+  expect(cue.parentElement?.className).toContain('flex-col'); // stacked: the cue over the buttons
+  act(() => rows(sheet).find((row) => row.textContent === 'Sonnet')?.click());
+  expect(routes).toEqual([]); // held until Switch
+  const done = textButton('Done') as HTMLButtonElement;
+  const switchButton = textButton('Switch') as HTMLButtonElement;
+  expect([done, switchButton].map((button) => button.className.includes('h-11'))).toEqual([true, true]);
+  act(() => switchButton.click());
+  expect(routes).toEqual([{ runner: 'claude', model: 'sonnet', effort: 'medium' }]);
+  expect(submitted).not.toHaveBeenCalled(); // a Button is type="button" unless it says otherwise
+  act(() => root.unmount());
+});
+
+test('on a started chat the popover keeps Done and Switch inline, and Switch commits the held pick as one route', () => {
+  const picker = renderPicker({ runner: 'claude', model: 'opus', effort: 'medium' }, true);
+  expect(textButton('Switch')).toBeUndefined(); // nothing differs yet
+  act(() => rows().find((row) => row.textContent === 'Haiku')?.click());
+  expect(picker.routes).toEqual([]);
+  expect(textButton('Switch')?.className).toContain('h-6');
+  act(() => textButton('Switch')?.click());
+  expect(picker.routes).toEqual([{ runner: 'claude', model: 'haiku', effort: 'medium' }]);
+  expect(picker.opened).toEqual([true, false]);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  act(() => picker.root.unmount());
 });

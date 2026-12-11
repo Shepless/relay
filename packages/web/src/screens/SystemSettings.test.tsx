@@ -138,8 +138,8 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   });
 
   const pill = button('Model and effort');
-  act(() => void pill.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  const menu = document.querySelector('[role="menu"]') as HTMLElement;
+  act(() => pill.click());
+  const menu = document.querySelector('[role="dialog"]') as HTMLElement;
   act(() => (menu.querySelector('[role="radiogroup"][aria-label="Effort"] [role="radio"]:last-child') as HTMLButtonElement).click());
   expect(screen.calls('global.settings.set')).toEqual([]); // an effort without a model is not a route
   click('Opus', menu);

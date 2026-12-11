@@ -1,0 +1,158 @@
+import type { ComponentProps, ReactNode } from 'react';
+import { Checkbox as UiCheckbox } from '../../ui/checkbox';
+import { cn } from '../../ui/cn';
+import { Input as UiInput } from '../../ui/input';
+import { Select as UiSelect, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
+import { Switch as UiSwitch } from '../../ui/switch';
+import { Textarea as UiTextarea } from '../../ui/textarea';
+import { Icon, type IconName } from './Icon';
+
+/** `ui/input.tsx` is 32 px tall and 16 px text below `md` (iOS Safari zooms the page on a smaller focused field), so `touch` only adds height and padding. */
+const FIELD_SIZE = { sm: 'h-7', md: '', touch: 'h-11 px-3 md:text-[15px]' } as const;
+
+interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
+  readonly icon?: IconName;
+  /** Red outline. Pair with Field's error text. */
+  readonly invalid?: boolean;
+  /** md 32, sm 28 (Toolbar), touch 44. */
+  readonly size?: 'sm' | 'md' | 'touch';
+  /** Monospace: commands, branch names, roles. */
+  readonly code?: boolean;
+  /** Right-align numbers. */
+  readonly align?: 'left' | 'right';
+}
+
+/** A single-line text field on `ui/input`, with an optional leading icon. */
+export function Input({ icon, invalid, size = 'md', code, align, className, ...rest }: InputProps) {
+  const field = <UiInput aria-invalid={invalid || undefined} className={cn(FIELD_SIZE[size], code && 'font-mono', align === 'right' && 'text-right tabular-nums', icon && 'pl-8', !icon && className)} {...rest} />;
+  if (!icon) return field;
+  return (
+    <span className={cn('relative flex min-w-0', className)}>
+      <Icon name={icon} size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground" />
+      {field}
+    </span>
+  );
+}
+
+interface SelectOption {
+  readonly value: string;
+  readonly label: ReactNode;
+}
+
+interface SelectProps {
+  /** The selected option's value. Without `options`, this is shown as the only choice. */
+  readonly value: ReactNode;
+  readonly onValueChange?: (value: string) => void;
+  readonly options?: readonly SelectOption[];
+  readonly size?: 'sm' | 'md' | 'touch';
+  readonly disabled?: boolean;
+  readonly className?: string;
+  readonly 'aria-label'?: string;
+}
+
+/** The value of Select's one choice when it has no `options`. */
+const ONLY = '__only';
+
+/** `ui/select.tsx` sets its height by `data-size`, so the trigger's size goes through that attribute, not a plain `h-*`. */
+const TRIGGER = { sm: { size: 'sm', className: '' }, md: { size: 'default', className: '' }, touch: { size: 'default', className: 'data-[size=default]:h-11 px-3 text-[15px]' } } as const;
+
+/** Choose one of many. On Radix Select: type-ahead, arrow keys, Esc. */
+export function Select({ value, onValueChange, options, size = 'md', disabled, className, 'aria-label': ariaLabel }: SelectProps) {
+  const shown = options ?? [{ value: ONLY, label: value }];
+  return (
+    <UiSelect value={options ? String(value) : ONLY} onValueChange={onValueChange} disabled={disabled}>
+      <SelectTrigger size={TRIGGER[size].size} aria-label={ariaLabel} className={cn('min-w-0', TRIGGER[size].className, className)}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent position="popper" align="start">
+        {shown.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </UiSelect>
+  );
+}
+
+interface TextareaProps extends ComponentProps<'textarea'> {
+  /** Monospace, for instructions and rules files. */
+  readonly code?: boolean;
+  readonly invalid?: boolean;
+}
+
+export function Textarea({ code, invalid, className, ...rest }: TextareaProps) {
+  return <UiTextarea aria-invalid={invalid || undefined} className={cn(code && 'font-mono', className)} {...rest} />;
+}
+
+interface SwitchProps {
+  readonly checked: boolean;
+  readonly onCheckedChange?: (checked: boolean) => void;
+  readonly disabled?: boolean;
+  /** 1.25 times larger, for touch rows. */
+  readonly touch?: boolean;
+  readonly 'aria-label': string;
+}
+
+/** Turns a setting on or off at once. On Radix Switch; what it shows is always `checked`. */
+export function Switch({ checked, onCheckedChange, disabled, touch, 'aria-label': ariaLabel }: SwitchProps) {
+  // a switch inside a clickable row must not also activate the row
+  return <UiSwitch checked={checked} disabled={disabled} aria-label={ariaLabel} onClick={(event) => event.stopPropagation()} onCheckedChange={onCheckedChange} className={cn(touch && 'mx-1 scale-125')} />;
+}
+
+interface CheckboxProps {
+  readonly checked: boolean;
+  readonly onCheckedChange?: (checked: boolean) => void;
+  /** Visible label; the whole line is the click target. */
+  readonly children?: ReactNode;
+  readonly disabled?: boolean;
+}
+
+/** Selects an option that applies on submit. On Radix Checkbox; what it shows is always `checked`. */
+export function Checkbox({ checked, onCheckedChange, children, disabled }: CheckboxProps) {
+  return (
+    <label className={cn('inline-flex min-h-8 cursor-pointer items-center gap-2 text-sm', disabled && 'cursor-not-allowed opacity-50')}>
+      <UiCheckbox checked={checked} disabled={disabled} onCheckedChange={(next) => onCheckedChange?.(next)} />
+      {children}
+    </label>
+  );
+}
+
+interface FieldProps {
+  readonly label: string;
+  /** Helper line under the control. */
+  readonly hint?: string;
+  /** Replaces the hint, in red. Shown after blur or submit. */
+  readonly error?: string;
+  readonly children: ReactNode;
+}
+
+export function Field({ label, hint, error, children }: FieldProps) {
+  const note = error ?? hint;
+  return (
+    <label className="flex min-w-0 flex-col gap-1.5">
+      <span className="small text-muted-foreground">{label}</span>
+      {children}
+      {note ? <span className={cn('small', error ? 'text-destructive' : 'text-muted-foreground')}>{note}</span> : null}
+    </label>
+  );
+}
+
+interface ProgressProps {
+  /** 0 to 100. */
+  readonly value: number;
+  /** quiet: 4px accent bar for progress. meter: 6px blue bar that turns amber at warnAt. */
+  readonly variant?: 'quiet' | 'meter';
+  readonly warnAt?: number;
+  readonly className?: string;
+}
+
+export function Progress({ value, variant = 'quiet', warnAt = 80, className }: ProgressProps) {
+  const percent = Math.max(0, Math.min(100, value));
+  const fill = variant === 'quiet' ? 'bg-primary' : percent >= warnAt ? 'bg-warning' : 'bg-info';
+  return (
+    <div role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} className={cn('overflow-hidden rounded-full bg-secondary', variant === 'meter' ? 'h-1.5' : 'h-1', className)}>
+      <div className={cn('h-full rounded-full', fill)} style={{ width: `${percent}%` }} />
+    </div>
+  );
+}

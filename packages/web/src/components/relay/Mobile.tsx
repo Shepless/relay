@@ -1,0 +1,76 @@
+import type { ReactNode } from 'react';
+import { navigate } from '../../layouts/nav';
+import { cn } from '../../ui/cn';
+import { Icon } from './Icon';
+import { PageHeader } from './Shell';
+import { DrillBar } from './Templates';
+
+/** A touch list row used inside picker Sheets. */
+export function PickRow({ leading, children, trailing, selected, onClick }: { readonly leading?: ReactNode; readonly children: ReactNode; readonly trailing?: ReactNode; readonly selected?: boolean; readonly onClick?: () => void }) {
+  return (
+    <button type="button" onClick={onClick} aria-current={selected || undefined} className="flex min-h-13 w-full items-center gap-3 px-4 text-left active:bg-foreground/12 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+      {leading}
+      <span className="min-w-0 flex-1 truncate text-[15px] leading-5 font-medium">{children}</span>
+      {trailing}
+      {selected ? <Icon name="check" size={18} className="text-primary" /> : null}
+    </button>
+  );
+}
+
+/** A top-bar title that opens a picker Sheet (mobile Settings sections, the chat list). */
+export function PickerTitle({ children, leading, onClick }: { readonly children: ReactNode; readonly leading?: ReactNode; readonly onClick?: () => void }) {
+  return (
+    <button type="button" aria-haspopup="dialog" onClick={onClick} className="title flex h-11 min-w-0 items-center gap-1.5 rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+      {leading}
+      <span className="truncate">{children}</span>
+      <Icon name="chevrons-up-down" size={14} className="shrink-0 text-muted-foreground" />
+    </button>
+  );
+}
+
+/** The scrolling body of a mobile screen; `end` sits a short body at the bottom while a tall one still scrolls from its top. */
+export function MobileBody({ children, flush, end }: { readonly children: ReactNode; readonly flush?: boolean | undefined; readonly end?: boolean }) {
+  // `mt-auto` on the first child, not `justify-end` on the scroller: a justified overflow clips its start above the scroll top
+  return <div className={cn('flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto [&>*]:shrink-0', !flush && 'p-4', end && '[&>*:first-child]:mt-auto')}>{children}</div>;
+}
+
+/** Sticky action bar above the tab bar. */
+export function MobileFooter({ children }: { readonly children: ReactNode }) {
+  return <div className="flex shrink-0 gap-2 border-t border-border bg-background px-4 py-3 [&>button]:flex-1">{children}</div>;
+}
+
+interface DrillPageProps {
+  /** The item's name; it becomes the top-bar title. */
+  readonly title: ReactNode;
+  /** The parent list's name, shown beside the back arrow. */
+  readonly backLabel: string;
+  /** The parent list's route (a hash link): Back goes there. */
+  readonly backTo: string;
+  /** Right side of the back bar: the item's status. */
+  readonly meta?: ReactNode;
+  /** IconButton size="touch", at most two. */
+  readonly actions?: ReactNode;
+  /** Sticky buttons for the item's own actions. */
+  readonly footer?: ReactNode;
+  /** Sheets that belong to this page. */
+  readonly overlays?: ReactNode;
+  /** flush: the body sets its own padding. */
+  readonly flush?: boolean;
+  readonly children: ReactNode;
+}
+
+/**
+ * The mobile half of MasterDetail: the page an item opens into from a list. Every list-to-item step on mobile uses
+ * this (milestone, trigger, knowledge pack), so going in and coming back always works the same way.
+ */
+export function DrillPage({ title, backLabel, backTo, meta, actions, footer, overlays, flush, children }: DrillPageProps) {
+  return (
+    <>
+      <PageHeader title={title} actions={actions} />
+      <DrillBar backLabel={backLabel} onBack={() => navigate(backTo)} meta={meta} />
+      <MobileBody flush={flush}>{children}</MobileBody>
+      {footer ? <MobileFooter>{footer}</MobileFooter> : null}
+      {overlays}
+    </>
+  );
+}

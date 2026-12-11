@@ -1,14 +1,17 @@
 import { EFFORTS, type AcpOptionValue, type RunnerKind } from '@relay-v3/contract';
-import { Check, ChevronDown, Search, X } from 'lucide-react';
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
+import { useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Input } from '../ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import type { ModelRoute } from './chat-text';
-import { modelBrandOf, ProviderLogo } from './ProviderLogo';
+import { Badge } from './relay/Badge';
+import { BrandIcon } from './relay/BrandIcon';
+import { brandOfProvider, modelBrandOf } from './relay/brands';
+import { Button, ButtonGroup } from './relay/Button';
+import { Icon } from './relay/Icon';
+import { Sheet } from './relay/Templates';
 import { UsageMeter } from './UsageMeter';
 
 /** What Lead runs on: a subscription (its id is the runner), one of its models, and how hard it thinks (an effort value's id). */
@@ -64,7 +67,7 @@ const FOLDED = 5;
 
 /** The pill's logo: the chosen subscription's, its runner id's while subscriptions load, or none while no provider is chosen yet. */
 const PillLogo = ({ current, runner }: { readonly current: Provider | undefined; readonly runner: string }) =>
-  runner === '' ? null : <ProviderLogo provider={current === undefined ? runner : current.providerKey} className="size-3.5" />;
+  runner === '' ? null : <BrandIcon name={brandOfProvider(current === undefined ? runner : current.providerKey)} size={14} />;
 const labelOf = (values: readonly AcpOptionValue[], id: string): string => values.find((value) => value.id === id)?.label ?? id;
 
 /** The effort kept on a move to a subscription offering `efforts`: the same one if it offers it, else `medium`, else its first. */
@@ -101,15 +104,31 @@ interface ModelPickerPanelProps {
 
 const DEFAULT_EFFORT: AcpOptionValue = { id: 'default', label: 'Default' };
 
+/** The `Model · Effort` pill that opens the picker. A trigger's props (a Radix `asChild` hands them on) land on the button. */
+function Pill({ current, route, labels, ...props }: ComponentProps<'button'> & { readonly current: Provider | undefined; readonly route: LeadRoute; readonly labels: ReturnType<typeof routeLabels> }) {
+  return (
+    <Button variant="outline" size="sm" className="h-7 max-w-[60vw] gap-1 rounded-full px-2.5 text-xs font-normal" aria-label="Model and effort" {...props}>
+      <PillLogo current={current} runner={route.runner} />
+      <span className="truncate font-medium">{labels.model}</span>
+      <span className="text-muted-foreground">·</span>
+      <span className="truncate text-muted-foreground capitalize">{labels.effort}</span>
+      <Icon name="chevron-down" size={12} className="text-muted-foreground" />
+    </Button>
+  );
+}
+
 /**
- * One compact `Model · Effort` pill over the shared `ModelPickerPanel`. It opens on the route's subscription, else the
- * first. On a fresh chat a pick is passed on at once; on a started one (`switching`) it waits for Switch.
+ * One compact `Model · Effort` pill over the shared `ModelPickerPanel`: a popover from `md` up, a bottom sheet below it.
+ * It opens on the route's subscription, else the first. On a fresh chat a pick is passed on at once; on a started one
+ * (`switching`) it waits for Switch.
  */
 export function ModelPicker({ providers, route, onChange, onOpenChange, switching = false }: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   const [held, setHeld] = useState<LeadRoute | null>(null);
+  const phone = useMediaQuery(BELOW_MD);
+  const content = useRef<HTMLDivElement>(null);
   const current = providers.find((provider) => provider.runner === route.runner);
-  const labels = routeLabels(providers, route);
+  const pill = { current, route, labels: routeLabels(providers, route) };
   // a pick is held only while the chat is started: one held as it turns out empty is dropped, never left showing
   const pending = switching ? held : null;
   const toggle = (next: boolean) => {
@@ -121,41 +140,63 @@ export function ModelPicker({ providers, route, onChange, onOpenChange, switchin
     toggle(false);
     onChange(next);
   };
+  const panel = <ModelPickerPanel providers={providers} route={pending ?? route} onChange={switching ? setHeld : onChange} />;
+  const footer = switching ? <SwitchFooter stacked={phone} held={pending !== null && !sameRoute(pending, route) ? pending : null} onDone={() => toggle(false)} onSwitch={switchTo} /> : null;
+  if (phone) {
+    return (
+      <>
+        <Pill {...pill} aria-haspopup="dialog" aria-expanded={open} onClick={() => toggle(true)} />
+        <Sheet open={open} onOpenChange={toggle} kind="picker" side="bottom" title="Model and effort" footer={footer}>
+          {panel}
+        </Sheet>
+      </>
+    );
+  }
   return (
-    <DropdownMenu open={open} onOpenChange={toggle}>
-      <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" className="h-7 max-w-[60vw] gap-1 rounded-full px-2.5 text-xs font-normal" aria-label="Model and effort">
-          <PillLogo current={current} runner={route.runner} />
-          <span className="truncate font-medium">{labels.model}</span>
-          <span className="text-muted-foreground">·</span>
-          <span className="truncate text-muted-foreground capitalize">{labels.effort}</span>
-          <ChevronDown className="size-3 text-muted-foreground" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top" className="flex max-h-[min(80vh,var(--radix-dropdown-menu-content-available-height))] w-[34rem] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto p-0 sm:overflow-hidden">
-        <ModelPickerPanel providers={providers} route={pending ?? route} onChange={switching ? setHeld : onChange} />
-        {switching && <SwitchFooter held={pending !== null && !sameRoute(pending, route) ? pending : null} onDone={() => toggle(false)} onSwitch={switchTo} />}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <Popover open={open} onOpenChange={toggle}>
+      <PopoverTrigger asChild>
+        <Pill {...pill} />
+      </PopoverTrigger>
+      <PopoverContent
+        ref={content}
+        align="start"
+        side="top"
+        // the search box takes focus, so typing filters at once; the popover's first tab stop would be a provider
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          content.current?.querySelector<HTMLInputElement>('input[aria-label="Search models"]')?.focus();
+        }}
+        className="flex max-h-[min(80vh,var(--radix-popover-content-available-height))] w-[34rem] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto p-0 text-[13px] sm:overflow-hidden"
+      >
+        {panel}
+        {footer}
+      </PopoverContent>
+    </Popover>
   );
 }
 
 /** Two routes name the same runner, model and effort. */
 export const sameRoute = (a: LeadRoute, b: LeadRoute): boolean => a.runner === b.runner && a.model === b.model && a.effort === b.effort;
 
-/** A started chat's picker footer: the quiet cache cue, Done, and Switch while a pick differs from the chat's route. */
-function SwitchFooter({ held, onDone, onSwitch }: { readonly held: LeadRoute | null; readonly onDone: () => void; readonly onSwitch: (route: LeadRoute) => void }) {
+/**
+ * A started chat's picker footer: the quiet cache cue, Done, and Switch while a pick differs from the chat's route.
+ * Inline in the popover; stacked on a phone, the cue over two touch-size buttons that share the width.
+ */
+function SwitchFooter({ stacked, held, onDone, onSwitch }: { readonly stacked: boolean; readonly held: LeadRoute | null; readonly onDone: () => void; readonly onSwitch: (route: LeadRoute) => void }) {
+  const size = stacked ? 'touch' : 'sm';
   return (
-    <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5">
-      <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">Switching mid-chat rebuilds the prompt cache</span>
-      <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onDone}>
-        Done
-      </Button>
-      {held !== null && (
-        <Button size="sm" className="h-6 px-2 text-xs" onClick={() => onSwitch(held)}>
-          Switch
+    <div className={cn(stacked ? 'flex w-full flex-col items-stretch gap-2' : 'flex shrink-0 flex-row items-center gap-2 border-t px-3 py-1.5')}>
+      <span className={cn('min-w-0 text-[11px] text-muted-foreground', !stacked && 'flex-1')}>Switching mid-chat rebuilds the prompt cache</span>
+      <ButtonGroup stretch={stacked}>
+        <Button variant="ghost" size={size} className={stacked ? undefined : 'h-6 px-2 text-xs'} onClick={onDone}>
+          Done
         </Button>
-      )}
+        {held !== null && (
+          <Button variant="primary" size={size} className={stacked ? undefined : 'h-6 px-2 text-xs'} onClick={() => onSwitch(held)}>
+            Switch
+          </Button>
+        )}
+      </ButtonGroup>
     </div>
   );
 }
@@ -194,7 +235,7 @@ function ProviderRail({ providers, active, onTab }: { readonly providers: readon
     <div aria-label="Providers" className="flex shrink-0 gap-1 overflow-x-auto border-b p-1 sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0">
       {providers.map((provider) => (
         <RailTab key={provider.runner} label={provider.label} active={active === provider.runner} onClick={() => onTab(provider.runner)}>
-          <ProviderLogo provider={provider.providerKey} />
+          <BrandIcon name={brandOfProvider(provider.providerKey)} />
         </RailTab>
       ))}
     </div>
@@ -210,7 +251,7 @@ function RailTab({ label, active, onClick, children }: { readonly label: string;
           aria-label={label}
           aria-pressed={active}
           onClick={onClick}
-          className={cn('relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground', active && 'bg-accent text-foreground')}
+          className={cn('relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', active && 'bg-accent text-foreground')}
         >
           {active && <span aria-hidden="true" className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-primary sm:inset-x-auto sm:inset-y-1.5 sm:left-0 sm:h-auto sm:w-0.5" />}
           {children}
@@ -236,11 +277,11 @@ function SearchBox({ query, onQuery }: { readonly query: string; readonly onQuer
   };
   return (
     <div className="relative shrink-0">
-      <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2 size-3.5 shrink-0 -translate-y-1/2 text-muted-foreground" />
-      <Input ref={box} aria-label="Search models" placeholder="Search models..." value={query} onChange={(event) => onQuery(event.target.value)} onKeyDown={keepKeys} className="h-8 px-7" />
+      <Icon name="search" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground" />
+      <Input ref={box} aria-label="Search models" placeholder="Search models..." value={query} onChange={(event) => onQuery(event.target.value)} onKeyDown={keepKeys} className="h-9 pr-8 pl-8 md:h-8" />
       {query !== '' && (
-        <button type="button" aria-label="Clear search" onClick={clear} className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground">
-          <X className="size-3.5" />
+        <button type="button" aria-label="Clear search" onClick={clear} className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
+          <Icon name="x" size={14} />
         </button>
       )}
     </div>
@@ -270,7 +311,7 @@ function ModelColumn({ provider, route, inStack, onPick }: ModelColumnProps) {
         )}
       </div>
       {words === '' && provider !== undefined && provider.models.length > FOLDED && (
-        <button type="button" className="shrink-0 self-start rounded-sm px-2 py-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => setExpanded((now) => !now)}>
+        <button type="button" className="shrink-0 self-start rounded-sm px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary" onClick={() => setExpanded((now) => !now)}>
           {expanded ? 'Show less' : 'Show more'}
         </button>
       )}
@@ -302,19 +343,19 @@ function ModelList({ provider, models, query, route, inStack, onPick }: ModelLis
           <button
             key={model.id}
             type="button"
-            role="menuitemradio"
+            role="radio"
             aria-checked={chosen}
             onClick={() => onPick(model.id)}
-            className={cn('flex min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent', chosen && 'bg-accent font-medium')}
+            className={cn('flex min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:py-1.5', chosen && 'bg-accent font-medium')}
           >
-            <ProviderLogo provider={modelBrandOf(`${model.label} ${model.id}`, provider.providerKey)} className="size-3.5" />
+            <BrandIcon name={modelBrandOf(`${model.label} ${model.id}`, provider.providerKey)} size={14} />
             <span className="min-w-0 flex-1 truncate">{model.label}</span>
             {rank > 0 && (
-              <Badge variant="outline" aria-label={`Model ${rank} in the stack`} className="px-1 py-0 text-[10px] tabular-nums">
+              <Badge variant="outline" aria-label={`Model ${rank} in the stack`} className="h-4 px-1 text-[10px]">
                 #{rank}
               </Badge>
             )}
-            {chosen && <Check aria-hidden="true" className="size-3.5 shrink-0 text-primary" />}
+            {chosen && <Icon name="check" size={14} className="text-primary" />}
           </button>
         );
       })}
@@ -340,10 +381,10 @@ function ReasoningColumn({ efforts, chosen, onChoose }: { readonly efforts: read
             role="radio"
             aria-checked={effort.id === chosen}
             onClick={() => onChoose(effort.id)}
-            className={cn('flex min-w-0 flex-1 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs capitalize hover:bg-accent sm:flex-none', effort.id === chosen && 'bg-accent font-medium')}
+            className={cn('flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-2 text-left text-[13px] capitalize hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary sm:flex-none md:py-1.5', effort.id === chosen && 'bg-accent font-medium')}
           >
             <span className="min-w-0 flex-1 truncate">{effort.label}</span>
-            {effort.id === chosen && <Check aria-hidden="true" className="size-3.5 shrink-0 text-primary" />}
+            {effort.id === chosen && <Icon name="check" size={14} className="text-primary" />}
           </button>
         ))}
       </div>

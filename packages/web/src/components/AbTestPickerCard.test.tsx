@@ -9,6 +9,7 @@ import { STANDARD_EFFORTS, type Provider } from './ModelPicker';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the picker's popover measures its anchor
 
 const roots: Root[] = [];
 const reset = () => {
@@ -55,8 +56,8 @@ const step = (name: string) => Array.from(card().querySelectorAll<HTMLButtonElem
 const start = () => Array.from(card().querySelectorAll('button')).find((each) => each.textContent?.includes('Start replay')) as HTMLButtonElement;
 /** Picks Sonnet in the challenger's picker. */
 const pickChallenger = () => {
-  press(card().querySelector('button[aria-label="Model and effort"]'), 'Enter');
-  click(Array.from(document.querySelectorAll('[role="menuitemradio"]')).find((row) => row.textContent === 'Sonnet'));
+  click(card().querySelector('button[aria-label="Model and effort"]'));
+  click(Array.from(document.querySelectorAll('[aria-label$=" models"] [role="radio"]')).find((row) => row.textContent === 'Sonnet'));
   press(document.activeElement, 'Escape');
 };
 
