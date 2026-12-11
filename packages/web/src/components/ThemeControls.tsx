@@ -1,15 +1,11 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { HIGHLIGHTS, TINTS, type Theme } from '../styles/theme';
+import { TINTS, type Theme } from '../styles/theme';
 import { useStore } from '../transport/store';
 import { ButtonGroup } from '../ui/button-group';
 import type { ThemePreference } from './theme-preference';
 
-const TINT_LABELS: Record<Theme['tint'], string> = { original: 'Original', graphite: 'Graphite', midnight: 'Midnight', carbon: 'Carbon' };
-/** `tint` (the tint's own highlight) is still a stored value a theme may carry, but no longer offered: no option shows as chosen for it. */
-const HIGHLIGHT_LABELS: Record<Exclude<Theme['highlight'], 'tint'>, string> = { indigo: 'Indigo', teal: 'Teal', amber: 'Amber', emerald: 'Emerald', rose: 'Rose' };
-
+const TINT_LABELS: Record<Theme['tint'], string> = { original: 'Original', graphite: 'Graphite', carbon: 'Carbon' };
 const TINT_OPTIONS = TINTS.map((value) => ({ value, label: TINT_LABELS[value] }));
-const HIGHLIGHT_OPTIONS = HIGHLIGHTS.flatMap((value) => (value === 'tint' ? [] : [{ value, label: HIGHLIGHT_LABELS[value] }]));
 
 const whole = (theme: Theme): Theme => theme;
 
@@ -34,7 +30,7 @@ export function SettingRow({ label, hint, error, children }: { readonly label: s
   );
 }
 
-/** The surface tint and highlight pickers: a choice shows at once, and a failed save puts the old one back and says so. */
+/** The surface tint picker: a choice shows at once, and a failed save puts the old one back and says so. */
 export function ThemeControls({ preference }: { readonly preference: ThemePreference }) {
   const theme = useStore(preference.theme, whole);
   const [error, setError] = useState<string | null>(null);
@@ -50,11 +46,8 @@ export function ThemeControls({ preference }: { readonly preference: ThemePrefer
   };
   return (
     <>
-      <SettingRow label="Surface tint">
-        <ButtonGroup label="Surface tint" options={TINT_OPTIONS} value={theme.tint} onChange={(tint) => choose({ ...theme, tint })} />
-      </SettingRow>
-      <SettingRow label="Highlight colour" error={error}>
-        <ButtonGroup label="Highlight colour" options={HIGHLIGHT_OPTIONS} value={theme.highlight} onChange={(highlight) => choose({ ...theme, highlight })} />
+      <SettingRow label="Surface tint" error={error}>
+        <ButtonGroup label="Surface tint" options={TINT_OPTIONS} value={theme.tint} onChange={(tint) => choose({ tint })} />
       </SettingRow>
     </>
   );

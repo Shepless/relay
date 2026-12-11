@@ -174,7 +174,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.workflows.list': { workflows: ['global', 'project'].map((scope) => ({ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope, overridden: false })) },
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
-  'global.settings.get': { settings: { theme: 'midnight', governorTestSlots: null } },
+  'global.settings.get': { settings: { theme: 'carbon', governorTestSlots: null } },
   'global.rules': { content: '- Be plain' },
   'integrations.connections': { catalog: [], connections: [{ id: 'c1', label: 'Hub', config: { registry: 'docker.io', username: 'me' } }] },
 };
@@ -353,7 +353,7 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'project',
     calls: () => Object.entries({
-      notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'midnight', highlight: 'teal', 'notifyEvents.failures': 'off',
+      notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'carbon', 'notifyEvents.failures': 'off',
       leadDefault: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2',
       updateConnectionId: 'c1',
     }).map(([setting, value]) => ({ action: 'set_setting', setting, value })),

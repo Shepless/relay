@@ -12,7 +12,7 @@ export interface ThemeTarget {
 
 /**
  * The one theme the page shows. `theme` is the only copy: the pickers read it, and every change goes through here,
- * which puts it on `<html>` and in this device's storage. Tint and highlight are saved together with
+ * which puts it on `<html>` and in this device's storage. The tint is saved with
  * `global.settings.set`; a failed save puts back the theme the server last confirmed, unless a later choice replaced it.
  */
 export class ThemePreference {
@@ -32,12 +32,12 @@ export class ThemePreference {
   /** Shows `next` at once; the promise rejects (after any rollback) when it could not be saved. */
   async choose(next: Theme): Promise<void> {
     const current = this.theme.get();
-    if (next.tint === current.tint && next.highlight === current.highlight) return;
+    if (next.tint === current.tint) return;
     const seq = ++this.chosenSeq;
     await optimistic({
       apply: () => this.show(next),
       rollback: () => seq === this.chosenSeq && this.show(this.confirmed),
-      commit: () => this.target.rpc.call('global.settings.set', { changes: { theme: next.tint, highlight: next.highlight } }),
+      commit: () => this.target.rpc.call('global.settings.set', { changes: { theme: next.tint } }),
     });
     if (seq > this.confirmedSeq) [this.confirmed, this.confirmedSeq] = [next, seq];
   }
@@ -50,7 +50,7 @@ export class ThemePreference {
     const { settings } = await this.target.rpc.call('global.settings.get', {});
     if (this.confirmedSeq > 0) return;
     const fallback = this.confirmed;
-    this.confirmed = { tint: settings.theme ?? fallback.tint, highlight: settings.highlight ?? fallback.highlight };
+    this.confirmed = { tint: settings.theme ?? fallback.tint };
     if (this.chosenSeq === 0) this.show(this.confirmed);
   }
 

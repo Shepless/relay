@@ -213,7 +213,7 @@ test('every tool has a title and complete MCP hints, every parameter a descripti
 /** A valid input for each host procedure an engine may call. */
 const HOST_CALLS = {
   'global.settings.get': {},
-  'global.settings.set': { changes: { theme: 'midnight' } },
+  'global.settings.set': { changes: { theme: 'carbon' } },
   'global.subscriptions.registry': {},
   'global.subscriptions.change': { op: 'remove', id: 'agy' },
   'global.subscriptions.probe': {},

@@ -3,20 +3,16 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vitest';
 import { Badge, type BadgeVariant } from '../ui/badge';
-import { HIGHLIGHTS, TINTS } from './theme';
+import { TINTS } from './theme';
 
 const css = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
 
-test('the root keeps the standard 16 px type scale, and every tint and highlight preset the theme offers has its tokens', () => {
+test('the root keeps the standard 16 px type scale, and every tint the theme offers has its tokens', () => {
   expect(css).not.toMatch(/html\s*\{[^}]*font-size/);
   for (const tint of TINTS) expect(css).toContain(`:root[data-tint='${tint}']`);
-  // `tint` keeps the tint's own highlight, so it is the default rule rather than a preset of its own.
-  for (const highlight of HIGHLIGHTS.filter((each) => each !== 'tint')) expect(css).toContain(`:root[data-highlight='${highlight}']`);
 });
 
-const ruleBlock = (attribute: 'tint' | 'highlight', value: string) =>
-  css.match(new RegExp(String.raw`:root\[data-${attribute}='${value}'\]\s*\{([^}]*)\}`))?.[1] ?? '';
-const tintBlock = (tint: string) => ruleBlock('tint', tint);
+const tintBlock = (tint: string) => css.match(new RegExp(String.raw`:root\[data-tint='${tint}'\]\s*\{([^}]*)\}`))?.[1] ?? '';
 const token = (block: string, name: string) => block.match(new RegExp(String.raw`--${name}:\s*(#[0-9a-f]{6})`))?.[1];
 /** sRGB channels as linear light. */
 const linear = (hex: string) =>
@@ -54,20 +50,15 @@ const saturation = (hex: string) => {
   return max === min ? 0 : (max - min) / (1 - Math.abs(2 * lightness - 1));
 };
 
-test('every highlight is muted and reads at WCAG AA (>= 4.5:1) on the cards it can sit on and against its own text', () => {
-  const cards = TINTS.map((tint) => token(tintBlock(tint), 'card')!);
-  // A tint's own highlight only ever shows on that tint; a preset shows on every tint.
-  const highlights = [
-    ...TINTS.map((tint) => ({ name: `${tint} tint`, block: tintBlock(tint), fill: 'tint-highlight', text: 'tint-on-highlight', on: [token(tintBlock(tint), 'card')!] })),
-    ...HIGHLIGHTS.filter((each) => each !== 'tint').map((preset) => ({ name: preset, block: ruleBlock('highlight', preset), fill: 'primary', text: 'primary-foreground', on: cards })),
-  ];
-  for (const { name, block, fill, text, on } of highlights) {
-    const colour = token(block, fill);
-    const ink = token(block, text);
-    expect(colour && ink, name).toBeTruthy();
-    expect(saturation(colour!), `${name} saturation`).toBeLessThanOrEqual(0.55);
-    expect(contrast(colour!, ink!), `${name} on its text`).toBeGreaterThanOrEqual(4.5);
-    for (const card of on) expect(contrast(colour!, card), `${name} on ${card}`).toBeGreaterThanOrEqual(4.5);
+test('every tint’s highlight is muted and reads at WCAG AA (>= 4.5:1) on its own card and against its own text', () => {
+  for (const tint of TINTS) {
+    const block = tintBlock(tint);
+    const colour = token(block, 'tint-highlight');
+    const ink = token(block, 'tint-on-highlight');
+    expect(colour && ink, tint).toBeTruthy();
+    expect(saturation(colour!), `${tint} saturation`).toBeLessThanOrEqual(0.55);
+    expect(contrast(colour!, ink!), `${tint} on its text`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(colour!, token(block, 'card')!), `${tint} on its card`).toBeGreaterThanOrEqual(4.5);
   }
 });
 

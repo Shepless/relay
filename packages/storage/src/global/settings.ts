@@ -8,7 +8,6 @@ import { flag } from './write';
 type Settings = RpcOutput<'global.settings.get'>['settings'];
 type NotifyEvent = keyof NonNullable<Settings['notifyEvents']>;
 type Theme = NonNullable<Settings['theme']>;
-type Highlight = NonNullable<Settings['highlight']>;
 type Slot = NonNullable<Settings['leadDefault']>;
 
 /** Each notify event's column: a `Record`, so an event the contract adds does not compile until it has a column. */
@@ -27,7 +26,6 @@ const EVENT_COLUMN: Record<NotifyEvent, string> = {
 /** The settings row as its columns hold it. */
 interface Stored {
   theme: Theme;
-  highlight: Highlight;
   notify: boolean;
   notifyEvents: Record<NotifyEvent, boolean>;
   leadDefault: Slot | null;
@@ -49,7 +47,7 @@ const GOVERNOR_COLUMNS = Object.entries(GOVERNOR_COLUMN) as [GovernorField, stri
 
 const EVENT_COLUMNS = Object.entries(EVENT_COLUMN) as [NotifyEvent, string][];
 const LEAD_COLUMNS = ['lead_default_runner', 'lead_default_model', 'lead_default_effort', 'lead_default_speed'];
-const COLUMNS = ['theme', 'highlight', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...LEAD_COLUMNS, 'spill_watermark_percent', ...GOVERNOR_COLUMNS.map(([, column]) => column), 'update_connection_id'];
+const COLUMNS = ['theme', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...LEAD_COLUMNS, 'spill_watermark_percent', ...GOVERNOR_COLUMNS.map(([, column]) => column), 'update_connection_id'];
 const SELECT_ROW = `SELECT ${COLUMNS.join(', ')} FROM settings WHERE id = 1`;
 const UPDATE_ROW = `UPDATE settings SET ${COLUMNS.map((column) => `${column} = ?`).join(', ')} WHERE id = 1`;
 
@@ -71,7 +69,6 @@ export class SettingsStore {
       const lead = next.leadDefault;
       this.conn.prepare(UPDATE_ROW).run(
         next.theme,
-        next.highlight,
         flag(next.notify),
         ...EVENT_COLUMNS.map(([event]) => flag(next.notifyEvents[event])),
         lead?.runner ?? null,
@@ -91,7 +88,6 @@ export class SettingsStore {
     if (!row) throw new Error('global.db has no settings row: it was not migrated');
     return {
       theme: row['theme'] as Theme,
-      highlight: row['highlight'] as Highlight,
       notify: row['notify'] === 1,
       notifyEvents: mapValues(EVENT_COLUMN, (column) => row[column] === 1),
       leadDefault: leadDefault(row),
@@ -120,7 +116,6 @@ function mapValues<K extends string, V, W>(record: Record<K, V>, map: (value: V,
 function merge(current: Stored, changes: Settings): Stored {
   return {
     theme: changes.theme ?? current.theme,
-    highlight: changes.highlight ?? current.highlight,
     notify: changes.notify ?? current.notify,
     notifyEvents: { ...current.notifyEvents, ...definedOnly(changes.notifyEvents) },
     leadDefault: changes.leadDefault === undefined ? current.leadDefault : changes.leadDefault,

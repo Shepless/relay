@@ -116,7 +116,7 @@ test('Remove asks first, warning about deploying projects and, when it is the up
   const screen = renderIntegrations();
   await screen.show([connection('hub', 'Docker Hub · shepless')]);
   click('Remove', card('Docker Hub · shepless'));
-  await screen.answer('global.settings.get', { settings: { theme: 'original', highlight: 'tint', notify: true, leadDefault: null, spillWatermarkPercent: 80, updateConnectionId: 'hub' } });
+  await screen.answer('global.settings.get', { settings: { theme: 'original', notify: true, leadDefault: null, spillWatermarkPercent: 80, updateConnectionId: 'hub' } });
   expect(dialog()?.textContent).toContain('Remove Docker Hub · shepless?');
   expect(dialog()?.textContent).toContain('Projects that deploy through it can’t push');
   expect(dialog()?.textContent).toContain('Relay updates use it too');

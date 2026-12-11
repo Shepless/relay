@@ -31,7 +31,7 @@ const WORKFLOWS = [
   { workflow: { ...QUICK, slug: 'feature', title: 'Feature', id: 'w3', builtIn: false }, scope: 'project', overridden: false },
 ];
 /** The host's live settings, as `global.settings.get` answers them. */
-const SETTINGS = { theme: 'midnight', leadDefault: null, spillWatermarkPercent: 90, governorReservedCores: 1, governorTestSlots: null, governorCoresPerTest: 2 };
+const SETTINGS = { theme: 'carbon', leadDefault: null, spillWatermarkPercent: 90, governorReservedCores: 1, governorTestSlots: null, governorCoresPerTest: 2 };
 /** What the host answers a call: its registry, workflows and settings, or done. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.subscriptions.registry': REGISTRY, 'global.workflows.list': { workflows: WORKFLOWS }, 'global.settings.get': { settings: SETTINGS },

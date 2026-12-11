@@ -37,6 +37,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 16, name: 'integrations' },
     { version: 17, name: 'retire_coord_workers' },
     { version: 18, name: 'lean_workflows_retire_agents' },
+    { version: 19, name: 'retire_midnight_and_highlight' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -385,7 +386,7 @@ test('018 keeps owner-written agent instructions as step briefs, backfills built
   db.exec("INSERT INTO workflow_step_models (step_id, position, runner, model) SELECT id, 0, 'claude', 'opus' FROM workflow_steps WHERE step_name = 'knowledge' AND workflow_id = 'feature'");
   const before = db.prepare('SELECT name, role, instructions, custom, updated_at FROM agents ORDER BY name').all();
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 18))).toBe(1);
 
   const steps = db.prepare('SELECT workflow_id AS wf, position, step_name AS step, brief FROM workflow_steps ORDER BY workflow_id, position').all() as
     { wf: string; position: number; step: string; brief: string | null }[];
@@ -413,4 +414,18 @@ test('018 keeps owner-written agent instructions as step briefs, backfills built
   expect(db.prepare('SELECT name, role, instructions, custom, updated_at FROM agents ORDER BY name').all()).toEqual(before);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   for (const { workflow } of storeAt(db, { now: 1 }).workflows.list()) expect(workflowProblems(workflow)).toEqual([]);
+});
+
+test('019 sends a retired theme back to original, keeps the three that stay, and drops the highlight column', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 18));
+  db.exec("UPDATE settings SET theme = 'midnight', highlight = 'teal'");
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(db.prepare('SELECT theme FROM settings').get()).toEqual({ theme: 'original' });
+  expect(db.prepare("SELECT name FROM pragma_table_info('settings') WHERE name = 'highlight'").all()).toEqual([]);
+
+  const kept = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 18));
+  kept.exec("UPDATE settings SET theme = 'graphite'");
+  migrate(plainConnection(kept), GLOBAL_MIGRATIONS);
+  expect(kept.prepare('SELECT theme FROM settings').get()).toEqual({ theme: 'graphite' });
+  expect(kept.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

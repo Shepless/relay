@@ -15,7 +15,7 @@ Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its ch
 type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
 
 const SETTINGS = {
-  theme: 'original', highlight: 'tint', notify: true, leadDefault: null, spillWatermarkPercent: 80,
+  theme: 'original', notify: true, leadDefault: null, spillWatermarkPercent: 80,
   notifyEvents: { questions: true, failures: true, usageLimit: true, releaseReady: true, milestoneReleased: true, sliceCompleted: false, updateAvailable: true, previewFailed: true, leadReplied: false },
 };
 
@@ -83,32 +83,17 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, 'serviceWorker');
 });
 
-test('General shows Appearance, Lead, Notifications and Global house rules with no section tabs, and Highlight offers five colours with none chosen for a stored tint', async () => {
+test('General shows Appearance, Lead, Notifications and Global house rules with no section tabs, and Surface tint offers the three tints', async () => {
   const screen = renderSettings();
   await screen.answer('global.settings.get', { settings: SETTINGS });
   expect(radios('Settings section')).toEqual([]);
-  expect(radios('Highlight colour')).toEqual(['Indigo', 'Teal', 'Amber', 'Emerald', 'Rose']);
-  expect(radios('Surface tint')).toEqual(['Original*', 'Graphite', 'Midnight', 'Carbon']);
+  expect(radios('Highlight colour')).toEqual([]);
+  expect(radios('Surface tint')).toEqual(['Original*', 'Graphite', 'Carbon']);
   expect([region('Appearance'), region('Lead'), region('Notifications'), region('Global house rules'), region('Server')].map(Boolean)).toEqual([true, true, true, true, false]);
 
-  // the unmatched group stays reachable by Tab on its first colour; the arrows start from its ends and wrap
-  const highlight = document.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Highlight colour"]') as HTMLElement;
-  const tabbable = () => Array.from(highlight.querySelectorAll<HTMLElement>('[role="radio"]')).filter((radio) => radio.tabIndex === 0).map((radio) => radio.textContent);
-  expect(tabbable()).toEqual(['Indigo']);
-  const press = (key: string) => act(() => void highlight.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
-  press('ArrowLeft');
-  expect(radios('Highlight colour')).toContain('Rose*');
-  press('ArrowRight');
-  expect(radios('Highlight colour')).toContain('Indigo*');
-  expect(tabbable()).toEqual(['Indigo']);
-
-  click('Teal');
-  expect(radios('Highlight colour')).toContain('Teal*');
-  expect(screen.calls('global.settings.set')).toEqual([
-    { changes: { theme: 'original', highlight: 'rose' } },
-    { changes: { theme: 'original', highlight: 'indigo' } },
-    { changes: { theme: 'original', highlight: 'teal' } },
-  ]);
+  click('Carbon');
+  expect(radios('Surface tint')).toContain('Carbon*');
+  expect(screen.calls('global.settings.set')).toEqual([{ changes: { theme: 'carbon' } }]);
 });
 
 test('Global house rules load from global.rules, save only once edited, and say why a refused save failed', async () => {
