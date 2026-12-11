@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
-import { Skeleton } from '../ui/skeleton';
+import { Skeleton } from './relay/Extras';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { listRecords, OpenedRecord, RECORD_KIND_STYLE, type RecordFile } from './records';
 import { messageOf } from '../transport/error';

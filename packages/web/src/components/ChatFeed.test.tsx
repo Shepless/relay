@@ -480,7 +480,7 @@ test('the feed clips sideways overflow at its one scroller: rows, bubbles, cards
   expect(classes(row)).toContain('min-w-0');
   expect(classes(row?.firstElementChild)).toContain('min-w-0'); // the centred column
   expect(classes(document.querySelector('article'))).toContain('min-w-0');
-  const bubble = byText(`see ${url}`, 'div.rounded-2xl');
+  const bubble = byText(`see ${url}`, 'div.rounded-lg');
   expect(classes(bubble)).toEqual(expect.arrayContaining(['min-w-0', '[overflow-wrap:anywhere]']));
   const reply = document.querySelector('table')?.closest('.rounded-md:not(.border)');
   expect(classes(reply)).toEqual(expect.arrayContaining(['min-w-0', 'break-words']));

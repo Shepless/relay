@@ -126,7 +126,7 @@ export function AbTestPickerCard({ workflows, providers, onPickerOpenChange, men
         }
         actions={<CardAction icon="x" label="Dismiss (Esc)" onClick={onDismiss} />}
       >
-      <PanelRow top className="flex-col gap-3">
+      <PanelRow top className="flex-col items-stretch gap-3">
         {workflows === null ? (
           <p role="status" className="caption flex items-center gap-2 text-muted-foreground">
             <Icon name="loader-circle" size={14} className="motion-safe:animate-spin" /> Loading workflows…
