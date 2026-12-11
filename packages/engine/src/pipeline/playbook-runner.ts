@@ -326,7 +326,9 @@ export class PlaybookRunner {
     if (this.closed || this.driving.has(runId)) return;
     const driven: Driven = { abort: new AbortController(), step: null, done: Promise.resolve() };
     this.driving.set(runId, driven);
-    driven.done = this.advance(runId, driven).catch(fail(`driving playbook ${runId}`)).finally(() => this.driving.delete(runId));
+    driven.done = this.advance(runId, driven).catch(fail(`driving playbook ${runId}`)).finally(() => {
+      if (this.driving.get(runId) === driven) this.driving.delete(runId);
+    });
   }
 
   /** Runs the run's steps not yet succeeded, in order, until it completes, a step fails for good, or it is stopped or drained; its copy goes after. */
@@ -348,6 +350,8 @@ export class PlaybookRunner {
       if (doneNames.has(step.step_name)) continue;
       if (driven.abort.signal.aborted) return;
       if (step.step_type === 'gate') {
+        // Release the run before parking: enterGate's callbacks may settle the gate at once, and that resume must start a fresh driver.
+        this.driving.delete(runId);
         this.enterGate(run, card, step, done);
         return;
       }

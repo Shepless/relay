@@ -82,8 +82,8 @@ const UNCLAIMED = `SELECT id FROM items WHERE session_id = ? AND item_key >= 'qu
 const SLICE = 'SELECT title, hold_code AS code FROM slices WHERE id = ?';
 /** A slice the owner may be asked to remove: `removable` only while planned and never run (runs.slice_id is ON DELETE RESTRICT). */
 const REMOVABLE = "SELECT title, state, state = 'planned' AND NOT EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS removable FROM slices AS s WHERE id = ?";
-/** A playbook run still open and parked at its gate: its workflow's title and what it is working on. */
-const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title, objective FROM runs
+/** A playbook run still open and parked at its gate: its workflow's title. */
+const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title FROM runs
   WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate' AND slice_id IS NULL AND workflow_kind = 'thinking'`;
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';

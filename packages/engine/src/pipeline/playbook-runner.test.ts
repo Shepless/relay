@@ -52,6 +52,8 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
   const prompts: { step: string; text: string }[] = [];
   const [mailed, created, removed] = [[] as string[], [] as string[], [] as string[]];
   const notified: NotifyEvent[] = [];
+  /** Runs inside the runner's notify callback, the moment a run parks at a gate. */
+  const hooks: { onNotify?: (event: NotifyEvent) => void } = {};
   const queues = new Map(Object.entries(turns).map(([name, each]) => [name, [...each]]));
   const keep = (type: 'report' | 'design') => async (args: Readonly<Record<string, unknown>>, caller: { sessionId: string }) => {
     const title = String(args.title);
@@ -115,7 +117,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
   const start = (): PlaybookRunner => {
     const runner = new PlaybookRunner({
       conn, blobs: new BlobStore(join(dir, 'blobs')), worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      snapshots, recordsDir: join(dir, 'records'), onMail: (sessionId) => mailed.push(sessionId), onNotify: (event) => notified.push(event), now: () => 1_000,
+      snapshots, recordsDir: join(dir, 'records'), onMail: (sessionId) => mailed.push(sessionId), onNotify: (event) => (notified.push(event), hooks.onNotify?.(event)), now: () => 1_000,
     });
     runners.push(runner);
     return runner;
@@ -125,7 +127,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { conn, dir, prompts, mailed, notified, created, removed, start, snapshots };
+  return { conn, dir, prompts, mailed, notified, hooks, created, removed, start, snapshots };
 }
 
 const ended = (conn: SqlConnection, runId: string) => () => conn.prepare('SELECT 1 FROM runs WHERE id = ? AND ended_at IS NOT NULL').get(runId) !== undefined;
@@ -443,4 +445,17 @@ test('a run parked at its gate stops cleanly on a refusal or a stop: the gate st
     [refused.runId, stopped.runId], [],
     [`Playbook "Probe" (run ${refused.runId}) stopped: Stopped at human_gate: Not needed`, `Playbook "Probe" (run ${stopped.runId}) stopped: Stopped by the owner`],
   ]);
+});
+
+test('a gate approved the moment the run parks, before its driver has unwound, still drives the run on to the end', async () => {
+  const h = harness([playbook([gate('human_gate'), step('after', 'agent', { output: 'none' })])], { after: [{ say: 'After.' }] });
+  const runner = h.start();
+  const answered: Promise<void>[] = [];
+  h.hooks.onNotify = (event) => answered.push(runner.resolveGate(event.eventId.split(':')[1]!, true));
+  const { runId } = runner.run({ slug: 'pb', objective: 'Now', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(() => answered.length === 1);
+  await answered[0];
+  await waitUntil(ended(h.conn, runId));
+
+  expect([runRow(h.conn, runId), h.prompts.map((each) => each.step)]).toEqual([{ state: 'completed', kind: 'thinking' }, ['after']]);
 });
