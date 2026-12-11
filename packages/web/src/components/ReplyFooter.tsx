@@ -1,6 +1,7 @@
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import type { TurnMeta } from './chat-exchanges';
-import { ProviderLogo } from './ProviderLogo';
+import { BrandIcon } from './relay/BrandIcon';
+import { brandOfProvider } from './relay/brands';
 
 const COMPACT = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 const EXACT = new Intl.NumberFormat('en');
@@ -57,9 +58,9 @@ export function ReplyFooter({ meta }: { readonly meta: TurnMeta | undefined }) {
           type="button"
           data-reply-footer
           aria-label="Reply details"
-          className="flex w-fit max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded text-left text-[11px] text-muted-foreground hover:text-foreground"
+          className="caption flex w-fit max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-sm text-left text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
         >
-          {meta.runner !== null && <ProviderLogo provider={meta.runner} className="size-3" />}
+          {meta.runner !== null && <BrandIcon name={brandOfProvider(meta.runner)} size={14} />}
           {parts.map((part, index) => (
             <span key={part} className="whitespace-nowrap">
               {index > 0 && <span aria-hidden="true">· </span>}
@@ -90,7 +91,7 @@ function Breakdown({ meta }: { readonly meta: TurnMeta }) {
   if (meta.contextUsed !== null && meta.contextSize !== null) rows.push(['Context', `${EXACT.format(meta.contextUsed)} of ${EXACT.format(meta.contextSize)}`]);
   if (meta.telemetryQuality === 'partial') rows.push(['Telemetry', 'partial (approx.)']);
   return (
-    <dl data-reply-breakdown className="grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5">
+    <dl data-reply-breakdown className="small grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5">
       {rows.map(([label, value]) => (
         <div key={label} className="contents">
           <dt className="text-muted-foreground">{label}</dt>

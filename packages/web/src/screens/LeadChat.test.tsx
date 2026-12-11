@@ -675,7 +675,7 @@ test('a live card row and a slice card open the slice slide-over in Lead Chat, a
   await roadmapTurn(screen);
   act(() => textButton('Open in Roadmap').click());
   expect(window.location.hash).toBe(`#/p/p-a/work?tab=roadmap&milestone=${MILESTONE}&hl=${SLICE}%2C${OTHER_SLICE}&hlm=${MILESTONE}`);
-  act(() => (document.querySelector(`[data-slice="${OTHER_SLICE}"] button`) as HTMLButtonElement).click());
+  act(() => (document.querySelector(`[data-slice="${OTHER_SLICE}"] [role="button"]`) as HTMLElement).click());
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: OTHER_SLICE });
   act(() => textButton('Open slice').click());

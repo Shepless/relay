@@ -1,10 +1,9 @@
-import { Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
 import { memo, useEffect, useRef, useState, type PointerEvent } from 'react';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { BlockFrame } from './CodeBlock';
 import { readThemeTokens, seriesColors } from './InlineHtmlPreview';
+import { Button, IconButton } from './relay/Button';
 
 type Mermaid = (typeof import('mermaid'))['default'];
 
@@ -134,7 +133,7 @@ export const MermaidBlock = memo(function MermaidBlock({ text }: { readonly text
   const showDiagram = svg !== null && view === 'diagram';
   const title = (
     <span className="flex min-w-0 items-center gap-2">
-      <span className="font-mono">mermaid</span>
+      <span className="code">mermaid</span>
       {svg !== null && <ViewToggle view={view} onView={setView} />}
       {result !== null && svg === null && <span className="truncate text-warning">Diagram could not be drawn</span>}
     </span>
@@ -144,8 +143,8 @@ export const MermaidBlock = memo(function MermaidBlock({ text }: { readonly text
       title={title}
       actions={
         svg !== null && (
-          <Button variant="ghost" onClick={() => setExpanded(true)} className="h-6 gap-1 px-1.5 text-[11px] font-normal text-muted-foreground [&_svg]:size-3">
-            <Maximize2 /> Expand
+          <Button variant="ghost" size="sm" icon="scan" onClick={() => setExpanded(true)}>
+            Expand
           </Button>
         )
       }
@@ -153,7 +152,7 @@ export const MermaidBlock = memo(function MermaidBlock({ text }: { readonly text
       {showDiagram ? (
         <div role="img" aria-label="Diagram" className="overflow-x-auto p-3 [&_svg]:mx-auto" dangerouslySetInnerHTML={{ __html: svg }} />
       ) : (
-        <pre className="overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed">
+        <pre className="code overflow-x-auto px-3 py-2.5">
           <code>{text}</code>
         </pre>
       )}
@@ -197,19 +196,12 @@ function DiagramModal({ svg, open, onOpenChange }: { readonly svg: string; reado
     drag.current = { x: event.clientX, y: event.clientY };
     setPan((at) => ({ x: at.x + event.clientX - from.x, y: at.y + event.clientY - from.y }));
   };
-  const control = 'size-7 text-muted-foreground';
   const actions = (
     <>
-      <Button variant="ghost" size="icon" aria-label="Zoom out" onClick={() => setZoom((at) => clampZoom(at / ZOOM_STEP))} className={control}>
-        <Minus />
-      </Button>
-      <span className="w-12 text-center text-xs text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
-      <Button variant="ghost" size="icon" aria-label="Zoom in" onClick={() => setZoom((at) => clampZoom(at * ZOOM_STEP))} className={control}>
-        <Plus />
-      </Button>
-      <Button variant="ghost" size="icon" aria-label="Reset zoom" onClick={reset} className={control}>
-        <RotateCcw />
-      </Button>
+      <IconButton icon="minus" label="Zoom out" size="sm" onClick={() => setZoom((at) => clampZoom(at / ZOOM_STEP))} />
+      <span className="caption w-12 text-center text-muted-foreground">{Math.round(zoom * 100)}%</span>
+      <IconButton icon="plus" label="Zoom in" size="sm" onClick={() => setZoom((at) => clampZoom(at * ZOOM_STEP))} />
+      <IconButton icon="rotate-ccw" label="Reset zoom" size="sm" onClick={reset} />
     </>
   );
   return (
@@ -249,8 +241,8 @@ function ViewToggle({ view, onView }: { readonly view: View; readonly onView: (v
           aria-pressed={view === option.view}
           onClick={() => onView(option.view)}
           className={cn(
-            'rounded px-1.5 py-0.5 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50',
-            view === option.view && 'bg-accent text-foreground',
+            'rounded-sm px-1.5 py-0.5 outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary',
+            view === option.view && 'bg-foreground/[0.13] text-foreground',
           )}
         >
           {option.label}

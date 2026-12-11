@@ -104,7 +104,8 @@ export function replyFilePaths(texts: readonly string[]): string[] {
 /** The files the feed knows exist, read by inline `code`; null where a reply has no way to reach the project's files. */
 const FileRefs = createContext<FileLinks | null>(null);
 
-const INLINE_CODE = 'rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]';
+/** `code`'s mono face, sized in em so it follows the prose around it. */
+const INLINE_CODE = 'rounded-sm bg-secondary px-1.5 py-0.5 font-mono text-[0.85em]';
 
 /** Inline code; one naming a file the reply's check found is a link that opens it in the viewer, at its line. */
 function InlineCode({ children }: { readonly children?: ReactNode }) {
@@ -180,7 +181,7 @@ function ZoomImage({ src, alt }: { readonly src: string; readonly alt: string })
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" aria-label={`Open ${alt || 'image'}`} onClick={() => setOpen(true)} className="block max-w-full cursor-zoom-in rounded-lg">
+      <button type="button" aria-label={`Open ${alt || 'image'}`} onClick={() => setOpen(true)} className="block max-w-full cursor-zoom-in rounded-lg focus-visible:outline-2 focus-visible:outline-primary">
         <img src={src} alt={alt} className="max-h-80 max-w-full rounded-lg border object-contain" />
       </button>
       <Modal open={open} onOpenChange={setOpen} title={alt || 'Image'} description="An image from this chat">
@@ -262,21 +263,21 @@ const COMPONENTS: Components = {
   code: InlineCode,
   pre: ProseCode,
   details: ({ open, children }) => (
-    <details open={open} className="rounded-md border border-border/60 px-3 py-1.5 [&[open]>summary]:mb-1.5">
+    <details open={open} className="rounded-md border border-border px-3 py-1.5 [&[open]>summary]:mb-1.5">
       {children}
     </details>
   ),
-  summary: ({ children }) => <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">{children}</summary>,
+  summary: ({ children }) => <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">{children}</summary>,
   kbd: ({ children }) => (
-    <kbd className="rounded border border-b-2 bg-muted px-1.5 py-px font-mono text-[0.8em] text-foreground">{children}</kbd>
+    <kbd className="rounded-sm border border-b-2 bg-secondary px-1.5 py-px font-mono text-[0.8em] text-foreground">{children}</kbd>
   ),
   mark: ({ children }) => <mark className="rounded-sm bg-primary/20 px-0.5 text-foreground">{children}</mark>,
   table: ({ children }) => (
     <div className="max-w-full overflow-x-auto rounded-lg border">
-      <table className="w-full border-collapse text-left text-xs">{children}</table>
+      <table className="caption w-full border-collapse text-left">{children}</table>
     </div>
   ),
-  thead: ({ children }) => <thead className="bg-muted/60">{children}</thead>,
+  thead: ({ children }) => <thead className="bg-secondary">{children}</thead>,
   th: ({ children, style }) => <th style={style} className="border-b px-3 py-1.5 font-medium whitespace-nowrap">{children}</th>,
   td: ({ children, style }) => <td style={style} className="border-t px-3 py-1.5 align-top">{children}</td>,
   blockquote: Quote,

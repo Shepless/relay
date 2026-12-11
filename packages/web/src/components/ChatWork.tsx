@@ -1,49 +1,33 @@
-import {
-  ArrowRightLeft,
-  Brain,
-  ChevronRight,
-  CircleDot,
-  FilePen,
-  FileText,
-  Globe,
-  Inbox,
-  Loader2,
-  Search,
-  SquareTerminal,
-  Trash2,
-  Wrench,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Badge } from '../ui/badge';
-import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { RelayLoader } from '../ui/relay-logo';
-import { StatusDot, type StatusTone } from '../ui/status-dot';
 import { TerminalOutput } from './ansi';
 import { activityOf, toolSummary, wakeOf, workSummary, type ActivityItem, type WakeMessage, type WakeTone, type WorkItem } from './chat-exchanges';
+import { Badge } from './relay/Badge';
+import { Icon, type IconName } from './relay/Icon';
+import { Card } from './relay/Panel';
+import { StatusDot, type StatusTone } from './relay/Status';
 
 /** Reads the full output of a tool call whose output the transcript cut short (`chat.itemBlob`), by its item id. */
 export type LoadOutput = (itemId: number) => Promise<string>;
 type ToolCallItem = Extract<WorkItem, { kind: 'tool_call' }>;
 
 /** Each ACP tool kind's icon; a kind not listed is a wrench. */
-const TOOL_ICONS: Readonly<Record<string, LucideIcon>> = {
-  read: FileText,
-  edit: FilePen,
-  delete: Trash2,
-  move: ArrowRightLeft,
-  search: Search,
-  execute: SquareTerminal,
-  think: Brain,
-  fetch: Globe,
+const TOOL_ICONS: Readonly<Record<string, IconName>> = {
+  read: 'file-text',
+  edit: 'file-pen',
+  delete: 'trash-2',
+  move: 'arrow-right-left',
+  search: 'search',
+  execute: 'square-terminal',
+  think: 'brain',
+  fetch: 'globe',
 };
 
-const toolIcon = (toolKind: string | null): LucideIcon => (toolKind !== null && Object.hasOwn(TOOL_ICONS, toolKind) ? (TOOL_ICONS[toolKind] ?? Wrench) : Wrench);
+const toolIcon = (toolKind: string | null): IconName => (toolKind !== null && Object.hasOwn(TOOL_ICONS, toolKind) ? (TOOL_ICONS[toolKind] ?? 'wrench') : 'wrench');
 
-const ROW = 'flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50';
+const ROW = 'flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:min-h-11';
 
 /** A row that opens to its detail; `open` given makes it controlled. */
 function Expandable({
@@ -63,9 +47,9 @@ function Expandable({
   const open = given ?? own;
   const toggle = () => (onToggle ?? setOwn)(!open);
   return (
-    <div className="min-w-0 text-xs">
+    <div className="caption min-w-0">
       <button type="button" aria-expanded={open} onClick={toggle} className={ROW}>
-        <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} />
+        <Icon name="chevron-right" size={14} className={cn('transition-transform', open && 'rotate-90')} />
         {icon}
         {title}
       </button>
@@ -74,12 +58,12 @@ function Expandable({
   );
 }
 
-const DETAIL = 'overflow-x-auto rounded-md border bg-muted px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground';
+const DETAIL = 'code overflow-x-auto rounded-md border bg-muted px-3 py-2 whitespace-pre-wrap text-muted-foreground';
 
 export function ThinkingRow({ text }: { readonly text: string }) {
   return (
-    <Expandable icon={<Brain className="size-3.5 shrink-0" />} title="Thinking">
-      <p className="text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">{text}</p>
+    <Expandable icon={<Icon name="brain" size={14} />} title="Thinking">
+      <p className="small whitespace-pre-wrap text-muted-foreground">{text}</p>
     </Expandable>
   );
 }
@@ -88,10 +72,10 @@ export function ThinkingRow({ text }: { readonly text: string }) {
 export function ToolDetailRow({ name, summary, detail, streaming }: { readonly name: string; readonly summary: string; readonly detail: string; readonly streaming?: boolean | undefined }) {
   return (
     <Expandable
-      icon={<Wrench className="size-3.5 shrink-0" />}
+      icon={<Icon name="wrench" size={14} />}
       title={
         <>
-          <span className="font-mono">{name}</span>
+          <span className="code">{name}</span>
           {summary !== '' && <span className="truncate">{summary}</span>}
         </>
       }
@@ -112,7 +96,7 @@ export function WorkGroup({ items, live, loadOutput }: { readonly items: readonl
     <Expandable
       open={open}
       onToggle={setPinned}
-      icon={live ? <RelayLoader className="size-3.5" /> : <CircleDot className="size-3.5 shrink-0" />}
+      icon={live ? <RelayLoader className="size-3.5" /> : <Icon name="circle-check" size={14} />}
       title={<span className="truncate">{live ? 'Working…' : workSummary(items)}</span>}
     >
       <div className="flex flex-col gap-0.5">
@@ -128,8 +112,8 @@ function WorkRow({ item, loadOutput }: { readonly item: WorkItem; readonly loadO
   if (item.kind === 'reasoning') return <ThinkingRow text={item.text} />;
   if (item.kind === 'edits') {
     return (
-      <Expandable icon={<FilePen className="size-3.5 shrink-0" />} title={`Edited ${item.files.length} ${item.files.length === 1 ? 'file' : 'files'}`}>
-        <ul className="flex flex-col gap-0.5 font-mono text-[11px]">
+      <Expandable icon={<Icon name="file-pen" size={14} />} title={`Edited ${item.files.length} ${item.files.length === 1 ? 'file' : 'files'}`}>
+        <ul className="code flex flex-col gap-0.5">
           {item.files.map((file) => (
             <li key={file.path} className="flex min-w-0 gap-2">
               <span className="min-w-0 flex-1 truncate">{file.path}</span>
@@ -141,10 +125,9 @@ function WorkRow({ item, loadOutput }: { readonly item: WorkItem; readonly loadO
       </Expandable>
     );
   }
-  const Icon = toolIcon(item.toolKind);
   return (
     <Expandable
-      icon={<Icon className="size-3.5 shrink-0" />}
+      icon={<Icon name={toolIcon(item.toolKind)} size={14} />}
       title={
         <>
           <span className="truncate">{toolSummary(item)}</span>
@@ -153,7 +136,7 @@ function WorkRow({ item, loadOutput }: { readonly item: WorkItem; readonly loadO
       }
     >
       <div className="flex min-w-0 flex-col gap-1">
-        <p className="font-mono text-[11px] break-all text-muted-foreground">{item.title}</p>
+        <p className="code break-all text-muted-foreground">{item.title}</p>
         {item.outputTruncated === true ? (
           <FullOutput item={item} loadOutput={loadOutput} />
         ) : (
@@ -187,12 +170,12 @@ function FullOutput({ item, loadOutput }: { readonly item: ToolCallItem; readonl
     <>
       {text !== '' && <TerminalOutput text={text} className={DETAIL} streaming={isRunning(item.state)} />}
       {loaded === null && (
-        <p role="status" className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <Loader2 className="size-3 animate-spin" />
+        <p role="status" className="caption flex items-center gap-1.5 text-muted-foreground">
+          <Icon name="loader-circle" size={12} className="motion-safe:animate-spin" />
           Loading the full output
         </p>
       )}
-      {loaded !== null && 'failed' in loaded && <p className="text-[11px] text-destructive">The full output could not be loaded.</p>}
+      {loaded !== null && 'failed' in loaded && <p className="caption text-destructive">The full output could not be loaded.</p>}
     </>
   );
 }
@@ -201,8 +184,8 @@ function FullOutput({ item, loadOutput }: { readonly item: ToolCallItem; readonl
 const isRunning = (state: string): boolean => state === 'pending' || state === 'running' || state === 'in_progress';
 
 function ToolState({ state }: { readonly state: string }) {
-  if (isRunning(state)) return <Loader2 aria-label="Running" className="size-3 shrink-0 animate-spin" />;
-  if (state === 'failed' || state === 'error') return <X aria-label="Failed" className="size-3 shrink-0 text-destructive" />;
+  if (isRunning(state)) return <span role="img" aria-label="Running" className="inline-flex"><Icon name="loader-circle" size={12} className="motion-safe:animate-spin" /></span>;
+  if (state === 'failed' || state === 'error') return <span role="img" aria-label="Failed" className="inline-flex text-destructive"><Icon name="x" size={12} /></span>;
   return null;
 }
 
@@ -219,11 +202,11 @@ export function ActivityDivider({ item }: { readonly item: ActivityItem }) {
 function NoticeDivider({ item }: { readonly item: ActivityItem }) {
   const { summary, details } = activityOf(item);
   return (
-    <Collapsible data-activity className="flex flex-col gap-1 py-1 text-xs text-muted-foreground">
+    <Collapsible data-activity className="caption flex flex-col gap-1 py-1 text-muted-foreground">
       <div className="flex items-center gap-3">
         <span className="h-px flex-1 bg-border" />
         <span className="max-w-[75%] min-w-0 truncate">{summary}</span>
-        {details !== null && <CollapsibleTrigger className="shrink-0 rounded px-1 hover:text-foreground">Details</CollapsibleTrigger>}
+        {details !== null && <CollapsibleTrigger className="shrink-0 rounded-sm px-1 hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:min-h-11">Details</CollapsibleTrigger>}
         <span className="h-px flex-1 bg-border" />
       </div>
       {details !== null && (
@@ -262,18 +245,18 @@ function WakeStrip({ messages, at }: { readonly messages: readonly WakeMessage[]
   const many = messages.length > 1;
   const worst = BY_SEVERITY.find((tone) => messages.some((message) => message.tone === tone)) ?? 'info';
   return (
-    <Collapsible data-activity data-wake className="flex min-w-0 flex-col gap-1.5 py-1 text-xs">
-      <CollapsibleTrigger className="group flex h-8 w-full min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-muted/70 px-2.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground">
-        <Inbox className="size-3.5 shrink-0" />
-        <Badge variant="outline" shape="pill" size="xs" className="max-w-32 gap-1.5">
-          <StatusDot tone={WAKE_TONE[worst]} size="xs" />
+    <Collapsible data-activity data-wake className="caption flex min-w-0 flex-col gap-1.5 py-1">
+      <CollapsibleTrigger className="group flex h-8 w-full min-w-0 items-center gap-2 rounded-lg border border-border bg-card px-2.5 text-left text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:h-11">
+        <Icon name="message-square" size={14} />
+        <Badge variant="outline" className="max-w-32 gap-1.5">
+          <StatusDot tone={WAKE_TONE[worst]} />
           <span className="truncate">{many ? `${messages.length} new` : first.sender}</span>
         </Badge>
         <span className="min-w-0 flex-1 truncate">{many ? batchSummary(messages) : first.headline}</span>
-        <time dateTime={new Date(at).toISOString()} className="shrink-0 font-mono text-[11px]">
+        <time dateTime={new Date(at).toISOString()} className="code shrink-0">
           {clock(at)}
         </time>
-        <ChevronRight className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" />
+        <Icon name="chevron-right" size={14} className="transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" />
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-1.5">
         {messages.map((message, index) => (
@@ -286,9 +269,9 @@ function WakeStrip({ messages, at }: { readonly messages: readonly WakeMessage[]
 
 function WakeCard({ message }: { readonly message: WakeMessage }) {
   return (
-    <Card className="gap-1.5 p-3 shadow-none">
+    <Card className="gap-1.5 p-3">
       <p className="flex min-w-0 items-center gap-2">
-        <StatusDot tone={WAKE_TONE[message.tone]} size="xs" />
+        <StatusDot tone={WAKE_TONE[message.tone]} />
         <span className="shrink-0 font-medium">{message.sender}</span>
         <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{message.headline}</span>
       </p>

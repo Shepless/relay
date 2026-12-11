@@ -52,7 +52,7 @@ function mount(props: { readonly cardAt?: number; readonly settledAnswer?: strin
 }
 
 const text = () => document.body.textContent ?? '';
-const badges = () => Array.from(document.querySelectorAll('[data-slot="badge"]')).map((badge) => badge.textContent);
+const badges = () => Array.from(document.querySelectorAll('[data-slot="card-head"] > div > *')).map((badge) => badge.textContent);
 const buttons = () => Array.from(document.querySelectorAll('button')).map((each) => each.textContent?.trim());
 const button = (label: string) => {
   const found = Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.trim() === label);
@@ -119,7 +119,7 @@ test('the card follows the releases view live: Awaiting you, Releasing build →
   expect(actions.openReleases).toHaveBeenCalledOnce();
 
   // every row wraps at 390px and every colour is a token
-  const rows = Array.from(document.querySelectorAll('[data-slot="settled"] > div, [data-slot="card"] > div > div:has([data-slot="badge"])'));
+  const rows = Array.from(document.querySelectorAll('[data-slot="settled"] > div, [data-slot="card-head"] > div'));
   expect(rows).toHaveLength(2); // the head and the footer
   for (const row of rows) expect(row.className).toMatch(/min-w-0.*flex-wrap|flex-wrap.*min-w-0/);
   expect(document.body.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);

@@ -1,9 +1,9 @@
-import { Check, FileCode, FileText, Files, Globe, Image, Lightbulb, Loader2, Package, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { Button } from '../ui/button';
 import { baseName, type TurnArtifact } from './chat-exchanges';
 import { FileCard } from './FileCard';
 import { cardHead, InlineCard } from './InlineCard';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
 
 /** What a turn card's records and proposals do, given by the screen that knows the project. */
 export interface ArtifactActions {
@@ -39,12 +39,12 @@ export function TurnArtifactsCard({ artifacts, ids, fileUrl, openFile, openRecor
   const onlyFiles = artifacts.every((artifact) => artifact.type === 'file');
   const { tone, badge } = cardHead('secondary', onlyFiles ? 'Files' : 'Saved & shared');
   return (
-    <InlineCard icon={onlyFiles ? <Files /> : <Package />} tone={tone} badge={badge}>
+    <InlineCard icon={<Icon name={onlyFiles ? 'file' : 'package'} />} tone={tone} badge={badge}>
       <ul className="-mx-2 flex min-w-0 flex-col gap-0.5">
         {artifacts.map((artifact, index) => (
           <li key={ids[index]} className="min-w-0">
             {artifact.type === 'file' && (
-              <OpenRow icon={<FileCode />} title={`${baseName(artifact.path)}${artifact.line === null ? '' : `:${artifact.line}`}`} detail={folderOf(artifact.path)} onOpen={() => openFile(artifact.path, artifact.line)} />
+              <OpenRow icon={<Icon name="file-code" />} title={`${baseName(artifact.path)}${artifact.line === null ? '' : `:${artifact.line}`}`} detail={folderOf(artifact.path)} onOpen={() => openFile(artifact.path, artifact.line)} />
             )}
             {isRecord(artifact) && <RecordRow artifact={artifact} openRecord={openRecord} />}
             {artifact.type === 'proposal' && <ProposalRow proposal={artifact} resolve={resolveProposal} answered={artifact.answered ?? answered[artifact.id]} onAnswered={onAnswered} />}
@@ -58,16 +58,16 @@ export function TurnArtifactsCard({ artifacts, ids, fileUrl, openFile, openRecor
 /** The folder a file is in, as the muted line under its name; the project's top folder has none. */
 const folderOf = (path: string): string | null => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : null);
 
-const ROW = 'flex w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground';
+const ROW = 'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left md:min-h-8 [&>svg]:text-muted-foreground';
 
 function RowText({ title, detail }: { readonly title: string; readonly detail: string | null }) {
   return (
     <span className="flex min-w-0 flex-1 flex-col">
-      <span className="truncate text-sm font-medium" title={title}>
+      <span className="label truncate" title={title}>
         {title}
       </span>
       {detail !== null && (
-        <span className="truncate text-xs text-muted-foreground" title={detail}>
+        <span className="caption truncate text-muted-foreground" title={detail}>
           {detail}
         </span>
       )}
@@ -97,9 +97,9 @@ type RecordArtifact = Exclude<TurnArtifact, { type: 'file' | 'proposal' }>;
 const isRecord = (artifact: TurnArtifact): artifact is RecordArtifact => artifact.type !== 'file' && artifact.type !== 'proposal';
 
 const RECORD_ROW: Readonly<Record<RecordArtifact['type'], { readonly icon: ReactNode; readonly detail: string }>> = {
-  report: { icon: <FileText />, detail: 'Saved report' },
-  design: { icon: <Globe />, detail: 'Saved design' },
-  screenshot: { icon: <Image />, detail: 'Visual QA screenshot' },
+  report: { icon: <Icon name="file-text" />, detail: 'Saved report' },
+  design: { icon: <Icon name="globe" />, detail: 'Saved design' },
+  screenshot: { icon: <Icon name="image" />, detail: 'Visual QA screenshot' },
 };
 
 /** A kept report, design or Visual QA screenshot; it opens in the viewer where records can be opened. */
@@ -131,20 +131,24 @@ function ProposalRow({ proposal, resolve, answered, onAnswered }: {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <div className={`${ROW} flex-wrap`}>
-        <Lightbulb />
+        <Icon name="lightbulb" />
         <RowText title={proposal.summary || proposal.file} detail={`${proposal.pack}/${proposal.file}`} />
         {answered !== undefined ? (
-          <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-            {answered === 'Accepted' ? <Check className="size-3.5" /> : <X className="size-3.5" />} {answered}
+          <span className="caption flex shrink-0 items-center gap-1 text-muted-foreground">
+            <Icon name={answered === 'Accepted' ? 'check' : 'x'} size={14} /> {answered}
           </span>
         ) : (
           resolve !== null && (
             <span className="flex shrink-0 items-center gap-1.5">
-              {busy && <Loader2 aria-label="Answering" className="size-4 animate-spin text-muted-foreground" />}
-              <Button size="sm" className="h-7 cursor-pointer" disabled={busy} onClick={() => answer(true)}>
+              {busy && (
+                <span role="img" aria-label="Answering" className="inline-flex">
+                  <Icon name="loader-circle" className="text-muted-foreground motion-safe:animate-spin" />
+                </span>
+              )}
+              <Button variant="primary" size="sm" className="cursor-pointer max-md:h-11" disabled={busy} onClick={() => answer(true)}>
                 Accept
               </Button>
-              <Button size="sm" variant="outline" className="h-7 cursor-pointer" disabled={busy} onClick={() => answer(false)}>
+              <Button size="sm" className="cursor-pointer max-md:h-11" disabled={busy} onClick={() => answer(false)}>
                 Dismiss
               </Button>
             </span>
@@ -152,7 +156,7 @@ function ProposalRow({ proposal, resolve, answered, onAnswered }: {
         )}
       </div>
       {error !== null && (
-        <p role="alert" className="px-2 text-xs text-destructive">
+        <p role="alert" className="caption px-2 text-destructive">
           {error}
         </p>
       )}

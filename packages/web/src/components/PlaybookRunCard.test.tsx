@@ -101,7 +101,7 @@ test('a running playbook shows its workflow, objective and live steps, opens a s
   await render([notice('completed', [step('investigate', 'succeeded', { sessionId: STEP_SESSION, artifacts: [report] }), step('draft', 'succeeded', { artifacts: [{ type: 'screenshot', title: 'Home QA', path: 'qa/home.png' }] })])], { stop, resolveGate: vi.fn(), openStep });
   expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(1);
   expect(document.body.textContent).toContain('Home QAVisual QA screenshot');
-  expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Completed');
+  expect(card()?.querySelector('[data-slot="card-head"] > span:not(.caption)')?.textContent).toBe('Completed');
   expect(tones()).toEqual(['completed', 'completed']);
   expect(button('Stop')).toBeUndefined();
   await act(async () => button('Build profile')?.click());
@@ -112,13 +112,13 @@ test('a running playbook shows its workflow, objective and live steps, opens a s
 test('a failed or stopped run says why without Stop; without actions nothing opens; a notice it cannot read stays a plain notice', async () => {
   const render = mount();
   await render([notice('failed', [step('investigate', 'succeeded'), step('draft', 'failed', { sessionId: STEP_SESSION })], 'Step draft failed: runner crashed')]);
-  expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Failed');
+  expect(card()?.querySelector('[data-slot="card-head"] > span:not(.caption)')?.textContent).toBe('Failed');
   expect(tones()).toEqual(['completed', 'failed']);
   expect(card()?.textContent).toContain('Step draft failed: runner crashed');
   expect(buttons()).toHaveLength(0);
 
   await render([notice('stopped', [step('investigate', 'stopped'), step('draft', 'pending')], 'Stopped by the owner')], { stop: vi.fn(), resolveGate: vi.fn(), openStep: vi.fn() });
-  expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Stopped');
+  expect(card()?.querySelector('[data-slot="card-head"] > span:not(.caption)')?.textContent).toBe('Stopped');
   expect(tones()).toEqual(['archived', 'planned']);
   expect(card()?.textContent).toContain('Stopped by the owner');
   expect(button('Stop')).toBeUndefined();
@@ -130,14 +130,14 @@ test('a failed or stopped run says why without Stop; without actions nothing ope
 
 test('a run a trigger started says so beside its state; one the owner started does not', async () => {
   const render = mount();
-  const badges = () => Array.from(card()?.querySelectorAll('[data-slot="badge"]') ?? []).map((badge) => badge.textContent);
+  const badges = () => Array.from(card()?.querySelectorAll('[data-slot="card-head"] > span:not(.caption)') ?? []).map((badge) => badge.textContent);
   await render([notice('running', [], null, 'trigger')]);
   expect(badges()).toEqual(['Running', 'Trigger']);
   await render([notice('running', [], null, 'owner')]);
   expect(badges()).toEqual(['Running']);
 });
 
-const badge = () => card()?.querySelector('[data-slot="badge"]')?.textContent;
+const badge = () => card()?.querySelector('[data-slot="card-head"] > span:not(.caption)')?.textContent;
 const text = (selector: string) => card()?.querySelector(selector)?.textContent;
 /** Types into a controlled textarea the way React hears it. */
 const type = (field: HTMLTextAreaElement, value: string) => act(async () => {

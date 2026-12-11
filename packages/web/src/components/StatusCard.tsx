@@ -1,12 +1,13 @@
-import { Activity, Minimize2, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
-import { Button } from '../ui/button';
-import { StatusDot, type StatusTone } from '../ui/status-dot';
 import { CardAction } from './BtwCard';
 import type { ContextUse } from './ContextMeter';
 import { useRailWork } from './LeadRailWork';
 import { routeLabels, type LeadRoute, type Provider } from './ModelPicker';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
+import { Panel, PanelRow } from './relay/Panel';
+import { StatusIcon, type StatusTone } from './relay/Status';
 import { ago } from './WorkBoard';
 
 interface StatusCardProps {
@@ -42,22 +43,25 @@ export function StatusCard({ projectId, context, running, providers, route, onCo
   return (
     <section
       aria-label="Status"
-      className="rounded-xl border bg-card/60 text-sm"
+      className="text-sm"
       onKeyDown={(event) => {
         if (event.key !== 'Escape') return;
         event.preventDefault();
         onDismiss();
       }}
     >
-      <div className="flex items-center gap-2 py-1 pr-1 pl-3">
-        <Activity className="size-3.5 shrink-0 text-primary" />
-        <span className="font-mono text-xs text-primary">/status</span>
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">Snapshot · not saved</span>
-        <CardAction label="Dismiss (Esc)" onClick={onDismiss}>
-          <X />
-        </CardAction>
-      </div>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 border-t px-3 py-2 text-xs">
+      <Panel
+        title={
+          <>
+            <Icon name="gauge" className="text-primary" />
+            <span className="code text-primary">/status</span>
+            <span className="caption min-w-0 truncate font-normal text-muted-foreground">Snapshot · not saved</span>
+          </>
+        }
+        actions={<CardAction icon="x" label="Dismiss (Esc)" onClick={onDismiss} />}
+      >
+        <PanelRow top>
+          <dl className="small grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5">
         <Row term="Context">
           <span className="min-w-0 flex-1 truncate">{percent === null ? 'Not reported yet' : `${percent}% used`}</span>
           {onCompact !== null && <QuickCompact running={running} onCompact={onCompact} />}
@@ -76,7 +80,7 @@ export function StatusCard({ projectId, context, running, providers, route, onCo
             <span className="text-muted-foreground">Loading…</span>
           ) : (
             <span className="flex min-w-0 items-center gap-1.5">
-              <StatusDot tone={BASELINE[baseline.standing].tone} size="xs" />
+              <StatusIcon tone={BASELINE[baseline.standing].tone} size={14} />
               <span className="truncate">
                 {BASELINE[baseline.standing].word}
                 {baseline.checkedAt !== null && ` · checked ${ago(baseline.checkedAt)}`}
@@ -90,7 +94,9 @@ export function StatusCard({ projectId, context, running, providers, route, onCo
             {provider?.usedPercent != null && ` · ${Math.round(provider.usedPercent)}% of quota used`}
           </span>
         </Row>
-      </dl>
+          </dl>
+        </PanelRow>
+      </Panel>
     </section>
   );
 }
@@ -112,8 +118,8 @@ function QuickCompact({ running, onCompact }: { readonly running: boolean; reado
     void onCompact().finally(() => setCompacting(false));
   };
   return (
-    <Button size="sm" variant="outline" className="h-11 shrink-0 sm:h-7" disabled={running || compacting} title={running ? 'Lead is replying — compact once it finishes' : undefined} onClick={compact}>
-      <Minimize2 /> Quick Compact
+    <Button size="sm" icon="chevrons-up-down" className="shrink-0 max-md:h-11" disabled={running || compacting} title={running ? 'Lead is replying — compact once it finishes' : undefined} onClick={compact}>
+      Quick Compact
     </Button>
   );
 }

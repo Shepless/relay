@@ -1,13 +1,12 @@
 import type { AbTestArm, AbTestCard as AbTestRun, AbTestTrial, CostSource, RpcInput, RunId } from '@relay-v3/contract';
-import { Check, ChevronRight, FlaskConical, Square } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { Button } from '../ui/button';
 import { RelayLoader } from '../ui/relay-logo';
-import { StatusBadge } from '../ui/status-badge';
-import { StatusDot, type StatusTone } from '../ui/status-dot';
 import { CostSourceBadge, costText } from './efficiency/CostSourceBadge';
 import { routeOf, span } from './efficiency/format';
-import { CardError, InlineCard, pastOutcome, useCardAction } from './InlineCard';
+import { CardActions, CardError, InlineCard, pastOutcome, useCardAction } from './InlineCard';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
+import { StatusBadge, StatusIcon, type StatusTone } from './relay/Status';
 
 /** Where a challenger that won goes (`pipeline.abTest` `apply`). */
 export type AbTestTarget = Extract<RpcInput<'pipeline.abTest'>, { op: 'apply' }>['target'];
@@ -104,11 +103,11 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
   const route = controls.length === 0 ? `Challenger ${challenger}` : `Control ${controls.join(', ')} · Challenger ${challenger}`;
   return (
     <InlineCard
-      icon={running ? <RelayLoader label="A/B test running" /> : <FlaskConical />}
+      icon={running ? <RelayLoader label="A/B test running" /> : <Icon name="flask-conical" />}
       badge={
         <>
-          <StatusBadge tone={style.tone}>{style.word}</StatusBadge>
-          <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+          <StatusBadge tone={style.tone} icon={false}>{style.word}</StatusBadge>
+          <span className="caption ml-auto text-muted-foreground">
             {run.summary.completedTrials}/{run.trials.length} trials
           </span>
         </>
@@ -116,10 +115,10 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
       settled={decided === null ? undefined : settledOutcome(decided)}
     >
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="truncate text-sm font-medium" title={run.workflowTitle}>
+        <span className="label truncate" title={run.workflowTitle}>
           {run.workflowTitle} · {run.stepName}
         </span>
-        <span className="truncate text-xs text-muted-foreground" title={route}>
+        <span className="caption truncate text-muted-foreground" title={route}>
           {route}
         </span>
       </div>
@@ -131,7 +130,7 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
           </li>
         ))}
       </ol>
-      {run.error !== null && <p className="text-sm break-words text-destructive">{run.error}</p>}
+      {run.error !== null && <p className="small break-words text-destructive">{run.error}</p>}
       {actions !== null && decided === null && <RunActions runId={run.runId} running={running} actions={actions} onApplied={setApplied} />}
     </InlineCard>
   );
@@ -142,7 +141,7 @@ const settledOutcome = (target: AbTestTarget): ReactNode =>
     pastOutcome(DECISION_WORD.keep)
   ) : (
     <>
-      <Check className="text-success" />
+      <Icon name="check" className="text-success" />
       <span>{DECISION_WORD[target]}</span>
     </>
   );
@@ -153,26 +152,25 @@ function RunActions({ runId, running, actions, onApplied }: { readonly runId: Ru
   const apply = (target: AbTestTarget) => action.run(() => actions.apply(runId, target), () => onApplied(target));
   return (
     <>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <CardActions>
         {running ? (
-          <Button variant="outline" size="sm" disabled={action.pending} onClick={() => action.run(() => actions.stop(runId))}>
-            <Square />
+          <Button size="sm" icon="square" disabled={action.pending} onClick={() => action.run(() => actions.stop(runId))}>
             {action.pending ? 'Stopping…' : 'Stop'}
           </Button>
         ) : (
           <>
-            <Button size="sm" disabled={action.pending} onClick={() => apply('project')}>
+            <Button variant="primary" size="sm" disabled={action.pending} onClick={() => apply('project')}>
               Apply to this project
             </Button>
-            <Button size="sm" variant="outline" disabled={action.pending} onClick={() => apply('global')}>
+            <Button size="sm" disabled={action.pending} onClick={() => apply('global')}>
               Apply globally
             </Button>
-            <Button size="sm" variant="outline" disabled={action.pending} onClick={() => apply('keep')}>
+            <Button size="sm" disabled={action.pending} onClick={() => apply('keep')}>
               Keep control
             </Button>
           </>
         )}
-      </div>
+      </CardActions>
       <CardError error={action.error} />
     </>
   );
@@ -194,10 +192,10 @@ function Scorecard({ run }: { readonly run: AbTestRun }) {
     built ? ['Avg repairs', tenths(control.avgRepairs), DASH] : ['Avg findings', tenths(control.avgFindings), challenger(tenths(summary.challengerAvgFindings))],
   ];
   return (
-    <table className="w-full table-fixed text-sm">
+    <table className="small w-full table-fixed">
       <caption className="sr-only">Control against Challenger</caption>
       <thead>
-        <tr className="text-left text-xs text-muted-foreground">
+        <tr className="caption text-left text-muted-foreground">
           <th scope="col" className="w-[28%] font-normal" />
           <th scope="col" className="font-medium">Control</th>
           <th scope="col" className="font-medium">Challenger</th>
@@ -206,13 +204,13 @@ function Scorecard({ run }: { readonly run: AbTestRun }) {
       <tbody className="tabular-nums">
         {rows.map(([label, control, challenger]) => (
           <tr key={label}>
-            <th scope="row" className="py-1 text-left text-xs font-normal text-muted-foreground">{label}</th>
+            <th scope="row" className="py-1 caption text-left font-normal text-muted-foreground">{label}</th>
             <td className="py-1">{control}</td>
             <td className="py-1">{challenger}</td>
           </tr>
         ))}
         <tr>
-          <th scope="row" className="py-1 text-left text-xs font-normal text-muted-foreground">Cost</th>
+          <th scope="row" className="py-1 caption text-left font-normal text-muted-foreground">Cost</th>
           <CostCell usd={control.costUsd} source={COST_SOURCE(control.costSource)} />
           {pending ? <td className="py-1 align-top">{DASH}</td> : <CostCell usd={summary.challengerTotalCostUsd} source={COST_SOURCE(summary.challengerCostSource)} />}
         </tr>
@@ -232,23 +230,25 @@ function CostCell({ usd, source }: { readonly usd: number; readonly source: Cost
   );
 }
 
-const ROW = 'flex w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left';
+const ROW = 'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left md:min-h-8';
 
 /** A trial: how it stands, its slice, and how each arm did; it opens the Challenger's transcript once that has a session. */
 function TrialRow({ trial, step, onOpen }: { readonly trial: AbTestTrial; readonly step: AbTestRun['stepName']; readonly onOpen: (() => void) | null }) {
   const title = trial.code === null ? trial.title : `${trial.code} ${trial.title}`;
   const body = (
     <>
-      <StatusDot tone={TRIAL_TONE[trial.status]} label={TRIAL_WORD[trial.status]} />
+      <span role="img" aria-label={TRIAL_WORD[trial.status]} className="inline-flex">
+        <StatusIcon tone={TRIAL_TONE[trial.status]} />
+      </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-sm" title={title}>{title}</span>
+        <span className="small truncate" title={title}>{title}</span>
         {trial.status === 'completed' && (
-          <span className="flex min-w-0 flex-wrap gap-x-3 text-xs text-muted-foreground">
+          <span className="caption flex min-w-0 flex-wrap gap-x-3 text-muted-foreground">
             <span>Control {armWord(trial.control, step)}</span>
             <span>Challenger {armWord(trial.challenger, step)}</span>
           </span>
         )}
-        {typeof trial.challenger?.error === 'string' && <span className="line-clamp-2 text-xs break-words text-destructive">{trial.challenger.error}</span>}
+        {typeof trial.challenger?.error === 'string' && <span className="caption line-clamp-2 break-words text-destructive">{trial.challenger.error}</span>}
       </span>
     </>
   );
@@ -256,7 +256,7 @@ function TrialRow({ trial, step, onOpen }: { readonly trial: AbTestTrial; readon
   return (
     <Button variant="ghost" className={`${ROW} h-auto cursor-pointer justify-start font-normal`} onClick={onOpen} aria-label={`Open ${title} Challenger transcript`}>
       {body}
-      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+      <Icon name="chevron-right" className="text-muted-foreground" />
     </Button>
   );
 }

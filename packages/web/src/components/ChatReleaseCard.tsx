@@ -1,16 +1,14 @@
 import type { MilestoneId } from '@relay-v3/contract';
-import { ChevronRight, Loader2, Rocket } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { RelayLoader } from '../ui/relay-logo';
-import { StatusBadge } from '../ui/status-badge';
-import { StatusDot, type StatusTone } from '../ui/status-dot';
-import { WorkTypeBadge } from '../ui/work-type-badge';
 import { ChatMarkdown } from './ChatMarkdown';
-import { CardError, cardHead, InlineCard, pastOutcome, useCardAction, type CardTone } from './InlineCard';
+import { CardActions, CardError, cardHead, InlineCard, pastOutcome, useCardAction, type CardTone } from './InlineCard';
+import { Badge } from './relay/Badge';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
+import { StatusBadge, StatusIcon, WorkTypeLabel, type StatusTone } from './relay/Status';
 import { NoteForm, RELEASE_STATUS, ReleaseNotices, StepBar, milestoneName, useReleaseAction, type Release } from './release-parts';
 
 /**
@@ -100,8 +98,8 @@ function Head({ status, version }: { readonly status: ReactNode; readonly versio
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
       {status}
-      <WorkTypeBadge slug="release" size="xs" />
-      {version !== null && <Badge variant="secondary" className="font-mono">{version}</Badge>}
+      <WorkTypeLabel type="release" />
+      {version !== null && <Badge className="code">{version}</Badge>}
     </div>
   );
 }
@@ -116,13 +114,13 @@ function OpenRelease({ release, actions }: { readonly release: Release; readonly
   const releasing = release.state === 'pending' || release.state === 'running';
   return (
     <InlineCard
-      icon={releasing ? <RelayLoader label="Releasing" /> : <Rocket />}
+      icon={releasing ? <RelayLoader label="Releasing" /> : <Icon name="rocket" />}
       tone={CARD_TONE_OF[release.state]}
-      badge={<Head status={<StatusBadge tone={status.tone} dot={releasing}>{status.word}</StatusBadge>} version={release.version} />}
+      badge={<Head status={<StatusBadge tone={status.tone} icon={false}>{status.word}</StatusBadge>} version={release.version} />}
     >
-      <span className="min-w-0 font-semibold break-words">{milestoneName(release)}</span>
+      <span className="body min-w-0 font-semibold break-words">{milestoneName(release)}</span>
       {releasing && <Progress release={release} />}
-      <div className="flex min-w-0 flex-col gap-1 text-sm break-words">
+      <div className="small flex min-w-0 flex-col gap-1 break-words">
         <ReleaseNotices release={release} />
       </div>
       <Notes notes={release.notes} />
@@ -138,7 +136,7 @@ function Progress({ release }: { readonly release: Release }) {
     <div className="flex min-w-0 flex-col gap-2">
       {release.steps.length > 0 && (
         <>
-          <span className="text-xs text-muted-foreground tabular-nums">{`${done}/${release.steps.length} steps`}</span>
+          <span className="caption text-muted-foreground">{`${done}/${release.steps.length} steps`}</span>
           <StepBar steps={release.steps} />
         </>
       )}
@@ -159,11 +157,11 @@ const phaseTone = (at: number, current: number): StatusTone => (at < current ? '
 function PublishPhaseTrack({ phase }: { readonly phase: NonNullable<Release['publishPhase']> }) {
   const current = PHASES.findIndex((each) => each.phase === phase);
   return (
-    <ol aria-label="Publish phases" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+    <ol aria-label="Publish phases" className="caption flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       {PHASES.map((each, at) => (
         <li key={each.phase} data-phase={each.phase} data-tone={phaseTone(at, current)} className="flex items-center gap-1.5">
-          {at > 0 && <ChevronRight aria-hidden className="size-3 text-muted-foreground" />}
-          <StatusDot tone={phaseTone(at, current)} />
+          {at > 0 && <Icon name="chevron-right" size={12} className="text-muted-foreground" />}
+          <StatusIcon tone={phaseTone(at, current)} size={14} />
           <span className={at === current ? 'font-medium' : 'text-muted-foreground'}>{each.label}</span>
         </li>
       ))}
@@ -180,18 +178,17 @@ function GateActions({ release, actions }: { readonly release: Release; readonly
   const atGate = release.state === 'awaiting_gate';
   return (
     <>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <CardActions>
         {atGate ? (
-          <Button size="sm" className="max-sm:flex-1" disabled={busy} onClick={() => decide('go')}>
-            {busy ? <Loader2 className="animate-spin" /> : <Rocket />}
+          <Button variant="primary" size="sm" icon="rocket" loading={busy} onClick={() => decide('go')}>
             {`Release ${release.version ?? 'it'}`}
           </Button>
         ) : (
-          <Button size="sm" className="max-sm:flex-1" disabled={busy} onClick={() => void run(() => actions.retry(milestoneId))}>Retry release</Button>
+          <Button variant="primary" size="sm" disabled={busy} onClick={() => void run(() => actions.retry(milestoneId))}>Retry release</Button>
         )}
-        {atGate && !release.notYet && <Button size="sm" variant="outline" disabled={busy || asking} onClick={() => setAsking(true)}>Not yet</Button>}
+        {atGate && !release.notYet && <Button size="sm" disabled={busy || asking} onClick={() => setAsking(true)}>Not yet</Button>}
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => decide('dismiss')}>Dismiss</Button>
-      </div>
+      </CardActions>
       {asking && (
         <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={busy} onCancel={() => setAsking(false)} onSend={(note) => {
           setAsking(false);
@@ -209,11 +206,11 @@ function Notes({ notes }: { readonly notes: string }) {
   if (text === '') return null;
   return (
     <Collapsible className="flex min-w-0 flex-col gap-2">
-      <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 self-start rounded-sm text-xs text-muted-foreground hover:text-foreground">
-        <ChevronRight aria-hidden className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+      <CollapsibleTrigger className="group caption flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary md:min-h-0">
+        <Icon name="chevron-right" size={14} className="transition-transform group-data-[state=open]:rotate-90" />
         Release notes
       </CollapsibleTrigger>
-      <CollapsibleContent className="min-w-0 rounded-md border px-3 py-2">
+      <CollapsibleContent className="min-w-0 rounded-md border border-border px-3 py-2">
         <ChatMarkdown text={text} streaming={false} renderCard={() => null} />
       </CollapsibleContent>
     </Collapsible>
@@ -224,21 +221,21 @@ function ShippedRelease({ release, openReleases }: { readonly release: Release; 
   const word = release.version === null ? 'Released' : `Released ${release.version}`;
   return (
     <InlineCard
-      icon={<Rocket />}
+      icon={<Icon name="rocket" />}
       tone="success"
-      badge={<Head status={<StatusBadge tone="released" dot>{word}</StatusBadge>} version={null} />}
+      badge={<Head status={<StatusBadge tone="released" icon={false}>{word}</StatusBadge>} version={null} />}
       settled={
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           {release.commitId !== null && (
-            <span className="text-xs text-muted-foreground">
-              Commit <code title={release.commitId} className="font-mono text-foreground">{release.commitId.slice(0, 7)}</code>
+            <span className="caption text-muted-foreground">
+              Commit <code title={release.commitId} className="code text-foreground">{release.commitId.slice(0, 7)}</code>
             </span>
           )}
-          <Button size="sm" variant="ghost" className="ml-auto text-muted-foreground" onClick={openReleases}>Releases</Button>
+          <Button size="sm" variant="ghost" iconRight="arrow-right" className="ml-auto" onClick={openReleases}>Releases</Button>
         </div>
       }
     >
-      <span className="min-w-0 font-semibold break-words">{milestoneName(release)}</span>
+      <span className="body min-w-0 font-semibold break-words">{milestoneName(release)}</span>
       <Notes notes={release.notes} />
     </InlineCard>
   );
@@ -254,11 +251,11 @@ function SettledRelease({ shown, title, stats, settledAnswer }: { readonly shown
   const outcome = shown.kind === 'dismissed' ? 'Dismissed: these slices were not released.' : (settledAnswer ?? 'Release settled');
   return (
     <InlineCard
-      icon={<Rocket />}
-      badge={<Head status={<StatusBadge tone={waiting ? 'planned' : 'archived'}>{SETTLED_BADGE[shown.kind]}</StatusBadge>} version={null} />}
+      icon={<Icon name="rocket" />}
+      badge={<Head status={<StatusBadge tone={waiting ? 'planned' : 'archived'} icon={false}>{SETTLED_BADGE[shown.kind]}</StatusBadge>} version={null} />}
       settled={waiting ? undefined : pastOutcome(outcome)}
     >
-      <span className="min-w-0 font-semibold break-words">{title}</span>
+      <span className="body min-w-0 font-semibold break-words">{title}</span>
       <ReleaseStats stats={stats} />
       {shown.kind === 'error' && <CardError error={shown.message} />}
     </InlineCard>
@@ -272,16 +269,15 @@ function OfferedReleaseCard({ milestoneId, title, stats = [], live = false, reso
   const offered = live && !released && fallbackRelease !== undefined;
   const tone: CardTone = released ? 'success' : action.error !== null ? 'destructive' : offered ? 'highlight' : 'secondary';
   return (
-    <InlineCard icon={<Rocket />} {...cardHead(tone, released ? 'Released' : 'Release ready')} settled={offerOutcome(released, offered, title)}>
-      <span className="min-w-0 font-semibold break-words">{title}</span>
+    <InlineCard icon={<Icon name="rocket" />} {...cardHead(tone, released ? 'Released' : 'Release ready')} settled={offerOutcome(released, offered, title)}>
+      <span className="body min-w-0 font-semibold break-words">{title}</span>
       <ReleaseStats stats={stats} />
       {offered && (
-        <div>
-          <Button size="sm" disabled={action.pending} onClick={() => action.run(() => fallbackRelease(milestoneId), () => onResolved?.('released'))}>
-            {action.pending ? <Loader2 className="animate-spin" /> : <Rocket />}
+        <CardActions>
+          <Button variant="primary" size="sm" icon="rocket" loading={action.pending} onClick={() => action.run(() => fallbackRelease(milestoneId), () => onResolved?.('released'))}>
             {action.pending ? 'Releasing…' : 'Release'}
           </Button>
-        </div>
+        </CardActions>
       )}
       <CardError error={action.error} />
     </InlineCard>
@@ -293,7 +289,7 @@ function offerOutcome(released: boolean, offered: boolean, title: string): React
   if (released) {
     return (
       <>
-        <Rocket className="text-success" />
+        <Icon name="rocket" className="text-success" />
         <span>Release started for {title}</span>
       </>
     );
@@ -304,10 +300,10 @@ function offerOutcome(released: boolean, offered: boolean, title: string): React
 function ReleaseStats({ stats }: { readonly stats: Stats }) {
   if (stats.length === 0) return null;
   return (
-    <dl className="flex flex-wrap gap-px overflow-hidden rounded-md border bg-border text-sm">
+    <dl className="small flex flex-wrap gap-px overflow-hidden rounded-md border border-border bg-border">
       {stats.map((stat) => (
         <div key={stat.label} className="flex min-w-0 grow basis-[6.5rem] flex-col gap-0.5 bg-card px-3 py-2">
-          <dt className="text-xs break-words text-muted-foreground">{stat.label}</dt>
+          <dt className="caption break-words text-muted-foreground">{stat.label}</dt>
           <dd className="font-medium break-words">{stat.value}</dd>
         </div>
       ))}

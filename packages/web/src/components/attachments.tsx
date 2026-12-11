@@ -1,8 +1,8 @@
-import { File as FileIcon, FileText, Film, Image as ImageIcon, Loader2, Music, X } from 'lucide-react';
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { Badge } from '../ui/badge';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { cn } from '../ui/cn';
 import { fileKindOf, type FileKind } from './FileViewerModal';
+import { IconButton } from './relay/Button';
+import { Icon, type IconName } from './relay/Icon';
 
 /** Uploads one file and answers the path it was stored under. */
 export type Upload = (file: File) => Promise<string>;
@@ -70,13 +70,11 @@ export function AttachmentChips({ attachments, className }: { readonly attachmen
   return (
     <div className={cn('flex flex-wrap gap-1.5', className)}>
       {attachments.files.map((file) => (
-        <Badge key={file.key} variant={file.error === null ? 'secondary' : 'destructive'} title={file.error ?? undefined} className="max-w-full gap-1.5 p-1 font-normal">
+        <span key={file.key} title={file.error ?? undefined} className={cn('caption inline-flex max-w-full items-center gap-1.5 rounded-md p-1', file.error === null ? 'bg-secondary text-foreground' : 'bg-destructive/12 text-destructive')}>
           <ChipPreview file={file} uploading={file.path === null && file.error === null} />
           <span className="truncate">{file.name}</span>
-          <button type="button" aria-label={`Remove ${file.name}`} onClick={() => attachments.remove(file.key)} className="rounded-sm p-0.5 hover:bg-accent">
-            <X className="size-3" />
-          </button>
-        </Badge>
+          <IconButton icon="x" size="sm" label={`Remove ${file.name}`} onClick={() => attachments.remove(file.key)} />
+        </span>
       ))}
     </div>
   );
@@ -85,19 +83,19 @@ export function AttachmentChips({ attachments, className }: { readonly attachmen
 /** A picked file's ~40 px thumbnail (its type's icon when it is not an image), under a spinner while it uploads. */
 function ChipPreview({ file, uploading }: { readonly file: Attachment; readonly uploading: boolean }) {
   return (
-    <span className="relative flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted text-muted-foreground [&_svg]:size-4">
-      {file.preview === null ? KIND_ICON[file.kind] : <img src={file.preview} alt="" className="size-full object-cover" />}
+    <span className="relative flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted text-muted-foreground">
+      {file.preview === null ? <Icon name={KIND_ICON[file.kind]} /> : <img src={file.preview} alt="" className="size-full object-cover" />}
       {uploading && (
-        <span className="absolute inset-0 flex items-center justify-center bg-background/60 text-foreground">
-          <Loader2 aria-label="Uploading" className="animate-spin" />
+        <span role="img" aria-label="Uploading" className="absolute inset-0 flex items-center justify-center bg-background/60 text-foreground">
+          <Icon name="loader-circle" className="motion-safe:animate-spin" />
         </span>
       )}
     </span>
   );
 }
 
-const KIND_ICON: Readonly<Record<FileKind, ReactNode>> = {
-  markdown: <FileText />, code: <FileText />, html: <FileText />, pdf: <FileText />, image: <ImageIcon />, audio: <Music />, video: <Film />, binary: <FileIcon />,
+const KIND_ICON: Readonly<Record<FileKind, IconName>> = {
+  markdown: 'file-text', code: 'file-text', html: 'file-text', pdf: 'file-text', image: 'image', audio: 'music', video: 'film', binary: 'file',
 };
 
 /** A sent file's kind by its name, enough to draw it before it is opened (the viewer reads its real type). */
@@ -138,13 +136,13 @@ export function SentAttachments({ paths, fileUrl, onOpen, className }: SentAttac
     <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', className)}>
       {sent.map(({ path, name, kind }) => (
         <button key={path} type="button" aria-label={`Open ${name}`} title={name} onClick={() => onOpen(path)}
-          className={cn('max-w-full min-w-0 overflow-hidden rounded-md border hover:border-primary focus-visible:ring-2 focus-visible:ring-primary/60 focus-visible:outline-none',
-            kind !== 'image' && 'inline-flex items-center gap-1 px-2 py-0.5 text-xs text-muted-foreground [&_svg]:size-3 [&_svg]:shrink-0')}>
+          className={cn('max-w-full min-w-0 overflow-hidden rounded-md border border-border hover:border-primary focus-visible:outline-2 focus-visible:outline-primary',
+            kind !== 'image' && 'caption inline-flex items-center gap-1 px-2 py-0.5 text-muted-foreground')}>
           {kind === 'image' ? (
             <img src={attachmentUrl(path, fileUrl)} alt={name} loading="lazy" className={alone ? 'max-h-60 max-w-full object-contain' : 'size-16 object-cover'} />
           ) : (
             <>
-              {KIND_ICON[kind]} <span className="truncate">{name}</span>
+              <Icon name={KIND_ICON[kind]} size={12} /> <span className="truncate">{name}</span>
             </>
           )}
         </button>

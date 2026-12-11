@@ -100,13 +100,3 @@ export function ProviderLogo({ provider, className }: { readonly provider: strin
     </svg>
   );
 }
-
-/** A provider's logo and a name beside it (its model, as a rule); the brand colour is the logo's artwork, the name keeps the text colour around it. */
-export function ProviderName({ provider, children, className }: { readonly provider: string; readonly children: ReactNode; readonly className?: string }) {
-  return (
-    <span data-provider={brandOf(provider)} className={cn('inline-flex min-w-0 items-center gap-1 font-medium', className)}>
-      <ProviderLogo provider={provider} className="size-3.5" />
-      <span className="truncate">{children}</span>
-    </span>
-  );
-}

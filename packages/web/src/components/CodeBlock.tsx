@@ -1,7 +1,7 @@
-import { Check, Copy } from 'lucide-react';
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { FOLD_LINES, Fold, hasAnsi, stripAnsi, TerminalOutput } from './ansi';
+import { Button } from './relay/Button';
 
 /**
  * One token class per match, in order: comments, strings, numbers, keywords. Deliberately small: it colours what most
@@ -90,23 +90,17 @@ export function CopyButton({ text, label }: { readonly text: string; readonly la
   };
   const said = copied === 'failed' ? 'Copy failed' : copied ? 'Copied' : 'Copy';
   return (
-    <button
-      type="button"
-      aria-label={copied === false ? label : said}
-      onClick={copy}
-      onBlur={() => setCopied(false)}
-      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 [&_svg]:size-3"
-    >
-      {copied === true ? <Check /> : <Copy />} {said}
-    </button>
+    <Button variant="ghost" size="sm" icon={copied === true ? 'check' : 'copy'} aria-label={copied === false ? label : said} onClick={copy} onBlur={() => setCopied(false)}>
+      {said}
+    </Button>
   );
 }
 
 /** A framed box with a header bar (a title on the left, the caller's actions on the right): the one frame blocks share. */
 export function BlockFrame({ title, actions, className, children }: { readonly title: ReactNode; readonly actions: ReactNode; readonly className?: string | undefined; readonly children: ReactNode }) {
   return (
-    <div className={cn('min-w-0 overflow-hidden rounded-lg border bg-muted/60', className)}>
-      <div className="flex h-8 items-center justify-between border-b px-3 text-[11px] text-muted-foreground">
+    <div className={cn('min-w-0 overflow-hidden rounded-lg border bg-muted', className)}>
+      <div className="caption flex min-h-9 items-center justify-between border-b py-0.5 pr-1 pl-3 text-muted-foreground">
         {title}
         {actions}
       </div>
@@ -137,11 +131,11 @@ export const CodeBlock = memo(function CodeBlock({ lang, text, className, stream
   const terminal = TERMINAL_LANGS.has(lang) || hasAnsi(text);
   // Only a fence its writer labelled `ansi` reads `[1;32m` as colour: anywhere else it is text the reader should see.
   const bareSgr = lang === 'ansi';
-  const pre = 'overflow-x-auto py-2.5 font-mono text-xs leading-relaxed';
+  const pre = 'code overflow-x-auto py-2.5';
   // Inside the frame (which has no padding of its own) the fold toggle lines up with the text and keeps off the border.
   const toggleClassName = 'mx-1.5 mb-1.5';
   return (
-    <CopyFrame title={<span className="font-mono">{lang || 'text'}</span>} text={terminal ? stripAnsi(text, bareSgr) : text} label="Copy code" className={className}>
+    <CopyFrame title={<span className="code">{lang || 'text'}</span>} text={terminal ? stripAnsi(text, bareSgr) : text} label="Copy code" className={className}>
       {terminal ? (
         <TerminalOutput text={text} className={cn(pre, 'px-3')} streaming={streaming} toggleClassName={toggleClassName} bareSgr={bareSgr} />
       ) : (

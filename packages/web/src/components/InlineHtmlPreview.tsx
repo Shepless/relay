@@ -1,10 +1,11 @@
-import { Code2, Eye, Maximize2, Monitor, Smartphone } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState } from 'react';
 import { TINTS, type Tint } from '../styles/theme';
-import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { CodeBlock } from './CodeBlock';
+import { Button } from './relay/Button';
+import { Icon, type IconName } from './relay/Icon';
+import { Panel } from './relay/Panel';
 
 type View = 'preview' | 'code';
 type Device = 'desktop' | 'mobile';
@@ -35,13 +36,13 @@ export function InlineHtmlPreview({ html }: { readonly html: string }) {
     setExpanded(true);
   };
   return (
-    <Card className="gap-0 overflow-hidden py-0">
-      <div className="flex flex-wrap items-center gap-1 border-b bg-muted/40 px-2 py-1.5">
+    <Panel>
+      <div className="flex flex-wrap items-center gap-1 bg-secondary/40 px-2 py-1.5">
         <PreviewToolbar value={options} onChange={setOptions} />
         <div className="flex-1" />
-        <button type="button" aria-label="Expand" onClick={expand} className={TOGGLE}>
-          <Maximize2 /> <span className="hidden sm:inline">Expand</span>
-        </button>
+        <Button variant="ghost" size="sm" icon="scan" aria-label="Expand" onClick={expand}>
+          <span className="max-sm:hidden">Expand</span>
+        </Button>
       </div>
       <Body html={html} options={options} fill={false} />
       <Modal
@@ -53,7 +54,7 @@ export function InlineHtmlPreview({ html }: { readonly html: string }) {
       >
         <Body html={html} options={modalOptions} fill />
       </Modal>
-    </Card>
+    </Panel>
   );
 }
 
@@ -64,13 +65,13 @@ export function InlineHtmlPreview({ html }: { readonly html: string }) {
 export function PreviewToolbar({ value, onChange }: { readonly value: PreviewOptions; readonly onChange: (value: PreviewOptions) => void }) {
   return (
     <>
-      <Segmented label="View" value={value.view} onChange={(view) => onChange({ ...value, view })} options={[['preview', <Eye key="i" />, 'Preview'], ['code', <Code2 key="i" />, 'Code']]} />
+      <Segmented label="View" value={value.view} onChange={(view) => onChange({ ...value, view })} options={[['preview', 'eye', 'Preview'], ['code', 'code', 'Code']]} />
       {value.view === 'preview' && (
         <Segmented
           label="Width"
           value={value.device}
           onChange={(device) => onChange({ ...value, device })}
-          options={[['desktop', <Monitor key="i" />, 'Desktop'], ['mobile', <Smartphone key="i" />, 'Mobile 390px']]}
+          options={[['desktop', 'monitor', 'Desktop'], ['mobile', 'smartphone', 'Mobile 390px']]}
         />
       )}
     </>
@@ -176,8 +177,9 @@ export function HtmlFrame({
   );
 }
 
-const TOGGLE =
-  'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-checked:bg-background aria-checked:text-foreground aria-checked:shadow-xs [&_svg]:size-3.5';
+/** Radix's ToggleGroup draws a `group`; the toolbar is a radiogroup (one choice, always), so it keeps its own roles. */
+const SEGMENT =
+  'inline-flex h-6 items-center gap-1.5 rounded-sm px-2 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary aria-checked:bg-foreground/[0.13] aria-checked:text-foreground';
 
 function Segmented<T extends string>({
   label,
@@ -188,13 +190,13 @@ function Segmented<T extends string>({
   readonly label: string;
   readonly value: T;
   readonly onChange: (value: T) => void;
-  readonly options: readonly (readonly [T, ReactNode, string])[];
+  readonly options: readonly (readonly [T, IconName, string])[];
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex rounded-md bg-muted p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex gap-0.5 rounded-md bg-foreground/[0.06] p-0.5">
       {options.map(([option, icon, text]) => (
-        <button key={option} type="button" role="radio" aria-checked={option === value} onClick={() => onChange(option)} className={TOGGLE}>
-          {icon} {text}
+        <button key={option} type="button" role="radio" aria-checked={option === value} onClick={() => onChange(option)} className={SEGMENT}>
+          <Icon name={icon} size={14} /> {text}
         </button>
       ))}
     </div>

@@ -1,12 +1,13 @@
 import { ABTEST_MAX_SLICES, type AbTestCandidate, type AbTestCard, type RpcInput, type SliceId, type Workflow } from '@relay-v3/contract';
-import { FlaskConical, LoaderCircle, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { Checkbox } from '../ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { CardAction } from './BtwCard';
 import { DEFAULT_ROUTE } from './lead-chat-state';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
+import { Panel, PanelRow } from './relay/Panel';
 import { isEffort, ModelPicker, type LeadRoute, type Provider } from './ModelPicker';
 import { messageOf } from '../transport/error';
 
@@ -107,7 +108,7 @@ export function AbTestPickerCard({ workflows, providers, onPickerOpenChange, men
   return (
     <section
       aria-label="A/B test"
-      className="rounded-xl border bg-card text-sm"
+      className="text-sm"
       onKeyDown={(event) => {
         // an Escape that closed a menu inside the card is already handled
         if (event.key !== 'Escape' || event.defaultPrevented) return;
@@ -115,38 +116,41 @@ export function AbTestPickerCard({ workflows, providers, onPickerOpenChange, men
         onDismiss();
       }}
     >
-      <div className="flex min-w-0 items-center gap-2 py-1 pr-1 pl-3">
-        <FlaskConical className="size-3.5 shrink-0 text-primary" />
-        <span className="shrink-0 font-mono text-xs text-primary">/abtest</span>
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">Replay a challenger model on finished slices</span>
-        <CardAction label="Dismiss (Esc)" onClick={onDismiss}>
-          <X />
-        </CardAction>
-      </div>
-      <div className="flex flex-col gap-3 border-t px-3 py-3">
+      <Panel
+        title={
+          <>
+            <Icon name="flask-conical" className="text-primary" />
+            <span className="code shrink-0 text-primary">/abtest</span>
+            <span className="small min-w-0 truncate font-normal text-muted-foreground">Replay a challenger model on finished slices</span>
+          </>
+        }
+        actions={<CardAction icon="x" label="Dismiss (Esc)" onClick={onDismiss} />}
+      >
+      <PanelRow top className="flex-col gap-3">
         {workflows === null ? (
-          <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-            <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" /> Loading workflows…
+          <p role="status" className="caption flex items-center gap-2 text-muted-foreground">
+            <Icon name="loader-circle" size={14} className="motion-safe:animate-spin" /> Loading workflows…
           </p>
         ) : workflow === undefined ? (
-          <p className="text-xs text-muted-foreground">This project has no delivery workflow to replay.</p>
+          <p className="caption text-muted-foreground">This project has no delivery workflow to replay.</p>
         ) : (
           <Setup picker={picker} workflow={workflow} providers={providers} onPickerOpenChange={onPickerOpenChange} />
         )}
         {failure !== null && (
-          <p role="alert" className="text-xs break-words text-destructive">
+          <p role="alert" className="caption break-words text-destructive">
             {failure}
           </p>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2 max-md:flex-col-reverse max-md:items-stretch max-md:[&>button]:h-11 max-md:[&>button]:w-full">
+          <span className="caption text-muted-foreground">
             {chosen.length === 0 ? `None ticked: the latest finished slices replay (up to ${ABTEST_MAX_SLICES})` : `${chosen.length} of ${ABTEST_MAX_SLICES} slices`}
           </span>
-          <Button size="sm" disabled={!ready} onClick={start} className="min-h-11 sm:min-h-0">
-            {starting && <LoaderCircle className="animate-spin motion-reduce:animate-none" />} Start replay
+          <Button variant="primary" size="sm" loading={starting} disabled={!ready} onClick={start}>
+            Start replay
           </Button>
         </div>
-      </div>
+      </PanelRow>
+      </Panel>
     </section>
   );
 }
@@ -177,14 +181,14 @@ function Setup({ picker, workflow, providers, onPickerOpenChange }: SetupProps) 
           </SelectContent>
         </Select>
         <ButtonGroup label="Step" options={STEPS.map((each) => ({ value: each, label: each === 'build' ? 'Build' : 'Review', disabled: !available.includes(each) }))} value={step ?? wantedStep} onChange={picker.setWantedStep} />
-        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-1.5 caption text-muted-foreground">
           Challenger
           <ModelPicker providers={providers} route={route} onChange={picker.setRoute} onOpenChange={onPickerOpenChange} />
         </span>
       </div>
-      {!available.includes('review') && <p className="text-xs text-muted-foreground">{workflow.title} has no review step, so only its build can be replayed.</p>}
+      {!available.includes('review') && <p className="caption text-muted-foreground">{workflow.title} has no review step, so only its build can be replayed.</p>}
       {step === null ? (
-        <p className="text-xs text-muted-foreground">{workflow.title} has no build or review step to replay.</p>
+        <p className="caption text-muted-foreground">{workflow.title} has no build or review step to replay.</p>
       ) : (
         <Slices read={read} step={step} ticked={chosen} full={chosen.length >= ABTEST_MAX_SLICES} onToggle={picker.toggle} />
       )}
@@ -204,30 +208,30 @@ interface SlicesProps {
 function Slices({ read, step, ticked, full, onToggle }: SlicesProps) {
   if (read === null) {
     return (
-      <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-        <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" /> Loading finished slices…
+      <p role="status" className="caption flex items-center gap-2 text-muted-foreground">
+        <Icon name="loader-circle" size={14} className="motion-safe:animate-spin" /> Loading finished slices…
       </p>
     );
   }
   if (read.error !== null || read.slices === null) {
     return (
-      <p role="alert" className="text-xs break-words text-destructive">
+      <p role="alert" className="caption break-words text-destructive">
         {read.error}
       </p>
     );
   }
-  if (read.slices.length === 0) return <p className="text-xs text-muted-foreground">No finished slice has landed through this workflow’s {step} step yet.</p>;
+  if (read.slices.length === 0) return <p className="caption text-muted-foreground">No finished slice has landed through this workflow’s {step} step yet.</p>;
   return (
-    <ul aria-label="Slices to replay" className="flex max-h-40 flex-col overflow-y-auto rounded-md border">
+    <ul aria-label="Slices to replay" className="flex max-h-40 flex-col divide-y divide-border overflow-y-auto rounded-md border border-border">
       {read.slices.map((slice) => {
         const on = ticked.includes(slice.sliceId);
         return (
           <li key={slice.sliceId}>
             <label className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 px-2 sm:min-h-8">
               <Checkbox checked={on} disabled={!on && full} onCheckedChange={(next) => onToggle(slice.sliceId, next)} />
-              {slice.code !== null && <span className="shrink-0 font-mono text-xs">{slice.code}</span>}
+              {slice.code !== null && <span className="caption shrink-0 text-muted-foreground">{slice.code}</span>}
               <span className="min-w-0 flex-1 truncate">{slice.title}</span>
-              {!slice.hasControl && <span className="shrink-0 text-xs text-muted-foreground">no Control</span>}
+              {!slice.hasControl && <span className="caption shrink-0 text-muted-foreground">no Control</span>}
             </label>
           </li>
         );

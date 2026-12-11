@@ -66,7 +66,7 @@ const buttons = () => Array.from(card()?.querySelectorAll<HTMLButtonElement>('bu
 const button = (text: string) => buttons().find((each) => each.textContent?.includes(text) || each.getAttribute('aria-label')?.includes(text));
 const cells = (row: string) => Array.from(Array.from(card()?.querySelectorAll('tbody tr') ?? []).find((each) => each.querySelector('th')?.textContent === row)?.querySelectorAll('td') ?? []).map((cell) => cell.textContent);
 const textOf = (selector: string) => card()?.querySelector(selector)?.textContent;
-const badge = () => textOf('[data-slot="badge"]');
+const badge = () => textOf('[data-slot="card-head"] > span:not(.caption)');
 const alertText = () => textOf('[role="alert"]');
 const trials = () => textOf('ol');
 const settled = () => textOf('[data-slot="settled"]');

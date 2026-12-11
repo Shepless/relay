@@ -1,12 +1,12 @@
-import { Check, ChevronLeft, CircleHelp, PenLine, Upload as UploadIcon } from 'lucide-react';
 import { useState, type KeyboardEvent } from 'react';
-import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Attachments, type Upload } from './attachments';
 import type { DecisionOption } from './chat-text';
-import { CardError, cardHead, InlineCard, pastOutcome, useCardAction } from './InlineCard';
+import { CardActions, CardError, cardHead, InlineCard, pastOutcome, useCardAction } from './InlineCard';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
 
 /**
  * How a question is answered: one option or a written answer (`choice`), several options and a written one (`multi`),
@@ -63,13 +63,13 @@ export function ApprovalCard({ questions, open, resolved, onResolved, answer, up
   const closed = decided || question === undefined;
   return (
     <InlineCard
-      icon={<CircleHelp />}
+      icon={<Icon name="message-square" />}
       {...headOf(decided, settledExternally, resolved, questions.length > 1 ? `${step + 1} of ${questions.length}` : undefined)}
       settled={closed ? settledExternally ? pastOutcome(resolved || 'Settled elsewhere.') : <Answered summary={resolved} /> : undefined}
     >
       {closed ? (
         questions.map((each) => (
-          <p key={each.key} className="text-sm font-medium break-words">
+          <p key={each.key} className="label break-words">
             {each.title}
           </p>
         ))
@@ -176,8 +176,8 @@ function OpenStep({ wizard, question, lone }: { readonly wizard: Wizard; readonl
   return (
     <div className="flex flex-col gap-3" onKeyDown={wizard.onKeyDown}>
       <div className="flex flex-col gap-0.5">
-        <p className="text-sm font-medium break-words">{question.title}</p>
-        {kind === 'multi' && <p className="text-xs text-muted-foreground">Pick any</p>}
+        <p className="label break-words">{question.title}</p>
+        {kind === 'multi' && <p className="caption text-muted-foreground">Pick any</p>}
       </div>
       <Choices question={question} kind={kind} picked={picks[question.key]} ticks={draft.ticks} other={draft.other} blocked={blocked} onPick={wizard.choose} onTick={wizard.tick} onOther={wizard.toggleOther} />
       {writing && <AnswerBox attachments={wizard.attachments} text={draft.text} onText={(text) => wizard.edit({ text })} />}
@@ -248,8 +248,8 @@ function without<T>(picks: Readonly<Record<string, T>>, key: string): Readonly<R
 
 /** Every option row's frame: a full-width bordered button that shows it can be clicked. */
 const ROW =
-  'flex w-full min-w-0 cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 text-left outline-none transition-colors hover:border-ring/60 hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50';
-const PICKED = 'border-primary bg-primary/5';
+  'flex min-h-11 w-full min-w-0 cursor-pointer items-start gap-3 rounded-md border border-border px-3 py-2.5 text-left transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-50';
+const PICKED = 'border-primary bg-primary/10';
 
 /** A `multi` step's answers as sent: one `- <label>` line each, so a label with a comma stays whole. */
 const listOf = (items: readonly string[]): string => items.map((item) => `- ${item}`).join('\n');
@@ -288,7 +288,7 @@ function OptionRow({
       onClick={() => onPick(option.label)}
       className={cn(ROW, picked && PICKED)}
     >
-      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded border font-mono text-[10px] text-muted-foreground">{shortcut ?? '·'}</span>
+      <span className="code mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-sm border border-border text-muted-foreground">{shortcut ?? '·'}</span>
       <OptionText option={option} />
     </button>
   );
@@ -297,8 +297,8 @@ function OptionRow({
 function OptionText({ option }: { readonly option: DecisionOption }) {
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="text-sm font-medium break-words">{option.label}</span>
-      {option.description !== '' && <span className="text-xs text-muted-foreground">{option.description}</span>}
+      <span className="label break-words">{option.label}</span>
+      {option.description !== '' && <span className="caption text-muted-foreground">{option.description}</span>}
     </span>
   );
 }
@@ -317,10 +317,10 @@ function TickRow({ option, ticked, disabled, onTick }: { readonly option: Decisi
 function OtherRow({ open, disabled, onToggle }: { readonly open: boolean; readonly disabled: boolean; readonly onToggle: () => void }) {
   return (
     <button type="button" disabled={disabled} aria-expanded={open} onClick={onToggle} className={cn(ROW, open && PICKED)}>
-      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded border text-muted-foreground">
-        <PenLine className="size-3" />
+      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-sm border border-border text-muted-foreground">
+        <Icon name="pen-line" size={12} />
       </span>
-      <span className="text-sm font-medium">Other…</span>
+      <span className="label">Other…</span>
     </button>
   );
 }
@@ -348,17 +348,17 @@ interface WizardNavProps {
  */
 function WizardNav({ step, lone, last, blocked, ready, sends, skippable, onBack, onNext, onSkip }: WizardNavProps) {
   const send = (
-    <Button size="sm" className={cn(lone && 'self-end')} disabled={blocked || !ready} onClick={onNext}>
+    <Button variant="primary" size="sm" className={cn(lone && 'md:self-end')} disabled={blocked || !ready} onClick={onNext}>
       {lone ? 'Send answer' : last ? 'Send answers' : 'Next'}
     </Button>
   );
-  if (lone) return sends ? send : null;
+  if (lone) return sends ? <CardActions>{send}</CardActions> : null;
   return (
-    <div className="flex items-center gap-2 border-t pt-3">
-      <Button variant="ghost" size="sm" disabled={step === 0 || blocked} onClick={onBack}>
-        <ChevronLeft /> Back
+    <div className="flex items-center gap-2 border-t border-border pt-3 max-md:flex-col-reverse max-md:items-stretch max-md:[&>button]:h-11 max-md:[&>button]:w-full">
+      <Button variant="ghost" size="sm" icon="arrow-left" disabled={step === 0 || blocked} onClick={onBack}>
+        Back
       </Button>
-      <div className="flex-1" />
+      <div className="flex-1 max-md:hidden" />
       <Button variant="ghost" size="sm" disabled={blocked || !skippable} onClick={onSkip}>
         Skip
       </Button>
@@ -371,7 +371,7 @@ function WizardNav({ step, lone, last, blocked, ready, sends, skippable, onBack,
 function Answered({ summary }: { readonly summary: string | undefined }) {
   return (
     <>
-      <Check className={summary === undefined ? 'text-muted-foreground' : 'text-success'} />
+      <Icon name="check" className={summary === undefined ? 'text-muted-foreground' : 'text-success'} />
       <span>
         {summary === undefined || summary === '' ? (
           'Answered.'
@@ -396,12 +396,12 @@ function AnswerBox({ attachments, text, onText }: AnswerBoxProps) {
   const drop = useFileDrop(attachments.add);
   const picker = useFilePicker(attachments.add);
   return (
-    <div {...drop.handlers} className={cn('flex flex-col gap-2 rounded-lg border border-dashed p-2', drop.highlight)}>
+    <div {...drop.handlers} className={cn('flex flex-col gap-2 rounded-md border border-dashed border-input p-2', drop.highlight)}>
       <Textarea aria-label="Your answer" placeholder="Write your answer…" value={text} onChange={(event) => onText(event.target.value)} className="min-h-12 resize-none" />
       <AttachmentChips attachments={attachments} />
       {picker.element}
-      <Button variant="ghost" size="sm" className="self-start" onClick={picker.open}>
-        <UploadIcon /> Drop files or browse
+      <Button variant="ghost" size="sm" icon="arrow-up" className="self-start" onClick={picker.open}>
+        Drop files or browse
       </Button>
     </div>
   );

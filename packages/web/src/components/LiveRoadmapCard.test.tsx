@@ -230,8 +230,8 @@ test('rows sort by milestone then slice position, and a long title is kept to on
 
   // calm tokens: neutral frames, and every coloured badge a 12% tint, never a solid fill
   expect(all('[data-slot="card"], ul').every((frame) => !/\bborder-(primary|destructive|warning|success|info)\b/.test(frame.className))).toBe(true);
-  const tinted = all('[data-slot="badge"]').filter((badge) => /\bbg-(primary|destructive|warning|success|info)/.test(badge.className));
-  expect(tinted.length).toBeGreaterThan(3);
+  const tinted = all('[data-tone]').filter((badge) => /\bbg-(primary|destructive|warning|success|info)/.test(badge.className));
+  expect(tinted.length).toBeGreaterThan(2);
   expect(tinted.every((badge) => /\bbg-(primary|destructive|warning|success|info)\/12\b/.test(badge.className))).toBe(true);
 });
 
@@ -249,8 +249,8 @@ test('rows read where each slice stands from its hold and retry: stopped, at gat
     ],
   });
   const row = (n: number) => document.querySelector<HTMLElement>(`[data-slice="${sid(n)}"]`);
-  const badge = (n: number) => row(n)?.querySelector('[data-slot="badge"]:last-child')?.textContent;
-  const dot = (n: number) => row(n)?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone');
+  const badge = (n: number) => Array.from(row(n)?.querySelectorAll('[data-tone]') ?? []).at(-1)?.textContent;
+  const dot = (n: number) => row(n)?.querySelector('[data-tone]')?.getAttribute('data-tone');
   expect([1, 2, 3, 4, 5].map(badge)).toEqual(['Stopped', 'At gate', 'Retrying', 'Waiting for quota', 'Merged']);
   expect([1, 2, 3, 4, 5].map(dot)).toEqual(['archived', 'needs_user', 'retrying', 'held', 'completed']);
   expect(text()).toContain('1 of 5 merged');

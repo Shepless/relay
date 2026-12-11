@@ -279,11 +279,12 @@ test('a batched Lead wake is one envelope strip (worst dot, count, senders and t
   expect(strip.textContent).toContain('Relay, Architect · 1 held · 2 completed');
   expect(strip.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('held'); // the worst news colours the strip
   expect(document.body.textContent).not.toContain('You have 3 new messages');
-  expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(0);
+  const wakeCards = () => Array.from(document.getElementById(strip.getAttribute('aria-controls') ?? '')?.querySelectorAll('article') ?? [], (each) => each.textContent);
+  expect(wakeCards()).toHaveLength(0);
 
   await click(strip);
   expect(strip.getAttribute('aria-expanded')).toBe('true');
-  const cards = Array.from(document.querySelectorAll('[data-slot="card"]'), (each) => each.textContent);
+  const cards = wakeCards();
   expect(cards).toEqual([
     'RelayBoard polish completed · 4m 41sCommit 789d9cfa',
     'RelayReleases page held · 9m 32sReviewer needs a decision',
@@ -330,21 +331,33 @@ test('a tool row whose output was cut short reads its full output only once open
 test("inline cards open the slice slide-over, answer a decision, and release or move only on the owner's click and only in Lead's newest answer; settled or older cards keep their neutral frame with the outcome inside and no buttons", async () => {
   const actions = fakeActions();
   const root = render([answer(1, OLD), owner(2, 'Plan it'), answer(3, CARDS)], actions);
-  const neutralFrames = () => {
-    for (const frame of Array.from(document.querySelectorAll('[data-slot="card"]'))) expect(frame.className).not.toMatch(/border-(primary|destructive|warning)/);
+  const HEAD_TONE = { info: 'info', success: 'success', warning: 'warning', destructive: 'destructive', primary: 'highlight', 'muted-foreground': 'secondary' } as const;
+  const headsOf = () =>
+    Array.from(document.querySelectorAll('[data-slot="card-head"]'), (head) => {
+      const tone = HEAD_TONE[head.className.match(/\btext-(info|success|warning|destructive|primary|muted-foreground)\b/)?.[1] as keyof typeof HEAD_TONE];
+      const badge = Array.from(head.children).find((each) => each.tagName === 'SPAN' && !each.classList.contains('caption'));
+      return { head, tone, badge, frame: head.closest('section') as HTMLElement };
+    });
+  // A card waiting on the owner has an amber frame and a failed one a red frame; settled and calm ones keep the neutral border.
+  const framesMatchTone = () => {
+    for (const { tone, frame } of headsOf()) {
+      const settled = frame.querySelector('[data-slot="settled"]') !== null;
+      const expected = settled ? 'border-border' : tone === 'warning' ? 'border-warning' : tone === 'destructive' ? 'border-destructive' : 'border-border';
+      expect(frame.className).toContain(expected);
+    }
   };
   // Each card's badge and icon take one tone from the card colour map; returns the tones by badge text, in feed order.
-  const TONE = { info: 'info', success: 'success', warning: 'warning', destructive: 'destructive', primary: 'highlight', secondary: 'secondary' } as const;
   const tones = () => {
     const out: Record<string, string[]> = {};
-    for (const badge of Array.from(document.querySelectorAll('[data-slot="card"] [data-slot="badge"]'))) {
-      const tint = badge.className.match(/\bbg-(info|success|warning|destructive|primary|secondary)\b/)?.[1] as keyof typeof TONE;
-      expect(badge.parentElement?.className).toContain(tint === 'secondary' ? 'text-muted-foreground' : `text-${tint}`); // the icon agrees
-      (out[badge.textContent ?? ''] ??= []).push(TONE[tint]);
+    for (const { tone, badge } of headsOf()) {
+      const tint = badge?.className.match(/\bbg-(info|success|warning|destructive)\//)?.[1];
+      // a status badge is tinted in its tone (the status tone's own signal colour); highlight and secondary are plain badges
+      expect(tint).toBe(tone === 'highlight' || tone === 'secondary' ? undefined : tone);
+      (out[badge?.textContent ?? ''] ??= []).push(tone);
     }
     return out;
   };
-  neutralFrames(); // live cards too
+  framesMatchTone();
   expect(tones()).toEqual({
     'Answered': ['secondary'], // closed earlier on the server: history
     'Release ready': ['secondary', 'highlight'], // the older offer, then the live one
@@ -370,7 +383,7 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   expect(document.body.textContent).not.toContain(MILESTONE); // a release card names its milestone by title
   const releases = Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.trim() === 'Release');
   expect(releases).toHaveLength(1); // the older answer's release card has no button
-  const releaseBadge = () => byText('M6 · Web shell', '[data-slot="card"]').querySelector('[data-slot="badge"]')?.className ?? '';
+  const releaseBadge = () => byText('M6 · Web shell', '[data-slot="card"]').querySelector('[data-slot="card-head"] > span:not(.caption)')?.className ?? '';
   const stats = byText('Slices', 'dl');
   expect(stats.className).toContain('flex-wrap'); // wraps on a narrow screen, no empty border-coloured cell
   expect(stats.className).not.toContain('grid-cols-3');
@@ -405,7 +418,7 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   }
   expect(byText('Answered.', '[data-slot="card"]').textContent).toContain('Which theme first?');
   expect(Array.from(document.querySelectorAll('[data-slot="card"]')).filter((each) => each.textContent?.includes('Rate limit'))).toHaveLength(2);
-  neutralFrames();
+  framesMatchTone();
   expect(tones()).toMatchObject({ 'Answered': ['secondary', 'success'], 'Release ready': ['secondary'], 'Released': ['success'], 'Rate limit': ['secondary', 'secondary'] });
   expect(document.body.textContent).not.toContain(MILESTONE);
   act(() => root.unmount());
@@ -562,8 +575,9 @@ test('an approval the engine settled because its target changed elsewhere reads 
   const settled = (id: number, title: string, outcome: string): ChatItem => ({ ...(question(id, title, ['Remove slice', 'Cancel'], 'approval') as Extract<ChatItem, { kind: 'question' }>), state: 'settled', answer: outcome });
   const root = render([owner(1, 'Tidy up'), settled(2, 'Remove Board?', 'Already removed')]);
   const frame = byText('Remove Board?', '[data-slot="card"]');
-  expect(frame.querySelector('[data-slot="badge"]')?.textContent).toBe('Settled');
-  expect(frame.querySelector('[data-slot="badge"]')?.className).toContain('bg-secondary');
+  const badge = frame.querySelector('[data-slot="card-head"] > span:not(.caption)');
+  expect(badge?.textContent).toBe('Settled');
+  expect(badge?.className).toContain('shadow-[inset_0_0_0_1px_var(--input)]');
   expect(frame.querySelector('[data-slot="settled"]')?.textContent).toBe('Already removed');
   expect(frame.querySelector('[data-slot="settled"] .text-success')).toBeNull();
   expect(frame.textContent).not.toMatch(/You chose|Needs your answer/);

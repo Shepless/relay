@@ -1,14 +1,14 @@
 import type { SessionId } from '@relay-v3/contract';
-import { ChevronDown, LoaderCircle, MessageCircleQuestion, Square, X } from 'lucide-react';
 import { useMemo, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
-import { Button } from '../ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import type { ChatItem, TurnMeta } from './chat-exchanges';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CopyButton } from './CodeBlock';
 import { useChatItems } from './lead-chat-state';
+import { Icon, type IconName } from './relay/Icon';
+import { IconButton } from './relay/Button';
 
 /** A `/btw` side question asked of Lead: its hidden one-shot session (`chat.btw`) and what was asked. */
 export interface BtwQuestion {
@@ -66,7 +66,7 @@ export function BtwCard({ btw, answer, onStop, onDismiss }: BtwCardProps) {
   return (
     <section
       aria-label="Side question"
-      className="rounded-xl border border-dashed bg-card/60 text-sm"
+      className="rounded-lg border border-dashed border-input bg-card text-sm"
       onKeyDown={(event) => {
         if (event.key !== 'Escape') return;
         event.preventDefault();
@@ -76,40 +76,36 @@ export function BtwCard({ btw, answer, onStop, onDismiss }: BtwCardProps) {
       <Collapsible defaultOpen>
         <div className="flex min-w-0 items-center gap-1 py-1 pr-1 pl-2">
           <CollapsibleTrigger aria-label="Fold the side question" className="group flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left sm:min-h-8">
-            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-[state=closed]:-rotate-90" />
-            <MessageCircleQuestion className="size-3.5 shrink-0 text-primary" />
-            <span className="shrink-0 font-mono text-xs text-primary">/btw</span>
+            <Icon name="chevron-down" size={14} className="text-muted-foreground transition-transform group-data-[state=closed]:-rotate-90" />
+            <Icon name="message-square" size={14} className="text-primary" />
+            <span className="code shrink-0 text-primary">/btw</span>
             <span className="min-w-0 flex-1 truncate" title={btw.question}>
               {btw.question}
             </span>
           </CollapsibleTrigger>
           {answer.answering ? (
-            <CardAction label="Stop" onClick={onStop}>
-              <Square className="fill-current" />
-            </CardAction>
+            <CardAction icon="square" label="Stop" onClick={onStop} />
           ) : (
             answer.text !== '' && <CopyButton text={answer.text} label="Copy the answer" />
           )}
-          <CardAction label="Dismiss (Esc)" onClick={onDismiss}>
-            <X />
-          </CardAction>
+          <CardAction icon="x" label="Dismiss (Esc)" onClick={onDismiss} />
         </div>
         <CollapsibleContent className="flex flex-col gap-2 border-t border-dashed px-3 py-2">
           <div className="max-h-64 overflow-y-auto">
             {answer.text !== '' ? (
               <ChatMarkdown text={answer.text} streaming={answer.streaming} renderCard={noCard} />
             ) : answer.answering ? (
-              <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-                <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" /> Lead is thinking…
+              <p role="status" className="caption flex items-center gap-2 text-muted-foreground">
+                <Icon name="loader-circle" size={14} className="motion-safe:animate-spin" /> Lead is thinking…
               </p>
             ) : null}
             {answer.failure !== null && (
-              <p role="alert" className="text-xs text-destructive">
+              <p role="alert" className="caption text-destructive">
                 {answer.failure}
               </p>
             )}
           </div>
-          <p className="text-[11px] text-muted-foreground">Not added to this thread’s context</p>
+          <p className="caption text-muted-foreground">Not added to this thread’s context</p>
         </CollapsibleContent>
       </Collapsible>
     </section>
@@ -117,13 +113,11 @@ export function BtwCard({ btw, answer, onStop, onDismiss }: BtwCardProps) {
 }
 
 /** An icon action on a composer card: 44 px to a finger, compact on a wider screen. */
-export function CardAction({ label, onClick, disabled = false, children }: { readonly label: string; readonly onClick: () => void; readonly disabled?: boolean; readonly children: ReactNode }) {
+export function CardAction({ icon, label, onClick, disabled = false }: { readonly icon: IconName; readonly label: string; readonly onClick: () => void; readonly disabled?: boolean }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon" className="size-11 shrink-0 sm:size-8 [&_svg]:size-3.5" aria-label={label} disabled={disabled} onClick={onClick}>
-          {children}
-        </Button>
+        <IconButton icon={icon} label={label} className="shrink-0 max-md:size-11" disabled={disabled} onClick={onClick} />
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>

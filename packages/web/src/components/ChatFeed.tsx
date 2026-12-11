@@ -1,9 +1,6 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { ArrowDown, Loader2, Pencil, RotateCcw, Sparkles, Zap } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { WorkTarget } from '../layouts/nav';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { RelayLoader } from '../ui/relay-logo';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
@@ -24,6 +21,9 @@ import { LiveRoadmapCard } from './LiveRoadmapCard';
 import { ModelSwitchDivider } from './ModelSwitchDivider';
 import { ReplyFooter } from './ReplyFooter';
 import { PlaybookRunCard, type PlaybookActions } from './PlaybookRunCard';
+import { Badge } from './relay/Badge';
+import { IconButton, Button } from './relay/Button';
+import { Icon, type IconName } from './relay/Icon';
 import { netChanges, scopeIds } from './roadmap-card-model';
 import { SliceCard } from './SliceCard';
 import { TurnArtifactsCard, type ArtifactActions } from './TurnArtifactsCard';
@@ -269,9 +269,9 @@ function OpenedFileViewer({ file, onClose }: { readonly file: OpenedFile; readon
   const state = useFileMeta(url);
   if (state.status === 'failed') {
     return (
-      <p role="alert" className="mx-auto w-full max-w-3xl px-4 pb-2 text-xs text-destructive md:px-6">
+      <p role="alert" className="caption mx-auto w-full max-w-3xl px-4 pb-2 text-destructive md:px-6">
         {file.path}: {state.error}{' '}
-        <button type="button" onClick={onClose} className="underline underline-offset-4">
+        <button type="button" onClick={onClose} className="underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-primary">
           Dismiss
         </button>
       </p>
@@ -342,8 +342,8 @@ function useIdlePrefetch(loadOlder: (() => void) | undefined) {
 /** Shown over the top of the feed only while the reader has outrun the older items being read: it takes no row, so nothing moves. */
 function LoadingOlder() {
   return (
-    <div role="status" className="pointer-events-none absolute top-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm">
-      <Loader2 className="size-3.5 animate-spin" />
+    <div role="status" className="pointer-events-none absolute top-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 caption rounded-full border border-border bg-card px-3 py-1 text-muted-foreground">
+      <Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />
       Loading earlier messages
     </div>
   );
@@ -352,10 +352,10 @@ function LoadingOlder() {
 /** A round down-arrow centred at the foot of the feed, just above the composer; a dot marks what arrived while scrolled up. */
 function ScrollToLatest({ unread, onClick }: { readonly unread: boolean; readonly onClick: () => void }) {
   return (
-    <Button variant="outline" size="icon" aria-label="Scroll to latest" title="Scroll to latest" onClick={onClick} className="absolute bottom-3 left-1/2 size-9 -translate-x-1/2 rounded-full bg-background shadow-md">
-      <ArrowDown />
+    <span className="absolute bottom-3 left-1/2 -translate-x-1/2">
+      <IconButton icon="chevron-down" label="Scroll to latest" variant="outline" onClick={onClick} className="size-11 rounded-full bg-card md:size-9" />
       {unread && <span aria-label="New messages" role="status" className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background" />}
-    </Button>
+    </span>
   );
 }
 
@@ -555,13 +555,13 @@ interface ReplyViewProps {
 function ReplyView({ replaced, author, live, meta, entries, entryView, onRetry }: ReplyViewProps) {
   return (
     <div className={cn('flex min-w-0 flex-col gap-2.5', replaced !== null && 'opacity-75')}>
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+      <div className="caption flex items-center gap-2 text-muted-foreground">
         <span className="flex size-5 items-center justify-center rounded-md bg-primary/15 text-primary">
-          <Sparkles className="size-3" />
+          <Icon name="sparkles" size={12} />
         </span>
         <span className="font-medium text-foreground">{author}</span>
         {live && <RelayLoader label="Replying" className="size-3.5" />}
-        {replaced === 'retried' && <Badge variant="secondary">Retried</Badge>}
+        {replaced === 'retried' && <Badge>Retried</Badge>}
       </div>
       {entries.map(entryView)}
       {!live && <ReplyTools entries={entries} onRetry={onRetry} />}
@@ -575,17 +575,17 @@ function ReplyTools({ entries, onRetry }: { readonly entries: readonly ExchangeE
   const markdown = entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])).join('\n\n');
   if (markdown === '' && onRetry === null) return null;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+    <div className="caption flex min-w-0 flex-wrap items-center gap-1 text-muted-foreground">
       {markdown !== '' && <CopyButton text={markdown} label="Copy reply" />}
-      {onRetry !== null && <QuietAction label="Retry" icon={<RotateCcw />} onClick={onRetry} />}
+      {onRetry !== null && <QuietAction label="Retry" icon="rotate-ccw" onClick={onRetry} />}
     </div>
   );
 }
 
-function QuietAction({ label, icon, onClick }: { readonly label: string; readonly icon: ReactNode; readonly onClick: () => void }) {
+function QuietAction({ label, icon, onClick }: { readonly label: string; readonly icon: IconName; readonly onClick: () => void }) {
   return (
-    <Button variant="ghost" size="sm" className="h-7 min-w-0 gap-1 px-2 text-xs text-muted-foreground" onClick={onClick}>
-      {icon} {label}
+    <Button variant="ghost" size="sm" icon={icon} className="min-w-0 max-md:h-11" onClick={onClick}>
+      {label}
     </Button>
   );
 }
@@ -611,19 +611,19 @@ interface PromptProps {
 function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachment, edited, steered, highlighted, onEdit }: PromptProps) {
   return (
     <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
-      <div className={cn('max-w-[85%] min-w-0 rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>
+      <div className={cn('max-w-[85%] min-w-0 rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 body whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>
         {mentions === undefined || mentions.length === 0
           ? text
           : mentionSpans(text, mentions).map((span, index) => (typeof span === 'string' ? span : <MentionPill key={index} mention={span.mention} label={span.label} roadmap={roadmap} />))}
       </div>
       {attachments.length > 0 && <SentAttachments paths={attachments} fileUrl={fileUrl} onOpen={onOpenAttachment} className="max-w-[85%] justify-end" />}
-      {edited && <Badge variant="secondary">Edited</Badge>}
+      {edited && <Badge>Edited</Badge>}
       {steered && (
-        <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground">
-          <Zap className="size-3" /> steered
+        <span className="caption flex items-center gap-1 px-1 text-muted-foreground">
+          <Icon name="zap" size={12} /> steered
         </span>
       )}
-      {onEdit !== null && <QuietAction label="Edit" icon={<Pencil />} onClick={onEdit} />}
+      {onEdit !== null && <QuietAction label="Edit" icon="pen-line" onClick={onEdit} />}
     </div>
   );
 }
@@ -634,7 +634,7 @@ function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachmen
  */
 function MentionPill({ mention, label, roadmap }: { readonly mention: Mention; readonly label: string; readonly roadmap: RoadmapOpens | null }) {
   const title = `${mention.kind === 'slice' ? 'Slice' : 'Milestone'} · ${mention.title}`;
-  const pill = 'mx-px align-baseline font-mono text-xs';
+  const pill = 'code mx-px align-baseline';
   if (roadmap === null) {
     return (
       <Badge variant="outline" title={title} className={pill}>
@@ -644,11 +644,15 @@ function MentionPill({ mention, label, roadmap }: { readonly mention: Mention; r
   }
   const open = () => (mention.kind === 'slice' ? roadmap.openSlice(mention.sliceId) : roadmap.openRoadmap({ sliceIds: [], milestoneIds: [mention.milestoneId] }));
   return (
-    <Badge asChild variant="outline" className={cn(pill, 'cursor-pointer outline-none hover:border-primary/60 hover:bg-primary/10')}>
-      <button type="button" title={title} aria-label={`${label.slice(1)} · ${mention.title}`} onClick={open}>
-        {label}
-      </button>
-    </Badge>
+    <button
+      type="button"
+      title={title}
+      aria-label={`${label.slice(1)} · ${mention.title}`}
+      onClick={open}
+      className={cn(pill, 'inline-flex h-5 cursor-pointer items-center rounded-sm px-1.5 text-muted-foreground shadow-[inset_0_0_0_1px_var(--input)] hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary')}
+    >
+      {label}
+    </button>
   );
 }
 

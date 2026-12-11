@@ -1,15 +1,14 @@
 import type { RpcOutput, RunId } from '@relay-v3/contract';
-import { Check, ChevronRight, Hand, Square, Workflow } from 'lucide-react';
 import { useState } from 'react';
-import { Badge } from '../ui/badge';
 import { messageOf } from '../transport/error';
-import { Button } from '../ui/button';
 import { RelayLoader } from '../ui/relay-logo';
-import { StatusBadge } from '../ui/status-badge';
-import { STEP_STATUS_TONE, StatusDot, type StatusTone } from '../ui/status-dot';
 import { Textarea } from '../ui/textarea';
 import type { PlaybookRun, PlaybookStep } from './chat-exchanges';
-import { InlineCard } from './InlineCard';
+import { CardActions, InlineCard } from './InlineCard';
+import { Badge } from './relay/Badge';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
+import { STEP_STATUS_TONE, StatusBadge, StatusIcon, type StatusTone } from './relay/Status';
 import { RecordRow } from './TurnArtifactsCard';
 
 /** The owner's answer to a gate: approve it (with an optional steering note) or stop the run. */
@@ -54,31 +53,32 @@ export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardPro
   const done = run.steps.filter((step) => step.status === 'succeeded').length;
   return (
     <InlineCard
-      icon={running ? <RelayLoader label="Playbook running" /> : waiting ? <Hand /> : <Workflow />}
+      icon={running ? <RelayLoader label="Playbook running" /> : <Icon name={waiting ? 'hand' : 'workflow'} />}
+      tone={waiting ? 'warning' : 'secondary'}
       badge={
         <>
-          <StatusBadge tone={style.tone}>{style.word}</StatusBadge>
+          <StatusBadge tone={style.tone} icon={false}>{style.word}</StatusBadge>
           {run.initiatedBy === 'trigger' && <Badge variant="outline">Trigger</Badge>}
-          <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+          <span className="caption ml-auto text-muted-foreground">
             {done}/{run.steps.length} steps
           </span>
         </>
       }
     >
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="truncate text-sm font-medium" title={run.title}>
+        <span className="label truncate" title={run.title}>
           {run.title}
         </span>
-        <span className="truncate text-xs text-muted-foreground" title={run.workflowSlug}>
+        <span className="caption truncate text-muted-foreground" title={run.workflowSlug}>
           {run.workflowSlug}
         </span>
       </div>
-      {run.objective !== '' && <p className="line-clamp-3 text-sm break-words text-muted-foreground">{run.objective}</p>}
+      {run.objective !== '' && <p className="small line-clamp-3 break-words text-muted-foreground">{run.objective}</p>}
       <ol className="-mx-2 flex min-w-0 flex-col gap-0.5" aria-label="Steps">
         {run.steps.map((step) => (
           <li key={step.name} className="min-w-0">
             <StepRow step={step} onOpen={actions !== null && step.sessionId !== null ? () => actions.openStep(run, step) : null} />
-            {step.gateNote !== undefined && <p className="pl-4 text-xs break-words text-muted-foreground">Your note: {step.gateNote}</p>}
+            {step.gateNote !== undefined && <p className="caption pl-4 break-words text-muted-foreground">Your note: {step.gateNote}</p>}
             {step.artifacts.length > 0 && (
               <ul className="flex min-w-0 flex-col gap-0.5 pl-4">
                 {step.artifacts.map((artifact) => (
@@ -91,31 +91,33 @@ export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardPro
           </li>
         ))}
       </ol>
-      {run.error !== null && <p className="text-sm break-words text-destructive">{run.error}</p>}
+      {run.error !== null && <p className="small break-words text-destructive">{run.error}</p>}
       {running && actions !== null && <StopRun runId={run.runId} stop={actions.stop} />}
       {waiting && actions !== null && <GateControl runId={run.runId} resolveGate={actions.resolveGate} />}
     </InlineCard>
   );
 }
 
-const ROW = 'flex w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left';
+const ROW = 'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left md:min-h-8';
 
 /** A step: how it stands, its name and kind; it opens its transcript once it has one. */
 export function StepRow({ step, onOpen }: { readonly step: PlaybookStep; readonly onOpen: (() => void) | null }) {
   const body = (
     <>
-      <StatusDot tone={STEP_STATUS_TONE[step.status]} label={STEP_WORD[step.status]} />
-      <span className="min-w-0 flex-1 truncate text-sm" title={step.name}>
+      <span role="img" aria-label={STEP_WORD[step.status]} className="inline-flex">
+        <StatusIcon tone={STEP_STATUS_TONE[step.status]} />
+      </span>
+      <span className="small min-w-0 flex-1 truncate" title={step.name}>
         {step.name}
       </span>
-      <span className="shrink-0 text-xs text-muted-foreground">{step.type}</span>
+      <span className="caption shrink-0 text-muted-foreground">{step.type}</span>
     </>
   );
   if (onOpen === null) return <div className={ROW}>{body}</div>;
   return (
     <Button variant="ghost" className={`${ROW} h-auto cursor-pointer justify-start font-normal`} onClick={onOpen} aria-label={`Open ${step.name} transcript`}>
       {body}
-      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+      <Icon name="chevron-right" className="text-muted-foreground" />
     </Button>
   );
 }
@@ -142,13 +144,12 @@ function useAsk() {
 export function StopRun({ runId, stop }: { readonly runId: RunId; readonly stop: PlaybookActions['stop'] }) {
   const { busy, error, ask } = useAsk();
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => ask(() => stop(runId))}>
-        <Square />
+    <CardActions>
+      <Button size="sm" icon="square" disabled={busy} onClick={() => ask(() => stop(runId))}>
         {busy ? 'Stopping…' : 'Stop'}
       </Button>
-      {error !== null && <span className="min-w-0 text-sm break-words text-destructive">{error}</span>}
-    </div>
+      {error !== null && <span className="small min-w-0 break-words text-destructive">{error}</span>}
+    </CardActions>
   );
 }
 
@@ -163,17 +164,15 @@ export function GateControl({ runId, resolveGate }: { readonly runId: RunId; rea
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Textarea aria-label="Note for the next steps" placeholder="Optional: steer the steps after this gate" value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} />
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Button size="sm" disabled={busy} onClick={() => answer(true)}>
-          <Check />
+      <CardActions>
+        <Button variant="primary" size="sm" icon="check" disabled={busy} onClick={() => answer(true)}>
           Approve &amp; continue
         </Button>
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => answer(false)}>
-          <Square />
+        <Button size="sm" icon="square" disabled={busy} onClick={() => answer(false)}>
           Stop
         </Button>
-      </div>
-      {error !== null && <p role="alert" className="text-sm break-words text-destructive">{error}</p>}
+      </CardActions>
+      {error !== null && <p role="alert" className="small break-words text-destructive">{error}</p>}
     </div>
   );
 }
