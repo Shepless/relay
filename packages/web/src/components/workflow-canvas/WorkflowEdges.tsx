@@ -1,10 +1,10 @@
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath, type Edge, type EdgeProps } from '@xyflow/react';
 import type { StepOutputKind } from '@relay-v3/contract';
 import type { CSSProperties, ReactNode } from 'react';
-import { Button } from '../../ui/button';
 import { cn } from '../../ui/cn';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '../../ui/dropdown-menu';
 import { Badge } from '../relay/Badge';
+import { Button } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { STEP_OUTPUT } from './step-output';
 import type { layoutWorkflow } from './workflow-model';
@@ -77,12 +77,11 @@ function AddStepMenu({ at, label, large }: { readonly at: number; readonly label
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
-          type="button"
-          size="icon"
-          variant={large ? 'default' : 'outline'}
+          size="sm"
+          variant={large ? 'primary' : 'outline'}
           aria-label={label}
           data-insert-at={at}
-          className={cn('rounded-full', large ? 'size-7' : 'size-[18px] bg-background text-muted-foreground hover:text-foreground [&_svg]:size-3')}
+          className={cn('rounded-full p-0', large ? 'size-7' : 'size-[18px] bg-background text-muted-foreground hover:text-foreground [&_svg]:size-3')}
         >
           <Icon name="plus" size={large ? 16 : 12} />
         </Button>
@@ -169,12 +168,10 @@ export function SubNodeDashedEdge({ id, target, sourceX, sourceY, targetX, targe
         <EdgeLabelRenderer>
           <OnEdge x={labelX} y={labelY}>
             <Button
-              type="button"
-              size="icon"
-              variant="outline"
+              size="sm"
               aria-label={`Add a model to ${step}`}
               onClick={() => select({ id: `pick:${step}`, kind: 'pick', step })}
-              className="size-4 rounded-full bg-background text-muted-foreground hover:text-foreground [&_svg]:size-2.5"
+              className="size-4 rounded-full p-0 bg-background text-muted-foreground hover:text-foreground [&_svg]:size-2.5"
             >
               <Icon name="plus" size={12} />
             </Button>

@@ -1,11 +1,12 @@
 import type { EFFORTS, StepSlotConfig } from '@relay-v3/contract';
-import { GripVertical, Plus, Trash2 } from 'lucide-react';
+import { GripVertical } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { Button } from '../../ui/button';
-import { ButtonGroup } from '../../ui/button-group';
 import { cn } from '../../ui/cn';
 import { isEffort, ModelPickerPanel, STANDARD_EFFORTS, type LeadRoute, type Provider } from '../ModelPicker';
 import { BrandIcon } from '../relay/BrandIcon';
+import { Button, IconButton } from '../relay/Button';
+import { Select } from '../relay/Form';
+import { SegmentedControl } from '../relay/SegmentedControl';
 import { modelBrandOf, type BrandName } from '../relay/brands';
 
 type Effort = (typeof EFFORTS)[number];
@@ -65,7 +66,7 @@ export function slotLabels(providers: readonly Provider[], slot: Pick<StepSlotCo
 
 /** A slot's Speed group alone: Replace model offers it beside its picker. */
 export function SpeedGroup({ value, onChange }: { readonly value: Speed; readonly onChange: (speed: Speed) => void }) {
-  return <ButtonGroup label="Speed" options={SPEED_OPTIONS} value={value} onChange={onChange} />;
+  return <SegmentedControl size="sm" aria-label="Speed" items={SPEED_OPTIONS} value={value} onValueChange={(next) => onChange(next === 'fast' ? 'fast' : 'standard')} />;
 }
 
 const capitalised = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
@@ -77,8 +78,8 @@ function effortOptions(provider: Provider | undefined): readonly { readonly valu
 }
 
 /**
- * A slot's Effort and, only when its subscription advertises a fast mode, Speed: each label over its own group, which
- * spans the row and wraps its labels, so six efforts fit a 390px or `sm:max-w-sm` drawer without overflowing.
+ * A slot's Effort and, only when its subscription advertises a fast mode, Speed, each under its label. Effort is a
+ * Select, not a segmented control: a subscription may advertise six or more, which no 390px or `sm:max-w-sm` drawer fits.
  */
 export function SlotTuning({ slot, providers, onChange }: { readonly slot: StepSlotConfig; readonly providers: readonly Provider[]; readonly onChange: (slot: StepSlotConfig) => void }) {
   const provider = providers.find((each) => each.runner === slot.runner);
@@ -88,7 +89,7 @@ export function SlotTuning({ slot, providers, onChange }: { readonly slot: StepS
   return (
     <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
       <span>Effort</span>
-      <ButtonGroup fill label="Effort" options={efforts} value={effort} onChange={(effort) => onChange(withEffort(slot, effort))} />
+      <Select size="sm" aria-label="Effort" className="w-full" options={efforts} value={effort} onValueChange={(effort) => onChange(withEffort(slot, effort))} />
       {provider?.fast === true && (
         <>
           <span className="mt-0.5">Speed</span>
@@ -223,13 +224,11 @@ export function SortableModelList({ slots, providers, onMove, onChange }: Sortab
         {drag !== null && drag.before === slots.length && drag.from !== slots.length - 1 && <li className="relative h-1"><DropLine /></li>}
       </ol>
       {editing === null ? (
-        <Button type="button" variant="outline" size="sm" className="w-fit" onClick={() => edit('add')}>
-          <Plus /> Add model
-        </Button>
+        <Button size="sm" icon="plus" className="w-fit" onClick={() => edit('add')}>Add model</Button>
       ) : (
         <div className="flex flex-col overflow-hidden rounded-md border">
           <SlotModelPicker key={session} providers={providers} slot={editedSlot} inStack={slots} onPick={pick} />
-          <Button type="button" size="sm" className="m-2 self-end" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
+          <Button size="sm" className="m-2 self-end" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
         </div>
       )}
       {drag !== null && ghost !== undefined && (
@@ -284,10 +283,8 @@ function SlotRow({ slot, rank, providers, dragged, editing, onGrip, onGripKey, o
           <GripVertical className="size-4" />
         </button>
         <SlotName slot={slot} rank={rank} providers={providers} />
-        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" aria-expanded={editing} onClick={onChangeModel}>Change</Button>
-        <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground hover:text-destructive" aria-label={`Remove ${name}`} onClick={onRemove}>
-          <Trash2 />
-        </Button>
+        <Button variant="ghost" size="sm" aria-expanded={editing} onClick={onChangeModel}>Change</Button>
+        <IconButton icon="trash-2" label={`Remove ${name}`} size="sm" className="hover:text-destructive" onClick={onRemove} />
       </div>
       <div className="min-w-0 pl-7">
         <SlotTuning slot={slot} providers={providers} onChange={onTune} />

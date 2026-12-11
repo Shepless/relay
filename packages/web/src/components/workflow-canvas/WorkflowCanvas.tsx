@@ -171,7 +171,7 @@ function CanvasControls({ slug, onTidy }: { readonly slug: string; readonly onTi
       <ControlButton label="Zoom out" icon="minus" onClick={() => void zoomOut()} />
       <ControlButton label="Fit" icon="scan" onClick={() => void fitView()} />
       <ControlButton label="Tidy" icon="layers" onClick={() => (onTidy(), fitSoon(fitView))} />
-      <span className="caption w-8 text-center font-mono text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
+      <span className="caption w-8 text-center text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
     </Panel>
   );
 }

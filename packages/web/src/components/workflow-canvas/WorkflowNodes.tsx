@@ -1,12 +1,12 @@
 import type { WorkflowDefinition, WorkflowStep } from '@relay-v3/contract';
 import { Handle, Position, type Node, type NodeHandle, type NodeProps } from '@xyflow/react';
 import { createContext, useContext, type ReactNode } from 'react';
-import { Button } from '../../ui/button';
 import { cn } from '../../ui/cn';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../ui/tooltip';
 import type { Provider } from '../ModelPicker';
 import { Badge } from '../relay/Badge';
 import { BrandIcon } from '../relay/BrandIcon';
+import { Button } from '../relay/Button';
 import { Icon, type IconName } from '../relay/Icon';
 import { Switch } from '../relay/Form';
 import { IconTile } from '../relay/Panel';
@@ -160,12 +160,10 @@ function DeleteButton({ entity, label, hint }: { readonly entity: CanvasEntity; 
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
-          type="button"
-          variant="outline"
-          size="icon"
+          size="sm"
           aria-label={label}
           onClick={() => remove(entity)}
-          className="nodrag absolute -top-2.5 -right-2.5 z-10 size-[22px] rounded-full bg-popover text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
+          className="nodrag absolute -top-2.5 -right-2.5 z-10 size-[22px] rounded-full p-0 bg-popover text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
         >
           <Icon name="trash-2" size={12} />
         </Button>
@@ -231,7 +229,7 @@ const minutes = (ms: number): string => `${Math.round(ms / 60_000)}m`;
 /** The meta pills on an AI step's card: retries, time limit, a brief cue, and "no model" while an active step has none. */
 function StepMeta({ step }: { readonly step: WorkflowStep }) {
   return (
-    <span className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
+    <span className="flex items-center gap-1 text-[10px] text-muted-foreground tabular-nums">
       <span>{step.max_retries} {step.max_retries === 1 ? 'retry' : 'retries'}</span>
       <span>{minutes(step.timeout_ms)}</span>
       {step.brief !== undefined && <span role="img" aria-label="Has a step brief"><Icon name="scroll-text" size={12} /></span>}

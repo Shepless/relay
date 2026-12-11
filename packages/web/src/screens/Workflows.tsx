@@ -196,13 +196,26 @@ function ScopedWorkflows({ scope, projectId, onScope, draftState, providers, tit
   }, [slug, rows, chosen]);
   const current = chosen ?? drafts.entries[0];
   if (rows === null) return <><PageHeader title={title} /><EmptyState icon="workflow" title="Loading workflows…" description="The workflows show here once they have been read." /></>;
-  if (current === undefined) return <><PageHeader title={title} /><EmptyState icon="workflow" title="No workflows yet" description="Create one with New, or ask Lead to." /></>;
+  if (current === undefined) return <NoWorkflows title={title} onCreate={(created) => (drafts.put(created), setSlug(created.slug))} />;
   // Keyed by workflow: switching one drops the other's selection, Undo, open dialog and panel with it.
   return (
     <WorkflowEditor
       key={current.workflow.slug} {...drafts} {...calls} current={current} saved={replaceable} providers={providers} onSwitch={setSlug}
       scope={scope} projectId={target} canScope={projectId !== null} onScope={onScope} title={title}
     />
+  );
+}
+
+/** No workflow to edit: the header still offers New, which the empty state points at. */
+function NoWorkflows({ title, onCreate }: { readonly title: ReactNode; readonly onCreate: (workflow: WorkflowDefinition) => void }) {
+  const phone = useMediaQuery(BELOW_MD);
+  const [creating, setCreating] = useState(false);
+  return (
+    <>
+      <PageHeader title={title} actions={<NewButton phone={phone} onNew={() => setCreating(true)} />} />
+      <EmptyState icon="workflow" title="No workflows yet" description="Create one with New, or ask Lead to." />
+      <NewWorkflowDialog open={creating} onOpenChange={setCreating} workflows={[]} onCreate={onCreate} />
+    </>
   );
 }
 
@@ -340,6 +353,10 @@ interface EditorHeaderProps {
   readonly onNew: () => void;
 }
 
+/** New, in the top bar: an icon on a phone. */
+const NewButton = ({ phone, onNew }: { readonly phone: boolean; readonly onNew: () => void }) =>
+  (phone ? <IconButton icon="plus" label="New workflow" size="touch" onClick={onNew} /> : <Button icon="plus" onClick={onNew}>New</Button>);
+
 /** The top bar's part: the title, the Unsaved meta, and Save and New (New is an icon on a phone). */
 function EditorHeader({ title, phone, unsaved, canSave, onSave, onNew }: EditorHeaderProps) {
   return (
@@ -349,7 +366,7 @@ function EditorHeader({ title, phone, unsaved, canSave, onSave, onNew }: EditorH
       actions={
         <ButtonGroup className="gap-1 md:gap-2">
           <Button variant="primary" size={phone ? 'touch' : 'md'} disabled={!canSave} onClick={onSave}>Save</Button>
-          {phone ? <IconButton icon="plus" label="New workflow" size="touch" onClick={onNew} /> : <Button icon="plus" onClick={onNew}>New</Button>}
+          <NewButton phone={phone} onNew={onNew} />
         </ButtonGroup>
       }
     />

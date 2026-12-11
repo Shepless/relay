@@ -74,11 +74,14 @@ function RailWorkflows({ entries, current, onSwitch }: WorkflowListProps) {
       <RailLabel>{KIND_LABEL[kind]}</RailLabel>
       {ofKind.map((entry) => (
         <RailItem key={entry.workflow.slug} selected={entry.workflow.slug === current.workflow.slug} onClick={() => onSwitch(entry.workflow.slug)}>
-          <span className="min-w-0 flex-1 [&>[data-work-type]]:text-sm [&>[data-work-type]]:text-foreground">
+          {/* The label is a nowrap inline-flex row: laid out as a block here, so a long custom title ends in an ellipsis. */}
+          <span className="min-w-0 flex-1 overflow-hidden [&>[data-work-type]]:block [&>[data-work-type]]:truncate [&>[data-work-type]]:text-sm [&>[data-work-type]]:text-foreground [&_svg]:mr-1 [&_svg]:inline-block [&_svg]:align-[-1px]">
             <WorkTypeLabel type={workTypeFromSlug(entry.workflow.slug)} label={entry.workflow.title} />
           </span>
-          {entry.tag !== null && <span className="caption text-muted-foreground">{entry.tag}</span>}
-          <Dots entry={entry} />
+          <span className="flex shrink-0 items-center gap-1.5 self-center">
+            {entry.tag !== null && <span className="caption text-muted-foreground">{entry.tag}</span>}
+            <Dots entry={entry} />
+          </span>
         </RailItem>
       ))}
     </div>

@@ -7,8 +7,8 @@ import { SegmentedControl } from '../relay/SegmentedControl';
 import { Toolbar } from '../relay/Shell';
 
 /**
- * The 44px bar over the canvas. On a desktop it holds the scope, On failure, Replace model and Reset or Delete; on a
- * phone those four fold into one overflow menu beside the workflow picker and the add-step button.
+ * The bar over the canvas. On a desktop it is the 44px `Toolbar` holding the scope, On failure, Replace model and Reset
+ * or Delete; on a phone those four fold into one overflow menu beside the workflow picker and the add-step button.
  */
 
 export type Scope = 'global' | 'project';
@@ -69,10 +69,14 @@ interface PhoneToolbarProps extends WorkflowToolbarProps {
 
 const checked = (on: boolean) => (on ? <Icon name="check" size={14} className="text-primary" /> : undefined);
 
-/** The phone's toolbar: the workflow picker, add step, and one overflow menu holding everything else. */
+/**
+ * The phone's toolbar: the workflow picker, add step, and one overflow menu holding everything else. Its own row, not
+ * `Toolbar`: that one is 44px for `sm` controls and ends in a spacer, where this holds 44px touch targets and the picker
+ * takes all the width the two buttons leave.
+ */
 export function PhoneToolbar({ workflow, scope, onScope, onPolicy, onReplace, removal, busy, onRemoval, onPick, onAddStep }: PhoneToolbarProps) {
   return (
-    <Toolbar>
+    <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-1">
       <Button size="touch" iconRight="chevrons-up-down" aria-label={`Workflow: ${workflow.title}`} className="min-w-0 flex-1 justify-between" onClick={onPick}>
         <span className="truncate">{workflow.title}</span>
       </Button>
@@ -91,6 +95,6 @@ export function PhoneToolbar({ workflow, scope, onScope, onPolicy, onReplace, re
           ...(removal === null ? [] : [{ id: 'removal', label: REMOVAL_LABEL[removal], icon: removal === 'delete' ? 'trash-2' : 'rotate-ccw', destructive: true, disabled: busy, onSelect: onRemoval } as const]),
         ]}
       />
-    </Toolbar>
+    </div>
   );
 }

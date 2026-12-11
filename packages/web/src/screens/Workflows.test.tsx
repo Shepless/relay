@@ -85,7 +85,14 @@ const byText = (text: string, scope: ParentNode = document) =>
   all('button, [role="menuitem"], [role="menuitemradio"]', scope).find((each) => each.textContent?.trim() === text) ?? (() => { throw new Error(`no ${text}`); })();
 const click = (element: HTMLElement) => act(() => element.click());
 const choice = (group: string, name: string) =>
-  all(`[data-slot="button-group"][aria-label="${group}"] [role="radio"]`).find((item) => item.textContent === name) ?? (() => { throw new Error(`no ${group} ${name}`); })();
+  all(`[data-slot="toggle-group"][aria-label="${group}"] [role="radio"]`).find((item) => item.textContent === name) ?? (() => { throw new Error(`no ${group} ${name}`); })();
+const effortTrigger = () => byLabel('Effort');
+/** Opens the drawer's Effort Select and picks `name`. */
+function chooseEffort(name: string) {
+  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
+  openMenu(effortTrigger());
+  click(all('[role="option"]').find((option) => option.textContent === name) as HTMLElement);
+}
 const scopeChoice = (name: 'Global' | 'This project') =>
   all('[role="radiogroup"][aria-label="Workflow scope"] [role="radio"]').find((item) => item.textContent === name) ?? (() => { throw new Error(`no scope ${name}`); })();
 const openMenu = (trigger: HTMLElement) => act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
@@ -149,7 +156,8 @@ test('adds from the palette, edits a model slot, saves to the server, stays save
   expect(document.body.textContent).toContain('Unsaved'); // the header's meta
   // Speed, then Effort: the drawer builds the slot as { runner, model, speed, effort }.
   click(byLabel('Model 1: Opus'));
-  for (const [group, name] of [['Speed', 'Fast'], ['Effort', 'High']]) click(choice(group as string, name as string));
+  click(choice('Speed', 'Fast'));
+  chooseEffort('High');
   click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
   click(save);
   const saved = screen.calls('global.workflows.change')[0] as { op: string; workflow: WorkflowDefinition & { id?: string } };
@@ -182,6 +190,24 @@ test('On failure offers Repair → Replan and Repair only to a Delivery workflow
   expect(policies()).toEqual([['Repair → Replan', true], ['Repair only', true], ['Pause for owner', false]]);
 });
 
+/** New in the header, named in its dialog, created. */
+function createWorkflow(title: string) {
+  click(byText('New'));
+  const name = (dialog() as HTMLElement).querySelector('input') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(name, title);
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  click(byText('Create'));
+}
+
+test('with no workflow at all, the empty state still offers New, which opens the new draft on the canvas', () => {
+  renderWorkflows([]);
+  expect(document.body.textContent).toContain('No workflows yet');
+  createWorkflow('Hotfix');
+  expect(shown()).toBe('HotfixCustom');
+});
+
 test('a Release palette holds no Merge, and a custom workflow is deleted and created', async () => {
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
   // A Release workflow's palette holds the Release gate in place of the Human gate, and never a Merge.
@@ -199,13 +225,7 @@ test('a Release palette holds no Merge, and a custom workflow is deleted and cre
   expect(shown()).toContain('Feature');
 
   // New workflow: a custom draft of its own, shown and unsaved until Save.
-  click(byText('New'));
-  const name = (dialog() as HTMLElement).querySelector('input') as HTMLInputElement;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(name, 'Hotfix');
-    name.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  click(byText('Create'));
+  createWorkflow('Hotfix');
   expect(shown()).toBe('HotfixCustom');
   expect(document.body.textContent).toContain('Click + to add the first step');
   openMenu(byLabel('Add first step'));
@@ -297,7 +317,7 @@ test("Lead's effort change on the workflow in view reaches the open canvas and d
   const withEffort = (effort: string) => ({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_name === 'build' ? { ...step, models: [{ runner: 'claude', model: 'opus', effort }] } : step)) });
   const screen = renderWorkflows([withEffort('high')]);
   const caption = () => byLabel('Model 1: Opus').parentElement?.textContent ?? '';
-  const effort = () => choice('Effort', 'High').closest('[data-slot="button-group"]')?.querySelector('[aria-checked="true"]')?.textContent;
+  const effort = () => effortTrigger().textContent;
   // A draft made and undone first: cleared, it must never hide what Lead saves next.
   click(byLabel('Delete Test'));
   click(byText('Undo'));
@@ -385,7 +405,10 @@ test('on a phone the rail is a workflow sheet and an add-step sheet, and the too
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE], 'p1');
   expect([document.querySelector('aside'), all('[role="radiogroup"][aria-label="Workflow scope"]').length]).toEqual([null, 0]);
 
-  click(byLabel('Workflow: Feature'));
+  // Its own row, not the 44px Toolbar: the picker fills what the two 44px buttons leave, with no spacer beside it.
+  const picker = byLabel('Workflow: Feature');
+  expect([picker.parentElement?.classList.contains('h-11'), picker.classList.contains('flex-1'), all('span.flex-1:empty', picker.parentElement as HTMLElement).length]).toEqual([false, true, 0]);
+  click(picker);
   expect(all('[role="dialog"] [role="group"][aria-label]').map((each) => each.getAttribute('aria-label'))).toEqual(['Delivery', 'Thinking', 'Release']);
   click(byText('Research', dialog() as HTMLElement));
   expect(byLabel('Workflow: Research')).not.toBeNull();

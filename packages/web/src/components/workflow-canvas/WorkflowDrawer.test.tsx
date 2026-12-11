@@ -56,14 +56,21 @@ function renderDrawer(entity: Entity, providers: readonly Provider[] = PROVIDERS
 
 const sheet = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]');
 const byLabel = (name: string) => document.querySelector<HTMLElement>(`[aria-label="${name}"]`);
-/** The shadcn ButtonGroups shown, by name (the picker's own Reasoning list is not one). */
-const groups = () => Array.from(document.querySelectorAll('[data-slot="button-group"]')).map((group) => group.getAttribute('aria-label'));
+/** The segmented controls shown, by name (the picker's own Reasoning list is not one). */
+const groups = () => Array.from(document.querySelectorAll('[data-slot="toggle-group"]')).map((group) => group.getAttribute('aria-label'));
 const choice = (group: string, name: string) =>
-  Array.from(document.querySelectorAll(`[data-slot="button-group"][aria-label="${group}"] [role="radio"]`)).find((item) => item.textContent === name);
+  Array.from(document.querySelectorAll(`[data-slot="toggle-group"][aria-label="${group}"] [role="radio"]`)).find((item) => item.textContent === name);
+const efforts = () => Array.from(document.querySelectorAll<HTMLElement>('[role="combobox"][aria-label="Effort"]'));
+/** Opens the `at`th Effort Select and returns its options. */
+function effortOptions(at = 0) {
+  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
+  act(() => void efforts()[at]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+}
+const chooseEffort = (name: string) => click(effortOptions().find((option) => option.textContent === name));
 const pickModel = (name: string) => click(Array.from(document.querySelectorAll('[aria-label$=" models"] [role="radio"]')).find((item) => item.textContent?.includes(name)));
 const labels = () => Array.from(sheet()?.querySelectorAll('label') ?? []).map((label) => label.textContent);
 const buttonNamed = (text: string) => Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.trim() === text);
-const options = (group: string) => Array.from(document.querySelectorAll(`[data-slot="button-group"][aria-label="${group}"] [role="radio"]`)).map((item) => item.textContent);
 /** Types `text` into `input` as a person would, so React sees the change. */
 const type = (input: HTMLInputElement | HTMLTextAreaElement | null | undefined, text: string) => act(() => {
   if (input == null) return;
@@ -165,11 +172,11 @@ test('Output offers only what the workflow can run: a Thinking one without a wor
   expect(sheet()?.textContent).toContain('Repair steps always commit code.');
 });
 
-test('a model slot shows only its picker, Effort and Speed groups and Remove: no step limits or models list', () => {
+test('a model slot shows only its picker, Effort, Speed and Remove: no step limits or models list', () => {
   renderDrawer({ kind: 'model', step: 'build', slot: 1 });
   expect(sheet()?.querySelector('h2')?.textContent).toBe('Model 2: Sonnet');
   expect(byLabel('Providers')).not.toBeNull();
-  expect(groups()).toEqual(['Effort', 'Speed']);
+  expect(groups()).toEqual(['Speed']);
   expect(document.querySelectorAll('[aria-label="Effort"]')).toHaveLength(1); // the picker adds no second Effort
   expect(buttonNamed('Remove model')).toBeDefined();
   expect(labels()).toEqual([]);
@@ -187,27 +194,22 @@ test('the trigger shows only its summary', () => {
 test('Effort and Speed show only what the slot\'s subscription advertises', () => {
   renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
   const tuning = Array.from(byLabel('Models')?.querySelectorAll('li') ?? []).map((row) =>
-    Array.from(row.querySelectorAll('[data-slot="button-group"]')).map((group) => group.getAttribute('aria-label')));
+    Array.from(row.querySelectorAll('[role="combobox"], [data-slot="toggle-group"]')).map((group) => group.getAttribute('aria-label')));
   expect(tuning).toEqual([['Effort', 'Speed'], ['Effort', 'Speed'], ['Effort']]); // ChatGPT Pro advertises no fast mode
-  expect(options('Effort').slice(-4)).toEqual(['Default', 'Low', 'High', 'Extra high']); // Default, then exactly what it advertises
-  // Each Effort group spans its row and its options shrink and wrap, so six never overflow a 390px or sm:max-w-sm drawer.
-  const efforts = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="button-group"][aria-label="Effort"]'));
-  expect(efforts.every((group) => group.classList.contains('w-full') && group.classList.contains('min-w-0'))).toBe(true);
-  const effortOptions = efforts.flatMap((group) => Array.from(group.querySelectorAll('[role="radio"]')));
-  expect(effortOptions.every((option) => ['min-w-0', 'flex-auto', 'whitespace-normal'].every((name) => option.classList.contains(name)))).toBe(true);
+  // Each Effort is a Select spanning its row, so however many a subscription advertises never overflow a 390px or sm:max-w-sm drawer.
+  expect(efforts().every((trigger) => trigger.classList.contains('w-full') && trigger.classList.contains('min-w-0'))).toBe(true);
+  expect(effortOptions(2).map((option) => option.textContent)).toEqual(['Default', 'Low', 'High', 'Extra high']); // Default, then exactly what it advertises
 });
 
-test('Effort and Speed are button groups whose chosen item carries the primary highlight', () => {
+test('Speed is a segmented control and Effort a Select, each showing and storing the slot\'s choice', () => {
   const drawer = renderDrawer({ kind: 'model', step: 'build', slot: 0 });
-  expect(options('Effort')).toEqual(['Default', 'Low', 'Medium', 'High']);
   expect(choice('Speed', 'Standard')?.getAttribute('aria-checked')).toBe('true');
   click(choice('Speed', 'Fast'));
-  click(choice('Effort', 'High'));
+  expect(effortOptions().map((option) => option.textContent)).toEqual(['Default', 'Low', 'Medium', 'High']);
+  click(effortOptions().find((option) => option.textContent === 'High'));
   expect(drawer.models()?.[0]).toEqual({ runner: 'claude', model: 'opus', speed: 'fast', effort: 'high' });
-  expect(choice('Speed', 'Fast')?.getAttribute('aria-checked')).toBe('true');
-  expect(choice('Speed', 'Fast')?.className).toContain('bg-primary');
-  expect(choice('Speed', 'Standard')?.className).not.toContain('bg-primary');
-  click(choice('Effort', 'Default'));
+  expect([choice('Speed', 'Fast')?.getAttribute('aria-checked'), efforts()[0]?.textContent]).toEqual(['true', 'High']);
+  chooseEffort('Default');
   expect(drawer.models()?.[0]).toEqual({ runner: 'claude', model: 'opus', speed: 'fast' });
 });
 
@@ -247,21 +249,21 @@ test('+ Add model and Change pick inline in the drawer, and a pick closes the pi
   click(byLabel('ChatGPT Pro'));
   pickModel('GPT-5');
   expect(drawer.models()?.at(-1)).toEqual({ runner: 'codex', model: 'gpt-5' });
-  expect([byLabel('Providers'), buttonNamed('Add model')?.textContent]).toEqual([null, ' Add model']);
+  expect([byLabel('Providers'), buttonNamed('Add model')?.textContent]).toEqual([null, 'Add model']);
   click(Array.from(document.querySelectorAll('button')).filter((button) => button.textContent === 'Change')[0]);
   pickModel('Sonnet');
   expect(drawer.models()?.[0]).toEqual({ runner: 'claude', model: 'sonnet' });
-  expect([byLabel('Providers'), buttonNamed('Add model')?.textContent]).toEqual([null, ' Add model']);
+  expect([byLabel('Providers'), buttonNamed('Add model')?.textContent]).toEqual([null, 'Add model']);
 });
 
 test('changing a slot to another subscription drops the effort and speed it does not offer', () => {
   const drawer = renderDrawer({ kind: 'model', step: 'build', slot: 0 });
   click(choice('Speed', 'Fast'));
-  click(choice('Effort', 'Medium'));
+  chooseEffort('Medium');
   click(byLabel('ChatGPT Pro'));
   pickModel('GPT-5');
   expect(drawer.models()?.[0]).toEqual({ runner: 'codex', model: 'gpt-5' }); // no fast mode, no Medium
-  expect(choice('Effort', 'Default')?.getAttribute('aria-checked')).toBe('true');
+  expect(efforts()[0]?.textContent).toBe('Default');
 });
 
 test('each model row wears its own family\'s logo, even under a subscription hosting other families', () => {

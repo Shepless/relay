@@ -1,13 +1,13 @@
 import { WORKFLOW_KINDS, type StepSlotConfig, type WorkflowDefinition } from '@relay-v3/contract';
 import { ArrowRight } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import { Button } from '../../ui/button';
-import { ButtonGroup } from '../../ui/button-group';
 import { Input } from '../../ui/input';
 import { Modal } from '../../ui/modal';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
 import { type Provider } from '../ModelPicker';
 import { BrandIcon } from '../relay/BrandIcon';
+import { Button } from '../relay/Button';
+import { SegmentedControl } from '../relay/SegmentedControl';
 import { slugify } from './workflow-model';
 import { slotLabels, SpeedGroup, withSpeed } from './SortableModelList';
 
@@ -140,8 +140,8 @@ function ReplaceModelBody({ workflows, providers, busy, onReplace, onCancel }: P
       )}
       <p aria-live="polite" className="text-sm text-muted-foreground">Replaces {plural(affected.slots, 'slot')} across {plural(affected.workflows, 'workflow')}</p>
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
-        <Button type="button" disabled={!ready} onClick={replace}>Replace</Button>
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button variant="primary" disabled={!ready} onClick={replace}>Replace</Button>
       </div>
     </div>
   );
@@ -190,8 +190,8 @@ function NewWorkflowBody({ workflows, onCreate }: Pick<NewWorkflowDialogProps, '
   const invalid = slug !== '' && !SLUG.test(slug);
   const templates = workflows.filter((workflow) => workflow.kind === kind);
   const ids = { name: useId(), slug: useId(), start: useId() };
-  const chooseKind = (next: Kind) => {
-    setKind(next);
+  const chooseKind = (next: string) => {
+    setKind(WORKFLOW_KINDS.find((each) => each === next) ?? kind);
     setStart(BLANK);
   };
   const create = () => onCreate(newWorkflow(slug, title.trim(), kind, templates.find((workflow) => workflow.slug === start)));
@@ -206,7 +206,7 @@ function NewWorkflowBody({ workflows, onCreate }: Pick<NewWorkflowDialogProps, '
         {invalid && <p role="alert" className="text-xs text-destructive">Use lowercase letters and digits, then _ or -.</p>}
       </Labelled>
       <Labelled label="Kind">
-        <ButtonGroup label="Kind" size="lg" options={KIND_OPTIONS} value={kind} onChange={chooseKind} />
+        <SegmentedControl aria-label="Kind" items={KIND_OPTIONS} value={kind} onValueChange={chooseKind} />
       </Labelled>
       <Labelled label="Start from" htmlFor={ids.start}>
         <Select value={start === BLANK ? 'blank' : start} onValueChange={(value) => setStart(value === 'blank' ? BLANK : value)}>
@@ -217,16 +217,18 @@ function NewWorkflowBody({ workflows, onCreate }: Pick<NewWorkflowDialogProps, '
           </SelectContent>
         </Select>
       </Labelled>
-      <Button type="button" className="w-fit" disabled={title.trim() === '' || !SLUG.test(slug) || taken} onClick={create}>Create</Button>
+      <Button variant="primary" className="w-fit" disabled={title.trim() === '' || !SLUG.test(slug) || taken} onClick={create}>Create</Button>
     </div>
   );
 }
 
 // ── Confirm ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** The kit's `danger` is red text on an outline; only a confirm dialog's own button is solid red. */
+const SOLID_RED = 'border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90 active:bg-destructive/80';
 const CONFIRM = {
-  reset: { title: 'Reset workflow', verb: 'Reset', variant: 'default', body: (name: string) => `Put “${name}” back to how Relay ships it? Your changes to it are lost.` },
-  delete: { title: 'Delete workflow', verb: 'Delete', variant: 'destructive', body: (name: string) => `Delete “${name}”? Slices and tasks can no longer use it.` },
+  reset: { title: 'Reset workflow', verb: 'Reset', variant: 'primary', solid: '', body: (name: string) => `Put “${name}” back to how Relay ships it? Your changes to it are lost.` },
+  delete: { title: 'Delete workflow', verb: 'Delete', variant: 'danger', solid: SOLID_RED, body: (name: string) => `Delete “${name}”? Slices and tasks can no longer use it.` },
 } as const;
 
 interface ConfirmWorkflowDialogProps {
@@ -246,8 +248,8 @@ export function ConfirmWorkflowDialog({ open, onOpenChange, action, workflowTitl
       <div className="flex flex-col gap-4 p-4">
         <p className="text-sm">{copy.body(workflowTitle)}</p>
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button type="button" variant={copy.variant} onClick={onConfirm}>{copy.verb}</Button>
+          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant={copy.variant} className={copy.solid} onClick={onConfirm}>{copy.verb}</Button>
         </div>
       </div>
     </Modal>
