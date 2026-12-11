@@ -272,6 +272,10 @@ function WorkflowEditor(props: WorkflowEditorProps) {
     put(next);
     setUndo((was) => ({ workflow, text: `Moved "${label(step)}" ${direction}`, seq: (was?.seq ?? 0) + 1 }));
   };
+  // On the canvas, or inside the open drawer, whose modal sheet would otherwise cover it.
+  const undoToast = (className = '') => undo !== null && (
+    <UndoToast key={undo.seq} text={undo.text} onUndo={() => (put(undo.workflow), setUndo(null))} onExpire={expireUndo} className={className} />
+  );
   const fix = (each: Fix) => ('edit' in each ? put(applyWorkflowEdit(workflow, each.edit)) : select(stepSelection(label, each.openStep)));
   const problems = formatWorkflowProblems(workflow, workflowProblems(workflow));
   const change = (input: RpcInput<'global.workflows.change'>, then?: () => void) => run(() => socket.call('global.workflows.change', input), then);
@@ -318,12 +322,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
             onInsert={(id, at) => put(insertWorkflowStep(workflow, id, at))} providers={providers}
           />
         </div>
-        {undo !== null && (
-          <UndoToast
-            key={undo.seq} text={undo.text} onUndo={() => (put(undo.workflow), setUndo(null))} onExpire={expireUndo}
-            className="absolute inset-x-3 bottom-3 z-10 mx-auto w-fit"
-          />
-        )}
+        {selection === null && undoToast('absolute inset-x-3 bottom-3 z-10 mx-auto w-fit')}
       </CanvasPage>
       {phone && (
         <PhoneSheets
@@ -334,6 +333,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
       <WorkflowDrawer
         workflow={workflow} entity={selection === null ? null : selection.entity} providers={providers}
         onChange={put} onRemove={remove} onMove={move} onRenamed={(step) => setSelection(stepSelection(stepTitle, step))} onClose={() => setSelection(null)}
+        undo={undoToast()}
       />
       <ReplaceModelDialog
         open={dialog === 'replace'} onOpenChange={closeDialog} workflows={saved} providers={providers} busy={busy} projectScoped={scope === 'project'}

@@ -7,7 +7,7 @@ import { Badge } from '../relay/Badge';
 import { Button } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { STEP_OUTPUT } from './step-output';
-import type { layoutWorkflow } from './workflow-model';
+import { PALETTE_TITLE, type layoutWorkflow } from './workflow-model';
 import { useCanvasActions, type PaletteId } from './WorkflowNodes';
 
 /**
@@ -91,7 +91,7 @@ function AddStepMenu({ at, label, large }: { readonly at: number; readonly label
         <DropdownMenuRadioGroup value="" onValueChange={(id) => insert(id as PaletteId, at)}>
           {palette.map((card) => (
             <DropdownMenuRadioItem key={card.id} value={card.id} disabled={card.disabledReason !== null} className="flex-col items-start gap-0">
-              <span>{STEP_TITLE[card.id]}</span>
+              <span>{PALETTE_TITLE[card.id]}</span>
               {card.disabledReason !== null && <small className="text-[11px] text-muted-foreground">{card.disabledReason}</small>}
             </DropdownMenuRadioItem>
           ))}
@@ -100,10 +100,6 @@ function AddStepMenu({ at, label, large }: { readonly at: number; readonly label
     </DropdownMenu>
   );
 }
-
-const STEP_TITLE: Readonly<Record<PaletteId, string>> = {
-  agent: 'Agent step', review: 'Review', repair: 'Repair', check: 'Test / Check', gate: 'Human gate', merge: 'Merge', release_gate: 'Release gate', publish: 'Publish',
-};
 
 const SPINE: CSSProperties = { stroke: TONES.muted, strokeWidth: 1.6 };
 const SPINE_DASHED: CSSProperties = { ...SPINE, strokeDasharray: '6 5', opacity: 0.5 };

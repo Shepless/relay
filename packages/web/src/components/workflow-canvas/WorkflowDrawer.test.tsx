@@ -113,13 +113,13 @@ test('Step name checks as it is typed, renames to its slug on blur and tells the
   blur(nameInput());
   expect(drawer.drafts.at(-1)?.steps.map((each) => each.step_name)).toEqual(['final_build', 'polish']);
   expect(drawer.onRenamed).toHaveBeenCalledWith('final_build');
-  for (const [text, message] of [['  ', 'Give this step a name'], ['Polish', 'Another step is already named “polish”'], ['replan', '“replan” is reserved for Relay’s own recovery steps']] as const) {
+  for (const [text, message] of [['  ', 'Give this step a name'], ['---', 'Use at least one letter or digit'], ['Polish', 'Another step is already named “polish”'], ['replan', '“replan” is reserved for Relay’s own recovery steps']] as const) {
     type(nameInput(), text);
     expect(sheet()?.querySelector('[role="alert"]')?.textContent).toBe(message);
     blur(nameInput());
     expect(nameInput()?.value).toBe('final_build'); // refused: the saved name comes back
   }
-  expect([drawer.drafts, drawer.onRenamed.mock.calls]).toHaveLength(2);
+  expect([drawer.drafts.length, drawer.onRenamed.mock.calls.length]).toEqual([1, 1]);
 });
 
 test('Move earlier and Move later report to the screen, each disabled where the spine ends', () => {

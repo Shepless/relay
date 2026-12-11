@@ -125,7 +125,7 @@ test('loads the host workflows into the 280px rail, opens one drawer per entity 
   expect(document.querySelector('.react-flow')?.closest('.overflow-hidden')?.className).not.toMatch(/(^|\s)p[xy]?-\d/);
   expect(byLabel('Fit')).not.toBeNull(); // the real @xyflow/react canvas and its controls
   expect(all('[role="group"][aria-label]', rail()).map((each) => each.getAttribute('aria-label'))).toEqual(['Delivery', 'Thinking', 'Release']);
-  expect(all('[aria-label^="Add "]', rail()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add Agent step', 'Add Review', 'Add Test / Check', 'Add Human gate']);
+  expect(all('[aria-label^="Add "]', rail()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add AI step', 'Add Review', 'Add Test / Check', 'Add Human gate']);
   expect(byLabel('Merge: This workflow already has one').disabled).toBe(true);
 
   // Entity-scoped drawers: a step shows its limits, a model circle only that slot.
@@ -212,7 +212,7 @@ test('a Release palette holds no Merge, and a custom workflow is deleted and cre
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
   // A Release workflow's palette holds the Release gate in place of the Human gate, and never a Merge.
   click(railItem('Release'));
-  expect(all('[aria-label^="Add "]', rail()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add Agent step', 'Add Test / Check', 'Add Release gate']);
+  expect(all('[aria-label^="Add "]', rail()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add AI step', 'Add Test / Check', 'Add Release gate']);
   expect(all('[aria-label^="Merge"]', rail())).toEqual([]);
 
   // Deleting a saved custom workflow removes it on the server, host-wide, and the canvas moves off it only once that ends.
@@ -229,7 +229,7 @@ test('a Release palette holds no Merge, and a custom workflow is deleted and cre
   expect(shown()).toBe('HotfixCustom');
   expect(document.body.textContent).toContain('Click + to add the first step');
   openMenu(byLabel('Add first step'));
-  click(byText('Agent step'));
+  click(byText('AI step'));
   expect(byLabel('Step Agent')).not.toBeNull();
 });
 
@@ -422,4 +422,27 @@ test('on a phone the rail is a workflow sheet and an add-step sheet, and the too
   expect(all('[role="menu"] [role="menuitem"]').map((each) => each.textContent)).toEqual(['Global', 'This project', 'Repair → Replan', 'Repair only', 'Pause for owner', 'Replace model', 'Reset']);
   click(byText('This project'));
   expect(screen.views('projectWorkflows')).toEqual([{ name: 'projectWorkflows', projectId: 'p1' }]);
+});
+
+test('a step renamed in the drawer keeps the drawer open on it, and Move later is undone from inside the drawer', () => {
+  renderWorkflows([FEATURE]);
+  const spine = () => all('button[aria-label^="Step "]').map((each) => each.getAttribute('aria-label'));
+  const before = spine();
+  click(byLabel('Step Build'));
+  const name = document.getElementById(all('label', dialog() as HTMLElement).find((label) => label.textContent === 'Step name')?.getAttribute('for') ?? '') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(name, 'Compile');
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  act(() => void name.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+  expect(dialog()?.querySelector('h2')?.textContent).toBe('Compile');
+  expect(spine()).toEqual(before.map((each) => (each === 'Step Build' ? 'Step Compile' : each)));
+
+  const renamed = spine();
+  click(byText('Move later', dialog() as HTMLElement));
+  expect(spine()).not.toEqual(renamed);
+  expect(dialog()?.querySelector('h2')?.textContent).toBe('Compile'); // still open on the moved step
+  click(byText('Undo', dialog() as HTMLElement)); // above the modal sheet, not behind it
+  expect(spine()).toEqual(renamed);
+  expect(dialog()).not.toBeNull();
 });

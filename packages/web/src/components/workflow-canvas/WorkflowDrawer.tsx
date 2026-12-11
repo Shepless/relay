@@ -13,7 +13,7 @@ import { Button } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { Sheet } from '../relay/Templates';
 import { STEP_OUTPUT } from './step-output';
-import { moveWorkflowStep, renameWorkflowStep, reorderStepModels, stepNameProblem, slugify } from './workflow-model';
+import { moveWorkflowStep, renameWorkflowStep, reorderStepModels, stepNameProblem, stepSlug } from './workflow-model';
 import { SlotModelPicker, slotLabels, SlotTuning, SortableModelList } from './SortableModelList';
 
 /** The one canvas item the drawer edits: the Trigger, a step card, or one of its model circles. */
@@ -36,6 +36,8 @@ interface WorkflowDrawerProps {
   /** The open step was renamed (the draft already carries it): the screen points its selection at the new name so the drawer stays open. */
   readonly onRenamed: (step: string) => void;
   readonly onClose: () => void;
+  /** The screen's Undo for an edit made from the drawer: the modal sheet covers the canvas, so it shows here instead. */
+  readonly undo?: ReactNode;
 }
 
 const TRIGGER: Readonly<Record<WorkflowDefinition['kind'], { readonly title: string; readonly summary: string }>> = {
@@ -73,7 +75,7 @@ function titleOf(workflow: WorkflowDefinition, entity: WorkflowEntity, providers
  * The one slide-over for every canvas edit, scoped to the item clicked: a step's output, brief, models, limits, Enabled and Remove;
  * a model slot's picker, Effort, Speed and Remove; or the Trigger's summary. Nothing else shows.
  */
-export function WorkflowDrawer({ workflow, entity, providers, onChange, onRemove, onMove, onRenamed, onClose }: WorkflowDrawerProps) {
+export function WorkflowDrawer({ workflow, entity, providers, onChange, onRemove, onMove, onRenamed, onClose, undo }: WorkflowDrawerProps) {
   const step = entity === null || entity.kind === 'trigger' ? undefined : workflow.steps.find((each) => each.step_name === entity.step);
   const open = entity !== null && (entity.kind === 'trigger' || (step !== undefined && (entity.kind !== 'model' || step.models[entity.slot] !== undefined)));
   return (
@@ -85,6 +87,7 @@ export function WorkflowDrawer({ workflow, entity, providers, onChange, onRemove
           ) : (
             step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} onChange={onChange} onRemove={onRemove} onMove={onMove} onRenamed={onRenamed} />
           )}
+          {undo}
         </div>
       )}
     </Sheet>
@@ -97,7 +100,7 @@ type StepEntity = Exclude<WorkflowEntity, { readonly kind: 'trigger' }>;
 const keyOf = (entity: StepEntity): string => (entity.kind === 'model' ? `model:${entity.step}:${entity.slot}` : `${entity.kind}:${entity.step}`);
 
 /** The body for a step or model slot entity: only that entity's controls. */
-function EntityBody({ workflow, entity, step, providers, onChange, onRemove, onMove, onRenamed }: Omit<WorkflowDrawerProps, 'entity' | 'onClose'> & { readonly entity: StepEntity; readonly step: WorkflowStep }) {
+function EntityBody({ workflow, entity, step, providers, onChange, onRemove, onMove, onRenamed }: Omit<WorkflowDrawerProps, 'entity' | 'onClose' | 'undo'> & { readonly entity: StepEntity; readonly step: WorkflowStep }) {
   const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, merge(change)));
   switch (entity.kind) {
     case 'step': return <StepBody workflow={workflow} step={step} providers={providers} onChange={onChange} onRemove={() => onRemove(entity)} onMove={onMove} onRenamed={onRenamed} />;
@@ -127,7 +130,7 @@ function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRen
     <>
       <NameField
         name={step.step_name} problem={(text) => stepNameProblem(workflow, step.step_name, text)}
-        onCommit={(text) => (onChange(renameWorkflowStep(workflow, step.step_name, text)), onRenamed(slugify(text)))}
+        onCommit={(text) => (onChange(renameWorkflowStep(workflow, step.step_name, text)), onRenamed(stepSlug(text)))}
       />
       <MoveRow workflow={workflow} step={step.step_name} onMove={onMove} />
       {hasModels(step) && (
@@ -220,14 +223,14 @@ function NameField({ name, problem, onCommit }: { readonly name: string; readonl
   const error = problem(text);
   const commit = () => {
     if (text === name) return;
-    if (error === null && slugify(text) !== name) onCommit(text);
+    if (error === null && stepSlug(text) !== name) onCommit(text);
     else setText(name);
   };
   return (
     <div className="flex flex-col gap-1.5">
       <label htmlFor={id} className="text-xs font-medium text-muted-foreground">Step name</label>
       <Input
-        id={id} value={text} aria-invalid={error !== null} aria-describedby={error === null ? undefined : errorId} className="h-8 font-mono text-xs"
+        id={id} value={text} aria-invalid={error !== null} aria-describedby={error === null ? undefined : errorId} className="h-8 text-xs"
         onChange={(event) => setText(event.currentTarget.value)} onBlur={commit} onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()}
       />
       {error !== null && <p id={errorId} role="alert" className="text-xs text-destructive">{error}</p>}

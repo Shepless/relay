@@ -167,7 +167,8 @@ const PALETTE: Readonly<Record<PaletteId, WorkflowStep>> = {
   publish: adapterStep('publish', 'command', 'release-publish', 1, 30),
 };
 
-const PALETTE_TITLE: Readonly<Record<PaletteId, string>> = {
+/** Each palette card's title: the one name the palette, the `+` menu and add actions share. */
+export const PALETTE_TITLE: Readonly<Record<PaletteId, string>> = {
   agent: 'AI step', review: 'Review', repair: 'Repair', check: 'Test / Check', gate: 'Human gate', merge: 'Merge', release_gate: 'Release gate', publish: 'Publish',
 };
 
@@ -200,9 +201,14 @@ export function stepPalette(workflow: WorkflowDefinition): readonly { readonly i
 
 // ── Edits of `steps` ────────────────────────────────────────────────────────────────────────────────────────────
 
-/** A title as a slug or step name: lowercase letters and digits joined by `_`, never empty. */
+/** `text` as a step name: lowercase letters and digits joined by `_`; empty when it holds neither. */
+export function stepSlug(text: string): string {
+  return text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
+/** A title as a workflow slug: `stepSlug`, never empty. */
 export function slugify(title: string): string {
-  const slug = title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const slug = stepSlug(title);
   return slug === '' ? 'workflow' : slug;
 }
 
@@ -240,7 +246,8 @@ const RESERVED_STEP_NAMES: ReadonlySet<string> = new Set(['resolve_conflict', 'r
 /** Why `text` cannot name step `from` (it is saved as its slug), or null when it can: blank, reserved or another step's name. */
 export function stepNameProblem(workflow: WorkflowDefinition, from: string, text: string): string | null {
   if (text.trim() === '') return 'Give this step a name';
-  const name = slugify(text);
+  const name = stepSlug(text);
+  if (name === '') return 'Use at least one letter or digit';
   if (name === from) return null;
   if (RESERVED_STEP_NAMES.has(name)) return `“${name}” is reserved for Relay’s own recovery steps`;
   return workflow.steps.some((step) => step.step_name === name) ? `Another step is already named “${name}”` : null;
@@ -249,7 +256,7 @@ export function stepNameProblem(workflow: WorkflowDefinition, from: string, text
 /** `workflow` with step `from` renamed to the slug of `text`; unchanged (the same object) when `stepNameProblem` refuses it or it is already named so. */
 export function renameWorkflowStep(workflow: WorkflowDefinition, from: string, text: string): WorkflowDefinition {
   if (stepNameProblem(workflow, from, text) !== null) return workflow;
-  const name = slugify(text);
+  const name = stepSlug(text);
   return name === from ? workflow : mapStep(workflow, from, (step) => ({ ...step, step_name: name }));
 }
 

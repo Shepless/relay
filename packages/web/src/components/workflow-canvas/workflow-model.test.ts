@@ -1,8 +1,9 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, FAILURE_POLICIES, isModelStepType, workflowProblems, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import {
-  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, moveWorkflowStep, removeWorkflowStep, renameWorkflowStep, reorderStepModels, slugify, stepNameProblem, stepPalette,
+  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, moveWorkflowStep, removeWorkflowStep, renameWorkflowStep, reorderStepModels, slugify, stepNameProblem, stepPalette, PALETTE_TITLE,
 } from './workflow-model';
+import { STEP_OUTPUT } from './step-output';
 
 const TEMPLATES: readonly WorkflowDefinition[] = Object.values(DEFAULT_WORKFLOW_TEMPLATES);
 const SLOTS = [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5.5' }, { runner: 'agy', model: 'gemini' }];
@@ -133,6 +134,8 @@ test('the palette follows the workflow’s kind and what it already holds', () =
   expect(slugify('  Security Audit (v2)! ')).toBe('security_audit_v2');
   expect(slugify('Résumé Naïve')).toBe('resume_naive');
   expect(slugify('—')).toBe('workflow');
+  expect(PALETTE_TITLE.agent).toBe('AI step');
+  expect(STEP_OUTPUT.slices.description).toBe('A report proposing slices, written for Lead to take on.');
 });
 
 test('every enabled palette card of every kind inserts into a valid workflow and leaves it valid', () => {
@@ -184,12 +187,12 @@ test('each problem the contract adds for a kind’s limits reads in plain Englis
   ]);
 });
 
-test('renameWorkflowStep saves the slug of the new name and refuses a blank, duplicate or reserved one', () => {
+test('renameWorkflowStep saves the slug of the new name and refuses a blank, punctuation-only, duplicate or reserved one', () => {
   const names = (workflow: WorkflowDefinition) => workflow.steps.map((each) => each.step_name);
   const [first, second] = FEATURE.steps.map((each) => each.step_name) as [string, string];
   expect(names(renameWorkflowStep(FEATURE, first, 'Build It!'))[0]).toBe('build_it');
   expect(renameWorkflowStep(FEATURE, first, first)).toBe(FEATURE);
-  for (const text of ['   ', second, 'Resolve Conflict', 'rebase_repair', 'replan']) {
+  for (const text of ['   ', '---', '!!!', second, 'Resolve Conflict', 'rebase_repair', 'replan']) {
     expect(stepNameProblem(FEATURE, first, text), text).not.toBeNull();
     expect(renameWorkflowStep(FEATURE, first, text), text).toBe(FEATURE);
   }

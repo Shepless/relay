@@ -8,7 +8,7 @@ import { Rail, RailItem, RailLabel, Sheet } from '../relay/Templates';
 import { WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import { STEP_DRAG_TYPE } from './WorkflowCanvas';
 import type { PaletteId } from './WorkflowNodes';
-import { stepPalette } from './workflow-model';
+import { PALETTE_TITLE, stepPalette } from './workflow-model';
 
 /**
  * The Workflows screen's palette: the workflows to switch between, then the steps this workflow's kind may hold. On a
@@ -33,16 +33,16 @@ interface ListEntry {
 
 const KIND_LABEL: Readonly<Record<Kind, string>> = { delivery: 'Delivery', thinking: 'Thinking', release: 'Release' };
 
-/** What each card shows: its name, what it does, its icon and its group. */
-const CARDS: Readonly<Record<PaletteId, { readonly title: string; readonly hint: string; readonly icon: IconName; readonly group: 'ai' | 'checks' }>> = {
-  agent: { title: 'Agent step', hint: 'Runs an agent with a brief', icon: 'bot', group: 'ai' },
-  review: { title: 'Review', hint: 'A second model gives a verdict', icon: 'eye', group: 'ai' },
-  repair: { title: 'Repair', hint: 'Fixes what a check or review found', icon: 'wrench', group: 'ai' },
-  check: { title: 'Test / Check', hint: 'Runs the project check', icon: 'flask-conical', group: 'checks' },
-  gate: { title: 'Human gate', hint: 'Waits for the owner', icon: 'hand', group: 'checks' },
-  merge: { title: 'Merge', hint: 'Merges through the queue', icon: 'git-merge', group: 'checks' },
-  release_gate: { title: 'Release gate', hint: 'Waits for the release approval', icon: 'shield', group: 'checks' },
-  publish: { title: 'Publish', hint: 'Publishes the release', icon: 'rocket', group: 'checks' },
+/** What each card shows beside its `PALETTE_TITLE`: what it does, its icon and its group. */
+const CARDS: Readonly<Record<PaletteId, { readonly hint: string; readonly icon: IconName; readonly group: 'ai' | 'checks' }>> = {
+  agent: { hint: 'Runs an agent with a brief', icon: 'bot', group: 'ai' },
+  review: { hint: 'A second model gives a verdict', icon: 'eye', group: 'ai' },
+  repair: { hint: 'Fixes what a check or review found', icon: 'wrench', group: 'ai' },
+  check: { hint: 'Runs the project check', icon: 'flask-conical', group: 'checks' },
+  gate: { hint: 'Waits for the owner', icon: 'hand', group: 'checks' },
+  merge: { hint: 'Merges through the queue', icon: 'git-merge', group: 'checks' },
+  release_gate: { hint: 'Waits for the release approval', icon: 'shield', group: 'checks' },
+  publish: { hint: 'Publishes the release', icon: 'rocket', group: 'checks' },
 };
 const GROUPS = [{ id: 'ai', title: 'AI steps' }, { id: 'checks', title: 'Checks & control' }] as const;
 
@@ -109,7 +109,7 @@ function StepCard({ id, disabledReason, onAdd, onDragStart }: StepCardProps) {
       type="button"
       draggable={!disabled}
       disabled={disabled}
-      aria-label={disabled ? `${card.title}: ${disabledReason}` : `Add ${card.title}`}
+      aria-label={disabled ? `${PALETTE_TITLE[id]}: ${disabledReason}` : `Add ${PALETTE_TITLE[id]}`}
       onDragStart={drag}
       onClick={() => onAdd(id)}
       className={cn(
@@ -119,7 +119,7 @@ function StepCard({ id, disabledReason, onAdd, onDragStart }: StepCardProps) {
     >
       <IconTile icon={card.icon} />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="label truncate">{card.title}</span>
+        <span className="label truncate">{PALETTE_TITLE[id]}</span>
         <span className="caption truncate text-muted-foreground">{disabledReason ?? card.hint}</span>
       </span>
     </button>
