@@ -16,7 +16,7 @@ import { coreOverridesOf, ResourceGovernor } from './control/governor';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
-import { answerHostCall, globalHandlers, integrationHandlers, serverHandlers } from './control/rpcs';
+import { answerHostCall, globalHandlers, hostInfoReader, integrationHandlers, serverHandlers } from './control/rpcs';
 import { SecretBox, loadIntegrationKey } from './control/secret-box';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
@@ -40,7 +40,7 @@ import { EngineSupervisor } from './supervisor/supervisor';
 import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
 import type { ProjectServices } from './ws/project-served';
-import { ServerViewService } from './ws/server-view';
+import { PolledViewService } from './ws/server-view';
 import { systemViews, viewOfTable } from './ws/system-views';
 import { workflowServices } from './ws/workflows-served';
 
@@ -269,17 +269,21 @@ const announceStop = (event: ServerLifecycle): void => {
   announcedStop = true;
   mux.broadcastLifecycle(event);
 };
+/** What the `host` view and `global.server.status` both say of the host: its version, update check and local registry. */
+const hostPlane = {
+  updater,
+  updateAuth: () => integrations.resolveUpdateAuth(store.settings.get().updateConnectionId),
+  version: env.version,
+  localRegistry: env.localRegistry,
+};
 const handlers = {
   ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases }),
   ...serverHandlers({
     store,
     engines: supervisor,
-    updater,
-    updateAuth: () => integrations.resolveUpdateAuth(store.settings.get().updateConnectionId),
+    ...hostPlane,
     backups: new ProjectBackups({ home, now: Date.now }),
     home,
-    version: env.version,
-    localRegistry: env.localRegistry,
     bootId,
     now: Date.now,
     announce: announceStop,
@@ -305,19 +309,22 @@ const repeat = (ms: number, run: () => void): (() => void) => {
 
 /** The preview procedures, view and stream the server serves itself, for tabs and for engines' host calls alike. */
 const previewServed = previewServices(previews, repeat);
-/** The host's status, read only while a tab follows it; its update check is the updater's 5-minute cached status. */
-const serverView = new ServerViewService({ read: () => handlers['global.server.status']({}), repeat });
+/** The host's live telemetry, read only while a tab follows it (Home, Server & Updates). */
+const serverView = new PolledViewService({ name: 'server', read: () => handlers['global.server.status']({}), intervalMs: 5_000, repeat });
+/** The host's version, update and local registry, read only while a tab follows it; its update check is the updater's 5-minute cached status. */
+const hostView = new PolledViewService({ name: 'host', read: hostInfoReader(hostPlane), intervalMs: 300_000, repeat });
 const served: ProjectServices = { ...previewServed, views: { ...previewServed.views, ...workflowServices(store).views } };
 const mux = new Multiplexer({
   global: handlers,
   engines: supervisor,
   readView: systemViews(store, (projectId) => supervisor.state(projectId)),
   project: served,
-  server: serverView,
+  polled: { server: serverView, host: hostView },
 });
-/** The cached update status went stale (new credentials, or a newly published release): drop it and refresh any open server view. */
+/** The cached update status went stale (new credentials, or a newly published release): drop it and refresh any open host views. */
 const refreshUpdateStatus = (): void => {
   updater.invalidateStatusCache();
+  hostView.changed();
   serverView.changed();
 };
 conn.onChange(({ table, entityId }) => {

@@ -84,7 +84,7 @@ const connection = (id: string, label: string, status = 'connected') => ({
   status, lastTestedAt: null, lastError: null, createdAt: 0, updatedAt: 0,
 });
 const PREVIEW = { state: 'stopped', url: 'http://10.99.0.10:4173', pinned: false, services: [], adapter: 'web-compose', target: null, targets: [], recipe: 'docker compose up' };
-const SERVER = { version: '3.21.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1 };
+const HOST = { version: '3.21.0', updateAvailable: null };
 const deployWith = () => document.querySelector<HTMLElement>('[role="combobox"][aria-labelledby="deploy-with"]') as HTMLElement;
 const options = () => Array.from(document.querySelectorAll('[role="option"]'));
 /** Opens Deploy with and picks the entry whose text starts with `text`. */
@@ -267,7 +267,10 @@ test('Deployment warns when its bound connection was removed and asks for anothe
 test('Deploy with Local Docker starts from the host registry, never a connection\'s docker.io, and keeps a saved custom one', async () => {
   const screen = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'hub', registry: 'docker.io', image: 'me/app' });
   await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')] });
-  await screen.show('server', { ...SERVER, localRegistry: 'reg.lan:5000' });
+  // the slow host view, never the 5-second server telemetry
+  expect(screen.views().map(({ name }) => name)).toContain('host');
+  expect(screen.views().map(({ name }) => name)).not.toContain('server');
+  await screen.show('host', { ...HOST, localRegistry: 'reg.lan:5000' });
   pick('Local Docker');
   expect(field('Registry').value).toBe('reg.lan:5000');
 
@@ -282,7 +285,7 @@ test('Deploy with Local Docker starts from the host registry, never a connection
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
   const custom = await openIntegrations({ integrationKey: 'local-docker', registry: 'my.reg:5000', image: 'o/a' });
-  await custom.show('server', { ...SERVER, localRegistry: 'reg.lan:5000' });
+  await custom.show('host', { ...HOST, localRegistry: 'reg.lan:5000' });
   expect(field('Registry').value).toBe('my.reg:5000');
 });
 

@@ -1,8 +1,10 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { expect, test } from 'vitest';
-import { ServerViewService, type ServerView } from './server-view';
+import { expect, test, vi } from 'vitest';
+import { hostInfoReader } from '../control/rpcs';
+import { PolledViewService, type PolledView } from './server-view';
 
 type Status = RpcOutput<'global.server.status'>;
+type ServerView = PolledView<'server'>;
 
 /** A status told apart by its uptime alone: the service never looks inside it. */
 const status = (uptimeMs: number): Status => ({ version: '3.0.0', uptimeMs }) as Status;
@@ -12,7 +14,8 @@ function harness() {
   const reads: { resolve(value: Status): void; reject(error: unknown): void }[] = [];
   const timers: { ms: number; run: () => void; stopped: boolean }[] = [];
   const reported: unknown[] = [];
-  const service = new ServerViewService({
+  const service = new PolledViewService({
+    name: 'server',
     read: () => new Promise<Status>((resolve, reject) => reads.push({ resolve, reject })),
     intervalMs: 5_000,
     repeat: (ms, run) => {
@@ -137,4 +140,28 @@ test('the last unfollow stops the timer and drops the value; a read in flight th
   reads[2]!.resolve(status(3));
   await settle();
   expect(c.sent).toEqual([{ rev: 0, value: { name: 'server', value: status(3) } }]);
+});
+
+test('the host view is read every 5 minutes from the update check alone, and re-sent only when what it says changed', async () => {
+  let latestVersion = '3.0.0';
+  const updater = { status: vi.fn(async () => ({ image: 'relay:latest', latestDigest: null, latestVersion, updateAvailable: true, busy: false })) };
+  // the plane has no CPU, memory or disk to read: the host view cannot ask for telemetry
+  const read = hostInfoReader({ updater: updater as never, updateAuth: () => undefined, version: '3.0.0', localRegistry: '10.99.0.1:5000' });
+  const timers: { ms: number; run: () => void }[] = [];
+  const service = new PolledViewService({ name: 'host', read, intervalMs: 300_000, repeat: (ms, run) => (timers.push({ ms, run }), () => undefined) });
+  const sent: { rev: number; value: PolledView<'host'> }[] = [];
+  service.follow({ send: (rev, value) => sent.push({ rev, value }), fail: () => undefined });
+  await settle();
+  expect(timers.map(({ ms }) => ms)).toEqual([300_000]);
+  expect(sent).toEqual([{ rev: 0, value: { name: 'host', value: { version: '3.0.0', updateAvailable: null, localRegistry: '10.99.0.1:5000' } } }]);
+
+  timers[0]!.run();
+  await settle();
+  expect(sent).toHaveLength(1);
+
+  latestVersion = '3.1.0';
+  service.changed();
+  await settle();
+  expect(updater.status).toHaveBeenCalledTimes(3);
+  expect(sent.at(-1)).toEqual({ rev: 1, value: { name: 'host', value: { version: '3.0.0', updateAvailable: '3.1.0', localRegistry: '10.99.0.1:5000' } } });
 });

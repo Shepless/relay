@@ -5,13 +5,13 @@ import { PreviewManager } from '../previews/manager';
 import { previewServices } from '../previews/served';
 import { Multiplexer } from './multiplexer';
 import type { ProjectServices } from './project-served';
-import { ServerViewService } from './server-view';
+import { PolledViewService } from './server-view';
 import { workflowServices } from './workflows-served';
 
 const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
 
 /** A host whose engines are always awake: what the server sends them lands in `sent`; `held` counts live holds. */
-function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }, server?: ServerViewService) {
+function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }, server?: PolledViewService<'server'>) {
   const clock = { now: 1_000 };
   const sent: [string, ServerToEngine][] = [];
   const holds = { held: 0 };
@@ -28,7 +28,7 @@ function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }, s
     },
     readView: (name) => (name === 'projects' ? { name, value: { projects: projects.value } } : { name, value: { workflows: workflows.value } }) as ViewPatch['view'],
     project,
-    ...(server ? { server } : {}),
+    ...(server ? { polled: { server } } : {}),
     now: () => clock.now,
   });
   /** One browser tab: what it receives lands in `got`. */
@@ -330,7 +330,9 @@ test('server.lifecycle reaches every open tab, is replayed to one that connects 
 test('the server view is served without an engine, and a closed tab stops its reads', async () => {
   const timer = { stopped: false };
   let reads = 0;
-  const server = new ServerViewService({
+  const server = new PolledViewService({
+    name: 'server',
+    intervalMs: 5_000,
     read: async () => ({ version: '3.0.0', uptimeMs: ++reads }) as RpcOutput<'global.server.status'>,
     repeat: () => () => void (timer.stopped = true),
   });

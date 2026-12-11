@@ -133,7 +133,7 @@ const connectionGone = (target: Target, connections: readonly IntegrationConnect
 
 /** The owner's deployment edit, seeded from the saved target and the host's Local Docker registry. */
 function useDeploymentDraft(target: Target, removed: boolean): [Draft, (draft: Draft) => void] {
-  const localRegistry = useLastReady(useView({ name: 'server' }))?.localRegistry ?? DEFAULT_LOCAL_REGISTRY;
+  const localRegistry = useLastReady(useView({ name: 'host' }))?.localRegistry ?? DEFAULT_LOCAL_REGISTRY;
   return useDraft(useMemo(() => draftOf(target, removed, localRegistry), [target, removed, localRegistry]));
 }
 

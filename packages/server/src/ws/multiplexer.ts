@@ -2,7 +2,7 @@ import { SchemaError, type EngineToServer, type RpcHandlerMap, type ServerLifecy
 import { CodedError, ProjectScope, type ProjectServices } from './project-served';
 import { parseClient, safeJson, WatchPresence, type ClientMessage } from './client';
 import type { Peer } from './socket';
-import type { ServerViewService } from './server-view';
+import type { PolledViewName, PolledViewService } from './server-view';
 import { isSystemView, type SystemViewName } from './system-views';
 
 type RpcCall = Extract<ClientMessage, { type: 'rpc.call' }>['call'];
@@ -19,8 +19,8 @@ interface MultiplexerOptions {
   readonly readView: (name: SystemViewName) => ViewPatch['view'];
   /** What the server serves itself for a project (what it owns, such as its preview): its engine is never woken for it. */
   readonly project: ProjectServices;
-  /** The host's `server` view, read only while a tab follows it; without one, it is not served. */
-  readonly server?: Pick<ServerViewService, 'follow'>;
+  /** The host's timer-polled views (`server`, `host`), each read only while a tab follows it; one not given is not served. */
+  readonly polled?: { readonly [N in PolledViewName]?: Pick<PolledViewService<N>, 'follow'> };
   /** The clock `server.lifecycle` replays are aged by; defaults to `Date.now`. */
   readonly now?: () => number;
 }
@@ -248,10 +248,10 @@ export class Multiplexer {
       this.sendViewPatch(conn, message.subId, current.rev, current.json);
       return;
     }
-    const server = this.options.server;
-    if (ref.name === 'server' && server) {
+    const polled = ref.name === 'server' || ref.name === 'host' ? this.options.polled?.[ref.name] : undefined;
+    if (polled) {
       const subId = message.subId;
-      this.subscribeServed<ViewPatch['view']>(conn, subId, (follower) => server.follow(follower), (rev, view: ViewPatch['view']) => ({ type: 'view.patch', subId, rev, view }));
+      this.subscribeServed<ViewPatch['view']>(conn, subId, (follower) => polled.follow(follower), (rev, view: ViewPatch['view']) => ({ type: 'view.patch', subId, rev, view }));
       return;
     }
     if ('projectId' in ref && this.scope.servesView(ref)) {

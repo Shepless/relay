@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, isNewerVersion, type EngineToServer, type ReleaseJobOutput, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, isNewerVersion, type EngineToServer, type ReleaseJobOutput, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine, type ViewPatch } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -167,11 +167,13 @@ function cpuSampler(): (idleMs: number, totalMs: number) => number {
 /** What an update would install: the release's real version, else a digest prefix. */
 const targetOf = (sidecar: UpdaterStatus | null): string | undefined => sidecar?.latestVersion ?? sidecar?.latestDigest?.slice(0, 19);
 
-/** The host's own operations; nothing here reads more than the one project it names. */
-export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]: RpcHandler<N> } {
-  const { store, engines, updater, backups, home } = plane;
-  const cpuPercent = cpuSampler();
-  // the status still answers when the update connection cannot be used: without a check for updates, saying why in the log
+type HostInfo = Extract<ViewPatch['view'], { name: 'host' }>['value'];
+
+/**
+ * What seldom changes about the host (its version, an update to install, its local registry), read without any
+ * telemetry. The update check still answers when the update connection cannot be used: none is offered, saying why in the log.
+ */
+export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth' | 'version' | 'localRegistry'>): () => Promise<HostInfo> {
   const sidecarStatus = (): Promise<UpdaterStatus | null> => {
     let source: UpdateSource | undefined;
     try {
@@ -180,8 +182,23 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
       console.error(`relay-server: cannot check for updates: ${error instanceof Error ? error.message : String(error)}`);
       return Promise.resolve(null);
     }
-    return updater.status(source);
+    return plane.updater.status(source);
   };
+  return async () => {
+    const sidecar = await sidecarStatus();
+    return {
+      version: plane.version,
+      updateAvailable: sidecar?.updateAvailable && isNewerVersion(sidecar.latestVersion, plane.version, true) ? targetOf(sidecar) || sidecar.image || null : null,
+      ...(plane.localRegistry === undefined ? {} : { localRegistry: plane.localRegistry }),
+    };
+  };
+}
+
+/** The host's own operations; nothing here reads more than the one project it names. */
+export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]: RpcHandler<N> } {
+  const { store, engines, updater, backups, home } = plane;
+  const cpuPercent = cpuSampler();
+  const hostInfo = hostInfoReader(plane);
   const mediaProbe = plane.mediaTools ? null : new MediaToolProbe();
   const announce = (mode: ServerLifecycle['mode'], toVersion: string): void =>
     plane.announce({ type: 'server.lifecycle', mode, fromVersion: plane.version, toVersion, startedAt: plane.now(), fromBootId: plane.bootId });
@@ -192,23 +209,21 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
   };
   return {
     'global.server.status': async () => {
-      const [sidecar, mediaTools] = await Promise.all([
-        sidecarStatus(),
+      const [info, mediaTools] = await Promise.all([
+        hostInfo(),
         plane.mediaTools ? plane.mediaTools() : mediaProbe!.status(),
       ]);
       const [cpu, memory, disk] = [plane.cpu(), plane.memory(), plane.disk()];
       return {
-        version: plane.version,
+        ...info,
         uptimeMs: plane.uptimeMs(),
         diskFreeBytes: disk.freeBytes,
-        updateAvailable: sidecar?.updateAvailable && isNewerVersion(sidecar.latestVersion, plane.version, true) ? targetOf(sidecar) || sidecar.image || null : null,
         cpu: { percent: cpuPercent(cpu.idleMs, cpu.totalMs), load1m: Math.max(0, cpu.load1m), cores: cpu.cores },
         memory: { usedBytes: Math.max(0, memory.totalBytes - memory.freeBytes), totalBytes: memory.totalBytes, rssBytes: memory.rssBytes },
         disk: { freeBytes: disk.freeBytes, totalBytes: disk.totalBytes, usedBytes: Math.max(0, disk.totalBytes - disk.freeBytes) },
         engines: { active: engines.active().length, total: store.projects.count() },
         mediaTools,
         ...(plane.governor ? { governor: plane.governor() } : {}),
-        ...(plane.localRegistry === undefined ? {} : { localRegistry: plane.localRegistry }),
       };
     },
     'global.rules': (input: RpcInput<'global.rules'>) => appRules(home, input),

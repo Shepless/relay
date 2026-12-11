@@ -1,29 +1,31 @@
-// The `server` system view: the host's status (`global.server.status`), pushed to every tab that follows it. It is
-// read only while at least one tab follows, on a timer and on `changed()`, so an idle host asks nothing of the sidecar.
-import type { RpcOutput, ViewPatch } from '@relay-v3/contract';
+// The host's polled system views: `server` (live telemetry, `global.server.status`, every 5 s) and `host` (its version,
+// update and local registry, every 5 min), each pushed to every tab that follows it. Each is read only while at least
+// one tab follows, on its timer and on `changed()`, so an idle host asks nothing of the sidecar or the OS.
+import type { ViewPatch } from '@relay-v3/contract';
 
-export type ServerView = Extract<ViewPatch['view'], { name: 'server' }>;
+/** The system views a timer re-reads while followed. */
+export type PolledViewName = 'server' | 'host';
+export type PolledView<N extends PolledViewName> = Extract<ViewPatch['view'], { name: N }>;
 
 /** One subscriber: sent each new value, or ended when nothing true can be shown. */
-interface Follower {
-  send(rev: number, value: ServerView): void;
+interface Follower<N extends PolledViewName> {
+  send(rev: number, value: PolledView<N>): void;
   fail(error: unknown): void;
 }
 
 /** Runs `run` every `ms` until the returned stop is called. */
 type Repeat = (ms: number, run: () => void) => () => void;
 
-export interface ServerViewOptions {
-  readonly read: () => Promise<RpcOutput<'global.server.status'>>;
-  /** How often a followed view is re-read (CPU, memory, uptime move on their own); defaults to 5 s. */
-  readonly intervalMs?: number;
+export interface PolledViewOptions<N extends PolledViewName> {
+  readonly name: N;
+  readonly read: () => Promise<PolledView<N>['value']>;
+  /** How often a followed view is re-read, for what moves on its own (CPU and uptime; a newly published release). */
+  readonly intervalMs: number;
   /** The timer; defaults to an `unref`'d `setInterval`, so it never keeps the process alive. */
   readonly repeat?: Repeat;
   /** Where a read that failed while a value is already shown is reported; defaults to `console.error`. */
   readonly report?: (error: unknown) => void;
 }
-
-const INTERVAL_MS = 5_000;
 
 const unrefRepeat: Repeat = (ms, run) => {
   const timer = setInterval(run, ms);
@@ -36,24 +38,24 @@ const unrefRepeat: Repeat = (ms, run) => {
  * One read runs at a time however many follow or ask (a change meanwhile queues one more), and followers are sent a
  * value only when its JSON changed.
  */
-export class ServerViewService {
-  private readonly followers = new Set<Follower>();
+export class PolledViewService<N extends PolledViewName> {
+  private readonly followers = new Set<Follower<N>>();
   private stopTimer: (() => void) | null = null;
   private rev = 0;
   private json: string | null = null;
-  private value: ServerView | null = null;
+  private value: PolledView<N> | null = null;
   private reading = false;
   private again = false;
   /** Bumped when the last follower leaves, so a read begun for an earlier following never lands in a later one. */
   private epoch = 0;
 
-  constructor(private readonly options: ServerViewOptions) {}
+  constructor(private readonly options: PolledViewOptions<N>) {}
 
   /** Follows the view: the current value is sent at once when known, else once read. Returns what unfollows. */
-  follow(follower: Follower): () => void {
+  follow(follower: Follower<N>): () => void {
     this.followers.add(follower);
     if (this.followers.size === 1) {
-      this.stopTimer = (this.options.repeat ?? unrefRepeat)(this.options.intervalMs ?? INTERVAL_MS, () => this.changed());
+      this.stopTimer = (this.options.repeat ?? unrefRepeat)(this.options.intervalMs, () => this.changed());
       this.changed();
     } else if (this.value !== null) follower.send(this.rev, this.value);
     return () => {
@@ -83,9 +85,9 @@ export class ServerViewService {
     const epoch = this.epoch;
     this.reading = true;
     this.again = false;
-    let status: RpcOutput<'global.server.status'>;
+    let read: PolledView<N>['value'];
     try {
-      status = await this.options.read();
+      read = await this.options.read();
     } catch (error) {
       if (epoch !== this.epoch) return;
       this.reading = false;
@@ -104,7 +106,7 @@ export class ServerViewService {
     }
     if (epoch !== this.epoch) return;
     this.reading = false;
-    const value: ServerView = { name: 'server', value: status };
+    const value = { name: this.options.name, value: read } as PolledView<N>;
     const json = JSON.stringify(value);
     if (json !== this.json) {
       if (this.json !== null) this.rev++;

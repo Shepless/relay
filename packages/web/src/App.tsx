@@ -57,7 +57,7 @@ export function App({ socket, themePreference }: AppProps) {
 }
 
 const PROJECTS_VIEW = { name: 'projects' } as const;
-const SERVER_VIEW = { name: 'server' } as const;
+const HOST_VIEW = { name: 'host' } as const;
 const NONE_UNREAD: ReadonlySet<ProjectScreen> = new Set();
 const whole = <T,>(state: T): T => state;
 
@@ -79,7 +79,7 @@ function redirectOf(location: AppLocation, projectIds: ReadonlySet<string> | nul
 function Workspace({ themePreference }: { readonly themePreference: ThemePreference }) {
   const location = useLocation();
   const projects = useLastReady(useView(PROJECTS_VIEW));
-  const server = useLastReady(useView(SERVER_VIEW));
+  const host = useLastReady(useView(HOST_VIEW));
   const projectIds = projects === null ? null : new Set(projects.projects.map((project) => project.projectId));
   const target = redirectOf(location, projectIds);
   useEffect(() => {
@@ -91,7 +91,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
   const fromProjectId = known(location.kind === 'settings' ? location.fromProjectId : null);
   const [unreadScreens, markUnread] = useUnreadScreens();
   const settingsCloseHref = useSettingsCloseHref(location, projectId, fromProjectId);
-  const updateTo = server?.updateAvailable ?? null;
+  const updateTo = host?.updateAvailable ?? null;
   return (
     <>
       {projectId !== null && <LeadUnread key={`lead:${projectId}`} projectId={projectId} onChange={markUnread} />}
@@ -101,7 +101,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
         location={location}
         contextSwitcher={<ContextSwitcher selected={projectId ?? fromProjectId} />}
         unreadScreens={unreadScreens}
-        version={server?.version ?? null}
+        version={host?.version ?? null}
         updateTo={updateTo}
         settingsCloseHref={settingsCloseHref}
       >

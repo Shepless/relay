@@ -97,6 +97,18 @@ test('an old project-less link opens the only project, else Home', async () => {
   act(() => app.root.unmount());
 });
 
+test('the shell shows the version and update from the slow host view, and only Home or Server & Updates follow the 5-second server view', async () => {
+  const app = renderApp('#/p/p1/lead');
+  await app.projects('p1');
+  await settle();
+  await app.patch('host', { version: '3.20.0', updateAvailable: '3.21.0' });
+  const followed = () => app.sent.flatMap((message) => (message.type === 'view.sub' && message.view !== undefined ? [message.view.name] : []));
+  expect(followed()).toContain('host');
+  expect(followed()).not.toContain('server');
+  expect(document.body.textContent).toContain('3.20.0');
+  act(() => app.root.unmount());
+});
+
 test('the Theme sandbox, route placeholder and project selector are gone', () => {
   expect(['./screens/ThemeSandbox.tsx', './components/RoutePlaceholder.tsx', './components/ProjectSelector.tsx'].map((path) => existsSync(new URL(path, import.meta.url)))).toEqual([false, false, false]);
 });
