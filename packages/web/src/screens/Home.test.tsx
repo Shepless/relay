@@ -120,12 +120,13 @@ test('on a desktop the host strip is the page header\'s meta: version, engines, 
   expect(window.location.hash).toBe('#/settings/server');
 });
 
-test('on a phone there is no page header: Needs you rows are two lines with a chevron and the host strip is the last panel', async () => {
+test('on a phone the page header is just the Home title: Needs you rows are two lines with a chevron and the host strip is the last panel', async () => {
   stubPhone();
   const wire = renderOnWire(<Home />);
   await wire.show('projects', { projects: [RELAY, ARGUS, LEDGER] });
   await wire.show('server', HOST);
-  expect(document.querySelector('[data-slot="page-header"]')).toBeNull();
+  const header = document.querySelector('[data-slot="page-header"]');
+  expect(header?.textContent).toBe('Home');
   const needs = shown('Needs you');
   expect(Array.from(needs.querySelectorAll('a'), (row) => text(row))).toEqual(['RRelayLead is waiting on 2 decisionsOpen Lead', 'AArgus1 release is readyReleases']);
   expect(link('Relay', needs)?.getAttribute('href')).toBe('#/p/p1/lead');

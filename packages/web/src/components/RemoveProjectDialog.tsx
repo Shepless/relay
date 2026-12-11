@@ -37,7 +37,7 @@ function RemoveAsk({ target, onClose }: { readonly target: RemoveTarget; readonl
       <div className="flex flex-col gap-3 px-4 py-3 text-sm">
         <p>Relay stops tracking this project and drops its records.</p>
         <Checkbox checked={deleteFiles} onCheckedChange={setDeleteFiles} disabled={busy}>Delete project files</Checkbox>
-        <p className="truncate font-mono text-xs text-muted-foreground" title={target.path ?? undefined}>{target.path ?? 'Path not known'}</p>
+        <p className="caption truncate text-muted-foreground" title={target.path ?? undefined}>{target.path ?? 'Path not known'}</p>
         {deleteFiles && <p className="text-destructive">Every file in this folder is deleted for good.</p>}
         {failure !== null && <p role="alert" className="text-destructive">{failure}</p>}
       </div>

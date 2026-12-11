@@ -40,9 +40,9 @@ export function Home() {
   const [removing, setRemoving] = useState<RemoveTarget | null>(null);
   return (
     <>
-      {!phone && <PageHeader meta={<HostMeta />} actions={<TextLink arrow onClick={openServer}>Server &amp; Updates</TextLink>} />}
+      {phone ? <PageHeader title="Home" /> : <PageHeader meta={<HostMeta />} actions={<TextLink arrow onClick={openServer}>Server &amp; Updates</TextLink>} />}
       <Page>
-        <h1 className="sr-only">Home</h1>
+        {!phone && <h1 className="sr-only">Home</h1>}
         {projects !== null && <NeedsYou projects={projects} phone={phone} />}
         <Section title="Projects" {...(projects !== null && projects.length > 0 ? { count: projects.length } : {})}>
           <ProjectsBody projects={projects} phone={phone} error={entry.status === 'error' ? entry.message : null} onRemove={setRemoving} />
@@ -141,8 +141,8 @@ function ProjectCard({ project, phone, onRemove }: { readonly project: Project; 
   const quiet = summary.needs + summary.releaseReady + summary.active + summary.queued === 0;
   const work = (
     <>
-      <span><Count>{summary.active}</Count> building</span>
-      <span><Count>{summary.queued}</Count> queued</span>
+      <span className="whitespace-nowrap"><Count>{summary.active}</Count> building</span>
+      <span className="whitespace-nowrap"><Count>{summary.queued}</Count> queued</span>
     </>
   );
   const engineState = <Row gap={2} className="text-[13px] text-muted-foreground"><StatusDot tone={engine.tone} />{engine.label}</Row>;
@@ -159,7 +159,7 @@ function ProjectCard({ project, phone, onRemove }: { readonly project: Project; 
         <Column gap={0} className="flex-1">
           <a href={projectHref(project.projectId, 'lead')} className="truncate rounded-sm text-sm font-medium outline-none after:absolute after:inset-0 after:rounded-lg hover:underline focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-primary">{title}</a>
           {phone ? (
-            <Row gap={2} className="text-[13px] text-muted-foreground">{engineState}<span aria-hidden>·</span>{work}</Row>
+            <Row gap={2} wrap className="text-[13px] text-muted-foreground">{engineState}<span aria-hidden>·</span>{work}</Row>
           ) : (
             project.path !== undefined && <Text variant="caption" muted truncate>{project.path}</Text>
           )}
@@ -170,7 +170,7 @@ function ProjectCard({ project, phone, onRemove }: { readonly project: Project; 
         (summary.needs > 0 || summary.releaseReady > 0) && <Row gap={2}>{badges}</Row>
       ) : (
         <>
-          <Row gap={2}>{engineState}{badges}{quiet && <Badge>Idle</Badge>}</Row>
+          <Row gap={2} wrap>{engineState}{badges}{quiet && <Badge>Idle</Badge>}</Row>
           <div role="separator" className="h-px bg-border" />
           <Row gap={4} className="text-[13px] text-muted-foreground">{work}</Row>
         </>

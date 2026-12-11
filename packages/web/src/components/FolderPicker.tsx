@@ -54,7 +54,7 @@ export function FolderPicker({ start, onPick, onCancel }: { readonly start: stri
     <div className="flex flex-col gap-3 px-4 py-3 text-sm">
       <div className="flex items-center gap-2">
         <IconButton icon="arrow-up" label="Go up one folder" variant="outline" disabled={path === '/'} onClick={() => open(parentOf(path))} />
-        <p className="truncate font-mono text-xs" title={path}>{path}</p>
+        <p className="caption truncate" title={path}>{path}</p>
       </div>
       <FolderList listing={shown} onOpen={(name) => open(joinPath(path, name))} />
       <div className="flex gap-2">
