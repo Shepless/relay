@@ -86,10 +86,12 @@ function KnowledgePacks({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** A read's value once it is in; until then, that it is being read, or why it failed. */
+/** A read's value once it is in, with why its latest read failed; until then, that it is being read. */
 function Loads<T>({ state, what, children }: { readonly state: Remote<T>; readonly what: string; readonly children: (value: T) => ReactNode }) {
-  if (state.value !== null) return <>{children(state.value)}</>;
-  if (state.error !== null) return <Said alert>{state.error}</Said>;
+  const failed = state.error !== null && <Said alert>{state.error}</Said>;
+  // A failed re-read keeps the last value shown, so its error is said beside it rather than hidden.
+  if (state.value !== null) return <>{failed}{children(state.value)}</>;
+  if (failed) return failed;
   return <Said>{`Reading the ${what}…`}</Said>;
 }
 
