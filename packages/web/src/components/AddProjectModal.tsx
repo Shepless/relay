@@ -1,12 +1,12 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { homeHref, navigate, projectHref, useLocation } from '../layouts/nav';
-import { useTransport } from '../transport/react';
-import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
-import { Input } from '../ui/input';
-import { Modal } from '../ui/modal';
-import { FolderPicker, joinPath } from './FolderPicker';
 import { messageOf } from '../transport/error';
+import { useTransport } from '../transport/react';
+import { Modal } from '../ui/modal';
+import { Button } from './relay/Button';
+import { Field, Input } from './relay/Form';
+import { SegmentedControl } from './relay/SegmentedControl';
+import { FolderPicker, joinPath } from './FolderPicker';
 
 type Source = 'folder' | 'init';
 const SOURCES = [{ value: 'folder', label: 'Existing folder' }, { value: 'init', label: 'New repository' }] as const;
@@ -23,7 +23,6 @@ export function AddProjectModal() {
 
 function AddProject({ onClose }: { readonly onClose: () => void }) {
   const socket = useTransport();
-  const ids = { folder: useId(), parent: useId(), name: useId() };
   const [source, setSource] = useState<Source>('folder');
   const [folder, setFolder] = useState('');
   const [parent, setParent] = useState('');
@@ -66,23 +65,21 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
         <FolderPicker start={chosen.startsWith('/') ? chosen : '/'} onPick={picked} onCancel={() => setBrowsing(false)} />
       ) : (
         <form onSubmit={add} className="flex flex-col gap-3 px-4 py-3 text-sm">
-          <ButtonGroup label="Source" options={SOURCES} value={source} onChange={(next) => { setSource(next); setFailure(null); }} />
+          <SegmentedControl aria-label="Source" items={SOURCES} value={source} onValueChange={(next) => { setSource(next as Source); setFailure(null); }} />
           {source === 'folder' ? (
-            <PathField id={ids.folder} label="Folder" value={folder} onChange={setFolder} onBrowse={() => setBrowsing(true)} />
+            <PathField label="Folder" value={folder} onChange={setFolder} onBrowse={() => setBrowsing(true)} />
           ) : (
             <>
-              <PathField id={ids.parent} label="Parent folder" value={parent} onChange={setParent} onBrowse={() => setBrowsing(true)} />
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor={ids.name}>Repository name</label>
-                <Input id={ids.name} placeholder="my-project" value={name} onChange={(event) => setName(event.target.value)} />
-                <p className="text-xs text-muted-foreground">Relay runs <span className="font-mono">git init</span> in a new folder.</p>
-              </div>
+              <PathField label="Parent folder" value={parent} onChange={setParent} onBrowse={() => setBrowsing(true)} />
+              <Field label="Repository name" hint="Relay runs git init in a new folder.">
+                <Input placeholder="my-project" value={name} onChange={(event) => setName(event.target.value)} />
+              </Field>
             </>
           )}
           {failure !== null && <p role="alert" className="text-destructive">{failure}</p>}
-          <div className="flex justify-end gap-2 border-t pt-3">
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
-            <Button type="submit" size="sm" disabled={!ready || busy}>{busy ? 'Adding…' : 'Add project'}</Button>
+          <div className="flex justify-end gap-2 border-t border-border pt-3">
+            <Button disabled={busy} onClick={onClose}>Cancel</Button>
+            <Button variant="primary" type="submit" disabled={!ready || busy}>{busy ? 'Adding…' : 'Add project'}</Button>
           </div>
         </form>
       )}
@@ -91,14 +88,15 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
 }
 
 /** A folder's path typed or chosen with Browse. */
-function PathField({ id, label, value, onChange, onBrowse }: { readonly id: string; readonly label: string; readonly value: string; readonly onChange: (value: string) => void; readonly onBrowse: () => void }) {
+function PathField({ label, value, onChange, onBrowse }: { readonly label: string; readonly value: string; readonly onChange: (value: string) => void; readonly onBrowse: () => void }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor={id}>{label}</label>
-      <div className="flex gap-2">
-        <Input id={id} className="font-mono" placeholder="/home/you/project" value={value} onChange={(event) => onChange(event.target.value)} />
-        <Button type="button" variant="outline" onClick={onBrowse}>Browse</Button>
+    <div className="flex items-end gap-2">
+      <div className="min-w-0 flex-1">
+        <Field label={label}>
+          <Input code placeholder="/home/you/project" value={value} onChange={(event) => onChange(event.target.value)} />
+        </Field>
       </div>
+      <Button onClick={onBrowse}>Browse</Button>
     </div>
   );
 }

@@ -15,8 +15,8 @@ const button = (label: string) => {
 };
 const click = (label: string) => act(() => button(label).click());
 const field = (label: string) => {
-  const found = Array.from(document.querySelectorAll('label')).find((each) => each.textContent === label);
-  const input = found === undefined ? null : document.getElementById(found.htmlFor);
+  const found = Array.from(document.querySelectorAll('label')).find((each) => each.firstElementChild?.textContent === label);
+  const input = found?.querySelector('input') ?? null;
   if (!(input instanceof HTMLInputElement)) throw new Error(`no field ${label}`);
   return input;
 };
@@ -25,7 +25,7 @@ const type = (input: HTMLInputElement, text: string) =>
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-const radios = () => Array.from(document.querySelectorAll('[role="radiogroup"][aria-label="Source"] [role="radio"]')).map((each) => `${each.textContent}${each.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
+const radios = () => Array.from(document.querySelectorAll('[aria-label="Source"] [role="radio"]')).map((each) => `${each.textContent}${each.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
 const folders = () => Array.from(document.querySelectorAll('ul[aria-label="Folders"] button'), (each) => each.textContent);
 const alert = () => dialog()?.querySelector('[role="alert"]')?.textContent;
 

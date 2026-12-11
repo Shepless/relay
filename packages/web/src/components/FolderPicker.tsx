@@ -1,9 +1,9 @@
-import { ArrowUp, Folder } from 'lucide-react';
+import { Folder } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useTransport } from '../transport/react';
-import { Button } from '../ui/button';
-import { Input } from '../ui/input';
 import { messageOf } from '../transport/error';
+import { useTransport } from '../transport/react';
+import { Button, IconButton } from './relay/Button';
+import { Input } from './relay/Form';
 
 export const joinPath = (parent: string, name: string): string => `${parent.replace(/\/+$/, '')}/${name}`;
 
@@ -53,18 +53,18 @@ export function FolderPicker({ start, onPick, onCancel }: { readonly start: stri
   return (
     <div className="flex flex-col gap-3 px-4 py-3 text-sm">
       <div className="flex items-center gap-2">
-        <Button size="sm" variant="outline" aria-label="Go up one folder" disabled={path === '/'} onClick={() => open(parentOf(path))}><ArrowUp /></Button>
+        <IconButton icon="arrow-up" label="Go up one folder" variant="outline" disabled={path === '/'} onClick={() => open(parentOf(path))} />
         <p className="truncate font-mono text-xs" title={path}>{path}</p>
       </div>
       <FolderList listing={shown} onOpen={(name) => open(joinPath(path, name))} />
       <div className="flex gap-2">
         <Input aria-label="New folder name" placeholder="New folder" value={created} onChange={(event) => setCreated(event.target.value)} />
-        <Button size="sm" variant="outline" disabled={created.trim() === '' || created.includes('/')} onClick={create}>Create folder</Button>
+        <Button disabled={created.trim() === '' || created.includes('/')} onClick={create}>Create folder</Button>
       </div>
       {failure !== null && <p role="alert" className="text-destructive">{failure}</p>}
       <div className="flex justify-end gap-2">
-        <Button size="sm" variant="outline" onClick={onCancel}>Cancel</Button>
-        <Button size="sm" onClick={() => onPick(path)}>Use this folder</Button>
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button variant="primary" onClick={() => onPick(path)}>Use this folder</Button>
       </div>
     </div>
   );
@@ -73,11 +73,11 @@ export function FolderPicker({ start, onPick, onCancel }: { readonly start: stri
 /** The folders of one listing, or that it is loading (`null`) or empty. */
 function FolderList({ listing, onOpen }: { readonly listing: Listing | null; readonly onOpen: (name: string) => void }) {
   return (
-    <ul aria-label="Folders" aria-busy={listing === null} className="flex max-h-48 min-h-24 flex-col overflow-y-auto rounded-md border p-1">
+    <ul aria-label="Folders" aria-busy={listing === null} className="flex max-h-48 min-h-24 flex-col overflow-y-auto rounded-md border border-border p-1">
       {listing === null && <li className="px-2 py-1.5 text-muted-foreground">Loading folders…</li>}
       {listing?.folders.map((name) => (
         <li key={name}>
-          <Button size="sm" variant="ghost" className="w-full justify-start font-normal" onClick={() => onOpen(name)}><Folder />{name}</Button>
+          <Button variant="ghost" className="w-full justify-start font-normal" onClick={() => onOpen(name)}><Folder />{name}</Button>
         </li>
       ))}
       {listing !== null && listing.problem === null && listing.folders.length === 0 && <li className="px-2 py-1.5 text-muted-foreground">No folders here</li>}

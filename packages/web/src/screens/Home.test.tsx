@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { Home } from './Home';
 
@@ -19,6 +19,8 @@ const shown = (label: string): HTMLElement => {
   if (found === null) throw new Error(`no region ${label}`);
   return found;
 };
+/** A phone: every media query matches, so `md` and up do not. */
+const stubPhone = () => vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 const link = (label: string, within: ParentNode = document.body) => Array.from(within.querySelectorAll('a')).find((each) => each.textContent?.includes(label));
 const button = (label: string) => {
   const found = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === label || each.getAttribute('aria-label') === label);
@@ -30,6 +32,7 @@ const click = (label: string) => act(() => button(label).click());
 const openMenu = (label: string) => act(() => void button(label).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   unmountPages();
   window.location.hash = '';
 });
@@ -42,7 +45,8 @@ test('loading shows placeholders and a failed read says why, without hiding the 
   await wire.failView('server', 'The connection dropped');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('The connection dropped');
   expect(text(shown('Host'))).toContain('Host status unavailable');
-  expect(link('Server & Updates', shown('Host'))?.getAttribute('href')).toBe('#/settings/server');
+  click('Server & Updates');
+  expect(window.location.hash).toBe('#/settings/server');
 });
 
 test('with no projects it invites adding one, and Needs you stays out', async () => {
@@ -64,37 +68,75 @@ test('Needs you stays out while nothing waits, then jumps to Lead and Releases b
   expect(text(needs)).toContain('Argus · 1 release is ready');
   expect(link('Open Lead', needs)?.getAttribute('href')).toBe('#/p/p1/lead');
   expect(link('Releases', needs)?.getAttribute('href')).toBe('#/p/p2/releases');
+  expect(needs.querySelector('section')?.className).toContain('border-warning');
   expect([...new Set(wire.views())].sort()).toEqual(['projects', 'server']);
 });
 
-test('each project is a card with its monogram, folder, engine, what it needs and its work, opening its Lead chat', async () => {
+test('each project is a card with a neutral monogram, folder, engine dot, what it needs and its work, opening its Lead chat', async () => {
   const wire = renderOnWire(<Home />);
   await wire.show('projects', { projects: [RELAY, ARGUS, LEDGER] });
-  const cards = Array.from(document.querySelectorAll('ul[aria-label="Projects"] > li'));
+  const cards = Array.from(document.querySelectorAll('article'));
   expect(cards.map((card) => text(card).replace(/\s+/g, ' '))).toEqual([
     expect.stringMatching(/^RRelay\/home\/me\/relayActiveNeeds you2 building5 queued$/),
     expect.stringMatching(/^AArgus\/home\/me\/argusStartingRelease ready0 building0 queued$/),
     expect.stringMatching(/^LLedger\/home\/me\/ledgerColdIdle0 building0 queued$/),
     'Add project',
   ]);
-  expect(link('Relay', cards[0])?.getAttribute('href')).toBe('#/p/p1/lead');
-  const tile = (card: Element | null | undefined) => card?.querySelector<HTMLElement>('[data-slot="project-monogram"]');
-  expect(tile(cards[0])?.className).toContain('bg-secondary');
-  expect(tile(cards[0])?.textContent).toBe('R');
+  expect(link('Relay', cards[0] as Element)?.getAttribute('href')).toBe('#/p/p1/lead');
+  const tile = cards[0]?.querySelector<HTMLElement>('[aria-hidden="true"]');
+  expect(tile?.textContent).toBe('R');
+  expect(tile?.className).toContain('bg-secondary');
+  expect(tile?.className).not.toMatch(/#|hsl|oklch/);
+  // engine Active/Starting/Cold map to completed/building/planned; the dashed add card shares the cards' grid
+  expect(cards.slice(0, 3).map((card) => card.querySelector('span[data-tone][aria-hidden]')?.getAttribute('data-tone'))).toEqual(['completed', 'building', 'planned']);
+  expect(new Set(cards.map((card) => card.parentElement)).size).toBe(1);
+  expect(cards[3]?.className).toContain('border-dashed');
 });
 
-test('the host strip shows version, engines, CPU, disk and the way to Server settings, and the update only when one is waiting', async () => {
+test('Release ready stands alone when only a release waits and is told apart from Needs you by its missing glyph', async () => {
+  const wire = renderOnWire(<Home />);
+  const both = { projectId: 'p4', path: '/home/me/both', engine: 'draining', summary: summary({ title: 'Both', needs: 1, releaseReady: 1 }) };
+  await wire.show('projects', { projects: [ARGUS, both] });
+  const [argus, other] = Array.from(document.querySelectorAll('article'));
+  const badges = (card: Element | undefined) => Array.from(card?.querySelectorAll('[data-tone="needs_user"]') ?? [], (each) => `${each.textContent}${each.querySelector('svg') === null ? '' : ' +glyph'}`);
+  expect(badges(argus)).toEqual(['Release ready']);
+  expect(badges(other)).toEqual(['Needs you +glyph', 'Release ready']);
+  expect(other?.querySelector('span[data-tone][aria-hidden]')?.getAttribute('data-tone')).toBe('held');
+  expect(text(other)).toContain('Stopping');
+});
+
+test('on a desktop the host strip is the page header\'s meta: version, engines, CPU, disk and the way to Server settings, with an update only when one is waiting', async () => {
   const wire = renderOnWire(<Home />);
   await wire.show('server', HOST);
   const host = shown('Host');
+  expect(document.querySelector('[data-slot="page-header"]')?.contains(host)).toBe(true);
   expect(text(host)).toContain('Relay v3.20.0');
   expect(text(host)).toContain('Engines 1/4 active');
   expect(text(host)).toContain('CPU 23%');
   expect(text(host)).toContain('Disk 184 GB free');
   expect(text(host)).not.toContain('Update to');
-  expect(link('Server & Updates', host)?.getAttribute('href')).toBe('#/settings/server');
   await wire.show('server', { ...HOST, updateAvailable: '3.21.0' });
-  expect(link('Update to v3.21.0', host)?.getAttribute('href')).toBe('#/settings/server');
+  click('Update to v3.21.0');
+  expect(window.location.hash).toBe('#/settings/server');
+});
+
+test('on a phone there is no page header: Needs you rows are two lines with a chevron and the host strip is the last panel', async () => {
+  stubPhone();
+  const wire = renderOnWire(<Home />);
+  await wire.show('projects', { projects: [RELAY, ARGUS, LEDGER] });
+  await wire.show('server', HOST);
+  expect(document.querySelector('[data-slot="page-header"]')).toBeNull();
+  const needs = shown('Needs you');
+  expect(Array.from(needs.querySelectorAll('a'), (row) => text(row))).toEqual(['RRelayLead is waiting on 2 decisionsOpen Lead', 'AArgus1 release is readyReleases']);
+  expect(link('Relay', needs)?.getAttribute('href')).toBe('#/p/p1/lead');
+  const cards = Array.from(document.querySelectorAll('article')).map((card) => text(card).replace(/\s+/g, ' '));
+  expect(cards).toEqual(['RRelayActive·2 building5 queuedNeeds you', 'AArgusStarting·0 building0 queuedRelease ready', 'LLedgerCold·0 building0 queued', 'Add project']);
+  const host = shown('Host');
+  expect(host.parentElement?.lastElementChild).toBe(host);
+  expect(text(host)).toContain('Relay v3.20.0');
+  expect(text(host)).toContain('Engines 1/4 active · CPU 23% · Disk 184 GB free');
+  click('Server');
+  expect(window.location.hash).toBe('#/settings/server');
 });
 
 test('Remove project… asks first, keeps files unless ticked, and says a failure inside the dialog', async () => {

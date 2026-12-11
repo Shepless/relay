@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { useTransport } from '../transport/react';
-import { Button } from '../ui/button';
-import { Checkbox } from '../ui/checkbox';
-import { Modal } from '../ui/modal';
 import { messageOf } from '../transport/error';
+import { useTransport } from '../transport/react';
+import { Modal } from '../ui/modal';
+import { Button } from './relay/Button';
+import { Checkbox } from './relay/Form';
 
 /** The project a removal is asked about. */
 export interface RemoveTarget {
@@ -36,17 +36,14 @@ function RemoveAsk({ target, onClose }: { readonly target: RemoveTarget; readonl
     <Modal size="dialog" open onOpenChange={(open) => !open && !busy && onClose()} title="Remove project?" description="Remove this project from Relay">
       <div className="flex flex-col gap-3 px-4 py-3 text-sm">
         <p>Relay stops tracking this project and drops its records.</p>
-        <label className="flex items-center gap-2">
-          <Checkbox checked={deleteFiles} onCheckedChange={setDeleteFiles} disabled={busy} />
-          Delete project files
-        </label>
+        <Checkbox checked={deleteFiles} onCheckedChange={setDeleteFiles} disabled={busy}>Delete project files</Checkbox>
         <p className="truncate font-mono text-xs text-muted-foreground" title={target.path ?? undefined}>{target.path ?? 'Path not known'}</p>
         {deleteFiles && <p className="text-destructive">Every file in this folder is deleted for good.</p>}
         {failure !== null && <p role="alert" className="text-destructive">{failure}</p>}
       </div>
-      <div className="flex justify-end gap-2 border-t px-4 py-3">
-        <Button size="sm" variant="outline" autoFocus disabled={busy} onClick={onClose}>Cancel</Button>
-        <Button size="sm" variant="destructive" disabled={busy} onClick={remove}>{busy ? 'Removing…' : deleteFiles ? 'Remove and delete files' : 'Remove'}</Button>
+      <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
+        <Button autoFocus disabled={busy} onClick={onClose}>Cancel</Button>
+        <Button variant="danger" disabled={busy} onClick={remove}>{busy ? 'Removing…' : deleteFiles ? 'Remove and delete files' : 'Remove'}</Button>
       </div>
     </Modal>
   );

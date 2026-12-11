@@ -1,18 +1,22 @@
-import { AlertCircle, ArrowRight, ArrowUpCircle, FolderPlus, MoreHorizontal, Plus } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { AddProjectModal } from '../components/AddProjectModal';
-import { ProjectMonogram } from '../components/ProjectMonogram';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
+import { Monogram, Badge } from '../components/relay/Badge';
+import { ActionMenu } from '../components/relay/Menu';
+import { Button } from '../components/relay/Button';
+import { Section, TextLink } from '../components/relay/Extras';
+import { Icon } from '../components/relay/Icon';
+import { Grid, Column, Row, Text } from '../components/relay/Layout';
+import { Card, EmptyState, Panel, PanelRow } from '../components/relay/Panel';
+import { PageHeader } from '../components/relay/Shell';
+import { StatusBadge, StatusDot, StatusIcon, type StatusTone } from '../components/relay/Status';
+import { Page } from '../components/relay/Templates';
 import { shownVersion } from '../layouts/AppShell';
 import { homeHref, navigate, projectHref, settingsHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
-import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
-import { cn } from '../ui/cn';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Skeleton } from '../ui/skeleton';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 const PROJECTS_VIEW = { name: 'projects' } as const;
 const SERVER_VIEW = { name: 'server' } as const;
@@ -22,176 +26,242 @@ type Project = ViewValue<'projects'>['projects'][number];
 const titleOf = (project: Project): string => project.summary.title || project.projectId;
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 const openAdd = () => navigate(homeHref({ add: '1' }), { replace: true });
+const openServer = () => navigate(settingsHref('server'));
 
 /**
  * Home (`#/home`): what needs the owner across projects, every project, and the host at a glance. It reads only the
- * host-wide `projects` and `server` views, so opening it wakes no engine.
+ * host-wide `projects` and `server` views, so opening it wakes no engine. The host strip is the top bar's meta on a
+ * desktop and the page's last panel on a phone; either way only its own component subscribes to `server`.
  */
 export function Home() {
   const entry = useView(PROJECTS_VIEW);
   const projects = useLastReady(entry)?.projects ?? null;
+  const phone = useMediaQuery(BELOW_MD);
   const [removing, setRemoving] = useState<RemoveTarget | null>(null);
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-3 py-4 md:px-6 md:py-6">
-      <h1 className="sr-only">Home</h1>
-      {projects !== null && <NeedsYou projects={projects} />}
-      <section aria-labelledby="home-projects" className="flex flex-col gap-3">
-        <div className="flex items-center gap-2.5">
-          <h2 id="home-projects" className="text-[15px] font-semibold">Projects</h2>
-          {projects !== null && projects.length > 0 && <Badge variant="secondary">{projects.length}</Badge>}
-        </div>
-        <ProjectsBody projects={projects} error={entry.status === 'error' ? entry.message : null} onRemove={setRemoving} />
-      </section>
-      <HostStrip />
+    <>
+      {!phone && <PageHeader meta={<HostMeta />} actions={<TextLink arrow onClick={openServer}>Server &amp; Updates</TextLink>} />}
+      <Page>
+        <h1 className="sr-only">Home</h1>
+        {projects !== null && <NeedsYou projects={projects} phone={phone} />}
+        <Section title="Projects" {...(projects !== null && projects.length > 0 ? { count: projects.length } : {})}>
+          <ProjectsBody projects={projects} phone={phone} error={entry.status === 'error' ? entry.message : null} onRemove={setRemoving} />
+        </Section>
+        {phone && <HostPanel />}
+      </Page>
       <AddProjectModal />
       <RemoveProjectDialog target={removing} onClose={() => setRemoving(null)} />
-    </div>
+    </>
   );
 }
 
+interface ProjectsBodyProps {
+  readonly projects: readonly Project[] | null;
+  readonly phone: boolean;
+  readonly error: string | null;
+  readonly onRemove: (target: RemoveTarget) => void;
+}
+
 /** The projects as cards ending in Add project, or why there are none to show. */
-function ProjectsBody({ projects, error, onRemove }: { readonly projects: readonly Project[] | null; readonly error: string | null; readonly onRemove: (target: RemoveTarget) => void }) {
+function ProjectsBody({ projects, phone, error, onRemove }: ProjectsBodyProps) {
   if (projects === null) return error === null ? <ProjectsSkeleton /> : <LoadFailed message={error} />;
   if (projects.length === 0) return <NoProjects />;
   return (
-    <ul aria-label="Projects" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <Grid cols={3}>
       {projects.map((project) => (
-        <li key={project.projectId} className="min-w-0">
-          <ProjectCard project={project} onRemove={() => onRemove({ projectId: project.projectId, path: project.path ?? null })} />
-        </li>
+        <ProjectCard key={project.projectId} project={project} phone={phone} onRemove={() => onRemove({ projectId: project.projectId, path: project.path ?? null })} />
       ))}
-      <li className="min-w-0">
-        <button type="button" onClick={openAdd} className="flex min-h-36 w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-input text-sm text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
-          <Plus className="size-4" />Add project
+      <Card dashed className="p-0">
+        <button type="button" onClick={openAdd} className="flex min-h-13 w-full flex-1 flex-row items-center justify-center gap-2 rounded-lg p-4 text-sm font-medium outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:min-h-28 md:flex-col md:gap-1.5">
+          <Icon name="plus" size={18} />Add project
         </button>
-      </li>
-    </ul>
+      </Card>
+    </Grid>
   );
 }
 
 function LoadFailed({ message }: { readonly message: string }) {
   return (
-    <Card role="alert" className="border-destructive/40">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2"><AlertCircle className="size-4 text-destructive" />Couldn’t load projects</CardTitle>
-        <CardDescription>{message}</CardDescription>
-      </CardHeader>
-    </Card>
+    <div role="alert">
+      <Panel tone="failed" title={<><StatusIcon tone="failed" />Couldn’t load projects</>}>
+        <PanelRow><Text variant="small" muted>{message}</Text></PanelRow>
+      </Panel>
+    </div>
   );
 }
 
 /** Where the owner is wanted, one row per project and reason; absent when nothing is. */
-function NeedsYou({ projects }: { readonly projects: readonly Project[] }) {
+function NeedsYou({ projects, phone }: { readonly projects: readonly Project[]; readonly phone: boolean }) {
   const rows = projects.flatMap((project) => [
     ...(project.summary.needs > 0 ? [{ project, key: 'lead', text: `Lead is waiting on ${plural(project.summary.needs, 'decision', 'decisions')}`, go: 'Open Lead', href: projectHref(project.projectId, 'lead') }] : []),
     ...(project.summary.releaseReady > 0 ? [{ project, key: 'releases', text: `${plural(project.summary.releaseReady, 'release is', 'releases are')} ready`, go: 'Releases', href: projectHref(project.projectId, 'releases') }] : []),
   ]);
   if (rows.length === 0) return null;
   return (
-    <Card role="region" aria-label="Needs you" className="gap-0 overflow-hidden border-warning/30 py-0">
-      <div className="flex items-center gap-2 border-b px-3.5 py-2.5 text-[13px] font-semibold">
-        <AlertCircle className="size-4 text-warning" />Needs you<Badge variant="warning">{rows.length}</Badge>
-      </div>
-      <ul className="divide-y">
+    <div role="region" aria-label="Needs you">
+      <Panel tone="attention" title={<><StatusIcon tone="needs_user" />Needs you</>} count={rows.length}>
         {rows.map((row) => (
-          <li key={`${row.project.projectId}/${row.key}`}>
-            <a href={row.href} className="flex min-w-0 items-center gap-2.5 px-3.5 py-2.5 outline-none hover:bg-accent focus-visible:bg-accent">
-              <ProjectMonogram title={titleOf(row.project)} />
-              <span className="min-w-0 flex-1 truncate text-sm"><b>{titleOf(row.project)}</b> <span className="text-muted-foreground">· {row.text}</span></span>
-              <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-primary">{row.go}<ArrowRight className="size-3.5" /></span>
+          <PanelRow key={`${row.project.projectId}/${row.key}`} touch={phone} className="items-stretch gap-0 p-0">
+            <a href={row.href} className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2 outline-none hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+              <Monogram name={titleOf(row.project)} />
+              {phone ? (
+                <>
+                  <Column gap={0} className="flex-1"><Text variant="label">{titleOf(row.project)}</Text><Text variant="small" muted truncate>{row.text}</Text></Column>
+                  <Icon name="chevron-right" className="text-muted-foreground" />
+                  <span className="sr-only">{row.go}</span>
+                </>
+              ) : (
+                <>
+                  <span className="min-w-0 flex-1 truncate text-sm"><span className="font-medium">{titleOf(row.project)}</span> <span className="text-muted-foreground">· {row.text}</span></span>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[13px] font-medium">{row.go}<Icon name="arrow-right" size={14} className="text-muted-foreground" /></span>
+                </>
+              )}
             </a>
-          </li>
+          </PanelRow>
         ))}
-      </ul>
-    </Card>
+      </Panel>
+    </div>
   );
 }
 
-const ENGINE: Readonly<Record<Project['engine'], { readonly label: string; readonly dot: string }>> = {
-  active: { label: 'Active', dot: 'bg-success' },
-  starting: { label: 'Starting', dot: 'bg-info' },
-  draining: { label: 'Stopping', dot: 'bg-warning' },
-  cold: { label: 'Cold', dot: 'border-[1.5px] border-muted-foreground' },
+const ENGINE: Readonly<Record<Project['engine'], { readonly label: string; readonly tone: StatusTone }>> = {
+  active: { label: 'Active', tone: 'completed' },
+  starting: { label: 'Starting', tone: 'building' },
+  draining: { label: 'Stopping', tone: 'held' },
+  cold: { label: 'Cold', tone: 'planned' },
 };
 
+const Count = ({ children }: { readonly children: ReactNode }) => <b className="font-semibold text-foreground tabular-nums">{children}</b>;
+
 /** A project: its tile, name and folder open its Lead chat; `⋯` holds Remove; below, its engine, what it needs and its work. */
-function ProjectCard({ project, onRemove }: { readonly project: Project; readonly onRemove: () => void }) {
+function ProjectCard({ project, phone, onRemove }: { readonly project: Project; readonly phone: boolean; readonly onRemove: () => void }) {
   const { summary } = project;
   const title = titleOf(project);
   const engine = ENGINE[project.engine];
   const quiet = summary.needs + summary.releaseReady + summary.active + summary.queued === 0;
+  const work = (
+    <>
+      <span><Count>{summary.active}</Count> building</span>
+      <span><Count>{summary.queued}</Count> queued</span>
+    </>
+  );
+  const engineState = <Row gap={2} className="text-[13px] text-muted-foreground"><StatusDot tone={engine.tone} />{engine.label}</Row>;
+  const badges = (
+    <>
+      {summary.needs > 0 && <StatusBadge tone="needs_user">Needs you</StatusBadge>}
+      {summary.releaseReady > 0 && <StatusBadge tone="needs_user" icon={false}>Release ready</StatusBadge>}
+    </>
+  );
   return (
-    <Card className="relative gap-3 p-3.5 hover:border-input">
-      <div className="flex min-w-0 items-start gap-3">
-        <ProjectMonogram title={title} size="lg" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <a href={projectHref(project.projectId, 'lead')} className="truncate text-[14.5px] font-semibold outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{title}</a>
-          {project.path !== undefined && <span className="truncate font-mono text-xs text-muted-foreground" title={project.path}>{project.path}</span>}
-        </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="relative z-10 -mt-1 -mr-1.5 size-7" aria-label={`More actions for ${title}`}><MoreHorizontal /></Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem variant="destructive" onSelect={onRemove}>Remove project…</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5"><span aria-hidden className={cn('size-[7px] rounded-full', engine.dot)} />{engine.label}</span>
-        {summary.needs > 0 && <Badge variant="warning">Needs you</Badge>}
-        {summary.releaseReady > 0 && <Badge variant="highlight">Release ready</Badge>}
-        {quiet && <Badge variant="secondary">Idle</Badge>}
-      </div>
-      <div className="flex gap-3.5 border-t pt-2.5 text-xs text-muted-foreground">
-        <span><b className="font-semibold text-foreground tabular-nums">{summary.active}</b> building</span>
-        <span><b className="font-semibold text-foreground tabular-nums">{summary.queued}</b> queued</span>
-      </div>
+    <Card className="relative">
+      <Row gap={3} align="start">
+        <Monogram name={title} size="lg" />
+        <Column gap={0} className="flex-1">
+          <a href={projectHref(project.projectId, 'lead')} className="truncate rounded-sm text-sm font-medium outline-none after:absolute after:inset-0 after:rounded-lg hover:underline focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-primary">{title}</a>
+          {phone ? (
+            <Row gap={2} className="text-[13px] text-muted-foreground">{engineState}<span aria-hidden>·</span>{work}</Row>
+          ) : (
+            project.path !== undefined && <Text variant="caption" muted truncate>{project.path}</Text>
+          )}
+        </Column>
+        <ActionMenu label={`More actions for ${title}`} variant="ghost" size={phone ? 'touch' : 'sm'} className="relative z-10" items={[{ id: 'remove', label: 'Remove project…', icon: 'trash-2', destructive: true, onSelect: onRemove }]} />
+      </Row>
+      {phone ? (
+        (summary.needs > 0 || summary.releaseReady > 0) && <Row gap={2}>{badges}</Row>
+      ) : (
+        <>
+          <Row gap={2}>{engineState}{badges}{quiet && <Badge>Idle</Badge>}</Row>
+          <div role="separator" className="h-px bg-border" />
+          <Row gap={4} className="text-[13px] text-muted-foreground">{work}</Row>
+        </>
+      )}
     </Card>
   );
 }
 
 function ProjectsSkeleton() {
   return (
-    <div aria-busy="true" aria-label="Loading projects" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {[0, 1, 2].map((at) => <Skeleton key={at} className="h-32 rounded-xl" />)}
+    <div aria-busy="true" aria-label="Loading projects">
+      <Grid cols={3}>
+        {[0, 1, 2].map((at) => <Skeleton key={at} className="h-32 rounded-lg" />)}
+      </Grid>
     </div>
   );
 }
 
 function NoProjects() {
   return (
-    <Card className="items-center gap-2.5 px-5 py-10 text-center">
-      <span className="grid size-11 place-items-center rounded-xl bg-accent text-muted-foreground"><FolderPlus className="size-5" /></span>
-      <b>No projects yet</b>
-      <p className="max-w-sm text-sm text-muted-foreground">Add a folder you already have, or start a new repository. Relay keeps each project’s roadmap, chats and releases.</p>
-      <Button onClick={openAdd}><Plus />Add project</Button>
-    </Card>
+    <EmptyState
+      size="panel"
+      icon="plus"
+      title="No projects yet"
+      description="Add a folder you already have, or start a new repository. Relay keeps each project’s roadmap, chats and releases."
+      action={<Button variant="primary" icon="plus" onClick={openAdd}>Add project</Button>}
+    />
   );
 }
 
 const gb = (bytes: number): string => `${Math.round(bytes / 1e9)} GB`;
 
-/** The host at a glance, from the `server` view; the rest lives in Settings → Server & Updates. */
-function HostStrip() {
+/** The version, engines, CPU and disk facts, as the pieces both Host strips lay out their own way. */
+function hostFacts(host: ViewValue<'server'>) {
+  return {
+    version: <>Relay <Count>{shownVersion(host.version)}</Count></>,
+    rest: [
+      ...(host.engines !== undefined ? [<>Engines <Count>{host.engines.active}/{host.engines.total}</Count> active</>] : []),
+      ...(host.cpu !== undefined ? [<>CPU <Count>{Math.round(host.cpu.percent)}%</Count></>] : []),
+      <>Disk <Count>{gb(host.disk?.freeBytes ?? host.diskFreeBytes)}</Count> free</>,
+    ],
+    update: host.updateAvailable === null ? null : <TextLink onClick={openServer}>Update to {shownVersion(host.updateAvailable)}</TextLink>,
+  };
+}
+
+/** The host at a glance for a desktop top bar, from the `server` view; the rest lives in Settings → Server & Updates. */
+function HostMeta() {
   const entry = useView(SERVER_VIEW);
   const host = useLastReady(entry);
   return (
-    <Card role="region" aria-label="Host" className="flex-row flex-wrap items-center gap-x-4 gap-y-2 px-3.5 py-2.5 text-[12.5px] text-muted-foreground">
+    <span role="region" aria-label="Host" className="flex items-center gap-1.5 tabular-nums">
       {host === null && entry.status === 'error' && <span>Host status unavailable</span>}
       {host === null && entry.status !== 'error' && <Skeleton aria-label="Loading host status" className="h-2.5 w-40" />}
-      {host !== null && (
-        <>
-          <span>Relay <b className="font-mono font-semibold text-foreground">{shownVersion(host.version)}</b></span>
-          {host.updateAvailable !== null && (
-            <a href={settingsHref('server')} className="inline-flex items-center gap-1 rounded-full bg-primary/12 px-2 py-0.5 font-medium text-primary hover:underline"><ArrowUpCircle className="size-3.5" />Update to {shownVersion(host.updateAvailable)}</a>
-          )}
-          {host.engines !== undefined && <span>Engines <b className="font-semibold text-foreground tabular-nums">{host.engines.active}/{host.engines.total}</b> active</span>}
-          {host.cpu !== undefined && <span>CPU <b className="font-semibold text-foreground tabular-nums">{Math.round(host.cpu.percent)}%</b></span>}
-          <span>Disk <b className="font-semibold text-foreground tabular-nums">{gb(host.disk?.freeBytes ?? host.diskFreeBytes)}</b> free</span>
-        </>
-      )}
-      <a href={settingsHref('server')} className="ml-auto font-medium whitespace-nowrap text-primary hover:underline">Server &amp; Updates →</a>
-    </Card>
+      {host !== null && <HostLine facts={hostFacts(host)} />}
+    </span>
+  );
+}
+
+function HostLine({ facts }: { readonly facts: ReturnType<typeof hostFacts> }) {
+  return (
+    <>
+      <span>{facts.version}</span>
+      {facts.rest.map((fact, at) => <span key={at}><span aria-hidden>· </span>{fact}</span>)}
+      {facts.update}
+    </>
+  );
+}
+
+/** The host at a glance for a phone: the page's last panel, version over the rest, with the way to Server settings. */
+function HostPanel() {
+  const entry = useView(SERVER_VIEW);
+  const host = useLastReady(entry);
+  const facts = host === null ? null : hostFacts(host);
+  return (
+    <div role="region" aria-label="Host">
+      <Panel>
+        <PanelRow touch>
+          <Column gap={0} className="flex-1 text-xs">
+            {host === null && entry.status === 'error' && <span>Host status unavailable</span>}
+            {host === null && entry.status !== 'error' && <Skeleton aria-label="Loading host status" className="h-2.5 w-40" />}
+            {facts !== null && (
+              <>
+                <span>{facts.version}</span>
+                <span className="text-muted-foreground tabular-nums">{facts.rest.map((fact, at) => <span key={at}>{at > 0 && ' · '}{fact}</span>)}</span>
+                {facts.update}
+              </>
+            )}
+          </Column>
+          <TextLink arrow onClick={openServer}>Server</TextLink>
+        </PanelRow>
+      </Panel>
+    </div>
   );
 }
