@@ -8,7 +8,7 @@ import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CostSourceBadge, costText } from './efficiency/CostSourceBadge';
 import { FileCard } from './FileCard';
-import { GateControl, RUN_STYLE, StepRow, StopRun, stepAgentOf, type ResolveGate } from './PlaybookRunCard';
+import { GateControl, playbookGateInput, RUN_STYLE, StepRow, StopRun, stepAgentOf, type ResolveGate } from './PlaybookRunCard';
 import { Button, ButtonGroup } from './relay/Button';
 import { Skeleton, Stat, StatGrid } from './relay/Extras';
 import { Icon } from './relay/Icon';
@@ -288,7 +288,7 @@ function RunOutput({ projectId, title, run }: { readonly projectId: string; read
   const recordUrl = useCallback((path: string) => recordUrlOf(projectId, path), [projectId]);
   const stop = useCallback((runId: RunId) => socket.call('pipeline.stop', { target: 'run', runId }, projectId), [socket, projectId]);
   const resolveGate = useCallback<ResolveGate>(
-    (runId, approve, note) => socket.call('pipeline.resolve', { of: 'playbookGate', runId, approve, ...(note === undefined ? {} : { note }) }, projectId),
+    (runId, approve, note, revise) => socket.call('pipeline.resolve', playbookGateInput(runId, approve, note, revise), projectId),
     [socket, projectId],
   );
   // the step shown follows the run as it is read again; a step that left it stays as opened
@@ -300,7 +300,7 @@ function RunOutput({ projectId, title, run }: { readonly projectId: string; read
       {waiting && (
         <Panel tone="attention" title="Approve to continue" actions={<StatusBadge tone="needs_user" icon={false}>Needs you</StatusBadge>}>
           <PanelRow top>
-            <div className="min-w-0 flex-1"><GateControl runId={run.runId} resolveGate={resolveGate} /></div>
+            <div className="min-w-0 flex-1"><GateControl runId={run.runId} steps={run.steps} resolveGate={resolveGate} /></div>
           </PanelRow>
         </Panel>
       )}

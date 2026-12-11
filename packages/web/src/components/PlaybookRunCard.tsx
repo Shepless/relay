@@ -11,14 +11,18 @@ import { Icon } from './relay/Icon';
 import { STEP_STATUS_TONE, StatusBadge, StatusIcon, type StatusTone } from './relay/Status';
 import { RecordRow } from './TurnArtifactsCard';
 
-/** The owner's answer to a gate: approve it (with an optional steering note) or stop the run. */
-export type ResolveGate = (runId: RunId, approve: boolean, note?: string) => Promise<unknown>;
+/** The owner's answer to a gate: approve it (with an optional steering note), stop the run, or `revise`: send the step before the gate back with the note as feedback. */
+export type ResolveGate = (runId: RunId, approve: boolean, note?: string, revise?: boolean) => Promise<unknown>;
+
+/** The `pipeline.resolve` input for an answer to a gate; `revise` and `note` ride along only when given, so approve and stop keep their plain shape. */
+export const playbookGateInput = (runId: RunId, approve: boolean, note?: string, revise?: boolean) =>
+  ({ of: 'playbookGate' as const, runId, approve, ...(note === undefined ? {} : { note }), ...(revise ? { revise: true } : {}) });
 
 /** What a playbook card does, given by the screen that knows the project; a feed without them only shows the run. */
 export interface PlaybookActions {
   /** Stops the run (`pipeline.stop` `run`). */
   readonly stop: (runId: RunId) => Promise<unknown>;
-  /** Answers the human gate the run waits at (`pipeline.resolve` `playbookGate`): approve to carry on (the note steers the steps after it), or stop the run. */
+  /** Answers the human gate the run waits at (`pipeline.resolve` `playbookGate`): approve to carry on (the note steers the steps after it), redo the step before the gate, or stop the run. */
   readonly resolveGate: ResolveGate;
   /** Opens a step's transcript (a step that has a session). */
   readonly openStep: (run: PlaybookRun, step: PlaybookStep) => void;
@@ -93,7 +97,7 @@ export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardPro
       </ol>
       {run.error !== null && <p className="small break-words text-destructive">{run.error}</p>}
       {running && actions !== null && <StopRun runId={run.runId} stop={actions.stop} />}
-      {waiting && actions !== null && <GateControl runId={run.runId} resolveGate={actions.resolveGate} />}
+      {waiting && actions !== null && <GateControl runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />}
     </InlineCard>
   );
 }
@@ -153,26 +157,56 @@ export function StopRun({ runId, stop }: { readonly runId: RunId; readonly stop:
   );
 }
 
+/** The step an owner can send back at the gate the run waits at: the last non-gate step before it, as the engine picks it; null when none precedes it. */
+const redoStepOf = (steps: readonly { readonly name: string; readonly type: string; readonly status: string }[]): string | null => {
+  const gateAt = steps.findIndex((step) => step.type === 'gate' && step.status === 'waiting');
+  return gateAt < 0 ? null : (steps.slice(0, gateAt).findLast((step) => step.type !== 'gate')?.name ?? null);
+};
+
 /**
- * What a run parked at its human gate asks of the owner: an optional note that steers the steps after the gate, then
- * Approve & continue or Stop. Both are disabled while one answer is out; a refused answer says why and can be sent again.
+ * What a run parked at its human gate asks of the owner: a note, then Approve & continue (the note steers the steps after the
+ * gate), Redo the step before it (the note is the feedback, so it is required) or Stop. All are disabled while one answer is
+ * out; a refused answer says why and can be sent again.
  */
-export function GateControl({ runId, resolveGate }: { readonly runId: RunId; readonly resolveGate: ResolveGate }) {
+export function GateControl({ runId, steps, resolveGate }: { readonly runId: RunId; readonly steps: Parameters<typeof redoStepOf>[0]; readonly resolveGate: ResolveGate }) {
   const [note, setNote] = useState('');
+  const [needsNote, setNeedsNote] = useState(false);
   const { busy, error, ask } = useAsk();
-  const answer = (approve: boolean) => ask(() => resolveGate(runId, approve, note.trim() === '' ? undefined : note));
+  const redoStep = redoStepOf(steps);
+  const kept = note.trim() === '' ? undefined : note;
+  const answer = (approve: boolean) => {
+    setNeedsNote(false);
+    ask(() => resolveGate(runId, approve, kept));
+  };
+  const redo = () => {
+    if (kept === undefined) return setNeedsNote(true);
+    setNeedsNote(false);
+    ask(() => resolveGate(runId, false, kept, true));
+  };
+  const problem = needsNote && redoStep !== null ? `Say what ${redoStep} should change, then redo it.` : error;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <Textarea aria-label="Note for the next steps" placeholder="Optional: steer the steps after this gate" value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} />
+      <Textarea
+        aria-label="Note for the next steps"
+        placeholder={redoStep === null ? 'Optional: steer the steps after this gate' : `Optional to approve; required to redo ${redoStep}`}
+        value={note}
+        disabled={busy}
+        onChange={(event) => { setNote(event.target.value); setNeedsNote(false); }}
+      />
       <CardActions>
         <Button variant="primary" size="sm" icon="check" disabled={busy} onClick={() => answer(true)}>
           Approve &amp; continue
         </Button>
-        <Button size="sm" icon="square" disabled={busy} onClick={() => answer(false)}>
+        {redoStep !== null && (
+          <Button size="sm" icon="rotate-ccw" disabled={busy} onClick={redo}>
+            Redo {redoStep}
+          </Button>
+        )}
+        <Button variant="danger" size="sm" icon="square" disabled={busy} onClick={() => answer(false)}>
           Stop
         </Button>
       </CardActions>
-      {error !== null && <p role="alert" className="small break-words text-destructive">{error}</p>}
+      {problem !== null && <p role="alert" className="small break-words text-destructive">{problem}</p>}
     </div>
   );
 }

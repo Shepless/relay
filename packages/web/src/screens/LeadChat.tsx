@@ -16,7 +16,7 @@ import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLea
 import { LeadActivity, LeadRail } from '../components/LeadRail';
 import { LeadRailChats } from '../components/LeadRailChats';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
-import { stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
+import { playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
 import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { SliceSlideOver } from '../components/SliceSlideOver';
@@ -616,7 +616,7 @@ function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonl
   const actions = useMemo<PlaybookActions>(
     () => ({
       stop: (runId) => socket.call('pipeline.stop', { target: 'run', runId }, projectId),
-      resolveGate: (runId, approve, note) => socket.call('pipeline.resolve', { of: 'playbookGate', runId, approve, ...(note === undefined ? {} : { note }) }, projectId),
+      resolveGate: (runId, approve, note, revise) => socket.call('pipeline.resolve', playbookGateInput(runId, approve, note, revise), projectId),
       openStep: (run: PlaybookRun, step) => setOpened({ runId: run.runId, title: run.title, step }),
     }),
     [socket, projectId],

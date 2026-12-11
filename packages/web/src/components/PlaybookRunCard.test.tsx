@@ -190,3 +190,26 @@ test('a run parked at its gate asks the owner: approve or stop with an optional 
   expect(buttons()).toHaveLength(0);
   expect(text('textarea')).toBeUndefined();
 });
+
+test('a gate with a step before it offers Redo that step: it needs a note, sends it as feedback, and is absent when the gate is the first step', async () => {
+  const resolveGate = vi.fn<PlaybookActions['resolveGate']>(() => Promise.resolve());
+  const actions: PlaybookActions = { stop: vi.fn(), resolveGate, openStep: vi.fn() };
+  const render = mount();
+  await render([notice('awaiting_gate', [step('investigate', 'succeeded'), step('approve', 'waiting', { type: 'gate' })])], actions);
+  expect(button('Redo')?.textContent).toContain('Redo investigate');
+
+  // no note: it says what is missing and sends nothing
+  await act(async () => button('Redo')?.click());
+  expect(resolveGate).not.toHaveBeenCalled();
+  expect(text('[role="alert"]')).toBe('Say what investigate should change, then redo it.');
+
+  // typing clears the prompt, and the note goes as feedback with revise on
+  await type(card()!.querySelector('textarea')!, 'Check the cache too');
+  expect(text('[role="alert"]')).toBeUndefined();
+  await act(async () => button('Redo')?.click());
+  expect(resolveGate).toHaveBeenCalledExactlyOnceWith(RUN, false, 'Check the cache too', true);
+
+  await render([notice('awaiting_gate', [step('approve', 'waiting', { type: 'gate' })])], actions);
+  expect(button('Redo')).toBeUndefined();
+  expect(button('Approve')).toBeDefined();
+});

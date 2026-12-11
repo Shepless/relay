@@ -194,7 +194,7 @@ test('a run parked at its gate shows Waiting for approval with the gate controls
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'awaiting_gate' }], unreadCount: 0 });
-  const parked = run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] });
+  const parked = run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] });
   await screen.answer('triggers.runs', { runs: [parked] });
   const output = document.querySelector<HTMLElement>('article[aria-label="Run output"]') as HTMLElement;
   expect(Array.from(output.querySelectorAll('[data-tone="needs_user"]')).map((each) => each.textContent).filter(Boolean)).toEqual(['Needs you', 'Waiting for approval']);
@@ -208,6 +208,21 @@ test('a run parked at its gate shows Waiting for approval with the gate controls
   click('Approve & continue', output);
   expect(screen.calls('pipeline.resolve')).toEqual([{ input: { of: 'playbookGate', runId: RUN, approve: true, note: 'Go ahead' }, projectId: 'p1' }]);
   expect(button('Stop', output).disabled).toBe(true);
+});
+
+test('Redo at a parked gate sends the step before it back with the note, through pipeline.resolve', async () => {
+  const screen = render();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'awaiting_gate' }], unreadCount: 0 });
+  await screen.answer('triggers.runs', { runs: [run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] })] });
+  const output = document.querySelector<HTMLElement>('article[aria-label="Run output"]') as HTMLElement;
+  const note = output.querySelector('textarea') as HTMLTextAreaElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, 'Dig deeper');
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  click('Redo research', output);
+  expect(screen.calls('pipeline.resolve')).toEqual([{ input: { of: 'playbookGate', runId: RUN, approve: false, note: 'Dig deeper', revise: true }, projectId: 'p1' }]);
 });
 
 test('a failed read offers Retry, and an empty project offers starters that open the sheet prefilled and save only when asked', async () => {
