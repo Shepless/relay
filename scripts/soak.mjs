@@ -40,7 +40,7 @@ const TURN_LIMIT = 10_000;
 
 /** The real code the soak drives, re-exported for one esbuild bundle. */
 const KIT = `
-export { DEFAULT_WORKFLOW_TEMPLATES, SLICE_KINDS } from '@relay-v3/contract';
+export { DEFAULT_WORKFLOW_TEMPLATES, isModelStepType, SLICE_KINDS } from '@relay-v3/contract';
 export { openProjectDatabase } from '@relay-v3/storage';
 export { reconcileAfterRestart, ReleaseRunner, ReleaseStore, routeStep, WorkflowRunner } from '@relay-v3/engine';
 export { GPT, host, OPUS } from './packages/engine/src/routing/fixture.ts';
@@ -106,7 +106,7 @@ function seed(conn, kinds, rounds, at) {
 /** Built-in workflow `slug` with two slots on every model step: the first at the spill watermark, the second empty. */
 function flowOf(kit, slug) {
   const template = kit.DEFAULT_WORKFLOW_TEMPLATES[slug];
-  return { ...template, id: `wf-${slug}`, steps: template.steps.map((step) => ({ ...step, models: step.role ? [kit.OPUS, kit.GPT] : [] })) };
+  return { ...template, id: `wf-${slug}`, steps: template.steps.map((step) => ({ ...step, models: kit.isModelStepType(step.step_type) ? [kit.OPUS, kit.GPT] : [] })) };
 }
 
 /**
