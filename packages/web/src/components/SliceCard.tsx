@@ -2,7 +2,7 @@ import type { SliceId } from '@relay-v3/contract';
 import { SquareKanban } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useSlideOver } from '../layouts/slide-over';
-import { Button } from '../ui/button';
+import { Button } from './relay/Button';
 import type { ChatCard } from './chat-text';
 import { cardHead, InlineCard } from './InlineCard';
 
@@ -34,9 +34,7 @@ export function SliceCard({ card, loadPlan, onOpen = null }: SliceCardProps) {
           <span className="font-semibold break-words">{card.title}</span>
           {card.summary !== '' && <span className="text-sm text-muted-foreground">{card.summary}</span>}
         </div>
-        <Button variant="outline" size="sm" onClick={open}>
-          Open slice
-        </Button>
+        <Button size="sm" onClick={open}>Open slice</Button>
       </div>
     </InlineCard>
   );

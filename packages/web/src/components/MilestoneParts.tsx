@@ -1,13 +1,13 @@
 import { isDone, type SliceStatus } from '@relay-v3/contract';
-import { ArchiveIcon, MoreHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTransport } from '../transport/react';
-import { Button } from '../ui/button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Modal } from '../ui/modal';
-import { Progress } from '../ui/progress';
-import { SliceStatusDot } from '../ui/status-dot';
 import { Toast } from '../ui/toast';
+import { Button } from './relay/Button';
+import { Progress } from './relay/Form';
+import { ActionMenu } from './relay/Menu';
+import { EmptyState, Panel, StatusRow } from './relay/Panel';
+import { SliceStatusDot } from './relay/Status';
 import { AttachmentChips } from './RecordAttachments';
 import { ago, statusOf, type Milestone, type Plan } from './WorkBoard';
 import { messageOf } from '../transport/error';
@@ -19,7 +19,7 @@ import { messageOf } from '../transport/error';
  */
 
 /** How a linked slice row or milestone stands out: calm, from the highlight tokens, over its usual border and fill. */
-export const HIGHLIGHT = 'border-primary/50 bg-primary/8 ring-1 ring-primary/30';
+export const HIGHLIGHT = 'border-primary/50 bg-primary/8 ring-1 ring-inset ring-primary/30';
 
 const name = (milestone: Milestone) => (milestone.code === null ? milestone.title : `${milestone.code} · ${milestone.title}`);
 
@@ -37,20 +37,18 @@ export function MilestoneAttachments({ projectId, milestone }: { readonly projec
   );
 }
 
-/** Merged of all, as a bar and words; with `dots`, a dot per slice in roadmap order. */
+/** Merged of all, as a bar and words; with `dots`, a dot per slice in roadmap order at the far end. */
 export function MilestoneProgress({ milestone, dots = false }: { readonly milestone: Milestone; readonly dots?: boolean }) {
   const statuses = milestone.slices.map((slice) => statusOf(slice));
   const merged = statuses.filter(isDone).length;
   const total = statuses.length;
   return (
-    <span className="flex min-w-0 flex-col gap-1.5">
-      <span className="flex items-center gap-2">
-        <Progress value={total === 0 ? 0 : (merged / total) * 100} aria-label={`${merged} of ${total} merged`} className="h-1 w-24" />
-        <span className="font-mono text-[11px] text-muted-foreground">{merged}/{total} merged</span>
-      </span>
+    <span className="flex min-w-0 flex-1 items-center gap-2">
+      <Progress value={total === 0 ? 0 : (merged / total) * 100} className="w-24 shrink-0" />
+      <span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">{merged}/{total} merged</span>
       {dots && total > 0 && (
-        <span aria-hidden className="flex flex-wrap gap-1">
-          {statuses.map((status, at) => <SliceStatusDot key={at} kind={status.kind} size="xs" />)}
+        <span aria-hidden className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          {statuses.map((status, at) => <SliceStatusDot key={at} status={status} />)}
         </span>
       )}
     </span>
@@ -64,31 +62,33 @@ export function MilestoneProgress({ milestone, dots = false }: { readonly milest
  */
 const SETTLED = new Set<SliceStatus['kind']>(['planned', 'merged', 'released']);
 
-/** The milestone's `⋯`: Archive, disabled with its reason while slices are in flight, confirmed while planned slices remain. */
-export function MilestoneMenu({ milestone, onArchive }: { readonly milestone: Milestone; readonly onArchive: (milestone: Milestone) => void }) {
+/** The milestone's `⋯`: Archive, disabled with its count while slices are in flight, confirmed while planned slices remain. */
+export function MilestoneMenu({ milestone, onArchive, touch = false }: { readonly milestone: Milestone; readonly onArchive: (milestone: Milestone) => void; readonly touch?: boolean }) {
   const [confirming, setConfirming] = useState(false);
   const kinds = milestone.slices.map((slice) => statusOf(slice).kind);
   const inFlight = kinds.filter((kind) => !SETTLED.has(kind)).length;
   const planned = kinds.filter((kind) => kind === 'planned').length;
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button size="icon" variant="ghost" aria-label={`${name(milestone)} actions`} className="size-8 shrink-0 cursor-pointer"><MoreHorizontal /></Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="max-w-64">
-          <DropdownMenuItem disabled={inFlight > 0} onSelect={() => (planned > 0 ? setConfirming(true) : onArchive(milestone))} className="flex-col items-start gap-0.5">
-            <span className="flex items-center gap-2"><ArchiveIcon /> Archive milestone</span>
-            {inFlight > 0 && <span className="text-xs text-muted-foreground">{inFlight} {inFlight === 1 ? 'slice is' : 'slices are'} in flight; finish or stop {inFlight === 1 ? 'it' : 'them'} first</span>}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <ActionMenu
+        label={`${name(milestone)} actions`}
+        variant={touch ? 'ghost' : 'outline'}
+        size={touch ? 'touch' : 'md'}
+        items={[{
+          id: 'archive',
+          label: 'Archive milestone',
+          icon: 'archive',
+          disabled: inFlight > 0,
+          trailing: inFlight > 0 ? <span className="text-xs text-muted-foreground">{inFlight} in flight</span> : null,
+          onSelect: () => (planned > 0 ? setConfirming(true) : onArchive(milestone)),
+        }]}
+      />
       <Modal size="dialog" open={confirming} onOpenChange={setConfirming} title={`Archive ${name(milestone)}?`} description="Confirm archiving a milestone with planned slices.">
         <div className="flex flex-col gap-4 p-4 text-sm">
           <p>{planned} planned {planned === 1 ? 'slice has' : 'slices have'} not been built. Archiving takes the milestone off the Roadmap and Board until you unarchive it.</p>
           <div className="flex justify-end gap-2">
-            <Button variant="outline" className="cursor-pointer" onClick={() => setConfirming(false)}>Cancel</Button>
-            <Button className="cursor-pointer" onClick={() => (setConfirming(false), onArchive(milestone))}>Archive</Button>
+            <Button onClick={() => setConfirming(false)}>Cancel</Button>
+            <Button variant="primary" onClick={() => (setConfirming(false), onArchive(milestone))}>Archive</Button>
           </div>
         </div>
       </Modal>
@@ -176,7 +176,7 @@ export function ArchiveToast({ changes }: { readonly changes: MilestoneArchive }
     <Toast
       tone={archived === null ? 'error' : 'neutral'}
       onDismiss={dismiss}
-      action={archived !== null && <Button size="sm" variant="outline" disabled={busy} className="cursor-pointer" onClick={() => unarchive(archived)}>Undo</Button>}
+      action={archived !== null && <Button size="sm" disabled={busy} onClick={() => unarchive(archived)}>Undo</Button>}
     >
       {archived === null ? error : `Archived ${name(archived)}`}
     </Toast>
@@ -184,33 +184,33 @@ export function ArchiveToast({ changes }: { readonly changes: MilestoneArchive }
 }
 
 /** The archived milestones, newest archived first, each with its progress, when it was archived and Unarchive. */
-export function ArchivedMilestones({ archived, busy, onUnarchive }: { readonly archived: ArchivedPlan; readonly busy: boolean; readonly onUnarchive: (milestone: Milestone) => void }) {
+export function ArchivedMilestones({ archived, busy, onUnarchive, layout }: { readonly archived: ArchivedPlan; readonly busy: boolean; readonly onUnarchive: (milestone: Milestone) => void; readonly layout: 'inline' | 'stacked' }) {
   const { plan, error } = archived;
   return (
-    <div className="flex flex-col gap-2">
+    <>
       {/* A failed re-read keeps the last list, so the error shows above it too. */}
-      {error !== null && <p role="alert" className="text-[13px] text-destructive">{error}</p>}
-      {plan === null ? (error === null && <p className="text-[13px] text-muted-foreground">Loading archived milestones…</p>)
-        : plan.milestones.length === 0 ? <p className="text-[13px] text-muted-foreground">No archived milestones.</p>
+      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+      {plan === null ? (error === null && <EmptyState size="inline" description="Loading archived milestones…" />)
+        : plan.milestones.length === 0 ? <EmptyState size="panel" icon="archive" title="No archived milestones" description="A milestone you archive from the Roadmap waits here until you unarchive it." />
         : (
-          <ul aria-label="Archived milestones" className="flex flex-col gap-2">
-            {plan.milestones.map((milestone) => (
-              <li key={milestone.milestoneId} className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-3">
-                <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <span className="flex min-w-0 items-center gap-2">
-                    {milestone.code !== null && <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{milestone.code}</span>}
-                    <span className="min-w-0 truncate text-[13.5px] font-semibold">{milestone.title}</span>
-                  </span>
-                  <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <MilestoneProgress milestone={milestone} />
-                    {milestone.archivedAt !== undefined && <span className="text-xs text-muted-foreground">Archived {ago(milestone.archivedAt)}</span>}
-                  </span>
-                </span>
-                <Button size="sm" variant="outline" disabled={busy} className="cursor-pointer" onClick={() => onUnarchive(milestone)}>Unarchive</Button>
-              </li>
-            ))}
-          </ul>
+          <div aria-label="Archived milestones" role="list">
+            <Panel>
+              {plan.milestones.map((milestone) => (
+                <div key={milestone.milestoneId} role="listitem">
+                  <StatusRow
+                    layout={layout}
+                    tone="archived"
+                    code={milestone.code}
+                    title={milestone.title}
+                    meta={<MilestoneProgress milestone={milestone} />}
+                    cue={milestone.archivedAt === undefined ? null : `Archived ${ago(milestone.archivedAt)}`}
+                    actions={<Button size={layout === 'stacked' ? 'touch' : 'sm'} disabled={busy} onClick={() => onUnarchive(milestone)}>Unarchive</Button>}
+                  />
+                </div>
+              ))}
+            </Panel>
+          </div>
         )}
-    </div>
+    </>
   );
 }

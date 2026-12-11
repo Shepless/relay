@@ -3,6 +3,7 @@ import type { HoldCode, MilestoneId, RpcOutput, SliceId } from '@relay-v3/contra
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
+import { HIGHLIGHT } from '../components/MilestoneParts';
 import { workHref } from '../layouts/nav';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
@@ -99,9 +100,16 @@ const button = (text: string, within: ParentNode = document) => {
   return found;
 };
 const click = (element: HTMLElement) => act(() => element.click());
+/** A Radix tab selects on mouse down, not on click. */
+const tab = (label: string) => act(() => void Array.from(document.querySelectorAll('[role="tab"]')).find((each) => each.textContent === label)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
+const selectedTab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+/** A segment of a SegmentedControl, by its label (a count may follow it). */
+const seg = (label: string, within: ParentNode = document) => Array.from(within.querySelectorAll<HTMLElement>('[role="radio"]')).find((each) => each.textContent?.startsWith(label)) as HTMLElement;
 const lane = (label: string) => document.querySelector(`section[aria-label="${label}"]`);
 const card = (sliceId: SliceId) => document.querySelector<HTMLElement>(`[data-slice="${sliceId}"]`) as HTMLElement;
-/** A card's line under its title: work type, place, its status only where the lane does not say it, and its cue. */
+/** The pressable row or card inside a slice's wrapper. */
+const pressable = (sliceId: SliceId) => card(sliceId).querySelector<HTMLElement>('[role="button"]') as HTMLElement;
+/** A Board card's line under its title: work type, place, its status only where the lane does not say it, and its cue. */
 const footOf = (sliceId: SliceId) => card(sliceId).querySelector(':scope > span:last-child')?.textContent ?? '';
 const titlesIn = (label: string) => Array.from(lane(label)?.querySelectorAll('[data-slice] > span:first-child') ?? []).map((each) => each.textContent);
 const dialog = () => document.querySelector('[role="dialog"]');
@@ -117,22 +125,24 @@ const archiveItem = (milestone: string) => {
   press(byLabel(`${milestone} actions`), 'Enter');
   return Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((each) => each.textContent?.includes('Archive milestone')) as HTMLElement;
 };
+const railItem = (text: string) => Array.from(document.querySelectorAll<HTMLElement>('aside [role="button"]')).find((each) => each.textContent?.includes(text)) as HTMLElement;
 const rowTitles = () => Array.from(document.querySelectorAll('[data-slice]')).map((each) => each.getAttribute('data-slice'));
 const DETAIL = { hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
+const PHONE = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
 
-test('Roadmap is the first and default tab, and main tests show as a quiet dot, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
+test('Roadmap is the first and default tab, and main tests show as `main passing`, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
   const screen = await render();
-  const tabs = document.querySelector('[role="radiogroup"][aria-label="Work view"]') as HTMLElement;
-  expect(Array.from(tabs.children).map((each) => [each.textContent, each.getAttribute('aria-checked')])).toEqual([['Roadmap', 'true'], ['Board', 'false']]);
-  expect(document.querySelector('nav[aria-label="Milestones"]')).not.toBeNull();
+  expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => [each.textContent, each.getAttribute('aria-selected')])).toEqual([['Roadmap', 'true'], ['Board', 'false']]);
+  expect(document.querySelector('h1')?.textContent).toBe('Work');
+  expect(document.querySelector('aside')?.textContent).toContain('Milestones');
   expect(document.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe('Main passing · checked 2h ago');
+  expect(document.querySelector('[role="status"]')?.textContent).toBe('main passing');
 
   await screen.show('baseline', { standing: 'failing', checkedAt: Date.now() - 2 * HOUR });
   expect(document.querySelector('[role="status"]')).toBeNull();
   await click(button('Tests failing on main'));
   expect(document.body.textContent).toContain('failed when checked 2h ago');
   // Run again runs the check on main, held while it runs, and says inline why it could not
-  expect(button('Run again').className).toContain('cursor-pointer');
   await click(button('Run again'));
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'run' }]);
   expect(button('Running…').disabled).toBe(true);
@@ -147,33 +157,32 @@ test('Roadmap is the first and default tab, and main tests show as a quiet dot, 
 });
 
 test('the tab lives in the URL: Board pushes ?tab=board, a reload and Back or Forward land on the same view, and Roadmap returns to the clean link', async () => {
-  const selected = () => document.querySelector('[role="radiogroup"][aria-label="Work view"] [aria-checked="true"]')?.textContent;
   await render();
   const entries = window.history.length;
-  await click(button('Board'));
+  await tab('Board');
   expect(window.location.hash).toBe('#/p/p1/work?tab=board');
   expect(window.history.length).toBe(entries + 1);
-  expect(selected()).toBe('Board');
+  expect(selectedTab()).toBe('Board');
 
   go('#/p/p1/work'); // Back
-  expect(selected()).toBe('Roadmap');
+  expect(selectedTab()).toBe('Roadmap');
   go('#/p/p1/work?tab=board'); // Forward
-  expect(selected()).toBe('Board');
+  expect(selectedTab()).toBe('Board');
 
-  await click(button('Roadmap'));
+  await tab('Roadmap');
   expect(window.location.hash).toBe('#/p/p1/work');
-  expect(selected()).toBe('Roadmap');
+  expect(selectedTab()).toBe('Roadmap');
 
   // a reload mounts on the linked tab
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
   await render('#/p/p1/work?tab=board');
-  expect(selected()).toBe('Board');
+  expect(selectedTab()).toBe('Board');
 });
 
-test('the Board lanes slices by status from Needs you through In progress to Done, Held only while something is, each card saying what its lane does not', async () => {
+test('the Board lanes slices by status from Needs you through In progress to Done, Held only while something is, each card saying what its lane does not, and Build ready is the page action', async () => {
   const screen = await render();
-  await click(button('Board'));
+  await tab('Board');
   expect(Array.from(document.querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'In progress', 'Held', 'Queued', 'Planned', 'Done']);
   expect(titlesIn('Needs you')).toEqual(['Gate card', 'Pick a path']);
   expect(titlesIn('Planned')).toEqual(['Screen', 'Docs', 'Migrate']);
@@ -182,14 +191,15 @@ test('the Board lanes slices by status from Needs you through In progress to Don
   expect(titlesIn('In progress')).toEqual(['Engine', 'Flaky']);
   expect(titlesIn('Held')).toEqual(['Halted', 'Out of quota']);
   expect(titlesIn('Done')).toEqual(['Contract']);
-  // a hold names itself, not the step it stopped on; Retrying is said in the In progress lane; Ready matches what Build ready queues
+  // a hold names itself, not the step it stopped on; Retrying says its step; Ready matches what Build ready queues
   expect([GATE, DECIDE, STOPPED, QUOTA, RETRY, RUNNING, READY, BLOCKED, QUEUED, MERGED].map(footOf)).toEqual([
-    'FeatureM6 · 06At gate', 'FeatureM6 · 07Needs decision', 'FeatureM6 · 08Stoppedat review', 'FeatureM6 · 09Waiting for quota', 'FeatureM6 · 10Retryingtest',
+    'FeatureM6 · 06At gate', 'FeatureM6 · 07Needs decision', 'FeatureM6 · 08Stoppedat review', 'FeatureM6 · 09Waiting for quota', 'FeatureM6 · 10Retrying · test',
     'FeatureM6 · 04build', 'FeatureM6 · 02Ready', 'DocsM6 · 03Waits on 04', 'Bug fixM6 · 05#1 in queue', 'FeatureM6 · 012h ago',
   ]);
-  expect(card(QUEUED).textContent).toContain('Bug fix');
-  expect(card(QUEUED).textContent).toContain('M6 · 05');
   expect(card(QUEUED).className).toContain('cursor-pointer');
+  // the lanes are 280 wide and snap; the page header carries the one primary
+  expect(lane('Planned')?.className).toContain('w-rail-list');
+  expect(document.querySelector('[data-slot="page-header"]')?.contains(button('Build ready · 1'))).toBe(true);
 
   await click(button('Build ready · 1'));
   expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready' }]);
@@ -216,27 +226,29 @@ test('the Board lanes slices by status from Needs you through In progress to Don
   expect(lane('Queued')?.textContent).toContain('Nothing queued');
 });
 
-test('the Roadmap rail picks a milestone whose two-line rows carry both badges, act in place and open slices', async () => {
+test('the Roadmap rail picks a milestone whose slices are rows with their badge, act in place and open slices', async () => {
   const screen = await render();
-  const nav = document.querySelector('nav[aria-label="Milestones"]') as HTMLElement;
-  expect(nav.querySelector('[aria-current="true"]')?.textContent).toContain('1/10 merged');
+  expect(railItem('Work screen').getAttribute('aria-current')).toBe('true');
+  expect(railItem('Work screen').textContent).toContain('1/10 merged');
+  expect(railItem('Cutover').textContent).toContain('Scoped');
   expect(document.querySelector('section h2')?.textContent).toBe('Work screen');
   // plain `#/p/p1/work` highlights nothing and offers nothing to clear
   expect(document.querySelector('[data-highlighted]')).toBeNull();
   expect(document.body.textContent).not.toContain('Clear highlight');
 
-  // first line: badges for work type and state; second: what it waits on, else its outcome, and its counts
-  expect(card(READY).textContent).toContain('FeaturePlanned');
-  expect(card(READY).textContent).toContain('The screen shows the plan.');
+  // a row: its type, what it waits on, ready or step, its counts, and its one badge
+  expect(card(READY).textContent).toContain('Feature');
   expect(card(READY).textContent).toContain('1/3 tasks');
+  expect(card(READY).textContent).toContain('ReadyPlanned');
   expect(card(RUNNING).textContent).toContain('2/4 checks · 3/3 tasks');
-  expect(card(DECIDE).textContent).toContain('FeatureNeeds decision');
-  expect(card(STOPPED).textContent).toContain('FeatureStoppedRetryat review');
+  expect(card(RUNNING).textContent).toContain('Running · build');
+  expect(card(DECIDE).textContent).toContain('Needs decision');
+  expect(card(STOPPED).textContent).toContain('at reviewStopped');
+  expect(card(BLOCKED).textContent).toContain('Waits on 04');
   // a held slice is retried in place, never stopped: nothing of it is running
   await click(button('Retry', card(QUOTA)));
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: QUOTA }]);
-  expect(card(READY).getAttribute('role')).toBe('button');
-  expect(card(READY).className).toContain('cursor-pointer');
+  expect(pressable(READY).className).toContain('cursor-pointer');
 
   // a hover action acts on the row's slice without opening it
   await click(button('Build', card(READY)));
@@ -245,25 +257,24 @@ test('the Roadmap rail picks a milestone whose two-line rows carry both badges, 
   expect(screen.calls('pipeline.stop')).toEqual([{ target: 'slice', sliceId: RUNNING }]);
   expect(dialog()).toBeNull();
 
-  // a Waits-on pill opens the slice it names
-  expect(card(BLOCKED).textContent).toContain('Waits on04');
-  await click(button('04', card(BLOCKED)));
-  await screen.show('slice', { ...DETAIL, sliceId: RUNNING, state: 'active' });
-  expect(dialog()?.querySelector('header span.tabular-nums')?.textContent).toBe('M6 › 04');
+  // a row opens its slice
+  await click(pressable(BLOCKED));
+  await screen.show('slice', { ...DETAIL, sliceId: BLOCKED, state: 'planned' });
+  expect(dialog()?.querySelector('header span.tabular-nums')?.textContent).toBe('M6 › 03');
   await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement); // the inspector's Close is an icon button
 
   // a milestone's Build ready queues every planned slice in it, a later wave too (Docs waits on Engine)
   await click(button('Build ready · 2'));
   expect(screen.calls('pipeline.build').at(-1)).toEqual({ target: 'ready', milestoneId: M1 });
-  await click(Array.from(nav.querySelectorAll('button')).find((each) => each.textContent?.includes('Cutover')) as HTMLButtonElement);
+  await click(railItem('Cutover'));
   expect(document.querySelector('section h2')?.textContent).toBe('Cutover');
-  expect(card(LATER).textContent).toContain('Waits onM6 · 02'); // another milestone's slice is named with it
+  expect(card(LATER).textContent).toContain('Waits on M6 · 02'); // another milestone's slice is named with it
   expect(button('Build ready · 1')).not.toBeNull(); // queued behind the slice it waits on, as the engine does
 
-  await click(button('Graph'));
+  await click(seg('Graph'));
   expect(document.querySelector('[aria-label="Cutover dependency graph"]')).not.toBeNull();
-  await click(button('List'));
-  act(() => card(LATER).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await click(seg('List'));
+  act(() => pressable(LATER).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(dialog()).not.toBeNull();
 });
 
@@ -271,19 +282,16 @@ test('a Lead Chat link opens the Roadmap on its milestone, highlights exactly it
   const scrolled: Element[] = [];
   Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
   await render();
-  await click(button('Board'));
-  const HIGHLIGHT = 'border-primary/50 bg-primary/8 ring-1 ring-primary/30';
+  await tab('Board');
   const highlighted = () => Array.from(document.querySelectorAll('[data-highlighted]')).map((each) => each.getAttribute('data-slice') ?? each.textContent?.slice(0, 2));
-  const railItem = (code: string) => Array.from(document.querySelectorAll('nav[aria-label="Milestones"] button')).find((each) => each.textContent?.startsWith(code)) as HTMLElement;
+  const railLit = (text: string) => railItem(text).querySelector('[data-highlighted]') !== null;
 
   // two slices of M1 and M1 itself: only those, the other five slices and M2 stay plain
   go(workHref({ sliceIds: [READY, RUNNING], milestoneIds: [M1] }, 'p1'));
-  const tabs = document.querySelector('[role="radiogroup"][aria-label="Work view"]') as HTMLElement;
-  expect(tabs.querySelector('[aria-checked="true"]')?.textContent).toBe('Roadmap');
+  expect(selectedTab()).toBe('Roadmap');
   expect(document.querySelector('section h2')?.textContent).toBe('Work screen');
   expect(highlighted()).toEqual(['M6', READY, RUNNING]);
-  expect(railItem('M6').className).toContain(HIGHLIGHT);
-  expect(railItem('M7').className).not.toContain('ring-primary/30');
+  expect([railLit('Work screen'), railLit('Cutover')]).toEqual([true, false]);
   expect(card(READY).className).toContain(HIGHLIGHT);
   expect([MERGED, BLOCKED, QUEUED, GATE, DECIDE].map((each) => card(each).className.includes('ring-primary/30'))).toEqual([false, false, false, false, false]);
   expect(scrolled).toEqual([card(READY)]);
@@ -292,7 +300,7 @@ test('a Lead Chat link opens the Roadmap on its milestone, highlights exactly it
   go(workHref({ sliceIds: [LATER], milestoneIds: [M2] }, 'p1'));
   expect(document.querySelector('section h2')?.textContent).toBe('Cutover');
   expect(highlighted()).toEqual(['M7', LATER]);
-  expect(railItem('M6').className).not.toContain('ring-primary/30');
+  expect(railLit('Work screen')).toBe(false);
 
   const entries = window.history.length;
   await click(button('Clear highlight'));
@@ -308,10 +316,10 @@ test('a milestone archives from its menu: refused with the reason while work is 
   const screen = await render();
   const busy = archiveItem('M6 · Work screen');
   expect(busy.getAttribute('aria-disabled')).toBe('true');
-  expect(busy.textContent).toContain('7 slices are in flight; finish or stop them first');
+  expect(busy.textContent).toContain('7 in flight');
   press(busy, 'Escape');
 
-  await click(Array.from(document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Milestones"] button')).find((each) => each.textContent?.includes('Cutover')) as HTMLButtonElement);
+  await click(railItem('Cutover'));
   await click(archiveItem('M7 · Cutover'));
   expect(dialog()?.textContent).toContain('1 planned slice has not been built');
   expect(screen.calls('roadmap.archiveMilestone')).toEqual([]);
@@ -336,21 +344,18 @@ test('a milestone archives from its menu: refused with the reason while work is 
 
 test('the Archived scope reads archived milestones on demand, each with Unarchive, and reads them again after one comes back', async () => {
   const screen = await render();
-  expect(byLabel('2 milestones')).not.toBeNull();
+  expect(seg('Active').textContent).toBe('Active2');
   expect(screen.calls('roadmap.get')).toEqual([]);
-  await type(byLabel<HTMLInputElement>('Search slices'), 'eng');
-  expect(byLabel('Active filters')).not.toBeNull();
-  await click(button('Archived'));
+  await click(seg('Archived'));
   expect(screen.calls('roadmap.get')).toEqual([{ archived: 'only' }]);
   expect(document.querySelector('[aria-label="Search slices"]')).toBeNull();
-  expect(document.querySelector('[aria-label="Active filters"]')).toBeNull();
   expect(document.body.textContent).toContain('Loading archived milestones…');
   await screen.answer('roadmap.get', { milestones: [{ ...PLAN.milestones[1], archivedAt: Date.now() - 2 * HOUR }] });
   const list = byLabel('Archived milestones');
   expect(list.textContent).toContain('Cutover');
   expect(list.textContent).toContain('Archived 2h ago');
-  expect(byLabel('1 milestone')).not.toBeNull();
-  expect(document.querySelector('nav[aria-label="Milestones"]')).toBeNull();
+  expect(seg('Archived').textContent).toBe('Archived1');
+  expect(document.querySelector('aside')).toBeNull();
 
   await click(button('Unarchive', list));
   expect(button('Unarchive', list).disabled).toBe(true);
@@ -359,88 +364,102 @@ test('the Archived scope reads archived milestones on demand, each with Unarchiv
   await screen.answer('roadmap.archiveMilestone', { ok: true });
   expect(screen.calls('roadmap.get')).toHaveLength(2);
 
-  await click(button('Active'));
-  expect(document.querySelector('nav[aria-label="Milestones"]')).not.toBeNull();
+  await click(seg('Active'));
+  expect(document.querySelector('aside')).not.toBeNull();
 });
 
-test('search and status filters narrow the Roadmap rows and the Board, show as removable chips, and clear from an empty view', async () => {
+test('search and status filters narrow the Roadmap rows and the Board, count their slices in the toolbar, and clear from an empty view', async () => {
   await render();
+  expect(document.body.textContent).toContain('11 slices');
   await type(byLabel<HTMLInputElement>('Search slices'), 'eng');
   expect(rowTitles()).toEqual([RUNNING]);
-  expect(byLabel('Active filters').textContent).toContain('“eng”');
+  expect(document.body.textContent).toContain('1 slice');
 
   // a status group from the select: Engine is In progress, so Done leaves nothing
-  press(byLabel('Status'), 'Enter');
-  press(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === 'Done') as Element, 'Enter');
+  const choose = (name: string) => {
+    press(byLabel('Status'), 'Enter');
+    press(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === name) as Element, 'Enter');
+  };
+  choose('Done');
   expect(rowTitles()).toEqual([]);
   expect(document.body.textContent).toContain('No slices here match your filters.');
-  await click(byLabel('Remove Done'));
+  choose('All statuses');
   expect(rowTitles()).toEqual([RUNNING]);
 
-  await click(button('Board'));
+  await tab('Board');
   expect(titlesIn('In progress')).toEqual(['Engine']);
   expect(lane('Queued')?.textContent).toContain('Nothing queued that matches your filters');
   await click(button('Clear filters', lane('Queued') as HTMLElement));
   expect(titlesIn('Queued')).toEqual(['Tests']);
-  expect(document.querySelector('[aria-label="Active filters"]')).toBeNull();
+  expect(byLabel<HTMLInputElement>('Search slices').value).toBe('');
 });
 
-test('at 390px the header is the tabs and one Filter button, and the Roadmap is a sticky Milestone Switcher over spacious rows with done slices folded', async () => {
-  window.matchMedia = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+test('at 390px the Roadmap lists its milestones, a milestone drills into its own page with Build ready as the footer, and the header Filter icon opens a form sheet', async () => {
+  window.matchMedia = PHONE;
   try {
     const screen = await render();
     expect(document.querySelector('[role="status"]')).toBeNull(); // main tests are not in the phone header
     expect(document.querySelector('[aria-label="Search slices"]')).toBeNull();
-    expect(document.querySelector('nav[aria-label="Milestones"]')).toBeNull();
+    expect(document.querySelector('aside')).toBeNull();
+    expect(rowTitles()).toEqual([]);
+    expect(document.querySelector('h1')?.textContent).toBe('Work');
+    // one panel row per milestone: its state, progress and a dot per slice
+    const milestoneRow = (text: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.includes(text)) as HTMLElement;
+    expect(milestoneRow('Work screen').textContent).toContain('1/10 merged');
+    expect(milestoneRow('Cutover').textContent).toContain('Scoped');
 
-    // one row per slice not yet done, dot and type icon beside the title and one cue; the merged one behind Done · 1
-    expect(rowTitles()).toEqual([READY, BLOCKED, RUNNING, QUEUED, GATE, DECIDE, STOPPED, QUOTA, RETRY]);
-    expect(card(READY).querySelector('[role="img"][aria-label="Planned"]')).not.toBeNull();
-    expect(card(READY).querySelector('[data-slot="work-type-icon"]')?.getAttribute('aria-label')).toBe('Feature');
-    expect(card(READY).textContent).toBe('Screen02 · Ready');
-    const done = button('Done · 1');
-    expect(done.getAttribute('aria-expanded')).toBe('false');
-    await click(done);
-    expect(rowTitles()).toContain(MERGED);
-    await click(done);
-    expect(rowTitles()).not.toContain(MERGED);
+    await click(milestoneRow('Work screen'));
+    expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`);
+    expect(document.querySelector('h1')?.textContent).toBe('Work screen');
+    expect(rowTitles()).toEqual([MERGED, READY, BLOCKED, RUNNING, QUEUED, GATE, DECIDE, STOPPED, QUOTA, RETRY]);
+    // stacked rows open the slice and take no in-place action
+    expect(card(READY).textContent).toContain('1/3 tasks');
+    expect(card(READY).querySelector('button')).toBeNull();
+    await click(button('Build ready · 2'));
+    expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready', milestoneId: M1 }]);
 
-    // searching for a completed slice auto-expands Done · 1; switching to Archived hides slice filters and shows Done
+    // the filter icon holds search, status and work type; it applies live and Show closes it
     await click(byLabel('Filter'));
     await type(dialog()?.querySelector('input') as HTMLInputElement, 'contract');
     expect(byLabel('Filter, 1 active')).not.toBeNull();
-    expect(button('Show 1 slice', dialog() as HTMLElement)).not.toBeNull();
-    await click(button('Show 1 slice', dialog() as HTMLElement));
     expect(rowTitles()).toEqual([MERGED]);
+    await click(button('Show 1 slice', dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
 
+    // Archived hides the slice filters, and Clear returns to every slice
     await click(byLabel('Filter, 1 active'));
-    await click(button('Archived', dialog() as HTMLElement));
+    await click(seg('Archived', dialog() as HTMLElement));
     expect(dialog()?.querySelector('input')).toBeNull();
     expect(button('Done', dialog() as HTMLElement)).not.toBeNull();
-    await click(button('Reset', dialog() as HTMLElement));
-    expect(byLabel('Filter')).not.toBeNull();
+    await click(button('Clear', dialog() as HTMLElement));
     await click(button('Show 11 slices', dialog() as HTMLElement));
-    expect(rowTitles()).not.toContain(MERGED);
+    expect(byLabel('Filter')).not.toBeNull();
 
-    // a Lead Chat link highlighting a completed slice auto-expands Done · 1
+    // Back returns to the list
+    await click(byLabel('Back to Roadmap'));
+    expect(window.location.hash).toBe('#/p/p1/work');
+    expect(rowTitles()).toEqual([]);
+
+    // a Lead Chat link highlighting a completed slice opens its milestone page with that row lit
     go(workHref({ sliceIds: [MERGED], milestoneIds: [M1] }, 'p1'));
-    expect(rowTitles()).toContain(MERGED);
+    expect(card(MERGED).hasAttribute('data-highlighted')).toBe(true);
 
-    // the switcher names the milestone and picks another from a bottom sheet, live or archived
-    const switcher = byLabel('Switch milestone: M6 · Work screen');
-    expect(switcher.closest('.sticky')).not.toBeNull();
-    await click(switcher);
-    await click(button('M7Cutover0/1 merged', byLabel('Active milestones')));
-    expect(dialog()).toBeNull();
-    expect(byLabel('Switch milestone: M7 · Cutover')).not.toBeNull();
-    expect(rowTitles()).toEqual([LATER]);
-
-    // an empty roadmap renders its empty state inside the Milestones sheet too
     await screen.show('plan', { milestones: [] });
-    await click(byLabel('Switch milestone: No milestones yet'));
-    expect(dialog()?.textContent).toContain('The roadmap has no milestones yet.');
-    expect(dialog()?.querySelector('ul[aria-label="Active milestones"]')).toBeNull();
-    press(dialog() as Element, 'Escape');
+    expect(document.body.textContent).toContain('No milestones yet');
+  } finally {
+    delete (window as Partial<Window>).matchMedia;
+  }
+});
+
+test('at 390px the Board is lane pills, and Build ready is the sticky footer', async () => {
+  window.matchMedia = PHONE;
+  try {
+    const screen = await render('#/p/p1/work?tab=board');
+    expect(Array.from(document.querySelectorAll('[role="radio"]'), (each) => each.textContent)).toEqual(['Needs you2', 'In progress2', 'Held2', 'Queued1', 'Planned3', 'Done1']);
+    await click(button('Build ready · 1'));
+    expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready' }]);
+    await click(byLabel('Filter'));
+    expect(dialog()?.textContent).toContain('Filter slices');
   } finally {
     delete (window as Partial<Window>).matchMedia;
   }
@@ -462,16 +481,18 @@ const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)))
 
 test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone header shows its attached records as chips: open one, attach another with a note, detach', async (_where, phone) => {
   stubRecords();
-  if (phone) window.matchMedia = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+  if (phone) window.matchMedia = PHONE;
   try {
-    const screen = await render();
+    // a phone shows the milestone on its own page
+    const screen = await render(phone ? `#/p/p1/work?milestone=${M1}` : '#/p/p1/work');
     expect(document.querySelector('[data-attachment]')).toBeNull();
     await screen.show('plan', { milestones: [{ ...PLAN.milestones[0], attachments: [{ path: 'reports/architect.md', kind: 'report', note: '§2' }] }, PLAN.milestones[1]] });
     const chips = () => Array.from(document.querySelectorAll('[data-attachment]'), (each) => each.textContent);
     expect(chips()).toEqual(['Architect§2']);
-    // the chips sit with the milestone, above its slices
+    // the chips sit with the milestone: above its slices on a desktop, under them on a phone
     const chip = document.querySelector('[data-attachment]') as HTMLElement;
-    expect(chip.compareDocumentPosition(card(READY)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const [before, after] = phone ? [card(READY), chip] : [chip, card(READY)];
+    expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     await act(async () => button('Architect§2').click()); // the viewer reads the file as it opens
     await settle();

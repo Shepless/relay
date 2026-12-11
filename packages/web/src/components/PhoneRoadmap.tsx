@@ -1,27 +1,30 @@
-import { isDone, type MilestoneId, type SliceId } from '@relay-v3/contract';
-import { ChevronDown, ChevronsUpDown } from 'lucide-react';
-import { useState } from 'react';
-import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
-import { cn } from '../ui/cn';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet';
-import { SliceStatusDot } from '../ui/status-dot';
-import { WorkTypeIcon } from '../ui/work-type-badge';
-import { ArchivedMilestones, HIGHLIGHT, MilestoneAttachments, MilestoneMenu, MilestoneProgress, type ArchivedPlan } from './MilestoneParts';
-import { cueOf, type Entry, type Milestone, type PlanIndex } from './WorkBoard';
-import { SCOPES, cleared, matches, narrows, type WorkFilter } from './WorkFilters';
+import type { MilestoneId, SliceId } from '@relay-v3/contract';
+import type { ReactNode } from 'react';
+import { ArchivedMilestones, MilestoneAttachments, MilestoneMenu, MilestoneProgress, type ArchivedPlan } from './MilestoneParts';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
+import { Column, Row, Text } from './relay/Layout';
+import { DrillPage, MobileBody } from './relay/Mobile';
+import { EmptyState, Panel, PanelRow } from './relay/Panel';
+import { MILESTONE_STATUS_TONE, StatusBadge } from './relay/Status';
+import { SliceRow } from './SliceRow';
+import { BuildReady, plannedIn } from './BuildReady';
+import { cleared, matches, type WorkFilter } from './WorkFilters';
+import type { Milestone, PlanIndex } from './WorkBoard';
 
 /**
- * The phone Roadmap: a sticky Milestone Switcher naming the milestone shown (a bottom sheet picks another, live or
- * archived), then its slices one per spacious row, the done ones folded behind `Done · N`.
+ * The phone Roadmap: one panel listing the milestones (or the archived ones), each opening as a `DrillPage` of its
+ * slices as stacked `StatusRow`s under a back bar, with `Build ready` as the sticky footer.
  */
 
 interface PhoneRoadmapProps {
   readonly projectId: string;
   readonly milestones: readonly Milestone[];
-  /** The milestone shown; none while the live roadmap has none. */
+  /** The milestone drilled into; none shows the list. */
   readonly milestone: Milestone | undefined;
-  readonly onChoose: (milestoneId: MilestoneId) => void;
+  readonly onDrill: (milestoneId: MilestoneId) => void;
+  /** The list's route: Back from a milestone goes there. */
+  readonly backTo: string;
   readonly index: PlanIndex;
   readonly filter: WorkFilter;
   readonly onFilter: (filter: WorkFilter) => void;
@@ -30,143 +33,69 @@ interface PhoneRoadmapProps {
   readonly onArchive: (milestone: Milestone) => void;
   readonly onUnarchive: (milestone: Milestone) => void;
   readonly onOpen: (sliceId: SliceId) => void;
+  /** The slice rows a link highlights, exactly these. */
   readonly highlighted: ReadonlySet<SliceId>;
+  /** The Filter button for the milestone page's own top bar. */
+  readonly filterButton: ReactNode;
 }
 
-export function PhoneRoadmap({ projectId, milestones, milestone, onChoose, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, onOpen, highlighted }: PhoneRoadmapProps) {
-  const [picking, setPicking] = useState(false);
-  const showingArchived = filter.scope === 'archived';
-  // The live milestone the header acts on; none while the archive is shown.
-  const shown = showingArchived ? undefined : milestone;
-  const label = showingArchived ? 'Archived milestones' : milestone === undefined ? 'No milestones yet' : milestone.code === null ? milestone.title : `${milestone.code} · ${milestone.title}`;
+export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, onOpen, highlighted, filterButton }: PhoneRoadmapProps) {
+  if (milestone !== undefined) return <MilestonePage projectId={projectId} milestone={milestone} backTo={backTo} index={index} filter={filter} onFilter={onFilter} onArchive={onArchive} onOpen={onOpen} highlighted={highlighted} filterButton={filterButton} />;
   return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div className="sticky top-0 z-10 -mx-3 flex items-center gap-2 border-b border-border bg-background/95 px-3 py-2 backdrop-blur">
-        <Sheet open={picking} onOpenChange={setPicking}>
-          <SheetTrigger asChild>
-            <Button variant="outline" aria-label={`Switch milestone: ${label}`} className="h-auto min-h-11 min-w-0 flex-1 cursor-pointer justify-between gap-2 py-1.5 text-left">
-              <span className="flex min-w-0 flex-col gap-1">
-                <span className="truncate text-sm font-semibold">{label}</span>
-                {shown !== undefined && <MilestoneProgress milestone={shown} />}
-              </span>
-              <ChevronsUpDown className="text-muted-foreground" />
-            </Button>
-          </SheetTrigger>
-          <SheetContent side="bottom" className="gap-3">
-            <SheetHeader className="pb-0">
-              <SheetTitle>Milestones</SheetTitle>
-              <SheetDescription className="sr-only">Pick the milestone the Roadmap shows.</SheetDescription>
-            </SheetHeader>
-            <div className="flex flex-col gap-3 px-4">
-              <ButtonGroup label="Milestones shown" options={SCOPES} value={filter.scope} onChange={(scope) => onFilter({ ...filter, scope })} fill />
-              {showingArchived ? <p className="text-[13px] text-muted-foreground">Archived milestones are listed on the Roadmap.</p>
-                : milestones.length === 0 ? <p className="text-[13px] text-muted-foreground">The roadmap has no milestones yet.</p>
-                : (
-                <ul aria-label="Active milestones" className="flex flex-col gap-2">
-                  {milestones.map((each) => (
-                    <li key={each.milestoneId}>
-                      <button
-                        type="button"
-                        aria-current={each.milestoneId === milestone?.milestoneId ? 'true' : undefined}
-                        onClick={() => (onChoose(each.milestoneId), setPicking(false))}
-                        className={cn(
-                          'flex w-full cursor-pointer flex-col gap-1.5 rounded-xl border border-border bg-card px-3.5 py-3 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring/60',
-                          each.milestoneId === milestone?.milestoneId && 'border-primary/35 bg-primary/6',
-                        )}
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          {each.code !== null && <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{each.code}</span>}
-                          <span className="min-w-0 truncate text-sm font-medium">{each.title}</span>
-                        </span>
-                        <MilestoneProgress milestone={each} />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </SheetContent>
-        </Sheet>
-        {shown !== undefined && <MilestoneMenu milestone={shown} onArchive={onArchive} />}
-      </div>
-      {shown !== undefined && <MilestoneAttachments key={`attachments-${shown.milestoneId}`} projectId={projectId} milestone={shown} />}
-      {showingArchived ? <ArchivedMilestones archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} />
-        : milestone === undefined ? <p className="text-[13px] text-muted-foreground">The roadmap has no milestones yet.</p>
-          : <PhoneRows key={milestone.milestoneId} milestone={milestone} index={index} filter={filter} onFilter={onFilter} onOpen={onOpen} highlighted={highlighted} />}
-    </div>
+    <MobileBody>
+      {filter.scope === 'archived' ? <ArchivedMilestones archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} layout="stacked" />
+        : milestones.length === 0 ? <EmptyState size="panel" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />
+        : (
+          <Panel>
+            {milestones.map((each) => {
+              const tone = MILESTONE_STATUS_TONE[each.status];
+              return (
+                <PanelRow key={each.milestoneId} touch top onClick={() => onDrill(each.milestoneId)}>
+                  <Column gap={1} className="flex-1 gap-1.5!">
+                    <Row gap={2}>
+                      {each.code !== null && <Text variant="caption" muted>{each.code}</Text>}
+                      <StatusBadge tone={tone.tone}>{tone.word}</StatusBadge>
+                    </Row>
+                    <Text variant="label" className="text-[15px]">{each.title}</Text>
+                    <MilestoneProgress milestone={each} dots />
+                  </Column>
+                  <Icon name="chevron-right" className="self-center text-muted-foreground" />
+                </PanelRow>
+              );
+            })}
+          </Panel>
+        )}
+    </MobileBody>
   );
 }
 
-type RowsProps = Pick<PhoneRoadmapProps, 'index' | 'filter' | 'onFilter' | 'onOpen' | 'highlighted'> & { readonly milestone: Milestone };
+type PageProps = Pick<PhoneRoadmapProps, 'projectId' | 'backTo' | 'index' | 'filter' | 'onFilter' | 'onArchive' | 'onOpen' | 'highlighted' | 'filterButton'> & { readonly milestone: Milestone };
 
-/** The matching slices not yet done, then `Done · N` folding the merged and released ones. */
-function PhoneRows({ milestone, index, filter, onFilter, onOpen, highlighted }: RowsProps) {
+/** A milestone opened from the list: its progress, its slices that match the filters, its records; Back returns to the list. */
+function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, onArchive, onOpen, highlighted, filterButton }: PageProps) {
+  const status = MILESTONE_STATUS_TONE[milestone.status];
   const entries = milestone.slices.flatMap((slice) => {
     const entry = index.entries.get(slice.sliceId);
     return entry !== undefined && matches(entry, filter) ? [entry] : [];
   });
-  const done = entries.filter((entry) => isDone(entry.status));
-  const open = entries.filter((entry) => !isDone(entry.status));
-  const autoExpand = done.length > 0 && (
-    filter.status === 'done'
-    || (open.length === 0 && narrows(filter))
-    || done.some((entry) => highlighted.has(entry.slice.sliceId))
-  );
-  const [showDone, setShowDone] = useState(autoExpand);
-  const [wasAuto, setWasAuto] = useState(autoExpand);
-  if (autoExpand !== wasAuto) {
-    setWasAuto(autoExpand);
-    setShowDone(autoExpand);
-  }
-  if (entries.length === 0) {
-    if (milestone.slices.length === 0) return <p className="text-[13px] text-muted-foreground">This milestone has no slices yet.</p>;
-    return (
-      <div className="flex flex-col items-start gap-2 text-[13px] text-muted-foreground">
-        <p>No slices here match your filters.</p>
-        <Button size="sm" variant="outline" className="cursor-pointer" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>
-      </div>
-    );
-  }
-  const row = (entry: Entry) => <li key={entry.slice.sliceId}><PhoneRow entry={entry} index={index} onOpen={onOpen} highlighted={highlighted.has(entry.slice.sliceId)} /></li>;
+  const ready = plannedIn(milestone, index);
   return (
-    <div className="flex flex-col gap-2.5">
-      {open.length > 0 && <ul className="flex flex-col gap-2.5">{open.map(row)}</ul>}
-      {done.length > 0 && (
-        <>
-          <Button variant="ghost" aria-expanded={showDone} onClick={() => setShowDone(!showDone)} className="h-9 cursor-pointer self-start px-2 text-muted-foreground">
-            Done · {done.length}
-            <ChevronDown className={cn('transition-transform motion-reduce:transition-none', showDone && 'rotate-180')} />
-          </Button>
-          {showDone && <ul aria-label="Done slices" className="flex flex-col gap-2.5">{done.map(row)}</ul>}
-        </>
-      )}
-    </div>
-  );
-}
-
-/** A spacious row: status dot and type icon, a two-line title, then one cue (else its status). */
-function PhoneRow({ entry, index, onOpen, highlighted }: { readonly entry: Entry; readonly index: PlanIndex; readonly onOpen: (sliceId: SliceId) => void; readonly highlighted: boolean }) {
-  const { slice, code, status } = entry;
-  const cue = cueOf(entry, index);
-  return (
-    <button
-      type="button"
-      data-slice={slice.sliceId}
-      data-highlighted={highlighted || undefined}
-      onClick={() => onOpen(slice.sliceId)}
-      className={cn(
-        'flex w-full cursor-pointer items-start gap-3 rounded-xl border border-border bg-card p-3.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring/60',
-        highlighted && HIGHLIGHT,
-      )}
+    <DrillPage
+      title={milestone.title}
+      backLabel="Roadmap"
+      backTo={backTo}
+      meta={<StatusBadge tone={status.tone}>{status.word}</StatusBadge>}
+      actions={<>{filterButton}<MilestoneMenu milestone={milestone} onArchive={onArchive} touch /></>}
+      footer={ready === 0 ? null : <BuildReady key={milestone.milestoneId} projectId={projectId} count={ready} milestoneId={milestone.milestoneId} touch />}
     >
-      <span className="flex shrink-0 items-center gap-2 pt-0.5">
-        <SliceStatusDot kind={status.kind} label={status.label} />
-        <WorkTypeIcon slug={slice.workflowSlug} />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="line-clamp-2 text-sm font-medium break-words">{slice.title}</span>
-        <span className="truncate font-mono text-[11px] text-muted-foreground">{code} · {cue === null ? status.label : cue.text}</span>
-      </span>
-    </button>
+      <Row gap={2}>
+        {milestone.code !== null && <Text variant="caption" muted>{milestone.code}</Text>}
+        <MilestoneProgress milestone={milestone} />
+      </Row>
+      {milestone.slices.length === 0 ? <EmptyState size="panel" icon="square-kanban" title="No slices yet" description="Slices appear here once the Lead has planned this milestone." />
+        : entries.length === 0 ? <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />
+        : <Panel>{entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}</Panel>}
+      <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
+    </DrillPage>
   );
 }

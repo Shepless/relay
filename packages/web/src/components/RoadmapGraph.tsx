@@ -3,10 +3,9 @@ import { Handle, Position, ReactFlow, type Edge, type Node, type NodeHandle, typ
 import '@xyflow/react/dist/base.css';
 import { createContext, useContext, useMemo, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react';
 import { cn } from '../ui/cn';
-import { statusOf } from './WorkBoard';
-import { SliceStatusBadge } from '../ui/status-badge';
-import { SliceStatusDot } from '../ui/status-dot';
-import { WorkTypeBadge } from '../ui/work-type-badge';
+import { SliceStatusBadge, SliceStatusIcon } from './relay/Status';
+import { EmptyState } from './relay/Panel';
+import { SliceWorkType, statusOf } from './WorkBoard';
 
 /**
  * A milestone's slices as a read-only dependency graph on `@xyflow/react`: laid out by dependency depth (left→right,
@@ -22,7 +21,7 @@ interface RoadmapGraphProps {
   readonly onOpen: (sliceId: SliceId) => void;
 }
 
-const NODE_W = 176;
+const NODE_W = 208;
 const NODE_H = 46;
 const GAP_ACROSS = 56;
 const GAP_ALONG = 14;
@@ -117,18 +116,18 @@ function SliceGraphNode({ data }: NodeProps<SliceNode>) {
       onKeyDown={onKey}
       className={cn(
         'flex size-full cursor-pointer items-center gap-2 overflow-hidden rounded-lg border border-border bg-card px-2.5 text-left outline-none hover:border-muted-foreground focus-visible:border-primary',
-        owner && 'border-primary/60',
+        owner && 'border-warning/60',
       )}
     >
       <Handle type="target" id="in" position={vertical ? Position.Top : Position.Left} isConnectable={false} className="size-px border-0 opacity-0" style={HANDLE} />
-      <SliceStatusDot kind={status.kind} />
+      <SliceStatusIcon status={status} size={14} animate={false} />
       <span className="flex min-w-0 flex-col">
-        <span className="truncate text-[13px] font-medium text-foreground">{slice.title}</span>
+        <span className="label truncate">{slice.title}</span>
         <span className="flex min-w-0 items-center gap-1.5">
-          <WorkTypeBadge slug={slice.workflowSlug} size="xs" className="px-1" />
+          <SliceWorkType slug={slice.workflowSlug} />
           {isInFlight(status) && slice.currentStep !== null
-            ? <span className="truncate font-mono text-[11px] text-muted-foreground">{slice.currentStep}</span>
-            : <SliceStatusBadge status={status} className="block min-w-0 shrink truncate px-1 py-0 text-[10px]" />}
+            ? <span className="caption truncate text-muted-foreground">{slice.currentStep}</span>
+            : <SliceStatusBadge status={status} icon={false} />}
         </span>
       </span>
       <Handle type="source" id="out" position={vertical ? Position.Bottom : Position.Right} isConnectable={false} className="size-px border-0 opacity-0" style={HANDLE} />
@@ -152,10 +151,10 @@ const isPhone = (): boolean => typeof window.matchMedia === 'function' && window
 export function RoadmapGraph({ milestone, onOpen }: RoadmapGraphProps) {
   const vertical = useSyncExternalStore(subscribePhone, isPhone, () => false);
   const graph = useMemo(() => layout(milestone, vertical), [milestone, vertical]);
-  if (milestone.slices.length === 0) return <p className="text-[13px] text-muted-foreground">This milestone has no slices yet.</p>;
+  if (milestone.slices.length === 0) return <EmptyState size="panel" icon="square-kanban" description="This milestone has no slices yet." />;
   return (
     <OpenContext.Provider value={onOpen}>
-      <div className="h-[420px] w-full overflow-hidden rounded-[var(--radius)] border border-border" aria-label={`${milestone.title} dependency graph`} role="group">
+      <div className="h-[420px] w-full overflow-hidden rounded-lg border border-border" aria-label={`${milestone.title} dependency graph`} role="group">
         <ReactFlow<SliceNode, Edge>
           key={`${milestone.milestoneId}:${vertical ? 'v' : 'h'}`} // fitView fits on mount only: refit for a new milestone or orientation
           nodes={graph.nodes}

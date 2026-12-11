@@ -1,28 +1,25 @@
-import type { SliceStatus } from '@relay-v3/contract';
-import { SearchIcon, SlidersHorizontal, XIcon } from 'lucide-react';
-import { useState } from 'react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
-import { Input } from '../ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet';
-import { workTypeOf } from '../ui/work-type-badge';
-import type { Entry, PlanIndex } from './WorkBoard';
+import type { ReactNode } from 'react';
+import { Button, IconButton } from './relay/Button';
+import { Input, Select } from './relay/Form';
+import { PickRow } from './relay/Mobile';
+import { SegmentedControl } from './relay/SegmentedControl';
+import { Toolbar } from './relay/Shell';
+import { StatusIcon } from './relay/Status';
+import { RailLabel, Sheet } from './relay/Templates';
+import { LANES, SliceWorkType, laneOf, type Entry, type LaneId, type PlanIndex } from './WorkBoard';
 
 /**
- * The Work screen's one filter state, shared by the desktop filter bar and the phone's Filter sheet: which milestones
+ * The Work screen's one filter state, shared by the desktop `Toolbar` and the phone's form `Sheet`: which milestones
  * (live or archived), a search, a status group and a work type. Statuses group as the Board's lanes do, from
  * `sliceStatusOf` kinds only.
  */
 
 type Scope = 'active' | 'archived';
-type StatusGroup = 'needs' | 'running' | 'held' | 'queued' | 'planned' | 'done';
 
 export interface WorkFilter {
   readonly scope: Scope;
   readonly query: string;
-  readonly status: StatusGroup | 'all';
+  readonly status: LaneId | 'all';
   /** A workflow slug, or every type. */
   readonly type: string;
 }
@@ -32,23 +29,10 @@ export const NO_FILTER: WorkFilter = { scope: 'active', query: '', status: 'all'
 /** The filter with every slice narrowing dropped, keeping which milestones are shown. */
 export const cleared = (filter: WorkFilter): WorkFilter => ({ ...NO_FILTER, scope: filter.scope });
 
-export const SCOPES = [{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }] as const;
-
-const STATUS_GROUPS: readonly { readonly value: StatusGroup; readonly label: string; readonly kinds: readonly SliceStatus['kind'][] }[] = [
-  { value: 'needs', label: 'Needs you', kinds: ['waiting_owner'] },
-  { value: 'running', label: 'In progress', kinds: ['building', 'retrying'] },
-  { value: 'held', label: 'Held', kinds: ['held', 'stopped'] },
-  { value: 'queued', label: 'Queued', kinds: ['queued'] },
-  { value: 'planned', label: 'Planned', kinds: ['planned'] },
-  { value: 'done', label: 'Done', kinds: ['merged', 'released'] },
-];
-const GROUP_OF = new Map(STATUS_GROUPS.flatMap((group) => group.kinds.map((kind) => [kind, group.value])));
-const statusLabel = (value: StatusGroup) => STATUS_GROUPS.find((group) => group.value === value)?.label ?? value;
-
 /** Whether the filter narrows the slices at all (the scope picks milestones, not slices). */
 export const narrows = ({ query, status, type }: WorkFilter): boolean => query.trim() !== '' || status !== 'all' || type !== 'all';
 
-/** How many shown filters differ from the default: the phone's Filter button count (the scope counts only where it is shown). */
+/** How many shown filters differ from the default: the phone Filter button's mark (the scope counts only where it is shown). */
 const activeCount = (filter: WorkFilter, withScope: boolean): number => {
   if (withScope && filter.scope === 'archived') return 1;
   return [filter.query.trim() !== '', filter.status !== 'all', filter.type !== 'all'].filter(Boolean).length;
@@ -57,7 +41,7 @@ const activeCount = (filter: WorkFilter, withScope: boolean): number => {
 /** Whether a slice shows under the filter: its title or place has the search, its status is in the group, its workflow is the type. */
 export function matches({ slice, place, status }: Entry, { query, status: group, type }: WorkFilter): boolean {
   const needle = query.trim().toLowerCase();
-  return (group === 'all' || GROUP_OF.get(status.kind) === group)
+  return (group === 'all' || laneOf(status.kind) === group)
     && (type === 'all' || slice.workflowSlug === type)
     && (needle === '' || slice.title.toLowerCase().includes(needle) || place.toLowerCase().includes(needle));
 }
@@ -68,128 +52,105 @@ export function narrowed(index: PlanIndex, filter: WorkFilter): PlanIndex {
   return { ...index, entries: new Map([...index.entries].filter(([, entry]) => matches(entry, filter))) };
 }
 
-/** The work types the plan uses, each once, by its word. */
-export const typesOf = (index: PlanIndex): readonly { readonly value: string; readonly label: string }[] =>
-  [...new Set([...index.entries.values()].map(({ slice }) => slice.workflowSlug))].map((slug) => ({ value: slug, label: workTypeOf({ slug }).word }));
+/** The workflow slugs the plan uses, each once. */
+export const typesOf = (index: PlanIndex): readonly string[] => [...new Set([...index.entries.values()].map(({ slice }) => slice.workflowSlug))];
 
 interface FilterProps {
   readonly filter: WorkFilter;
   readonly onChange: (filter: WorkFilter) => void;
-  readonly types: readonly { readonly value: string; readonly label: string }[];
+  readonly types: readonly string[];
   /** Only the Roadmap chooses between live and archived milestones. */
   readonly withScope: boolean;
 }
 
-function SearchInput({ filter, onChange }: Pick<FilterProps, 'filter' | 'onChange'>) {
+const ALL_STATUSES = [{ value: 'all', label: 'All statuses' }, ...LANES.map((lane) => ({ value: lane.id, label: lane.label }))];
+
+interface ToolbarProps extends FilterProps {
+  /** How many milestones each scope holds, once known. */
+  readonly counts: { readonly active: number | null; readonly archived: number | null };
+  /** The muted count at the right: "5 slices". */
+  readonly result: ReactNode;
+}
+
+/** Desktop: the scope (Roadmap only), search and two selects in one row; the archived scope has no slices to narrow. */
+export function WorkToolbar({ filter, onChange, types, withScope, counts, result }: ToolbarProps) {
+  const archived = withScope && filter.scope === 'archived';
+  const scopes = [
+    { value: 'active', label: 'Active', ...(counts.active === null ? {} : { count: counts.active }) },
+    { value: 'archived', label: 'Archived', ...(counts.archived === null ? {} : { count: counts.archived }) },
+  ];
   return (
-    <span className="relative flex min-w-0 items-center">
-      <SearchIcon aria-hidden className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground" />
-      <Input type="search" aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className="h-8 pl-8" />
+    <Toolbar result={result}>
+      {withScope && <SegmentedControl aria-label="Milestones shown" size="sm" items={scopes} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />}
+      {!archived && (
+        <>
+          <Input type="search" icon="search" size="sm" aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className="w-60" />
+          <Select size="sm" aria-label="Status" value={filter.status} options={ALL_STATUSES} onValueChange={(status) => onChange({ ...filter, status: status as WorkFilter['status'] })} />
+          <Select
+            size="sm"
+            aria-label="Work type"
+            value={filter.type}
+            options={[{ value: 'all', label: 'All types' }, ...types.map((slug) => ({ value: slug, label: <SliceWorkType slug={slug} /> }))]}
+            onValueChange={(type) => onChange({ ...filter, type })}
+          />
+        </>
+      )}
+    </Toolbar>
+  );
+}
+
+/** Phone: the top bar's Filter icon, marked while any filter differs from the default. */
+export function FilterButton({ filter, withScope, onClick }: Pick<FilterProps, 'filter' | 'withScope'> & { readonly onClick: () => void }) {
+  const count = activeCount(filter, withScope);
+  return (
+    <span className="relative">
+      <IconButton icon="sliders-horizontal" label={count === 0 ? 'Filter' : `Filter, ${count} active`} size="touch" onClick={onClick} />
+      {count > 0 && <span aria-hidden="true" className="absolute top-2.5 right-2.5 size-1.5 rounded-full bg-primary" />}
     </span>
   );
 }
 
-function StatusSelect({ filter, onChange, className }: Pick<FilterProps, 'filter' | 'onChange'> & { readonly className?: string }) {
-  return (
-    <Select value={filter.status} onValueChange={(value) => onChange({ ...filter, status: value as WorkFilter['status'] })}>
-      <SelectTrigger size="sm" aria-label="Status" className={className}><SelectValue /></SelectTrigger>
-      <SelectContent>
-        <SelectItem value="all">All statuses</SelectItem>
-        {STATUS_GROUPS.map((group) => <SelectItem key={group.value} value={group.value}>{group.label}</SelectItem>)}
-      </SelectContent>
-    </Select>
-  );
+interface FilterSheetProps extends FilterProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  /** What Show would reveal: the slices the filters leave. */
+  readonly shownCount: number;
 }
 
-function TypeSelect({ filter, onChange, types, className }: Pick<FilterProps, 'filter' | 'onChange' | 'types'> & { readonly className?: string }) {
-  return (
-    <Select value={filter.type} onValueChange={(value) => onChange({ ...filter, type: value })}>
-      <SelectTrigger size="sm" aria-label="Work type" className={className}><SelectValue /></SelectTrigger>
-      <SelectContent>
-        <SelectItem value="all">All types</SelectItem>
-        {types.map((type) => <SelectItem key={type.value} value={type.value}>{type.label}</SelectItem>)}
-      </SelectContent>
-    </Select>
-  );
-}
-
-/** Desktop: the scope (Roadmap only, with its milestone count), search and two selects, then each active filter as a removable chip. */
-export function FilterBar({ filter, onChange, types, withScope, scopeCount }: FilterProps & { readonly scopeCount: number | null }) {
-  const showingArchived = withScope && filter.scope === 'archived';
-  const chips: readonly { readonly key: string; readonly text: string; readonly clear: Partial<WorkFilter> }[] = showingArchived ? [] : [
-    ...(filter.query.trim() === '' ? [] : [{ key: 'query', text: `“${filter.query.trim()}”`, clear: { query: '' } }]),
-    ...(filter.status === 'all' ? [] : [{ key: 'status', text: statusLabel(filter.status), clear: { status: 'all' as const } }]),
-    ...(filter.type === 'all' ? [] : [{ key: 'type', text: workTypeOf({ slug: filter.type }).word, clear: { type: 'all' } }]),
-  ];
-  return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {withScope && (
-          <span className="flex items-center gap-1.5">
-            <ButtonGroup label="Milestones shown" options={SCOPES} value={filter.scope} onChange={(scope) => onChange({ ...filter, scope })} className="[&>button]:cursor-pointer" />
-            {scopeCount !== null && <span aria-label={`${scopeCount} ${scopeCount === 1 ? 'milestone' : 'milestones'}`} className="rounded-md bg-muted px-1.5 font-mono text-[11px] text-muted-foreground">{scopeCount}</span>}
-          </span>
-        )}
-        {!showingArchived && (
-          <>
-            <span className="w-56"><SearchInput filter={filter} onChange={onChange} /></span>
-            <StatusSelect filter={filter} onChange={onChange} className="cursor-pointer" />
-            <TypeSelect filter={filter} onChange={onChange} types={types} className="cursor-pointer" />
-          </>
-        )}
-      </div>
-      {chips.length > 0 && (
-        <ul aria-label="Active filters" className="flex flex-wrap items-center gap-1.5">
-          {chips.map((chip) => (
-            <li key={chip.key}>
-              <Badge variant="secondary" shape="pill" className="gap-1 pr-1">
-                {chip.text}
-                <Button size="icon" variant="ghost" aria-label={`Remove ${chip.text}`} onClick={() => onChange({ ...filter, ...chip.clear })} className="size-4 cursor-pointer rounded-full hover:bg-muted-foreground/20">
-                  <XIcon className="size-3" />
-                </Button>
-              </Badge>
-            </li>
-          ))}
-          <li><Button size="sm" variant="ghost" className="h-6 cursor-pointer px-2 text-xs text-muted-foreground" onClick={() => onChange(cleared(filter))}>Clear all</Button></li>
-        </ul>
-      )}
-    </div>
-  );
-}
-
-/** Phone: one Filter button with the count of non-default filters, opening the same filters in a bottom sheet that apply live. */
-export function FilterSheet({ filter, onChange, types, withScope, shownCount }: FilterProps & { readonly shownCount: number }) {
-  const [open, setOpen] = useState(false);
-  const showingArchived = withScope && filter.scope === 'archived';
+/** Phone: the same filters as a form sheet that applies live; Clear resets them, Show closes the sheet. */
+export function FilterSheet({ open, onOpenChange, filter, onChange, types, withScope, shownCount }: FilterSheetProps) {
+  const archived = withScope && filter.scope === 'archived';
   const count = activeCount(filter, withScope);
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger asChild>
-        <Button size="icon" variant="outline" aria-label={count === 0 ? 'Filter' : `Filter, ${count} active`} className="relative cursor-pointer">
-          <SlidersHorizontal />
-          {count > 0 && <Badge shape="pill" size="xs" className="absolute -top-1.5 -right-1.5 min-w-4 px-1">{count}</Badge>}
-        </Button>
-      </SheetTrigger>
-      <SheetContent side="bottom" className="gap-3">
-        <SheetHeader className="pb-0">
-          <SheetTitle>Filter</SheetTitle>
-          <SheetDescription className="sr-only">Narrow the slices shown.</SheetDescription>
-        </SheetHeader>
-        <div className="flex flex-col gap-3 px-4">
-          {withScope && <ButtonGroup label="Milestones shown" options={SCOPES} value={filter.scope} onChange={(scope) => onChange({ ...filter, scope })} fill />}
-          {!showingArchived && (
-            <>
-              <SearchInput filter={filter} onChange={onChange} />
-              <StatusSelect filter={filter} onChange={onChange} className="w-full" />
-              <TypeSelect filter={filter} onChange={onChange} types={types} className="w-full" />
-            </>
-          )}
-        </div>
-        <footer className="flex gap-2 px-4">
-          <Button variant="outline" className="flex-1" disabled={count === 0} onClick={() => onChange(withScope ? NO_FILTER : cleared(filter))}>Reset</Button>
-          <Button className="flex-1" onClick={() => setOpen(false)}>{showingArchived ? 'Done' : `Show ${shownCount} ${shownCount === 1 ? 'slice' : 'slices'}`}</Button>
-        </footer>
-      </SheetContent>
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      kind="form"
+      side="bottom"
+      title="Filter slices"
+      footer={
+        <>
+          <Button size="touch" disabled={count === 0} onClick={() => onChange(withScope ? NO_FILTER : cleared(filter))}>Clear</Button>
+          <Button variant="primary" size="touch" block onClick={() => onOpenChange(false)}>{archived ? 'Done' : `Show ${shownCount} ${shownCount === 1 ? 'slice' : 'slices'}`}</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 px-4 pb-3">
+        {withScope && <SegmentedControl aria-label="Milestones shown" size="touch" items={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }]} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />}
+        {!archived && <Input type="search" icon="search" size="touch" aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} />}
+      </div>
+      {!archived && (
+        <>
+          <div className="px-2"><RailLabel>Status</RailLabel></div>
+          <PickRow selected={filter.status === 'all'} onClick={() => onChange({ ...filter, status: 'all' })}>All statuses</PickRow>
+          {LANES.map((lane) => (
+            <PickRow key={lane.id} leading={<StatusIcon tone={lane.tone} animate={false} />} selected={filter.status === lane.id} onClick={() => onChange({ ...filter, status: lane.id })}>{lane.label}</PickRow>
+          ))}
+          <div className="px-2"><RailLabel>Work type</RailLabel></div>
+          <PickRow selected={filter.type === 'all'} onClick={() => onChange({ ...filter, type: 'all' })}>All types</PickRow>
+          {types.map((slug) => <PickRow key={slug} selected={filter.type === slug} onClick={() => onChange({ ...filter, type: slug })}><SliceWorkType slug={slug} /></PickRow>)}
+        </>
+      )}
     </Sheet>
   );
 }

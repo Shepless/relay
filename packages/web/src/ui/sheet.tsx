@@ -7,10 +7,6 @@ export function Sheet(props: ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;
 }
 
-export function SheetTrigger(props: ComponentProps<typeof SheetPrimitive.Trigger>) {
-  return <SheetPrimitive.Trigger data-slot="sheet-trigger" {...props} />;
-}
-
 /** A bottom sheet: full width, up to 92% of the screen tall, rounded at the top. */
 const BOTTOM_SHEET = 'inset-x-0 bottom-0 top-auto w-full max-h-[92vh] overflow-y-auto rounded-t-lg border-t';
 

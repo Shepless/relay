@@ -63,10 +63,10 @@ test('the graph draws one node per slice with its status and an edge per depende
   const look = (sliceId: SliceId, selector: string) => node(sliceId)?.querySelector(selector)?.className ?? '';
   // a hold names itself, never the step it stopped on; only a slice the owner must move stands out
   expect([A, B, C, D, E].map((each) => node(each)?.textContent)).toEqual(['ContractFeatureMerged', 'EngineFeatureRunning', 'ScreenFeatureNeeds decision', 'DocsDocsAt gate', 'HaltFeatureStopped']);
-  expect([C, D, E].map((each) => look(each, '[role="button"]').includes('border-primary/60'))).toEqual([true, true, false]);
-  // the shared colour code: work type as its badge tone, status as its dot, and a pointer on what opens
-  expect([A, D].map((each) => node(each)?.querySelector('[data-slot="badge"]')?.getAttribute('data-tone'))).toEqual(['feature', 'docs']);
-  expect([A, B].map((each) => node(each)?.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone'))).toEqual(['completed', 'building']);
+  expect([C, D, E].map((each) => look(each, '[role="button"]').includes('border-warning/60'))).toEqual([true, true, false]);
+  // the shared colour code: work type as its label, status as its glyph, and a pointer on what opens
+  expect([A, D].map((each) => node(each)?.querySelector('[data-work-type]')?.getAttribute('data-work-type'))).toEqual(['feature', 'docs']);
+  expect([A, B].map((each) => node(each)?.querySelector('[data-tone]')?.getAttribute('data-tone'))).toEqual(['completed', 'building']);
   expect(look(A, '[role="button"]')).toContain('cursor-pointer');
   // by dependency depth: each slice one column right of what it waits on
   const x = (sliceId: SliceId) => Number(/translate\(([-\d.]+)px/.exec(node(sliceId)?.style.transform ?? '')?.[1]);

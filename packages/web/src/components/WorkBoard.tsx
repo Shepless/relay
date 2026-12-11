@@ -1,17 +1,19 @@
 import { isDone, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useMemo, useState, type ReactNode } from 'react';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
-import { SliceStatusBadge } from '../ui/status-badge';
-import { SliceStatusDot, StatusDot } from '../ui/status-dot';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { WorkTypeBadge, WorkTypeIcon } from '../ui/work-type-badge';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
+import { Pills } from './relay/Extras';
+import { MobileBody } from './relay/Mobile';
+import { Card, EmptyState } from './relay/Panel';
+import { SLICE_STATUS_TONE, StatusBadge, StatusDot, StatusIcon, WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
 import { duration } from './SliceStepTrack';
 
 /**
  * The Board: every slice of the roadmap in one swimlane by its status (`Needs you`, only while something does, then
  * In progress → `Held`, only while something is, → Queued → Planned → Done), each card saying the one thing its lane
- * does not; on a phone, one lane at a time. Also the index of the plan the Work screen and its Roadmap share: each slice's place and status,
+ * does not; on a phone, one lane at a time from `Pills`. The Work screen puts the desktop lanes on a `CanvasPage`. Also the index of the plan the Work screen and its Roadmap share: each slice's place and status,
  * its open dependencies and its queue position.
  */
 
@@ -60,7 +62,7 @@ export function indexOf(plan: Plan | null): PlanIndex {
 }
 
 /** The slices a planned slice still waits on, in its own order; one outside the roadmap cannot be shown and is left out. */
-export const openDepsOf = (slice: Slice, entries: PlanIndex['entries']): readonly Entry[] =>
+const openDepsOf = (slice: Slice, entries: PlanIndex['entries']): readonly Entry[] =>
   slice.deps.flatMap((dep) => {
     const entry = entries.get(dep);
     return entry === undefined || isDone(entry.status) ? [] : [entry];
@@ -102,46 +104,53 @@ export function cueOf(entry: Entry, index: PlanIndex): Cue | null {
   }
 }
 
-const TONE: Readonly<Record<Tone, string>> = {
-  step: 'rounded-full bg-primary/12 px-2 py-0.5 text-primary animate-pulse motion-reduce:animate-none',
-  ready: 'text-success',
-  quiet: 'text-muted-foreground',
-};
+const CUE_TONE: Readonly<Record<Tone, string>> = { step: 'text-primary', ready: 'text-success', quiet: '' };
 
-export function CueText({ cue, className }: { readonly cue: Cue; readonly className?: string }) {
-  return <span className={cn('shrink-0 font-mono text-[11px]', TONE[cue.tone], className)}>{cue.text}</span>;
+export function CueText({ cue }: { readonly cue: Cue }) {
+  return <span className={CUE_TONE[cue.tone]}>{cue.text}</span>;
 }
 
-export const PILL = 'rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground';
+/** A slice's work type with its workflow's own name when it is a custom one: the Board and filters have no workflow list to name it from. */
+export function SliceWorkType({ slug }: { readonly slug: string }) {
+  const type = workTypeFromSlug(slug);
+  return <WorkTypeLabel type={type} {...(type === 'custom' ? { label: slug } : {})} />;
+}
 
-type LaneId = 'needs' | 'running' | 'held' | 'queued' | 'planned' | 'done';
+/** The status word of a slice, with the step it is on while it runs or retries: `Running · build`. */
+export const statusText = (status: SliceStatus, cue: Cue | null): string => (cue?.tone === 'step' ? `${status.label} · ${cue.text}` : status.label);
+
+export type LaneId = 'needs' | 'running' | 'held' | 'queued' | 'planned' | 'done';
 interface Lane {
   readonly id: LaneId;
   readonly label: string;
   readonly empty: string;
+  readonly tone: StatusTone;
   /** The status kinds the lane holds: every kind is in exactly one lane. */
   readonly kinds: readonly [SliceStatus['kind'], ...SliceStatus['kind'][]];
   /** Shown only while it holds a slice. */
   readonly whenAny?: true;
 }
 // what needs the owner first, then what moves, then what waits; the lane of one status says it in the same word as its badge
-const LANES: readonly Lane[] = [
-  { id: 'needs', label: 'Needs you', empty: '', kinds: ['waiting_owner'], whenAny: true },
-  { id: 'running', label: 'In progress', empty: 'Nothing running', kinds: ['building', 'retrying'] },
-  { id: 'held', label: 'Held', empty: '', kinds: ['held', 'stopped'], whenAny: true },
-  { id: 'queued', label: 'Queued', empty: 'Nothing queued', kinds: ['queued'] },
-  { id: 'planned', label: 'Planned', empty: 'Nothing planned', kinds: ['planned'] },
-  { id: 'done', label: 'Done', empty: 'Nothing merged yet', kinds: ['merged', 'released'] },
+export const LANES: readonly Lane[] = [
+  { id: 'needs', label: 'Needs you', empty: '', tone: 'needs_user', kinds: ['waiting_owner'], whenAny: true },
+  { id: 'running', label: 'In progress', empty: 'Nothing running', tone: 'building', kinds: ['building', 'retrying'] },
+  { id: 'held', label: 'Held', empty: '', tone: 'held', kinds: ['held', 'stopped'], whenAny: true },
+  { id: 'queued', label: 'Queued', empty: 'Nothing queued', tone: 'queued', kinds: ['queued'] },
+  { id: 'planned', label: 'Planned', empty: 'Nothing planned', tone: 'planned', kinds: ['planned'] },
+  { id: 'done', label: 'Done', empty: 'Nothing merged yet', tone: 'completed', kinds: ['merged', 'released'] },
 ];
 const LANE_OF = Object.fromEntries(LANES.flatMap((lane) => lane.kinds.map((kind) => [kind, lane]))) as Readonly<Record<SliceStatus['kind'], Lane>>;
 /** The kinds a lane's label already says: Planned, Queued, In progress (running) and Done (merged); a Needs you or Held card names its hold. */
 const SAID_BY_LANE = new Set<SliceStatus['kind']>(['planned', 'queued', 'building', 'merged']);
 const DONE_SHOWN = 4;
 
+/** The lane a status kind belongs to, by its id: the one grouping the Board and the filters share. */
+export const laneOf = (kind: SliceStatus['kind']): LaneId => LANE_OF[kind].id;
+
 /** Each slice in exactly one lane by its status, in roadmap order; Queued in queue order; Done newest first. */
 function lanesOf(index: PlanIndex): Readonly<Record<LaneId, Entry[]>> {
   const lanes: Record<LaneId, Entry[]> = { needs: [], running: [], held: [], queued: [], planned: [], done: [] };
-  for (const entry of index.entries.values()) lanes[LANE_OF[entry.status.kind].id].push(entry);
+  for (const entry of index.entries.values()) lanes[laneOf(entry.status.kind)].push(entry);
   lanes.queued.sort((a, b) => (index.queue.get(a.slice.sliceId) ?? 0) - (index.queue.get(b.slice.sliceId) ?? 0));
   // newest merge first; without update times, later in the roadmap first (the sort is stable)
   lanes.done.reverse().sort((a, b) => (b.slice.updatedAt ?? 0) - (a.slice.updatedAt ?? 0));
@@ -155,7 +164,10 @@ interface WorkBoardProps {
   readonly onClearFilters?: (() => void) | undefined;
 }
 
-/** Lanes side by side from `md` (the board scrolls sideways, never the page); below it one lane at a time, picked from a pill strip. */
+/**
+ * Lanes 280 wide side by side from `md` (they scroll and snap sideways inside their canvas, never the page); below it
+ * the lane `Pills` and one lane's cards at a time.
+ */
 export function WorkBoard({ index, onOpen, onClearFilters }: WorkBoardProps) {
   const lanes = useMemo(() => lanesOf(index), [index]);
   const phone = useMediaQuery(BELOW_MD);
@@ -166,21 +178,19 @@ export function WorkBoard({ index, onOpen, onClearFilters }: WorkBoardProps) {
   );
   if (phone) return <PhoneBoard lanes={lanes} shown={shown} body={(lane) => body(lane, (entry) => <PhoneCard key={entry.slice.sliceId} entry={entry} cue={cueOf(entry, index)} onOpen={onOpen} />)} />;
   return (
-    <div className="flex min-h-0 flex-1 gap-3 md:snap-x md:overflow-x-auto md:pb-1">
+    <div className="flex h-full scroll-pl-3 snap-x gap-3 overflow-x-auto p-3">
       {shown.map((lane) => (
         <section
           key={lane.id}
           aria-label={lane.label}
-          className={cn(
-            'flex max-h-[calc(100dvh-9rem)] min-w-[270px] flex-1 snap-start flex-col overflow-hidden rounded-xl border border-border bg-card/40',
-            lane.id === 'needs' && 'border-t-2 border-t-primary/70 bg-primary/[.04]',
-          )}
+          className={cn('flex h-full w-rail-list shrink-0 snap-start flex-col overflow-hidden rounded-lg border bg-card/40', lane.id === 'needs' ? 'border-warning/35' : 'border-border')}
         >
-          <h2 className="flex items-center gap-2 border-b border-border bg-card/70 px-3 py-2.5 text-xs font-semibold">
-            <SliceStatusDot kind={lane.kinds[0]} />
-            {lane.label}<span className="rounded-md bg-muted px-1.5 font-mono text-[11px] font-normal text-muted-foreground">{lanes[lane.id].length}</span>
+          <h2 className="m-0 flex h-11 shrink-0 items-center gap-2 px-3 text-sm font-semibold">
+            <StatusIcon tone={lane.tone} size={14} animate={false} />
+            {lane.label}
+            <span className="text-xs font-medium tabular-nums text-muted-foreground">{lanes[lane.id].length}</span>
           </h2>
-          <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
             {body(lane, (entry) => <BoardCard key={entry.slice.sliceId} entry={entry} cue={cueOf(entry, index)} onOpen={onOpen} />)}
           </div>
         </section>
@@ -203,17 +213,17 @@ interface LaneCardsProps {
 function LaneCards({ lane, entries, clip, card, onShowAll, onClearFilters }: LaneCardsProps) {
   if (entries.length === 0) {
     return (
-      <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
-        <p>{onClearFilters === undefined ? lane.empty : `${lane.empty} that matches your filters`}</p>
-        {onClearFilters !== undefined && <Button size="sm" variant="outline" className="cursor-pointer" onClick={onClearFilters}>Clear filters</Button>}
-      </div>
+      <>
+        <EmptyState size="inline" description={onClearFilters === undefined ? lane.empty : `${lane.empty} that matches your filters`} />
+        {onClearFilters !== undefined && <Button size="sm" onClick={onClearFilters}>Clear filters</Button>}
+      </>
     );
   }
   const clipped = clip ? entries.slice(0, DONE_SHOWN) : entries;
   return (
     <>
       {clipped.map(card)}
-      {clipped.length < entries.length && <Button size="sm" variant="ghost" className="cursor-pointer self-start" onClick={onShowAll}>Show all {entries.length}</Button>}
+      {clipped.length < entries.length && <Button size="sm" variant="ghost" className="self-start" onClick={onShowAll}>Show all {entries.length}</Button>}
     </>
   );
 }
@@ -224,34 +234,26 @@ interface PhoneBoardProps {
   readonly body: (lane: Lane) => ReactNode;
 }
 
-/** One spacious lane at a time: a pill strip that scrolls sideways inside itself only, opening on the first lane with work. */
+/** One lane at a time: a `Pills` strip that scrolls sideways inside itself only, opening on the first lane with work. */
 function PhoneBoard({ lanes, shown, body }: PhoneBoardProps) {
   const [picked, setPicked] = useState<LaneId | null>(null);
   // a picked lane that has since gone (Needs you or Held emptied) falls back like a first visit
   const current = shown.find((lane) => lane.id === picked) ?? shown.find((lane) => lanes[lane.id].length > 0) ?? shown[0];
   if (current === undefined) return null;
   return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div role="tablist" aria-label="Board lanes" className="-mx-3 flex gap-2 overflow-x-auto px-3 pb-1 [scrollbar-width:none]">
-        {shown.map((lane) => {
-          const selected = lane.id === current.id;
-          return (
-            <Button
-              key={lane.id}
-              role="tab"
-              aria-selected={selected}
-              variant="outline"
-              className={cn('h-9 shrink-0 cursor-pointer rounded-full px-3.5 text-muted-foreground', selected && 'border-foreground bg-foreground text-background hover:bg-foreground/90 hover:text-background')}
-              onClick={() => setPicked(lane.id)}
-            >
-              {lane.id === 'needs' && <StatusDot tone="needs_user" size="xs" />}
-              {lane.label}<span className="font-mono text-[11px] opacity-75">{lanes[lane.id].length}</span>
-            </Button>
-          );
-        })}
+    <>
+      <div className="shrink-0 border-b border-border px-4 py-2.5">
+        <Pills
+          aria-label="Board lanes"
+          value={current.id}
+          onValueChange={(id) => setPicked(id as LaneId)}
+          items={shown.map((lane) => ({ value: lane.id, label: lane.label, count: lanes[lane.id].length, leading: <StatusDot tone={lane.tone} /> }))}
+        />
       </div>
-      <section role="tabpanel" aria-label={current.label} className="flex flex-col gap-2.5">{body(current)}</section>
-    </div>
+      <MobileBody>
+        <section aria-label={current.label} className="flex flex-col gap-3">{body(current)}</section>
+      </MobileBody>
+    </>
   );
 }
 
@@ -261,36 +263,54 @@ interface CardProps {
   readonly onOpen: (sliceId: SliceId) => void;
 }
 
-const CARD = 'flex cursor-pointer flex-col rounded-lg border border-border bg-card text-left transition-colors outline-none hover:border-muted-foreground/60 focus-visible:outline-2 focus-visible:outline-ring/60';
+/** What a card says of its status: the whole badge, or only the step while its lane already names the status. */
+function CardBadge({ entry: { status }, cue }: Pick<CardProps, 'entry' | 'cue'>) {
+  if (!SAID_BY_LANE.has(status.kind)) return <StatusBadge tone={SLICE_STATUS_TONE[status.kind]} icon={false}>{statusText(status, cue)}</StatusBadge>;
+  return cue?.tone === 'step' ? <StatusBadge tone={SLICE_STATUS_TONE[status.kind]} icon={false}>{cue.text}</StatusBadge> : null;
+}
+
+/** A cue that is not a step (that is the badge's): when it waits, is ready or merged. */
+const CardCue = ({ cue }: { readonly cue: Cue | null }) => (cue === null || cue.tone === 'step' ? null : <span className={cn('text-xs', CUE_TONE[cue.tone] || 'text-muted-foreground')}>{cue.text}</span>);
 
 function BoardCard({ entry, cue, onOpen }: CardProps) {
-  const { slice, place, status } = entry;
+  const { slice, place } = entry;
   return (
-    <button type="button" data-slice={slice.sliceId} onClick={() => onOpen(slice.sliceId)} className={cn(CARD, 'gap-2 p-3')}>
-      <span className="text-[13px] font-medium break-words">{slice.title}</span>
-      <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <WorkTypeBadge slug={slice.workflowSlug} />
-        <span className={PILL}>{place}</span>
-        {!SAID_BY_LANE.has(status.kind) && <SliceStatusBadge status={status} />}
-        {cue !== null && <CueText cue={cue} className="ml-auto" />}
+    <button
+      type="button"
+      data-slice={slice.sliceId}
+      onClick={() => onOpen(slice.sliceId)}
+      className="flex w-full cursor-pointer flex-col gap-2 rounded-md border border-border bg-card p-3 text-left hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+    >
+      <span className="label break-words">{slice.title}</span>
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <SliceWorkType slug={slice.workflowSlug} />
+        <span className="text-xs tabular-nums text-muted-foreground">{place}</span>
+        <CardBadge entry={entry} cue={cue} />
+        <CardCue cue={cue} />
       </span>
     </button>
   );
 }
 
-/** A phone card: its type and title, then its status and one muted cue (its place, and what its lane would add). */
+/** A phone card: its title opens the slice, its place, type, status and cue below; a slice that needs the owner offers `Review` at 44px. */
 function PhoneCard({ entry, cue, onOpen }: CardProps) {
   const { slice, place, status } = entry;
+  const open = () => onOpen(slice.sliceId);
   return (
-    <button type="button" data-slice={slice.sliceId} onClick={() => onOpen(slice.sliceId)} className={cn(CARD, 'gap-2.5 rounded-xl p-3.5')}>
-      <span className="flex min-w-0 items-start gap-2.5">
-        <WorkTypeIcon slug={slice.workflowSlug} size="md" />
-        <span className="line-clamp-2 min-w-0 text-sm font-medium break-words">{slice.title}</span>
-      </span>
-      <span className="flex min-w-0 items-center gap-2">
-        <SliceStatusBadge status={status} />
-        <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{cue === null ? place : `${place} · ${cue.text}`}</span>
-      </span>
-    </button>
+    <div data-slice={slice.sliceId}>
+      <Card>
+        <div className="flex items-start gap-2">
+          <button type="button" onClick={open} className="flex-1 rounded-sm text-left text-[15px] leading-5 font-medium break-words focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">{slice.title}</button>
+          <Icon name="chevron-right" className="mt-0.5 text-muted-foreground" />
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-xs tabular-nums text-muted-foreground">{place}</span>
+          <SliceWorkType slug={slice.workflowSlug} />
+          <CardBadge entry={entry} cue={cue} />
+          <CardCue cue={cue} />
+        </div>
+        {status.kind === 'waiting_owner' && <Button variant="primary" size="touch" block onClick={open}>Review</Button>}
+      </Card>
+    </div>
   );
 }
