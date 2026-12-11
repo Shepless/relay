@@ -137,6 +137,14 @@ test('a run a trigger started says so beside its state; one the owner started do
   expect(badges()).toEqual(['Running']);
 });
 
+const badge = () => card()?.querySelector('[data-slot="badge"]')?.textContent;
+const text = (selector: string) => card()?.querySelector(selector)?.textContent;
+/** Types into a controlled textarea the way React hears it. */
+const type = (field: HTMLTextAreaElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+});
+
 test('a run parked at its gate asks the owner: approve or stop with an optional note, busy while asked, why it failed; settled, it shows the note; read-only it shows no controls', async () => {
   const resolveGate = vi.fn<PlaybookActions['resolveGate']>(() => Promise.reject(new Error('Run is not waiting at a gate')));
   const actions: PlaybookActions = { stop: vi.fn(), resolveGate, openStep: vi.fn() };
@@ -144,21 +152,18 @@ test('a run parked at its gate asks the owner: approve or stop with an optional 
   const parked = notice('awaiting_gate', [step('investigate', 'succeeded'), step('approve', 'waiting', { type: 'gate' })]);
   await render([parked], actions);
 
-  expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Waiting for approval');
+  expect(badge()).toBe('Waiting for approval');
   expect(tones()).toEqual(['completed', 'needs_user']);
   expect(button('Stop')).toBeDefined();
-  expect(card()?.querySelector('.relay-loader')).toBeNull();
+  expect(text('.relay-loader')).toBeUndefined();
 
   // Approve & continue hands the note over and says why when refused; it stays usable
-  const note = card()?.querySelector('textarea') as HTMLTextAreaElement;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, 'Skip the cache');
-    note.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  const note = card()!.querySelector('textarea')!;
+  await type(note, 'Skip the cache');
   await act(async () => button('Approve')?.click());
   expect(resolveGate).toHaveBeenLastCalledWith(RUN, true, 'Skip the cache');
   await settle();
-  expect(card()?.querySelector('[role="alert"]')?.textContent).toBe('Run is not waiting at a gate');
+  expect(text('[role="alert"]')).toBe('Run is not waiting at a gate');
   expect(button('Approve')?.disabled).toBe(false);
 
   // controls are disabled while an answer is out
@@ -170,21 +175,18 @@ test('a run parked at its gate asks the owner: approve or stop with an optional 
   await act(async () => answer());
 
   // a blank note is no note
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, '  ');
-    note.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  await type(note, '  ');
   await act(async () => button('Approve')?.click());
   expect(resolveGate).toHaveBeenLastCalledWith(RUN, true, undefined);
 
   // settled: the owner's note stays on the gate step, and the controls are gone
   await render([notice('running', [step('investigate', 'succeeded'), step('approve', 'succeeded', { type: 'gate', gateNote: 'Skip the cache' }), step('draft', 'running')])], actions);
   expect(card()?.textContent).toContain('Your note: Skip the cache');
-  expect(card()?.querySelector('textarea')).toBeNull();
+  expect(text('textarea')).toBeUndefined();
 
   // read-only: the state shows, nothing to answer with
   await render([parked], null);
-  expect(card()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Waiting for approval');
+  expect(badge()).toBe('Waiting for approval');
   expect(buttons()).toHaveLength(0);
-  expect(card()?.querySelector('textarea')).toBeNull();
+  expect(text('textarea')).toBeUndefined();
 });
