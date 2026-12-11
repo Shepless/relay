@@ -14,6 +14,7 @@ import { waitUntil } from './assembled.fixture';
 import { PipelineCoordinator } from './coordinator';
 import { scriptedAdapters, testProject, workflow } from './fixture';
 import { PlaybookRunner } from './playbook-runner';
+import type { NotifyEvent } from '../views/chat-writes';
 import { reconcileAfterRestart } from './runtime';
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -28,6 +29,8 @@ const step = (step_name: string, step_type: 'agent' | 'review', extra: Partial<W
   step_name, step_type, role: step_type === 'review' ? 'reviewer' : 'researcher', adapter: null, enabled: true, models: [step_type === 'review' ? GPT : OPUS],
   max_retries: 0, timeout_ms: 60_000, idle_timeout_ms: null, ...extra,
 });
+/** A human gate: parks the run until the owner answers. */
+const gate = (step_name: string): WorkflowStep => ({ ...step(step_name, 'agent'), step_type: 'gate', role: null, adapter: 'owner-gate', models: [] });
 const playbook = (steps: WorkflowStep[], patch: Partial<Workflow> = {}): Workflow => ({ ...workflow('research'), id: 'wf-pb', slug: 'pb', title: 'Probe', steps, ...patch });
 
 /**
@@ -48,6 +51,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
   conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
   const prompts: { step: string; text: string }[] = [];
   const [mailed, created, removed] = [[] as string[], [] as string[], [] as string[]];
+  const notified: NotifyEvent[] = [];
   const queues = new Map(Object.entries(turns).map(([name, each]) => [name, [...each]]));
   const keep = (type: 'report' | 'design') => async (args: Readonly<Record<string, unknown>>, caller: { sessionId: string }) => {
     const title = String(args.title);
@@ -111,7 +115,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
   const start = (): PlaybookRunner => {
     const runner = new PlaybookRunner({
       conn, blobs: new BlobStore(join(dir, 'blobs')), worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      snapshots, recordsDir: join(dir, 'records'), onMail: (sessionId) => mailed.push(sessionId), now: () => 1_000,
+      snapshots, recordsDir: join(dir, 'records'), onMail: (sessionId) => mailed.push(sessionId), onNotify: (event) => notified.push(event), now: () => 1_000,
     });
     runners.push(runner);
     return runner;
@@ -121,7 +125,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { conn, dir, prompts, mailed, created, removed, start, snapshots };
+  return { conn, dir, prompts, mailed, notified, created, removed, start, snapshots };
 }
 
 const ended = (conn: SqlConnection, runId: string) => () => conn.prepare('SELECT 1 FROM runs WHERE id = ? AND ended_at IS NOT NULL').get(runId) !== undefined;
@@ -230,13 +234,13 @@ test('a design step that saves and Visual-QA-checks its mock-up again and again 
   });
 });
 
-test('only a thinking workflow of agent, review and command steps runs as a playbook, from an open chat', () => {
-  const gated = playbook([step('think', 'agent'), { ...step('gate', 'agent'), step_type: 'gate', role: null, adapter: 'owner', models: [] }]);
+test('only a thinking workflow of agent, review, command and gate steps runs as a playbook, from an open chat', () => {
+  const gated = playbook([step('think', 'agent'), { ...step('land', 'agent'), step_type: 'merge', role: null, adapter: 'merge-queue', models: [] }]);
   const h = harness([{ ...workflow('feature'), id: 'wf-feature' }, { ...gated, slug: 'gated' }, playbook([step('think', 'agent')])], {});
   const runner = h.start();
   const run = (slug: string, sessionId = LEAD) => () => runner.run({ slug, objective: 'Go', sessionId: sessionId as never, initiatedBy: 'owner' });
   expect(run('feature')).toThrow('Workflow "feature" is a delivery workflow: only a thinking workflow runs as a playbook');
-  expect(run('gated')).toThrow('Workflow "gated" has a gate step (gate): a playbook runs only agent, review and command steps');
+  expect(run('gated')).toThrow('Workflow "gated" has a merge step (land): a playbook runs only agent, review, command and gate steps');
   expect(run('nope')).toThrow('This project has no workflow "nope"');
   expect(run('pb', '00000000-0000-4000-8000-0000000000aa')).toThrow('No open chat');
   expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
@@ -365,4 +369,78 @@ test('draining a usesWorktree playbook mid-step keeps its copy, which only the r
   h.start().resume();
   await waitUntil(ended(h.conn, runId));
   expect([runRow(h.conn, runId), h.removed]).toEqual([{ state: 'completed', kind: 'thinking' }, [runId]]);
+});
+
+const dispatchesOf = (conn: SqlConnection, runId: string) =>
+  conn.prepare('SELECT step_name AS step, outcome, summary FROM step_dispatches WHERE run_id = ? ORDER BY rowid').all(runId);
+const openDispatches = (conn: SqlConnection, runId: string): number =>
+  (conn.prepare('SELECT count(*) AS n FROM step_dispatches WHERE run_id = ? AND ended_at IS NULL').get(runId) as { n: number }).n;
+const parked = (conn: SqlConnection, runId: string) => () => (runRow(conn, runId) as { state: string }).state === 'awaiting_gate';
+
+test('a playbook parks at its human gate with nothing open and tells Lead and the owner once, survives a restart untouched, and on approval hands the owner\'s note to the step after it', async () => {
+  const h = harness([playbook([step('investigate', 'agent', { output: 'none' }), gate('human_gate'), step('design', 'agent', { output: 'none' })], { usesWorktree: true })], {
+    investigate: [{ say: 'Two options.' }], design: [{ say: 'Designed.' }],
+  });
+  const first = h.start();
+  const { runId } = first.run({ slug: 'pb', objective: 'Pick', sessionId: LEAD as never, initiatedBy: 'lead' });
+  await waitUntil(parked(h.conn, runId));
+  await first.close();
+
+  expect(openDispatches(h.conn, runId)).toBe(0);
+  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'awaiting_gate', steps: [{ status: 'succeeded' }, { status: 'waiting' }, { status: 'pending' }] });
+  expect([h.mailed, mailTo(h.conn).length, h.removed]).toEqual([[LEAD], 1, []]);
+  expect(mailTo(h.conn)[0]).toMatch(/is waiting for the owner at its gate human_gate[\s\S]*### investigate\nTwo options\./);
+  expect(h.notified).toEqual([{ event: 'questions', eventId: `playbook-gate:${runId}:human_gate`, sessionId: LEAD, title: 'Probe', body: 'Waiting for your approval at human_gate' }]);
+
+  // the engine restarts: the parked run is neither re-run nor passed, and tells no one again
+  const second = h.start();
+  second.resume();
+  await Promise.resolve();
+  expect([h.prompts.map((each) => each.step), runRow(h.conn, runId), mailTo(h.conn).length, h.notified.length]).toEqual([['investigate'], { state: 'awaiting_gate', kind: 'thinking' }, 1, 1]);
+
+  await second.resolveGate(runId, true, '  Use option B  ');
+  await waitUntil(ended(h.conn, runId));
+
+  expect(h.prompts.map((each) => each.step)).toEqual(['investigate', 'design']);
+  expect(handoffIn(h.prompts[1]!.text)).toContain('### human_gate\nApproved by the owner.\n\nOwner guidance:\nUse option B');
+  expect(dispatchesOf(h.conn, runId).map((each) => (each as { step: string }).step)).toEqual(['investigate', 'human_gate', 'design']);
+  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'completed', steps: [{ status: 'succeeded' }, { status: 'succeeded', gateNote: 'Use option B' }, { status: 'succeeded' }] });
+  expect(h.removed).toEqual([runId]);
+});
+
+test('a gate settles once: a second or concurrent answer, a note over its bound and an answer to a run not parked are refused, and approving a final gate completes the run', async () => {
+  const h = harness([playbook([step('think', 'agent', { output: 'none' }), gate('sign_off')])], { think: [{ say: 'Done.' }] });
+  const runner = h.start();
+  const { runId } = runner.run({ slug: 'pb', objective: 'Sign', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await expect(runner.resolveGate(runId, true)).rejects.toThrow('is not waiting at a gate');
+  await waitUntil(parked(h.conn, runId));
+
+  await expect(runner.resolveGate(runId, true, 'x'.repeat(4001))).rejects.toThrow('note must be at most 4000 characters');
+  const answers = await Promise.allSettled([runner.resolveGate(runId, true), runner.resolveGate(runId, false)]);
+  expect(answers.map((each) => each.status)).toEqual(['fulfilled', 'rejected']);
+  await waitUntil(ended(h.conn, runId));
+
+  expect(runRow(h.conn, runId)).toEqual({ state: 'completed', kind: 'thinking' });
+  expect(dispatchesOf(h.conn, runId)).toEqual([
+    { step: 'think', outcome: 'succeeded', summary: 'Done.' }, { step: 'sign_off', outcome: 'succeeded', summary: 'Approved by the owner.' },
+  ]);
+  await expect(runner.resolveGate(runId, true)).rejects.toThrow('is no open playbook run');
+});
+
+test('a run parked at its gate stops cleanly on a refusal or a stop: the gate step stops, its copy goes, and Lead is told when Lead started it and another stopped it', async () => {
+  const h = harness([playbook([gate('human_gate'), step('after', 'agent')], { usesWorktree: true })], {});
+  const runner = h.start();
+  const refused = runner.run({ slug: 'pb', objective: 'No', sessionId: LEAD as never, initiatedBy: 'lead' });
+  const stopped = runner.run({ slug: 'pb', objective: 'Stop', sessionId: LEAD as never, initiatedBy: 'lead' });
+  await waitUntil(() => parked(h.conn, refused.runId)() && parked(h.conn, stopped.runId)());
+
+  await runner.resolveGate(refused.runId, false, 'Not needed');
+  await runner.stop(stopped.runId, 'owner');
+
+  expect(cardOf(h.conn, refused.runId).card).toMatchObject({ state: 'stopped', error: 'Stopped at human_gate: Not needed', steps: [{ status: 'stopped' }, { status: 'pending' }] });
+  expect(cardOf(h.conn, stopped.runId).card).toMatchObject({ state: 'stopped', error: 'Stopped by the owner', steps: [{ status: 'stopped' }, { status: 'pending' }] });
+  expect([h.removed, h.prompts, mailTo(h.conn).slice(2)]).toEqual([
+    [refused.runId, stopped.runId], [],
+    [`Playbook "Probe" (run ${refused.runId}) stopped: Stopped at human_gate: Not needed`, `Playbook "Probe" (run ${stopped.runId}) stopped: Stopped by the owner`],
+  ]);
 });

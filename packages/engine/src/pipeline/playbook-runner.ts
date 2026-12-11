@@ -1,10 +1,12 @@
 // Playbooks: a thinking workflow run once on an objective, outside any slice (`runs.slice_id` NULL, `workflow_kind = 'thinking'`).
-// Its enabled steps (`agent`, `review`, `command`) run in order, each model step as one ACP turn handed what the steps before it
+// Its enabled steps (`agent`, `review`, `command`, `gate`) run in order, each model step as one ACP turn handed what the steps before it
 // left (at most HANDOFF_MAX_BYTES), each attempt a `step_dispatches` row carrying its deadlines so the watchdog reaps it. Its
 // progress is one notice card (`playbook:<runId>`) in the chat it was started from, written whole in one statement on each
 // change. Everything a restart needs is in `project.db`: a restarted engine resumes each open run at its first step not yet
 // succeeded. Its copy is removed whenever it stops being driven, and only a run Lead started mails Lead its outcome. A run a
-// trigger started (`runTriggered`) has its card in the project's Lead chat when one is open, and wakes no one.
+// trigger started (`runTriggered`) has its card in the project's Lead chat when one is open, and wakes no one. A `gate` step
+// parks the run (`runs.state = 'awaiting_gate'`) with no dispatch open and no lease held, so the watchdog never reaps an
+// overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on.
 import { isId, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -16,6 +18,7 @@ import type { PromptAssembler } from '../knowledge/deliver';
 import { preflight } from '../routing/router';
 import { keepRecord } from '../tools/records';
 import { ChatReads } from '../views/chat-reads';
+import type { NotifyEvent } from '../views/chat-writes';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, routeOf, runCheck, turnUsage } from './adapters';
@@ -42,6 +45,8 @@ interface PlaybookRunnerOptions {
   readonly recordsDir: string;
   /** Told once mail for Lead's session is kept, so its wake is queued. */
   readonly onMail: (sessionId: string) => void;
+  /** Told when a run parks at its gate, so the owner is notified (Web Push); the host decides whether anyone is watching. */
+  readonly onNotify?: (event: NotifyEvent) => void;
   readonly assemble?: PromptAssembler;
   readonly leases?: LeaseClient;
   readonly now?: () => number;
@@ -56,13 +61,14 @@ interface Run {
   readonly sessionId: string | null;
   readonly objective: string;
   readonly playbook: Playbook;
+  readonly state: string;
   readonly endedAt: number | null;
 }
 
 /** A record a step kept, as its `turn_artifact` notice names it. */
 export interface Artifact { readonly type: 'report' | 'design' | 'screenshot'; readonly title: string; readonly path: string }
 
-type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'stopped';
+type StepStatus = 'pending' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopped';
 
 /** The `playbook_run` notice's text (JSON): the run as the chat draws its card. */
 export interface PlaybookCard {
@@ -71,7 +77,7 @@ export interface PlaybookCard {
   readonly title: string;
   readonly objective: string;
   readonly initiatedBy: Starter;
-  readonly state: 'running' | RunState;
+  readonly state: 'running' | 'awaiting_gate' | RunState;
   readonly steps: readonly CardStep[];
   readonly error: string | null;
 }
@@ -87,6 +93,8 @@ interface CardStep {
   /** When it last started, and when it ended; null before it starts, and while it runs. */
   readonly startedAt: number | null;
   readonly endedAt: number | null;
+  /** What the owner said as they approved the gate, as the steps after it are handed it; set only on a gate step they approved with a note. */
+  readonly gateNote?: string;
 }
 
 /** One run driven now: aborted (with why) to stop or drain it, and its dispatch in flight with that step's own abort, for the watchdog. */
@@ -107,9 +115,10 @@ const HANDOFF_MAX_BYTES = 12 * 1024;
 /** At most this much of one step's output is kept on its dispatch. */
 const OUTPUT_MAX_BYTES = 4000;
 export const OBJECTIVE_MAX_CHARS = 8000;
+export const GATE_NOTE_MAX_CHARS = 4000;
 /** The card shows at most this much of the objective and of why the run failed. */
 const CARD_TEXT_BYTES = 400;
-const RUNNABLE = new Set<WorkflowStep['step_type']>(['agent', 'review', 'command']);
+const RUNNABLE = new Set<WorkflowStep['step_type']>(['agent', 'review', 'command', 'gate']);
 const STOP_REASON: Record<StopActor, string> = { owner: 'Stopped by the owner', lead: 'Stopped by Lead', relay: 'Stopped by Relay' };
 const DRAINED = 'The engine stopped while this step ran';
 const CODE_DONE = 'Leave your work in this folder, then end your reply saying what you did.';
@@ -120,11 +129,14 @@ const LEAD_CHAT = `SELECT id FROM sessions WHERE parent_session_id IS NULL AND d
   AND (is_primary_lead = 1 OR lower(agent_name) = 'lead') ORDER BY updated_at DESC, is_primary_lead DESC LIMIT 1`;
 const ADD_RUN = `INSERT INTO runs (id, lead_session_id, trigger_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, 'active', ?, ?, 'thinking', ?, ?)`;
-const RUN = `SELECT id AS runId, lead_session_id AS sessionId, objective, pipeline_json AS playbook, ended_at AS endedAt FROM runs
+const RUN = `SELECT id AS runId, lead_session_id AS sessionId, objective, pipeline_json AS playbook, state, ended_at AS endedAt FROM runs
   WHERE id = ? AND slice_id IS NULL AND workflow_kind = 'thinking'`;
 const RUN_CHAT = 'SELECT lead_session_id AS sessionId FROM runs WHERE id = ?';
-/** Open playbook runs, oldest first, through `runs_open`. */
-const OPEN_RUNS = "SELECT id FROM runs WHERE ended_at IS NULL AND slice_id IS NULL AND workflow_kind = 'thinking' ORDER BY created_at";
+/** Open playbook runs to drive, oldest first, through `runs_open`: one parked at its gate waits for the owner, not for a driver. */
+const OPEN_RUNS = `SELECT id FROM runs WHERE ended_at IS NULL AND state <> 'awaiting_gate' AND slice_id IS NULL AND workflow_kind = 'thinking'
+  ORDER BY created_at`;
+const PARK_RUN = "UPDATE runs SET state = 'awaiting_gate', updated_at = ? WHERE id = ? AND ended_at IS NULL AND state <> 'awaiting_gate'";
+const UNPARK_RUN = "UPDATE runs SET state = 'active', updated_at = ? WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate'";
 const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHERE id = ?3 AND ended_at IS NULL';
 /** What each succeeded step of the run left, in the order it ran. */
 const DONE_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WHERE run_id = ? AND outcome = 'succeeded' ORDER BY rowid";
@@ -153,7 +165,7 @@ function playbookProblem(workflow: Workflow, snapshots: Snapshots, now: number):
   const steps = enabledSteps(workflow);
   if (steps.length === 0) return `Workflow "${slug}" has no enabled step to run`;
   const other = steps.find((step) => !RUNNABLE.has(step.step_type));
-  if (other) return `Workflow "${slug}" has a ${other.step_type} step (${other.step_name}): a playbook runs only agent, review and command steps`;
+  if (other) return `Workflow "${slug}" has a ${other.step_type} step (${other.step_name}): a playbook runs only agent, review, command and gate steps`;
   const availability = availabilityOf(snapshots, now);
   if (!availability) return 'The host has not said yet which models it can run';
   const hold = preflight(workflow, availability);
@@ -255,7 +267,7 @@ export class PlaybookRunner {
       this.conn.prepare(ADD_RUN).run(runId, sessionId, trigger?.triggerId ?? null, objective, JSON.stringify(playbook), workflow.id, workflow.slug, at, at);
       trigger?.onInserted(runId, at);
       this.conn.changed('runs', runId);
-      this.saveCard(sessionId, this.freshCard({ runId, sessionId, objective, playbook, endedAt: null }), at);
+      this.saveCard(sessionId, this.freshCard({ runId, objective, playbook }), at);
     });
     this.drive(runId);
     return { runId };
@@ -335,6 +347,10 @@ export class PlaybookRunner {
     for (const step of enabledSteps(run.playbook)) {
       if (doneNames.has(step.step_name)) continue;
       if (driven.abort.signal.aborted) return;
+      if (step.step_type === 'gate') {
+        this.enterGate(run, card, step, done);
+        return;
+      }
       mark(step.step_name, { status: 'running', startedAt: this.now(), endedAt: null });
       const outcome = await this.runStep(run, step, done, driven, (sessionId) => mark(step.step_name, { sessionId }));
       if (outcome === 'interrupted') return;
@@ -347,6 +363,74 @@ export class PlaybookRunner {
     }
     this.finish(run, card, 'completed', null);
     await this.discardCopy(runId);
+  }
+
+  /**
+   * Parks the run at gate `step`: the run and its card say so in one transaction, with no dispatch open and no lease held, so
+   * the wait survives the watchdog, a restart and hibernation. Only the call that parks it tells Lead (when Lead started it) and
+   * the owner; a run already parked changes nothing.
+   */
+  private enterGate(run: Run, card: PlaybookCard, step: WorkflowStep, done: readonly Handed[]): void {
+    const at = this.now();
+    const sessionId = this.sessionOf(run.runId);
+    const parked = this.conn.transaction((): boolean => {
+      if (Number(this.conn.prepare(PARK_RUN).run(at, run.runId).changes) === 0) return false;
+      this.conn.changed('runs', run.runId);
+      const steps = card.steps.map((each) => (each.name === step.step_name ? { ...each, status: 'waiting' as const, startedAt: each.startedAt ?? at, endedAt: null } : each));
+      this.saveCard(sessionId, { ...card, state: 'awaiting_gate', steps }, at);
+      if (run.playbook.initiatedBy === 'lead' && sessionId !== null) {
+        const left = handoffOf(done, this.options.recordsDir);
+        const head = `Playbook "${run.playbook.title}" (run ${run.runId}) is waiting for the owner at its gate ${step.step_name}; it carries on when they approve it, or stops.`;
+        keepMail(this.conn, { runId: run.runId, from: null, to: sessionId, kind: 'report', body: left ? `${head}\n\n${left}` : head, at }, this.options.blobs);
+      }
+      return true;
+    });
+    if (!parked || sessionId === null || !isId('session', sessionId)) return;
+    if (run.playbook.initiatedBy === 'lead') this.options.onMail(sessionId);
+    this.options.onNotify?.({
+      event: 'questions', eventId: `playbook-gate:${run.runId}:${step.step_name}`, sessionId, title: run.playbook.title, body: `Waiting for your approval at ${step.step_name}`,
+    });
+  }
+
+  /**
+   * The owner's answer to the gate run `runId` waits at: approved, its `note` is handed to the steps after the gate and they carry
+   * on; else the run stops, as `stop` does it. Refused unless the run is parked at a gate, so a second answer finds nothing to settle.
+   */
+  async resolveGate(runId: string, approve: boolean, note?: string, actor: StopActor = 'owner'): Promise<void> {
+    if (note !== undefined && note.length > GATE_NOTE_MAX_CHARS) throw new Error(`note must be at most ${GATE_NOTE_MAX_CHARS} characters`);
+    const trimmed = note?.trim() ?? '';
+    if (!approve) {
+      const { run, gate } = this.waitingGate(runId);
+      this.finish(run, this.cardOf(run), 'stopped', trimmed ? `Stopped at ${gate.step_name}: ${trimmed}` : STOP_REASON[actor], actor !== 'lead');
+      await this.discardCopy(runId);
+      return;
+    }
+    this.conn.transaction(() => {
+      const { run, gate } = this.waitingGate(runId);
+      const at = this.now();
+      // The gate counts as a succeeded step, so a restart resumes after it and the steps after it are handed the owner's words.
+      const summary = trimmed ? `Approved by the owner.\n\nOwner guidance:\n${trimmed}` : 'Approved by the owner.';
+      this.conn.prepare(UNPARK_RUN).run(at, runId);
+      const { id } = this.store.openDispatch(runId, gate, at);
+      this.store.finishDispatch(id, toEnd({ outcome: 'succeeded', summary }), at);
+      this.conn.changed('runs', runId);
+      const card = this.cardOf(run);
+      const steps = card.steps.map((each) => (each.name === gate.step_name
+        ? { ...each, status: 'succeeded' as const, endedAt: at, ...(trimmed ? { gateNote: clip(trimmed, CARD_TEXT_BYTES) } : {}) }
+        : each));
+      this.saveCard(run.sessionId, { ...card, state: 'running', steps }, at);
+    });
+    this.drive(runId);
+  }
+
+  /** Run `runId` and the gate step it is parked at; throws unless it is open and parked there. */
+  private waitingGate(runId: string): { run: Run; gate: WorkflowStep } {
+    const run = this.load(runId);
+    if (!run || run.endedAt !== null) throw new Error(`Run ${runId} is no open playbook run`);
+    const doneNames = new Set((this.conn.prepare(DONE_STEPS).all(runId) as unknown as Handed[]).map((each) => each.step));
+    const gate = enabledSteps(run.playbook).find((each) => !doneNames.has(each.step_name));
+    if (run.state !== 'awaiting_gate' || gate?.step_type !== 'gate') throw new Error(`Run ${runId} is not waiting at a gate`);
+    return { run, gate };
   }
 
   /** Removes the run's copy once the run is over (completed, failed or stopped); an open run, drained or paused, keeps it. */
@@ -505,7 +589,7 @@ export class PlaybookRunner {
     const at = this.now();
     const settled: PlaybookCard = {
       ...card, state, error: error === null ? null : clip(error, CARD_TEXT_BYTES),
-      steps: card.steps.map((each) => (each.status === 'running' ? { ...each, status: state === 'stopped' ? 'stopped' : 'failed', endedAt: at } : each)),
+      steps: card.steps.map((each) => (each.status === 'running' || each.status === 'waiting' ? { ...each, status: state === 'stopped' ? 'stopped' : 'failed', endedAt: at } : each)),
     };
     const mailedTo = this.conn.transaction((): string | null => {
       if (Number(this.conn.prepare(END_RUN).run(state, at, run.runId).changes) === 0) return null;
@@ -535,7 +619,7 @@ export class PlaybookRunner {
     return (this.conn.prepare(RUN_CHAT).get(runId) as { sessionId: string | null } | undefined)?.sessionId ?? null;
   }
 
-  private freshCard({ runId, objective, playbook }: Run): PlaybookCard {
+  private freshCard({ runId, objective, playbook }: Pick<Run, 'runId' | 'objective' | 'playbook'>): PlaybookCard {
     return {
       runId, workflowSlug: playbook.slug, title: playbook.title, objective: clip(objective, CARD_TEXT_BYTES), initiatedBy: playbook.initiatedBy, state: 'running',
       steps: enabledSteps(playbook).map((step) => ({ name: step.step_name, type: step.step_type, output: outputOf(step), status: 'pending', artifacts: [], sessionId: null, startedAt: null, endedAt: null })),

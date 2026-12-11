@@ -2,11 +2,12 @@
 // chat (`questionKind: 'approval'`: the approve label and Cancel, nothing else); the chat waits on them once the turn ends.
 // The action runs later, at most once, and only when the owner's answer is exactly the approve label: the card is
 // claimed in `project.db` before it runs, so neither a second settle nor an engine restart runs it again.
-import { isId, type CardBinding, type MilestoneId, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
+import { isId, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
 import { ReleaseStore } from '../release/store';
 import { assertDeletableChats } from '../views/chat-writes';
 import { projectHandlers } from '../views/project-handlers';
@@ -81,6 +82,9 @@ const UNCLAIMED = `SELECT id FROM items WHERE session_id = ? AND item_key >= 'qu
 const SLICE = 'SELECT title, hold_code AS code FROM slices WHERE id = ?';
 /** A slice the owner may be asked to remove: `removable` only while planned and never run (runs.slice_id is ON DELETE RESTRICT). */
 const REMOVABLE = "SELECT title, state, state = 'planned' AND NOT EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS removable FROM slices AS s WHERE id = ?";
+/** A playbook run still open and parked at its gate: its workflow's title and what it is working on. */
+const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title, objective FROM runs
+  WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate' AND slice_id IS NULL AND workflow_kind = 'thinking'`;
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
 /** Chats `?`'s titles as the chat list shows them, by primary key. */
@@ -170,6 +174,20 @@ function gateCard(sliceId: SliceId, slice: { title: string; code: string | null 
   return action === 'approve'
     ? { title: `Approve "${slice.title}" at its gate?`, approveLabel: 'Approve', bindings }
     : { title: `Send "${slice.title}" back from its gate with changes requested?`, approveLabel: 'Request changes', bindings };
+}
+
+/** A `workflow` `settle_gate` card answering the gate playbook run `runId` is parked at. */
+function playbookGateCard(conn: SqlConnection, args: Args): CardSpec {
+  const runId = text(args, 'runId');
+  if (!isId('run', runId)) throw new Error('runId must be a run id');
+  if (typeof args.approve !== 'boolean') throw new Error('approve must be true or false');
+  if (typeof args.note === 'string' && args.note.length > GATE_NOTE_MAX_CHARS) throw new Error(`note must be at most ${GATE_NOTE_MAX_CHARS} characters`);
+  const run = conn.prepare(WAITING_PLAYBOOK).get(runId) as { title: string } | undefined;
+  if (!run) throw new Error(`Run ${runId} is not a playbook waiting at a gate`);
+  const bindings = [{ kind: 'playbook', id: runId }] as const;
+  return args.approve
+    ? { title: `Approve playbook "${run.title}" at its gate, and carry on?`, approveLabel: 'Approve & continue', bindings }
+    : { title: `Stop playbook "${run.title}" at its gate?`, approveLabel: 'Stop playbook', bindings };
 }
 
 /** A `slice_run` `settle` card: one slice held on a failure or waiting at a gate, or a milestone to try again. */
@@ -390,6 +408,14 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
           places.onTargetChanged?.({ kind: 'knowledge_pack', id: name });
         }
         return Promise.resolve(`removed ${removed.join(', ')}`);
+      },
+    },
+    'workflow.settle_gate': {
+      card: (args) => playbookGateCard(conn, args),
+      run: async (args) => {
+        const approve = args.approve === true;
+        await pipeline['pipeline.resolve']({ of: 'playbookGate', runId: text(args, 'runId') as RunId, approve, ...(typeof args.note === 'string' ? { note: args.note } : {}) });
+        return approve ? 'approved' : 'stopped';
       },
     },
     'workflow.remove': {

@@ -147,6 +147,34 @@ test('a card bound to several targets keeps them all on its approval and shows n
   expect(gate?.binding).toEqual({ kind: 'slice', id: SLICE });
 });
 
+test('workflow settle_gate asks the owner only about a playbook parked at its gate, and the approve click answers that gate through pipeline.resolve', async () => {
+  const p = project();
+  const RUN = '00000000-0000-4000-8000-0000000000e1';
+  const RUNNING = '00000000-0000-4000-8000-0000000000e2';
+  const insert = p.conn.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
+    VALUES (?, 'Pick', '{"title":"Plan Feature"}', ?, 'wf', 'plan', 'thinking', 1, 1)`);
+  insert.run(RUN, 'awaiting_gate');
+  insert.run(RUNNING, 'active');
+  const settle = (args: Record<string, unknown>) => p.tools.workflow?.({ action: 'settle_gate', ...args }, LEAD);
+
+  await expect(settle({ runId: RUNNING, approve: true })).rejects.toThrow('is not a playbook waiting at a gate');
+  await expect(settle({ runId: OTHER, approve: true })).rejects.toThrow('is not a playbook waiting at a gate');
+  await expect(settle({ runId: RUN, approve: true, note: 'x'.repeat(4001) })).rejects.toThrow('note must be at most 4000 characters');
+  await expect(settle({ runId: RUN })).rejects.toThrow('approve must be true or false');
+  expect(p.cards()).toEqual([]);
+
+  await settle({ runId: RUN, approve: true, note: 'Use option B' });
+  await settle({ runId: RUN, approve: false });
+  expect(p.cards().map((card) => [card.title, card.options[0]?.label, card.binding])).toEqual([
+    ['Approve playbook "Plan Feature" at its gate, and carry on?', 'Approve & continue', { kind: 'playbook', id: RUN }],
+    ['Stop playbook "Plan Feature" at its gate?', 'Stop playbook', { kind: 'playbook', id: RUN }],
+  ]);
+
+  p.answer({ [p.cards()[0]!.title]: 'Approve & continue' });
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('- workflow settle_gate: approved');
+  expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: true, note: 'Use option B' } }]);
+});
+
 test('a release card keeps the milestone\'s open release it saw, and a workflow removal card the id of the exact workflow row it was put up for', async () => {
   const p = project();
   seed(p.conn, p.dir);

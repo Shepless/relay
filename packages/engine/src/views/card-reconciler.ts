@@ -73,7 +73,7 @@ const CHATS = 'SELECT count(*) AS n FROM sessions WHERE id IN (SELECT value FROM
 const TRIGGERS: Readonly<Record<string, (id: string) => readonly (readonly [CardBindingKind, string])[]>> = {
   releases: () => [['release', '*'], ['milestone', '*']],
   slices: (id) => [['slice', id], ['milestone', '*']],
-  runs: () => [['slice', '*'], ['milestone', '*']],
+  runs: (id) => [['slice', '*'], ['milestone', '*'], ['playbook', id]],
   milestones: (id) => [['milestone', id], ['release', id]],
   sessions: (id) => [['chat', id]],
 };
@@ -150,6 +150,16 @@ function workflow(card: OpenCard, { targets }: Places): string | null {
   return there ? null : 'Already removed';
 }
 
+const PLAYBOOK = 'SELECT state, ended_at AS endedAt FROM runs WHERE id = ?';
+
+/** A playbook gate card stands only while its run is still parked at the gate; any other change of the run settled it. */
+function playbook({ ids }: OpenCard, { conn }: Places): string | null {
+  const run = conn.prepare(PLAYBOOK).get(ids[0] ?? '') as { state: string; endedAt: number | null } | undefined;
+  if (!run) return 'Playbook removed';
+  if (run.endedAt === null) return run.state === 'awaiting_gate' ? null : 'Gate already resolved';
+  return run.state === 'stopped' ? 'Playbook stopped' : 'Playbook ended';
+}
+
 function knowledgePack(card: OpenCard, { knowledgeDir }: Places): string | null {
   if (knowledgeDir === undefined) return null;
   const there = card.ids.some((id) => statSync(join(knowledgeDir, id), { throwIfNoEntry: false })?.isDirectory() === true);
@@ -158,7 +168,7 @@ function knowledgePack(card: OpenCard, { knowledgeDir }: Places): string | null 
 
 /** One check per kind of target a card binds to: adding a kind is adding its check here. */
 const RECONCILERS: Readonly<Record<CardBindingKind, ReconcileFn>> = {
-  release, slice, milestone, chat, workflow, knowledge_pack: knowledgePack,
+  release, slice, milestone, chat, workflow, knowledge_pack: knowledgePack, playbook,
 };
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value : [value]).filter((each): each is string => typeof each === 'string' && each !== '');

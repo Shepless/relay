@@ -128,6 +128,8 @@ export const PIPELINE_PROCEDURES = {
     discriminated(
       'of',
       object({ of: literal('gate'), sliceId, approve: boolean(), note: optional(string()) }),
+      /** A thinking playbook paused at its human gate: approve to carry on (the note is handed to the steps after), or stop it. */
+      object({ of: literal('playbookGate'), runId, approve: boolean(), note: optional(string()) }),
       object({ of: literal('failure'), sliceId, settle: oneOf(['retry', 'accept', 'putBack']) }),
     ),
     done,

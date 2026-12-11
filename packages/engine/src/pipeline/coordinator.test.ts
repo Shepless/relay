@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type DeploymentTarget, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RunId, type DeploymentTarget, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -807,5 +807,21 @@ describe('a merge with nothing to land', () => {
     const merge = docs.steps.find((step) => step.step_type === 'merge');
     expect(calls.filter((step) => step === 'merge')).toHaveLength(1 + (merge?.max_retries ?? 0));
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: moved } });
+  });
+});
+
+describe('pipeline.resolve of a playbook gate', () => {
+  const options = (playbooks?: CoordinatorOptions['playbooks']): CoordinatorOptions => ({
+    conn: testProject(), steps: scriptedAdapters().adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never, worktrees: {} as never, release: {} as never,
+    settled: () => Promise.resolve(), snapshots: () => ({}) as never, now: () => 1_000, ...(playbooks ? { playbooks } : {}),
+  });
+  const input = { of: 'playbookGate', runId: '00000000-0000-4000-8000-0000000000b1' as RunId, approve: true, note: 'Use option B' } as const;
+
+  test('goes to the playbook runner with the run, the answer and the note, and an engine that runs no playbooks refuses it', async () => {
+    const answered: unknown[][] = [];
+    const playbooks = { resolveGate: (...args: unknown[]) => (answered.push(args), Promise.resolve()) } as unknown as CoordinatorOptions['playbooks'];
+    await new PipelineCoordinator(options(playbooks)).handlers['pipeline.resolve'](input);
+    await expect(new PipelineCoordinator(options()).handlers['pipeline.resolve'](input)).rejects.toThrow('This engine runs no playbooks');
+    expect(answered).toEqual([[input.runId, true, 'Use option B']]);
   });
 });

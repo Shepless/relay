@@ -204,6 +204,8 @@ function leadParity() {
       ('${S2}', '${M1}', 'Two', 2, 'docs', 'docs', NULL, NULL, NULL, 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1),
       ('${CHAT}', 'Researcher', 'claude', 'opus', 0, 'idle', 1, 1);
+    INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
+      VALUES ('${PLAYBOOK_RUN}', 'Pick', '{"title":"Research"}', 'awaiting_gate', 'research', 'research', 'thinking', 1, 1);
     UPDATE project_settings SET check_command = 'true' WHERE id = 1;`);
   const bridge: HostBridge = new HostBridge((message: EngineToServer) => {
     if (message.type === 'host.call') {
@@ -375,6 +377,7 @@ const PLAN: readonly Plan[] = [
       ...acts('save', { workflow: CUSTOM }, { workflow: CUSTOM, projectScoped: true }), { action: 'reset', slug: 'feature' },
       ...acts('remove', { slug: 'custom' }, { slug: 'custom', projectScoped: true }),
       { action: 'run', slug: 'research', objective: 'Why is the build slow?' }, { action: 'stop', runId: PLAYBOOK_RUN },
+      ...acts('settle_gate', { runId: PLAYBOOK_RUN, approve: true, note: 'Use option B' }, { runId: PLAYBOOK_RUN, approve: false }),
       { action: 'abtest_candidates', slug: 'feature', stepName: 'build' },
       ...acts('abtest_start', { slug: 'feature', stepName: 'review', challenger: SLOT, sliceIds: [S1] }, { slug: 'feature', stepName: 'build', challenger: { ...SLOT, effort: 'high', speed: 'fast' }, count: 2 }),
       { action: 'abtest_status', runId: PLAYBOOK_RUN }, { action: 'abtest_apply', runId: PLAYBOOK_RUN, target: 'project' },

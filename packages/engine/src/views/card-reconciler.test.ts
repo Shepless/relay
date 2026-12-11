@@ -111,6 +111,33 @@ test('each of the 8 bound approval actions settles live once its target is settl
   }
 });
 
+test('a playbook gate card stays open while its run is parked at the gate, and settles as the run is answered, stopped or ended', async () => {
+  const { conn, cards } = project();
+  const run = (id: string): void => void conn.db.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
+    VALUES (?, 'Pick', '{}', 'awaiting_gate', 'wf', 'pb', 'thinking', 1, 1)`).run(id);
+  const cases = [
+    { id: 'parked', sql: 'UPDATE runs SET updated_at = 2 WHERE id = \'parked\'', answer: null },
+    { id: 'approved', sql: "UPDATE runs SET state = 'active' WHERE id = 'approved'", answer: 'Gate already resolved' },
+    { id: 'stopped', sql: "UPDATE runs SET state = 'stopped', ended_at = 2 WHERE id = 'stopped'", answer: 'Playbook stopped' },
+    { id: 'done', sql: "UPDATE runs SET state = 'completed', ended_at = 2 WHERE id = 'done'", answer: 'Playbook ended' },
+  ];
+  const posted = cases.map(({ id }) => {
+    run(id);
+    const sessionId = chat(conn);
+    return { sessionId, id: card(conn, sessionId, { tool: 'workflow', action: 'settle_gate', bindings: [{ kind: 'playbook', id }] }) };
+  });
+  cards.reconcileAll();
+  await tick();
+  expect(posted.map(({ id }) => payload(conn, id).state)).toEqual(cases.map(() => 'open'));
+
+  for (const [i, { id, sql, answer }] of cases.entries()) {
+    change(conn, 'runs', id, sql);
+    await tick();
+    expect(payload(conn, posted[i]!.id)).toMatchObject({ state: answer === null ? 'open' : 'settled', answer });
+    expect(stateOf(conn, posted[i]!.sessionId)).toBe(answer === null ? 'needs_user' : 'idle');
+  }
+});
+
 test('a legacy standalone-agent card still open when the engine starts is settled as retired, never run, and its chat stops waiting', async () => {
   const { conn, cards } = project();
   const sessionId = chat(conn);

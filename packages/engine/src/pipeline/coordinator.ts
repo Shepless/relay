@@ -31,7 +31,7 @@ export interface CoordinatorOptions {
   readonly blobs?: Pick<BlobStore, 'put'>;
   readonly onMail?: (sessionId: string) => void;
   /** Playbook runs (thinking workflows run once outside any slice): started, stopped, resumed, reaped and drained with the pipeline. */
-  readonly playbooks?: Pick<PlaybookRunner, 'run' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
+  readonly playbooks?: Pick<PlaybookRunner, 'run' | 'owns' | 'stop' | 'resolveGate' | 'resume' | 'abort' | 'close'>;
   /** Replay A/B tests (a challenger replayed on completed slices outside any slice's run): started, stopped, resumed, reaped and drained with the pipeline. */
   readonly abTests?: Pick<AbTestRunner, 'handle' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
   /** Told once each milestone release is released, right after that commits (the `release_shipped` triggers fire on it). */
@@ -202,7 +202,10 @@ export class PipelineCoordinator {
       'pipeline.putBack': async ({ sliceId, reason }) => (await this.putBack(sliceId, reason), DONE),
       'pipeline.revert': ({ sliceId }) => Promise.resolve({ sliceId: addRevertSlice(conn, this.now, sliceId) }),
       'pipeline.resolve': async (input) => {
-        if (input.of === 'gate') { this.runner.resolveGate(input.sliceId, input.approve, input.note); this.drive(input.sliceId); }
+        if (input.of === 'playbookGate') {
+          if (!options.playbooks) throw new Error('This engine runs no playbooks');
+          await options.playbooks.resolveGate(input.runId, input.approve, input.note);
+        } else if (input.of === 'gate') { this.runner.resolveGate(input.sliceId, input.approve, input.note); this.drive(input.sliceId); }
         else if (input.settle === 'retry') this.retry(input.sliceId);
         else if (input.settle === 'accept') this.accept(input.sliceId);
         else await this.putBack(input.sliceId, 'The owner put it back');

@@ -97,6 +97,7 @@ const recordsDir = join(projectDir, 'records');
 const playbooks = new PlaybookRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases,
   onMail: (sessionId) => scheduler.notify(sessionId),
+  onNotify: (event) => send({ type: 'notify.event', ...event }),
 });
 // Workflow triggers: playbooks started on their own by Relay's events or a cron schedule, on the host's workflows as last pushed.
 const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () => session.snapshots.workflows?.workflows });

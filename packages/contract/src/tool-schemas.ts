@@ -393,6 +393,8 @@ const ACTION_SETS = {
     fields: {
       workflow, slug: text('The workflow.'), projectScoped: bool('This project\'s override, not the host\'s own workflow.'),
       objective: text('What the run works on: the question, task or topic each of its steps is given.'), runId,
+      approve: bool('"settle_gate": true carries the playbook on past its gate; false stops it.'),
+      note: str('"settle_gate": steering the owner\'s approval hands to the steps after the gate (or why it is stopped), at most 4000 characters.'),
       stepName: choice(ABTEST_STEPS, 'The delivery step replayed: "build" rebuilds each slice from the commit it started at; "review" reviews what it landed.'),
       challenger: { ...stepModel, description: 'The route replayed against the step\'s recorded one (the Control).' },
       sliceIds: { ...texts('Completed slices to replay, from abtest_candidates (default: the latest).'), minItems: 1, maxItems: ABTEST_MAX_SLICES },
@@ -415,6 +417,10 @@ const ACTION_SETS = {
         needs: ['slug', 'objective'],
       },
       stop: { does: 'Stop a playbook run or an A/B test.', needs: ['runId'] },
+      settle_gate: {
+        does: 'Ask the owner to settle a playbook paused at its human gate: approve to carry on (the note is handed to the steps after it), or stop the playbook.',
+        needs: ['runId', 'approve'], takes: ['note'],
+      },
       abtest_candidates: { does: 'List the completed slices a delivery workflow\'s step can be A/B tested on.', needs: ['slug', 'stepName'] },
       abtest_start: {
         does: 'A/B test a challenger model on a delivery workflow\'s build or review step: it is replayed on 1 to 3 completed slices and compared '
