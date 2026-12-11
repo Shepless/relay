@@ -289,10 +289,9 @@ test('after a crash, a playbook run is not taken for Lead\'s worker and resumes 
   await waitUntil(() => h.prompts.length === 2);
 
   // the engine dies with `second` running: restart reconciliation ends it interrupted, mailing no worker interruption to Lead
-  const mailedByRestart: string[] = [];
-  reconcileAfterRestart(h.conn, 2_000, (sessionId) => mailedByRestart.push(sessionId));
-  expect([mailedByRestart, mailTo(h.conn), JSON.parse((h.conn.prepare('SELECT pipeline_json AS plan FROM runs WHERE id = ?').get(runId) as { plan: string }).plan).slug])
-    .toEqual([[], [], 'pb']);
+  reconcileAfterRestart(h.conn, 2_000);
+  expect([mailTo(h.conn), JSON.parse((h.conn.prepare('SELECT pipeline_json AS plan FROM runs WHERE id = ?').get(runId) as { plan: string }).plan).slug])
+    .toEqual([[], 'pb']);
 
   h.start().resume();
   await waitUntil(ended(h.conn, runId));

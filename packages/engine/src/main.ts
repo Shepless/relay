@@ -137,7 +137,7 @@ const lead = assembleLeadTools({
 const tools = new ToolServer({ ...lead.handlers, verdict: verdictTool(conn) });
 const loopback = await serveLoopback(tools);
 // Before anything is dispatched: what the last engine left running is ended as interrupted, and its worktrees tidied.
-let pendingMailedLeads = await pipeline.recover();
+await pipeline.recover();
 const session: EngineSession = new EngineSession({
   // The server is our own parent process: production checks only each message's type; dev and tests check it in full.
   checkInFull: process.env['NODE_ENV'] !== 'production',
@@ -151,11 +151,9 @@ const session: EngineSession = new EngineSession({
   triggers,
   handlers: pipeline.handlers,
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
-  // Deliver crash-interruption wakes, and start the trigger schedules (catching up a slot missed while cold), only after
+  // Start the trigger schedules (catching up a slot missed while cold) only after
   // the server has pushed initial host snapshots (config, workflows, agents, quota): a triggered run needs its workflow.
   onQuota: () => {
-    for (const sessionId of pendingMailedLeads) scheduler.notify(sessionId);
-    pendingMailedLeads = [];
     triggers.start();
   },
   // Knowledge packs are kept in the project folder and checked against the repository.

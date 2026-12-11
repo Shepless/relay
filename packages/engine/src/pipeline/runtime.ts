@@ -2,9 +2,8 @@
 // run (with the workflow snapshot it started on) and its step dispatches. Every write here runs inside the caller's
 // `BEGIN IMMEDIATE`, beside the lifecycle move it belongs to; nothing the runner needs lives only in memory.
 import { isId, type DispatchId, type HoldCode, type StoredDispatchCostSource, type LifecycleState, type ReviewVerdict, type SliceHold, type StepFailureKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { keepMail } from './mail';
 import { REBASE_REPAIR, RESOLVE_CONFLICT } from './policy';
 
 /**
@@ -214,11 +213,13 @@ const DECISIONS = 'SELECT n, sentence, reason FROM decisions WHERE milestone_id 
 
 const ACTIVE_SLICES = "SELECT id FROM slices WHERE state = 'active' AND hold_code IS NULL ORDER BY updated_at";
 
-/** Lead's coordinated workers' dispatches still running: a playbook run (a workflow's, `workflow_kind` set) resumes itself instead. */
-const ORPHAN_WORKER_DISPATCHES = `SELECT d.id AS dispatchId, d.run_id AS runId, d.step_name AS taskId,
-    r.lead_session_id AS leadSessionId, r.pipeline_json AS plan, s.id AS sessionId
-  FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id LEFT JOIN sessions AS s ON s.dispatch_id = d.id
-  WHERE d.ended_at IS NULL AND r.slice_id IS NULL AND r.release_id IS NULL AND r.workflow_kind IS NULL`;
+/**
+ * Open ad-hoc coordinated runs (no slice, release or workflow) are legacy: coordinated workers are retired, so an
+ * upgrading host closes them. Slices, releases and playbook/A-B runs (`workflow_kind` set) resume themselves instead.
+ */
+const CLOSE_LEGACY_COORD_RUNS = `UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = coalesce(ended_at, ?1)
+  WHERE ended_at IS NULL AND slice_id IS NULL AND release_id IS NULL AND workflow_kind IS NULL
+  RETURNING id`;
 const SAVE_RUN_PLAN = 'UPDATE runs SET pipeline_json = ?, updated_at = ? WHERE id = ?';
 const CLOSE_NON_CHAT_TURNS = `UPDATE turns SET state = 'stopped', stop_reason = coalesce(stop_reason, 'The engine restarted while this turn ran'),
     ended_at = coalesce(ended_at, ?1)
@@ -451,67 +452,22 @@ export class RuntimeStore {
   }
 }
 
-interface OrphanWorkerRow {
-  readonly dispatchId: string;
-  readonly runId: string;
-  readonly taskId: string;
-  readonly leadSessionId: string | null;
-  readonly plan: string;
-  readonly sessionId: string | null;
-}
-
-/** Marks interrupted worker tasks in `runs.pipeline_json` as `stopped` and mails Lead the interruption. */
-function reconcileWorkerRuns(conn: SqlConnection, at: number, mailedLeads: Set<string>, blobs?: Pick<BlobStore, 'put'>): void {
-  const workerRows = conn.prepare(ORPHAN_WORKER_DISPATCHES).all() as unknown as OrphanWorkerRow[];
-  const byRun = new Map<string, OrphanWorkerRow[]>();
-  for (const row of workerRows) byRun.set(row.runId, [...(byRun.get(row.runId) ?? []), row]);
-  for (const [runId, rows] of byRun) {
-    const plan = JSON.parse(rows[0]!.plan) as { tasks?: { id: string; title?: string; state: string; dispatchId: string | null }[] };
-    const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
-    for (const row of rows) reconcileWorkerTask(conn, runId, row, tasks, at, mailedLeads, blobs);
-    if (tasks.length > 0) {
-      conn.prepare(SAVE_RUN_PLAN).run(JSON.stringify(plan), at, runId);
-      conn.changed('runs', runId);
-    }
-  }
-}
-
-function reconcileWorkerTask(
-  conn: SqlConnection,
-  runId: string,
-  row: OrphanWorkerRow,
-  tasks: { id: string; title?: string; state: string; dispatchId: string | null }[],
-  at: number,
-  mailedLeads: Set<string>,
-  blobs?: Pick<BlobStore, 'put'>,
-): void {
-  const task = tasks.find((t) => t.id === row.taskId);
-  if (task && (task.dispatchId === row.dispatchId || task.state === 'running')) task.state = 'stopped';
-  if (row.leadSessionId === null) return;
-  const title = task?.title ? ` "${task.title}"` : '';
-  const body = `Task ${row.taskId}${title} interrupted: the engine restarted while this worker ran. Dispatch ${row.dispatchId}.`;
-  keepMail(conn, { runId, from: row.sessionId, to: row.leadSessionId, kind: 'report', body, at }, blobs);
-  mailedLeads.add(row.leadSessionId);
-}
-
 /**
  * Crash-restart reconciliation, run once when the engine starts at `at`: every dispatch still running had its process
  * die with the old engine (whatever its timestamps say, so a clock stepped back across the restart misses none), so it ends as `interrupted` (not a failure: no counter moves, the step runs again as its
- * next attempt). Also closes orphaned non-chat running turns and open worker sessions, marks interrupted worker tasks
- * in `runs.pipeline_json` as `stopped`, mails Lead the interruption (a large body kept in `blobs`), and demotes open releases
- * left `running` or `awaiting_gate` without an open run to `pending`. Returns the slices to resume.
+ * next attempt). Also closes orphaned non-chat running turns and open worker sessions, closes legacy open coordinated
+ * runs (no slice, release or workflow) as `stopped`, and demotes open releases left `running` or `awaiting_gate`
+ * without an open run to `pending`. Returns the slices to resume.
  */
-export function reconcileAfterRestart(conn: SqlConnection, at: number, onMail?: (sessionId: string) => void, blobs?: Pick<BlobStore, 'put'>): string[] {
+export function reconcileAfterRestart(conn: SqlConnection, at: number): string[] {
   const store = new RuntimeStore(conn);
   const orphans = new EfficiencyStore(conn).findStaleDispatches(Number.MAX_SAFE_INTEGER).map((dispatch) => dispatch.id);
-  const mailedLeads = new Set<string>();
   conn.transaction(() => {
-    reconcileWorkerRuns(conn, at, mailedLeads, blobs);
+    for (const { id } of conn.prepare(CLOSE_LEGACY_COORD_RUNS).all(at) as { id: string }[]) conn.changed('runs', id);
     store.endDispatches(orphans, 'interrupted', 'The engine restarted while this step ran', at);
     for (const { id } of conn.prepare(CLOSE_NON_CHAT_TURNS).all(at) as { id: number }[]) conn.changed('turns', id);
     for (const { id } of conn.prepare(CLOSE_NON_CHAT_SESSIONS).all(at) as { id: string }[]) conn.changed('sessions', id);
     for (const { id } of conn.prepare(RUNLESS_RELEASES).all(at) as { id: string }[]) conn.changed('releases', id);
   });
-  for (const sessionId of mailedLeads) onMail?.(sessionId);
   return store.activeSlices();
 }

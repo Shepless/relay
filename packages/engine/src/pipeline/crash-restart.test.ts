@@ -389,7 +389,7 @@ test('per-project lock prevents concurrent engines from opening the same project
   next.release();
 });
 
-test('reconcileAfterRestart closes orphaned non-chat running turns, closes worker sessions, updates runs.pipeline_json, and mails Lead', () => {
+test('reconcileAfterRestart closes orphaned non-chat running turns and worker sessions, and closes legacy coordinated runs as stopped without mailing Lead', () => {
   const conn = testProject();
   const plan = {
     coordinated: true,
@@ -406,6 +406,8 @@ test('reconcileAfterRestart closes orphaned non-chat running turns, closes worke
     INSERT INTO runs (id, slice_id, release_id, lead_session_id, objective, pipeline_json, state, created_at, updated_at)
       VALUES ('r-coord', NULL, NULL, 'lead-1', 'Coord', '${JSON.stringify(plan)}', 'running', 1, 1),
              ('r-rel', NULL, 'rel-1', NULL, 'Release', '{"steps":[]}', 'active', 1, 1);
+    INSERT INTO runs (id, slice_id, release_id, workflow_kind, lead_session_id, objective, pipeline_json, state, created_at, updated_at)
+      VALUES ('r-play', NULL, NULL, 'delivery', 'lead-1', 'Play', '{"steps":[]}', 'active', 1, 1);
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at)
       VALUES ('d-worker', 'r-coord', 'r-coord/t1', 'agent', 'build', 1, 'running', 1, 1),
              ('d-rel', 'r-rel', 'release_notes', 'agent', 'build', 1, 'running', 1, 1);
@@ -415,10 +417,8 @@ test('reconcileAfterRestart closes orphaned non-chat running turns, closes worke
       VALUES (10, 'worker-1', 'd-worker', 1, 'task', 'running', 1, 1),
              (11, 'lead-1', NULL, 1, 'owner', 'running', 1, 1);`);
 
-  const mailed: string[] = [];
-  reconcileAfterRestart(conn, 500, (sessionId) => mailed.push(sessionId));
+  reconcileAfterRestart(conn, 500);
 
-  expect(mailed).toEqual(['lead-1']);
   expect(conn.prepare("SELECT state, outcome FROM step_dispatches WHERE id = 'd-worker'").get()).toEqual({ state: 'ended', outcome: 'interrupted' });
   expect(conn.prepare("SELECT state, outcome FROM step_dispatches WHERE id = 'd-rel'").get()).toEqual({ state: 'ended', outcome: 'interrupted' });
   expect(conn.prepare("SELECT pipeline_json AS p FROM runs WHERE id = 'r-rel'").get()).toEqual({ p: '{"steps":[]}' });
@@ -426,13 +426,12 @@ test('reconcileAfterRestart closes orphaned non-chat running turns, closes worke
   // Chat turns are untouched by pipeline reconciliation (ChatQueue.recover handles them).
   expect(conn.prepare('SELECT state, ended_at AS endedAt FROM turns WHERE id = 11').get()).toEqual({ state: 'running', endedAt: null });
   expect(conn.prepare("SELECT state, ended_at AS endedAt FROM sessions WHERE id = 'worker-1'").get()).toEqual({ state: 'closed', endedAt: 500 });
-  const updatedPlan = JSON.parse((conn.prepare("SELECT pipeline_json AS p FROM runs WHERE id = 'r-coord'").get() as { p: string }).p) as typeof plan;
-  expect(updatedPlan.tasks.map((t) => ({ id: t.id, state: t.state }))).toEqual([
-    { id: 'r-coord/t1', state: 'stopped' },
-    { id: 'r-coord/t2', state: 'ready' },
+  // A legacy coordinated run closes; a playbook run and a release run stay open to resume themselves.
+  expect(conn.prepare('SELECT id, state, ended_at AS endedAt FROM runs ORDER BY id').all()).toEqual([
+    { id: 'r-coord', state: 'stopped', endedAt: 500 },
+    { id: 'r-play', state: 'active', endedAt: null },
+    { id: 'r-rel', state: 'active', endedAt: null },
   ]);
-  expect(conn.prepare("SELECT recipient_session_id AS recipient, kind, body FROM agent_mail WHERE run_id = 'r-coord'").all()).toEqual([
-    { recipient: 'lead-1', kind: 'report', body: expect.stringContaining('r-coord/t1 "Build API" interrupted') },
-  ]);
+  expect(conn.prepare('SELECT count(*) AS n FROM agent_mail').get()).toEqual({ n: 0 });
   conn.db.close();
 });

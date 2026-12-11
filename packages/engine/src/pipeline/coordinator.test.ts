@@ -606,13 +606,16 @@ describe('liveAdapters', () => {
     conn.db.close();
   });
 
-  test('PipelineCoordinator.recover() returns mailed Lead session ids for interrupted worker tasks', async () => {
+  test('PipelineCoordinator.recover() closes legacy coordinated runs, ends their dispatches interrupted and mails no worker interruption', async () => {
     const e = await engine(project({}));
     const plan = JSON.stringify({ coordinated: true, specPath: null, tasks: [{ id: 'r-c/t1', title: 'Task 1', spec: 'Do', role: 'build', dependsOn: [], state: 'running', dispatchId: 'd-c' }] });
     e.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('lead-rec', 'lead', 'claude', 'opus', 'idle', 1, 1);
       INSERT INTO runs (id, slice_id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r-c', NULL, 'lead-rec', 'Coord', '${plan}', 'running', 1, 1);
       INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at) VALUES ('d-c', 'r-c', 'r-c/t1', 'agent', 'build', 1, 'running', 1, 1);`);
-    expect(await e.pipeline.recover()).toEqual(['lead-rec']);
+    await e.pipeline.recover();
+    expect(e.conn.prepare("SELECT state, ended_at IS NOT NULL AS ended FROM runs WHERE id = 'r-c'").get()).toEqual({ state: 'stopped', ended: 1 });
+    expect(e.conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-c'").get()).toEqual({ outcome: 'interrupted' });
+    expect(e.conn.prepare('SELECT count(*) AS n FROM agent_mail').get()).toEqual({ n: 0 });
   });
 
   test('named stop actors write hold reasons, close runs on stop, and reopen them on retry', async () => {

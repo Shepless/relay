@@ -206,9 +206,8 @@ test('a crash mid-trial keeps finished trials, mails Lead no worker interruption
   const finished = (await cardOf(h, crashed, runId)).trials[0];
 
   // the engine dies with S2 replaying: restart reconciliation ends its dispatch interrupted, and it is no coordinated worker
-  const mailedByRestart: string[] = [];
-  reconcileAfterRestart(h.conn, 2_000, (sessionId) => mailedByRestart.push(sessionId));
-  expect([mailedByRestart, liveWorktrees(h, runId)]).toEqual([[], 1]);
+  reconcileAfterRestart(h.conn, 2_000);
+  expect(liveWorktrees(h, runId)).toBe(1);
 
   const restarted = h.start();
   restarted.resume();

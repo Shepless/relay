@@ -185,7 +185,7 @@ test('a restart catches up a missed cron slot once, resumes the open run, and fi
 
   // it crashes with both runs open: the restart resumes them and neither trigger fires again while they are
   await stop(restarted);
-  reconcileAfterRestart(conn, clock.now(), () => undefined);
+  reconcileAfterRestart(conn, clock.now());
   clock.add(HOUR);
   const again = start();
   again.playbooks.resume();

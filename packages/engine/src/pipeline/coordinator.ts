@@ -218,17 +218,15 @@ export class PipelineCoordinator {
     };
   }
 
-  /** Once, when the engine starts and before anything is driven: surviving runner groups are reaped, interrupted dispatches/turns/tasks reconciled, and worktrees tidied. Returns mailed Lead session ids. */
-  async recover(): Promise<string[]> {
-    const mailed: string[] = [];
+  /** Once, when the engine starts and before anything is driven: surviving runner groups are reaped, interrupted dispatches/turns reconciled, legacy coordinated runs closed, and worktrees tidied. */
+  async recover(): Promise<void> {
     this.recovering = true;
     try {
       await reapActiveProcesses(this.conn);
-      reconcileAfterRestart(this.conn, this.now(), (sessionId) => mailed.push(sessionId), this.options.blobs);
+      reconcileAfterRestart(this.conn, this.now());
       await this.options.worktrees.recover();
     } finally { this.recovering = false; }
     this.startWatchdog();
-    return mailed;
   }
 
   resume(): void {
