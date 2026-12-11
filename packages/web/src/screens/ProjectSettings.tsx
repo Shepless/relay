@@ -2,16 +2,21 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { Fragment, useState, type ReactNode } from 'react';
 import { ProjectIntegrationsPanel } from '../components/ProjectIntegrationsPanel';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
-import { Failure, filled, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
-import { SettingRow } from '../components/ThemeControls';
+import { Button } from '../components/relay/Button';
+import { Input } from '../components/relay/Form';
+import { Panel, PanelRow, SettingRow } from '../components/relay/Panel';
+import { PageHeader } from '../components/relay/Shell';
+import { StatusBadge } from '../components/relay/Status';
+import { Tabs } from '../components/relay/Tabs';
+import { Page } from '../components/relay/Templates';
+import { Skeleton, TextLink } from '../components/relay/Extras';
+import { filled, useDraft, useRemote } from '../components/SettingsPanel';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
 import { cn } from '../ui/cn';
-import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
+import { Button as SolidButton } from '../ui/button';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
 
 type Tab = 'general' | 'integrations' | 'engine';
@@ -19,32 +24,42 @@ type Tests = RpcOutput<'pipeline.tests'>;
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
 
 const TABS: readonly { readonly value: Tab; readonly label: string }[] = [{ value: 'general', label: 'General' }, { value: 'integrations', label: 'Integrations' }, { value: 'engine', label: 'Backups & Engine' }];
-const STANDING = { passing: { variant: 'success', text: 'Passing' }, failing: { variant: 'destructive', text: 'Failing' } } as const;
+const STANDING = { passing: { tone: 'completed', text: 'Passing' }, failing: { tone: 'failed', text: 'Failing' } } as const;
 
 const isTab = (value: string | null): value is Tab => TABS.some((tab) => tab.value === value);
 
-/** One project's settings in three tabs (kept in the URL as `?tab=`): General (house rules link, checks), Integrations (each Area's integration) and Backups & Engine. */
+/**
+ * One project's settings in three tabs (kept in the URL as `?tab=`): General (house rules link, checks), Integrations
+ * (each Area's integration) and Backups & Engine. The tabs sit in the top bar on a desktop and under it on a phone.
+ */
 export function ProjectSettings({ projectId }: { readonly projectId: string }) {
-  const location = useLocation();
-  const asked = location.params.get('tab');
+  const phone = useMediaQuery(BELOW_MD);
+  const asked = useLocation().params.get('tab');
   const tab = isTab(asked) ? asked : 'general';
-  const choose = (next: Tab) => navigate(projectHref(projectId, 'settings', { tab: next }));
+  const choose = (next: string) => isTab(next) && navigate(projectHref(projectId, 'settings', { tab: next }));
+  const tabs = <Tabs items={TABS} value={tab} onValueChange={choose} variant={phone ? 'equal' : 'bar'} />;
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 py-4 md:p-6">
-      <h1 className="sr-only">Project settings</h1>
-      <ButtonGroup label="Settings section" options={TABS} value={tab} onChange={choose} size="lg" fill />
-      {tab === 'general' && <Fragment key={projectId}><HouseRulesLink projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
-      {tab === 'integrations' && <ProjectIntegrationsPanel key={projectId} projectId={projectId} />}
-      {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} /></Fragment>}
-    </div>
+    <>
+      <PageHeader title="Project settings" tabs={phone ? undefined : tabs} meta="Saved" />
+      {phone && tabs}
+      <Page width="narrow" gap={4}>
+        {tab === 'general' && <Fragment key={projectId}><HouseRulesLink projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
+        {tab === 'integrations' && <ProjectIntegrationsPanel key={projectId} projectId={projectId} />}
+        {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} /></Fragment>}
+      </Page>
+    </>
   );
 }
 
 /** House rules are edited once, in Documents; this only points there. */
 function HouseRulesLink({ projectId }: { readonly projectId: string }) {
   return (
-    <Panel title="House rules" aside={<a className="text-sm text-primary underline-offset-4 hover:underline" href={projectHref(projectId, 'documents', { tab: 'rules' })}>Edit in Documents →</a>}>
-      <p className="border-t px-3.5 py-3 text-sm text-muted-foreground sm:px-5">The rules every agent in this project follows live under Documents → House rules.</p>
+    <Panel title="House rules">
+      <SettingRow
+        label="Rules every agent follows"
+        description="They live under Documents → House rules."
+        control={<TextLink arrow onClick={() => navigate(projectHref(projectId, 'documents', { tab: 'rules' }))}>Edit in Documents</TextLink>}
+      />
     </Panel>
   );
 }
@@ -55,10 +70,10 @@ const standingOf = (tests: Tests | null) => (tests === null || tests.command ===
 /** What the repository suggests for the check, offered as one click while it is not what is saved. */
 function DetectedCheck({ detected, busy, onUse }: { readonly detected: string; readonly busy: boolean; readonly onUse: () => void }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 border-t px-3.5 py-3 text-xs text-muted-foreground sm:px-5">
-      <span className="min-w-0 flex-1 break-words">Found in the repository: <code className="font-mono text-foreground">{detected}</code></span>
-      <Button size="sm" variant="outline" disabled={busy} onClick={onUse}>Use detected</Button>
-    </div>
+    <PanelRow top>
+      <span className="min-w-0 flex-1 text-xs break-words text-muted-foreground">Found in the repository: <code className="font-mono text-foreground">{detected}</code></span>
+      <Button size="sm" disabled={busy} onClick={onUse}>Use detected</Button>
+    </PanelRow>
   );
 }
 
@@ -69,11 +84,11 @@ function CheckForm({ command, saved, placeholder, busy, running, onChange, onSav
 }) {
   const dirty = filled(command) && command.trim() !== (saved ?? '');
   return (
-    <>
-      <Input aria-label="Check command" placeholder={placeholder} className="min-w-0 flex-1 font-mono" value={command} onChange={(event) => onChange(event.currentTarget.value)} />
-      <Saving dirty={dirty} busy={busy && !running} onSave={() => onSave(command.trim())} />
-      <Button size="sm" variant="outline" disabled={busy || saved === null || dirty} onClick={onRun}>{running ? 'Running…' : 'Run check'}</Button>
-    </>
+    <div className="flex w-full flex-wrap items-center gap-2 md:w-auto md:flex-nowrap">
+      <Input code aria-label="Check command" placeholder={placeholder} className="w-full md:w-64" value={command} onChange={(event) => onChange(event.currentTarget.value)} />
+      <Button size="sm" variant="primary" loading={busy && !running} disabled={!dirty} onClick={() => onSave(command.trim())}>Save</Button>
+      <Button size="sm" disabled={busy || saved === null || dirty} onClick={onRun}>{running ? 'Running…' : 'Run check'}</Button>
+    </div>
   );
 }
 
@@ -91,14 +106,15 @@ function Checks({ projectId }: { readonly projectId: string }) {
   };
   const standing = standingOf(tests.value);
   return (
-    <Panel title="Checks" aside={standing && <Badge variant={standing.variant}>{standing.text}</Badge>}>
-      <div className="flex flex-wrap items-center gap-2 border-t px-3.5 py-3 sm:px-5">
-        {tests.value === null ? waiting(tests) : (
-          <CheckForm command={command} saved={saved} placeholder={detected ?? 'npm test'} busy={tests.busy} running={running} onChange={setCommand} onSave={use} onRun={runCheck} />
-        )}
-      </div>
+    <Panel title="Checks" actions={standing && <StatusBadge tone={standing.tone}>{standing.text}</StatusBadge>}>
+      {tests.value === null ? (tests.busy && <PanelRow><Skeleton className="h-6 w-32" /></PanelRow>) : (
+        <SettingRow
+          label="Check command"
+          control={<CheckForm command={command} saved={saved} placeholder={detected ?? 'npm test'} busy={tests.busy} running={running} onChange={setCommand} onSave={use} onRun={runCheck} />}
+        />
+      )}
       {detected !== undefined && detected !== saved && <DetectedCheck detected={detected} busy={tests.busy} onUse={() => use(detected)} />}
-      <Failure text={tests.error} />
+      {tests.error !== null && <PanelRow><p role="alert" className="small text-destructive">{tests.error}</p></PanelRow>}
     </Panel>
   );
 }
@@ -122,19 +138,25 @@ function Backups({ projectId }: { readonly projectId: string }) {
   };
   const list = [...(backups.value?.backups ?? [])].sort((a, b) => b.at - a.at);
   return (
-    <Panel title="Backups" aside={<Button size="sm" variant="outline" disabled={backups.busy} onClick={create}>{creating ? 'Backing up…' : 'Backup now'}</Button>}>
-      {backups.value === null && <div className="border-t px-3.5 py-3 empty:hidden sm:px-5">{waiting(backups)}</div>}
-      {backups.value !== null && list.length === 0 && <p className="border-t px-3.5 py-3 text-sm text-muted-foreground sm:px-5">No backups yet</p>}
-      <ul>
-        {list.map((backup) => (
-          <li key={backup.id} className="flex items-center gap-3 border-t px-3.5 py-2 sm:px-5">
-            <span className="min-w-0 flex-1 truncate text-sm">{when(backup.at)}</span>
-            <span className="font-mono text-xs text-muted-foreground tabular-nums">{size(backup.bytes)}</span>
-            <Button size="sm" variant="ghost" disabled={backups.busy} onClick={() => setRestoring(backup)}>Restore</Button>
-          </li>
-        ))}
-      </ul>
-      <Failure text={backups.error} />
+    <>
+      <Panel title="Backups" actions={<Button size="sm" disabled={backups.busy} onClick={create}>{creating ? 'Backing up…' : 'Backup now'}</Button>}>
+        {backups.value === null && backups.busy && <PanelRow><Skeleton className="h-6 w-32" /></PanelRow>}
+        {backups.value !== null && list.length === 0 && <PanelRow><span className="text-sm text-muted-foreground">No backups yet</span></PanelRow>}
+        {list.length > 0 && (
+          <ul className="divide-y divide-border">
+            {list.map((backup) => (
+              <li key={backup.id}>
+                <PanelRow>
+                  <span className="min-w-0 flex-1 truncate text-sm">{when(backup.at)}</span>
+                  <span className="caption text-muted-foreground">{size(backup.bytes)}</span>
+                  <Button size="sm" variant="ghost" disabled={backups.busy} onClick={() => setRestoring(backup)}>Restore</Button>
+                </PanelRow>
+              </li>
+            ))}
+          </ul>
+        )}
+        {backups.error !== null && <PanelRow><p role="alert" className="small text-destructive">{backups.error}</p></PanelRow>}
+      </Panel>
       <Ask
         open={restoring !== null}
         title="Restore backup?"
@@ -143,7 +165,7 @@ function Backups({ projectId }: { readonly projectId: string }) {
         onGo={() => restoring !== null && restore(restoring)}
         body={<p>The project&apos;s records go back to {restoring === null ? '' : when(restoring.at)}. Changes since then are lost.</p>}
       />
-    </Panel>
+    </>
   );
 }
 
@@ -163,18 +185,24 @@ function Engine({ projectId }: { readonly projectId: string }) {
       .finally(() => setRestarting(false));
   };
   return (
-    <Panel title="Engine">
-      <SettingRow label="Restart engine" hint="Running work resumes after the restart">
-        <Button size="sm" variant="outline" disabled={restarting} onClick={restart}>{restarting ? 'Restarting…' : 'Restart'}</Button>
-      </SettingRow>
-      <SettingRow label="Remove project">
-        <Button size="sm" variant="outline" className="border-destructive/35 text-destructive" disabled={restarting} onClick={() => setRemoving({ projectId, path })}>Remove</Button>
-      </SettingRow>
-      {outcome !== null && (
-        <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('border-t px-3.5 py-3 text-sm sm:px-5', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>{outcome.text}</p>
-      )}
+    <>
+      <Panel title="Engine">
+        <SettingRow label="Restart engine" description="Running work resumes after the restart" control={<Button size="sm" disabled={restarting} onClick={restart}>{restarting ? 'Restarting…' : 'Restart'}</Button>} />
+        {outcome !== null && (
+          <PanelRow>
+            <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>{outcome.text}</p>
+          </PanelRow>
+        )}
+      </Panel>
+      <Panel title="Remove project">
+        <SettingRow
+          label="Remove this project from Relay"
+          description="You choose whether its files are deleted too"
+          control={<Button size="sm" variant="danger" disabled={restarting} onClick={() => setRemoving({ projectId, path })}>Remove</Button>}
+        />
+      </Panel>
       <RemoveProjectDialog target={removing} onClose={() => setRemoving(null)} />
-    </Panel>
+    </>
   );
 }
 
@@ -184,8 +212,8 @@ function Ask({ open, title, body, go, onCancel, onGo }: { readonly open: boolean
     <Modal size="dialog" open={open} onOpenChange={(next) => !next && onCancel()} title={title} description={title}>
       <div className="flex flex-col gap-3 px-4 py-3 text-sm">{body}</div>
       <div className="flex justify-end gap-2 border-t px-4 py-3">
-        <Button size="sm" variant="outline" autoFocus onClick={onCancel}>Cancel</Button>
-        <Button size="sm" variant="destructive" onClick={onGo}>{go}</Button>
+        <Button size="sm" autoFocus onClick={onCancel}>Cancel</Button>
+        <SolidButton size="sm" variant="destructive" onClick={onGo}>{go}</SolidButton>
       </div>
     </Modal>
   );

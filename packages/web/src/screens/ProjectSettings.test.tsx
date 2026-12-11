@@ -55,8 +55,12 @@ const button = (text: string, scope: ParentNode = document) => {
   return found;
 };
 const click = (text: string, scope?: ParentNode) => act(() => button(text, scope).click());
-const radios = (group: string) => Array.from(document.querySelectorAll(`[role="radiogroup"][aria-label="${group}"] [role="radio"]`)).map((radio) => `${radio.textContent}${radio.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
-const region = (title: string) => document.querySelector(`[role="region"][aria-label="${title}"]`);
+const tabs = () => Array.from(document.querySelectorAll('[role="tab"]')).map((tab) => `${tab.textContent}${tab.getAttribute('aria-selected') === 'true' ? '*' : ''}`);
+// Radix tabs activate on mousedown, not click
+const openTab = (label: string) => act(() => void Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => tab.textContent === label)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
+/** The panel whose header starts with `title`. */
+const region = (title: string) => Array.from(document.querySelectorAll('section')).find((panel) => panel.querySelector(':scope > header')?.firstChild?.textContent === title) ?? null;
+const headerOf = (panel: Element | null) => panel?.querySelector(':scope > header')?.textContent;
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const field = (label: string) => document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`input[aria-label="${label}"], textarea[aria-label="${label}"]`) as HTMLInputElement | HTMLTextAreaElement;
 const type = (label: string, text: string) =>
@@ -85,7 +89,7 @@ const connection = (id: string, label: string, status = 'connected') => ({
 });
 const PREVIEW = { state: 'stopped', url: 'http://10.99.0.10:4173', pinned: false, services: [], adapter: 'web-compose', target: null, targets: [], recipe: 'docker compose up' };
 const HOST = { version: '3.21.0', updateAvailable: null };
-const deployWith = () => document.querySelector<HTMLElement>('[role="combobox"][aria-labelledby="deploy-with"]') as HTMLElement;
+const deployWith = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="Deploy with"]') as HTMLElement;
 const options = () => Array.from(document.querySelectorAll('[role="option"]'));
 /** Opens Deploy with and picks the entry whose text starts with `text`. */
 const pick = (text: string) => {
@@ -100,11 +104,13 @@ const openIntegrations = async (target: object, source = 'saved', problem: strin
 
 test('General links house rules to Documents and saves the check command only once changed, says a refused save, and the tabs swap their panels and live in the URL', async () => {
   const screen = renderSettings();
-  expect(radios('Settings section')).toEqual(['General*', 'Integrations', 'Backups & Engine']);
+  expect(tabs()).toEqual(['General*', 'Integrations', 'Backups & Engine']);
+  expect(document.body.textContent).toContain('Saved');
   await screen.answer('pipeline.tests', { command: 'npm test', standing: 'failing' });
-  expect(region('Checks')?.querySelector('[data-slot="badge"]')?.textContent).toBe('Failing');
+  expect(region('Checks')?.querySelector('[data-tone]')?.textContent).toBe('Failing');
   expect(field('House rules')).toBeNull(); // edited once, in Documents
-  expect(region('House rules')?.querySelector('a')?.getAttribute('href')).toBe('#/p/p1/documents?tab=rules');
+  click('Edit in Documents', region('House rules') as HTMLElement);
+  expect(window.location.hash).toBe('#/p/p1/documents?tab=rules');
   expect(button('Save', region('Checks') as HTMLElement).disabled).toBe(true);
 
   type('Check command', '  npm run check ');
@@ -114,33 +120,33 @@ test('General links house rules to Documents and saves the check command only on
   expect(field('Check command').value).toBe('  npm run check '); // the edit is kept for another try
   click('Save', region('Checks') as HTMLElement);
   await screen.answer('pipeline.tests', { command: 'npm run check', standing: 'unknown' });
-  expect(region('Checks')?.querySelector('[data-slot="badge"]')).toBeNull();
+  expect(region('Checks')?.querySelector('[data-tone]')).toBeNull();
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'npm run check' }, { op: 'set', command: 'npm run check' }]);
   expect(screen.projects()).toEqual(new Set(['p1']));
 
-  click('Integrations');
+  openTab('Integrations');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=integrations`);
   await screen.answer('integrations.bindings', bindings(TAG));
   expect([region('House rules'), region('Deployment'), region('Preview'), region('Events')].map(Boolean)).toEqual([false, true, true, true]);
-  click('Backups & Engine');
+  openTab('Backups & Engine');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=engine`);
-  expect([region('Deployment'), region('Backups'), region('Engine')].map(Boolean)).toEqual([false, true, true]);
+  expect([region('Deployment'), region('Backups'), region('Engine'), region('Remove project')].map(Boolean)).toEqual([false, true, true, true]);
 });
 
 test('the tab in the URL opens on load, follows the location back and forward, and an unknown one falls back to General', async () => {
   renderSettings(`${SETTINGS}?tab=engine`);
-  expect(radios('Settings section')).toEqual(['General', 'Integrations', 'Backups & Engine*']);
-  click('General');
-  expect(radios('Settings section')).toEqual(['General*', 'Integrations', 'Backups & Engine']);
+  expect(tabs()).toEqual(['General', 'Integrations', 'Backups & Engine*']);
+  openTab('General');
+  expect(tabs()).toEqual(['General*', 'Integrations', 'Backups & Engine']);
   // Back and Forward only change the hash; jsdom would fire its event on a later task
   const go = (hash: string) => act(async () => {
     window.location.hash = hash;
     window.dispatchEvent(new HashChangeEvent('hashchange'));
   });
   await go(`${SETTINGS}?tab=engine`);
-  expect(radios('Settings section')).toEqual(['General', 'Integrations', 'Backups & Engine*']);
+  expect(tabs()).toEqual(['General', 'Integrations', 'Backups & Engine*']);
   await go(`${SETTINGS}?tab=nope`);
-  expect(radios('Settings section')).toEqual(['General*', 'Integrations', 'Backups & Engine']);
+  expect(tabs()).toEqual(['General*', 'Integrations', 'Backups & Engine']);
 });
 
 test('Checks accepts the detected command in one click, then runs the saved check inline', async () => {
@@ -158,7 +164,7 @@ test('Checks accepts the detected command in one click, then runs the saved chec
   click('Run check', checks);
   expect(button('Running…', checks).disabled).toBe(true);
   await screen.answer('pipeline.tests', { command: 'pnpm run check', standing: 'passing', detectedCommand: 'pnpm run check' });
-  expect(checks.querySelector('[data-slot="badge"]')?.textContent).toBe('Passing');
+  expect(checks.querySelector('[data-tone]')?.textContent).toBe('Passing');
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'pnpm run check' }, { op: 'run' }]);
 });
 
@@ -194,7 +200,7 @@ test('Integrations offers every deployment from the catalog and the connections 
   expect(screen.calls('release.settings')).toEqual([{ op: 'get' }, { op: 'set', changes: { byItself: true } }]);
 
   // Events and Preview name their one integration, honestly badged Built-in.
-  for (const area of ['Events', 'Preview']) expect(region(area)?.querySelector('[data-slot="badge"]')?.textContent, area).toBe('Built-in');
+  for (const area of ['Events', 'Preview']) expect(region(area)?.querySelector('[aria-label$="built-in"]')?.textContent?.endsWith('Built-in'), area).toBe(true);
   expect(document.body.textContent).not.toContain('Always active');
   expect([region('Events'), region('Preview')].map((panel) => panel?.querySelector('[aria-label$="built-in"]')?.getAttribute('aria-label')))
     .toEqual(['Events provider: Relay Internal Events, built-in', 'Preview provider: Local Docker Compose, built-in']);
@@ -234,12 +240,12 @@ test('Deployment keeps typed build paths across providers, saves a local registr
 test('Deployment badges a detected target and saves it as it stands', async () => {
   const screen = await openIntegrations({ integrationKey: 'relay', mode: 'command', command: 'make release' }, 'detected');
   const deployment = region('Deployment') as HTMLElement;
-  expect(deployment.querySelector('[data-slot="badge"]')?.textContent).toBe('Auto-detected');
+  expect(headerOf(deployment)).toBe('DeploymentAuto-detected');
   const save = button('Save', deployment);
   expect(save.disabled).toBe(false);
   act(() => save.click());
   await screen.answer('integrations.bindings', bindings({ integrationKey: 'relay', mode: 'command', command: 'make release' }));
-  expect([deployment.querySelector('[data-slot="badge"]'), save.disabled]).toEqual([null, true]);
+  expect([headerOf(deployment), save.disabled]).toEqual(['Deployment', true]);
 });
 
 test('Deployment says what is wrong with a target and keeps Save off until an edit fixes it', async () => {
@@ -257,7 +263,7 @@ test('Deployment warns when its bound connection was removed and asks for anothe
   const screen = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'gone', registry: 'docker.io', image: 'me/app' });
   await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')] });
   const deployment = region('Deployment') as HTMLElement;
-  expect(deployment.querySelector('[data-slot="badge"]')?.textContent?.trim()).toBe('Connection removed');
+  expect(headerOf(deployment)).toBe('DeploymentConnection removed');
   expect(deployment.querySelector('[role="alert"]')?.textContent).toContain('was removed, so releases can’t push');
   expect([deployWith().textContent, deployWith().getAttribute('aria-invalid'), button('Save', deployment).disabled]).toEqual(['Choose a provider…', 'true', true]);
   pick('Docker Hub');
@@ -305,7 +311,7 @@ test('Backups & Engine lists snapshots newest first, takes one, restores one and
   click('Backup now');
   await screen.answer('global.projects.backups', { backups: [{ id: 'old', at: 1_000, bytes: 2_000 }, { id: 'new', at: 9_000_000, bytes: 3_500_000 }] });
   const rows = Array.from(region('Backups')?.querySelectorAll('li') ?? []);
-  expect(rows.map((row) => row.querySelector('.font-mono')?.textContent)).toEqual(['3.5 MB', '2 KB']);
+  expect(rows.map((row) => row.querySelector('.caption')?.textContent)).toEqual(['3.5 MB', '2 KB']);
 
   act(() => button('Restore', rows[1]).click());
   expect(dialog()?.textContent).toContain(new Date(1_000).toLocaleString());
@@ -334,7 +340,7 @@ test('the app opens System settings and Project settings at their routes', async
   window.location.hash = '#/settings/general';
   const app = render((socket) => <App socket={socket} themePreference={new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket })} />);
   await act(() => import('./SystemSettings'));
-  expect(['Appearance', 'Lead', 'Notifications', 'Server'].map((title) => region(title) !== null)).toEqual([true, true, true, false]); // the route picks General
+  expect(['Appearance', 'Lead', 'Notifications', 'Host'].map((title) => region(title) !== null)).toEqual([true, true, true, false]); // the route picks General
 
   await app.show('projects', { projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] });
   await act(async () => {

@@ -2,18 +2,21 @@
 // that serves it. Every choice is drawn from `INTEGRATION_CATALOG` and the host's connections, so a new integration or
 // connection shows up here with no change to this screen.
 import { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type IntegrationConnection, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { Ban, RotateCw, TriangleAlert } from 'lucide-react';
+import { Ban } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { navigate, settingsHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
-import { Input } from '../ui/input';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from '../ui/select';
-import { Switch } from '../ui/switch';
-import { IntegrationLogo } from './IntegrationLogo';
-import { Failure, filled, Panel, Saving, useDraft, useRemote, waiting, type Remote } from './SettingsPanel';
-import { SettingRow } from './ThemeControls';
+import { Switch as SolidSwitch } from '../ui/switch';
+import { Badge } from './relay/Badge';
+import { BrandIcon } from './relay/BrandIcon';
+import { Button } from './relay/Button';
+import { Skeleton } from './relay/Extras';
+import { Field, Input, Switch } from './relay/Form';
+import { Icon } from './relay/Icon';
+import { Panel, PanelRow, SettingRow } from './relay/Panel';
+import { StatusBadge } from './relay/Status';
+import { filled, useDraft, useRemote, type Remote } from './SettingsPanel';
 import { messageOf } from '../transport/error';
 
 type Bindings = RpcOutput<'integrations.bindings'>;
@@ -138,7 +141,7 @@ function useDeploymentDraft(target: Target, removed: boolean): [Draft, (draft: D
   return useDraft(useMemo(() => draftOf(target, removed, localRegistry), [target, removed, localRegistry]));
 }
 
-/** The project's four Areas; each reads the bindings once and every save answers them all afresh. */
+/** The project's three Areas; each reads the bindings once and every save answers them all afresh. */
 export function ProjectIntegrationsPanel({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const read = () => socket.call('integrations.bindings', { op: 'get' }, projectId);
@@ -148,10 +151,12 @@ export function ProjectIntegrationsPanel({ projectId }: { readonly projectId: st
     if (bindings.busy) return <Loading />;
     return (
       <Panel title="Integrations">
-        <div className="flex flex-col items-start gap-3 border-t px-3.5 py-3 sm:px-5">
-          <p role="alert" className="text-sm break-words text-destructive">{bindings.error ?? 'Couldn’t read this project’s integrations.'}</p>
-          <Button size="sm" variant="outline" onClick={() => void bindings.run(read, 'Could not read')}><RotateCw /> Try again</Button>
-        </div>
+        <PanelRow top>
+          <div className="flex min-w-0 flex-col items-start gap-3">
+            <p role="alert" className="text-sm break-words text-destructive">{bindings.error ?? 'Couldn’t read this project’s integrations.'}</p>
+            <Button size="sm" icon="rotate-cw" onClick={() => void bindings.run(read, 'Could not read')}>Try again</Button>
+          </div>
+        </PanelRow>
       </Panel>
     );
   }
@@ -169,7 +174,7 @@ function Loading() {
     <div aria-busy="true" className="flex flex-col gap-4">
       {(['deployment', 'preview', 'events'] as const).map((area) => (
         <Panel key={area} title={AREAS[area].title}>
-          <div className="border-t px-3.5 py-3 sm:px-5"><div className="h-10 w-full animate-pulse rounded bg-muted" /></div>
+          <PanelRow><Skeleton className="h-8 w-full" /></PanelRow>
         </Panel>
       ))}
     </div>
@@ -197,35 +202,43 @@ function Deployment({ projectId, bindings, deployment }: { readonly projectId: s
     else setDraft({ ...draft, choice: value });
   };
   return (
-    <Panel title={AREAS.deployment.title} description={AREAS.deployment.purpose} aside={<DeploymentBadge removed={removed} suggested={suggested} />}>
-      <div className="flex flex-col gap-3 border-t px-3.5 py-3 sm:px-5">
-        {removed && <RemovedConnection projectId={projectId} />}
-        <DeployWith choices={choices} value={draft.choice} invalid={connections !== null && choice === undefined} onChange={choose} />
-        {choice !== undefined && <ChoiceFields needs={choice.needs} registry={choice.base.registry} draft={draft} onChange={setDraft} />}
-        <div className="flex flex-wrap justify-end gap-2">
-          {source === 'saved' && <Button size="sm" variant="ghost" disabled={bindings.busy} onClick={reset}>Reset to detected</Button>}
-          <Saving dirty={savable} busy={bindings.busy} onSave={save} />
-        </div>
-      </div>
+    <Panel title={AREAS.deployment.title} actions={<DeploymentBadge removed={removed} suggested={suggested} />}>
+      {removed && <RemovedConnection projectId={projectId} />}
+      <SettingRow label="Deploy with" description={AREAS.deployment.purpose} control={<DeployWith choices={choices} value={draft.choice} invalid={connections !== null && choice === undefined} onChange={choose} />} />
+      {choice !== undefined && <ChoiceFields needs={choice.needs} registry={choice.base.registry} draft={draft} onChange={setDraft} />}
+      <PanelRow className="justify-end">
+        {source === 'saved' && <Button size="sm" variant="ghost" disabled={bindings.busy} onClick={reset}>Reset to detected</Button>}
+        <Button size="sm" variant="primary" loading={bindings.busy} disabled={!savable} onClick={save}>Save</Button>
+      </PanelRow>
       <TargetProblem problem={problem} edited={dirty} />
-      <Failure text={bindings.error} />
+      <ErrorRow text={bindings.error} />
       <ReleaseSwitches projectId={projectId} />
     </Panel>
   );
 }
 
+/** A control's place before its value is read. */
+const Pending = () => <Skeleton className="h-6 w-32" />;
+
+/** A panel's error line, as its own row; nothing when there is no error. */
+function ErrorRow({ text }: { readonly text: string | null }) {
+  return text === null ? null : <PanelRow><p role="alert" className="small text-destructive">{text}</p></PanelRow>;
+}
+
 /** Whether the deployment's bound connection is gone, or the target is only the repository's suggestion. */
 function DeploymentBadge({ removed, suggested }: { readonly removed: boolean; readonly suggested: boolean }) {
-  if (removed) return <Badge variant="warning" size="xs"><TriangleAlert /> Connection removed</Badge>;
-  return suggested ? <Badge variant="info" size="xs">Auto-detected</Badge> : null;
+  if (removed) return <StatusBadge tone="needs_user">Connection removed</StatusBadge>;
+  return suggested ? <Badge>Auto-detected</Badge> : null;
 }
 
 function RemovedConnection({ projectId }: { readonly projectId: string }) {
   return (
-    <p role="alert" className="flex items-start gap-2 rounded-md border border-warning/35 bg-warning/8 px-3 py-2 text-sm">
-      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-      <span>The connection this project deployed through was removed, so releases can’t push. Pick another provider or <a className="text-primary underline-offset-4 hover:underline" href={settingsHref('integrations', projectId)}>manage connections</a>.</span>
-    </p>
+    <PanelRow top>
+      <p role="alert" className="flex items-start gap-2 text-sm">
+        <Icon name="triangle-alert" className="mt-0.5 shrink-0 text-warning" />
+        <span>The connection this project deployed through was removed, so releases can’t push. Pick another provider or <a className="text-primary underline-offset-4 hover:underline" href={settingsHref('integrations', projectId)}>manage connections</a>.</span>
+      </p>
+    </PanelRow>
   );
 }
 
@@ -233,8 +246,8 @@ function RemovedConnection({ projectId }: { readonly projectId: string }) {
 function TargetProblem({ problem, edited }: { readonly problem: string | null; readonly edited: boolean }) {
   return (
     <>
-      <Failure text={problem} />
-      {problem !== null && !edited && <p className="px-3.5 pb-3 text-xs text-muted-foreground sm:px-5">Save is off until the deployment is edited to fix this.</p>}
+      <ErrorRow text={problem} />
+      {problem !== null && !edited && <PanelRow><p className="text-xs text-muted-foreground">Save is off until the deployment is edited to fix this.</p></PanelRow>}
     </>
   );
 }
@@ -243,10 +256,10 @@ function TargetProblem({ problem, edited }: { readonly problem: string | null; r
 function ChoiceLabel({ choice }: { readonly choice: Choice }) {
   return (
     <>
-      {choice.logo === undefined ? <Ban className="size-4 text-muted-foreground" aria-hidden /> : <IntegrationLogo logo={choice.logo} className="size-4" />}
+      {choice.logo === undefined ? <Ban className="size-4 text-muted-foreground" aria-hidden /> : <BrandIcon name={choice.logo} />}
       <span className="truncate">{choice.label}</span>
-      {choice.host !== undefined && <small className="font-mono text-xs text-muted-foreground">{choice.host}</small>}
-      {choice.failing === true && <Badge variant="destructive" size="xs">Error</Badge>}
+      {choice.host !== undefined && <small className="caption text-muted-foreground">{choice.host}</small>}
+      {choice.failing === true && <StatusBadge tone="failed" icon={false}>Error</StatusBadge>}
     </>
   );
 }
@@ -263,47 +276,48 @@ function DeployWith({ choices, value, invalid, onChange }: { readonly choices: C
     </>
   );
   return (
-    <div className="flex flex-col gap-1.5">
-      <span id="deploy-with" className="text-xs text-muted-foreground">Deploy with</span>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger aria-labelledby="deploy-with" aria-invalid={invalid} className="w-full max-w-full min-w-0 aria-invalid:border-destructive">
-          <SelectValue placeholder="Choose a provider…" />
-        </SelectTrigger>
-        <SelectContent>
-          {choices.none !== undefined && <SelectItem value={choices.none.value}><ChoiceLabel choice={choices.none} /></SelectItem>}
-          {group('Built-in', choices.builtIn)}
-          {group('Connected', choices.connected)}
-          <SelectSeparator />
-          <SelectItem value={MANAGE} className="text-primary">Manage connections →</SelectItem>
-        </SelectContent>
-      </Select>
-    </div>
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger aria-label="Deploy with" aria-invalid={invalid} className="w-full max-w-full min-w-0 md:w-72 aria-invalid:border-destructive">
+        <SelectValue placeholder="Choose a provider…" />
+      </SelectTrigger>
+      <SelectContent>
+        {choices.none !== undefined && <SelectItem value={choices.none.value}><ChoiceLabel choice={choices.none} /></SelectItem>}
+        {group('Built-in', choices.builtIn)}
+        {group('Connected', choices.connected)}
+        <SelectSeparator />
+        <SelectItem value={MANAGE} className="text-primary">Manage connections →</SelectItem>
+      </SelectContent>
+    </Select>
   );
 }
 
 /** What the chosen entry needs filled in, and where a registry push lands. */
 function ChoiceFields({ needs, registry, draft, onChange }: { readonly needs: Choice['needs']; readonly registry: string | undefined; readonly draft: Draft; readonly onChange: (draft: Draft) => void }) {
   const field = (key: 'command' | 'registry' | 'image' | 'dockerfile' | 'context', label: string, placeholder: string) => (
-    <label key={key} className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-      {label}
-      <Input aria-label={label} placeholder={placeholder} className="font-mono" value={draft[key]} onChange={(event) => onChange({ ...draft, [key]: event.currentTarget.value })} />
-    </label>
+    <Field key={key} label={label}>
+      <Input code aria-label={label} placeholder={placeholder} value={draft[key]} onChange={(event) => onChange({ ...draft, [key]: event.currentTarget.value })} />
+    </Field>
   );
   if (needs === 'nothing') return null;
-  if (needs === 'command') return field('command', 'Release command', 'npm run release');
   const host = needs === 'registry' ? draft.registry.trim() : registry ?? '';
   return (
-    <>
-      <div className={needs === 'registry' ? 'grid gap-2 sm:grid-cols-4' : 'grid gap-2 sm:grid-cols-3'}>
-        {needs === 'registry' && field('registry', 'Registry', DEFAULT_LOCAL_REGISTRY)}
-        {[field('image', 'Image', 'owner/app'), field('dockerfile', 'Dockerfile', 'Dockerfile'), field('context', 'Build context', '.')]}
+    <PanelRow top>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        {needs === 'command' ? field('command', 'Release command', 'npm run release') : (
+          <>
+            <div className={needs === 'registry' ? 'grid gap-2 md:grid-cols-4' : 'grid gap-2 md:grid-cols-3'}>
+              {needs === 'registry' && field('registry', 'Registry', DEFAULT_LOCAL_REGISTRY)}
+              {[field('image', 'Image', 'owner/app'), field('dockerfile', 'Dockerfile', 'Dockerfile'), field('context', 'Build context', '.')]}
+            </div>
+            {filled(host) && filled(draft.image) && (
+              <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
+                Pushes <span className="font-mono text-foreground">{host}/{draft.image.trim()}:&lt;version&gt;</span> and <span className="font-mono">:latest</span>.
+              </p>
+            )}
+          </>
+        )}
       </div>
-      {filled(host) && filled(draft.image) && (
-        <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-          Pushes <span className="font-mono text-foreground">{host}/{draft.image.trim()}:&lt;version&gt;</span> and <span className="font-mono">:latest</span>.
-        </p>
-      )}
-    </>
+    </PanelRow>
   );
 }
 
@@ -315,11 +329,12 @@ function ReleaseSwitches({ projectId }: { readonly projectId: string }) {
   const set = (changes: Settings) => void settings.run(() => socket.call('release.settings', { op: 'set', changes }, projectId));
   return (
     <>
-      <SettingRow label="Release when a milestone finishes">
-        {settings.value === null ? waiting(settings) : <Switch aria-label="Release when a milestone finishes" disabled={settings.busy} checked={settings.value.settings.byItself ?? false} onCheckedChange={(byItself) => set({ byItself })} />}
-      </SettingRow>
+      <SettingRow
+        label="Release when a milestone finishes"
+        control={settings.value === null ? (settings.busy && <Pending />) : <Switch aria-label="Release when a milestone finishes" disabled={settings.busy} checked={settings.value.settings.byItself ?? false} onCheckedChange={(byItself) => set({ byItself })} />}
+      />
       <PullRequestsRow on={settings.value === null ? null : (settings.value.settings.pullRequests ?? false)} reason={pulls.value === null || pulls.value.canOpen ? null : (pulls.value.reason ?? 'Pull requests cannot be opened')} loading={settings.busy} busy={settings.busy || pulls.value === null} onChange={(pullRequests) => set({ pullRequests })} />
-      <Failure text={settings.error ?? pulls.error} />
+      <ErrorRow text={settings.error ?? pulls.error} />
     </>
   );
 }
@@ -327,15 +342,14 @@ function ReleaseSwitches({ projectId }: { readonly projectId: string }) {
 /** Merging through pull requests; off and explained while the project cannot open them, locked until that is known. */
 function PullRequestsRow({ on, reason, loading, busy, onChange }: { readonly on: boolean | null; readonly reason: string | null; readonly loading: boolean; readonly busy: boolean; readonly onChange: (on: boolean) => void }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t px-3.5 py-3 sm:px-5">
-      <div className="min-w-[200px] flex-1">
-        <div className="text-sm font-medium">Merge through pull requests</div>
-        {reason !== null && <p id="pull-requests-reason" className="text-xs text-warning">{reason}</p>}
-      </div>
-      {on === null ? waiting({ busy: loading }) : (
-        <Switch aria-label="Merge through pull requests" aria-describedby={reason === null ? undefined : 'pull-requests-reason'} disabled={busy || reason !== null} checked={on} onCheckedChange={onChange} />
+    <SettingRow
+      label="Merge through pull requests"
+      description={reason === null ? undefined : <span id="pull-requests-reason" className="text-warning">{reason}</span>}
+      control={on === null ? (loading && <Pending />) : (
+        // the kit's Switch has no `aria-describedby`, which ties the switch to why it is off
+        <SolidSwitch aria-label="Merge through pull requests" aria-describedby={reason === null ? undefined : 'pull-requests-reason'} disabled={busy || reason !== null} checked={on} onCheckedChange={onChange} />
       )}
-    </div>
+    />
   );
 }
 
@@ -344,20 +358,23 @@ function Provider({ area, integrationKey }: { readonly area: Area; readonly inte
   const definition = integrationByKey(integrationKey);
   const label = definition?.areas[area]?.label ?? integrationKey;
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t px-3.5 py-3 sm:px-5">
-      <span className="text-xs text-muted-foreground">Provider</span>
-      <div aria-label={`${AREAS[area].title} provider: ${label}${definition?.builtIn === true ? ', built-in' : ''}`} className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-dashed px-3 py-2 text-sm">
-        {definition !== undefined && <IntegrationLogo logo={definition.logo} className="size-4" />}
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        {definition?.builtIn === true && <Badge variant="secondary" size="xs">Built-in</Badge>}
-      </div>
-    </div>
+    <SettingRow
+      label="Provider"
+      description={AREAS[area].purpose}
+      control={
+        <span aria-label={`${AREAS[area].title} provider: ${label}${definition?.builtIn === true ? ', built-in' : ''}`} className="flex min-w-0 items-center gap-2 text-sm">
+          {definition !== undefined && <BrandIcon name={definition.logo} />}
+          <span className="min-w-0 truncate">{label}</span>
+          {definition?.builtIn === true && <Badge variant="outline">Built-in</Badge>}
+        </span>
+      }
+    />
   );
 }
 
 function AreaPanel({ area, integrationKey }: { readonly area: Area; readonly integrationKey: string }) {
   return (
-    <Panel title={AREAS[area].title} description={AREAS[area].purpose}>
+    <Panel title={AREAS[area].title}>
       <Provider area={area} integrationKey={integrationKey} />
     </Panel>
   );
@@ -385,26 +402,22 @@ function PreviewArea({ projectId, integrationKey }: { readonly projectId: string
   };
   const url = preview?.url ?? null;
   return (
-    <Panel title={AREAS.preview.title} description={AREAS.preview.purpose}>
+    <Panel title={AREAS.preview.title}>
       <Provider area="preview" integrationKey={integrationKey} />
       {url !== null && (
-        <div className="flex min-w-0 items-center gap-2 border-t px-3.5 py-3 text-xs sm:px-5">
-          <span className="text-muted-foreground">Running at</span>
-          <a href={url} target="_blank" rel="noreferrer" className="min-w-0 truncate font-mono text-primary underline-offset-4 hover:underline">{url}</a>
-        </div>
+        <SettingRow label="Running at" control={<a href={url} target="_blank" rel="noreferrer" className="small min-w-0 truncate text-primary underline-offset-4 hover:underline">{url}</a>} />
       )}
-      <div className="flex flex-wrap items-center gap-2 border-t px-3.5 py-3 sm:px-5">
-        {preview === null && view.status !== 'error' ? waiting({ busy: true }) : (
-          <>
-            <Input aria-label="Run recipe" placeholder="docker compose up" className="min-w-0 flex-1 font-mono" value={recipe} onChange={(event) => setRecipe(event.currentTarget.value)} />
-            <Saving dirty={filled(recipe) && recipe.trim() !== saved} busy={state.busy} onSave={save} />
-          </>
+      <SettingRow
+        label="Run recipe"
+        control={preview === null && view.status !== 'error' ? <Pending /> : (
+          <div className="flex w-full items-center gap-2 md:w-auto">
+            <Input code aria-label="Run recipe" placeholder="docker compose up" className="min-w-0 flex-1 md:w-64 md:flex-none" value={recipe} onChange={(event) => setRecipe(event.currentTarget.value)} />
+            <Button size="sm" variant="primary" loading={state.busy} disabled={!filled(recipe) || recipe.trim() === saved} onClick={save}>Save</Button>
+          </div>
         )}
-      </div>
-      <SettingRow label="Restart preview on save">
-        <Switch aria-label="Restart preview on save" checked={startNew} onCheckedChange={setStartNew} />
-      </SettingRow>
-      <Failure text={state.error} />
+      />
+      <SettingRow label="Restart preview on save" control={<Switch aria-label="Restart preview on save" checked={startNew} onCheckedChange={setStartNew} />} />
+      <ErrorRow text={state.error} />
     </Panel>
   );
 }

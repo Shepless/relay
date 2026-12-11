@@ -1,26 +1,27 @@
 import { EFFORTS, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { CircleCheck } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
-import { Failure, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
-import { SettingRow, ThemeControls } from '../components/ThemeControls';
+import { Badge } from '../components/relay/Badge';
+import { Button, IconButton } from '../components/relay/Button';
+import { Skeleton, Stat, StatGrid } from '../components/relay/Extras';
+import { Checkbox, Input, Progress, Select, Switch, Textarea } from '../components/relay/Form';
+import { Panel, PanelRow, SettingRow } from '../components/relay/Panel';
+import { PageHeader } from '../components/relay/Shell';
+import { StatusBadge, type StatusTone } from '../components/relay/Status';
+import { Page } from '../components/relay/Templates';
+import { useDraft, useRemote } from '../components/SettingsPanel';
+import { ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
+import { useSettingsHeaderTitle } from '../layouts/SettingsShell';
 import { useLocation } from '../layouts/nav';
 import { optimistic } from '../transport/rpc';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import { Badge, type BadgeVariant } from '../ui/badge';
-import { Button } from '../ui/button';
-import { Card } from '../ui/card';
-import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
-import { Input } from '../ui/input';
+import { Button as SolidButton } from '../ui/button';
 import { Modal } from '../ui/modal';
-import { Progress } from '../ui/progress';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Slider } from '../ui/slider';
-import { Switch } from '../ui/switch';
-import { Textarea } from '../ui/textarea';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
 
 type Settings = RpcOutput<'global.settings.get'>['settings'];
@@ -57,26 +58,18 @@ export function SystemSettings({ themePreference, section }: { readonly themePre
   const shown: Section = section ?? (location.kind === 'settings' && location.section === 'server' ? 'server' : 'general');
   const settings = useSettings();
   return (
-    <div className="flex w-full flex-col gap-4 px-3 py-4 md:p-6">
-      <h1 className="sr-only">System settings</h1>
+    <Page width="narrow" gap={4}>
       {settings.loadError !== null && <p role="alert" className="text-sm text-destructive">Settings could not be read: {settings.loadError}</p>}
       {shown === 'general' ? <General themePreference={themePreference} settings={settings} /> : <Server settings={settings} />}
-    </div>
+    </Page>
   );
 }
 
-/** A card of rows. A section that is its page's only one keeps its title for screen readers alone: the rail already says it. */
-function Section({ title, titled = true, children }: { readonly title: string; readonly titled?: boolean; readonly children: ReactNode }) {
-  return (
-    <Card role="region" aria-label={title} className={cn('gap-0 overflow-hidden py-0', !titled && '[&>:nth-child(2)]:border-t-0')}>
-      <h2 className={titled ? 'px-3.5 py-3.5 text-sm font-semibold sm:px-5' : 'sr-only'}>{title}</h2>
-      {children}
-    </Card>
-  );
-}
+/** A row's description: why its last save failed, else its hint. */
+const described = (hint: string | undefined, error: string | null): ReactNode => (error === null ? hint : <span role="alert" className="text-destructive">{error}</span>);
 
 /** A grey bar where a control will be once its value is read. */
-const Skeleton = () => <div className="h-6 w-32 animate-pulse rounded bg-muted" />;
+const Pending = () => <Skeleton className="h-6 w-32" />;
 
 interface SettingsState {
   readonly settings: Settings | null;
@@ -131,6 +124,7 @@ const errorFor = (state: SettingsState, field: keyof Changes) => state.failures[
 
 function General({ themePreference, settings: state }: { readonly themePreference: ThemePreference; readonly settings: SettingsState }) {
   const socket = useTransport();
+  const title = useSettingsHeaderTitle('General');
   const { providers, onOpenChange } = useProviders(socket);
   const slot = state.settings?.leadDefault;
   const route: LeadRoute = slot == null ? DEFAULT_ROUTE : { runner: slot.runner, model: slot.model, effort: slot.effort ?? DEFAULT_ROUTE.effort };
@@ -141,19 +135,25 @@ function General({ themePreference, settings: state }: { readonly themePreferenc
     state.save({ leadDefault: { runner: next.runner, model: next.model, ...(effort === undefined ? {} : { effort }) } });
   };
   const watermark = state.settings?.spillWatermarkPercent;
+  const unsaved = Object.values(state.failures).some((failure) => failure !== undefined);
   return (
     <>
-      <Section title="Appearance">
+      <PageHeader title={title} meta={unsaved ? 'Not saved' : 'Saved'} />
+      <Panel title="Appearance">
         <ThemeControls preference={themePreference} />
-      </Section>
-      <Section title="Lead">
-        <SettingRow label="Default model" error={errorFor(state, 'leadDefault')}>
-          {state.settings === null ? <Skeleton /> : <ModelPicker providers={providers} route={route} onChange={chooseLead} onOpenChange={onOpenChange} />}
-        </SettingRow>
-        <SettingRow label="Spill watermark" hint="Usage percent at which work moves to another subscription" error={errorFor(state, 'spillWatermarkPercent')}>
-          {watermark === undefined ? <Skeleton /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
-        </SettingRow>
-      </Section>
+      </Panel>
+      <Panel title="Lead">
+        <SettingRow
+          label="Default model"
+          description={described(undefined, errorFor(state, 'leadDefault'))}
+          control={state.settings === null ? <Pending /> : <ModelPicker providers={providers} route={route} onChange={chooseLead} onOpenChange={onOpenChange} />}
+        />
+        <SettingRow
+          label="Spill watermark"
+          description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}
+          control={watermark === undefined ? <Pending /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
+        />
+      </Panel>
       <Notifications settings={state} />
       <GlobalHouseRules />
     </>
@@ -166,17 +166,16 @@ function GlobalHouseRules() {
   const rules = useRemote(() => socket.call('global.rules', { op: 'get' }));
   const [content, setContent] = useDraft(rules.value?.content ?? '');
   return (
-    <Panel
-      title="Global house rules"
-      description="Followed by every project's agents, on top of each project's own rules."
-      aside={<Saving dirty={rules.value !== null && content !== rules.value.content} busy={rules.busy} onSave={() => void rules.run(() => socket.call('global.rules', { op: 'set', content }))} />}
-    >
-      <div className="border-t px-3.5 py-3 sm:px-5">
-        {rules.value === null ? waiting(rules) : (
-          <Textarea aria-label="Global house rules" rows={9} className="field-sizing-fixed resize-y font-mono text-xs md:text-xs" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
-        )}
-      </div>
-      <Failure text={rules.error} />
+    <Panel title="Global house rules" actions={<Button size="sm" variant="primary" loading={rules.busy} disabled={rules.value === null || content === rules.value.content} onClick={() => void rules.run(() => socket.call('global.rules', { op: 'set', content }))}>Save</Button>}>
+      <PanelRow top>
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <p className="text-xs text-muted-foreground">Followed by every project&apos;s agents, on top of each project&apos;s own rules.</p>
+          {rules.value === null ? (rules.busy && <Pending />) : (
+            <Textarea code aria-label="Global house rules" rows={9} className="field-sizing-fixed resize-y text-xs md:text-xs" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
+          )}
+        </div>
+      </PanelRow>
+      {rules.error !== null && <PanelRow><p role="alert" className="small text-destructive">{rules.error}</p></PanelRow>}
     </Panel>
   );
 }
@@ -196,13 +195,15 @@ function Watermark({ saved, onCommit }: { readonly saved: number; readonly onCom
     if (percent !== saved) onCommit(percent);
   };
   return (
-    <div className="flex w-full items-center gap-3 sm:w-64">
+    <div className="flex w-full items-center gap-3 md:w-64">
       <Slider aria-label="Spill watermark" min={1} max={100} value={draft} onValueChange={setDraft} onPointerUp={commit} onKeyUp={commit} onBlur={commit} />
       <div className="flex shrink-0 items-center gap-1">
         <Input
+          code
+          align="right"
           aria-label="Spill watermark percent"
           inputMode="numeric"
-          className="h-8 w-16 text-right font-mono tabular-nums"
+          className="w-16"
           value={String(draft)}
           onChange={(event) => setDraft(Number(event.currentTarget.value.replace(/\D/g, '')))}
           onBlur={commit}
@@ -219,23 +220,24 @@ function Notifications({ settings: state }: { readonly settings: SettingsState }
   const events = state.settings?.notifyEvents ?? {};
   const eventsError = errorFor(state, 'notifyEvents');
   return (
-    <Section title="Notifications">
-      <SettingRow label="Push notifications" error={errorFor(state, 'notify')}>
-        {state.settings === null ? <Skeleton /> : <Switch aria-label="Push notifications" checked={notify} onCheckedChange={(on) => state.save({ notify: on })} />}
-      </SettingRow>
-      <SettingRow label="This browser">
-        <BrowserPush />
-      </SettingRow>
-      <div className={cn('grid gap-x-4 gap-y-3 border-t px-3.5 py-3 sm:grid-cols-2 sm:px-5', !notify && 'opacity-50')}>
-        {(Object.entries(EVENT_LABELS) as [EventKey, string][]).map(([key, label]) => (
-          <label key={key} className="flex items-center gap-2 text-sm">
-            <Checkbox disabled={!notify} checked={events[key] ?? false} onCheckedChange={(on) => state.save({ notifyEvents: { ...events, [key]: on } })} />
-            {label}
-          </label>
-        ))}
-        {eventsError !== null && <p role="alert" className="text-sm text-destructive sm:col-span-2">{eventsError}</p>}
-      </div>
-    </Section>
+    <Panel title="Notifications">
+      <SettingRow
+        label="Push notifications"
+        description={described(undefined, errorFor(state, 'notify'))}
+        control={state.settings === null ? <Pending /> : <Switch aria-label="Push notifications" checked={notify} onCheckedChange={(on) => state.save({ notify: on })} />}
+      />
+      <SettingRow label="This browser" control={<BrowserPush />} />
+      <PanelRow top>
+        <div className={cn('grid w-full gap-x-4 gap-y-1 md:grid-cols-2', !notify && 'opacity-50')}>
+          {(Object.entries(EVENT_LABELS) as [EventKey, string][]).map(([key, label]) => (
+            <Checkbox key={key} disabled={!notify} checked={events[key] ?? false} onCheckedChange={(on) => state.save({ notifyEvents: { ...events, [key]: on } })}>
+              {label}
+            </Checkbox>
+          ))}
+          {eventsError !== null && <p role="alert" className="text-sm text-destructive md:col-span-2">{eventsError}</p>}
+        </div>
+      </PanelRow>
+    </Panel>
   );
 }
 
@@ -310,20 +312,20 @@ function BrowserPush() {
       return { kind: 'off' };
     });
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {state.kind === 'checking' && <Skeleton />}
+    <div role="group" aria-label="This browser" className="flex flex-wrap items-center gap-2">
+      {state.kind === 'checking' && <Pending />}
       {state.kind === 'unavailable' && <Badge variant="outline">Not available in this browser</Badge>}
-      {state.kind === 'blocked' && <Badge variant="warning">Blocked in browser</Badge>}
+      {state.kind === 'blocked' && <StatusBadge tone="needs_user">Blocked in browser</StatusBadge>}
       {state.kind === 'off' && (
         <>
           <Badge variant="outline">Not subscribed</Badge>
-          <Button size="sm" disabled={busy} onClick={subscribe}>Subscribe</Button>
+          <Button size="sm" variant="primary" disabled={busy} onClick={subscribe}>Subscribe</Button>
         </>
       )}
       {state.kind === 'on' && (
         <>
-          <Badge variant="success">Subscribed</Badge>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => unsubscribe(state.subscription)}>Unsubscribe</Button>
+          <StatusBadge tone="completed">Subscribed</StatusBadge>
+          <Button size="sm" disabled={busy} onClick={() => unsubscribe(state.subscription)}>Unsubscribe</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(() => pushApi('test', {}).then(() => null))}>Send test</Button>
         </>
       )}
@@ -349,9 +351,13 @@ function useServerStatus(): ServerStatus | 'loading' | 'unreachable' {
   return useLastReady(view) ?? (view.status === 'error' ? 'unreachable' : 'loading');
 }
 
+/** The words for an update's state, in the page header and the Updates panel alike. */
+const updateText = (version: string | null): string => (version === null ? 'Up to date' : `Update available · v${version.replace(/^v/, '')}`);
+
 /** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-updater`; risky actions ask first. */
 function Server({ settings }: { readonly settings: SettingsState }) {
   const socket = useTransport();
+  const title = useSettingsHeaderTitle('Server & Updates');
   const status = useServerStatus();
   const [confirming, setConfirming] = useState<keyof typeof CONFIRM | null>(null);
   const [busy, setBusy] = useState<ServerAction | null>(null);
@@ -371,42 +377,53 @@ function Server({ settings }: { readonly settings: SettingsState }) {
   const known = typeof status === 'object' ? status : null;
   const idle = known !== null && busy === null;
   return (
-    <Section title="Server" titled={false}>
-      <StatusStrip status={status} />
-      {known !== null && <Load status={known} />}
-      {known !== null && <GovernorPanel governor={known.governor} settings={settings} />}
-      {known?.mediaTools !== undefined && <MediaToolsRow mediaTools={known.mediaTools} />}
-      <UpdateConnectionRow settings={settings} />
-      {known !== null && <UpdateRow version={known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />}
-      <div className="flex flex-wrap gap-2 border-t px-3.5 py-3 sm:px-5">
-        <Button size="sm" variant="outline" disabled={!idle} onClick={() => act('backup')}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>
-        <Button size="sm" variant="outline" disabled={!idle} onClick={() => setConfirming('dockerPrune')}>Prune Docker</Button>
-        <Button size="sm" variant="destructive" disabled={!idle} onClick={() => setConfirming('restart')}>Restart server</Button>
-        {outcome !== null && (
-          <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('basis-full text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>
-            {outcome.text}
-          </p>
-        )}
-      </div>
+    <>
+      <PageHeader title={title} meta={known === null ? undefined : updateText(known.updateAvailable)} />
+      <HostPanel status={status} />
+      <UpdatesPanel settings={settings} version={known === null ? undefined : known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />
+      {known?.governor !== undefined && <GovernorPanel governor={known.governor} settings={settings} />}
+      {known?.mediaTools !== undefined && <MediaToolsPanel mediaTools={known.mediaTools} />}
+      <UpkeepPanel idle={idle} busy={busy} outcome={outcome} onBackup={() => act('backup')} onAsk={setConfirming} />
       <Confirm action={confirming} onCancel={() => setConfirming(null)} onConfirm={act} />
-    </Section>
+    </>
   );
 }
 
-/** Version, uptime and engines in three equal cells; a grey bar while asked, a dash when the server could not say. */
-function StatusStrip({ status }: { readonly status: ServerStatus | 'loading' | 'unreachable' }) {
+/** Backup, Docker clean-up and restart; the buttons stack at full width, 44 high, on a phone. */
+function UpkeepPanel({ idle, busy, outcome, onBackup, onAsk }: {
+  readonly idle: boolean; readonly busy: ServerAction | null; readonly outcome: { readonly ok: boolean; readonly text: string } | null;
+  readonly onBackup: () => void; readonly onAsk: (action: keyof typeof CONFIRM) => void;
+}) {
+  const phone = useMediaQuery(BELOW_MD);
+  const size = phone ? 'touch' : 'sm';
+  return (
+    <Panel title="Upkeep">
+      <SettingRow label="Backup" description="A snapshot of Relay's data" control={<Button size={size} block={phone} disabled={!idle} onClick={onBackup}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>} />
+      <SettingRow label="Docker" description="Frees disk from unused containers, images and build cache" control={<Button size={size} block={phone} disabled={!idle} onClick={() => onAsk('dockerPrune')}>Prune Docker</Button>} />
+      <SettingRow label="Restart" description="Relay goes offline for a moment" control={<Button size={size} block={phone} variant="danger" disabled={!idle} onClick={() => onAsk('restart')}>Restart server</Button>} />
+      {outcome !== null && (
+        <PanelRow>
+          <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>
+            {outcome.text}
+          </p>
+        </PanelRow>
+      )}
+    </Panel>
+  );
+}
+
+/** Version, uptime and engines, then CPU, memory and disk; a grey bar while asked, a dash when the server could not say. */
+function HostPanel({ status }: { readonly status: ServerStatus | 'loading' | 'unreachable' }) {
   const known = typeof status === 'object' ? status : null;
   const engines = known?.engines && `${known.engines.active} of ${known.engines.total}`;
-  const cells = [['Version', known?.version], ['Uptime', known && uptime(known.uptimeMs)], ['Active engines', engines]];
+  const cells = [['Version', known?.version], ['Uptime', known && uptime(known.uptimeMs)], ['Active engines', engines]] as const;
   return (
-    <dl className="grid grid-cols-3 border-t">
-      {cells.map(([label, value]) => (
-        <div key={label} className="min-w-0 border-l px-3.5 py-3 first:border-l-0 sm:px-5">
-          <dt className="text-xs text-muted-foreground">{label}</dt>
-          <dd className="truncate font-mono text-sm tabular-nums">{status === 'loading' ? <Skeleton /> : (value ?? '—')}</dd>
-        </div>
-      ))}
-    </dl>
+    <Panel title="Host">
+      <StatGrid cols={3}>
+        {cells.map(([label, value]) => <Stat key={label} label={label} value={status === 'loading' ? <Skeleton className="h-5 w-16" /> : (value ?? '—')} />)}
+      </StatGrid>
+      {known !== null && <Load status={known} />}
+    </Panel>
   );
 }
 
@@ -420,28 +437,24 @@ function Load({ status: { cpu, memory, disk, diskFreeBytes } }: { readonly statu
       : { label: 'Free disk', value: `${gb(diskFreeBytes)} GB` },
   ];
   return (
-    <div className="grid divide-y border-t sm:auto-cols-fr sm:grid-flow-col sm:divide-x sm:divide-y-0">
+    <StatGrid cols={3}>
       {meters.map((meter) => <Meter key={meter.label} {...meter} />)}
-    </div>
+    </StatGrid>
   );
 }
 
 interface MeterProps {
   readonly label: string;
   readonly value: string;
-  /** Percent in use: amber from 75, red from 90. */
+  /** Percent in use; the bar turns amber from 80. */
   readonly used?: number;
   readonly detail?: string;
 }
 
 function Meter({ label, value, used, detail }: MeterProps) {
-  const tone = used === undefined || used < 75 ? 'default' : used < 90 ? 'warning' : 'destructive';
   return (
-    <div role="group" aria-label={label} className="flex min-w-0 flex-col gap-1.5 px-3.5 py-3 sm:px-5">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="truncate font-mono text-sm tabular-nums">{value}</span>
-      {used !== undefined && <Progress aria-label={`${label} bar`} value={used} tone={tone} />}
-      {detail !== undefined && <span className="truncate text-xs text-muted-foreground">{detail}</span>}
+    <div role="group" aria-label={label}>
+      <Stat label={label} value={value} meter={used === undefined ? undefined : <Progress variant="meter" value={used} />} sub={detail} />
     </div>
   );
 }
@@ -449,11 +462,11 @@ function Meter({ label, value, used, detail }: MeterProps) {
 type Governor = NonNullable<ServerStatus['governor']>;
 
 /** Each pressure level's badge: calm while there is headroom, louder as the host is pressed. */
-const PRESSURE: Readonly<Record<Governor['pressure'], { readonly label: string; readonly variant: BadgeVariant }>> = {
-  normal: { label: 'Normal', variant: 'success' },
-  elevated: { label: 'Elevated', variant: 'info' },
-  saturated: { label: 'Saturated', variant: 'warning' },
-  critical: { label: 'Critical', variant: 'destructive' },
+const PRESSURE: Readonly<Record<Governor['pressure'], { readonly label: string; readonly tone: StatusTone }>> = {
+  normal: { label: 'Normal', tone: 'completed' },
+  elevated: { label: 'Elevated', tone: 'building' },
+  saturated: { label: 'Saturated', tone: 'needs_user' },
+  critical: { label: 'Critical', tone: 'failed' },
 };
 
 const minutes = (ms: number): string => (ms < 60_000 ? `${Math.round(ms / 1_000)}s` : `${Math.round(ms / 60_000)}m`);
@@ -478,40 +491,38 @@ const MAX_CORES = 1024;
 /**
  * The resource governor: its pressure, how it splits the cores, each lease kind's active and waiting against its cap,
  * and each project's load over the last hour, then the partition overrides (empty is Auto: sized from the host).
- * A save re-partitions the live governor, and the `server` view carries the result. A server too old to say shows none.
+ * A save re-partitions the live governor, and the `server` view carries the result.
  */
-function GovernorPanel({ governor, settings: state }: { readonly governor: Governor | undefined; readonly settings: SettingsState }) {
-  if (governor === undefined) return null;
+function GovernorPanel({ governor, settings: state }: { readonly governor: Governor; readonly settings: SettingsState }) {
   const pressure = PRESSURE[governor.pressure];
   return (
-    <>
-      <div role="group" aria-label="Resource governor" className="flex flex-col gap-3 border-t px-3.5 py-3 sm:px-5">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-muted-foreground">Pressure</span>
-          <Badge variant={pressure.variant}>{pressure.label}</Badge>
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
-            {partitionLine(governor)}
-          </span>
+    <Panel title="Resource governor" actions={<StatusBadge tone={pressure.tone}>{pressure.label}</StatusBadge>}>
+      <PanelRow top>
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
+          <span className="caption text-muted-foreground">{partitionLine(governor)}</span>
+          <ul aria-label="Leases" className="flex flex-wrap gap-2">
+            {governor.leases.map((lease) => (
+              <li key={lease.kind} className="caption rounded-md border px-2.5 py-1.5">
+                <span className="text-muted-foreground">{lease.kind}</span> {`${lease.active}/${lease.cap} active · ${lease.waiting} waiting`}
+              </li>
+            ))}
+          </ul>
+          {governor.projects.length > 0 && <ProjectLoad projects={governor.projects} />}
         </div>
-        <ul aria-label="Leases" className="flex flex-wrap gap-2">
-          {governor.leases.map((lease) => (
-            <li key={lease.kind} className="rounded-md border px-2.5 py-1.5 font-mono text-xs tabular-nums">
-              <span className="text-muted-foreground">{lease.kind}</span> {`${lease.active}/${lease.cap} active · ${lease.waiting} waiting`}
-            </li>
-          ))}
-        </ul>
-        {governor.projects.length > 0 && <ProjectLoad projects={governor.projects} />}
-      </div>
+      </PanelRow>
       {GOVERNOR_FIELDS.map(({ field, label, hint, least }) => (
-        <SettingRow key={field} label={label} hint={hint} error={errorFor(state, field)}>
-          {state.settings === null ? <Skeleton /> : <CoreCount label={label} least={least} saved={state.settings[field] ?? null} onCommit={(value) => void state.save({ [field]: value })} />}
-        </SettingRow>
+        <SettingRow
+          key={field}
+          label={label}
+          description={described(hint, errorFor(state, field))}
+          control={state.settings === null ? <Pending /> : <CoreCount label={label} least={least} saved={state.settings[field] ?? null} onCommit={(value) => void state.save({ [field]: value })} />}
+        />
       ))}
-    </>
+    </Panel>
   );
 }
 
-/** A whole-number field (empty is Auto) saved when the owner leaves it or presses Enter, and Auto to clear it. */
+/** A whole-number field (empty is Auto) saved when the owner leaves it or presses Enter, and a ghost reset to clear it. */
 function CoreCount({ label, least, saved, onCommit }: { readonly label: string; readonly least: number; readonly saved: number | null; readonly onCommit: (value: number | null) => void }) {
   const text = saved === null ? '' : String(saved);
   const [draft, setDraft] = useState(text);
@@ -527,18 +538,20 @@ function CoreCount({ label, least, saved, onCommit }: { readonly label: string; 
     if (value !== saved) onCommit(value);
   };
   return (
-    <div className="flex shrink-0 items-center gap-2">
+    <div className="flex w-full items-center gap-2 md:w-auto">
       <Input
+        code
+        align="right"
         aria-label={label}
         inputMode="numeric"
         placeholder="Auto"
-        className="h-8 w-20 text-right font-mono tabular-nums"
+        className="min-w-0 flex-1 md:w-20 md:flex-none"
         value={draft}
         onChange={(event) => setDraft(event.currentTarget.value.replace(/\D/g, ''))}
         onBlur={commit}
         onKeyDown={(event) => event.key === 'Enter' && commit()}
       />
-      <Button size="sm" variant="outline" aria-label={`Reset ${label} to Auto`} disabled={saved === null} onClick={() => onCommit(null)}>Auto</Button>
+      <IconButton icon="rotate-ccw" label={`Reset ${label} to Auto`} disabled={saved === null} onClick={() => onCommit(null)} />
     </div>
   );
 }
@@ -551,7 +564,7 @@ function ProjectLoad({ projects }: { readonly projects: Governor['projects'] }) 
         <thead>
           <tr className="text-muted-foreground">{head.map((cell) => <th key={cell} scope="col" className="py-1.5 pr-3 font-medium whitespace-nowrap">{cell}</th>)}</tr>
         </thead>
-        <tbody className="font-mono tabular-nums">
+        <tbody className="tabular-nums">
           {projects.map((project) => (
             <tr key={project.projectId} className="border-t">
               {[project.projectId, project.activeLeases, project.waitingLeases, minutes(project.heldMs1h), minutes(project.waitMs1h), project.waitTimeouts1h].map((cell, index) => (
@@ -565,7 +578,7 @@ function ProjectLoad({ projects }: { readonly projects: Governor['projects'] }) 
   );
 }
 
-function MediaToolsRow({ mediaTools }: { readonly mediaTools: NonNullable<ServerStatus['mediaTools']> }) {
+function MediaToolsPanel({ mediaTools }: { readonly mediaTools: NonNullable<ServerStatus['mediaTools']> }) {
   const videoReady = mediaTools.ffmpeg && mediaTools.ffprobe;
   const videoPartial = mediaTools.ffmpeg !== mediaTools.ffprobe;
   const videoDetail = videoReady
@@ -573,34 +586,37 @@ function MediaToolsRow({ mediaTools }: { readonly mediaTools: NonNullable<Server
     : videoPartial
       ? `missing ${mediaTools.ffmpeg ? 'ffprobe' : 'ffmpeg'}`
       : 'install ffmpeg & ffprobe';
+  const transcribing = mediaTools.transcriber !== null;
   return (
-    <div role="group" aria-label="Media inspection" className="grid divide-y border-t sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-3 sm:px-5">
-        <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">Video keyframes</p>
-          <p className="truncate font-mono text-xs text-muted-foreground">{videoDetail}</p>
-        </div>
-        <Badge variant={videoReady ? 'success' : videoPartial ? 'warning' : 'outline'}>
-          {videoReady ? 'Ready' : videoPartial ? 'Partial' : 'Unavailable'}
-        </Badge>
-      </div>
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-3 sm:px-5">
-        <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">Audio transcripts</p>
-          <p className="truncate font-mono text-xs text-muted-foreground">
-            {mediaTools.transcriber === null ? 'install whisper or whisper-cli' : mediaTools.transcriber}
-          </p>
-        </div>
-        <Badge variant={mediaTools.transcriber !== null ? 'success' : 'outline'}>
-          {mediaTools.transcriber !== null ? 'Ready' : 'Unavailable'}
-        </Badge>
-      </div>
-    </div>
+    <Panel title="Media tools">
+      <SettingRow
+        label="Video keyframes"
+        description={<span className="font-mono">{videoDetail}</span>}
+        control={videoReady ? <StatusBadge tone="completed">Ready</StatusBadge> : videoPartial ? <StatusBadge tone="needs_user">Partial</StatusBadge> : <Badge variant="outline">Unavailable</Badge>}
+      />
+      <SettingRow
+        label="Audio transcripts"
+        description={<span className="font-mono">{transcribing ? mediaTools.transcriber : 'install whisper or whisper-cli'}</span>}
+        control={transcribing ? <StatusBadge tone="completed">Ready</StatusBadge> : <Badge variant="outline">Unavailable</Badge>}
+      />
+    </Panel>
   );
 }
 
 /** The Select's stand-in for a null `updateConnectionId`: Radix gives an empty value to the placeholder. */
 const ANONYMOUS = 'none';
+
+/** Where Relay checks for and pulls its own updates (the registry connection, none pulls anonymously), and the update itself once the server says one waits. */
+function UpdatesPanel({ settings: state, version, disabled, onApply }: { readonly settings: SettingsState; readonly version: string | null | undefined; readonly disabled: boolean; readonly onApply: () => void }) {
+  return (
+    <Panel title="Updates">
+      <UpdateConnectionRow settings={state} />
+      {version !== undefined && (
+        <SettingRow label="Relay update" description={updateText(version)} control={version === null ? null : <Button size="sm" variant="primary" disabled={disabled} onClick={onApply}>Apply update</Button>} />
+      )}
+    </Panel>
+  );
+}
 
 /** Which registry connection Relay checks for and pulls its own updates with; none pulls anonymously. */
 function UpdateConnectionRow({ settings: state }: { readonly settings: SettingsState }) {
@@ -608,46 +624,37 @@ function UpdateConnectionRow({ settings: state }: { readonly settings: SettingsS
   const saved = state.settings?.updateConnectionId ?? null;
   // a saved connection since removed stays shown as such, so the owner sees why updates fail
   const removed = saved !== null && registries !== null && !registries.some((connection) => connection.id === saved);
+  const options = [
+    { value: ANONYMOUS, label: 'None (anonymous / local registry)' },
+    ...(registries ?? []).map((connection) => ({ value: connection.id, label: connection.label })),
+    ...(removed ? [{ value: saved, label: 'Removed connection' }] : []),
+  ];
   return (
-    <SettingRow label="Update registry connection" hint="Where Relay checks for and pulls its own updates." error={errorFor(state, 'updateConnectionId')}>
-      {state.settings === null || registries === null ? <Skeleton /> : (
-        <Select value={saved ?? ANONYMOUS} onValueChange={(value) => state.save({ updateConnectionId: value === ANONYMOUS ? null : value })}>
-          <SelectTrigger aria-label="Update registry connection" className="max-w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ANONYMOUS}>None (anonymous / local registry)</SelectItem>
-            {registries.map((connection) => <SelectItem key={connection.id} value={connection.id}>{connection.label}</SelectItem>)}
-            {removed && <SelectItem value={saved} disabled>Removed connection</SelectItem>}
-          </SelectContent>
-        </Select>
+    <SettingRow
+      label="Update registry connection"
+      description={described('Where Relay checks for and pulls its own updates.', errorFor(state, 'updateConnectionId'))}
+      control={state.settings === null || registries === null ? <Pending /> : (
+        <Select
+          aria-label="Update registry connection"
+          value={saved ?? ANONYMOUS}
+          options={options}
+          className="w-full md:w-64"
+          onValueChange={(value) => state.save({ updateConnectionId: value === ANONYMOUS ? null : value })}
+        />
       )}
-    </SettingRow>
+    />
   );
 }
 
-function UpdateRow({ version, disabled, onApply }: { readonly version: string | null; readonly disabled: boolean; readonly onApply: () => void }) {
-  return version === null ? (
-    <p className="flex items-center gap-2 border-t px-3.5 py-3 text-sm sm:px-5">
-      <CircleCheck className="size-4 text-success" aria-hidden /> Up to date
-    </p>
-  ) : (
-    <div className="flex flex-wrap items-center gap-3 border-t bg-primary/8 px-3.5 py-3 shadow-[inset_2px_0_0_var(--primary)] sm:px-5">
-      <span className="min-w-[200px] flex-1 text-sm font-medium">Update available · {version}</span>
-      <Button size="sm" disabled={disabled} onClick={onApply}>Apply update</Button>
-    </div>
-  );
-}
-
-/** The question before a risky action: Cancel (focused first) or go ahead. */
+/** The question before a risky action: Cancel (focused first) or go ahead; only the restart's confirm is solid red. */
 function Confirm({ action, onCancel, onConfirm }: { readonly action: keyof typeof CONFIRM | null; readonly onCancel: () => void; readonly onConfirm: (action: keyof typeof CONFIRM) => void }) {
   const asked = action === null ? null : CONFIRM[action];
   return (
     <Modal size="dialog" open={asked !== null} onOpenChange={(open) => !open && onCancel()} title={asked?.title ?? ''} description={asked?.body ?? ''}>
       <p className="px-4 py-3 text-sm">{asked?.body}</p>
       <div className="flex justify-end gap-2 border-t px-4 py-3">
-        <Button size="sm" variant="outline" autoFocus onClick={onCancel}>Cancel</Button>
-        <Button size="sm" variant={asked?.destructive === true ? 'destructive' : 'default'} onClick={() => action !== null && onConfirm(action)}>{asked?.go}</Button>
+        <Button autoFocus onClick={onCancel}>Cancel</Button>
+        <SolidButton size="md" variant={asked?.destructive === true ? 'destructive' : 'primary'} onClick={() => action !== null && onConfirm(action)}>{asked?.go}</SolidButton>
       </div>
     </Modal>
   );

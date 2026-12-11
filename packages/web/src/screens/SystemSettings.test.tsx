@@ -67,7 +67,10 @@ const button = (text: string, scope: ParentNode = document) => {
 const checkbox = (text: string) => Array.from(document.querySelectorAll('label')).find((label) => label.textContent === text)?.querySelector<HTMLButtonElement>('[role="checkbox"]') as HTMLButtonElement;
 const click = (text: string, scope?: ParentNode) => act(() => button(text, scope).click());
 const radios = (group: string) => Array.from(document.querySelectorAll(`[role="radiogroup"][aria-label="${group}"] [role="radio"]`)).map((radio) => `${radio.textContent}${radio.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
-const region = (title: string) => document.querySelector(`[role="region"][aria-label="${title}"]`);
+/** The panel whose header starts with `title`. */
+const region = (title: string) => Array.from(document.querySelectorAll('section')).find((panel) => panel.querySelector(':scope > header')?.firstChild?.textContent === title) ?? null;
+/** A Stat's figure, by its label. */
+const stat = (label: string) => Array.from(document.querySelectorAll('span')).find((each) => each.textContent === label)?.nextElementSibling?.textContent;
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 
 const setValue = (input: HTMLInputElement, text: string) => {
@@ -83,13 +86,13 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, 'serviceWorker');
 });
 
-test('General shows Appearance, Lead, Notifications and Global house rules with no section tabs, and Surface tint offers the three tints', async () => {
+test('General shows Appearance, Lead, Notifications and Global house rules, and Surface tint offers the three tints with no Highlight colour', async () => {
   const screen = renderSettings();
   await screen.answer('global.settings.get', { settings: SETTINGS });
-  expect(radios('Settings section')).toEqual([]);
   expect(radios('Highlight colour')).toEqual([]);
   expect(radios('Surface tint')).toEqual(['Original*', 'Graphite', 'Carbon']);
-  expect([region('Appearance'), region('Lead'), region('Notifications'), region('Global house rules'), region('Server')].map(Boolean)).toEqual([true, true, true, true, false]);
+  expect([region('Appearance'), region('Lead'), region('Notifications'), region('Global house rules'), region('Host')].map(Boolean)).toEqual([true, true, true, true, false]);
+  expect(document.body.textContent).toContain('Saved');
 
   click('Carbon');
   expect(radios('Surface tint')).toContain('Carbon*');
@@ -115,7 +118,7 @@ test('Global house rules load from global.rules, save only once edited, and say 
   expect(save().disabled).toBe(false);
   click('Save', region('Global house rules') as HTMLElement);
   expect(screen.calls('global.rules').at(-1)).toEqual({ op: 'set', content: 'Be kind.\nTest first.' });
-  expect(save().textContent).toBe('Saving…');
+  expect(save().getAttribute('aria-busy')).toBe('true');
   await screen.answer('global.rules', { content: 'Be kind.\nTest first.' });
   expect(save().disabled).toBe(true);
 
@@ -194,7 +197,7 @@ function stubPush(permission: NotificationPermission) {
   return { fetched, pushManager, subscription };
 }
 
-const pushBadge = () => region('Notifications')?.querySelector('[data-slot="badge"]')?.textContent;
+const pushBadge = () => region('Notifications')?.querySelector('[role="group"][aria-label="This browser"]')?.firstElementChild?.textContent;
 
 test('this browser subscribes to push with the server key and unsubscribes; a dismissed prompt can be asked again, a denied one is blocked', async () => {
   const push = stubPush('default');
@@ -226,8 +229,10 @@ test('this browser subscribes to push with the server key and unsubscribes; a di
 test('Server & Updates shows status, takes a backup at once, and asks before an update, a Docker prune or a restart', async () => {
   const screen = renderSettings('server');
   await screen.show('server', { version: '3.0.1', uptimeMs: 90_000_000, updateAvailable: '3.1.0', diskFreeBytes: 42_000_000_000 });
-  expect(Array.from(document.querySelectorAll('dd')).map((cell) => cell.textContent)).toEqual(['3.0.1', '1d 1h', '—']);
-  expect(region('Server')?.textContent).toContain('Update available · 3.1.0');
+  expect(['Version', 'Uptime', 'Active engines'].map(stat)).toEqual(['3.0.1', '1d 1h', '—']);
+  expect(['Host', 'Updates', 'Upkeep'].map((title) => region(title) !== null)).toEqual([true, true, true]);
+  expect(region('Updates')?.textContent).toContain('Update available · v3.1.0');
+  expect(document.body.textContent).toContain('Update available · v3.1.0'); // and in the header's meta
 
   click('Take backup');
   expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }]);
@@ -252,7 +257,7 @@ test('Server & Updates shows status, takes a backup at once, and asks before an 
   click('Restart server', dialog() as HTMLElement);
   expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }, { action: 'update' }, { action: 'dockerPrune' }, { action: 'restart' }]);
   await screen.fail('global.server.act', 'updater offline');
-  expect(region('Server')?.querySelector('[role="alert"]')?.textContent).toBe('Restart failed: updater offline');
+  expect(region('Upkeep')?.querySelector('[role="alert"]')?.textContent).toBe('Restart failed: updater offline');
 });
 
 test('Server & Updates follows the server view live: CPU, memory and disk bars toned by load, with no polling call of its own', async () => {
@@ -262,16 +267,16 @@ test('Server & Updates follows the server view live: CPU, memory and disk bars t
     cpu: { percent: 23.4, load1m: 1.5, cores: 4 }, memory: { usedBytes: 12e9, totalBytes: 16e9, rssBytes: 2e8 },
     disk: { freeBytes: 20e9, totalBytes: 200e9, usedBytes: 180e9 }, engines: { active: 1, total: 3 },
   });
-  expect(Array.from(document.querySelectorAll('dd')).map((cell) => cell.textContent)).toEqual(['3.0.1', '1m', '1 of 3']);
+  expect(['Version', 'Uptime', 'Active engines'].map(stat)).toEqual(['3.0.1', '1m', '1 of 3']);
   const meter = (label: string) => document.querySelector(`[role="group"][aria-label="${label}"]`);
   const bar = (label: string) => meter(label)?.querySelector('[role="progressbar"]');
   expect(meter('CPU usage')?.textContent).toBe('CPU usage23%4 cores · load 1.50');
   expect(meter('Memory usage')?.textContent).toBe('Memory usage12.0 / 16.0 GBRelay 200 MB');
   expect(meter('Free disk')?.textContent).toBe('Free disk20.0 GB180.0 of 200.0 GB used');
   expect(['CPU usage', 'Memory usage', 'Free disk'].map((label) => [bar(label)?.getAttribute('aria-valuenow'), bar(label)?.firstElementChild?.className])).toEqual([
-    ['23', expect.stringContaining('bg-primary')],
-    ['75', expect.stringContaining('bg-warning')],
-    ['90', expect.stringContaining('bg-destructive')],
+    ['23.4', expect.stringContaining('bg-info')],
+    ['75', expect.stringContaining('bg-info')], // amber only from 80
+    ['90', expect.stringContaining('bg-warning')],
   ]);
 
   await screen.show('server', { version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9, cpu: { percent: 80, load1m: 3, cores: 4 } });
@@ -281,8 +286,8 @@ test('Server & Updates follows the server view live: CPU, memory and disk bars t
 
 test('Server & Updates shows video keyframe (ffmpeg/ffprobe) and audio transcript (whisper) tool availability', async () => {
   const screen = renderSettings('server');
-  const mediaText = () => document.querySelector('[role="group"][aria-label="Media inspection"]')?.textContent ?? '';
-  const mediaBadges = () => Array.from(document.querySelectorAll('[role="group"][aria-label="Media inspection"] [data-slot="badge"]')).map((b) => b.textContent);
+  const mediaText = () => region('Media tools')?.textContent ?? '';
+  const mediaBadges = () => Array.from(region('Media tools')?.querySelectorAll('span.inline-flex.h-5') ?? []).map((badge) => badge.textContent);
 
   await screen.show('server', {
     version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
@@ -312,7 +317,7 @@ test('Server & Updates shows video keyframe (ffmpeg/ffprobe) and audio transcrip
 
 test('Server & Updates shows the resource governor: pressure, cores, leases per kind and project load, and leaves it out when the server does not say', async () => {
   const screen = renderSettings('server');
-  const governor = () => document.querySelector('[role="group"][aria-label="Resource governor"]');
+  const governor = () => region('Resource governor');
   await screen.show('server', {
     version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
     governor: {
@@ -321,8 +326,8 @@ test('Server & Updates shows the resource governor: pressure, cores, leases per 
       projects: [{ projectId: 'p-a', activeLeases: 4, waitingLeases: 2, heldMs1h: 1_800_000, waitMs1h: 45_000, waitTimeouts1h: 1 }],
     },
   });
-  expect(governor()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Saturated');
-  expect(governor()?.querySelector('[data-slot="badge"]')?.className).toContain('text-warning');
+  expect(governor()?.querySelector('[data-tone]')?.textContent).toBe('Saturated');
+  expect(governor()?.querySelector('[data-tone]')?.className).toContain('text-warning');
   expect(governor()?.textContent).toContain('8 usable cores · 2 reserved · 2 test slots × 2 cores · 2 agent pool cores');
   expect(Array.from(governor()?.querySelectorAll('[aria-label="Leases"] li') ?? []).map((item) => item.textContent)).toEqual([
     'agent 3/4 active · 1 waiting', 'chat 1/8 active · 0 waiting', 'test 2/2 active · 3 waiting',
@@ -333,12 +338,12 @@ test('Server & Updates shows the resource governor: pressure, cores, leases per 
     version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9,
     governor: { pressure: 'critical', usableCores: 8, reservedCores: 2, testSlots: 2, leases: [], projects: [] },
   });
-  expect(governor()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Critical');
+  expect(governor()?.querySelector('[data-tone]')?.textContent).toBe('Critical');
   expect(document.querySelector('table[aria-label="Project load"]')).toBeNull();
 
   await screen.show('server', { version: '3.0.1', uptimeMs: 70_000, updateAvailable: null, diskFreeBytes: 20e9 });
   expect(governor()).toBeNull();
-  expect(region('Server')?.textContent).toContain('Up to date');
+  expect(region('Updates')?.textContent).toContain('Up to date');
 });
 
 test('the governor\'s partition is tuned in place: a count or Auto saves, re-asks the live status at once, and a refused save says so', async () => {
@@ -359,7 +364,7 @@ test('the governor\'s partition is tuned in place: a count or Auto saves, re-ask
   await screen.answer('global.settings.set', { ok: true }, 0);
   await screen.fail('global.settings.set', 'refused', 1);
   expect(field('Test slots').value).toBe('3');
-  expect(alerts(region('Server'))).toEqual(['Not saved: refused']);
+  expect(alerts(region('Resource governor'))).toEqual(['Not saved: refused']);
 });
 
 test('Server & Updates picks the registry connection Relay updates through: None or a registry connection, saved at once', async () => {

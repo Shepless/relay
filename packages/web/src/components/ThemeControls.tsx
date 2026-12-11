@@ -1,38 +1,20 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState } from 'react';
 import { TINTS, type Theme } from '../styles/theme';
 import { useStore } from '../transport/store';
-import { ButtonGroup } from '../ui/button-group';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { SettingRow } from './relay/Panel';
+import { SegmentedControl } from './relay/SegmentedControl';
 import type { ThemePreference } from './theme-preference';
 
 const TINT_LABELS: Record<Theme['tint'], string> = { original: 'Original', graphite: 'Graphite', carbon: 'Carbon' };
-const TINT_OPTIONS = TINTS.map((value) => ({ value, label: TINT_LABELS[value] }));
+const TINT_ITEMS = TINTS.map((value) => ({ value, label: TINT_LABELS[value] }));
 
 const whole = (theme: Theme): Theme => theme;
-
-/**
- * One settings row: its label (and a hint only where the label alone is ambiguous) on the left, its control on the
- * right, wrapping under the label on a phone; a failure to save shows under it.
- */
-export function SettingRow({ label, hint, error, children }: { readonly label: string; readonly hint?: string; readonly error?: string | null; readonly children: ReactNode }) {
-  return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t px-3.5 py-3 sm:px-5">
-      <div className="min-w-[200px] flex-1">
-        <div className="text-sm font-medium">{label}</div>
-        {hint !== undefined && <p className="text-xs text-muted-foreground">{hint}</p>}
-      </div>
-      {children}
-      {error != null && (
-        <p role="alert" className="basis-full text-sm text-destructive">
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
 
 /** The surface tint picker: a choice shows at once, and a failed save puts the old one back and says so. */
 export function ThemeControls({ preference }: { readonly preference: ThemePreference }) {
   const theme = useStore(preference.theme, whole);
+  const phone = useMediaQuery(BELOW_MD);
   const [error, setError] = useState<string | null>(null);
   // Only the latest choice may report a failure: an earlier one's late rejection would describe a theme no longer chosen.
   const latest = useRef(0);
@@ -44,11 +26,15 @@ export function ThemeControls({ preference }: { readonly preference: ThemePrefer
       setError(`The theme could not be saved: ${failure instanceof Error ? failure.message : String(failure)}`);
     });
   };
+  const pick = (value: string) => {
+    const tint = TINTS.find((each) => each === value);
+    if (tint !== undefined) choose({ tint });
+  };
   return (
-    <>
-      <SettingRow label="Surface tint" error={error}>
-        <ButtonGroup label="Surface tint" options={TINT_OPTIONS} value={theme.tint} onChange={(tint) => choose({ tint })} />
-      </SettingRow>
-    </>
+    <SettingRow
+      label="Surface tint"
+      description={error === null ? undefined : <span role="alert" className="text-destructive">{error}</span>}
+      control={<SegmentedControl aria-label="Surface tint" items={TINT_ITEMS} value={theme.tint} onValueChange={pick} size={phone ? 'touch' : 'md'} />}
+    />
   );
 }

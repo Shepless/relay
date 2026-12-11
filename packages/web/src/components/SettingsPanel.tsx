@@ -1,35 +1,8 @@
-// The parts every Project settings panel is made of: the titled card, its Save, its error line, and the hooks that
-// read a value from the server and keep the owner's unsaved edit of it.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Button } from '../ui/button';
-import { Card } from '../ui/card';
+// The hooks every settings form is built on: read a value from the server and keep the owner's unsaved edit of it.
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { messageOf } from '../transport/error';
 
 export const filled = (text: string | undefined): boolean => (text ?? '').trim() !== '';
-
-/** A titled card; `description` sits under the title, `aside` right of it (a Save, a badge, a link). */
-export function Panel({ title, description, aside, children }: { readonly title: string; readonly description?: string; readonly aside?: ReactNode; readonly children: ReactNode }) {
-  return (
-    <Card role="region" aria-label={title} className="gap-0 overflow-hidden py-0">
-      <div className="flex min-w-0 items-center gap-3 px-3.5 py-3.5 sm:px-5">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 className="text-sm font-semibold">{title}</h2>
-          {description !== undefined && <p className="text-xs text-muted-foreground">{description}</p>}
-        </div>
-        {aside}
-      </div>
-      {children}
-    </Card>
-  );
-}
-
-const Skeleton = () => <div className="h-6 w-32 animate-pulse rounded bg-muted" />;
-/** What stands in a control's place before its value is read: a grey bar, or nothing once the read failed (its error says why). */
-export const waiting = (remote: { readonly busy: boolean }) => (remote.busy ? <Skeleton /> : null);
-export const Failure = ({ text }: { readonly text: string | null }) => (text === null ? null : <p role="alert" className="border-t px-3.5 py-3 text-sm text-destructive sm:px-5">{text}</p>);
-export const Saving = ({ dirty, busy, onSave }: { readonly dirty: boolean; readonly busy: boolean; readonly onSave: () => void }) => (
-  <Button size="sm" disabled={!dirty || busy} onClick={onSave}>{busy ? 'Saving…' : 'Save'}</Button>
-);
 
 export interface Remote<T> {
   /** What the server last answered; null while it is read. */
