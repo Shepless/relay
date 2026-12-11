@@ -7,12 +7,12 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
 import { agentNamed, sentAgents, type Agent } from './agents';
-import { fail } from './coord-plan';
 import type { HostBridge, HostInput } from './preview';
 import type { ToolParts } from './actions';
 import type { ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
+const fail = (message: string): never => { throw new Error(message); };
 type PreviewStatus = { services: { name: string }[]; targets: { branch: string | null; path: string }[] } & Record<string, unknown>;
 type SettingsChanges = HostInput<'global.settings.set'>['changes'];
 type AgentSave = Omit<Extract<HostInput<'global.agents.change'>, { op: 'save' }>, 'op'>;

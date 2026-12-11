@@ -113,14 +113,13 @@ test('workers start finds its agent by name or role ignoring case, refuses an un
   expect(prompts).toEqual([expect.objectContaining({ role: 'build', instructions: 'You write code.', lanes: [] })]);
 });
 
-// worker_read: Lead reads any dispatch of the project, read-only; workers stop and mail send stay with a worker's own chat.
+// Workers stop and mail send stay with a worker's own chat; worker_read (see worker-read.test.ts) never writes.
 const OTHER_CHAT = '00000000-0000-4000-8000-0000000000aa';
 const WORKER_D = '00000000-0000-4000-8000-000000000d01';
 const BUILD_D = '00000000-0000-4000-8000-000000000d02';
 const TEST_D = '00000000-0000-4000-8000-000000000d03';
-const MERGE_D = '00000000-0000-4000-8000-000000000d04';
 
-/** A project with a worker of another chat's, and a slice run's build (model), test (`command`) and merge dispatches. */
+/** A project with a worker of another chat's, and a slice run's build and test dispatches. */
 function readSetup() {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
@@ -137,19 +136,9 @@ function readSetup() {
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, effort, state, outcome, verdict,
       failure_kind, last_error, summary, findings_json, created_at, updated_at, ended_at) VALUES
       ('${BUILD_D}', 'rs', 'build', 'agent', 'build', 2, 'codex', 'gpt', 'medium', 'ended', 'failed', NULL, 'runner_error', 'Runner died', 'Half done', '[{"title":"x"}]', 1, 1, 2),
-      ('${TEST_D}', 'rs', 'test', 'command', NULL, 1, NULL, NULL, NULL, 'ended', 'failed', NULL, 'tests_failed', 'Tests failed', NULL, NULL, 3, 3, 4),
-      ('${MERGE_D}', 'rs', 'merge', 'merge', NULL, 1, NULL, NULL, NULL, 'ended', 'completed', NULL, NULL, NULL, NULL, NULL, 5, 5, 6);
+      ('${TEST_D}', 'rs', 'test', 'command', NULL, 1, NULL, NULL, NULL, 'ended', 'failed', NULL, 'tests_failed', 'Tests failed', NULL, NULL, 3, 3, 4);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, parent_session_id, state, created_at, updated_at) VALUES
       ('sw', 'Coder', 'claude', 'sonnet', '${WORKER_D}', '${OTHER_CHAT}', 'open', 1, 1), ('sb', 'Coder', 'codex', 'gpt', '${BUILD_D}', NULL, 'closed', 1, 1);`);
-  const item = conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-    VALUES (?1, ?2, ?3, 'assistant_message', ?4, 1, 1)`);
-  for (let n = 1; n <= 260; n += 1) item.run('sb', `m${n}`, n, JSON.stringify({ text: `line ${n}` }));
-  item.run('sw', 'm1', 1, JSON.stringify({ text: 'worker says hi' }));
-  const big = blobs.put(`${'x'.repeat(10_000)}TAIL`).hash;
-  const check = conn.prepare(`INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, passed, failed, duration_ms, output_hash, cpu_ms, peak_rss_mb, lease_wait_ms, created_at)
-    VALUES ('s1', ?, ?, ?, 1, ?, 100, ?, 50, 300, 7, ?)`);
-  for (let n = 1; n <= 7; n += 1) check.run(TEST_D, `npm test #${n}`, 'failed', n, n === 7 ? big : null, 10 + n);
-  check.run(MERGE_D, 'npm run check', 'passed', 0, null, 30);
   const tools = coordTools({
     conn, blobs, repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn: () => { throw new Error('no runner here'); },
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -158,63 +147,6 @@ function readSetup() {
   cleanups.push(() => tools.drain());
   return { conn, tools: composeTools(tools.handlers) };
 }
-
-test('task_done is shown to a slice\'s builder only: a coordinated worker (no slice) is neither offered it nor let call it', () => {
-  const { tools } = readSetup();
-  const taskDone = tools.task_done as ToolHandler;
-  const asCaller = (dispatchId: string): ToolCaller => ({ role: 'worker', sessionId: 'sw', dispatchId: dispatchId as ToolCaller['dispatchId'] });
-
-  expect(taskDone.shownTo?.(asCaller(WORKER_D))).toBe(false);
-  expect(taskDone.shownTo?.(asCaller(BUILD_D))).toBe(true);
-  expect(() => taskDone({ task: 1 }, asCaller(WORKER_D))).toThrow('This session builds no slice');
-});
-
-type Read = { kind: string; stepType: string; state: string; items: { ordinal: number }[]; more: { before: number } | null; checkRuns: Record<string, unknown>[] } & Record<string, unknown>;
-
-test('worker_read reads a coordinated worker, even one another chat started', async () => {
-  const { tools } = readSetup();
-  const read = await call(tools, 'worker_read', { dispatchId: WORKER_D }) as Read;
-  expect(read).toMatchObject({ kind: 'worker', runId: 'rw', sliceId: null, stepName: 'rw/t1', role: 'build', attempt: 1, state: 'running',
-    route: { runner: 'claude', model: 'sonnet', effort: 'high' }, sessionId: 'sw', more: null, checkRuns: [] });
-  expect(read.items).toMatchObject([{ kind: 'assistant_message' }]);
-});
-
-test('worker_read reads a pipeline model step: its outcome, findings and a bounded page of its transcript', async () => {
-  const { tools } = readSetup();
-  const read = await call(tools, 'worker_read', { dispatchId: BUILD_D }) as Read;
-  expect(read).toMatchObject({ kind: 'pipeline', runId: 'rs', sliceId: 's1', stepName: 'build', stepType: 'agent', attempt: 2, state: 'failed',
-    route: { runner: 'codex', model: 'gpt', effort: 'medium' }, verdict: null, failureKind: 'runner_error', lastError: 'Runner died',
-    summary: 'Half done', findings: [{ title: 'x' }], checkRuns: [] });
-  expect(read.items.map((item) => item.ordinal)).toEqual(Array.from({ length: 50 }, (_, n) => 211 + n));
-  expect(read.more).toEqual({ before: 211 });
-});
-
-test('worker_read caps limit at 200 and pages back through before', async () => {
-  const { tools } = readSetup();
-  const capped = await call(tools, 'worker_read', { dispatchId: BUILD_D, limit: 1000 }) as Read;
-  expect(capped.items).toHaveLength(200);
-  expect(capped.items[0]?.ordinal).toBe(61);
-  expect(capped.more).toEqual({ before: 61 });
-  const older = await call(tools, 'worker_read', { dispatchId: BUILD_D, limit: 200, before: 61 }) as Read;
-  expect(older.items.map((item) => item.ordinal)).toEqual(Array.from({ length: 60 }, (_, n) => n + 1));
-  expect(older.more).toBeNull();
-  await expect(call(tools, 'worker_read', { dispatchId: BUILD_D, limit: 0 })).rejects.toThrow('limit');
-});
-
-test('worker_read reads a command step\'s newest 5 check runs with a 4 KB output tail, and a merge step\'s', async () => {
-  const { tools } = readSetup();
-  const read = await call(tools, 'worker_read', { dispatchId: TEST_D }) as Read;
-  expect(read).toMatchObject({ kind: 'pipeline', stepType: 'command', route: null, failureKind: 'tests_failed', items: [], more: null });
-  expect(read.checkRuns.map((run) => run.command)).toEqual(['npm test #7', 'npm test #6', 'npm test #5', 'npm test #4', 'npm test #3']);
-  const [newest] = read.checkRuns;
-  expect(newest).toMatchObject({ outcome: 'failed', failed: 7, durationMs: 100, cpuMs: 50, peakRssMb: 300, leaseWaitMs: 7, countsKnown: false });
-  expect(newest?.outputTail).toHaveLength(4096);
-  expect(String(newest?.outputTail).endsWith('TAIL')).toBe(true);
-  expect(read.checkRuns[1]?.outputTail).toBeNull();
-  const merge = await call(tools, 'worker_read', { dispatchId: MERGE_D }) as Read;
-  expect(merge).toMatchObject({ stepType: 'merge', state: 'completed', checkRuns: [{ command: 'npm run check', outcome: 'passed' }] });
-  await expect(call(tools, 'worker_read', { dispatchId: '00000000-0000-4000-8000-000000000dff' })).rejects.toThrow('No dispatch');
-});
 
 test('workers stop and mail send refuse pipeline dispatches and other chats\' workers, and worker_read writes nothing', async () => {
   const { conn, tools } = readSetup();

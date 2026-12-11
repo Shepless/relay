@@ -3,7 +3,7 @@
 // a restart needs lives in `project.db`: the run and its tasks (`runs.pipeline_json`), each worker's dispatch and
 // session, and mail. Only the runners running now live here, each aborted by `drain()`.
 import type { StepSlotConfig } from '@relay-v3/contract';
-import { RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { runnerLaunch } from '../acp/spawn';
@@ -23,7 +23,8 @@ import { fail, reportOf, runOf, startable, stepFor, taskIn, type Plan, type Task
 import { composeTools } from './actions';
 import type { ToolCaller, ToolHandler } from './server';
 import { limitOf, wholeOf } from './paging';
-import { readDispatch } from './worker-read';
+import { taskDoneTool } from './task-done';
+import { workerReadTool } from './worker-read';
 
 interface CoordToolPlaces {
   readonly conn: SqlConnection;
@@ -73,11 +74,6 @@ const END_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?1, 
 /** The caller's running dispatch: its run, the task it works (its step) and the slice a pipeline run builds. */
 const OWN_DISPATCH = `SELECT d.run_id AS runId, d.step_name AS taskId, r.slice_id AS sliceId FROM step_dispatches AS d
   JOIN runs AS r ON r.id = d.run_id WHERE d.id = ? AND d.ended_at IS NULL`;
-/** Task `?2` of the plan of the slice dispatch `?1` builds, through the slice's checklist index. */
-const PLAN_TASK = `SELECT c.id, c.slice_id AS sliceId, s.revision FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
-  JOIN slices AS s ON s.id = r.slice_id JOIN slice_checklist AS c ON c.slice_id = s.id WHERE d.id = ?1 AND c.position = ?2`;
-/** Whether the dispatch's run builds a slice (`task_done` ticks that slice's plan; a coordinated run has none). */
-const SLICE_DISPATCH = 'SELECT 1 AS yes FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ? AND r.slice_id IS NOT NULL';
 const DISPATCH_ENDED = 'SELECT ended_at AS endedAt FROM step_dispatches WHERE id = ?';
 const ADD_SESSION = "INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, dispatch_id, parent_session_id, title, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)";
 /** A finished worker session of the caller's, taken up again by a new dispatch: never one whose dispatch still runs. */
@@ -107,7 +103,6 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
   const { conn } = places;
   const now = places.now ?? Date.now;
   const reads = new ChatReads(conn, (hash) => places.blobs.read(hash));
-  const roadmap = new RoadmapStore(conn, now);
   /** Each runner running now, by its dispatch: its run and the work it is. */
   const running = new Map<string, { readonly runId: string; readonly abort: AbortController; readonly done: Promise<void> }>();
   /** Each worker session whose work runs now: the `running` key it is stopped by, and its runner while one is up. */
@@ -264,8 +259,6 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       ?? fail('This session has no task running to report on');
   };
 
-  const buildsSlice = ({ dispatchId }: ToolCaller): boolean => dispatchId !== null && conn.prepare(SLICE_DISPATCH).get(dispatchId) !== undefined;
-
   const workerStart: ToolHandler = async (args, caller) => {
     const taskId = text(args, 'taskId');
     const agent = agentFor(places.snapshots().agents, text(args, 'agent'));
@@ -368,7 +361,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     workers,
     mail: mailActions,
     // read-only, any dispatch of this project: a worker of any chat's, or a pipeline slice or release step
-    worker_read: (args) => readDispatch({ conn, blobs: places.blobs, reads }, idOf(args, 'dispatchId', 'dispatch'), args),
+    worker_read: workerReadTool({ conn, blobs: places.blobs }),
     ask: (args, caller) => ({ messageId: toCoordinator(caller, 'question', text(args, 'question')), next: 'End your turn now: the answer arrives as a message.' }),
     report_done: (args, caller) => {
       const { runId, taskId, sliceId } = ownDispatch(caller);
@@ -384,14 +377,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       places.onMail(parent);
       return { reported: true, messageId };
     },
-    task_done: Object.assign((args: Readonly<Record<string, unknown>>, caller: ToolCaller) => {
-      if (caller.dispatchId === null || !buildsSlice(caller)) throw new Error('This session builds no slice');
-      const task = Number(args.task);
-      const row = conn.prepare(PLAN_TASK).get(caller.dispatchId, task) as { id: number; sliceId: string; revision: number } | undefined;
-      if (!row) throw new Error(`The slice you build has no task ${task}`);
-      roadmap.updateChecklistItem(row.sliceId, row.revision, row.id, { done: true });
-      return { ticked: task };
-    }, { shownTo: buildsSlice }),
+    task_done: taskDoneTool(conn, now),
     inbox: (args, caller) => {
       const limit = limitOf(args);
       const before = wholeOf(args, 'before', undefined) ?? Number.MAX_SAFE_INTEGER;

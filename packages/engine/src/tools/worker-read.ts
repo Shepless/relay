@@ -3,9 +3,10 @@
 // the dispatch by its key, its session through `sessions_dispatch`, its transcript through `(session_id, ordinal)`, and its
 // newest check runs through `check_runs_dispatch`. Nothing here writes: stopping and messaging stay with a worker's owner.
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
-import type { ChatReads } from '../views/chat-reads';
+import { ChatReads } from '../views/chat-reads';
 import { limitOf, transcriptPage } from './paging';
-import type { Args } from './pipeline-tools';
+import { idOf, type Args } from './pipeline-tools';
+import type { ToolHandler } from './server';
 
 /** At most how many check runs a read shows, newest first, and how much of each one's output it ends with. */
 const CHECK_RUNS = 5;
@@ -67,7 +68,7 @@ function checkRunsOf({ conn, blobs }: WorkerReadPlaces, dispatchId: string) {
 }
 
 /** Dispatch `dispatchId` of this project as Lead reads it: what it is, how it ended, a page of its transcript and its checks. */
-export function readDispatch(places: WorkerReadPlaces, dispatchId: string, args: Args) {
+function readDispatch(places: WorkerReadPlaces, dispatchId: string, args: Args) {
   limitOf(args); // a bad limit is refused even when there is no transcript to page
   const row = places.conn.prepare(DISPATCH).get(dispatchId) as DispatchRow | undefined;
   if (!row) throw new Error(`No dispatch ${dispatchId} in this project`);
@@ -83,4 +84,10 @@ export function readDispatch(places: WorkerReadPlaces, dispatchId: string, args:
     ...(session === undefined ? { items: [], more: null } : transcriptPage(places.reads, session.id, args)),
     checkRuns: checkRunsOf(places, dispatchId),
   };
+}
+
+/** `worker_read`: read-only, any dispatch of this project, whoever started it. */
+export function workerReadTool({ conn, blobs }: { readonly conn: SqlConnection; readonly blobs: BlobStore }): ToolHandler {
+  const reads = new ChatReads(conn, (hash) => blobs.read(hash));
+  return (args) => readDispatch({ conn, blobs, reads }, idOf(args, 'dispatchId', 'dispatch'), args);
 }
