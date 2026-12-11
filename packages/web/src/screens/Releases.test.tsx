@@ -48,4 +48,5 @@ test('it shows the project\'s releases', async () => {
     notes: '- Board', notYet: false, notYetNote: null, steps: [], commitId: null, releasedAt: null, updatedAt: Date.now(),
   }] });
   expect(document.body.textContent).toContain('Release 3.6.0');
+  expect(document.querySelector('.max-w-3xl')).not.toBeNull(); // a narrow Page
 });

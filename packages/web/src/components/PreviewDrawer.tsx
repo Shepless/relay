@@ -1,11 +1,11 @@
-import { ArchiveRestore, DatabaseBackup, RotateCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { useStore, type Store } from '../transport/store';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
-import { Separator } from '../ui/separator';
 import { messageOf } from '../transport/error';
+import { Button } from './relay/Button';
+import { Divider, Text } from './relay/Layout';
+import { Panel, PanelRow } from './relay/Panel';
 
 /** The most log lines kept on screen: a long-running preview's log grows without end, what is shown does not. */
 const KEEP_LINES = 1000;
@@ -43,12 +43,12 @@ export type BackupList = Store<readonly string[]>;
 
 const all = (ids: readonly string[]) => ids;
 
-/** The Preview's slide-over: its live log and its data backups. */
+/** The body of the Preview's Sheet: its live log and its data backups. */
 export function PreviewDrawer({ projectId, backups }: { readonly projectId: string; readonly backups: BackupList }) {
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-4 p-4 md:px-6">
       <PreviewLog projectId={projectId} />
-      <Separator />
+      <Divider />
       <Backups projectId={projectId} backups={backups} />
     </div>
   );
@@ -58,16 +58,14 @@ function PreviewLog({ projectId }: { readonly projectId: string }) {
   const log = usePreviewLog(projectId);
   return (
     <section aria-label="Logs" className="flex min-w-0 flex-col gap-2">
-      <h3 className="text-sm font-medium">Logs</h3>
-      <pre role="log" aria-live="polite" className="max-h-[50vh] min-h-24 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap break-all">
+      <Text variant="heading" as="h3">Logs</Text>
+      <pre role="log" aria-live="polite" className="code max-h-[50vh] min-h-24 overflow-auto rounded-md border border-border bg-card p-3 whitespace-pre-wrap break-all">
         {log.lines.length === 0 ? <span className="text-muted-foreground">No log lines yet.</span> : log.lines.join('\n')}
       </pre>
       {log.ended !== null && (
-        <div role="alert" className="flex items-center justify-between gap-2 text-sm text-destructive">
+        <div role="alert" className="small flex items-center justify-between gap-2 text-destructive">
           <span className="min-w-0">{log.ended}</span>
-          <Button size="sm" variant="outline" onClick={log.retry}>
-            <RotateCw /> Reconnect
-          </Button>
+          <Button size="sm" icon="rotate-cw" onClick={log.retry}>Reconnect</Button>
         </div>
       )}
     </section>
@@ -93,28 +91,23 @@ function Backups({ projectId, backups }: { readonly projectId: string; readonly 
   };
   return (
     <section aria-label="Backups" className="flex min-w-0 flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">Backups</h3>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => run({ op: 'backup' })}>
-          <DatabaseBackup /> Back up data
-        </Button>
-      </div>
-      {ids.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Back up the preview’s data before a risky change; restore it here.</p>
-      ) : (
-        <ul className="flex flex-col gap-1">
-          {ids.map((id) => (
-            <li key={id} className="flex items-center justify-between gap-2 text-sm">
-              <span className="min-w-0 truncate font-mono text-xs">{id}</span>
-              <Button size="sm" variant="ghost" disabled={busy} aria-label={`Restore ${id}`} onClick={() => run({ op: 'restore', backupId: id })}>
-                <ArchiveRestore /> Restore
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <Panel
+        title="Backups"
+        actions={<Button size="sm" icon="database-backup" disabled={busy} onClick={() => run({ op: 'backup' })}>Back up data</Button>}
+      >
+        {ids.length === 0 ? (
+          <PanelRow><Text variant="small" muted>Back up the preview’s data before a risky change; restore it here.</Text></PanelRow>
+        ) : (
+          ids.map((id) => (
+            <PanelRow key={id}>
+              <span className="code min-w-0 flex-1 truncate">{id}</span>
+              <Button size="sm" variant="ghost" icon="rotate-ccw" disabled={busy} aria-label={`Restore ${id}`} onClick={() => run({ op: 'restore', backupId: id })}>Restore</Button>
+            </PanelRow>
+          ))
+        )}
+      </Panel>
       {note !== null && (
-        <p role={note.failed ? 'alert' : 'status'} className={cn('text-sm', note.failed ? 'text-destructive' : 'text-muted-foreground')}>
+        <p role={note.failed ? 'alert' : 'status'} className={cn('small', note.failed ? 'text-destructive' : 'text-muted-foreground')}>
           {note.text}
         </p>
       )}

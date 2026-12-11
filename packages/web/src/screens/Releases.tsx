@@ -1,14 +1,18 @@
 import { WorkReleases } from '../components/WorkReleases';
+import { PageHeader } from '../components/relay/Shell';
+import { Page } from '../components/relay/Templates';
 
 /**
- * Releases (`#/releases`): the chosen project's releases, those awaiting the owner or held first, over the live
- * `releases` view the Work screen's Releases tab shares.
+ * Releases (`#/releases`): the chosen project's releases, those awaiting the owner first, then those in flight, then
+ * the shipped ones, over the live `releases` view.
  */
 export function Releases({ projectId }: { readonly projectId: string }) {
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col gap-4 px-3 py-4 md:p-5">
-      <h1 className="sr-only">Releases</h1>
-      <WorkReleases projectId={projectId} />
-    </div>
+    <>
+      <PageHeader title="Releases" />
+      <Page width="narrow">
+        <WorkReleases projectId={projectId} />
+      </Page>
+    </>
   );
 }

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
+import { BELOW_MD } from '../ui/use-media-query';
 import { WorkReleases } from './WorkReleases';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,7 +15,7 @@ type Release = RpcOutput<'release.list'>['releases'][number];
 type Slice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const [M6, M5] = [id(100), id(101)] as [MilestoneId, MilestoneId];
+const [M6, M5, M7] = [id(100), id(101), id(102)] as [MilestoneId, MilestoneId, MilestoneId];
 
 const release = (over: Partial<Release> = {}): Release => ({
   releaseId: 'rel-6', milestoneId: M6, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'awaiting_gate',
@@ -35,7 +36,10 @@ const roots: Root[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
+  delete (window as { matchMedia?: unknown }).matchMedia;
 });
+
+const stubPhone = () => void ((window as { matchMedia?: unknown }).matchMedia = (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} }));
 
 /** Releases on a fake wire: `calls` reads a call's inputs, `answer`/`fail` settle its latest call, `show` pushes a view. */
 function render() {
@@ -67,36 +71,58 @@ const button = (text: string) => {
   return found;
 };
 const click = (element: Element) => act(() => (element as HTMLElement).click());
-/** Opens the card's `⋯` menu the way a keyboard does (Radix opens on pointer down or Enter, never on a bare click). */
+/** Opens a `⋯` menu the way a keyboard does (Radix opens on pointer down or Enter, never on a bare click). */
 const openMenu = () => act(() => void button('More release actions').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
 const menuItem = (text: string) => Array.from(document.querySelectorAll('[role="menuitem"]')).find((each) => each.textContent?.startsWith(text));
-const card = () => document.querySelector('[aria-label="M6 · Work screen"]') as HTMLElement;
 const regions = () => Array.from(document.querySelectorAll('[role="region"]')).map((each) => each.getAttribute('aria-label'));
+const groups = () => Array.from(document.querySelectorAll('.overline')).map((each) => each.textContent);
+/** The cards of the screen in order: the gate Callout, each in-flight Panel, then the shipped Panel. */
+const sections = () => Array.from(document.querySelectorAll('section'));
+const badges = () => Array.from(document.querySelectorAll('span[data-tone]')).filter((each) => each.textContent !== '').map((each) => `${each.textContent}:${each.getAttribute('data-tone')}`);
+/** The shipped rows, which are the screen's only role=button rows. */
+const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[role="button"]'));
+const RUNNING = (over: Partial<Release> = {}) => release({ releaseId: 'rel-7', milestoneId: M7, milestoneCode: 'M7', milestoneTitle: 'Next', version: '3.7.0', state: 'running', publishPhase: 'push', ...over });
 
-test('releases are calm by default: an in-flight summary card and single-line shipped rows, every detail collapsed', async () => {
+test('releases fall into three groups: the gate first as an attention card, then in flight with its step track, then shipped rows in one panel', async () => {
   const screen = render();
   expect(document.body.textContent).toBe('Loading releases…');
   await screen.show('releases', { releases: [] });
   expect(document.body.textContent).toContain('No releases yet');
 
-  await screen.show('releases', { releases: [release(), SHIPPED] });
+  await screen.show('releases', { releases: [release(), RUNNING(), SHIPPED] });
   await screen.show('plan', PLAN);
-  expect(card().textContent).toBe('3.6.0Awaiting you2h agoM6 · Work screen2 slices · ready to shipRelease 3.6.0View details');
-  expect(button('View details').getAttribute('aria-expanded')).toBe('false');
-  expect(regions()).toEqual([]); // no step bar, slices or notes until asked for
-  const row = document.querySelector('section[aria-label="Shipped"] button') as HTMLElement;
-  expect([row.getAttribute('aria-expanded'), row.textContent]).toEqual(['false', '3.5.0ReleasedM5 · Settings1 slice1h ago']);
-  // at 390px the row drops its badge and slice count, so the title keeps its room
-  expect(Array.from(row.querySelectorAll('.max-sm\\:hidden')).map((each) => each.textContent)).toEqual(['Released', '1 slice']);
-
-  // a failed release says why and offers the retry; one being published has no actions at all
-  await screen.show('releases', { releases: [release({ state: 'held', lastError: 'docker push: denied' })] });
-  expect(card().textContent).toContain('Failed2h agoM6 · Work screen2 slices · publish failedRelease failed: docker push: deniedRetry release');
-  await screen.show('releases', { releases: [release({ state: 'running', publishPhase: 'push' })] });
-  expect([card().querySelector('[role="status"]')?.textContent, buttons().map((each) => each.textContent?.trim())]).toEqual(['Pushing image…', ['View details']]);
+  expect(groups()).toEqual(['Awaiting you · 1', 'In flight · 1', 'Shipped · 1']);
+  const [gate, flight, shipped] = sections();
+  expect(gate?.className).toContain('border-warning/35');
+  expect(gate?.textContent).toContain('M6 · Work screen2 slices · ready to ship');
+  expect(Array.from(gate?.querySelectorAll('button') ?? []).map((each) => each.textContent?.trim())).toEqual(['Release 3.6.0', 'Not yet', '', 'View details']);
+  expect(flight?.textContent).toContain('3.7.0M7 · Nextpublishing2h agoReleasingNotesGatePublishPushing image…');
+  expect(flight?.querySelector('[data-tone="needs_user"]')).not.toBeNull(); // the waiting gate step keeps its own glyph in the track
+  expect(shipped?.textContent).toContain('3.5.0M5 · Settings1 slice · 1h ago');
+  expect(regions()).toEqual([]); // no commit, slices or notes until asked for
 });
 
-test('details open inline one release at a time: step bar, included slices by type, formatted notes and open pull requests', async () => {
+test('a failed publish reads as failed and a release held back at the gate as held, each in the in-flight group', async () => {
+  const screen = render();
+  await screen.show('releases', { releases: [release({ state: 'held', lastError: 'docker push: denied' })] });
+  expect([groups(), badges().filter((each) => each.endsWith(':failed') && !each.startsWith(':'))]).toEqual([['In flight · 1'], ['Failed:failed']]);
+  const failed = sections()[0] as HTMLElement;
+  expect(failed.className).toContain('border-destructive/35');
+  expect(failed.textContent).toContain('Release failed: docker push: denied');
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Retry release', '', 'View details']);
+
+  await screen.show('releases', { releases: [release({ notYet: true, notYetNote: 'After the demo' })] });
+  expect([groups(), badges().find((each) => each.startsWith('Held'))]).toEqual([['In flight · 1'], 'Held:held']);
+  expect((sections()[0] as HTMLElement).className).not.toContain('border-destructive');
+  expect(document.body.textContent).toContain('Held back: After the demo');
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Release 3.6.0', '', 'View details']);
+
+  // one being published has no decision to make
+  await screen.show('releases', { releases: [RUNNING()] });
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['View details']);
+});
+
+test('details open inline one release at a time: commit, step track, included slices by type, formatted notes and open pull requests', async () => {
   const writeText = vi.fn(() => Promise.resolve());
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
   const screen = render();
@@ -105,17 +131,16 @@ test('details open inline one release at a time: step bar, included slices by ty
   await screen.answer('release.settings', { settings: { pullRequests: true } });
   await screen.answer('release.pullRequests', { canOpen: true, reason: null, open: [{ number: 42, title: 'Work screen', url: 'https://example.test/pr/42' }] });
 
+  expect(button('View details').getAttribute('aria-expanded')).toBe('false');
   await click(button('View details'));
-  expect(regions()).toEqual(['M6 · Work screen details']);
-  const details = card().querySelector('[role="region"]') as HTMLElement;
-  expect(Array.from(details.querySelectorAll('ol[aria-label="Steps"] > li > span:first-child')).map((each) => each.className)).toEqual([
-    expect.stringContaining('bg-success'), expect.stringContaining('bg-warning'), expect.stringContaining('bg-border'),
-  ]);
+  expect([regions(), button('View details').getAttribute('aria-expanded')]).toEqual([['M6 · Work screen details'], 'true']);
+  const details = document.querySelector('[role="region"]') as HTMLElement;
+  expect(Array.from(details.querySelectorAll('[data-tone]')).map((each) => each.getAttribute('data-tone'))).toEqual(['completed', 'needs_user', 'planned']);
   const included = Array.from(details.querySelectorAll('ul[aria-label="Included slices"] > li'));
-  expect(included.map((each) => [each.querySelector('[data-slot="work-type-icon"]')?.getAttribute('aria-label'), each.textContent])).toEqual([
-    ['Feature', 'BoardFeature'], ['Bug fix', 'ClippingBug fix'],
+  expect(included.map((each) => [each.querySelector('[data-work-type]')?.getAttribute('data-work-type'), each.textContent])).toEqual([
+    ['feature', 'BoardFeature'], ['bugfix', 'ClippingBug fix'],
   ]);
-  expect(included[0]?.querySelector('[data-slot="badge"]')?.className).toContain('max-sm:hidden'); // at 390px the icon alone carries the type
+  expect(included[0]?.querySelector('.max-sm\\:hidden')).not.toBeNull(); // on a phone the title keeps its room
   expect(details.querySelector('code')?.textContent).toBe('abcdef1'); // the SHA is shortened; Copy takes the whole of it
   await act(async () => {
     button('Copy commit SHA').click();
@@ -125,20 +150,19 @@ test('details open inline one release at a time: step bar, included slices by ty
   expect(details.querySelector('h2')?.textContent).toBe('Highlights'); // the notes render as Markdown
   expect(details.querySelector('a[href="https://example.test/pr/42"]')?.textContent).toBe('#42');
 
-  // opening the shipped row closes the card's details, and it folds again on a second click
-  const row = document.querySelector('section[aria-label="Shipped"] button') as HTMLElement;
+  // opening the shipped row closes the gate's details, and it folds again on a second click
+  const row = rows()[0] as HTMLElement;
   await click(row);
-  expect([regions(), row.getAttribute('aria-expanded'), button('View details').getAttribute('aria-expanded')]).toEqual([['M5 · Settings details'], 'true', 'false']);
+  expect([regions(), button('View details').getAttribute('aria-expanded')]).toEqual([['M5 · Settings details'], 'false']);
   await click(row);
   expect(regions()).toEqual([]);
 });
 
-test('the gate goes, holds back with a note from the menu, or dismisses, and a failed release retries', async () => {
+test('the gate goes, holds back with a note, or dismisses from the menu, and a failed release retries', async () => {
   const screen = render();
   await screen.show('releases', { releases: [release()] });
 
-  await openMenu();
-  await click(menuItem('Not yet') as Element);
+  await click(button('Not yet'));
   act(() => {
     const note = document.querySelector('textarea') as HTMLTextAreaElement;
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, '  After the demo ');
@@ -147,11 +171,11 @@ test('the gate goes, holds back with a note from the menu, or dismisses, and a f
   await click(button('Hold it back'));
   await screen.answer('release.decide', { ok: true });
   await screen.show('releases', { releases: [release({ notYet: true, notYetNote: 'After the demo' })] });
-  expect(card().textContent).toContain('Held back: After the demo');
+  expect(document.body.textContent).toContain('Held back: After the demo'); // already held back: no second Not yet
+
   await openMenu();
-  expect(menuItem('Not yet')).toBeUndefined(); // already held back: go and dismiss remain
-  await click(menuItem('Dismiss') as Element);
-  expect([button('Release 3.6.0').disabled, button('More release actions').disabled]).toEqual([true, true]);
+  await click(menuItem('Dismiss 3.6.0') as Element);
+  expect(button('Release 3.6.0').disabled).toBe(true);
   await screen.fail('release.decide', 'already dismissed');
   expect([document.querySelector('[role="alert"]')?.textContent, button('Release 3.6.0').disabled]).toEqual(['already dismissed', false]);
   await click(button('Release 3.6.0'));
@@ -183,8 +207,20 @@ test('a shipped release lists the slices that carry its release id across milest
     { milestoneId: M5, code: 'M5', title: 'Settings', purpose: '', status: 'shipped', slices: [shipped(3, 'Combined B', 'rel-5')] },
   ] });
 
-  const rows = Array.from(document.querySelectorAll('section[aria-label="Shipped"] li > button'));
   // rel-5 spans both milestones; rel-4 reuses M6 yet does not repeat rel-5's slice
-  expect(rows.map((row) => row.textContent)).toEqual([expect.stringContaining('2 slices'), expect.stringContaining('1 slice')]);
-  expect(card().textContent).toContain('3 slices'); // the unshipped release falls back to its whole milestone
+  expect(rows().map((row) => row.textContent)).toEqual([expect.stringContaining('2 slices'), expect.stringContaining('1 slice')]);
+  expect(sections()[0]?.textContent).toContain('3 slices'); // the unshipped release falls back to its whole milestone
+});
+
+test('on a phone the gate stacks with 44px buttons and its details toggle under it, and shipped rows stack with their Released badge', async () => {
+  stubPhone();
+  const screen = render();
+  await screen.show('releases', { releases: [release(), SHIPPED] });
+  const [gate] = sections();
+  expect(button('Release 3.6.0').className).toContain('h-11');
+  expect(gate?.contains(button('View details'))).toBe(false); // a stacked Callout leaves its aside out: the toggle sits under it
+  expect(gate?.querySelector('button[aria-label="More release actions"]')?.className).toContain('flex-none!');
+  expect(rows()[0]?.textContent).toContain('Released');
+  await click(button('Not yet'));
+  expect(button('Hold it back').className).toContain('h-11');
 });

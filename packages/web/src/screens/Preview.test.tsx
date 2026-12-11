@@ -4,11 +4,10 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
 import { AppShell } from '../layouts/AppShell';
 import { parseHash } from '../layouts/nav';
-import { SlideOverProvider } from '../layouts/slide-over';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
-import { TooltipProvider } from '../ui/tooltip';
+import { BELOW_MD } from '../ui/use-media-query';
 import { Preview } from './Preview';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -33,7 +32,8 @@ const status = (state: string, extra: object = {}) => ({
 });
 
 /** The Preview page in the shell on a socket over a fake wire: `sent` is what it sent, `say` answers as the server. */
-function renderPreview() {
+function renderPreview(phone = false) {
+  if (phone) (window as { matchMedia?: unknown }).matchMedia = (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} });
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
   let frame: (() => void) | undefined;
@@ -49,13 +49,9 @@ function renderPreview() {
     act(() =>
       root.render(
       <TransportProvider socket={socket}>
-        <TooltipProvider>
-          <SlideOverProvider>
-            <AppShell location={parseHash(`#/p/${projectId}/preview`)} contextSwitcher={null} version={null} updateTo={null} settingsCloseHref="#/home">
-              <Preview projectId={projectId} />
-            </AppShell>
-          </SlideOverProvider>
-        </TooltipProvider>
+        <AppShell location={parseHash(`#/p/${projectId}/preview`)} contextSwitcher={null} version={null} updateTo={null} settingsCloseHref="#/home">
+          <Preview projectId={projectId} />
+        </AppShell>
       </TransportProvider>,
       ),
     );
@@ -71,9 +67,10 @@ function renderPreview() {
   return { root, mount, sent, say, subOf, show, calls, answer, flush };
 }
 
+/** The button, link or select trigger named `label` (by its text or its aria-label). */
 const control = (label: string) => {
-  const found = document.querySelector<HTMLElement>(`[role="toolbar"] [aria-label="${label}"]`);
-  if (found === null) throw new Error(`no toolbar control ${label}`);
+  const found = Array.from(document.querySelectorAll<HTMLElement>('button, a, [role="combobox"]')).find((each) => each.textContent.trim() === label || each.getAttribute('aria-label') === label);
+  if (found === undefined) throw new Error(`no control ${label}`);
   return found;
 };
 /** The one element matching `selector`; the test fails if there is none. */
@@ -88,28 +85,37 @@ const press = (element: HTMLElement, key: string) => act(() => void element.disp
 
 afterEach(() => {
   document.body.innerHTML = '';
+  delete (window as { matchMedia?: unknown }).matchMedia;
 });
 
-test('Preview fills the main workspace edge to edge with a slim toolbar, frames the product at Desktop, Tablet or Mobile width, and stays within 390 px', () => {
+/** Runs a `⋯` menu item the way a keyboard does (Radix opens a menu on Enter, never on a bare click). */
+const menu = (item: string) => {
+  press(control('More preview actions'), 'Enter');
+  const found = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((each) => each.textContent.startsWith(item));
+  if (found === undefined) throw new Error(`no menu item ${item}`);
+  return found;
+};
+
+test('Preview is a canvas page: run state, address, adapter and Start/Stop in the top bar, canvas tools in the toolbar, the product framed at Desktop, Tablet or Mobile width', () => {
   const screen = renderPreview();
   expect(textOf('[role="status"]')).toContain('Reading the preview');
   // A preview that cannot be read says why, not "reading" for ever, and reads it afresh on Try again.
   screen.say({ type: 'sub.error', subId: screen.subOf('preview'), error: { code: 'failed', message: 'The project engine stopped' } });
   expect(textOf('main [role="alert"]')).toContain('The project engine stopped');
   const failedSub = screen.subOf('preview');
-  click(Array.from(document.querySelectorAll<HTMLElement>('main button')).find((each) => each.textContent.includes('Try again')) ?? document.body);
+  click(control('Try again'));
   expect(screen.subOf('preview')).not.toBe(failedSub);
   screen.show(status('running'), 1);
 
-  const page = find('main > div > div');
-  expect(page.className).toContain('h-full');
-  expect(page.className).not.toMatch(/\bp[xy]?-\d/);
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  for (const label of ['Branch or worktree', 'Open in new tab', 'Desktop', 'Tablet', 'Mobile', 'Stop', 'Restart', 'Refresh', 'Keep running', 'Logs & backups']) control(label);
+  const header = find('header').textContent;
+  expect([header.includes('Preview'), header.includes('Running'), header.includes('p-a.preview.test'), header.includes('web-process'), header.includes('Stop')]).toEqual([true, true, true, true, true]);
+  expect(find('header h1').textContent).toBe('Preview');
+  const toolbar = find('main .h-11.border-b');
+  for (const label of ['Branch or worktree', 'Desktop', 'Tablet', 'Mobile', 'Reload', 'Open in new tab', 'Logs']) expect(toolbar.contains(control(label))).toBe(true);
+  expect(toolbar.textContent).not.toMatch(/Stop|Start|Restart|Keep running/); // the toolbar holds canvas tools only
   expect(control('Open in new tab').getAttribute('href')).toBe('http://p-a.preview.test/');
-  expect(textOf('[role="toolbar"]')).toContain('web-process');
-  expect(find('[role="toolbar"] label').className).toContain('whitespace-nowrap');
   expect(find('iframe').getAttribute('src')).toBe('http://p-a.preview.test/');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
 
   // The frame narrows to the device width but never sets one, so it shrinks with a 390 px screen.
   click(control('Mobile'));
@@ -119,18 +125,34 @@ test('Preview fills the main workspace edge to edge with a slim toolbar, frames 
   expect(frame.style.width).toBe('');
   click(control('Tablet'));
   expect(frame.style.maxWidth).toBe('768px');
-  // On a phone the toolbar wraps rather than scrolling sideways, and leaves out the frame toggle.
-  expect(find('[role="toolbar"]').className).toContain('flex-wrap');
-  expect(find('[role="group"][aria-label="Frame"]').className).toMatch(/\bhidden\b.*\bmd:flex\b/);
 
-  screen.show(status('stopped'), 2);
-  expect(document.querySelector('iframe')).toBeNull();
-  expect(textOf('main [role="status"]')).toContain('The preview is stopped');
+  // Stopped, starting and failed show the page-size empty state in place of the frame.
+  for (const [rev, state, title] of [[2, 'stopped', 'The preview is stopped'], [3, 'starting', 'Starting the preview…'], [4, 'failed', 'The preview failed']] as const) {
+    screen.show(status(state), rev);
+    expect([document.querySelector('iframe'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining(title)]);
+  }
+  screen.show(status('stopped'), 5);
   expect(control('Open in new tab').hasAttribute('disabled')).toBe(true);
+  expect(find('header').textContent).toContain('No address yet');
   act(() => screen.root.unmount());
 });
 
-test('target switching, Keep running, start/stop/restart/refresh call preview.control; the slide-over streams previewLog and backs up and restores data', async () => {
+test('on a phone the status strip, reload and open sit under the top bar, the target and Stop in the sticky footer, and Logs in the top bar', () => {
+  const screen = renderPreview(true);
+  screen.show(status('running'), 1);
+  const strip = find('main .h-11.border-b');
+  expect([strip.textContent, strip.contains(control('Reload')), strip.contains(control('Open in new tab'))]).toEqual([expect.stringMatching(/^Runningp-a\.preview\.test/), true, true]);
+  expect(strip.textContent).not.toContain('web-process'); // the strip keeps to state and address
+  const footer = find('main .border-t.bg-background');
+  expect([footer.contains(control('Branch or worktree')), footer.contains(control('Stop'))]).toEqual([true, true]);
+  expect(find('header').contains(control('Logs & backups'))).toBe(true);
+  expect(() => control('Tablet')).toThrow(); // the canvas already is a phone's width
+  click(control('Logs & backups'));
+  expect(find('[role="dialog"]').textContent).toContain('Preview logs & backups');
+  act(() => screen.root.unmount());
+});
+
+test('target switching, Keep running, start/stop/restart/reload call preview.control; the sheet streams previewLog and backs up and restores data', async () => {
   const screen = renderPreview();
   screen.show(status('stopped'), 1);
   const controls = () => screen.calls('preview.control').map((message) => message.call?.input);
@@ -152,16 +174,16 @@ test('target switching, Keep running, start/stop/restart/refresh call preview.co
   expect(controls().at(-1)).toEqual({ action: 'restart', target: null });
   await screen.answer('preview.control', { ok: true });
 
-  click(control('Keep running'));
+  click(menu('Keep running'));
   expect(controls().at(-1)).toEqual({ action: 'pin', pinned: true });
   await screen.answer('preview.control', { ok: true });
-  for (const [label, action] of [['Restart', 'restart'], ['Refresh', 'refresh'], ['Stop', 'stop']] as const) {
+  for (const [run, action] of [[() => click(menu('Restart')), 'restart'], [() => click(control('Reload')), 'refresh'], [() => click(control('Stop')), 'stop']] as const) {
     const shown = find('iframe');
-    click(control(label));
+    run();
     expect(controls().at(-1)).toEqual({ action });
     await screen.answer('preview.control', { ok: true });
     // The same address after a refresh is a new page: the frame loads it again.
-    if (action === 'refresh') expect(find('iframe')).not.toBe(shown);
+    if (action !== 'stop') expect(find('iframe')).not.toBe(shown);
   }
   screen.show(status('stopped', { target: FEATURE }), 3);
   click(control('Start'));
@@ -172,9 +194,9 @@ test('target switching, Keep running, start/stop/restart/refresh call preview.co
   await act(async () => screen.say({ type: 'rpc.error', callId: screen.calls('preview.control').at(-1)?.callId, error: { code: 'failed', message: 'port in use' } }));
   expect(textOf('[role="alert"]')).toBe('port in use');
 
-  // The log is followed only while the slide-over shows it.
+  // The log is followed only while the sheet shows it.
   expect(screen.sent.some((message) => message.type === 'stream.sub')).toBe(false);
-  click(control('Logs & backups'));
+  click(control('Logs'));
   expect(screen.sent.find((message) => message.type === 'stream.sub')?.stream).toEqual({ name: 'previewLog', projectId: 'p-a' });
   const subId = screen.subOf('previewLog');
   screen.say({ type: 'stream.delta', subId, seq: 1, stream: { name: 'previewLog', chunk: { lines: ['listening on 5173'] } } });
@@ -183,20 +205,20 @@ test('target switching, Keep running, start/stop/restart/refresh call preview.co
   expect(textOf('[role="log"]')).toBe('listening on 5173\nGET / 200');
 
   const dialog = find('[role="dialog"]');
-  const button = (text: string) => Array.from(dialog.querySelectorAll<HTMLElement>('button')).find((each) => each.textContent.trim() === text) ?? dialog;
-  click(button('Back up data'));
+  const inDialog = (text: string) => Array.from(dialog.querySelectorAll<HTMLElement>('button')).find((each) => each.textContent.trim() === text || each.getAttribute('aria-label') === text) ?? dialog;
+  click(inDialog('Back up data'));
   expect(screen.calls('preview.backup').at(-1)?.call?.input).toEqual({ op: 'backup' });
   await screen.answer('preview.backup', { backupId: 'b-1' });
-  click(find('[aria-label="Restore b-1"]', dialog));
+  click(inDialog('Restore b-1'));
   expect(screen.calls('preview.backup').at(-1)?.call?.input).toEqual({ op: 'restore', backupId: 'b-1' });
   await screen.answer('preview.backup', { backupId: 'b-1' });
   expect(dialog.textContent).toContain('Restored b-1.');
 
-  click(button('Close'));
+  click(inDialog('Close'));
   expect(screen.sent.at(-1)).toEqual({ type: 'stream.unsub', subId });
 
-  // Changing project closes the drawer and its log with it.
-  click(control('Logs & backups'));
+  // Changing project closes the sheet and its log with it.
+  click(control('Logs'));
   const reopened = screen.subOf('previewLog');
   screen.mount('p-b');
   expect(document.querySelector('[role="dialog"]')).toBeNull();

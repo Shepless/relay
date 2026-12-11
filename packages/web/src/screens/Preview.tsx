@@ -1,17 +1,22 @@
 import type { PreviewTarget, RpcInput } from '@relay-v3/contract';
-import { ExternalLink, Logs, Monitor, Play, RefreshCw, RotateCcw, RotateCw, Smartphone, Square, Tablet, type LucideIcon } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useState } from 'react';
 import { PreviewDrawer, type BackupList } from '../components/PreviewDrawer';
-import { FRAME_MODES, PreviewFrame, type FrameMode } from '../components/PreviewFrame';
-import { useSlideOver } from '../layouts/slide-over';
+import { CanvasNotice, FRAME_MODES, PreviewFrame, type FrameMode } from '../components/PreviewFrame';
+import { Badge } from '../components/relay/Badge';
+import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
+import { Icon, type IconName } from '../components/relay/Icon';
+import { ActionMenu } from '../components/relay/Menu';
+import { MobileFooter } from '../components/relay/Mobile';
+import { SegmentedControl } from '../components/relay/SegmentedControl';
+import { Select } from '../components/relay/Form';
+import { PageHeader, Toolbar } from '../components/relay/Shell';
+import { StatusBadge, type StatusTone } from '../components/relay/Status';
+import { CanvasPage, Sheet } from '../components/relay/Templates';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Store } from '../transport/store';
 import type { ViewValue } from '../transport/ws';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
-import { Switch } from '../ui/switch';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { Button as LinkButton } from '../ui/button';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
 
 /** The chosen project's running product, full canvas. */
@@ -22,12 +27,26 @@ export function Preview({ projectId }: { readonly projectId: string }) {
 }
 
 type Control = RpcInput<'preview.control'>;
+type RunState = ViewValue<'preview'>['state'];
+type Status = ViewValue<'preview'>;
 /** The Select's value for the project's own checkout; a branch/worktree is keyed by its folder. */
 const OWN_CHECKOUT = 'own-checkout';
-const FRAME_ICONS: Record<FrameMode, LucideIcon> = { desktop: Monitor, tablet: Tablet, mobile: Smartphone };
+const FRAME_ICONS: Record<FrameMode, IconName> = { desktop: 'monitor', tablet: 'tablet', mobile: 'smartphone' };
+const FRAME_KEYS = Object.keys(FRAME_MODES) as FrameMode[];
 
 /** Control actions after which the page shown is a fresh one, so the frame loads it again. */
 const RELOADS: ReadonlySet<Control['action']> = new Set(['refresh', 'restart']);
+
+/** How each run state reads in the header: one word in the tone every screen gives that state. */
+const RUN_STATE: Readonly<Record<RunState, { readonly word: string; readonly tone: StatusTone }>> = {
+  stopped: { word: 'Stopped', tone: 'planned' },
+  starting: { word: 'Starting', tone: 'building' },
+  running: { word: 'Running', tone: 'completed' },
+  failed: { word: 'Failed', tone: 'failed' },
+};
+
+/** A preview that is up or coming up: a new target restarts it, and it can be stopped. */
+const isLive = (state: RunState): boolean => state === 'running' || state === 'starting';
 
 /** One control call in flight; several may overlap, so each is removed by its own entry when it settles. */
 interface Pending {
@@ -60,103 +79,156 @@ function usePreviewControl(projectId: string) {
 }
 
 function ProjectPreview({ projectId, onRetry }: { readonly projectId: string; readonly onRetry: () => void }) {
-  const slideOver = useSlideOver();
+  const phone = useMediaQuery(BELOW_MD);
   const view = useView({ name: 'preview', projectId });
   const status = useLastReady(view);
   const [mode, setMode] = useState<FrameMode>('desktop');
   const { control, busy, stopping, reloads, error } = usePreviewControl(projectId);
-  // Kept by the screen, not the slide-over, so a backup's id outlives closing it.
+  // Kept by the screen, not the sheet, so a backup's id outlives closing it.
   const [backups] = useState<BackupList>(() => new Store<readonly string[]>([]));
-  const drawerOpen = useRef(false);
-  // The drawer follows this project's log: leaving the screen or the project closes it with the stream.
-  useEffect(() => () => void (drawerOpen.current && slideOver.close()), [slideOver]);
+  // The sheet follows this project's log: it mounts only while open, and the screen is keyed on the project.
+  const [logsOpen, setLogsOpen] = useState(false);
 
-  const openDrawer = () => {
-    drawerOpen.current = true;
-    slideOver.open({ title: 'Preview logs & backups', description: 'The live log and data backups of this preview.', body: <PreviewDrawer projectId={projectId} backups={backups} /> });
-  };
-
-  if (status === null) return view.status === 'error' ? <ReadFailed message={view.message} onRetry={onRetry} /> : <Loading />;
-  const worktrees = worktreesOf(status.target, status.targets);
-  const switchTarget = (value: string) => {
-    const target = value === OWN_CHECKOUT ? null : (worktrees.find((each) => each.path === value) ?? null);
-    control({ action: isLive(status.state) ? 'restart' : 'start', target });
-  };
-
-  return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <div role="toolbar" aria-label="Preview" className="flex shrink-0 flex-wrap items-center gap-1 border-b px-2 py-1 xl:flex-nowrap">
-        <TargetPicker target={status.target} own={status.targets[0]} worktrees={worktrees} disabled={busy} onChange={switchTarget} />
-        <span className="hidden min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground lg:block" title={status.url ?? undefined}>
-          {status.url ?? 'No address yet'}
-        </span>
-        <span className="flex-1 lg:hidden" />
-        <IconAction label="Open in new tab" icon={ExternalLink} href={status.url} />
-        <FrameToggle mode={mode} onChange={setMode} />
-        <RunControls state={status.state} busy={busy} stopping={stopping} control={control} />
-        <label className="flex items-center gap-1.5 px-1 text-sm whitespace-nowrap">
-          <Switch aria-label="Keep running" checked={status.pinned} disabled={busy} onCheckedChange={(pinned) => control({ action: 'pin', pinned })} />
-          <span className="hidden sm:inline">Keep running</span>
-        </label>
-        <Badge variant="outline" className="hidden font-mono sm:inline-flex" title="Preview adapter">
-          {status.adapter}
-        </Badge>
-        <IconAction label="Logs & backups" icon={Logs} onClick={openDrawer} />
-      </div>
-      {error !== null && (
-        <p role="alert" className="shrink-0 border-b bg-destructive/10 px-3 py-1.5 text-sm text-destructive">
-          {error}
-        </p>
-      )}
-      <PreviewFrame adapter={status.adapter} state={status.state} url={status.url} mode={mode} frameKey={`${status.target?.path ?? OWN_CHECKOUT}#${reloads}`} />
-    </div>
-  );
-}
-
-function Loading() {
-  return (
-    <div role="status" className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
-      Reading the preview…
-    </div>
-  );
-}
-
-type RunState = ViewValue<'preview'>['state'];
-/** A preview that is up or coming up: a new target restarts it, and it can be stopped. */
-const isLive = (state: RunState): boolean => state === 'running' || state === 'starting';
-
-interface RunControlsProps {
-  readonly state: RunState;
-  readonly busy: boolean;
-  readonly stopping: boolean;
-  readonly control: (input: Control) => void;
-}
-
-/** Start or Stop, Restart and Refresh. A launch that hangs can still be stopped: Stop waits only for another stop. */
-function RunControls({ state, busy, stopping, control }: RunControlsProps) {
-  const live = isLive(state);
+  if (status === null) return <Unready message={view.status === 'error' ? view.message : null} onRetry={onRetry} />;
+  const tools: Tools = { status, phone, busy, control };
+  const logs = () => setLogsOpen(true);
   return (
     <>
-      {live ? (
-        <IconAction label="Stop" icon={Square} disabled={stopping || (busy && state !== 'starting')} onClick={() => control({ action: 'stop' })} />
-      ) : (
-        <IconAction label="Start" icon={Play} disabled={busy} onClick={() => control({ action: 'start' })} />
-      )}
-      <IconAction label="Restart" icon={RotateCcw} disabled={busy || !live} onClick={() => control({ action: 'restart' })} />
-      <IconAction label="Refresh" icon={RefreshCw} disabled={busy || state !== 'running'} onClick={() => control({ action: 'refresh' })} />
+      <PreviewHeader {...tools} stopping={stopping} onLogs={logs} />
+      <CanvasPage toolbar={phone ? <PhoneStrip {...tools} /> : <PreviewToolbar {...tools} mode={mode} onMode={setMode} onLogs={logs} />}>
+        <PreviewFrame adapter={status.adapter} state={status.state} url={status.url} mode={mode} frameKey={`${status.target?.path ?? OWN_CHECKOUT}#${reloads}`} error={error} />
+      </CanvasPage>
+      {phone && <MobileFooter><TargetPicker {...tools} /><RunToggle {...tools} stopping={stopping} /></MobileFooter>}
+      <Sheet open={logsOpen} onOpenChange={setLogsOpen} kind="inspector" title="Preview logs & backups">
+        <PreviewDrawer projectId={projectId} backups={backups} />
+      </Sheet>
     </>
   );
 }
 
-/** The preview could not be read before it was ever shown: why, and a way to read it again. */
-function ReadFailed({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
+/** What the header, toolbar and footer share: the preview's status, how it lays out and how it is controlled. */
+interface Tools {
+  readonly status: Status;
+  readonly phone: boolean;
+  readonly busy: boolean;
+  readonly control: (input: Control) => void;
+}
+
+/** The top bar's part: run state, address and adapter with Start/Stop and the rest on a desktop; Logs and the rest on a phone. */
+function PreviewHeader({ status, phone, busy, stopping, control, onLogs }: Tools & { readonly stopping: boolean; readonly onLogs: () => void }) {
+  const more = <MoreActions status={status} busy={busy} size={phone ? 'touch' : 'md'} control={control} />;
+  if (phone) return <PageHeader title="Preview" actions={<ButtonGroup className="gap-1"><IconButton icon="scroll-text" label="Logs & backups" size="touch" onClick={onLogs} />{more}</ButtonGroup>} />;
+  return <PageHeader title="Preview" meta={<RunSummary status={status} />} actions={<ButtonGroup><RunToggle status={status} phone={false} busy={busy} stopping={stopping} control={control} />{more}</ButtonGroup>} />;
+}
+
+/** The desktop's canvas tools in the 44px toolbar: surface, viewport, reload, open, logs. */
+function PreviewToolbar({ mode, onMode, onLogs, ...tools }: Tools & { readonly mode: FrameMode; readonly onMode: (mode: FrameMode) => void; readonly onLogs: () => void }) {
   return (
-    <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-destructive">
-      <p>{message}</p>
-      <Button size="sm" variant="outline" onClick={onRetry}>
-        <RotateCw /> Try again
-      </Button>
-    </div>
+    <Toolbar result={<Button variant="ghost" size="sm" icon="scroll-text" onClick={onLogs}>Logs</Button>}>
+      <TargetPicker {...tools} />
+      <SegmentedControl
+        size="sm"
+        aria-label="Frame"
+        value={mode}
+        items={FRAME_KEYS.map((each) => ({ value: each, label: <><Icon name={FRAME_ICONS[each]} size={14} /><span className="sr-only">{FRAME_MODES[each].label}</span></> }))}
+        onValueChange={(next) => {
+          const chosen = FRAME_KEYS.find((each) => each === next);
+          if (chosen !== undefined) onMode(chosen);
+        }}
+      />
+      <ReloadButton {...tools} />
+      <OpenLink url={tools.status.url} touch={false} />
+    </Toolbar>
+  );
+}
+
+/** The phone's one row under the top bar: run state and address, reload and open. */
+function PhoneStrip(tools: Tools) {
+  return (
+    <Toolbar result={<ButtonGroup className="gap-1"><ReloadButton {...tools} /><OpenLink url={tools.status.url} touch /></ButtonGroup>}>
+      <RunSummary status={tools.status} compact />
+    </Toolbar>
+  );
+}
+
+function ReloadButton({ status, phone, busy, control }: Tools) {
+  return <IconButton icon="refresh-cw" label="Reload" size={phone ? 'touch' : 'sm'} disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'refresh' })} />;
+}
+
+/** Reading the preview, or why it could not be read and a way to read it again. */
+function Unready({ message, onRetry }: { readonly message: string | null; readonly onRetry: () => void }) {
+  return (
+    <>
+      <PageHeader title="Preview" />
+      <CanvasPage>
+        {message === null ? (
+          <CanvasNotice role="status" icon="monitor-play" title="Reading the preview…" description="The product shows here once it has been read." />
+        ) : (
+          <CanvasNotice role="alert" icon="triangle-alert" title="The preview could not be read" description={message} action={<Button icon="rotate-cw" onClick={onRetry}>Try again</Button>} />
+        )}
+      </CanvasPage>
+    </>
+  );
+}
+
+const hostOf = (url: string): string => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+
+/** Run state, address and (on a desktop) the adapter: the header's passive status, or the phone's strip under the top bar. */
+function RunSummary({ status, compact = false }: { readonly status: Status; readonly compact?: boolean }) {
+  const { word, tone } = RUN_STATE[status.state];
+  return (
+    <>
+      <StatusBadge tone={tone}>{word}</StatusBadge>
+      <span className="code truncate" title={status.url ?? undefined}>{status.url === null ? 'No address yet' : hostOf(status.url)}</span>
+      {compact ? null : <Badge variant="outline" title="Preview adapter">{status.adapter}</Badge>}
+    </>
+  );
+}
+
+/** Start or Stop. A launch that hangs can still be stopped: Stop waits only for another stop. */
+function RunToggle({ status, phone, busy, stopping, control }: Tools & { readonly stopping: boolean }) {
+  const size = phone ? 'touch' : 'md';
+  return isLive(status.state) ? (
+    <Button size={size} icon="square" disabled={stopping || (busy && status.state !== 'starting')} onClick={() => control({ action: 'stop' })}>Stop</Button>
+  ) : (
+    <Button variant="primary" size={size} icon="play" disabled={busy} onClick={() => control({ action: 'start' })}>Start</Button>
+  );
+}
+
+interface MoreActionsProps {
+  readonly status: Status;
+  readonly busy: boolean;
+  readonly size: 'md' | 'touch';
+  readonly control: (input: Control) => void;
+}
+
+/** Restart, and whether the preview is kept running while nobody looks at it. */
+function MoreActions({ status, busy, size, control }: MoreActionsProps) {
+  return (
+    <ActionMenu
+      label="More preview actions"
+      size={size}
+      items={[
+        { id: 'restart', label: 'Restart', icon: 'rotate-ccw', disabled: busy || !isLive(status.state), onSelect: () => control({ action: 'restart' }) },
+        { id: 'pin', label: 'Keep running', icon: 'play', disabled: busy, ...(status.pinned ? { trailing: <Icon name="check" size={14} className="text-primary" /> } : {}), onSelect: () => control({ action: 'pin', pinned: !status.pinned }) },
+      ]}
+    />
+  );
+}
+
+/** The product in a new tab: a link while it has an address, else a disabled button. */
+function OpenLink({ url, touch }: { readonly url: string | null; readonly touch: boolean }) {
+  if (url === null) return <IconButton icon="external-link" label="Open in new tab" size={touch ? 'touch' : 'sm'} disabled />;
+  return (
+    <LinkButton asChild size={touch ? 'icon-touch' : 'icon-sm'} variant="ghost">
+      <a href={url} target="_blank" rel="noreferrer" aria-label="Open in new tab" title="Open in new tab"><Icon name="external-link" size={touch ? 18 : 16} /></a>
+    </LinkButton>
   );
 }
 
@@ -171,78 +243,23 @@ function worktreesOf(target: PreviewTarget | null, targets: readonly PreviewTarg
 
 const targetLabel = (target: PreviewTarget): string => target.branch ?? `Detached · ${target.path.split('/').at(-1) ?? target.path}`;
 
-interface TargetPickerProps {
-  readonly target: PreviewTarget | null;
-  /** The project's own checkout, named as it is checked out; absent outside git. */
-  readonly own: PreviewTarget | undefined;
-  readonly worktrees: readonly PreviewTarget[];
-  readonly disabled: boolean;
-  readonly onChange: (value: string) => void;
-}
-
 /** Which branch/worktree the preview runs: picking one (re)starts the preview on it. */
-function TargetPicker({ target, own, worktrees, disabled, onChange }: TargetPickerProps) {
+function TargetPicker({ status, phone, busy, control }: Tools) {
+  const own = status.targets[0];
+  const worktrees = worktreesOf(status.target, status.targets);
+  const onChange = (value: string) => {
+    const target = value === OWN_CHECKOUT ? null : (worktrees.find((each) => each.path === value) ?? null);
+    control({ action: isLive(status.state) ? 'restart' : 'start', target });
+  };
   return (
-    <Select value={target?.path ?? OWN_CHECKOUT} disabled={disabled} onValueChange={onChange}>
-      <SelectTrigger size="sm" aria-label="Branch or worktree" className="max-w-48 min-w-0">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value={OWN_CHECKOUT}>{own === undefined ? 'Project checkout' : targetLabel(own)}</SelectItem>
-        {worktrees.map((each) => (
-          <SelectItem key={each.path} value={each.path}>
-            {targetLabel(each)}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
-/** Desktop, Tablet or Mobile width; on a phone the canvas already is one, so the toggle is left out. */
-function FrameToggle({ mode, onChange }: { readonly mode: FrameMode; readonly onChange: (mode: FrameMode) => void }) {
-  return (
-    <div role="group" aria-label="Frame" className="hidden items-center rounded-md border p-0.5 md:flex">
-      {(Object.keys(FRAME_MODES) as FrameMode[]).map((each) => (
-        <IconAction key={each} label={FRAME_MODES[each].label} icon={FRAME_ICONS[each]} pressed={mode === each} onClick={() => onChange(each)} />
-      ))}
-    </div>
-  );
-}
-
-interface IconActionProps {
-  readonly label: string;
-  readonly icon: LucideIcon;
-  readonly onClick?: () => void;
-  /** A link instead of a button; null shows it disabled. */
-  readonly href?: string | null;
-  readonly disabled?: boolean;
-  readonly pressed?: boolean;
-}
-
-/** One toolbar icon with its name as label and tooltip. */
-function IconAction({ label, icon: Icon, onClick, href, disabled = false, pressed }: IconActionProps) {
-  const variant = pressed === true ? 'secondary' : 'ghost';
-  let control: ReactNode;
-  if (href === undefined || href === null) {
-    control = (
-      <Button size="icon" variant={variant} className="size-8" aria-label={label} aria-pressed={pressed} disabled={disabled || href === null} onClick={onClick}>
-        <Icon />
-      </Button>
-    );
-  } else {
-    control = (
-      <Button asChild size="icon" variant={variant} className="size-8">
-        <a href={href} target="_blank" rel="noreferrer" aria-label={label}>
-          <Icon />
-        </a>
-      </Button>
-    );
-  }
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{control}</TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
+    <Select
+      aria-label="Branch or worktree"
+      size={phone ? 'touch' : 'sm'}
+      disabled={busy}
+      {...(phone ? {} : { className: 'w-48' })}
+      value={status.target?.path ?? OWN_CHECKOUT}
+      onValueChange={onChange}
+      options={[{ value: OWN_CHECKOUT, label: own === undefined ? 'Project checkout' : targetLabel(own) }, ...worktrees.map((each) => ({ value: each.path, label: targetLabel(each) }))]}
+    />
   );
 }
