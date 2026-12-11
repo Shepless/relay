@@ -154,7 +154,7 @@ export function assembleEngine(options: {
   const chat = new ChatRunner({
     conn, blobs, spawn, cwd: options.repo,
     subscriptions: () => snapshots().quota?.subscriptions ?? null,
-    tools: mcp, defaultRoute: () => OPUS, agents: () => null,
+    tools: mcp, defaultRoute: () => OPUS,
     onIdle: (sessionId) => scheduler.notify(sessionId),
   });
   const queue = new ChatQueue(conn, blobs, Date.now);

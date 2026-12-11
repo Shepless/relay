@@ -205,7 +205,7 @@ async function wiredLead(spawn: AcpSessionOptions['spawn'], model: string | null
     blobStore = blobs;
     chatQueue = new ChatQueue(conn, blobs, () => 42);
     chatRunner = new ChatRunner({
-      conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => null, agents: () => [],
+      conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => null,
       tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       assemble: promptAssembler(conn, { knowledgeDir: join(dir, 'knowledge'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
       onIdle: (sessionId) => scheduler?.notify(sessionId),

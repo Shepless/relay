@@ -18,7 +18,6 @@ import { settleCards } from '../views/chat-queue';
 import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
 import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
-import { agentNamed } from './agents';
 import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
 import { hostTools } from './host-tools';
@@ -58,10 +57,6 @@ interface LeadToolPlaces {
 /** What a turn showed or kept, as a `turn_artifact` notice's text (JSON): the chat draws a turn's together as one card. */
 type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: 'report' | 'design' | 'screenshot'; readonly title: string; readonly path: string }
   | { readonly type: 'proposal'; readonly id: string; readonly pack: string; readonly file: string; readonly summary: string };
-
-/** What Lead is told on a fresh thread, before its own instructions. How to use its tools is relay-mcp's `instructions` (`mcpInstructions`), never repeated here. */
-const LEAD_FRAMING = `You are Lead, working with the owner in Relay. Your Relay tools (the relay MCP server) and their instructions say how to reach Relay's own data and how to make a change.
-If an attached video or audio file has no extracted frames or transcript and you cannot inspect it, say so plainly; never guess.`;
 
 /** At most this many questions in one card, as the owner's card steps through them. */
 const MOST_QUESTIONS = 4;
@@ -142,10 +137,6 @@ function questionsOf(args: Args): Update[] {
   if (new Set(questions.map((question) => question.title)).size !== questions.length) throw new Error('each question must be worded differently');
   return questions;
 }
-
-/** Lead's role for a fresh thread: its framing, then agent `agentName`'s own instructions as the host last pushed them (if any). */
-export const leadRole = (agentName: string, agents: Snapshots['agents']): string =>
-  [LEAD_FRAMING, agentNamed(agents, agentName)?.instructions.trim()].filter(Boolean).join('\n\n');
 
 function leadTools(places: LeadToolPlaces): ToolParts {
   const { conn, knowledge } = places;

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
+import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { promptAssembler } from '../knowledge/deliver';
 import { executeApproval } from '../tools/approval-tools';
 import { HostBridge } from '../tools/preview';
@@ -46,6 +47,7 @@ function runners(
 ) {
   const calls: string[][] = [];
   const prompts: string[] = [];
+  const framings: string[] = [];
   const ended = new Set<number>();
   const launched: unknown[][] = [];
   const spawn = (...launch: unknown[]): RunnerProcess => {
@@ -55,7 +57,9 @@ function runners(
     let cancel = (): void => undefined;
     let steer: (text: string) => void = () => undefined;
     const offered = steering ? { _meta: { steering: { supported: true } } } : {};
-    const textOf = (params: unknown): string => (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '';
+    const sentOf = (params: unknown): string => (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '';
+    // A fresh Lead thread's first prompt opens with Relay's own instructions (the framing test reads it whole in `framings`); every other test reads the task alone.
+    const textOf = (params: unknown): string => sentOf(params).replace(`${LEAD_INSTRUCTIONS}\n\n`, '');
     const runner = mockRunner(5000 + calls.length, {
       notification: (method) => (method === 'session/cancel' ? (asked.push(method), cancel()) : undefined),
       request: (method, params) => {
@@ -69,6 +73,7 @@ function runners(
         if (method !== 'session/prompt') return {};
         const text = textOf(params);
         prompts.push(text);
+        framings.push(sentOf(params));
         const update = (body: Record<string, unknown>): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: body });
         const cancelled = new Promise<void>((resolve) => (cancel = resolve));
         const ask = (asked: string, body: unknown): Promise<unknown> => runner.peer.request(asked, body);
@@ -79,22 +84,21 @@ function runners(
     const which = calls.length;
     return { ...runner.child, kill: () => (ended.add(which), kill()) };
   };
-  return { calls, prompts, spawn, ended, launched };
+  return { calls, prompts, framings, spawn, ended, launched };
 }
 
 type Engine = ReturnType<typeof testEngine>;
 
 /**
- * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (given its agents when `agents`, and running
+ * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (running
  * approved cards' commands in `repoDir` when given); `engine` is read once it runs.
  */
-function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], agents = false, repoDir?: string, leases?: LeaseClient, knowledgeDir?: string): ChatRunner {
+function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], repoDir?: string, leases?: LeaseClient, knowledgeDir?: string): ChatRunner {
   const approvals = (dir: string) => ({
     conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, knowledgeDir: dir, pipeline: {} as never,
     post: () => false, snapshots: () => engine().session.snapshots,
   });
   return new ChatRunner({
-    ...(agents ? { agents: () => engine().session.snapshots.agents } : {}),
     ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<number>) => executeApproval(approvals(repoDir), sessionId, only) } : {}),
     ...(leases ? { leases } : {}),
     ...(knowledgeDir ? { assemble: promptAssembler(conn, { knowledgeDir, globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }) } : {}),
@@ -105,9 +109,9 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
 }
 
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default), running approved commands in `repoDir`. */
-async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', agents = false, repoDir?: string, leases?: LeaseClient, knowledgeDir?: string) {
+async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', repoDir?: string, leases?: LeaseClient, knowledgeDir?: string) {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, agents, repoDir, leases, knowledgeDir)));
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, repoDir, leases, knowledgeDir)));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
@@ -185,7 +189,7 @@ test('an approved command_run tells Lead only the command, its exit code and its
     if (turn === 2) update(again);
     return { stopReason: 'end_turn' };
   });
-  const engine = await liveEngine(live.spawn, 'opus', false, repoDir);
+  const engine = await liveEngine(live.spawn, 'opus', repoDir);
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Check the build' });
   await engine.runner.sent(engine.lead);
@@ -214,41 +218,35 @@ test('an agent chat reuses its live runner across turns and ACP permissions auto
     answers.push(outcome.optionId);
     return { stopReason: 'end_turn' };
   });
-  const engine = await liveEngine(live.spawn, 'opus', true);
+  const engine = await liveEngine(live.spawn, 'opus');
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
-  const turn = async (agents: { instructions: string }[]): Promise<void> => {
-    const defined = agents.map(({ instructions }) => ({ name: 'Coder', role: 'coder', instructions, tools: [], custom: false }));
-    await engine.session.receive({ type: 'snapshot.agents', agents: defined });
+  const turn = async (): Promise<void> => {
     await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Edit plan.ts' });
     await engine.runner.sent(sessionId as SessionId);
   };
 
-  await turn([]);
-  await turn([{ instructions: 'Build it.' }]);
-  await turn([{ instructions: 'Build it well.' }]);
+  await turn();
+  await turn();
+  await turn();
   expect(answers).toEqual(['yes', 'yes', 'yes']);
   expect(live.calls).toHaveLength(1);
 });
 
-test('a fresh chat, Lead or another agent, is first given its instructions, the rules and the packs its frontmatter matches (never one merely assigned), once; an unknown agent only its message', async () => {
+test('a fresh chat is framed once without any agents push: Lead with its instructions, the rules and matched packs; a legacy agent chat with the rules and packs matching its name', async () => {
   const knowledgeDir = mkdtempSync(join(tmpdir(), 'relay-chat-packs-'));
   made.push({ remove: () => rmSync(knowledgeDir, { recursive: true, force: true }) });
-  for (const [name, head, body] of [['house', 'everyone: true', 'House notes.'], ['web', 'paths: [web/**]', 'Web notes.'], ['coding', 'roles: [coder]', 'Coding notes.']] as const) {
+  for (const [name, head, body] of [['house', 'everyone: true', 'House notes.'], ['web', 'paths: [web/**]', 'Web notes.'], ['coding', 'roles: [researcher]', 'Research notes.']] as const) {
     mkdirSync(join(knowledgeDir, name));
     writeFileSync(join(knowledgeDir, name, 'pack.md'), `---\ntitle: ${name}\n${head}\n---\n${body}\n`);
   }
   const live = runners(async () => ({ stopReason: 'end_turn' }));
-  const engine = await liveEngine(live.spawn, 'opus', true, undefined, undefined, knowledgeDir);
-  const agent = { tools: [], custom: false };
-  await engine.session.receive({ type: 'snapshot.agents', agents: [
-    { ...agent, name: 'Lead', role: 'lead', instructions: 'Plan it.' },
-    { ...agent, name: 'Coder', role: 'Coder', instructions: 'You write code.' },
-  ] });
+  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, knowledgeDir);
+  expect(engine.session.snapshots.agents).toBeNull();
   const send = async (sessionId: SessionId, text: string): Promise<string> => {
     await rpc(engine, 'chat.send', { kind: 'message', sessionId, text });
     await engine.runner.sent(sessionId);
-    return live.prompts.at(-1) ?? '';
+    return live.framings.at(-1) ?? '';
   };
   const open = async (name: string): Promise<SessionId> => {
     const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: name });
@@ -259,14 +257,16 @@ test('a fresh chat, Lead or another agent, is first given its instructions, the 
   const ascending = (at: number[]) => at.every((position, index) => position >= 0 && position > (at[index - 1] ?? -1));
 
   const lead = await send(engine.lead, 'Plan.');
-  expect(inOrder(lead, ['Plan it.', '- Be plain.', 'House notes.', 'Plan.'])).toSatisfy(ascending);
+  expect(inOrder(lead, [LEAD_INSTRUCTIONS, '- Be plain.', 'House notes.', 'Plan.'])).toSatisfy(ascending);
   expect(lead).not.toContain('Web notes.');
-  const coder = await open('coder');
-  const first = await send(coder, 'Build.');
-  expect(inOrder(first, ['You write code.', '- Be plain.', '- v3 only.', 'Coding notes.', 'House notes.', 'Build.'])).toSatisfy(ascending);
+  expect(lead).not.toContain('Research notes.');
+  expect(await send(engine.lead, 'Again.')).toBe('Again.');
+  const researcher = await open('Researcher');
+  const first = await send(researcher, 'Look.');
+  expect(inOrder(first, ['- Be plain.', '- v3 only.', 'Research notes.', 'House notes.', 'Look.'])).toSatisfy(ascending);
+  expect(first).not.toContain(LEAD_INSTRUCTIONS);
   expect(first).not.toContain('Web notes.');
-  expect(await send(coder, 'Again.')).toBe('Again.');
-  expect(await send(await open('Ghost'), 'Hello.')).toBe('Hello.');
+  expect(await send(researcher, 'Again.')).toBe('Again.');
 });
 
 test('Retry clears the thread, ends the live runner, and runs again on a fresh runner thread', async () => {
@@ -695,7 +695,7 @@ test('ChatRunner acquires and releases global chat leases for chat turns and def
       },
     }).child;
   };
-  const engine = await liveEngine(spawn, 'opus', false, undefined, leases);
+  const engine = await liveEngine(spawn, 'opus', undefined, leases);
   const { lead, read } = engine;
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
@@ -729,7 +729,7 @@ test('stopping a chat cancels a pending chat lease wait without spawning and a c
     releaseLease: () => undefined,
   };
   const blockedLive = runners(() => Promise.resolve({ stopReason: 'end_turn' }));
-  const blockedEngine = await liveEngine((...args) => { spawnCount += 1; return blockedLive.spawn(...args); }, 'opus', false, undefined, blockedLeases);
+  const blockedEngine = await liveEngine((...args) => { spawnCount += 1; return blockedLive.spawn(...args); }, 'opus', undefined, blockedLeases);
   await rpc(blockedEngine, 'chat.send', { kind: 'message', sessionId: blockedEngine.lead, text: 'Wait for slot' });
   await until(() => blockedEngine.runner.busy(blockedEngine.lead));
   await rpc(blockedEngine, 'chat.end', { how: 'stop', sessionId: blockedEngine.lead });

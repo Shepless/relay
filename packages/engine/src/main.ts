@@ -68,8 +68,6 @@ const runner = new ChatRunner({
   tools: mcp,
   // A chat with no model yet runs on the owner's default Lead route, else the host's first available model.
   defaultRoute: () => defaultLeadRoute(session.snapshots),
-  // A fresh Lead thread is told its role, with the Lead agent's instructions as the host last pushed them.
-  agents: () => session.snapshots.agents,
   // The owner's click on an approval card runs its action as their message is taken, and Lead is told how it went.
   executeApproval: (sessionId, only) => lead.executeApproval(sessionId, only),
   assemble,

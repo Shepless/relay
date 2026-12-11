@@ -13,10 +13,10 @@ import { dialectFor } from '../dialects/registry';
 import { addCompacted, compactPrompt, markSwitched, payloadOf, withHandOver } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
 import type { PromptAssembler } from '../knowledge/deliver';
-import { agentNamed } from '../tools/agents';
-import { leadRole, settleQuestions } from '../tools/lead-tools';
+import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
+import { settleQuestions } from '../tools/lead-tools';
 import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
-import { withLease, type LeaseClient, type Snapshots } from '../views/session';
+import { withLease, type LeaseClient } from '../views/session';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
 import { runnerLaunch } from './spawn';
 
@@ -31,11 +31,9 @@ interface ChatRunnerOptions {
   readonly tools: RelayMcp;
   /** The route a chat with no model yet runs on (and keeps), or null when there is none to give it. */
   readonly defaultRoute?: () => StepSlotConfig | null;
-  /** The host's agents (`snapshot.agents`, null until sent): when given, a fresh thread is first told its agent's role and instructions. */
-  readonly agents?: () => Snapshots['agents'];
   /** Runs what chat `sessionId`'s settled approval cards titled in `only` approved, at most once each; answers a note of what ran for the next prompt, and which cards ran. */
   readonly executeApproval?: Parameters<typeof settleQuestions>[5];
-  /** With `agents`: a fresh thread's first prompt is made with the rules and its agent's packs around its role. */
+  /** A fresh thread's first prompt is made with the rules and the matched packs around its role. */
   readonly assemble?: PromptAssembler;
   /** Told once chat `sessionId` has no turn left to take, so mail kept meanwhile wakes it (`WakeScheduler.notify`). */
   readonly onIdle?: (sessionId: string) => void;
@@ -74,20 +72,16 @@ const HALTED = 'This chat was stopped before it could be compacted';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 export const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
-/** The role and instructions chat `chat` is framed with: Lead's framing for a Lead, an agent's own for any other, none for an unknown agent. */
-function roleOf(chat: ChatRoute, known: Snapshots['agents']): { role: string; instructions: string } | undefined {
-  if (isLead(chat)) return { role: 'lead', instructions: leadRole(chat.agent, known) };
-  const agent = agentNamed(known, chat.agent);
-  return agent && { role: agent.role.toLowerCase(), instructions: agent.instructions };
-}
-
-/** `prompt` as chat `sessionId` is sent it: a fresh thread (`fresh`), given the host's `agents`, is first told its agent's role, assembled with the rules and packs when it can be. */
-function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boolean, { agents, assemble }: ChatRunnerOptions): Promise<string> | string {
-  if (!agents || !fresh) return prompt;
-  const framing = roleOf(chat, agents());
-  if (!framing) return prompt;
-  const { role, instructions } = framing;
-  return assemble ? assemble({ sessionId, role, instructions, lanes: [], task: prompt }) : [instructions.trim(), prompt].filter(Boolean).join('\n\n');
+/**
+ * `prompt` as chat `sessionId` is sent it: a fresh thread (`fresh`) is first told its role, assembled with the rules and packs when it can be. Lead gets Relay's own
+ * instructions; a legacy chat of another agent name (kept in an existing `project.db`) gets only its role, so its rules and packs still frame it.
+ */
+function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boolean, { assemble }: ChatRunnerOptions): Promise<string> | string {
+  if (!fresh) return prompt;
+  const lead = isLead(chat);
+  const role = lead ? 'lead' : chat.agent.toLowerCase();
+  const instructions = lead ? LEAD_INSTRUCTIONS : '';
+  return assemble ? assemble({ sessionId, role, instructions, lanes: [], task: prompt }) : [instructions, prompt].filter(Boolean).join('\n\n');
 }
 
 /** The route `chat` runs on, exactly as the owner picked it, or why it cannot run. */

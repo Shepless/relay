@@ -15,6 +15,7 @@ import type { SessionRecords } from '../acp/records';
 import type { RunnerProcess } from '../acp/session';
 import { TurnStream, type RoadmapChange } from '../acp/stream';
 import { ChatRunner, EngineSession, serveLoopback, ToolServer } from '../index';
+import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { addRevertSlice } from '../pipeline/revert';
 import { rpc } from '../views/fixture';
 import { assembleLeadTools } from './lead-tools';
@@ -103,7 +104,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
   const mcp = { get server(): ToolServer { return tools; }, url: '', mcpCommand: [process.execPath, RELAY_MCP] };
   const runner: ChatRunner = new ChatRunner({
     conn, blobs, spawn: spawnRunner, cwd: '/project', now: () => 42, subscriptions: () => null, tools: mcp,
-    agents: () => session.snapshots.agents, executeApproval: (sessionId, only) => assembled.executeApproval(sessionId, only),
+    executeApproval: (sessionId, only) => assembled.executeApproval(sessionId, only),
   });
   const pipeline = pipelineCalls(conn);
   const assembled = assembleLeadTools({
@@ -263,7 +264,6 @@ test('every Lead session, new or loaded, is given relay-mcp with its own token a
   const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
   try {
     const engine = await leadEngine(async () => undefined);
-    await engine.session.receive({ type: 'snapshot.agents', agents: [LEAD_AGENT] });
 
     await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Plan the views' });
     await engine.stop();
@@ -282,8 +282,7 @@ test('every Lead session, new or loaded, is given relay-mcp with its own token a
     expect(lines).toHaveLength(2);
     for (const line of lines) expect(line).toEqual(expect.arrayContaining(['ai_tools', 'roadmap', 'ask_user']));
     const [first, second] = engine.prompts;
-    expect(first).toContain('You are Lead, working with the owner in Relay.');
-    expect(first).toContain(`${LEAD_AGENT.instructions}\n\nPlan the views`);
+    expect(first).toContain(`${LEAD_INSTRUCTIONS}\n\nPlan the views`);
     expect(second).toBe('And the board');
   } finally {
     info.mockRestore();

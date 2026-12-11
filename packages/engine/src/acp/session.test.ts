@@ -8,7 +8,6 @@ import { dialectFor } from '../dialects/registry';
 import { Cgroup } from '../pipeline/containment';
 import { testClock } from '../pipeline/fixture';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
-import { leadRole } from '../tools/lead-tools';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
 
 const PID = 4242;
@@ -150,13 +149,6 @@ test('every session auto-approves session/request_permission (preferring allow_a
     expect(answers).toEqual(expected);
     expect(conn.prepare('SELECT count(*) AS n FROM file_changes').get()).toEqual({ n: 0 });
   }
-});
-
-test("Lead's framing defers tool use to relay-mcp's instructions and says to say plainly when it cannot inspect a video or audio file", () => {
-  const framed = leadRole('Lead', []);
-  expect(framed).toMatch(/Relay tools \(the relay MCP server\) and their instructions/);
-  expect(framed).toMatch(/video or audio file has no extracted frames or transcript[^]*say so plainly/);
-  expect(framed).not.toMatch(/ask_user|tests_run|command_run|ai_tools/);
 });
 
 /** Opens a session on a runner whose `session/new` answers `opened`, and gives back each config call it was sent. */
