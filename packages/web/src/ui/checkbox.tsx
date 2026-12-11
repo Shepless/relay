@@ -1,35 +1,29 @@
-import { Check } from 'lucide-react';
+import * as CheckboxPrimitive from '@radix-ui/react-checkbox';
+import { CheckIcon } from 'lucide-react';
 import type { ComponentProps } from 'react';
 import { cn } from './cn';
 
-type CheckboxProps = Omit<ComponentProps<'button'>, 'onChange' | 'role' | 'type'> & {
-  readonly checked: boolean;
-  readonly onCheckedChange: (checked: boolean) => void;
+type CheckboxProps = Omit<ComponentProps<typeof CheckboxPrimitive.Root>, 'checked' | 'defaultChecked' | 'onCheckedChange'> & {
+  readonly checked?: boolean;
+  /** Always a plain boolean: nothing here is indeterminate. */
+  readonly onCheckedChange?: (checked: boolean) => void;
 };
 
-/**
- * shadcn/ui's Checkbox without a new dependency: a `role="checkbox"` button, so Space toggles it and its label names
- * it. Ticked, it fills with the theme highlight (`primary`).
- */
-export function Checkbox({ checked, onCheckedChange, onClick, className, ...props }: CheckboxProps) {
+/** shadcn/ui's Checkbox on Radix: Space toggles it and its label names it. Ticked, it fills with the theme highlight (`primary`). */
+export function Checkbox({ className, onCheckedChange, ...props }: CheckboxProps) {
   return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checked}
+    <CheckboxPrimitive.Root
       data-slot="checkbox"
-      data-state={checked ? 'checked' : 'unchecked'}
-      onClick={(event) => {
-        onClick?.(event);
-        if (!event.defaultPrevented) onCheckedChange(!checked);
-      }}
+      onCheckedChange={(state) => onCheckedChange?.(state === true)}
       className={cn(
-        'peer inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input bg-input/30 shadow-xs transition-shadow outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground',
+        'peer grid size-4 shrink-0 place-items-center rounded-sm border border-input outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground',
         className,
       )}
       {...props}
     >
-      {checked && <Check className="size-3.5" aria-hidden />}
-    </button>
+      <CheckboxPrimitive.Indicator data-slot="checkbox-indicator" className="grid place-items-center">
+        <CheckIcon className="size-3" strokeWidth={2.5} aria-hidden />
+      </CheckboxPrimitive.Indicator>
+    </CheckboxPrimitive.Root>
   );
 }

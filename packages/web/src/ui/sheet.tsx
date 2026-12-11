@@ -12,29 +12,38 @@ export function SheetTrigger(props: ComponentProps<typeof SheetPrimitive.Trigger
 }
 
 /** A bottom sheet: full width, up to 92% of the screen tall, rounded at the top. */
-const BOTTOM_SHEET = 'inset-x-0 bottom-0 top-auto w-full max-h-[92vh] overflow-y-auto rounded-t-[14px] border-t';
+const BOTTOM_SHEET = 'inset-x-0 bottom-0 top-auto w-full max-h-[92vh] overflow-y-auto rounded-t-lg border-t';
 
 /**
  * Below `md` every side is the one bottom sheet (callers scope their widths to `md:` so they never fight it); from
  * `md` up, `right` and `left` are side drawers. Motion for each is in tokens.css, keyed on `data-side`.
  */
 const SIDES = {
-  right: 'max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:w-full max-md:max-h-[92vh] max-md:overflow-y-auto max-md:rounded-t-[14px] max-md:border-t max-md:pb-[env(safe-area-inset-bottom)] md:inset-y-0 md:right-0 md:h-full md:w-3/4 md:max-w-md md:border-l',
-  left: 'max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:w-full max-md:max-h-[92vh] max-md:overflow-y-auto max-md:rounded-t-[14px] max-md:border-t max-md:pb-[env(safe-area-inset-bottom)] md:inset-y-0 md:left-0 md:h-full md:w-3/4 md:max-w-sm md:border-r',
+  right: 'max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:w-full max-md:max-h-[92vh] max-md:overflow-y-auto max-md:rounded-t-lg max-md:border-t max-md:pb-[env(safe-area-inset-bottom)] md:inset-y-0 md:right-0 md:h-full md:w-3/4 md:max-w-md md:border-l',
+  left: 'max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:w-full max-md:max-h-[92vh] max-md:overflow-y-auto max-md:rounded-t-lg max-md:border-t max-md:pb-[env(safe-area-inset-bottom)] md:inset-y-0 md:left-0 md:h-full md:w-3/4 md:max-w-sm md:border-r',
   bottom: `${BOTTOM_SHEET} pb-[max(1rem,env(safe-area-inset-bottom))]`,
 } as const;
+
+export function SheetClose(props: ComponentProps<typeof SheetPrimitive.Close>) {
+  return <SheetPrimitive.Close data-slot="sheet-close" {...props} />;
+}
 
 export function SheetContent({
   className,
   children,
   side = 'right',
+  hideClose = false,
   ...props
-}: ComponentProps<typeof SheetPrimitive.Content> & { readonly side?: keyof typeof SIDES }) {
+}: ComponentProps<typeof SheetPrimitive.Content> & {
+  readonly side?: keyof typeof SIDES;
+  /** A sheet that lays out its own close control (`SheetClose`) leaves out the default corner one. */
+  readonly hideClose?: boolean;
+}) {
   return (
     <SheetPrimitive.Portal>
       <SheetPrimitive.Overlay
         data-slot="sheet-overlay"
-        className="motion-fade fixed inset-0 z-50 bg-black/50"
+        className="motion-fade fixed inset-0 z-50 bg-black/55"
       />
       <SheetPrimitive.Content
         data-slot="sheet-content"
@@ -47,10 +56,12 @@ export function SheetContent({
         {...props}
       >
         {children}
-        <SheetPrimitive.Close className="absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none">
-          <XIcon className="size-4" />
-          <span className="sr-only">Close</span>
-        </SheetPrimitive.Close>
+        {!hideClose && (
+          <SheetPrimitive.Close className="absolute top-4 right-4 rounded-sm opacity-70 transition-opacity outline-none hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none">
+            <XIcon className="size-4" />
+            <span className="sr-only">Close</span>
+          </SheetPrimitive.Close>
+        )}
       </SheetPrimitive.Content>
     </SheetPrimitive.Portal>
   );

@@ -7,7 +7,7 @@ import { Input } from '../ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
 import { Textarea } from '../ui/textarea';
-import { ToggleGroup } from '../ui/toggle-group';
+import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group';
 import { CADENCES, cronToVisual, describeCron, nextCronRuns, visualToCron, WEEKDAYS, type VisualSchedule } from './trigger-schedule';
 
 export type Trigger = RpcOutput<'triggers.list'>['triggers'][number];
@@ -155,7 +155,9 @@ function CronField({ id, schedule, onChange }: { readonly id: string; readonly s
     <div className="flex min-w-0 flex-col gap-3">
       <ButtonGroup label="Repeats" options={CADENCES} value={cadence} onChange={setCadence} fill />
       {cadence === 'weekly' && (
-        <ToggleGroup label="Days" options={WEEKDAYS.map((day) => ({ value: String(day.value), label: day.label }))} value={schedule.days.map(String)} onChange={(days) => change({ days: days.map(Number) })} />
+        <ToggleGroup type="multiple" aria-label="Days" className="flex w-full" value={schedule.days.map(String)} onValueChange={(days) => change({ days: days.map(Number) })}>
+          {WEEKDAYS.map((day) => <ToggleGroupItem key={day.value} value={String(day.value)} className="h-7 min-w-0 flex-1 px-1 text-xs">{day.label}</ToggleGroupItem>)}
+        </ToggleGroup>
       )}
       {cadence === 'custom' ? (
         <Field label="Cron expression" htmlFor={id} hint={<SchedulePreview cron={cron} custom />}>

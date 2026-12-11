@@ -173,7 +173,7 @@ test('with nothing live the rail says one calm "All quiet" with a way to Work, n
   const cta = link('Open Work');
   expect(cta.tagName).toBe('A');
   expect(cta.getAttribute('href')).toBe('#/p/p1/work');
-  expect(cta.className).toContain('border-input');
-  expect(cta.className).toMatch(/(^| )h-8( |$)/);
+  expect(cta.className).toContain('border-foreground/15');
+  expect(cta.className).toMatch(/(^| )h-7( |$)/);
   expect(cta.className).not.toContain('underline-offset-4');
 });

@@ -26,7 +26,7 @@ export function PopoverContent({ className, align = 'center', sideOffset = 4, ..
         align={align}
         sideOffset={sideOffset}
         className={cn(
-          'z-50 w-fit rounded-md border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md outline-hidden animate-in fade-in-0 zoom-in-95',
+          'z-50 w-fit rounded-lg bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden animate-in fade-in-0 zoom-in-95',
           className,
         )}
         {...props}
