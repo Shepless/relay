@@ -101,7 +101,7 @@ test('Preview fills the main workspace edge to edge with a slim toolbar, frames 
   expect(screen.subOf('preview')).not.toBe(failedSub);
   screen.show(status('running'), 1);
 
-  const page = find('main > div');
+  const page = find('main > div > div');
   expect(page.className).toContain('h-full');
   expect(page.className).not.toMatch(/\bp[xy]?-\d/);
   expect(document.querySelector('[role="dialog"]')).toBeNull();

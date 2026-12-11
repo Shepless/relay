@@ -1039,7 +1039,7 @@ test("the sidebar's Lead item carries a dot, and no other item does, while any L
   relay.say({ type: 'view.patch', subId: relay.subOf('projects'), rev: 1, view: { name: 'projects', value: { projects: [project] } } });
   const list = (rev: number, unread: boolean) =>
     relay.say({ type: 'view.patch', subId: relay.subOf('chats'), rev, view: { name: 'chats', value: { chats: [{ ...summary('idle'), unread }], folders: [], more: false } } });
-  const dotted = () => Array.from(document.querySelectorAll('aside [aria-label="Unread"]')).map((dot) => dot.closest('a')?.textContent);
+  const dotted = () => Array.from(document.querySelectorAll('nav[aria-label="Navigation"] [aria-label="Unread"]')).map((dot) => dot.closest('button')?.textContent);
 
   list(1, true);
   expect(dotted()).toEqual(['Lead']);
