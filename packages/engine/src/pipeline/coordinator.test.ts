@@ -284,7 +284,8 @@ describe('Work mutations run live through relay-engine', () => {
     await expect(rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow(/waits on/);
     expect(await rpc(e, 'pipeline.build', { target: 'ready', milestoneId: M1 as never })).toEqual({ queued: [ids.s1, ids.s2, ids.s3] });
     await e.connect();
-    await until(() => releaseState(e) === 'awaiting_gate');
+    // Three waves, each slice's completion running real git (`removeForRun`): waited on by the poll phase too.
+    await until(() => releaseState(e) === 'awaiting_gate', true);
 
     expect([state(e, 's1'), state(e, 's2'), state(e, 's3')]).toEqual(['completed', 'completed', 'completed']);
   });
