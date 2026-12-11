@@ -9,7 +9,7 @@
 // overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on. The owner may
 // also send the step before the gate back (`revise`): that step's succeeded dispatch becomes `outcome = 'revised'`, the gate
 // keeps their note as a `revised` dispatch of its own, and the redo is handed both, so a restart in the redo resumes the same way.
-import { isId, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, isId, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
@@ -164,11 +164,6 @@ function clip(text: string, max: number): string {
   if (bytes(text) <= max) return text;
   return `${Buffer.from(text).subarray(0, Math.max(0, max - 3)).toString('utf8').replace(/�$/, '')}…`;
 }
-export const cardKey = (runId: string): string => `playbook:${runId}`;
-export const enabledSteps = (workflow: Workflow): WorkflowStep[] => workflow.steps.filter((step) => step.enabled);
-/** What a step leaves behind: nothing for an adapter step (`command`, `gate`), else what it names, else a review's verdict or a report. */
-const outputOf = (step: WorkflowStep): StepOutputKind =>
-  step.adapter !== null ? 'none' : step.output ?? (step.step_type === 'review' ? 'verdict' : 'report');
 const failed = (summary: string, route?: StepSlotConfig): Ran => ({ result: { outcome: 'failed', summary, ...(route ? { route } : {}) }, artifacts: [] });
 
 /** Why `workflow` cannot run as a playbook now; null when it can. */
@@ -624,7 +619,7 @@ export class PlaybookRunner {
    * words kept as one), or its last words. Each step's output is kept on its dispatch, the records it kept named first.
    */
   private async output(run: Run, step: WorkflowStep, dispatchId: string, said: string, kept: readonly Artifact[]): Promise<Ran> {
-    const kind = outputOf(step);
+    const kind = stepOutputOf(step);
     if (kind === 'verdict') {
       const row = this.conn.prepare(VERDICT).get(dispatchId) as { verdict: StepResult['verdict'] | null; summary: string | null; findings: string | null };
       if (!row.verdict) return failed(`The reviewer gave no verdict${said ? `. Its last words: ${said}` : ''}`);
@@ -645,7 +640,7 @@ export class PlaybookRunner {
 
   /** What a model step is asked: the playbook's objective, what the steps before handed on, and its own step with how it says it is done. */
   private task(run: Run, step: WorkflowStep, prior: readonly Handed[]): string {
-    const kind = outputOf(step);
+    const kind = stepOutputOf(step);
     const ask = kind === 'verdict'
       ? `Review what the steps before handed on against the objective.${briefOf(step)}\n\nThen give exactly one verdict with the relay \`verdict\` tool: `
         + 'approve, approve_with_fixes, changes_needed or needs_decision, with your `summary` and each of your `findings` (text, file, line, severity).'
@@ -715,20 +710,20 @@ export class PlaybookRunner {
   private freshCard({ runId, objective, playbook }: Pick<Run, 'runId' | 'objective' | 'playbook'>): PlaybookCard {
     return {
       runId, workflowSlug: playbook.slug, title: playbook.title, objective: clip(objective, CARD_TEXT_BYTES), initiatedBy: playbook.initiatedBy, state: 'running',
-      steps: enabledSteps(playbook).map((step) => ({ name: step.step_name, type: step.step_type, output: outputOf(step), status: 'pending', artifacts: [], sessionId: null, startedAt: null, endedAt: null })),
+      steps: enabledSteps(playbook).map((step) => ({ name: step.step_name, type: step.step_type, output: stepOutputOf(step), status: 'pending', artifacts: [], sessionId: null, startedAt: null, endedAt: null })),
       error: null,
     };
   }
 
   /** The run's card as last written (what its finished steps kept included), or a fresh one when its chat has none. */
   private cardOf(run: Run): PlaybookCard {
-    const row = run.sessionId === null ? undefined : this.conn.prepare(CARD).get(run.sessionId, cardKey(run.runId)) as { payload: string | null } | undefined;
+    const row = run.sessionId === null ? undefined : this.conn.prepare(CARD).get(run.sessionId, playbookCardKey(run.runId)) as { payload: string | null } | undefined;
     return row?.payload ? JSON.parse((JSON.parse(row.payload) as { text: string }).text) as PlaybookCard : this.freshCard(run);
   }
 
   /** Writes the run's card whole into chat `sessionId`, inside the caller's transaction; nowhere once that chat is gone. */
   private saveCard(sessionId: string | null, card: PlaybookCard, at: number): void {
     if (sessionId === null) return;
-    saveNoticeCard(this.conn, sessionId, cardKey(card.runId), { noticeKind: 'playbook_run', state: card.state, text: JSON.stringify(card) }, at);
+    saveNoticeCard(this.conn, sessionId, playbookCardKey(card.runId), { noticeKind: 'playbook_run', state: card.state, text: JSON.stringify(card) }, at);
   }
 }

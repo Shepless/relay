@@ -42,6 +42,7 @@ const WORK = {
     railSlice(11, 'Merged two', { state: 'completed' }),
     railSlice(12, 'Merged three', { state: 'completed' }),
   ],
+  playbooks: [],
 };
 
 const roots: Root[] = [];
@@ -167,7 +168,7 @@ test('Recent lists the finished slices with a calm dot and age (no status pills)
 });
 
 test('with nothing live the rail says one calm "All quiet" with a way to Work, never a run of empty sections', () => {
-  renderRail({ work: { active: [], queued: [], recent: [] }, releases: [], needs: [], agents: [] });
+  renderRail({ work: { active: [], queued: [], recent: [], playbooks: [] }, releases: [], needs: [], agents: [] });
   expect(labels()).toEqual([]);
   expect(rail()?.querySelector('[role="tabpanel"]')?.textContent).toBe('All quietOpen Work');
   const cta = link('Open Work');

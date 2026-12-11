@@ -476,7 +476,7 @@ function feedRail(screen: ReturnType<typeof renderLeadChat>) {
     sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'M6', title: 'Composer', state: 'active', hold: null, nextRetryAt: null,
     currentStep: null, workflowSlug: 'feature', queuedSeq: null, updatedAt: 0,
   };
-  screen.say({ type: 'view.patch', subId: screen.subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [composer], queued: [], recent: [] } } });
+  screen.say({ type: 'view.patch', subId: screen.subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [composer], queued: [], recent: [], playbooks: [] } } });
 }
 
 test('the Lead rail is docked beside the chat (shown from xl up) on the bounded work rail, in the owner\'s section order, with no toggle', async () => {
@@ -1523,7 +1523,7 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   await press(box); // typed out whole, Enter runs it rather than choosing it again
   const status = () => document.querySelector('section[aria-label="Status"]');
   const running = { sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'M6', title: 'Composer', state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature', queuedSeq: null, updatedAt: 0 };
-  say({ type: 'view.patch', subId: subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [running], queued: [], recent: [] } } });
+  say({ type: 'view.patch', subId: subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [running], queued: [], recent: [], playbooks: [] } } });
   say({ type: 'view.patch', subId: subOf('baseline'), rev: 1, view: { name: 'baseline', value: { standing: 'failing', checkedAt: null } } });
   expect(status()?.textContent).toContain('1 running · 0 need you · 0 queued');
   expect(status()?.textContent).toContain('Main failing');

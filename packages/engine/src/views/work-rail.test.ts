@@ -1,6 +1,7 @@
 import { viewPatch, type EngineToServer, type MilestoneId, type SliceId, type ViewPatch } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
+import { saveNoticeCard } from '../pipeline/notice-card';
 import { testEngine } from './fixture';
 import { workRailSource } from './work-rail';
 
@@ -58,7 +59,7 @@ test('the rail lists running and held slices, the queue in queue order and the 4
   });
 });
 
-test('at 100x history the rail loads in 1 indexed statement under 5 ms, at most 50 queued and 4 finished', async () => {
+test('at 100x history the rail loads in 2 indexed statements under 5 ms, at most 50 queued and 4 finished', async () => {
   const rows: Row[] = Array.from({ length: 10_000 }, (_, i) => {
     const n = i + 1;
     if (n <= 3) return { n, state: 'active', updatedAt: n };
@@ -67,9 +68,12 @@ test('at 100x history the rail loads in 1 indexed statement under 5 ms, at most 
     return { n, state: n % 2 ? 'completed' : 'released', updatedAt: n };
   });
   const engine = engineWith(rows);
-  const allowScans = { s: 'only the finished arm walks slices_done_recent in order, stopping at its LIMIT (asserted below)' };
+  const allowScans = {
+    s: 'only the finished arm walks slices_done_recent in order, stopping at its LIMIT (asserted below)',
+    r: 'only open runs (runs_open) and the finished arm walking runs_created in order, stopping at its LIMIT (asserted in the playbook test)',
+  };
   const statements: string[] = [];
-  const rail = await withinBudget(engine.conn.db, { maxQueries: 1, allowScans }, (db) => workRailSource({
+  const rail = await withinBudget(engine.conn.db, { maxQueries: 2, allowScans }, (db) => workRailSource({
     prepare: (sql) => {
       statements.push(sql);
       return db.prepare(sql);
@@ -110,4 +114,107 @@ test('editing a planned slice pushes nothing; a shown slice changing pushes the 
   const pushed = rails(engine.sent);
   expect(pushed).toHaveLength(2);
   expect(ids(pushed[1]?.queued ?? [])).toEqual([slice(2)]);
+});
+
+const CHAT = '00000000-0000-4000-8000-000000000001';
+const STEP_SESSION = '00000000-0000-4000-8000-000000000002';
+const RUN = (n: number): string => `00000000-0000-4000-8002-${String(n).padStart(12, '0')}`;
+const SNAPSHOT = JSON.stringify({
+  slug: 'research', title: 'Research', kind: 'thinking',
+  steps: [
+    { step_name: 'investigate', step_type: 'agent', adapter: null, enabled: true },
+    { step_name: 'approve', step_type: 'gate', adapter: 'owner-gate', enabled: true },
+    { step_name: 'skipped', step_type: 'agent', adapter: null, enabled: false },
+  ],
+});
+
+/** An engine with a Lead chat, whose playbook runs `addRun` adds (a run of `kind` with a card in the chat, unless `card` is false). */
+function playbookEngine() {
+  const engine = engineWith([{ n: 1, state: 'active', updatedAt: 1 }]);
+  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('${CHAT}', 'Lead', 'claude', 1, 'open', 1, 1)`);
+  const card = (n: number, state: string, status: string, gateNote?: string) => JSON.stringify({
+    runId: RUN(n), workflowSlug: 'research', title: 'Research', objective: `Question ${n}`, initiatedBy: 'lead', state, error: null,
+    steps: [{ name: 'investigate', type: 'agent', output: 'report', status, artifacts: [{ type: 'report', title: 'Findings', path: 'reports/f.md' }], sessionId: STEP_SESSION, startedAt: 5, endedAt: null },
+      { name: 'approve', type: 'gate', output: 'none', status: 'pending', artifacts: [], sessionId: null, startedAt: null, endedAt: null, ...(gateNote ? { gateNote } : {}) }],
+  });
+  const cardState = (state: string): string => (state === 'active' ? 'running' : state);
+  const addRun = (n: number, { kind = 'thinking', state = 'active', endedAt = null, withCard = true, sliceLess = true }: { kind?: string; state?: string; endedAt?: number | null; withCard?: boolean; sliceLess?: boolean } = {}) =>
+    engine.conn.transaction(() => {
+      engine.conn.prepare(`INSERT INTO runs (id, slice_id, lead_session_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at, ended_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(RUN(n), sliceLess ? null : slice(1), CHAT, `Question ${n}`, SNAPSHOT, state, kind, n, n + 1, endedAt);
+      engine.conn.changed('runs', RUN(n));
+      if (withCard) saveNoticeCard(engine.conn, CHAT, `playbook:${RUN(n)}`, { noticeKind: 'playbook_run', state, text: card(n, cardState(state), 'running') }, n);
+    });
+  const setState = (n: number, state: string, status: string, gateNote?: string) => engine.conn.transaction(() => {
+    engine.conn.prepare('UPDATE runs SET state = ?, updated_at = 99 WHERE id = ?').run(state, RUN(n));
+    engine.conn.changed('runs', RUN(n));
+    saveNoticeCard(engine.conn, CHAT, `playbook:${RUN(n)}`, { noticeKind: 'playbook_run', state: cardState(state), text: card(n, cardState(state), status, gateNote) }, 99);
+  });
+  return { engine, addRun, setState };
+}
+
+test('the rail lists every open playbook run and the 4 newest finished, from their cards, else from the run and its dispatches', () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1, { state: 'awaiting_gate' });
+  addRun(2, { withCard: false });
+  addRun(3, { kind: 'delivery' });
+  addRun(4, { sliceLess: false });
+  for (const n of [5, 6, 7, 8, 9]) addRun(n, { state: 'completed', endedAt: n + 2 });
+  engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, outcome, created_at, updated_at, ended_at)
+    VALUES ('d1', '${RUN(2)}', 'investigate', 'agent', 'ended', 'succeeded', 3, 4, 4)`);
+
+  const { playbooks } = workRailSource(engine.conn).load();
+  expect(playbooks.map((playbook) => [playbook.runId, playbook.state])).toEqual([
+    [RUN(2), 'running'], [RUN(1), 'awaiting_gate'], [RUN(9), 'completed'], [RUN(8), 'completed'], [RUN(7), 'completed'], [RUN(6), 'completed'],
+  ]);
+  expect(playbooks[1]).toEqual({
+    runId: RUN(1), workflowSlug: 'research', title: 'Research', objective: 'Question 1', state: 'awaiting_gate', error: null, createdAt: 1, updatedAt: 2,
+    steps: [
+      { name: 'investigate', type: 'agent', output: 'report', status: 'running', sessionId: STEP_SESSION, artifacts: [{ type: 'report', title: 'Findings', path: 'reports/f.md' }], startedAt: 5, endedAt: null },
+      { name: 'approve', type: 'gate', output: 'none', status: 'pending', sessionId: null, artifacts: [], startedAt: null, endedAt: null },
+    ],
+  });
+  expect(playbooks[0]?.steps).toEqual([
+    { name: 'investigate', type: 'agent', output: 'report', status: 'succeeded', sessionId: null, artifacts: [], startedAt: 3, endedAt: 4 },
+    { name: 'approve', type: 'gate', output: 'none', status: 'pending', sessionId: null, artifacts: [], startedAt: null, endedAt: null },
+  ]);
+});
+
+test('the playbooks read costs one statement over open rows and a bounded finished walk, with no sort, even beside many slice runs', () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1);
+  engine.conn.db.exec('BEGIN');
+  const insert = engine.conn.db.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at, ended_at)
+    VALUES (?, 'o', '{}', 'completed', 'delivery', ?, ?, ?)`);
+  for (let n = 2; n <= 300; n++) insert.run(RUN(n), n, n, n);
+  engine.conn.db.exec('COMMIT');
+  const statements: string[] = [];
+  workRailSource({ prepare: (text) => (statements.push(text), engine.conn.db.prepare(text)) }).load();
+  const playbooks = statements.find((text) => text.includes('INDEXED BY runs_open')) ?? '';
+  const plan = (engine.conn.db.prepare(`EXPLAIN QUERY PLAN ${playbooks}`).all() as { detail: string }[]).map((row) => row.detail);
+  expect(plan.some((detail) => detail.includes('USING INDEX runs_open'))).toBe(true);
+  expect(plan.some((detail) => detail.includes('USING INDEX runs_created'))).toBe(true);
+  expect(plan.filter((detail) => detail.includes('TEMP B-TREE'))).toEqual([]);
+});
+
+test('a gate approval pushes the playbook once; other chat items and slice runs push nothing', async () => {
+  const { engine, addRun, setState } = playbookEngine();
+  addRun(1, { state: 'awaiting_gate' });
+  await engine.session.receive({ type: 'view.sub', subId: 'rail', view: { name: 'workRail', projectId: 'p' } });
+  expect(rails(engine.sent)).toHaveLength(1);
+
+  engine.conn.transaction(() => {
+    saveNoticeCard(engine.conn, CHAT, 'playbook:somebody-elses', { noticeKind: 'playbook_run', state: 'x', text: '{}' }, 3);
+    engine.conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES ('${RUN(50)}', 'o', '{}', 'active', 'delivery', 50, 50)`);
+    engine.conn.changed('runs', RUN(50));
+  });
+  await settle();
+  expect(rails(engine.sent)).toHaveLength(1);
+
+  setState(1, 'active', 'running', 'Go ahead');
+  await settle();
+  const pushed = rails(engine.sent);
+  expect(pushed).toHaveLength(2);
+  expect(pushed[1]?.playbooks[0]?.steps[1]).toMatchObject({ name: 'approve', gateNote: 'Go ahead' });
+  expect(pushed[1]?.playbooks[0]).toMatchObject({ runId: RUN(1), state: 'running', updatedAt: 99 });
 });

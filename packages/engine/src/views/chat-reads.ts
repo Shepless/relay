@@ -125,9 +125,9 @@ const SENT_ALL = paged(ITEM_SELECT, TYPED, 'i.id', 'ORDER BY i.id DESC LIMIT ?')
 const SENT_IN = paged(ITEM_SELECT, `i.session_id = ? AND ${TYPED}`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 
 /**
- * The live agent sessions of Lead's work, newest first, at most `?`: each agent of an open Playbook run (a workflow run
- * of no slice or release, whose builds show on the board; a legacy run with no `workflow_kind` is never closed, so it
- * is left out) through `runs_open`, its state its dispatch's, kept once ended until the run finishes; each consult still
+ * The live agent sessions of Lead's work, newest first, at most `?`: each agent of an open run of no slice or release
+ * that is not a Playbook (an A/B test's trials; a build shows on the board, a Playbook's steps on the `workRail` view's
+ * `playbooks`, and a legacy run with no `workflow_kind` is never closed, so it is left out) through `runs_open`, its state its dispatch's, kept once ended until the run finishes; each consult still
  * answering and each side chat with another agent than Lead that is replying now (`running`; an idle or crashed one is not), through `sessions_open`.
  * `CROSS JOIN` (runs first) and the unary `+`s keep SQLite on those open-row indexes, never on ones that grow with every
  * run and chat ever kept.
@@ -136,7 +136,7 @@ const RUNNING = `SELECT s.id AS sessionId, s.agent_name AS agent, coalesce(nulli
     CASE WHEN d.ended_at IS NULL THEN 'running' WHEN d.outcome = 'succeeded' THEN 'done' ELSE 'failed' END AS state,
     d.created_at AS startedAt, d.ended_at AS endedAt
   FROM runs AS r CROSS JOIN step_dispatches AS d ON d.run_id = r.id CROSS JOIN sessions AS s ON s.dispatch_id = d.id
-  WHERE r.ended_at IS NULL AND +r.slice_id IS NULL AND +r.release_id IS NULL AND +r.workflow_kind IS NOT NULL
+  WHERE r.ended_at IS NULL AND +r.slice_id IS NULL AND +r.release_id IS NULL AND +r.workflow_kind IS NOT NULL AND +r.workflow_kind <> 'thinking'
   UNION ALL
   SELECT id, agent_name, coalesce(nullif(title, ''), agent_name), CASE WHEN parent_session_id IS NULL THEN 'chat' ELSE 'consult' END,
     'running', created_at, NULL FROM sessions

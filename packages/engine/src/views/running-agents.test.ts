@@ -1,5 +1,5 @@
-// The live agent sessions of Lead's work on the `chats` view and `chat.list`: agents of an open Playbook run and open
-// side chats with other agents, over a real engine session and the rows the pipeline writes.
+// The live agent sessions of Lead's work on the `chats` view and `chat.list`: agents of an open A/B test run (never a
+// Playbook's steps, which the `workRail` view carries) and open side chats with other agents, over a real engine session and the rows the pipeline writes.
 import { RPC_CATALOG, type EngineToServer } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
@@ -44,13 +44,14 @@ async function setup() {
   return { engine, addRun, viewed };
 }
 
-test('chat.list carries the agents of open Playbook runs its contract accepts, only on the first page, and never a slice build or legacy run', async () => {
+test('chat.list carries the agents of open A/B test runs its contract accepts, only on the first page, and never a Playbook step, slice build or legacy run', async () => {
   const { engine, addRun } = await setup();
   engine.conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Engine', 1, 1, 1);
     INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('sl1', 'm1', 'Build', 1, 'active', 1, 1);`);
-  addRun(1, 'thinking', 'Researcher', 'Write the parser', 50);
+  addRun(1, 'delivery', 'Researcher', 'Write the parser', 50);
   addRun(2, 'delivery', 'Coder', 'Build', 51, 'sl1');
   addRun(3, null, 'Coder', 'Legacy', 52);
+  addRun(4, 'thinking', 'Architect', 'Playbook step', 53);
 
   const listed = RPC_CATALOG['chat.list'].output.parse(await rpc(engine, 'chat.list', {}));
   expect(listed.running).toEqual([{ sessionId: sessionOf(1), agent: 'Researcher', title: 'Write the parser', kind: 'worker', state: 'running', startedAt: 50, endedAt: null }]);
@@ -69,10 +70,10 @@ test('chat.list carries the agents of open Playbook runs its contract accepts, o
   expect(plan).not.toMatch(/runs_slice|runs_release/);
 });
 
-test('a Playbook agent shows running, then done or failed while its run is open, and goes once the run closes', async () => {
+test('an A/B test agent shows running, then done or failed while its run is open, and goes once the run closes', async () => {
   const { engine, addRun, viewed } = await setup();
-  addRun(1, 'thinking', 'Coder', 'Parse', 50);
-  addRun(2, 'thinking', 'Reviewer', 'Lint', 60);
+  addRun(1, 'delivery', 'Coder', 'Parse', 50);
+  addRun(2, 'delivery', 'Reviewer', 'Lint', 60);
   expect(await viewed()).toEqual([
     expect.objectContaining({ sessionId: sessionOf(2), title: 'Lint', state: 'running' }),
     expect.objectContaining({ sessionId: sessionOf(1), title: 'Parse', state: 'running' }),

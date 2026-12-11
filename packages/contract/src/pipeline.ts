@@ -96,6 +96,16 @@ export interface WorkflowStep {
   readonly output?: StepOutputKind;
 }
 
+/** The steps of `workflow` a run executes: those not disabled. */
+export const enabledSteps = (workflow: Pick<WorkflowDefinition, 'steps'>): WorkflowStep[] => workflow.steps.filter((step) => step.enabled);
+
+/** What a step leaves behind: nothing for an adapter step (`command`, `gate`), else what it names, else a review's verdict or a report. */
+export const stepOutputOf = (step: WorkflowStep): StepOutputKind =>
+  step.adapter !== null ? 'none' : step.output ?? (step.step_type === 'review' ? 'verdict' : 'report');
+
+/** The key of a Playbook run's progress card (a `notice` item) in the chat it was started from. */
+export const playbookCardKey = (runId: string): string => `playbook:${runId}`;
+
 /** A workflow as the owner defines it, keyed by `slug`: what a save carries. */
 export interface WorkflowDefinition {
   readonly slug: string;

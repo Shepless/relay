@@ -1,6 +1,7 @@
 import { RPC_CATALOG } from './rpc/catalog';
 import { integrationsListing } from './rpc/integrations';
-import { count, lifecycleState, milestoneId, name, sliceHold, sliceId, timestamp } from './rpc/common';
+import { STEP_OUTPUT_KINDS } from './pipeline';
+import { count, lifecycleState, milestoneId, name, runId, sessionId, sliceHold, sliceId, timestamp } from './rpc/common';
 import { array, discriminated, literal, nullable, object, oneOf, optional, string, type Infer, type Schema } from './schema';
 
 /**
@@ -79,12 +80,29 @@ const workRailSlice = object({
   hold: nullable(sliceHold), nextRetryAt: nullable(timestamp), currentStep: nullable(name), workflowSlug: name,
   queuedSeq: nullable(count), updatedAt: timestamp,
 });
+/** A record a playbook step kept: a report, a design or a Visual QA screenshot, by its path under the project's records. */
+const playbookArtifact = object({ type: oneOf(['report', 'design', 'screenshot']), title: string(), path: string() });
+/** One enabled step of a playbook run, with the step session of its latest model attempt (null before one starts, and for a `command` step). */
+const workRailPlaybookStep = object({
+  name, type: string(), output: oneOf(STEP_OUTPUT_KINDS), status: oneOf(['pending', 'running', 'waiting', 'succeeded', 'failed', 'stopped']),
+  sessionId: nullable(sessionId), artifacts: array(playbookArtifact), startedAt: nullable(timestamp), endedAt: nullable(timestamp),
+  /** What the owner said as they approved this gate step; absent otherwise. */
+  gateNote: optional(string()),
+});
+/** One Thinking Playbook run on Lead Chat's rail: its objective, its state and its steps, as its chat card draws them. */
+const workRailPlaybook = object({
+  runId, workflowSlug: name, title: string(), objective: string(), state: oneOf(['running', 'awaiting_gate', 'completed', 'failed', 'stopped']),
+  error: nullable(string()), createdAt: timestamp, updatedAt: timestamp, steps: array(workRailPlaybookStep),
+});
 /**
  * The work Lead Chat's rail shows, bounded whatever the roadmap's size: every running slice and every held one not yet
  * finished (`active`, least recently changed first), the first 50 unheld queued slices in queue order (`queued`), and
- * the 4 most recently finished (`recent`, newest first). An unheld planned slice is never on it.
+ * the 4 most recently finished (`recent`, newest first). An unheld planned slice is never on it. `playbooks` lists every
+ * open playbook run (running or awaiting its gate, newest started first) and then the 4 most recently started of the finished.
  */
-const workRail = projectView('workRail', {}, object({ active: array(workRailSlice), queued: array(workRailSlice), recent: array(workRailSlice) }));
+const workRail = projectView('workRail', {}, object({
+  active: array(workRailSlice), queued: array(workRailSlice), recent: array(workRailSlice), playbooks: array(workRailPlaybook),
+}));
 /** Served by the server's preview manager, yet scoped by project: each project's preview runs on its own. */
 const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output);
 /** Served from `global.db` by the server, scoped by project: the workflows in effect for it (global defaults and its overrides). */

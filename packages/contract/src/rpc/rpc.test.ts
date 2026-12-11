@@ -409,11 +409,11 @@ test('the workRail view is a project view of three bounded slice lists, each sli
   expect(viewSub.parse({ type: 'view.sub', subId: 's', view: { name: 'workRail', projectId: 'p' } }).view.name).toBe('workRail');
   const railSlice = { sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M47', milestoneTitle: 'Rail', title: 'S', state: 'queued', hold: null,
     nextRetryAt: null, currentStep: null, workflowSlug: 'feature', queuedSeq: 3, updatedAt: 1 };
-  const patchOf = (slice: object) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [], queued: [slice], recent: [] } } });
+  const patchOf = (slice: object) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [], queued: [slice], recent: [], playbooks: [] } } });
   expect(viewPatch.parse(patchOf(railSlice))).toEqual(patchOf(railSlice));
   expect(viewPatch.safeParse(patchOf(omit(railSlice, 'milestoneTitle')))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.queued[0].milestoneTitle' }] });
-  expect(viewPatch.safeParse({ ...patchOf(railSlice), view: { name: 'workRail', value: { active: [], queued: [] } } }))
-    .toMatchObject({ ok: false, issues: [{ path: '$.view.value.recent' }] });
+  expect(viewPatch.safeParse({ ...patchOf(railSlice), view: { name: 'workRail', value: { active: [], queued: [], recent: [] } } }))
+    .toMatchObject({ ok: false, issues: [{ path: '$.view.value.playbooks' }] });
 });
 
 test('M43: a slice step names its dispatch, the server status carries the governor when it has one, and efficiency_report reaches efficiency.report', () => {

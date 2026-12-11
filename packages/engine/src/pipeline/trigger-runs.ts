@@ -2,12 +2,12 @@
 // steps, the records they kept, what it cost and the head of its final report. Read in at most four statements whatever
 // the limit, and whole from `runs` + `step_dispatches` when the run's card in Lead's chat is gone (or never was: no Lead
 // chat was open). The card, when there is one, adds the records it saw kept and the run's error as it drew it.
-import { TRIGGER_RUNS_MAX, type CostSource, type RunId, type SessionId, type TriggerId, type TriggerRunStatus, type Workflow } from '@relay-v3/contract';
+import { enabledSteps, playbookCardKey, TRIGGER_RUNS_MAX, type CostSource, type RunId, type SessionId, type TriggerId, type TriggerRunStatus, type Workflow } from '@relay-v3/contract';
 import { costSourceOf, type SqlConnection } from '@relay-v3/storage';
 import { open } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { cardKey, enabledSteps, type Artifact, type PlaybookCard } from './playbook-runner';
+import { type Artifact, type PlaybookCard } from './playbook-runner';
 
 type StepStatus = 'pending' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopped';
 
@@ -107,7 +107,7 @@ function costOf(dispatches: readonly DispatchRow[]): { costUsd: number; costSour
 function cardsOf(conn: SqlConnection, runs: readonly RunRow[]): Map<string, PlaybookCard> {
   const chats = [...new Set(runs.flatMap((run) => (run.leadSessionId === null ? [] : [run.leadSessionId])))];
   if (chats.length === 0) return new Map();
-  const keys = runs.map((run) => cardKey(run.runId));
+  const keys = runs.map((run) => playbookCardKey(run.runId));
   const rows = conn.prepare(CARDS).all(JSON.stringify(chats), JSON.stringify(keys)) as { itemKey: string; payloadJson: string | null }[];
   return new Map(rows.flatMap(({ itemKey, payloadJson }) => {
     if (!payloadJson) return [];
@@ -192,7 +192,7 @@ export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId,
   const cards = cardsOf(conn, runs);
   return Promise.all(runs.map(async (run) => {
     const own = byRun.get(run.runId) ?? [];
-    const card = cards.get(cardKey(run.runId));
+    const card = cards.get(playbookCardKey(run.runId));
     const steps = stepsOf(run, own, card);
     const state = runStatusOf(run.state, run.endedAt) ?? 'failed';
     const reportPath = steps.flatMap((step) => step.artifacts).findLast((each) => each.type === 'report')?.path ?? null;
