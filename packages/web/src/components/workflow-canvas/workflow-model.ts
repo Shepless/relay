@@ -10,7 +10,7 @@ type FailurePolicy = WorkflowDefinition['onFailure'];
 
 // ── Layout ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-type NodeKind = 'trigger' | 'step' | 'model' | 'pick' | 'agent' | 'escalation' | 'add';
+type NodeKind = 'trigger' | 'step' | 'model' | 'pick' | 'escalation' | 'add';
 type EdgeKind = 'spine' | 'stub' | 'sub' | 'fails' | 'changes-needed' | 're-test' | 'still-failing';
 
 interface LayoutNode {
@@ -57,21 +57,22 @@ const ADD = 28;
 
 const isModelStep = (step: WorkflowStep): boolean => step.step_type === 'agent' || step.step_type === 'review' || step.step_type === 'repair';
 const stepId = (step: WorkflowStep): string => `step:${step.step_name}`;
-const columnWidth = (step: WorkflowStep): number =>
-  isModelStep(step) ? Math.max(CARD.width, (Math.max(1, step.models.length) + 1) * CIRCLE_PITCH) : ADAPTER.column;
+/** The width the model circles of a step span: one circle per model, or the one "pick" circle when it has none. */
+const circlesSpan = (step: WorkflowStep): number => (Math.max(1, step.models.length) - 1) * CIRCLE_PITCH + CIRCLE;
+const columnWidth = (step: WorkflowStep): number => (isModelStep(step) ? Math.max(CARD.width, circlesSpan(step)) : ADAPTER.column);
 
-/** A step's card, and for a model step its circles: each model (or one "pick" when it has none), then its agent. */
+/** A step's card, and for a model step its circles: each model (or one "pick" when it has none), centred under the card. */
 function stepNodes(step: WorkflowStep, x: number, top: number, dashed: boolean): { nodes: LayoutNode[]; edges: LayoutEdge[] } {
   const id = stepId(step);
   const size = isModelStep(step) ? CARD : { width: ADAPTER.size, height: ADAPTER.size };
-  const card: LayoutNode = { id, kind: 'step', x, y: top, width: size.width, height: size.height, step: step.step_name, dashed, label: stepTitle(step.step_name) };
+  const column = columnWidth(step);
+  const card: LayoutNode = { id, kind: 'step', x: isModelStep(step) ? x + (column - size.width) / 2 : x, y: top, width: size.width, height: size.height, step: step.step_name, dashed, label: stepTitle(step.step_name) };
   if (!isModelStep(step)) return { nodes: [card], edges: [] };
   const circleY = top + size.height / 2 + CIRCLE_DROP - CIRCLE / 2;
   const circle = (kind: NodeKind, index: number, slot?: number): LayoutNode => ({
-    id: `${kind}:${step.step_name}${slot === undefined ? '' : `:${slot}`}`, kind, x: x + index * CIRCLE_PITCH, y: circleY, width: CIRCLE, height: CIRCLE, step: step.step_name, ...(slot === undefined ? {} : { slot }),
+    id: `${kind}:${step.step_name}${slot === undefined ? '' : `:${slot}`}`, kind, x: x + (column - circlesSpan(step)) / 2 + index * CIRCLE_PITCH, y: circleY, width: CIRCLE, height: CIRCLE, step: step.step_name, ...(slot === undefined ? {} : { slot }),
   });
   const circles = step.models.length === 0 ? [circle('pick', 0)] : step.models.map((_, slot) => circle('model', slot, slot));
-  circles.push(circle('agent', circles.length));
   const edges = circles.map((node): LayoutEdge => ({
     id: `sub:${node.id}`, kind: 'sub', source: id, target: node.id, ...(node.slot === undefined ? {} : { cut: { type: 'remove-slot', step: step.step_name, slot: node.slot } }),
   }));

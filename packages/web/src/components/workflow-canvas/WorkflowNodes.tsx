@@ -92,8 +92,7 @@ const HANDLES = {
   trigger: [OUT, LOOP_OUT, LOOP_IN],
   agentStep: [
     ...STEP_HANDLES,
-    { id: 'model', type: 'source', position: Position.Bottom, at: 0.28, look: 'diamond' },
-    { id: 'agent', type: 'source', position: Position.Bottom, at: 0.74, look: 'diamond' },
+    { id: 'model', type: 'source', position: Position.Bottom, at: 0.5, look: 'diamond' },
   ],
   adapterStep: STEP_HANDLES,
   subNode: [TOP_IN],
@@ -260,7 +259,7 @@ const stepOf = (data: CanvasNodeData): WorkflowStep => {
   return data.step;
 };
 
-/** An AI step (agent, review, repair): a card with its Model and Agent diamonds below. */
+/** An AI step (agent, review, repair): a card with its Model diamond below. */
 export function AgentStepNode({ data, selected }: CanvasNodeProps) {
   const step = stepOf(data);
   const title = data.label ?? step.step_name;
@@ -280,8 +279,7 @@ export function AgentStepNode({ data, selected }: CanvasNodeProps) {
       </SelectBox>
       {data.optional && <StepSwitch step={step} title={title} />}
       <DeleteButton entity={data.entity} label={`Delete ${title}`} hint="Delete step" />
-      <span aria-hidden="true" className="pointer-events-none absolute top-full left-[28%] mt-2 -translate-x-1/2 text-[10px] text-muted-foreground">Model<i className="text-warning">*</i></span>
-      <span aria-hidden="true" className="pointer-events-none absolute top-full left-[74%] mt-2 -translate-x-1/2 text-[10px] text-muted-foreground">Agent</span>
+      <span aria-hidden="true" className="pointer-events-none absolute top-full left-1/2 mt-2 -translate-x-1/2 text-[10px] text-muted-foreground">Model<i className="text-warning">*</i></span>
       <NodeHandles type="agentStep" />
     </div>
   );
@@ -328,7 +326,7 @@ function ModelCircle({ data, selected, step }: { readonly data: CanvasNodeData; 
   );
 }
 
-/** The sub-nodes hanging under an AI step: a model slot, the amber "Pick model" when it has none, or its agent role. */
+/** The sub-nodes hanging under an AI step: a model slot, the amber "Pick model" when it has none, */
 export function SubNodeCircle({ data, selected }: CanvasNodeProps) {
   const step = stepOf(data);
   return (
@@ -340,14 +338,6 @@ export function SubNodeCircle({ data, selected }: CanvasNodeProps) {
             <Plus className="size-5" />
           </SelectBox>
           <Under title="Pick model" caption={step.enabled ? 'required' : 'step disabled'} />
-        </>
-      )}
-      {data.entity.kind === 'agent' && (
-        <>
-          <SelectBox data={data} selected={selected} label={`Agent: ${step.role ?? 'none'}`} className={CIRCLE}>
-            <UserRound className="size-5 text-muted-foreground" />
-          </SelectBox>
-          <Under title={step.role ?? 'No role'} caption="agent" mono />
         </>
       )}
       <NodeHandles type="subNode" />

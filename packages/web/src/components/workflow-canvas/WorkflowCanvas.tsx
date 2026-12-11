@@ -50,7 +50,7 @@ const EDGE_TYPES: EdgeTypes = { spine: SpineEdge, sub: SubNodeDashedEdge, repair
 const AI_STEPS: ReadonlySet<WorkflowStep['step_type']> = new Set(['agent', 'review', 'repair']);
 
 const NODE_TYPE: Readonly<Record<Exclude<LayoutNode['kind'], 'step'>, CanvasNodeType>> = {
-  trigger: 'trigger', model: 'subNode', pick: 'subNode', agent: 'subNode', escalation: 'escalation', add: 'anchor',
+  trigger: 'trigger', model: 'subNode', pick: 'subNode', escalation: 'escalation', add: 'anchor',
 };
 const nodeType = (node: LayoutNode, step: WorkflowStep | undefined): CanvasNodeType =>
   node.kind !== 'step' ? NODE_TYPE[node.kind] : step !== undefined && AI_STEPS.has(step.step_type) ? 'agentStep' : 'adapterStep';
@@ -129,7 +129,7 @@ function toFlowEdge(edge: LayoutEdge, workflow: WorkflowDefinition, index: StepI
   };
   return {
     id: edge.id, type: EDGE_TYPE(edge.kind), source: edge.source, target: edge.target, deletable: false, selectable: false, data,
-    sourceHandle: edge.kind === 'sub' && target?.kind === 'agent' ? 'agent' : source, targetHandle: into,
+    sourceHandle: source, targetHandle: into,
   };
 }
 

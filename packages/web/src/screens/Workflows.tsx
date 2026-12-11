@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Di
 import { useProviders } from '../components/lead-chat-state';
 import { WorkflowCanvas } from '../components/workflow-canvas/WorkflowCanvas';
 import { ConfirmWorkflowDialog, NewWorkflowDialog, ReplaceModelDialog } from '../components/workflow-canvas/WorkflowDialogs';
-import { agentRoles, WorkflowDrawer } from '../components/workflow-canvas/WorkflowDrawer';
+import { WorkflowDrawer } from '../components/workflow-canvas/WorkflowDrawer';
 import type { CanvasEntity } from '../components/workflow-canvas/WorkflowNodes';
 import { KindBadge, WorkflowPalette } from '../components/workflow-canvas/WorkflowPalette';
 import {
@@ -45,8 +45,6 @@ const WORKFLOWS = { name: 'workflows' } as const;
 const SCOPE_OPTIONS = [{ value: 'global', label: 'Global' }, { value: 'project', label: 'This Project' }] as const;
 const draftKey = (scope: Scope, slug: string): string => `${scope}:${slug}`;
 const TAGS: Readonly<Record<Origin, string | null>> = { global: null, inherited: 'Global', override: 'Override', project: 'Project only' };
-const AGENTS = { name: 'agents' } as const;
-const NO_AGENTS: readonly never[] = [];
 
 /** Only the fields a save carries: what a draft and its saved row are compared on. */
 const definitionOf = ({ slug, title, kind, usesWorktree, onFailure, steps }: WorkflowDefinition): WorkflowDefinition =>
@@ -88,7 +86,6 @@ function selectionOf(label: Label, entity: CanvasEntity): Selection | null {
   if (step === undefined) return null;
   if (entity.kind === 'step' || entity.kind === 'pick') return stepSelection(label, step);
   if (entity.kind === 'model' && entity.slot !== undefined) return { id: entity.id, entity: { kind: 'model', step, slot: entity.slot } };
-  if (entity.kind === 'agent') return { id: entity.id, entity: { kind: 'agent', step } };
   return null;
 }
 
@@ -174,21 +171,16 @@ const POLICIES: readonly { readonly value: Policy; readonly label: string; reado
 ];
 
 type Entry = ReturnType<typeof useDrafts>['entries'][number];
-type Roles = ComponentProps<typeof WorkflowDrawer>['roles'];
 
 export function Workflows({ projectId }: { readonly projectId: string | null }) {
   const [scope, setScope] = useState<Scope>('global');
   const draftState = useState<Drafts>({});
-  // Read once for the screen, so switching scope keeps the agents and subscriptions views.
-  const agents = useLastReady(useView(AGENTS))?.agents ?? NO_AGENTS;
-  const roles = useMemo(() => agentRoles(agents), [agents]);
   const providers = useProviders(useTransport());
   // Keyed by scope: the other scope's view, chosen workflow and editor never show through while its rows load.
-  return <ScopedWorkflows key={scope} scope={scope} projectId={projectId} onScope={setScope} draftState={draftState} roles={roles} providers={providers} />;
+  return <ScopedWorkflows key={scope} scope={scope} projectId={projectId} onScope={setScope} draftState={draftState} providers={providers} />;
 }
 
 interface ScopedWorkflowsProps {
-  readonly roles: Roles;
   readonly providers: ReturnType<typeof useProviders>;
   readonly scope: Scope;
   readonly projectId: string | null;
@@ -196,7 +188,7 @@ interface ScopedWorkflowsProps {
   readonly draftState: DraftState;
 }
 
-function ScopedWorkflows({ scope, projectId, onScope, draftState, roles, providers }: ScopedWorkflowsProps) {
+function ScopedWorkflows({ scope, projectId, onScope, draftState, providers }: ScopedWorkflowsProps) {
   const target = scope === 'project' && projectId !== null ? projectId : undefined;
   const view = useView(useMemo(() => (target === undefined ? WORKFLOWS : { name: 'projectWorkflows', projectId: target } as const), [target]));
   const rows = useLastReady(view)?.workflows ?? null;
@@ -218,7 +210,7 @@ function ScopedWorkflows({ scope, projectId, onScope, draftState, roles, provide
   // Keyed by workflow: switching one drops the other's selection, Undo, open dialog and panel with it.
   return (
     <WorkflowEditor
-      key={current.workflow.slug} {...drafts} {...calls} current={current} saved={replaceable} roles={roles} providers={providers} onSwitch={setSlug}
+      key={current.workflow.slug} {...drafts} {...calls} current={current} saved={replaceable} providers={providers} onSwitch={setSlug}
       scope={scope} projectId={target} canScope={projectId !== null} onScope={onScope}
     />
   );
@@ -237,7 +229,6 @@ interface WorkflowEditorProps extends Calls {
   /** A project is chosen, so This Project is on offer. */
   readonly canScope: boolean;
   readonly onScope: (scope: Scope) => void;
-  readonly roles: Roles;
   /** Read once for the screen, so switching workflows or scope keeps the subscriptions view. */
   readonly providers: ReturnType<typeof useProviders>;
   readonly put: (workflow: WorkflowDefinition) => void;
@@ -248,7 +239,7 @@ interface WorkflowEditorProps extends Calls {
 
 /** One workflow being edited: its panel, header, notices, canvas, drawer and dialogs. */
 function WorkflowEditor(props: WorkflowEditorProps) {
-  const { entries, current, saved, scope, projectId, canScope, onScope, roles, providers: { providers, onOpenChange: askProviders }, put, drop, replaceInDrafts, onSwitch, socket, busy, error, run } = props;
+  const { entries, current, saved, scope, projectId, canScope, onScope, providers: { providers, onOpenChange: askProviders }, put, drop, replaceInDrafts, onSwitch, socket, busy, error, run } = props;
   const [selection, setSelection] = useState<Selection | null>(null);
   /** The last removal, numbered so a newer one restarts its toast's wait. */
   const [undo, setUndo] = useState<{ readonly workflow: WorkflowDefinition; readonly text: string; readonly seq: number } | null>(null);
@@ -316,7 +307,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
         </div>
       </div>
       <WorkflowDrawer
-        workflow={workflow} entity={selection === null ? null : selection.entity} providers={providers} roles={roles}
+        workflow={workflow} entity={selection === null ? null : selection.entity} providers={providers}
         onChange={put} onRemove={remove} onClose={() => setSelection(null)}
       />
       <ReplaceModelDialog

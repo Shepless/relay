@@ -1,5 +1,5 @@
 import {
-  DEFAULT_WORKFLOW_TEMPLATES, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, type StepOutputKind, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep,
+  STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, type StepOutputKind, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep,
 } from '@relay-v3/contract';
 import { ChevronDown, ScrollText, Trash2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
@@ -16,20 +16,17 @@ import { STEP_OUTPUT } from './step-output';
 import { reorderStepModels } from './workflow-model';
 import { SlotModelPicker, slotLabels, SlotTuning, SortableModelList } from './SortableModelList';
 
-/** The one canvas item the drawer edits: the Trigger, a step card, one of its model circles, or its agent circle. */
+/** The one canvas item the drawer edits: the Trigger, a step card, or one of its model circles. */
 type WorkflowEntity =
   | { readonly kind: 'trigger' }
   | { readonly kind: 'step'; readonly step: string; readonly label: string }
-  | { readonly kind: 'model'; readonly step: string; readonly slot: number }
-  | { readonly kind: 'agent'; readonly step: string };
+  | { readonly kind: 'model'; readonly step: string; readonly slot: number };
 
 interface WorkflowDrawerProps {
   readonly workflow: WorkflowDefinition;
   /** What was clicked on the canvas; null keeps the drawer closed. */
   readonly entity: WorkflowEntity | null;
   readonly providers: readonly Provider[];
-  /** The agent roles a model step can run as: `agentRoles` of `global.agents.list`. */
-  readonly roles: readonly { readonly id: string; readonly label: string }[];
   /** Every edit is the whole draft: the screen keeps dirty tracking and Undo. */
   readonly onChange: (workflow: WorkflowDefinition) => void;
   /** Remove the step or the model slot shown, through the canvas trash's own removal and Undo. */
@@ -42,21 +39,6 @@ const TRIGGER: Readonly<Record<WorkflowDefinition['kind'], { readonly title: str
   thinking: { title: 'Task requested', summary: 'Runs each time an agent or the owner asks for this task.' },
   release: { title: 'Release prepared', summary: 'Runs when a milestone’s last slice is merged and its release is prepared.' },
 };
-
-type Role = WorkflowDrawerProps['roles'][number];
-
-/** A role id as it reads before an agent names it: `ui-designer` → `Ui designer`. */
-const roleLabel = (id: string): string => (id.charAt(0).toUpperCase() + id.slice(1)).replaceAll('-', ' ');
-
-/** The roles the built-in workflows' model steps run as, read once from their templates. */
-const BUILT_IN_ROLES: readonly string[] = [...new Set(Object.values(DEFAULT_WORKFLOW_TEMPLATES).flatMap((template) => template.steps.flatMap((step) => (step.role === null ? [] : [step.role]))))];
-
-/** The roles a step can run as: the built-in ones, then each agent's (an agent's name labels its role), never empty. */
-export function agentRoles(agents: readonly { readonly role: string; readonly name: string }[]): readonly Role[] {
-  const roles = new Map(BUILT_IN_ROLES.map((id) => [id, { id, label: roleLabel(id) }]));
-  for (const agent of agents) roles.set(agent.role, { id: agent.role, label: agent.name });
-  return [...roles.values()];
-}
 
 const MINUTE = 60_000;
 const editStep = (workflow: WorkflowDefinition, name: string, edit: (step: WorkflowStep) => WorkflowStep): WorkflowDefinition =>
@@ -76,7 +58,6 @@ function titleOf(workflow: WorkflowDefinition, entity: WorkflowEntity, providers
   switch (entity.kind) {
     case 'trigger': return TRIGGER[workflow.kind].title;
     case 'step': return entity.label;
-    case 'agent': return 'Agent';
     case 'model': {
       const slot = workflow.steps.find((step) => step.step_name === entity.step)?.models[entity.slot];
       return slot === undefined ? `Model ${entity.slot + 1}` : `Model ${entity.slot + 1}: ${slotLabels(providers, slot).model}`;
@@ -86,9 +67,9 @@ function titleOf(workflow: WorkflowDefinition, entity: WorkflowEntity, providers
 
 /**
  * The one slide-over for every canvas edit, scoped to the item clicked: a step's output, brief, models, limits, Enabled and Remove;
- * a model slot's picker, Effort, Speed and Remove; an agent's role; or the Trigger's summary. Nothing else shows.
+ * a model slot's picker, Effort, Speed and Remove; or the Trigger's summary. Nothing else shows.
  */
-export function WorkflowDrawer({ workflow, entity, providers, roles, onChange, onRemove, onClose }: WorkflowDrawerProps) {
+export function WorkflowDrawer({ workflow, entity, providers, onChange, onRemove, onClose }: WorkflowDrawerProps) {
   const step = entity === null || entity.kind === 'trigger' ? undefined : workflow.steps.find((each) => each.step_name === entity.step);
   const open = entity !== null && (entity.kind === 'trigger' || (step !== undefined && (entity.kind !== 'model' || step.models[entity.slot] !== undefined)));
   return (
@@ -103,7 +84,7 @@ export function WorkflowDrawer({ workflow, entity, providers, roles, onChange, o
             {entity.kind === 'trigger' ? (
               <p className="text-sm text-muted-foreground">{TRIGGER[workflow.kind].summary}</p>
             ) : (
-              step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} roles={roles} onChange={onChange} onRemove={onRemove} />
+              step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} onChange={onChange} onRemove={onRemove} />
             )}
           </div>
         </SheetContent>
@@ -117,13 +98,12 @@ type StepEntity = Exclude<WorkflowEntity, { readonly kind: 'trigger' }>;
 /** One key per canvas item, so switching items remounts the body and none of its state carries over. */
 const keyOf = (entity: StepEntity): string => (entity.kind === 'model' ? `model:${entity.step}:${entity.slot}` : `${entity.kind}:${entity.step}`);
 
-/** The body for a step, model slot or agent entity: only that entity's controls. */
-function EntityBody({ workflow, entity, step, providers, roles, onChange, onRemove }: Omit<WorkflowDrawerProps, 'entity' | 'onClose'> & { readonly entity: StepEntity; readonly step: WorkflowStep }) {
+/** The body for a step or model slot entity: only that entity's controls. */
+function EntityBody({ workflow, entity, step, providers, onChange, onRemove }: Omit<WorkflowDrawerProps, 'entity' | 'onClose'> & { readonly entity: StepEntity; readonly step: WorkflowStep }) {
   const edit = (change: Partial<WorkflowStep>) => onChange(editStep(workflow, step.step_name, merge(change)));
   switch (entity.kind) {
     case 'step': return <StepBody workflow={workflow} step={step} providers={providers} onChange={onChange} onRemove={() => onRemove(entity)} />;
     case 'model': return <ModelBody step={step} slot={entity.slot} providers={providers} onChange={(models) => edit({ models })} onRemove={() => onRemove(entity)} />;
-    case 'agent': return <AgentBody step={step} roles={roles} onRole={(role) => edit({ role })} />;
   }
 }
 
@@ -245,14 +225,14 @@ function BriefField({ brief, onChange }: { readonly brief: string | undefined; r
       <CollapsibleContent className="flex flex-col gap-1.5">
         <Textarea
           id={id} aria-label="Step brief" aria-describedby={hintId} aria-invalid={over} rows={6} value={text}
-          placeholder="Optional. What this step should focus on, added to its agent's instructions for this step only."
+          placeholder="Optional. What this step should focus on, for this step only."
           className="max-h-64 text-xs md:text-xs" onChange={(event) => change(event.currentTarget.value)}
         />
         <div id={hintId} className="flex justify-between gap-2 text-[11px] text-muted-foreground">
-          <span>Adds to the agent's instructions for this step only.</span>
+          <span>Applies to this step only.</span>
           <span className={cn('shrink-0 tabular-nums', over && 'text-destructive')}>{count(text.length)} / {count(STEP_BRIEF_MAX_CHARS)}</span>
         </div>
-        {over && <p role="alert" className="text-xs text-destructive">Keep the brief under {count(STEP_BRIEF_MAX_CHARS)} characters; move standing guidance into the agent's instructions.</p>}
+        {over && <p role="alert" className="text-xs text-destructive">Keep the brief under {count(STEP_BRIEF_MAX_CHARS)} characters.</p>}
       </CollapsibleContent>
     </Collapsible>
   );
@@ -278,32 +258,6 @@ function ModelBody({ step, slot, providers, onChange, onRemove }: ModelBodyProps
       </div>
       <SlotTuning slot={current} providers={providers} onChange={replace} />
       <RemoveButton label="Remove model" onClick={onRemove} />
-    </>
-  );
-}
-
-/** An agent circle: the role its step runs as, and how it is tried. */
-function AgentBody({ step, roles, onRole }: { readonly step: WorkflowStep; readonly roles: WorkflowDrawerProps['roles']; readonly onRole: (role: string) => void }) {
-  const id = useId();
-  const known = roles.find((each) => each.id === step.role);
-  // a step's own role is always offered, even one no agent or built-in workflow names
-  const options = known !== undefined || step.role === null ? roles : [...roles, { id: step.role, label: roleLabel(step.role) }];
-  const role = known?.label ?? step.role ?? 'no role';
-  const count = step.models.length;
-  return (
-    <>
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor={id} className="text-xs text-muted-foreground">Role</label>
-        <Select value={step.role ?? undefined} onValueChange={onRole}>
-          <SelectTrigger id={id} className="w-full"><SelectValue placeholder="Choose a role" /></SelectTrigger>
-          <SelectContent>
-            {options.map((each) => <SelectItem key={each.id} value={each.id}>{each.label}</SelectItem>)}
-          </SelectContent>
-        </Select>
-      </div>
-      <p className="text-sm text-muted-foreground">
-        {count === 0 ? `Runs as ${role} once a model is picked.` : `Runs as ${role}, trying its ${count === 1 ? 'model' : `${count} models in order`}.`}
-      </p>
     </>
   );
 }

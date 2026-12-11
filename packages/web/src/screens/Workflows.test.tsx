@@ -63,7 +63,6 @@ function renderWorkflows(workflows: readonly object[], projectId: string | null 
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name, value } })));
   };
   show('subscriptions', { subscriptions: [CLAUDE] });
-  show('agents', { agents: [{ name: 'Coder', role: 'coder', custom: false }] });
   show('workflows', { workflows: workflows.map(row) });
   const calls = (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input);
   const answer = async (name: string, output: object) => {
@@ -117,13 +116,13 @@ test('loads the host workflows into the left panel, opens one drawer per entity 
   expect(panel().classList.contains('invisible')).toBe(false);
   act(() => void panel().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 
-  // Entity-scoped drawers: a step shows its limits, a model circle only that slot, an agent only its role.
+  // Entity-scoped drawers: a step shows its limits, a model circle only that slot.
   click(byLabel('Step Build'));
   expect(dialogShows('Limits', 'Remove step')).toEqual([true, true]);
   click(byLabel('Model 1: Opus'));
   expect(dialogShows('Limits', 'Remove model')).toEqual([false, true]);
-  click(byLabel('Agent: coder'));
-  expect(dialogShows('Role', 'Remove')).toEqual([true, false]);
+  expect(document.querySelector('[aria-label^="Agent:"]')).toBeNull(); // model steps hang only their model circles
+  expect(screen.views('agents')).toEqual([]); // the screen never reads the agents view
   act(() => void dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 
   // Switching to a Thinking workflow: the palette shows only what Thinking may hold.

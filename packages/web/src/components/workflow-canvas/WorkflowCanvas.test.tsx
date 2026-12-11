@@ -78,10 +78,10 @@ test('each kind draws its custom nodes and edges, never connectable, with the + 
   expect(count('.react-flow__node-trigger')).toBe(1);
   expect(count('.react-flow__node-agentStep')).toBe(4); // build, review, knowledge on the spine; repair below it
   expect(count('.react-flow__node-adapterStep')).toBe(3); // test, human gate, merge
-  expect(count('.react-flow__node-subNode')).toBe(2 + 1 + 3 * 2); // build's 2 models + agent; one pick + agent for each other AI step
+  expect(count('.react-flow__node-subNode')).toBe(2 + 3); // build's 2 models; one pick for each other AI step
   expect(count('.react-flow__node-escalation')).toBe(1);
   expect(count('.react-flow__edge-spine')).toBe(6);
-  expect(count('.react-flow__edge-sub')).toBe(9);
+  expect(count('.react-flow__edge-sub')).toBe(5);
   expect(all('.react-flow__edge-repair').length).toBe(4);
   expect(document.body.textContent).toContain('changes needed');
   expect(count('.react-flow__handle.connectable, .react-flow__handle.connectionindicator')).toBe(0);
@@ -124,7 +124,7 @@ test('each kind draws its custom nodes and edges, never connectable, with the + 
   }
 });
 
-test('steps and model circles carry a trash, the Trigger, Agent and Pick circles never; a click names its entity and opens nothing on the canvas', () => {
+test('steps and model circles carry a trash, the Trigger and Pick circles never; a click names its entity and opens nothing on the canvas', () => {
   const { calls } = renderCanvas(FEATURE);
   const trash = all('button[aria-label^="Delete "], button[aria-label^="Remove "]').map((each) => each.getAttribute('aria-label'));
   expect(trash).toEqual([
@@ -134,7 +134,7 @@ test('steps and model circles carry a trash, the Trigger, Agent and Pick circles
   act(() => button('Remove Claude Opus 5.5 from build').click());
   expect(calls.remove).toHaveBeenCalledWith({ id: 'model:build:1', kind: 'model', step: 'build', slot: 1 });
 
-  for (const label of ['Trigger: Slice ready', 'Step Build', 'Model 1: Opus', 'Agent: coder', 'Pick a model for review']) {
+  for (const label of ['Trigger: Slice ready', 'Step Build', 'Model 1: Opus', 'Pick a model for review']) {
     act(() => button(label).click());
   }
   // The escalation pill is only a label: no button, out of the Tab order, and a click on it selects (or closes) nothing.
@@ -146,7 +146,6 @@ test('steps and model circles carry a trash, the Trigger, Agent and Pick circles
     { id: 'trigger', kind: 'trigger' },
     { id: 'step:build', kind: 'step', step: 'build' },
     { id: 'model:build:0', kind: 'model', step: 'build', slot: 0 },
-    { id: 'agent:build', kind: 'agent', step: 'build' },
     { id: 'pick:review', kind: 'pick', step: 'review' },
     { id: 'pick:build', kind: 'pick', step: 'build' },
   ]);

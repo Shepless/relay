@@ -8,7 +8,7 @@ import { TooltipProvider } from '../../ui/tooltip';
 import { STANDARD_EFFORTS, type Provider } from '../ModelPicker';
 import { WorkflowCanvas } from './WorkflowCanvas';
 import { ConfirmWorkflowDialog, NewWorkflowDialog, ReplaceModelDialog } from './WorkflowDialogs';
-import { agentRoles, WorkflowDrawer } from './WorkflowDrawer';
+import { WorkflowDrawer } from './WorkflowDrawer';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the Switch measures its thumb
@@ -18,8 +18,6 @@ const PROVIDERS: readonly Provider[] = [
   { runner: 'claude', label: 'Claude Max', providerKey: 'claude', models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }], reading: false, usedPercent: null, efforts: STANDARD_EFFORTS, fast: true },
   { runner: 'codex', label: 'ChatGPT Pro', providerKey: 'codex', models: [{ id: 'gpt-5', label: 'GPT-5' }], reading: false, usedPercent: null, efforts: CODEX_EFFORTS },
 ];
-/** What an unseeded host's empty `global.agents.list` gives the drawer. */
-const ROLES = agentRoles([]);
 
 const step = (step_name: string, models: WorkflowStep['models']): WorkflowStep =>
   ({ step_name, step_type: 'agent', role: 'coder', adapter: null, enabled: true, models, max_retries: 1, timeout_ms: 1_800_000, idle_timeout_ms: 600_000 });
@@ -50,7 +48,7 @@ function renderDrawer(entity: Entity, providers: readonly Provider[] = PROVIDERS
   function Host() {
     const [draft, setDraft] = useState(start);
     const change = (next: WorkflowDefinition) => (drafts.push(next), setDraft(next));
-    return <WorkflowDrawer workflow={draft} entity={entity} providers={providers} roles={ROLES} onChange={change} onRemove={onRemove} onClose={() => undefined} />;
+    return <WorkflowDrawer workflow={draft} entity={entity} providers={providers} onChange={change} onRemove={onRemove} onClose={() => undefined} />;
   }
   mount(<Host />);
   return { drafts, onRemove, models: () => drafts.at(-1)?.steps[0]?.models };
@@ -146,7 +144,7 @@ test('Output saves what a model step leaves; a review is locked to its verdict, 
   expect([labels(), fold('Step brief'), fold('Limits') !== undefined]).toEqual([['Enabled'], undefined, true]);
 });
 
-test('a model slot shows only its picker, Effort and Speed groups and Remove: no step limits, models list or agent', () => {
+test('a model slot shows only its picker, Effort and Speed groups and Remove: no step limits or models list', () => {
   renderDrawer({ kind: 'model', step: 'build', slot: 1 });
   expect(sheet()?.querySelector('h2')?.textContent).toBe('Model 2: Sonnet');
   expect(byLabel('Providers')).not.toBeNull();
@@ -156,19 +154,6 @@ test('a model slot shows only its picker, Effort and Speed groups and Remove: no
   expect(labels()).toEqual([]);
   expect(byLabel('Models')).toBeNull();
   expect(buttonNamed('Remove step')).toBeUndefined();
-});
-
-test('an agent shows only its role and summary, choosing from the built-in roles when no agent is listed', () => {
-  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
-  renderDrawer({ kind: 'agent', step: 'build' });
-  expect(labels()).toEqual(['Role']);
-  expect(sheet()?.querySelector('[role="combobox"]')?.textContent).toContain('Coder');
-  expect(sheet()?.textContent).toContain('Runs as Coder, trying its 3 models in order.');
-  expect(groups()).toEqual([]);
-  expect(sheet()?.querySelectorAll('button')).toHaveLength(2); // the role Select and Close
-  expect(openSelect('Role').map((option) => option.textContent)).toEqual(['Coder', 'Reviewer', 'Knowledge', 'Researcher', 'Architect', 'Ui designer', 'Writer']);
-  const listed = agentRoles([{ role: 'reviewer', name: 'Rita' }, { role: 'scribe', name: 'Scribe' }]); // an agent's name labels its role
-  expect([listed[1], listed.at(-1)]).toEqual([{ id: 'reviewer', label: 'Rita' }, { id: 'scribe', label: 'Scribe' }]);
 });
 
 test('the trigger shows only its summary', () => {
@@ -356,7 +341,7 @@ test('Modal fills the viewport by default and is a compact centred card as a dia
   expect(modalSize()).toBe('dialog');
 });
 
-test('canvas accents use the theme highlight: Trigger bolt and escalation icon are primary, Agent stays neutral, only Pick model warns', () => {
+test('canvas accents use the theme highlight: Trigger bolt and escalation icon are primary, only Pick model warns', () => {
   // Lives here because this slice may not touch WorkflowCanvas.test.tsx; React Flow only needs these to exist in jsdom.
   globalThis.DOMMatrixReadOnly ??= class { m22 = 1; } as unknown as typeof DOMMatrixReadOnly;
   mount(<WorkflowCanvas workflow={DEFAULT_WORKFLOW_TEMPLATES.feature} selectedId={null} onSelect={vi.fn()} onRemove={vi.fn()} onToggleStep={vi.fn()} onInsert={vi.fn()} providers={PROVIDERS} />);
@@ -364,6 +349,6 @@ test('canvas accents use the theme highlight: Trigger bolt and escalation icon a
   const bolt = iconClass('.react-flow__node-trigger svg.lucide-zap');
   const escalation = iconClass('.react-flow__node-escalation svg.lucide-user-round');
   expect([bolt.includes('text-primary'), bolt.includes('fill-primary'), escalation.includes('text-primary')]).toEqual([true, true, true]);
-  for (const accent of [bolt, escalation, iconClass('[aria-label^="Agent:"] svg')]) expect(accent).not.toContain('warning');
+  for (const accent of [bolt, escalation]) expect(accent).not.toContain('warning');
   expect(iconClass('[aria-label="Pick a model for review"]')).toContain('text-warning');
 });
