@@ -2,10 +2,10 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
-import { STEP_STATUS_TONE, type StatusTone } from '../ui/status-dot';
 import { Textarea } from '../ui/textarea';
 import { messageOf } from '../transport/error';
 import type { StepTrack } from './relay/Panel';
+import { STEP_STATUS_TONE, type StatusTone } from './relay/Status';
 
 /**
  * Release presentation shared by the Releases screen and Lead Chat's release card: the status words, the step bar, the
@@ -115,7 +115,7 @@ export function NoteForm({ confirm, prompt, optional = false, busy, touch = fals
     <div className="flex w-full flex-col gap-1.5">
       <Textarea aria-label={prompt} placeholder={prompt} rows={2} value={note} onChange={(event) => setNote(event.target.value)} />
       <div className="flex gap-1.5">
-        <Button size={size} className="cursor-pointer" disabled={busy || (!optional && trimmed === '')} onClick={() => onSend(trimmed)}>{confirm}</Button>
+        <Button size={size} variant="primary" className="cursor-pointer" disabled={busy || (!optional && trimmed === '')} onClick={() => onSend(trimmed)}>{confirm}</Button>
         <Button size={size} variant="ghost" className="cursor-pointer" onClick={onCancel}>Cancel</Button>
       </div>
     </div>

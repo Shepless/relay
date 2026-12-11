@@ -12,7 +12,7 @@ export function Toast({ tone = 'neutral', action, onDismiss, children }: { reado
     <div role={tone === 'error' ? 'alert' : 'status'} className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-[60] flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-3 rounded-md border bg-popover px-3 py-2 text-sm shadow-md">
       <span className={cn('min-w-0', tone === 'error' ? 'break-words text-destructive' : 'truncate')}>{children}</span>
       {action}
-      <Button size="icon" variant="ghost" aria-label="Dismiss" className="size-7 shrink-0 cursor-pointer" onClick={onDismiss}><XIcon /></Button>
+      <Button size="icon-sm" variant="ghost" aria-label="Dismiss" className="size-7 shrink-0 cursor-pointer" onClick={onDismiss}><XIcon /></Button>
     </div>
   );
 }

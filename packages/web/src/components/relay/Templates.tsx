@@ -240,7 +240,6 @@ export function Sheet({ open, onOpenChange, kind, side = 'right', title, breadcr
     <UiSheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side={bottom ? 'bottom' : side}
-        hideClose
         aria-describedby={undefined}
         onCloseAutoFocus={onCloseAutoFocus}
         // the footer carries the bottom inset itself, so the sheet adds none under it

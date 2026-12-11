@@ -5,7 +5,6 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { PageHeader } from '../components/relay/Shell';
 import { Button } from '../ui/button';
 import { AppShell } from './AppShell';
-import { HeaderSlot } from './header-slot';
 import { parseHash, type ProjectScreen } from './nav';
 import { SettingsShell, useSettingsHeaderTitle } from './SettingsShell';
 import { SlideOverProvider, useSlideOver } from './slide-over';
@@ -303,32 +302,4 @@ test('More and Settings section pickers do not reopen after closing via navigati
   setPhone(true);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => settings.unmount());
-});
-
-test('a HeaderSlot portals into the top bar on a desktop, else shows its fallback in the page', () => {
-  const page = (
-    <HeaderSlot fallback={<p>Inline fallback</p>}>
-      <button type="button">Slotted control</button>
-    </HeaderSlot>
-  );
-  const root = renderShell('#/p/p1/work', { children: page });
-  expect(find('main').textContent).not.toContain('Inline fallback');
-  const slotted = buttons(find('header')).find((button) => button.textContent === 'Slotted control');
-  expect(slotted).toBeDefined();
-  expect(find('header > div').contains(slotted ?? null)).toBe(false);
-  act(() => root.unmount());
-  document.body.innerHTML = '';
-
-  stubPhone();
-  const phone = renderShell('#/p/p1/work', { children: page });
-  expect(find('main').textContent).toContain('Inline fallback');
-  expect(find('header').textContent).not.toContain('Slotted control');
-  act(() => phone.unmount());
-  document.body.innerHTML = '';
-  vi.unstubAllGlobals();
-
-  const bare = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => bare.render(page));
-  expect(document.body.textContent).toBe('Inline fallback');
-  act(() => bare.unmount());
 });

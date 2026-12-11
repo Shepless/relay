@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { Button } from '../ui/button';
-import { StatusBadge } from '../ui/status-badge';
-import { StatusDot } from '../ui/status-dot';
 import { ChatFeed } from './ChatFeed';
 import { feedReads, useChatItems, type RunningAgent } from './lead-chat-state';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
+import { StatusBadge, type StatusTone } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { duration } from './SliceStepTrack';
 
@@ -28,14 +27,11 @@ export function useNow(ticking: boolean): number {
 /** How long an agent has worked: until now while it runs, until it ended once it has. */
 export const elapsedOf = (agent: RunningAgent, now: number): string => duration((agent.endedAt ?? now) - agent.startedAt);
 
-/** How an agent stands: a pulsing dot while it runs, else `done` or `failed`. */
+const AGENT_STATE_TONE: Readonly<Record<RunningAgent['state'], StatusTone>> = { running: 'building', done: 'completed', failed: 'failed' };
+
+/** How an agent stands: `running`, `done` or `failed`, in its status tone. */
 function AgentStateCue({ state }: { readonly state: RunningAgent['state'] }) {
-  if (state === 'running') return <StatusDot tone="building" size="xs" label="Running" />;
-  return (
-    <StatusBadge tone={state === 'done' ? 'completed' : 'failed'} size="xs">
-      {state}
-    </StatusBadge>
-  );
+  return <StatusBadge tone={AGENT_STATE_TONE[state]}>{state}</StatusBadge>;
 }
 
 /** No decision of a watched agent's is answered from here: each shows as settled. */

@@ -2,7 +2,6 @@
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { ButtonGroup } from '../ui/button-group';
 import { TooltipProvider } from '../ui/tooltip';
 import { BELOW_MD } from '../ui/use-media-query';
 import { ModelPicker, ModelPickerPanel, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
@@ -159,30 +158,6 @@ test('the shared panel offers Workflows a Default effort that survives a provide
   act(() => rows(host)[0]?.click());
   expect(routes).toEqual([{ runner: 'codex', model: 'gpt-5.5', effort: 'default' }]);
   expect(host.querySelectorAll('[aria-label$="in the stack"]')).toHaveLength(0); // the stack's models are Claude's, not ChatGPT Pro's
-  act(() => root.unmount());
-});
-
-test('a ButtonGroup fills only the chosen option with the highlight, and the arrow keys move the choice and focus, wrapping', () => {
-  const chosen: string[] = [];
-  const host = document.body.appendChild(document.createElement('div'));
-  const root = createRoot(host);
-  const SPEEDS = [{ value: 'default', label: 'Default' }, { value: 'standard', label: 'Standard' }, { value: 'fast', label: 'Fast' }] as const;
-  function Host() {
-    const [value, setValue] = useState<string>('standard');
-    return <ButtonGroup label="Speed" options={SPEEDS} value={value} onChange={(next) => (chosen.push(next), setValue(next))} />;
-  }
-  act(() => root.render(<Host />));
-  const options = () => Array.from(host.querySelectorAll<HTMLElement>('[role="radiogroup"][aria-label="Speed"] [role="radio"]'));
-  const filled = () => options().map((option) => option.classList.contains('bg-primary'));
-  expect(filled()).toEqual([false, true, false]);
-  expect(options().map((option) => option.tabIndex)).toEqual([-1, 0, -1]);
-  act(() => options()[1]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
-  act(() => options()[2]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
-  expect(chosen).toEqual(['fast', 'default']);
-  expect(filled()).toEqual([true, false, false]);
-  expect(document.activeElement).toBe(options()[0]);
-  act(() => options()[2]?.click());
-  expect(chosen.at(-1)).toBe('fast');
   act(() => root.unmount());
 });
 

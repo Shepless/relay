@@ -8,8 +8,6 @@ import { HeaderSlotOutlet, HeaderSlotProvider } from '../../layouts/header-slot'
 import { cn } from '../../ui/cn';
 import { BELOW_MD } from '../../ui/use-media-query';
 import { Badge, Monogram } from './Badge';
-import { BrandIcon } from './BrandIcon';
-import { BRANDS, brandOfProvider, modelBrandOf, type BrandName } from './brands';
 import { Button, ButtonGroup, IconButton } from './Button';
 import { Banner, Callout, Chip, ContextSwitcher, GroupLabel, Pills, Section, Skeleton, Stat, StatGrid, TextLink } from './Extras';
 import { Checkbox, Field, Input, Progress, Select, Switch, Textarea } from './Form';
@@ -113,26 +111,6 @@ test('work types: built-in slugs and templates by kind, every custom workflow as
   expect(all(host, '[data-work-type]').map((each) => [each.getAttribute('data-work-type'), each.textContent, glyphOf(each)])).toEqual([
     ['bugfix', 'Bug fix', 'lucide-bug'], ['custom', 'Hotfix', 'lucide-workflow'],
   ]);
-});
-
-test('BrandIcon draws the real marks with their test hooks, scopes each Antigravity mark’s ids, and picks a model’s own family', () => {
-  const names = Object.keys(BRANDS) as BrandName[];
-  const host = mount(<>{names.map((name) => <BrandIcon key={name} name={name} />)}</>);
-  expect(all(host, 'svg').map((svg) => svg.getAttribute('data-provider-logo') ?? svg.getAttribute('data-integration-logo'))).toEqual(['claude', 'agy', 'codex', 'acp', 'docker', null, 'github']); // Relay's own logo carries none
-  expect(all(host, 'svg').every((svg) => svg.getAttribute('aria-hidden') === 'true')).toBe(true);
-  expect(host.querySelector('[data-integration-logo="github"] path')?.getAttribute('d')?.startsWith('M12 .297')).toBe(true);
-  expect(host.querySelectorAll('[data-integration-logo="docker"] rect')).toHaveLength(8);
-
-  const twin = mount(<><BrandIcon name="agy" /><BrandIcon name="agy" size={20} /></>);
-  const ids = all(twin, '[id]').map((each) => each.id);
-  expect(ids).toHaveLength(8);
-  expect(new Set(ids).size).toBe(8);
-
-  const tiles = mount(<><BrandIcon name="claude" size={14} tile /><BrandIcon name="relay" size={20} tile label="Relay" /></>);
-  expect(all(tiles, '[data-brand-tile]').map((tile) => [tile.className.includes('size-[22px]'), tile.className.includes('size-9'), tile.querySelector('[role="img"]')?.getAttribute('aria-label')])).toEqual([[true, false, 'Claude'], [false, true, 'Relay']]);
-
-  expect(['claude-work', 'antigravity', 'agy', 'openai', 'codex', 'opencode'].map(brandOfProvider)).toEqual(['claude', 'agy', 'agy', 'codex', 'codex', 'acp']);
-  expect([modelBrandOf('Claude Opus 5.5', 'agy'), modelBrandOf('GPT-5.5', 'work'), modelBrandOf('Gemini 3 Pro', 'work'), modelBrandOf('Mystery', 'agy'), modelBrandOf('Mystery', 'work')]).toEqual(['claude', 'codex', 'agy', 'agy', 'acp']);
 });
 
 test('no kit control submits its enclosing form, unless it says type="submit"', () => {
@@ -273,6 +251,8 @@ test('Input keeps the 16px iOS-zoom text below md, sizes by height only, and Fie
 
   const bars = mount(<><Progress value={140} /><Progress value={-5} variant="meter" /><Progress value={85} variant="meter" /><Progress value={50} variant="meter" warnAt={40} /></>);
   expect(all(bars, '[role="progressbar"]').map((bar) => [bar.getAttribute('aria-valuenow'), (bar.firstElementChild as HTMLElement).className.match(/bg-(primary|info|warning)/)?.[1]])).toEqual([['100', 'primary'], ['0', 'info'], ['85', 'warning'], ['50', 'warning']]);
+  const alerts = mount(<><Progress value={30} tone="warning" aria-label="Update progress" /><Progress value={30} variant="meter" tone="destructive" /></>);
+  expect(all(alerts, '[role="progressbar"]').map((bar) => [bar.getAttribute('aria-label'), (bar.firstElementChild as HTMLElement).className.match(/bg-(info|warning|destructive)/)?.[1]])).toEqual([['Update progress', 'warning'], [null, 'destructive']]);
 });
 
 test('Layout primitives apply their spacing, alignment, type styles and tags', () => {

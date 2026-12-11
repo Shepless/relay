@@ -1,8 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
-import { Badge, type BadgeVariant } from '../ui/badge';
 import { TINTS } from './theme';
 
 const css = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
@@ -130,13 +128,6 @@ test('the theme names the three radii, the three named widths and nine type styl
   expect(css).not.toMatch(/midnight|--tint-|--highlight|data-highlight|--status-|--work-|--monogram|--brand-|--provider-|font-sans-face|font-mono-face/);
 });
 
-test('tinted badges sit on a 12% wash of their own colour, and the highlight badge uses the brand colour', () => {
-  const classesOf = (variant: BadgeVariant) => renderToStaticMarkup(createElement(Badge, { variant })).match(/class="([^"]*)"/)?.[1] ?? '';
-  for (const [variant, colour] of [['destructive', 'destructive'], ['success', 'success'], ['warning', 'warning'], ['info', 'info'], ['highlight', 'primary']] as const) {
-    expect(classesOf(variant).split(' ')).toEqual(expect.arrayContaining([`bg-${colour}/12`, `text-${colour}`]));
-  }
-});
-
 const keyframes = [...css.matchAll(/@keyframes ((?:sheet|overlay)-[a-z-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
 
 test('sheet and overlay motion is compositor-only: translate3d for drawers, opacity for overlays, no filter and no var() in any keyframe', () => {
@@ -170,4 +161,30 @@ test('below md every sheet side slides vertically from the bottom, after the per
   expect(mobile).toMatch(/\[data-state='open'\]\[data-side\]\s*\{\s*animation-name:\s*sheet-in-bottom/);
   expect(mobile).toMatch(/\[data-state='closed'\]\[data-side\]\s*\{\s*animation-name:\s*sheet-out-bottom/);
   expect(css.indexOf("[data-side='right'] { animation-name: sheet-in-right")).toBeLessThan(css.indexOf('@media (max-width: 767.98px)'));
+});
+
+/** Every shipped source file (tests excluded: they may name a retired class to prove it is gone), as `path` relative to `src/`. */
+const SRC = fileURLToPath(new URL('..', import.meta.url));
+const sources = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
+  .filter((path) => /\.(?:tsx?|css)$/.test(path) && !/\.test\.tsx?$/.test(path))
+  .map((path) => ({ path, lines: readFileSync(`${SRC}${path}`, 'utf8').split('\n') }));
+/** Where `pattern` matches in the sources under `scope`, as `path:line`; the test names the offenders when it fails. */
+const offenders = (pattern: RegExp, scope = (path: string) => !path.endsWith('.css')) =>
+  sources.filter(({ path }) => scope(path)).flatMap(({ path, lines }) => lines.flatMap((line, at) => (pattern.test(line) ? [`${path}:${at + 1}`] : [])));
+
+test('no source paints a raw hex colour or a fixed pixel rail or sheet width: colours are tokens and widths are the three named ones', () => {
+  // The brand marks are third-party artwork, so their own colours stay literal.
+  const artwork = new Set(['ui/relay-logo.tsx', 'components/relay/brands.ts']);
+  expect(offenders(/-\[#[0-9a-fA-F]{3,8}\]/, (path) => !path.endsWith('.css') && !artwork.has(path))).toEqual([]);
+  expect(offenders(/(?:w-\[(?:220|248|280|320|384|680)px\]|grid-cols-\[220px_)/, () => true)).toEqual([]);
+});
+
+test('no screen sets its own page padding, max width or card radius: Page, the templates and the three radii own them', () => {
+  const screens = (path: string) => path.startsWith('screens/');
+  expect(offenders(/(?<![\w-])(?:max-w-|p-(?:5|8|10)(?![\w.-])|rounded-xl(?![\w-])|rounded-(?:t-)?\[14px\])/, screens)).toEqual([]);
+});
+
+test('the retired per-status, per-work-type and monogram classes are used nowhere', () => {
+  const retired = /(?:status-(?:planned|queued|building|retrying|review|needs_user|held|completed|released|failed|archived)|work-(?:feature|bugfix|docs|spike|revert|release|custom)|monogram-)(?![\w-])/;
+  expect(offenders(retired, () => true)).toEqual([]);
 });

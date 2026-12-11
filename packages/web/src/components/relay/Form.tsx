@@ -144,14 +144,19 @@ interface ProgressProps {
   /** quiet: 4px accent bar for progress. meter: 6px blue bar that turns amber at warnAt. */
   readonly variant?: 'quiet' | 'meter';
   readonly warnAt?: number;
+  /** Forces the fill to a signal colour for a bar whose state, not its value, is the news (a slow or rolled-back update). */
+  readonly tone?: 'warning' | 'destructive' | undefined;
+  readonly 'aria-label'?: string;
   readonly className?: string;
 }
 
-export function Progress({ value, variant = 'quiet', warnAt = 80, className }: ProgressProps) {
+const TONE_FILL = { warning: 'bg-warning', destructive: 'bg-destructive' } as const;
+
+export function Progress({ value, variant = 'quiet', warnAt = 80, tone, 'aria-label': ariaLabel, className }: ProgressProps) {
   const percent = Math.max(0, Math.min(100, value));
-  const fill = variant === 'quiet' ? 'bg-primary' : percent >= warnAt ? 'bg-warning' : 'bg-info';
+  const fill = tone !== undefined ? TONE_FILL[tone] : variant === 'quiet' ? 'bg-primary' : percent >= warnAt ? 'bg-warning' : 'bg-info';
   return (
-    <div role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} className={cn('overflow-hidden rounded-full bg-secondary', variant === 'meter' ? 'h-1.5' : 'h-1', className)}>
+    <div role="progressbar" aria-label={ariaLabel} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} className={cn('overflow-hidden rounded-full bg-secondary', variant === 'meter' ? 'h-1.5' : 'h-1', className)}>
       <div className={cn('h-full rounded-full', fill)} style={{ width: `${percent}%` }} />
     </div>
   );

@@ -1,7 +1,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { Badge } from '../relay/Badge';
+import { Progress } from '../relay/Form';
 import { Panel, PanelRow } from '../relay/Panel';
-import { Progress } from '../../ui/progress';
 import { dollars, failureLabel, isCurrentFailureKind, percent, span, verdictLabel } from './format';
 import { ReportNote } from './ReportNote';
 

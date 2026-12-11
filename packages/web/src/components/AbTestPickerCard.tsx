@@ -1,6 +1,5 @@
 import { ABTEST_MAX_SLICES, type AbTestCandidate, type AbTestCard, type RpcInput, type SliceId, type Workflow } from '@relay-v3/contract';
 import { useEffect, useMemo, useState } from 'react';
-import { ButtonGroup } from '../ui/button-group';
 import { Checkbox } from '../ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { CardAction } from './BtwCard';
@@ -8,6 +7,7 @@ import { DEFAULT_ROUTE } from './lead-chat-state';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Panel, PanelRow } from './relay/Panel';
+import { SegmentedControl } from './relay/SegmentedControl';
 import { isEffort, ModelPicker, type LeadRoute, type Provider } from './ModelPicker';
 import { messageOf } from '../transport/error';
 
@@ -180,7 +180,7 @@ function Setup({ picker, workflow, providers, onPickerOpenChange }: SetupProps) 
             ))}
           </SelectContent>
         </Select>
-        <ButtonGroup label="Step" options={STEPS.map((each) => ({ value: each, label: each === 'build' ? 'Build' : 'Review', disabled: !available.includes(each) }))} value={step ?? wantedStep} onChange={picker.setWantedStep} />
+        <SegmentedControl aria-label="Step" items={STEPS.map((each) => ({ value: each, label: each === 'build' ? 'Build' : 'Review', disabled: !available.includes(each) }))} value={step ?? wantedStep} onValueChange={(next) => picker.setWantedStep(next === 'review' ? 'review' : 'build')} />
         <span className="flex min-w-0 items-center gap-1.5 caption text-muted-foreground">
           Challenger
           <ModelPicker providers={providers} route={route} onChange={picker.setRoute} onOpenChange={onPickerOpenChange} />

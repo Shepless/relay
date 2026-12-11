@@ -1,10 +1,7 @@
 import { HTTP_ROUTES, type ServerLifecycle } from '@relay-v3/contract';
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
-import { Progress } from '../ui/progress';
 import { RelayLoader, RelayLogo } from '../ui/relay-logo';
 import {
   formatCopyLog,
@@ -21,6 +18,9 @@ import {
   type SplashPhase,
   type SplashState,
 } from './update-splash-state';
+import { Badge } from './relay/Badge';
+import { Button } from './relay/Button';
+import { Progress } from './relay/Form';
 
 const POLL_TIMEOUT_MS = 1_200;
 const TICK_MS = 1_000;
@@ -167,7 +167,7 @@ function stage(state: SplashState): string {
   return STAGES[state.phase];
 }
 
-const progressTone = (phase: SplashPhase) => (phase === 'rollback' ? 'destructive' : phase === 'slow' ? 'warning' : 'default');
+const progressTone = (phase: SplashPhase) => (phase === 'rollback' ? 'destructive' : phase === 'slow' ? 'warning' : undefined);
 
 function SplashHero({ state }: { readonly state: SplashState }) {
   const { lifecycle, phase } = state;
@@ -180,10 +180,10 @@ function SplashHero({ state }: { readonly state: SplashState }) {
         <RelayLoader pace="calm" label={lifecycle.mode === 'updating' ? 'Updating Relay' : 'Restarting Relay'} className="size-18 sm:size-24" />
       )}
       <h1 className={cn('mt-6 text-lg font-semibold tracking-tight sm:text-xl', phase === 'rollback' && 'text-destructive')}>{heading(state)}</h1>
-      <Badge variant="outline" shape="pill" size="md" className="mt-2.5 max-w-full truncate font-mono">
+      <Badge variant="outline" className="mt-2.5 max-w-full truncate font-mono">
         {pill}
       </Badge>
-      <Progress value={state.pct} tone={progressTone(phase)} aria-label="Update progress" className="mt-6 h-1 max-w-xs" />
+      <Progress value={state.pct} tone={progressTone(phase)} aria-label="Update progress" className="mt-6 w-full max-w-xs" />
       <div className="mt-3 flex w-full min-w-0 max-w-xs items-baseline justify-between gap-3">
         <p className={cn('min-w-0 text-left text-[13px]', phase !== 'rollback' && 'truncate')}>{stage(state)}</p>
         <span className="shrink-0 font-mono text-xs text-muted-foreground/70 tabular-nums">{formatElapsed(state.elapsedMs)}</span>
@@ -218,7 +218,7 @@ function SplashConsole({ state, reloading, onReload, copyText }: ConsoleProps) {
     if (log !== null) log.scrollTop = log.scrollHeight;
   }, [newest]);
   return (
-    <section aria-label="Update log" className="mt-6 w-full min-w-0 overflow-hidden rounded-lg border bg-card/60 text-left">
+    <section aria-label="Update log" className="mt-6 w-full min-w-0 overflow-hidden rounded-lg border bg-card text-left">
       <ol ref={logRef} className="max-h-32 overflow-y-auto px-3 py-2.5 font-mono text-[11px] leading-5 sm:text-xs">
         {state.log.map((entry) => (
           <li key={entry.id} className="flex min-w-0 gap-2">
@@ -259,7 +259,7 @@ function SplashHelp({ state, reloading, onReload, copyText }: ConsoleProps) {
             : 'Pulling a new image or running a backup can take a few minutes. Your data is safe; this page reloads by itself when Relay answers. If it seems stuck, reload now.'}
         </p>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" onClick={onReload} disabled={reloading}>
+          <Button variant="primary" size="sm" onClick={onReload} disabled={reloading}>
             {reloading ? 'Reloading…' : 'Reload now'}
           </Button>
           {rollback && <CopyLogButton text={formatCopyLog(state)} copyText={copyText} />}
@@ -277,7 +277,7 @@ function CopyLogButton({ text, copyText }: { readonly text: string; readonly cop
       () => setCopied('failed'),
     );
   return (
-    <Button size="sm" variant="outline" onClick={() => void copy()}>
+    <Button size="sm" onClick={() => void copy()}>
       {copied === 'copied' ? 'Copied' : copied === 'failed' ? 'Copy failed' : 'Copy log'}
     </Button>
   );

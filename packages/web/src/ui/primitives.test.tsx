@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { Button } from './button';
 import { Checkbox } from './checkbox';
 import { Input } from './input';
-import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from './sheet';
+import { Sheet, SheetClose, SheetContent, SheetTitle } from './sheet';
 import { Switch } from './switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs';
 import { Textarea } from './textarea';
@@ -47,20 +47,14 @@ test('every control draws its keyboard focus as the primary outline, never the o
   }
 });
 
-test('Button keeps the legacy variants and sizes next to the Relay ones, and the shared names take the Relay look', () => {
-  expect(classOf(<Button />)).toContain('bg-primary');
+test('Button is the outline md one unless told otherwise, with the solid red kept for a confirm dialog', () => {
+  expect(classOf(<Button />)).toContain('border-foreground/15');
+  expect(classOf(<Button />)).toContain('h-8');
   expect(classOf(<Button variant="primary" />)).toContain('bg-primary');
   expect(classOf(<Button variant="destructive" />)).toContain('bg-destructive');
-  expect(classOf(<Button variant="secondary" />)).toContain('bg-secondary');
-  expect(classOf(<Button variant="link" />)).toContain('underline-offset-4');
   expect(classOf(<Button variant="danger" />)).toContain('text-destructive');
-  expect(classOf(<Button variant="outline" />)).toContain('border-foreground/15');
   expect(classOf(<Button variant="ghost" />)).toContain('text-muted-foreground');
-  expect(classOf(<Button />)).toContain('h-9');
-  expect(classOf(<Button size="lg" />)).toContain('h-10');
-  expect(classOf(<Button size="icon" />)).toContain('size-9');
   expect(classOf(<Button size="sm" />)).toContain('h-7');
-  expect(classOf(<Button size="md" />)).toContain('h-8');
   expect(classOf(<Button size="touch" />)).toContain('h-11');
   expect(classOf(<Button size="icon-sm" />)).toContain('size-7');
   expect(classOf(<Button size="icon-touch" />)).toContain('size-11');
@@ -116,21 +110,16 @@ test('Tabs shows the panel of the focused tab', () => {
   expect(host.textContent).not.toContain('first');
 });
 
-test('SheetContent draws its own close control unless hideClose, and SheetClose closes it', () => {
-  const sheet = (hideClose: boolean) => (
+test('SheetContent is the bare motion shell, and a SheetClose inside it is the only close control', () => {
+  mount(
     <Sheet open>
-      <SheetContent hideClose={hideClose}>
+      <SheetContent>
         <SheetTitle>Title</SheetTitle>
-        <SheetDescription>About</SheetDescription>
         <SheetClose>Done</SheetClose>
       </SheetContent>
-    </Sheet>
+    </Sheet>,
   );
-  const { root } = mount(sheet(false));
-  expect(document.body.textContent).toContain('Close');
+  expect(document.body.textContent).toBe('TitleDone');
   expect(document.querySelector('[data-slot="sheet-content"]')?.className).toContain('motion-sheet');
   expect(document.querySelector('[data-slot="sheet-overlay"]')?.className).toContain('motion-fade');
-  act(() => root.render(sheet(true)));
-  expect(document.body.textContent).not.toContain('Close');
-  expect(document.body.textContent).toContain('Done');
 });

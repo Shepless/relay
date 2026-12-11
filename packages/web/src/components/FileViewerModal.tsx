@@ -127,7 +127,7 @@ function FileView({ url, name, meta, line }: { readonly url: string; readonly na
       return (
         <Centred>
           <p className="text-sm text-muted-foreground">This file cannot be shown here.</p>
-          <Button asChild size="sm">
+          <Button asChild variant="primary" size="sm">
             <a href={downloadUrl(url)} download>
               <Download /> Download {name}
             </a>

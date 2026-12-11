@@ -369,7 +369,7 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   await click(byText('Open slice'));
   expect(actions.loadSlicePlan).toHaveBeenCalledWith(SLICE);
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Outcome: the owner talks to Lead.');
-  await click(byText('Close'));
+  await click(document.querySelector<HTMLElement>('[role="dialog"] button[aria-label="Close"]')!);
 
   expect(document.body.textContent).toContain('Enter adds a line');
   await click(byText('Ctrl + Enter'));

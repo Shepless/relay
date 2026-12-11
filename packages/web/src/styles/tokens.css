@@ -2,7 +2,7 @@
  * Relay's design tokens (the Claude Design handoff): shadcn/ui's semantic variables, dark only. 15 interface colours
  * and 5 chart-only series. A surface tint (`<html data-tint>`) sets the 8 surface/text/line tokens; the accent
  * (`--primary`), the 5 signals and the series are one fixed set on every tint. Colour is never the only cue for a
- * status: the glyph or shape says which state it is (ui/status-dot.tsx).
+ * status: the glyph or shape says which state it is (components/relay/Status.tsx).
  */
 @import 'tailwindcss';
 @import 'tw-animate-css';

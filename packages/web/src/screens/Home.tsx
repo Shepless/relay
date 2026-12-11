@@ -4,7 +4,7 @@ import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProj
 import { Monogram, Badge } from '../components/relay/Badge';
 import { ActionMenu } from '../components/relay/Menu';
 import { Button } from '../components/relay/Button';
-import { Section, TextLink } from '../components/relay/Extras';
+import { Section, Skeleton, TextLink } from '../components/relay/Extras';
 import { Icon } from '../components/relay/Icon';
 import { Grid, Column, Row, Text } from '../components/relay/Layout';
 import { Card, EmptyState, Panel, PanelRow } from '../components/relay/Panel';
@@ -15,7 +15,6 @@ import { shownVersion } from '../layouts/AppShell';
 import { homeHref, navigate, projectHref, settingsHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
-import { Skeleton } from '../ui/skeleton';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 const PROJECTS_VIEW = { name: 'projects' } as const;
@@ -216,6 +215,11 @@ function hostFacts(host: ViewValue<'server'>) {
   };
 }
 
+/** The host line while the `server` view loads; labelled here because a Skeleton is decoration. */
+function HostSkeleton() {
+  return <span role="status" aria-label="Loading host status"><Skeleton className="h-2.5 w-40" /></span>;
+}
+
 /** The host at a glance for a desktop top bar, from the `server` view; the rest lives in Settings → Server & Updates. */
 function HostMeta() {
   const entry = useView(SERVER_VIEW);
@@ -223,7 +227,7 @@ function HostMeta() {
   return (
     <span role="region" aria-label="Host" className="flex items-center gap-1.5 tabular-nums">
       {host === null && entry.status === 'error' && <span>Host status unavailable</span>}
-      {host === null && entry.status !== 'error' && <Skeleton aria-label="Loading host status" className="h-2.5 w-40" />}
+      {host === null && entry.status !== 'error' && <HostSkeleton />}
       {host !== null && <HostLine facts={hostFacts(host)} />}
     </span>
   );
@@ -250,7 +254,7 @@ function HostPanel() {
         <PanelRow touch>
           <Column gap={0} className="flex-1 text-xs">
             {host === null && entry.status === 'error' && <span>Host status unavailable</span>}
-            {host === null && entry.status !== 'error' && <Skeleton aria-label="Loading host status" className="h-2.5 w-40" />}
+            {host === null && entry.status !== 'error' && <HostSkeleton />}
             {facts !== null && (
               <>
                 <span>{facts.version}</span>

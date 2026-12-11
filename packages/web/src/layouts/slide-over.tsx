@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
+import { Sheet } from '../components/relay/Templates';
 
 interface SlideOverContent {
   readonly title: string;
@@ -21,14 +21,8 @@ export function SlideOverProvider({ children }: { readonly children: ReactNode }
   return (
     <SlideOverContext.Provider value={control}>
       {children}
-      <Sheet open={content !== null} onOpenChange={(open) => !open && setContent(null)}>
-        <SheetContent side="right">
-          <SheetHeader>
-            <SheetTitle>{content?.title}</SheetTitle>
-            <SheetDescription>{content?.description}</SheetDescription>
-          </SheetHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">{content?.body}</div>
-        </SheetContent>
+      <Sheet open={content !== null} onOpenChange={(open) => !open && setContent(null)} kind="inspector" title={content?.title} breadcrumb={content?.description}>
+        <div className="px-4 pb-4 md:px-6">{content?.body}</div>
       </Sheet>
     </SlideOverContext.Provider>
   );
