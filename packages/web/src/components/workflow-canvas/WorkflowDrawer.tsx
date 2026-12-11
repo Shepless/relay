@@ -1,5 +1,5 @@
 import {
-  STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, type StepOutputKind, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep,
+  allowedStepOutputs, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, type StepOutputKind, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep,
 } from '@relay-v3/contract';
 import { ChevronDown, ScrollText, Trash2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
@@ -127,7 +127,7 @@ function StepBody({ workflow, step, providers, onChange, onRemove }: StepBodyPro
     <>
       {hasModels(step) && (
         <>
-          <OutputField step={step} kind={workflow.kind} onChange={(output) => edit({ output })} />
+          <OutputField step={step} workflow={workflow} onChange={(output) => edit({ output })} />
           <BriefField brief={step.brief} onChange={(brief) => onChange(editStep(workflow, step.step_name, (each) => withBrief(each, brief)))} />
           <Section title="Models">
             <SortableModelList
@@ -164,27 +164,35 @@ function FoldTrigger({ title, icon, summary }: { readonly title: string; readonl
   );
 }
 
+/** What a step with a single allowed output says about it, which its select is locked to. */
+const LOCKED_HINT: Readonly<Partial<Record<StepOutputKind, string>>> = {
+  verdict: 'Review steps always return a verdict.',
+  code: 'Repair steps always commit code.',
+};
+
 /**
- * What a model step leaves behind. A review always gives its verdict, so its select is locked there; no other step
- * may. An unset output is whatever the step type implies, shown as the placeholder.
+ * What a model step leaves behind, offering only what its workflow can run (`allowedStepOutputs`, the rule validation
+ * reads too). A step with one allowed output (a review's verdict, a repair's code) is locked to it. An unset output
+ * is whatever the step type implies, shown as the placeholder.
  */
-function OutputField({ step, kind, onChange }: { readonly step: WorkflowStep; readonly kind: WorkflowDefinition['kind']; readonly onChange: (output: StepOutputKind) => void }) {
+function OutputField({ step, workflow, onChange }: { readonly step: WorkflowStep; readonly workflow: WorkflowDefinition; readonly onChange: (output: StepOutputKind) => void }) {
   const id = useId();
-  const review = step.step_type === 'review';
-  const value = review ? 'verdict' : step.output;
-  const hint = review ? 'Review steps always return a verdict.'
-    : kind === 'thinking' ? 'The next step reads this as its input.'
+  const allowed = allowedStepOutputs(workflow.kind, step.step_type, workflow.usesWorktree);
+  const locked = allowed.length === 1 ? allowed[0] : undefined;
+  const value = locked ?? step.output;
+  const hint = locked !== undefined ? LOCKED_HINT[locked]
+    : workflow.kind === 'thinking' ? 'The next step reads this as its input.'
       : value === undefined ? 'What the step leaves follows from its type.' : STEP_OUTPUT[value].description;
   return (
     <div className="flex flex-col gap-1.5">
       <label htmlFor={id} className="text-xs font-medium text-muted-foreground">Output</label>
-      <Select value={value} disabled={review} onValueChange={(next) => onChange(next as StepOutputKind)}>
+      <Select value={value} disabled={locked !== undefined} onValueChange={(next) => onChange(next as StepOutputKind)}>
         <SelectTrigger id={id} className="w-full"><SelectValue placeholder="Step default" /></SelectTrigger>
         <SelectContent>
-          {STEP_OUTPUT_KINDS.map((output) => {
+          {STEP_OUTPUT_KINDS.filter((output) => allowed.includes(output)).map((output) => {
             const Icon = STEP_OUTPUT[output].icon;
             return (
-              <SelectItem key={output} value={output} disabled={(output === 'verdict') !== review}>
+              <SelectItem key={output} value={output}>
                 <Icon className="text-muted-foreground" />{STEP_OUTPUT[output].label}
               </SelectItem>
             );

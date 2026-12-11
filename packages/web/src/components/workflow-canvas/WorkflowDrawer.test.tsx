@@ -124,11 +124,10 @@ test('a step brief folds behind a peek, counts to 4,000, commits blank as none, 
   expect([fold('Step brief')?.textContent, sheet()?.querySelector('[data-slot="brief-peek"]')?.textContent]).toEqual(['Step brief14 chars', 'Keep it short.']);
 });
 
-test('Output saves what a model step leaves; a review is locked to its verdict, no other step may give one, and an adapter step has neither output nor brief', () => {
+test('Output saves what a model step leaves; a review is locked to its verdict, no other step is offered one, and an adapter step has neither output nor brief', () => {
   Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
   const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
-  const verdict = openSelect('Output').find((option) => option.textContent === 'Verdict (Review)');
-  expect(verdict?.hasAttribute('data-disabled')).toBe(true);
+  expect(openSelect('Output').map((option) => option.textContent)).not.toContain('Verdict (Review)');
   click(openSelect('Output').find((option) => option.textContent === 'Report (Markdown)'));
   expect(drawer.drafts.at(-1)?.steps[0]?.output).toBe('report');
   expect(sheet()?.textContent).toContain('A Markdown report the next step reads.');
@@ -142,6 +141,28 @@ test('Output saves what a model step leaves; a review is locked to its verdict, 
   const check = review.steps[1]!;
   renderDrawer({ kind: 'step', step: check.step_name, label: 'Test' }, PROVIDERS, review);
   expect([labels(), fold('Step brief'), fold('Limits') !== undefined]).toEqual([['Enabled'], undefined, true]);
+});
+
+test('Output offers only what the workflow can run: a Thinking one without a worktree no code, and a Repair is locked to code', () => {
+  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
+  const offered = (workflow: WorkflowDefinition, name: string) => {
+    reset();
+    renderDrawer({ kind: 'step', step: name, label: name }, PROVIDERS, workflow);
+    return openSelect('Output').map((option) => option.textContent);
+  };
+  const research = DEFAULT_WORKFLOW_TEMPLATES.research;
+  const agent = research.steps.find((each) => each.step_type === 'agent') as WorkflowStep;
+  expect(research.usesWorktree).toBe(false);
+  expect(offered(research, agent.step_name)).toEqual(['None / Freeform', 'Report (Markdown)', 'Design (HTML mock-up)', 'Proposed Slices']);
+  expect(offered({ ...research, usesWorktree: true }, agent.step_name)).toContain('Code Changes');
+  expect(offered(DEFAULT_WORKFLOW_TEMPLATES.release, DEFAULT_WORKFLOW_TEMPLATES.release.steps[0]!.step_name)).toEqual(['None / Freeform', 'Report (Markdown)']);
+  const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
+  expect(offered(feature, 'build')).not.toContain('Verdict (Review)');
+  reset();
+  renderDrawer({ kind: 'step', step: 'repair', label: 'Repair' }, PROVIDERS, feature);
+  const trigger = sheet()?.querySelector<HTMLButtonElement>('[role="combobox"]');
+  expect([trigger?.disabled, trigger?.textContent]).toEqual([true, 'Code Changes']);
+  expect(sheet()?.textContent).toContain('Repair steps always commit code.');
 });
 
 test('a model slot shows only its picker, Effort and Speed groups and Remove: no step limits or models list', () => {

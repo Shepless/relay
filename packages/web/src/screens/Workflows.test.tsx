@@ -131,7 +131,7 @@ test('loads the host workflows into the left panel, opens one drawer per entity 
   expect(all('[role="menu"] [role="separator"]')).toHaveLength(2); // between groups only, never above the first
   click(byText('Research1'));
   expect(byLabel('Workflow: Research')).not.toBeNull();
-  expect(byLabel('Merge: Delivery only').disabled).toBe(true);
+  expect(['Merge: Delivery only', 'Repair: Delivery only'].map((name) => byLabel(name).disabled)).toEqual([true, true]);
   expect(all('[aria-label*="Release gate"], [aria-label*="Publish"]', panel())).toEqual([]);
 });
 
@@ -166,11 +166,24 @@ test('adds from the palette, edits a model slot, saves to the server, stays save
   await screen.answer('global.workflows.change', { ok: true });
 });
 
+test('On failure offers Repair → Replan and Repair only to a Delivery workflow alone', () => {
+  const policies = () => {
+    openMenu(byLabel('On failure'));
+    return all('[role="option"]').map((option) => [option.textContent, option.hasAttribute('data-disabled')]);
+  };
+  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
+  renderWorkflows([FEATURE, RESEARCH, RELEASE]);
+  expect(policies()).toEqual([['Repair → Replan', false], ['Repair only', false], ['Pause for owner', false]]);
+  act(() => void dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  switchTo('Feature', 'Research1');
+  expect(policies()).toEqual([['Repair → Replan', true], ['Repair only', true], ['Pause for owner', false]]);
+});
+
 test('a Release palette holds no Merge, and a custom workflow is deleted and created', async () => {
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
   // A Release workflow's palette holds the Release gate in place of the Human gate, and never a Merge.
   switchTo('Feature', 'Release4');
-  expect(all('[aria-label^="Add "]', panel()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add Agent step', 'Add Review', 'Add Repair', 'Add Test / Check', 'Add Release gate']);
+  expect(all('[aria-label^="Add "]', panel()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add Agent step', 'Add Test / Check', 'Add Release gate']);
   expect(all('[aria-label^="Merge"]', panel())).toEqual([]);
 
   // Deleting a saved custom workflow removes it on the server, host-wide, and the canvas moves off it only once that ends.

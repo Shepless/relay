@@ -150,16 +150,16 @@ export function layoutWorkflow(workflow: WorkflowDefinition): { readonly nodes: 
 type PaletteId = 'agent' | 'review' | 'repair' | 'check' | 'gate' | 'merge' | 'release_gate' | 'publish';
 
 const MINUTE = 60_000;
-const modelStep = (step_name: string, step_type: 'agent' | 'review' | 'repair', role: string, retries: number, wall: number): WorkflowStep =>
-  ({ step_name, step_type, role, adapter: null, enabled: true, models: [], max_retries: retries, timeout_ms: wall * MINUTE, idle_timeout_ms: 10 * MINUTE });
+const modelStep = (step_name: string, step_type: 'agent' | 'review' | 'repair', retries: number, wall: number): WorkflowStep =>
+  ({ step_name, step_type, adapter: null, enabled: true, models: [], max_retries: retries, timeout_ms: wall * MINUTE, idle_timeout_ms: 10 * MINUTE });
 const adapterStep = (step_name: string, step_type: 'command' | 'gate' | 'merge', adapter: string, retries: number, wall: number): WorkflowStep =>
-  ({ step_name, step_type, role: null, adapter, enabled: true, models: [], max_retries: retries, timeout_ms: wall * MINUTE, idle_timeout_ms: null });
+  ({ step_name, step_type, adapter, enabled: true, models: [], max_retries: retries, timeout_ms: wall * MINUTE, idle_timeout_ms: null });
 
 /** What each palette card adds, with the built-ins' own defaults. */
 const PALETTE: Readonly<Record<PaletteId, WorkflowStep>> = {
-  agent: modelStep('agent', 'agent', 'coder', 1, 30),
-  review: modelStep('review', 'review', 'reviewer', 1, 30),
-  repair: modelStep('repair', 'repair', 'coder', 2, 45),
+  agent: modelStep('agent', 'agent', 1, 30),
+  review: modelStep('review', 'review', 1, 30),
+  repair: modelStep('repair', 'repair', 2, 45),
   check: adapterStep('test', 'command', 'project-check', 0, 20),
   gate: adapterStep('human_gate', 'gate', 'owner-gate', 0, 1440),
   merge: adapterStep('merge', 'merge', 'merge-queue', 3, 10),
@@ -174,17 +174,18 @@ const PALETTE_TITLE: Readonly<Record<PaletteId, string>> = {
 const isPublish = (step: WorkflowStep): boolean => step.step_type === 'command' && step.adapter === 'release-publish';
 const isReleaseGate = (step: WorkflowStep): boolean => step.step_type === 'gate' && step.adapter === 'release-gate';
 const ALREADY = 'This workflow already has one';
+const DELIVERY_ONLY = 'Delivery only';
 
 const already = (steps: readonly WorkflowStep[], test: (step: WorkflowStep) => boolean): string | null => (steps.some(test) ? ALREADY : null);
 
 /** Whether each card can be added to a workflow: `hidden` for its kind, else why it is dimmed, else null. */
 const PALETTE_RULES: Readonly<Record<PaletteId, (workflow: WorkflowDefinition) => 'hidden' | string | null>> = {
   agent: () => null,
-  review: () => null,
-  repair: ({ steps }) => already(steps, (step) => step.step_type === 'repair'),
+  review: ({ kind }) => (kind === 'release' ? 'hidden' : null),
+  repair: ({ kind, steps }) => (kind === 'release' ? 'hidden' : kind === 'thinking' ? DELIVERY_ONLY : already(steps, (step) => step.step_type === 'repair')),
   check: () => null,
-  gate: ({ kind }) => (kind === 'release' ? 'Release workflows use the Release gate' : null),
-  merge: ({ kind, steps }) => (kind === 'release' ? 'hidden' : kind === 'thinking' ? 'Delivery only' : already(steps, (step) => step.step_type === 'merge')),
+  gate: ({ kind }) => (kind === 'release' ? 'hidden' : null),
+  merge: ({ kind, steps }) => (kind === 'release' ? 'hidden' : kind === 'thinking' ? DELIVERY_ONLY : already(steps, (step) => step.step_type === 'merge')),
   release_gate: ({ kind }) => (kind === 'release' ? null : 'hidden'),
   publish: ({ kind, steps }) => (kind === 'release' ? already(steps, isPublish) : 'hidden'),
 };
@@ -248,6 +249,7 @@ type WorkflowEdit =
   | { readonly type: 'enable'; readonly step: string }
   | { readonly type: 'add'; readonly id: PaletteId; readonly at: number }
   | { readonly type: 'move-to-end'; readonly step: string }
+  | { readonly type: 'remove'; readonly step: string }
   /** The step enabled and moved to just before `before`. */
   | { readonly type: 'enable-before'; readonly step: string; readonly before: string }
   | { readonly type: 'on-failure'; readonly onFailure: FailurePolicy };
@@ -256,6 +258,7 @@ export function applyWorkflowEdit(workflow: WorkflowDefinition, edit: WorkflowEd
   switch (edit.type) {
     case 'enable': return mapStep(workflow, edit.step, (step) => ({ ...step, enabled: true }));
     case 'add': return insertWorkflowStep(workflow, edit.id, edit.at);
+    case 'remove': return removeWorkflowStep(workflow, edit.step);
     case 'on-failure': return { ...workflow, onFailure: edit.onFailure };
     case 'move-to-end': {
       const step = workflow.steps.find((each) => each.step_name === edit.step);
@@ -314,6 +317,12 @@ function releaseGateFix(workflow: WorkflowDefinition): QuickFix {
 }
 
 const ofType = (type: WorkflowStep['step_type']) => (step: WorkflowStep) => step.step_type === type;
+const isOwnerGate = (step: WorkflowStep): boolean => step.step_type === 'gate' && step.adapter === 'owner-gate';
+const PAUSE_FIX: QuickFix = { label: 'Pause for owner instead', edit: { type: 'on-failure', onFailure: 'pause_owner' } };
+
+/** One quick fix per step `test` finds, each removing it. */
+const removeFixes = (workflow: WorkflowDefinition, test: (step: WorkflowStep) => boolean): readonly QuickFix[] =>
+  workflow.steps.filter(test).map((step) => ({ label: `Remove ${stepTitle(step.step_name)}`, edit: { type: 'remove', step: step.step_name } }));
 const plain = (text: string): WorkflowNotice => ({ text, fixes: [] });
 
 /** Each whole-workflow problem string `workflowProblems()` writes, as a notice for this draft. */
@@ -324,7 +333,11 @@ const WORKFLOW_NOTICES: Readonly<Record<string, (workflow: WorkflowDefinition) =
     text: 'Merge must be the last step of a Delivery workflow.',
     fixes: workflow.steps.filter(ofType('merge')).slice(0, 1).map((step) => ({ label: 'Move Merge to the end', edit: { type: 'move-to-end', step: step.step_name } })),
   }),
-  'only a delivery workflow may replan': () => ({ text: 'Only Delivery workflows can hand a failure back to Lead to replan.', fixes: [{ label: 'Use Repair only', edit: { type: 'on-failure', onFailure: 'repair_only' } }] }),
+  'only a delivery workflow may repair or replan': () => ({ text: 'Only Delivery workflows can repair or replan a failure.', fixes: [PAUSE_FIX] }),
+  'only a delivery workflow may have a repair step': (workflow) => ({ text: 'Only Delivery workflows can have a Repair step.', fixes: removeFixes(workflow, ofType('repair')) }),
+  'a thinking workflow cannot use a release gate': (workflow) => ({ text: 'Thinking workflows can’t use a Release gate.', fixes: removeFixes(workflow, isReleaseGate) }),
+  'a release workflow cannot run a review step': (workflow) => ({ text: 'Release workflows can’t run a Review step.', fixes: removeFixes(workflow, ofType('review')) }),
+  'a release workflow uses a release gate, not a human gate': (workflow) => ({ text: 'Release workflows use a Release gate, not a Human gate.', fixes: removeFixes(workflow, isOwnerGate) }),
   'a release workflow needs exactly one enabled release-publish command step': (workflow) => ({
     text: 'Release workflows need exactly one enabled Publish step.',
     fixes: workflow.steps.some((step) => step.enabled && isPublish(step)) ? [] : [enableOrAdd(workflow, isPublish, 'publish', workflow.steps.length)],
@@ -340,11 +353,11 @@ const WORKFLOW_NOTICES: Readonly<Record<string, (workflow: WorkflowDefinition) =
   'a release workflow never merges': () => plain('Release workflows never merge.'),
 };
 
-/** `onFailure X needs an enabled repair step`, as a notice with the fixes that clear it. */
+/** `onFailure X needs an enabled repair step`, as a notice with the fixes that clear it: only Delivery may add a Repair step. */
 function repairNotice(workflow: WorkflowDefinition, policy: FailurePolicy): WorkflowNotice {
   return {
     text: `${POLICY_TITLE[policy]} requires an enabled Repair step.`,
-    fixes: [enableOrAdd(workflow, ofType('repair'), 'repair'), { label: 'Pause for owner instead', edit: { type: 'on-failure', onFailure: 'pause_owner' } }],
+    fixes: workflow.kind === 'delivery' ? [enableOrAdd(workflow, ofType('repair'), 'repair'), PAUSE_FIX] : [PAUSE_FIX],
   };
 }
 
@@ -354,8 +367,20 @@ const STEP_FIELDS: readonly (readonly [RegExp, (...groups: string[]) => string])
   [/^timeout_ms /, () => 'Time limit must be a whole number of milliseconds above 0'],
   [/^idle_timeout_ms /, () => 'Idle limit must be empty or a whole number of milliseconds above 0'],
   [/^token_or_cost_cap /, () => 'Cap must be a number above 0'],
-  [/^needs a role$/, () => 'Choose the role this step runs as'],
+  [/^needs a step_name$/, () => 'Give this step a name'],
   [/^needs an adapter$/, () => 'Choose what this step runs'],
+  [/^must not name an adapter$/, () => 'A model step runs models, not an adapter'],
+  [/^must not list models$/, () => 'This step runs an adapter, not models'],
+  [/^must not have a brief$/, () => 'Only model steps take a brief'],
+  [/^must not name an output$/, () => 'Only model steps have an output'],
+  [/^brief must not be blank/, () => 'The brief can’t be blank'],
+  [/^brief must be at most (\d+) characters$/, (max) => `The brief must be at most ${Number(max).toLocaleString('en-US')} characters`],
+  [/^unknown output /, () => 'This output isn’t one Relay knows'],
+  [/^a review step's output is its verdict$/, () => 'A Review step’s output is its verdict'],
+  [/^only a review step gives a verdict$/, () => 'Only a Review step gives a verdict'],
+  [/^a repair step only outputs code$/, () => 'A Repair step only outputs code'],
+  [/^code output requires a worktree$/, () => 'Code output needs a worktree, which this workflow doesn’t build in'],
+  [/^a release step only outputs a report or none$/, () => 'A Release step’s output is a report or none'],
   [/^models must not repeat$/, () => 'The same model is listed twice'],
   [/^model (\d+): needs a model$/, (index) => `Model ${Number(index) + 1} needs a model`],
   [/^model (\d+): (.*)$/, (index, rest) => `Model ${Number(index) + 1}: ${rest}`],

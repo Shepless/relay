@@ -128,11 +128,58 @@ test('steps insert before a trailing Merge with a unique name, remove by name, a
 test('the palette follows the workflow’s kind and what it already holds', () => {
   const palette = (workflow: WorkflowDefinition) => Object.fromEntries(stepPalette(workflow).map((item) => [item.id, item.disabledReason]));
   expect(palette(FEATURE)).toEqual({ agent: null, review: null, repair: 'This workflow already has one', check: null, gate: null, merge: 'This workflow already has one' });
-  expect(palette(DEFAULT_WORKFLOW_TEMPLATES.research)).toMatchObject({ repair: null, merge: 'Delivery only' });
-  expect(palette(DEFAULT_WORKFLOW_TEMPLATES.release)).toEqual({
-    agent: null, review: null, repair: null, check: null, gate: 'Release workflows use the Release gate', release_gate: null, publish: 'This workflow already has one',
-  });
+  expect(palette(DEFAULT_WORKFLOW_TEMPLATES.research)).toEqual({ agent: null, review: null, repair: 'Delivery only', check: null, gate: null, merge: 'Delivery only' });
+  expect(palette(DEFAULT_WORKFLOW_TEMPLATES.release)).toEqual({ agent: null, check: null, release_gate: null, publish: 'This workflow already has one' });
   expect(slugify('  Security Audit (v2)! ')).toBe('security_audit_v2');
   expect(slugify('Résumé Naïve')).toBe('resume_naive');
   expect(slugify('—')).toBe('workflow');
+});
+
+test('every enabled palette card of every kind inserts into a valid workflow and leaves it valid', () => {
+  const bases: readonly WorkflowDefinition[] = [
+    { ...FEATURE, onFailure: 'pause_owner', steps: FEATURE.steps.filter((each) => each.step_type !== 'repair') },
+    DEFAULT_WORKFLOW_TEMPLATES.research,
+    DEFAULT_WORKFLOW_TEMPLATES.release,
+  ];
+  let inserted = 0;
+  for (const base of bases) {
+    expect(workflowProblems(base), base.slug).toEqual([]);
+    for (const { id } of stepPalette(base).filter((card) => card.disabledReason === null)) {
+      const added = insertWorkflowStep(base, id);
+      expect(workflowProblems(added), `${base.kind}/${id}`).toEqual([]);
+      expect(added.steps.find((each) => !base.steps.includes(each)) as WorkflowStep).not.toHaveProperty('role');
+      inserted += 1;
+    }
+  }
+  expect(inserted).toBe(5 + 4 + 3); // delivery: agent review repair check gate (merge is taken); thinking: agent review check gate; release: agent check release_gate
+});
+
+test('each problem the contract adds for a kind’s limits reads in plain English with a quick fix that clears it', () => {
+  const research = DEFAULT_WORKFLOW_TEMPLATES.research;
+  const release = DEFAULT_WORKFLOW_TEMPLATES.release;
+  const repair = insertWorkflowStep(FEATURE, 'repair').steps.find((each) => each.step_type === 'repair') as WorkflowStep;
+  const cases: readonly [WorkflowDefinition, string, string[]][] = [
+    [{ ...research, onFailure: 'repair_only' }, 'only a delivery workflow may repair or replan', ['Pause for owner instead']],
+    [{ ...research, steps: [...research.steps, { ...repair, step_name: 'repair' }] }, 'only a delivery workflow may have a repair step', ['Remove Repair']],
+    [{ ...research, steps: [...research.steps, { ...release.steps[2]! }] }, 'a thinking workflow cannot use a release gate', ['Remove Release gate']],
+    [{ ...release, steps: [...release.steps, step(FEATURE, 'review')] }, 'a release workflow cannot run a review step', ['Remove Review']],
+    [{ ...release, steps: [...release.steps, step(FEATURE, 'human_gate')] }, 'a release workflow uses a release gate, not a human gate', ['Remove Human gate']],
+  ];
+  for (const [workflow, problem, labels] of cases) {
+    expect(workflowProblems(workflow)).toContain(problem);
+    const [notice] = formatWorkflowProblems(workflow, [problem]);
+    expect(notice?.text).toMatch(/^[A-Z].*[.]$/);
+    expect(notice?.text).not.toBe(problem);
+    expect(notice?.fixes.map((fix) => fix.label)).toEqual(labels);
+    const fixed = applyWorkflowEdit(workflow, (notice?.fixes[0] as { edit: Parameters<typeof applyWorkflowEdit>[1] }).edit);
+    expect(workflowProblems(fixed)).not.toContain(problem);
+  }
+  // a kind that cannot repair is never offered a Repair step to satisfy its policy
+  const [policy] = formatWorkflowProblems({ ...research, onFailure: 'repair_only' }, ['onFailure repair_only needs an enabled repair step']);
+  expect(policy?.fixes.map((fix) => fix.label)).toEqual(['Pause for owner instead']);
+  const output = { ...FEATURE, steps: FEATURE.steps.map((each) => (each.step_name === 'build' ? { ...each, output: 'verdict' as const } : each)) };
+  const problems = workflowProblems(output);
+  expect(formatWorkflowProblems(output, problems)).toEqual([
+    { text: 'Step "Build": Only a Review step gives a verdict.', fixes: [{ label: 'Open step', openStep: 'build' }] },
+  ]);
 });

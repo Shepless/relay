@@ -166,7 +166,7 @@ function useCalls() {
 
 const POLICIES: readonly { readonly value: Policy; readonly label: string; readonly deliveryOnly: boolean }[] = [
   { value: 'repair_then_replan', label: 'Repair → Replan', deliveryOnly: true },
-  { value: 'repair_only', label: 'Repair only', deliveryOnly: false },
+  { value: 'repair_only', label: 'Repair only', deliveryOnly: true },
   { value: 'pause_owner', label: 'Pause for owner', deliveryOnly: false },
 ];
 
@@ -360,7 +360,7 @@ function EditorHeader({ current, scope, onScope, canSave, busy, onPanel, onPolic
   );
 }
 
-/** What happens when a step fails for good; replanning with Lead is Delivery's alone. */
+/** What happens when a step fails for good; repairing and replanning are Delivery's alone. */
 function FailurePolicySelect({ workflow, onChange }: { readonly workflow: WorkflowDefinition; readonly onChange: (policy: Policy) => void }) {
   return (
     <Select value={workflow.onFailure} onValueChange={(value) => onChange(value as Policy)}>
