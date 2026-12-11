@@ -1,6 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { XIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { Button } from './button';
 import { cn } from './cn';
 
 /** `full` fills the viewport (file, HTML and image previews); `dialog` is a centred card for forms and confirmations. */
@@ -60,5 +61,29 @@ export function Modal({
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
+  );
+}
+
+interface ConfirmModalProps {
+  readonly open: boolean;
+  readonly title: string;
+  readonly message: string;
+  readonly action: string;
+  readonly onConfirm: () => void;
+  readonly onCancel: () => void;
+}
+
+/** Asks before a change that loses something (deleting, resetting, dropping unsaved edits); Cancel has the focus first. */
+export function ConfirmModal({ open, title, message, action, onConfirm, onCancel }: ConfirmModalProps) {
+  return (
+    <Modal size="dialog" open={open} onOpenChange={(next) => !next && onCancel()} title={title} description={message}>
+      <div role="alertdialog" aria-label={title} className="flex flex-col gap-4 p-4">
+        <p className="text-sm">{message}</p>
+        <div className="flex justify-end gap-2">
+          <Button autoFocus variant="outline" size="sm" onClick={onCancel}>Cancel</Button>
+          <Button variant="destructive" size="sm" onClick={onConfirm}>{action}</Button>
+        </div>
+      </div>
+    </Modal>
   );
 }

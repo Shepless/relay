@@ -177,13 +177,13 @@ test('the Settings gear closes Settings back to the exact page it was opened fro
   expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
   act(() => app.root.unmount());
 
-  app = renderApp('#/settings/agents?from=p1');
+  app = renderApp('#/settings/workflows?from=p1');
   await app.projects('p1');
   await settle();
   expect(gear()?.getAttribute('href')).toBe('#/p/p1/lead');
   act(() => app.root.unmount());
 
-  app = renderApp('#/settings/agents');
+  app = renderApp('#/settings/workflows');
   await app.projects('p1');
   await settle();
   expect(gear()?.getAttribute('href')).toBe('#/home');

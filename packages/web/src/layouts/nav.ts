@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { Bot, FileText, Gauge, KeyRound, MessagesSquare, MonitorPlay, Plug, Rocket, Server, Settings, SlidersHorizontal, SquareKanban, Workflow, Zap, type LucideIcon } from 'lucide-react';
+import { FileText, Gauge, KeyRound, MessagesSquare, MonitorPlay, Plug, Rocket, Server, Settings, SlidersHorizontal, SquareKanban, Workflow, Zap, type LucideIcon } from 'lucide-react';
 import { useMemo, useSyncExternalStore } from 'react';
 
 /**
@@ -31,7 +31,6 @@ export const SETTINGS_NAV = [
   { id: 'subscriptions', label: 'Subscriptions', icon: KeyRound },
   { id: 'integrations', label: 'Integrations', icon: Plug },
   { id: 'workflows', label: 'Workflows', icon: Workflow },
-  { id: 'agents', label: 'Agents', icon: Bot },
   { id: 'server', label: 'Server & Updates', icon: Server },
 ] as const satisfies readonly NavItem<string>[];
 
@@ -55,9 +54,9 @@ const SECTIONS = new Set<string>(SETTINGS_NAV.map((item) => item.id));
 const SCREEN_ALIASES: Readonly<Record<string, ProjectScreen>> = { knowledge: 'documents', 'project-settings': 'settings' };
 /** The old flat project-less pages; `#/settings` is not one of them (it is the Settings root). */
 const LEGACY_SCREENS = new Set<string>(['lead', 'work', 'releases', 'preview', 'triggers', 'documents', 'efficiency', 'knowledge', 'project-settings']);
-/** The old flat host-wide pages and the Settings section each became. */
+/** The old flat host-wide pages (and the retired Agents page, now part of Workflows) and the Settings section each became. */
 const LEGACY_SECTIONS: Readonly<Record<string, SettingsSection>> = {
-  'system-settings': 'general', subscriptions: 'subscriptions', integrations: 'integrations', workflows: 'workflows', agents: 'agents',
+  'system-settings': 'general', subscriptions: 'subscriptions', integrations: 'integrations', workflows: 'workflows', agents: 'workflows',
 };
 
 const isScreen = (value: string): value is ProjectScreen => SCREENS.has(value);
@@ -100,9 +99,9 @@ function projectPlace(id: string, name: string | undefined, params: URLSearchPar
   return { kind: 'project', projectId: safeDecode(id), ...resolved };
 }
 
-/** A Settings section, by its name or its old flat page's; an unknown or missing one is General. */
+/** A Settings section, by its name or its old page's (`agents` is now Workflows); an unknown or missing one is General. */
 function settingsPlace(named: string, params: URLSearchParams): Place {
-  return { kind: 'settings', section: isSection(named) ? named : 'general', fromProjectId: params.get('from'), params };
+  return { kind: 'settings', section: isSection(named) ? named : (LEGACY_SECTIONS[named] ?? 'general'), fromProjectId: params.get('from'), params };
 }
 
 function placeOf(segments: readonly string[], params: URLSearchParams): AppLocation {

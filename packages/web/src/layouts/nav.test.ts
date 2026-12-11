@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
-import { homeHref, navigate, parseHash, projectHref, settingsHref, useLocation, workHref, type AppLocation } from './nav';
+import { homeHref, navigate, parseHash, projectHref, SETTINGS_NAV, settingsHref, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -34,9 +34,14 @@ test('aliases and partial hashes resolve to their place and name the canonical h
   expect(canonical('#/settings')).toBe('#/settings/general');
   expect(canonical('#/settings/nope?from=p1')).toBe('#/settings/general?from=p1');
   expect(canonical('#/system-settings')).toBe('#/settings/general');
-  expect(['subscriptions', 'integrations', 'workflows', 'agents'].map((name) => canonical(`#/${name}`))).toEqual(
-    ['subscriptions', 'integrations', 'workflows', 'agents'].map((name) => `#/settings/${name}`),
+  expect(['subscriptions', 'integrations', 'workflows'].map((name) => canonical(`#/${name}`))).toEqual(
+    ['subscriptions', 'integrations', 'workflows'].map((name) => `#/settings/${name}`),
   );
+  // The retired Agents screen lives on as Workflows, keeping ?from=.
+  expect(['#/agents', '#/settings/agents'].flatMap((hash) => [canonical(hash), canonical(`${hash}?from=p1`)])).toEqual(
+    ['#/settings/workflows', '#/settings/workflows?from=p1', '#/settings/workflows', '#/settings/workflows?from=p1'],
+  );
+  expect(SETTINGS_NAV.map((item) => item.label)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Server & Updates']);
 });
 
 test('old project-less pages parse as legacy, their alias resolved and their parameters kept', () => {
@@ -56,7 +61,7 @@ test('links spell canonical hashes, settings carrying the project they were open
   const href = workHref({ sliceIds: [], milestoneIds: ['m1' as never] }, 'p1');
   expect(href).toBe('#/p/p1/work?tab=roadmap&milestone=m1&hlm=m1');
   expect(plain(parseHash(href))).toMatchObject({ kind: 'project', projectId: 'p1', screen: 'work' });
-  for (const each of [homeHref({ add: '1' }), projectHref('p1', 'lead'), settingsHref('agents', 'p1')]) expect(parseHash(each)).not.toHaveProperty('canonical');
+  for (const each of [homeHref({ add: '1' }), projectHref('p1', 'lead'), settingsHref('workflows', 'p1')]) expect(parseHash(each)).not.toHaveProperty('canonical');
 });
 
 test('navigate pushes a Back entry, replace swaps the current one, and both notify useLocation; Back and hash links follow', () => {
@@ -87,7 +92,7 @@ test('navigate pushes a Back entry, replace swaps the current one, and both noti
 
   // Back, Forward and typed links arrive as popstate or hashchange
   act(() => {
-    window.history.replaceState(null, '', '#/settings/agents');
+    window.history.replaceState(null, '', '#/settings/workflows');
     window.dispatchEvent(new PopStateEvent('popstate'));
   });
   expect(seen.at(-1)).toBe('settings');

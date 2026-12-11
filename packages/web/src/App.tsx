@@ -21,7 +21,6 @@ const Releases = lazy(() => import('./screens/Releases').then((module) => ({ def
 const Preview = lazy(() => import('./screens/Preview').then((module) => ({ default: module.Preview })));
 const Subscriptions = lazy(() => import('./screens/Subscriptions').then((module) => ({ default: module.Subscriptions })));
 const Integrations = lazy(() => import('./screens/Integrations').then((module) => ({ default: module.Integrations })));
-const Agents = lazy(() => import('./screens/Agents').then((module) => ({ default: module.Agents })));
 const Workflows = lazy(() => import('./screens/Workflows').then((module) => ({ default: module.Workflows })));
 const SystemSettings = lazy(() => import('./screens/SystemSettings').then((module) => ({ default: module.SystemSettings })));
 const ProjectSettings = lazy(() => import('./screens/ProjectSettings').then((module) => ({ default: module.ProjectSettings })));
@@ -229,6 +228,5 @@ const SETTINGS_PAGES: Record<SettingsSection, (props: SettingsPageProps) => Reac
   subscriptions: () => <Subscriptions />,
   integrations: () => <Integrations />,
   workflows: ({ fromProjectId }) => <Workflows key={fromProjectId ?? 'none'} projectId={fromProjectId} />,
-  agents: () => <Agents />,
   server: ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
 };

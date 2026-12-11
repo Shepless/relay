@@ -54,7 +54,7 @@ afterEach(() => {
 });
 
 test('the slim top bar links home, holds the switcher, and keeps only the Settings gear on the right, dotted while an update waits', () => {
-  for (const hash of ['#/home', '#/p/p1/work', '#/settings/agents?from=p1']) {
+  for (const hash of ['#/home', '#/p/p1/work', '#/settings/workflows?from=p1']) {
     const root = renderShell(hash);
     const header = find('header');
     expect(find('a[aria-label="Relay home"]', header).getAttribute('href')).toBe('#/home');
@@ -73,7 +73,7 @@ test('the slim top bar links home, holds the switcher, and keeps only the Settin
 });
 
 test('while Settings is open the gear is a Close settings link to where Settings was opened from', () => {
-  const root = renderShell('#/settings/agents?from=p1', { closeHref: '#/p/p1/work?tab=roadmap' });
+  const root = renderShell('#/settings/workflows?from=p1', { closeHref: '#/p/p1/work?tab=roadmap' });
   const gear = find('header a[aria-label="Close settings"]');
   expect(gear.getAttribute('href')).toBe('#/p/p1/work?tab=roadmap');
   expect(gear.getAttribute('aria-current')).toBe('page');
@@ -131,7 +131,7 @@ test('Settings is a bordered rail-and-pane split on a desktop and a sticky secti
   expect(frame?.className).toMatch(/(^| )w-full( |$)/);
   expect(frame?.className).not.toMatch(/max-w-/);
   expect(find('section[aria-label="Workflows"]').className).toContain('md:overflow-y-auto');
-  expect(links(rail).map((link) => link.textContent)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Agents', 'Server & Updates']);
+  expect(links(rail).map((link) => link.textContent)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Server & Updates']);
   expect(links(rail).every((link) => link.getAttribute('href')?.endsWith('?from=p1'))).toBe(true);
   expect(find('[aria-current="page"]', rail).textContent).toBe('Workflows');
   expect(dots(rail, 'Update available')).toBe(1);
@@ -142,9 +142,9 @@ test('Settings is a bordered rail-and-pane split on a desktop and a sticky secti
   click(switcher);
   const sheet = find('[role="dialog"]');
   expect(sheet.getAttribute('data-side')).toBe('bottom');
-  const agents = links(sheet).find((link) => link.textContent === 'Agents');
-  expect(agents?.getAttribute('href')).toBe('#/settings/agents?from=p1');
-  click(agents ?? sheet);
+  const server = links(sheet).find((link) => link.textContent === 'Server & Updates');
+  expect(server?.getAttribute('href')).toBe('#/settings/server?from=p1');
+  click(server ?? sheet);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => root.unmount());
 });

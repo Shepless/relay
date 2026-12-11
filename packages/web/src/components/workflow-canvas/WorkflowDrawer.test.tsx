@@ -3,9 +3,8 @@ import { DEFAULT_WORKFLOW_TEMPLATES, workflowProblems, type WorkflowDefinition, 
 import { act, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { Modal } from '../../ui/modal';
+import { ConfirmModal, Modal } from '../../ui/modal';
 import { TooltipProvider } from '../../ui/tooltip';
-import { ConfirmModal, NewAgentModal } from '../AgentEditor';
 import { STANDARD_EFFORTS, type Provider } from '../ModelPicker';
 import { WorkflowCanvas } from './WorkflowCanvas';
 import { ConfirmWorkflowDialog, NewWorkflowDialog, ReplaceModelDialog } from './WorkflowDialogs';
@@ -344,7 +343,7 @@ test('Confirm is a centred card: Reset carries the theme highlight, only Delete 
   expect(buttonNamed('Reset')?.className).not.toContain('bg-destructive');
 });
 
-test('Modal fills the viewport by default and is a compact centred card as a dialog, which the agent dialogs use', () => {
+test('Modal fills the viewport by default and is a compact centred card as a dialog, which confirmations use', () => {
   const content = () => document.querySelector('[data-slot="modal"]');
   mount(<Modal open onOpenChange={() => undefined} title="Preview" description="A file">body</Modal>);
   expect([modalSize(), content()?.className.includes('inset-0')]).toEqual(['full', true]);
@@ -353,8 +352,6 @@ test('Modal fills the viewport by default and is a compact centred card as a dia
   expect(content()?.className).toContain('max-w-lg');
   expect(content()?.className).toContain('rounded-xl');
   expect(content()?.className).not.toContain('inset-0');
-  act(() => root?.render(<TooltipProvider><NewAgentModal open onOpenChange={() => undefined} taken={[]} onCreate={() => undefined} /></TooltipProvider>));
-  expect(modalSize()).toBe('dialog');
   act(() => root?.render(<TooltipProvider><ConfirmModal open title="Delete agent" message="Delete it?" action="Delete" onConfirm={() => undefined} onCancel={() => undefined} /></TooltipProvider>));
   expect(modalSize()).toBe('dialog');
 });
