@@ -211,6 +211,8 @@ function handoffOf(prior: readonly Handed[], recordsDir: string): string {
     const { prose } = parts[at]!;
     if (!prose) continue;
     const kept = clip(prose, room - 1);
+    // Under 3 bytes of room, clip still answers its 3-byte ellipsis: stop rather than overflow into the final clip of the tail.
+    if (bytes(kept) + 1 > room) break;
     sections[at] += `\n${kept}`;
     room -= bytes(kept) + 1;
   }
