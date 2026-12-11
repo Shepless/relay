@@ -185,7 +185,7 @@ function RunSummary({ status, compact = false }: { readonly status: Status; read
   return (
     <>
       <StatusBadge tone={tone}>{word}</StatusBadge>
-      <span className="code truncate" title={status.url ?? undefined}>{status.url === null ? 'No address yet' : hostOf(status.url)}</span>
+      <span className="caption truncate" title={status.url ?? undefined}>{status.url === null ? 'No address yet' : hostOf(status.url)}</span>
       {compact ? null : <Badge variant="outline" title="Preview adapter">{status.adapter}</Badge>}
     </>
   );

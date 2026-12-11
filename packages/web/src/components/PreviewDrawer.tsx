@@ -100,7 +100,7 @@ function Backups({ projectId, backups }: { readonly projectId: string; readonly 
         ) : (
           ids.map((id) => (
             <PanelRow key={id}>
-              <span className="code min-w-0 flex-1 truncate">{id}</span>
+              <span className="caption min-w-0 flex-1 truncate">{id}</span>
               <Button size="sm" variant="ghost" icon="rotate-ccw" disabled={busy} aria-label={`Restore ${id}`} onClick={() => run({ op: 'restore', backupId: id })}>Restore</Button>
             </PanelRow>
           ))

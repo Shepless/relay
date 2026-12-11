@@ -184,7 +184,7 @@ function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: 
         stacked={phone}
         title={milestoneName(release)}
         description={summaryOf(release, slices)}
-        badges={<>{release.version !== null && <Badge className="font-mono">{release.version}</Badge>}<StatusBadge tone={status.tone}>{status.word}</StatusBadge></>}
+        badges={<>{release.version !== null && <Badge>{release.version}</Badge>}<StatusBadge tone={status.tone}>{status.word}</StatusBadge></>}
         actions={
           <>
             <Button variant="primary" icon="rocket" size={size} disabled={busy} onClick={() => decide('go')}>{`Release ${release.version ?? 'it'}`}</Button>
@@ -298,7 +298,7 @@ function PullRequests({ pulls }: { readonly pulls: Pulls }) {
           <ul aria-label="Open pull requests" className="flex flex-col gap-1">
             {pulls.open.map((pull) => (
               <li key={pull.number} className="flex min-w-0 items-center gap-2">
-                <a href={pull.url} target="_blank" rel="noreferrer" className="font-mono text-xs text-primary hover:underline">#{pull.number}</a>
+                <a href={pull.url} target="_blank" rel="noreferrer" className="caption text-primary hover:underline">#{pull.number}</a>
                 <span className="min-w-0 truncate">{pull.title}</span>
               </li>
             ))}
