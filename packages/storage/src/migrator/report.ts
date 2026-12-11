@@ -26,7 +26,7 @@ export interface ProjectReport {
 }
 
 /**
- * The structured migration report: everything the migrator healed, dropped, stripped or retired, one plain line or
+ * The structured migration report: everything the migrator healed, dropped or retired, one plain line or
  * name each, so the owner can see what changed between v2 and v3 without reading either store.
  */
 export interface MigrationReport {
@@ -34,8 +34,6 @@ export interface MigrationReport {
   readonly anomalies: string[];
   /** v2 settings v3 has no place for, by key. */
   readonly droppedSettings: string[];
-  /** Per agent, the model-routing front-matter keys v3 agents no longer carry. */
-  readonly strippedAgentKeys: Record<string, string[]>;
   /** The v2 tables retired outright: the empty ones and the shadow copies of facts kept elsewhere. */
   readonly retiredTables: string[];
   workflows: number;
@@ -43,5 +41,5 @@ export interface MigrationReport {
 }
 
 export function emptyReport(): MigrationReport {
-  return { anomalies: [], droppedSettings: [], strippedAgentKeys: {}, retiredTables: [], workflows: 0, projects: [] };
+  return { anomalies: [], droppedSettings: [], retiredTables: [], workflows: 0, projects: [] };
 }

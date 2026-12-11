@@ -389,19 +389,6 @@ const ACTION_SETS = {
       remove: { does: 'Ask the owner to remove the project.', needs: ['work', 'data'] },
     },
   },
-  agent: {
-    fields: {
-      name: text('The agent\'s name.'), new: bool('Add a new agent rather than change one.'),
-      renameTo: str('A new name for a custom agent; built-in agents keep theirs.'), role: str('The slug workflow steps find this agent by.'),
-      instructions: str('Its whole instructions (needed for a new agent).'),
-      names: { ...texts('The agents removed.'), minItems: 1 },
-    },
-    actions: {
-      save: { does: 'Add an agent (new: true), or change one.', needs: ['name'], takes: ['new', 'renameTo', 'role', 'instructions'] },
-      remove: { does: 'Ask the owner to remove custom agents.', needs: ['names'] },
-      reset: { does: 'Ask the owner to reset a built-in agent to its default.', needs: ['name'] },
-    },
-  },
   workflow: {
     fields: {
       workflow, slug: text('The workflow.'), projectScoped: bool('This project\'s override, not the host\'s own workflow.'),
@@ -561,12 +548,10 @@ export const TOOL_SCHEMAS = {
   recipe: actionTool('Recipe', 'Save how the product is run or built.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
   project: actionTool('Project', 'The project\'s settings, set-up items and house rules, and asking the owner to remove it.', ACTION_SETS.project),
-  ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; its agents, the presets and registry agents a subscription can be added '
+  ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents a subscription can be added '
     + 'from, and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores and test slots), only when asked.', {}, {
-    include: list(choice(['subscriptions', 'workflows', 'agents', 'presets', 'registry', 'settings'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
-    agentName: str('One agent to read in full.'),
+    include: list(choice(['subscriptions', 'workflows', 'presets', 'registry', 'settings'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
   }),
-  agent: actionTool('Agent', 'Add or change an agent, or ask the owner to remove custom agents or reset a built-in one.', ACTION_SETS.agent),
   workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), A/B test a challenger model on a delivery step, or manage the triggers that run a playbook on an event or a schedule.', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),
   integration: actionTool('Integration', 'List the host\'s integrations and connections, add, edit or test a registry connection, or ask the owner to remove one; read, bind or unbind which integration serves each Area of this project. Access tokens are the owner\'s alone, entered in System → Integrations.', ACTION_SETS.integration),

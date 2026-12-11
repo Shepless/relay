@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { GLOBAL_MIGRATIONS, migrate, openGlobalStore } from '../index';
-import { DEFAULT_AGENTS } from './default-agents';
 import { migratedGlobalDb, plainConnection, storeAt } from './fixture';
 
 let dir = '';
@@ -37,11 +36,9 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 16, name: 'integrations' },
     { version: 17, name: 'retire_coord_workers' },
   ]);
-  // a fresh host seeds the built-ins with no retired read_only column
+  // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
-  expect(db.prepare('SELECT name FROM agents ORDER BY name').all()).toEqual(
-    Object.keys(DEFAULT_AGENTS).sort().map((name) => ({ name })),
-  );
+  expect(db.prepare('SELECT name FROM agents').all()).toEqual([]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
@@ -82,10 +79,9 @@ test('002 and 003 carry a 001 database over: agents keep their definitions, sett
     UPDATE settings SET effort_deep = 'high', theme = 'carbon'`);
 
   expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 3))).toBe(2);
-  const store = storeAt(db, { now: 2 });
-  expect(store.agents.read('Coder')).toEqual({
-    name: 'Coder', role: 'coder', instructions: 'Build it.', tools: [], custom: false,
-  });
+  expect(db.prepare('SELECT name, role, instructions, tools_json, custom FROM agents').all()).toEqual([
+    { name: 'Coder', role: 'coder', instructions: 'Build it.', tools_json: '[]', custom: 0 },
+  ]);
   // read as stored: the settings store reads columns later migrations add
   expect(db.prepare('SELECT theme, highlight, lead_default_runner, spill_watermark_percent FROM settings').get()).toEqual({
     theme: 'carbon', highlight: 'tint', lead_default_runner: null, spill_watermark_percent: 80,
@@ -192,19 +188,16 @@ test('008 puts each built-in agent back on its shipped role slug, keeping its te
   expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 8))).toBe(1);
   expect(db.prepare('SELECT name, role, instructions, updated_at FROM agents ORDER BY name').all()).toEqual([
     { name: 'Auditor', role: 'Audits data flows', instructions: 'Audit.', updated_at: 10 },
-    { name: 'Coder', role: DEFAULT_AGENTS.Coder!.role, instructions: 'My Coder.', updated_at: 10 },
+    { name: 'Coder', role: 'coder', instructions: 'My Coder.', updated_at: 10 },
     { name: 'Lead', role: 'lead', instructions: 'Plan.', updated_at: 10 },
-    { name: 'UIDesigner', role: DEFAULT_AGENTS.UIDesigner!.role, instructions: 'Design.', updated_at: 10 },
+    { name: 'UIDesigner', role: 'ui-designer', instructions: 'Design.', updated_at: 10 },
   ]);
-  // the frozen slugs are exactly what a fresh host seeds
-  const migration = GLOBAL_MIGRATIONS[7]!.sql;
-  for (const { name, role } of Object.values(DEFAULT_AGENTS)) expect(migration).toContain(`('${name}', '${role}')`);
 });
 
 test('010 renames the tools a built-in agent names to the consolidated ones, leaving custom agents and rewritten text alone', () => {
   const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 9));
-  const writer = DEFAULT_AGENTS.Writer!.instructions;
-  const old = writer.replace('artifact "write_report"', 'write_report');
+  const old = 'Save reports with write_report and end.';
+  const writer = 'Save reports with artifact "write_report" and end.';
   db.exec('DELETE FROM agents');
   const insert = db.prepare('INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES (?, ?, ?, ?, 1)');
   insert.run('Writer', 'writer', old, 0);
@@ -215,7 +208,7 @@ test('010 renames the tools a built-in agent names to the consolidated ones, lea
   expect(db.prepare('SELECT name, instructions FROM agents ORDER BY name').all()).toEqual([
     { name: 'Researcher', instructions: 'Keep reports with write_report.' },
     { name: 'Scribe', instructions: old },
-    { name: 'Writer', instructions: writer }, // exactly what a fresh host seeds
+    { name: 'Writer', instructions: writer },
   ]);
 });
 
@@ -306,7 +299,7 @@ function uidesignerTexts(version: number): { next: string; shipped: string } {
   return { next: literals[0]!, shipped: literals[1]! };
 }
 
-test.each([14, 15])('%i gives an untouched built-in UIDesigner its next text, leaving rewritten and custom agents alone, on the way to what a fresh host seeds', (version) => {
+test.each([14, 15])('%i gives an untouched built-in UIDesigner its next text, leaving rewritten and custom agents alone', (version) => {
   const before = GLOBAL_MIGRATIONS.slice(0, version - 1);
   const { next, shipped } = uidesignerTexts(version);
   const db = migratedGlobalDb(before);
@@ -322,8 +315,6 @@ test.each([14, 15])('%i gives an untouched built-in UIDesigner its next text, le
     { name: 'Stylist', instructions: shipped },
     { name: 'UIDesigner', instructions: next },
   ]);
-  migrate(plainConnection(db), GLOBAL_MIGRATIONS); // each later text migration picks up where this one left off
-  expect(db.prepare("SELECT instructions FROM agents WHERE name = 'UIDesigner'").get()).toEqual({ instructions: DEFAULT_AGENTS.UIDesigner!.instructions });
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
   const edited = migratedGlobalDb(before);
@@ -333,27 +324,29 @@ test.each([14, 15])('%i gives an untouched built-in UIDesigner its next text, le
   expect(edited.prepare("SELECT instructions FROM agents WHERE name = 'UIDesigner'").get()).toEqual({ instructions: `${shipped}\nAlways use teal.` });
 });
 
-test('017 gives each untouched built-in agent the text a fresh host seeds, leaving rewritten built-ins and custom agents alone', () => {
+test('017 gives each untouched built-in agent its next text, leaving rewritten built-ins and custom agents alone', () => {
   const before = GLOBAL_MIGRATIONS.slice(0, 16);
   const db = migratedGlobalDb(before);
-  const shipped = Object.fromEntries(
-    Array.from(GLOBAL_MIGRATIONS[16]!.sql.matchAll(/WHERE name = '(\w+)' AND custom = 0 AND instructions = '((?:[^']|'')*)'/g), (match) => [match[1]!, match[2]!.replaceAll("''", "'")]),
+  const texts = Array.from(
+    GLOBAL_MIGRATIONS[16]!.sql.matchAll(/SET instructions = '((?:[^']|'')*)'\s+WHERE name = '(\w+)' AND custom = 0 AND instructions = '((?:[^']|'')*)'/g),
+    (match) => ({ name: match[2]!, next: match[1]!.replaceAll("''", "'"), shipped: match[3]!.replaceAll("''", "'") }),
   );
-  expect(Object.keys(shipped).sort()).toEqual(Object.keys(DEFAULT_AGENTS).sort());
+  expect(texts.map(({ name }) => name).sort()).toEqual(['Architect', 'Coder', 'Lead', 'Researcher', 'Reviewer', 'Security', 'UIDesigner', 'Writer']);
   db.exec('DELETE FROM agents');
   const insert = db.prepare('INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES (?, ?, ?, ?, 1)');
-  for (const { name, role } of Object.values(DEFAULT_AGENTS)) insert.run(name, role, shipped[name]!, 0);
-  insert.run('Helper', 'coder', shipped.Coder!, 1);
+  for (const { name, shipped } of texts) insert.run(name, name.toLowerCase(), shipped, 0);
+  insert.run('Helper', 'coder', texts.find(({ name }) => name === 'Coder')!.shipped, 1);
 
   expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 17))).toBe(1);
   const rows = db.prepare('SELECT name, instructions FROM agents ORDER BY name').all() as { name: string; instructions: string }[];
-  expect(rows).toEqual(rows.map(({ name }) => ({ name, instructions: name === 'Helper' ? shipped.Coder : DEFAULT_AGENTS[name]!.instructions })));
-  expect(rows).toHaveLength(9);
+  expect(rows).toEqual(
+    [...texts.map(({ name, next }) => ({ name, instructions: next })), { name: 'Helper', instructions: texts.find(({ name }) => name === 'Coder')!.shipped }]
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  );
 
   const edited = migratedGlobalDb(before);
-  edited.exec('DELETE FROM agents');
-  edited.prepare("INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES ('Writer', ?, ?, 0, 1)")
-    .run(DEFAULT_AGENTS.Writer!.role, `${shipped.Writer}\nAlways use teal.`);
+  const writer = texts.find(({ name }) => name === 'Writer')!;
+  edited.prepare("INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES ('Writer', 'writer', ?, 0, 1)").run(`${writer.shipped}\nAlways use teal.`);
   migrate(plainConnection(edited), GLOBAL_MIGRATIONS.slice(0, 17));
-  expect(edited.prepare("SELECT instructions FROM agents WHERE name = 'Writer'").get()).toEqual({ instructions: `${shipped.Writer}\nAlways use teal.` });
+  expect(edited.prepare("SELECT instructions FROM agents WHERE name = 'Writer'").get()).toEqual({ instructions: `${writer.shipped}\nAlways use teal.` });
 });

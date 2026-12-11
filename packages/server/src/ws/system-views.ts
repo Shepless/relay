@@ -6,13 +6,12 @@ type ViewRef = ViewSub['view'];
 type ViewValue = ViewPatch['view'];
 
 /** The host-wide views the server serves itself from `global.db`, without waking an engine. */
-const SERVED = ['projects', 'agents', 'workflows', 'subscriptions', 'integrations'] as const;
+const SERVED = ['projects', 'workflows', 'subscriptions', 'integrations'] as const;
 export type SystemViewName = (typeof SERVED)[number];
 
 /** Which served view a committed write to a `global.db` table changes. */
 const VIEW_OF_TABLE: Readonly<Record<string, SystemViewName>> = {
   projects: 'projects',
-  agents: 'agents',
   workflows: 'workflows',
   subscriptions: 'subscriptions',
   integration_connections: 'integrations',
@@ -35,8 +34,6 @@ export function systemViews(store: GlobalStore, engineState: (projectId: string)
           name,
           value: { projects: store.projects.list().map(({ id, path, summary }) => ({ projectId: id, path, engine: engineState(id), summary })) },
         };
-      case 'agents':
-        return { name, value: { agents: store.agents.list() } };
       case 'workflows':
         return { name, value: { workflows: store.workflows.list() } };
       case 'subscriptions':

@@ -386,9 +386,7 @@ export class Multiplexer {
       const before = this.served.get(view);
       if (!before) continue; // nobody has followed it yet: the next subscriber reads it fresh
       const json = JSON.stringify(this.options.readView(view));
-      // The agents view lists only { name, role, custom }: an edit to an agent's instructions or packs, or a reset, leaves
-      // it unchanged yet must still reach open Agents editors, which re-read the agent on each patch.
-      if (view !== 'agents' && json === before.json) continue;
+      if (json === before.json) continue;
       const rev = before.rev + 1;
       this.served.set(view, { rev, json });
       this.broadcastView(view, rev, json);

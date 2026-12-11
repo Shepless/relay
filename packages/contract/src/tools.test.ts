@@ -10,7 +10,7 @@ const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'git_status'
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'agent remove', 'agent reset', 'chat delete', 'command_run', 'integration remove', 'knowledge remove_packs', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
+  'chat delete', 'command_run', 'integration remove', 'knowledge remove_packs', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
   'slice remove', 'slice_run settle', 'workflow remove',
 ];
 
@@ -48,11 +48,6 @@ test('look-only tools declare readOnlyHint: true and take no action that changes
   }
   for (const name of ['slice', 'artifact', 'milestone']) expect(authorizeTool(name, lead), name).toMatchObject({ ok: true, tool: TOOL_REGISTRY[name] });
   for (const name of ['verdict', 'task_done', 'tests_run', 'preview']) expect(authorizeTool(name, worker), name).toMatchObject({ ok: true });
-  // v2's retired agent fields are unknown; role is how an agent is found by workflow steps
-  for (const field of ['access', 'default', 'description', 'effort', 'handoffs', 'icon', 'maxRounds', 'tier']) {
-    expect(issues('agent', { action: 'save', name: 'Coder', [field]: 'x' }), field).toEqual([`${field}: unknown field`]);
-  }
-  expect(issues('agent', { action: 'save', name: 'Coder', role: 'coder' })).toBeNull();
   expect(issues('project', { action: 'set_setting', setting: 'theme', value: 'carbon', agent: 'Coder' })).toEqual(['agent: unknown field']);
 });
 
@@ -72,7 +67,7 @@ test('an action tool names each of its actions with what it needs, uses every fi
   expect(roleSchema('tests_run', { role: 'worker' })).toBe(TOOL_REGISTRY.tests_run?.inputSchema);
 });
 
-test('removing a milestone, slice, pack, agent or project, and the other owner cards, need the owner\'s click', () => {
+test('removing a milestone, slice, pack or project, and the other owner cards, need the owner\'s click', () => {
   const cards = tools.flatMap(([name, tool]) => [
     ...(tool.approval === 'owner' ? [name] : []),
     ...Object.entries(tool.actions ?? {}).filter(([, action]) => action.approval === 'owner').map(([action]) => `${name} ${action}`),
@@ -95,8 +90,8 @@ test('every tool names its fields, and a tool whose fields are all optional take
   for (const name of ['ai_tools', 'tests_run', 'git_status']) expect(issues(name, {}), name).toBeNull();
   expect(issues('roadmap', { action: 'status' })).toBeNull();
   expect(issues('ai_tools', { do: 'list' })).toEqual(['do: unknown field']);
-  expect(issues('ai_tools', { include: ['presets', 'registry', 'agents'] })).toBeNull();
-  expect(issues('ai_tools', { include: ['agent'] })).toEqual(['include[0]: expected one of subscriptions, workflows, agents, presets, registry, settings, got "agent" (did you mean "agents"?)']);
+  expect(issues('ai_tools', { include: ['presets', 'registry', 'settings'] })).toBeNull();
+  expect(issues('ai_tools', { include: ['agents'] })).toEqual(['include[0]: expected one of subscriptions, workflows, presets, registry, settings, got "agents"']);
   expect(issues('milestone', { action: 'save', title: 'Screens', purpose: 'Build the screens' })).toBeNull();
   expect(issues('milestone', { action: 'save', title: 'Screens', goal: 'Build the screens' })).toEqual(['goal: unknown field']);
   expect(issues('slice', { action: 'save', title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();
@@ -210,7 +205,6 @@ test('every tool has a title and complete MCP hints, every parameter a descripti
 
 /** A valid input for each host procedure an engine may call. */
 const HOST_CALLS = {
-  'global.agents.change': { op: 'remove', name: 'Helper' },
   'global.settings.get': {},
   'global.settings.set': { changes: { theme: 'midnight' } },
   'global.subscriptions.registry': {},

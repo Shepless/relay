@@ -426,7 +426,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const host: HostCall = (call) => bridge.host(call.name, call.input as never);
   const repoDir = knowledge.repoDir;
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
-  const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, snapshots, onTargetChanged: places.onTargetChanged, now };
+  const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, onTargetChanged: places.onTargetChanged, now };
   const testsJobs = new TestsJobs();
   return {
     handlers: composeTools(

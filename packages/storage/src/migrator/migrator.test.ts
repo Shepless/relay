@@ -79,15 +79,9 @@ describe('v2 → v3 migrator core', () => {
     expect(report.droppedSettings).toEqual(expect.arrayContaining(['knowledge.checkSources', 'knowledge.deepRunsOn', 'modelTiers.deep']));
     expect(report.droppedSettings).toHaveLength(6 + 5);
 
-    // Agents keep their behaviour and lose every model-routing key; the freshest usage reading wins.
-    // Every built-in is seeded; a migrated one keeps its v2 text over the shipped default.
-    const agents = rows(global, 'SELECT name, role, custom, instructions FROM agents ORDER BY name') as Record<string, unknown>[];
-    expect(agents.map((agent) => agent['name'])).toEqual(['Architect', 'Auditor', 'Coder', 'Lead', 'Researcher', 'Reviewer', 'Security', 'UIDesigner', 'Writer']);
-    expect(agents.filter((agent) => agent['custom'] === 1).map((agent) => agent['name'])).toEqual(['Auditor']);
-    // A role is a slug, never v2's prose description: a built-in's shipped one, a custom agent's slugged name.
-    expect(agents.find((agent) => agent['name'] === 'Auditor')).toMatchObject({ role: 'auditor' });
-    expect(agents.find((agent) => agent['name'] === 'Coder')).toMatchObject({ role: 'coder', instructions: 'You are the Coder.' });
-    expect(report.strippedAgentKeys).toEqual({ Auditor: ['tier', 'model', 'agent', 'fallbacks'], Coder: ['tier', 'effort'] });
+    // v2's agent files are not carried: standalone agents are retired.
+    expect(rows(global, 'SELECT name FROM agents')).toEqual([]);
+
     // v2's AI tools become subscriptions: a built-in by its runner keeping the launch v2 pinned, a custom ACP tool by a
     // free slug with its own launch (one v3 would refuse, or one not shaped as a launch, is reported); a runner with
     // readings but no tool gets its built-in subscription. Each window keeps its own reading time and status, and a
@@ -285,22 +279,6 @@ describe('v2 → v3 migrator core', () => {
     expect(snapshot(project)).toEqual(before);
     expect(report.projects[0]?.counts.knowledgePacks).toBe(1);
     expect(readFileSync(join(root, 'v3', 'projects', 'p1', 'knowledge', 'area', 'pack.md'), 'utf8')).toBe('---\ntitle: Area\nroles: [lead]\n---\n# Area\n');
-  });
-
-  it('keeps an explicit custom agent role and skips a blank-named agent file', async () => {
-    const root = tempRoot();
-    const v2 = writeV2Home(root);
-    writeFileSync(join(v2, 'agents', 'Scout.agent.md'), '---\nname: Scout\nrole: " field-scout "\ndescription: "Prose description"\n---\nYou scout.\n');
-    writeFileSync(join(v2, 'agents', 'Blank.agent.md'), '---\nname: "   "\n---\nIgnored.\n');
-
-    const report = await migrateV2ToV3(v2, join(root, 'v3'), NOW);
-
-    const global = open(join(root, 'v3', 'global.db'));
-    expect(rows(global, "SELECT name, role, custom FROM agents WHERE name = 'Scout'")).toEqual([
-      { name: 'Scout', role: 'field-scout', custom: 1 },
-    ]);
-    expect(report.anomalies).toContain('an agent file with no name was skipped');
-    global.close();
   });
 });
 

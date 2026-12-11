@@ -242,7 +242,6 @@ test('a fresh chat is framed once without any agents push: Lead with its instruc
   }
   const live = runners(async () => ({ stopReason: 'end_turn' }));
   const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, knowledgeDir);
-  expect(engine.session.snapshots.agents).toBeNull();
   const send = async (sessionId: SessionId, text: string): Promise<string> => {
     await rpc(engine, 'chat.send', { kind: 'message', sessionId, text });
     await engine.runner.sent(sessionId);

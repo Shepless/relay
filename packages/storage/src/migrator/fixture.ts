@@ -164,22 +164,15 @@ const SETTINGS = {
   'knowledge.deepBelowUsagePercent': 50, 'knowledge.quickRunsOn': 'Claude Code/haiku', 'knowledge.deepRunsOn': 'Claude Code/opus',
 };
 
-const AGENTS: Record<string, string> = {
-  'Coder.agent.md': '---\nname: Coder\ndescription: Builds features\neffort: medium\ntier: standard\n---\nYou are the Coder.\n',
-  'Auditor.agent.md': '---\nname: Auditor\ndescription: "Audits data flows"\nagent: Claude Code\nmodel: fable\naccess: read-only\n'
-    + 'fallbacks: [Antigravity/gemini-4-carbon]\nknowledge: [security, v3-architecture]\ntier: deep\n---\nYou audit.\n',
-};
-
 /** Writes the synthetic v2 home under `root` (a fresh temporary folder) and returns its path. */
 export function writeV2Home(root: string): string {
   const home = join(root, 'v2');
-  mkdirSync(join(home, 'agents'), { recursive: true });
+  mkdirSync(join(home, 'agents'), { recursive: true }); // v2's own folder: found in the home, never carried
   mkdirSync(join(home, 'global'), { recursive: true });
   mkdirSync(join(home, 'projects', 'p1'), { recursive: true });
   writeFileSync(join(home, 'settings.json'), JSON.stringify(SETTINGS, null, 2));
   writeFileSync(join(home, 'projects.json'), JSON.stringify([{ id: 'p1', root: P, name: 'p1', addedAt: 1 }]));
   writeFileSync(join(home, 'push-subscriptions.json'), JSON.stringify([{ endpoint: 'https://push.example/1', keys: { p256dh: 'k', auth: 'a' } }]));
-  for (const [name, text] of Object.entries(AGENTS)) writeFileSync(join(home, 'agents', name), text);
   const global = new DatabaseSync(join(home, 'global', 'relay.db'));
   global.exec(`${USAGE_TABLE} INSERT INTO usage_limits VALUES ('claude', ' Weekly limit ', 40, 8000, NULL, 1000, 1000);`);
   global.close();

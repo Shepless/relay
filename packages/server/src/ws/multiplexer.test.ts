@@ -18,7 +18,7 @@ function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }, s
   const workflows = { value: [] as unknown[] };
   const projects = { value: [] as unknown[] };
   const mux = new Multiplexer({
-    global: { 'global.agents.list': async () => ({ agents: [] }) },
+    global: { 'global.workflows.list': async () => ({ workflows: [] }) },
     engines: {
       hold: async () => {
         holds.held++;
@@ -111,7 +111,7 @@ test('a project call is relayed under a server call id and answered to the calli
   const a = tab();
   const b = tab();
   a.say({ type: 'rpc.call', callId: 7, projectId: 'p-a', call: { name: 'roadmap.get', input: {} } });
-  b.say({ type: 'rpc.call', callId: 7, call: { name: 'global.agents.list', input: {} } });
+  b.say({ type: 'rpc.call', callId: 7, call: { name: 'global.workflows.list', input: {} } });
   await settle();
 
   const relayed = sent[0]?.[1] as Extract<ServerToEngine, { type: 'rpc.call' }>;
@@ -119,7 +119,7 @@ test('a project call is relayed under a server call id and answered to the calli
   engine('p-a', { type: 'rpc.error', callId: relayed.callId, error: { code: 'notFound', message: 'gone' } });
 
   expect(a.got).toEqual([{ type: 'rpc.error', callId: 7, error: { code: 'notFound', message: 'gone' } }]);
-  expect(b.got).toEqual([{ type: 'rpc.answer', callId: 7, answer: { name: 'global.agents.list', output: { agents: [] } } }]);
+  expect(b.got).toEqual([{ type: 'rpc.answer', callId: 7, answer: { name: 'global.workflows.list', output: { workflows: [] } } }]);
   expect(holds.held).toBe(0);
 });
 

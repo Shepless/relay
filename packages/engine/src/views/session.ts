@@ -104,7 +104,6 @@ type BridgeReply = Extract<ServerToEngine, { type: 'preview.answer' | 'preview.e
 /** The host's latest pushes: null until the server has sent each one. */
 export interface Snapshots {
   workflows: Snapshot<'snapshot.workflows'> | null;
-  agents: Snapshot<'snapshot.agents'>['agents'] | null;
   quota: Snapshot<'snapshot.quota'>['quota'] | null;
   config: Snapshot<'snapshot.config'>['config'] | null;
 }
@@ -159,7 +158,7 @@ export interface EngineSessionOptions {
   readonly tools?: { drain(): Promise<void> };
   /** Told when the owner carries on past a quota limit: for `subscriptionId`, or for every subscription when absent. */
   readonly onCarryOn?: (subscriptionId?: string) => void;
-  /** Told whenever the host's quota snapshot arrives (after config, workflows and agents on wake). */
+  /** Told whenever the host's quota snapshot arrives (after config and workflows on wake). */
   readonly onQuota?: () => void;
   /** Called once the drain has closed the database: the process may exit. */
   readonly onClosed: () => void;
@@ -180,7 +179,7 @@ const SUMMARY = `SELECT
   (SELECT count(*) FROM releases WHERE released_at IS NULL) AS releaseReady`;
 
 export class EngineSession {
-  readonly snapshots: Snapshots = { workflows: null, agents: null, quota: null, config: null };
+  readonly snapshots: Snapshots = { workflows: null, quota: null, config: null };
   private readonly hub: ViewHub;
   private readonly streams: ChatStreams;
   /** Settles the chats' approval cards whose targets were settled elsewhere. */
@@ -220,7 +219,7 @@ export class EngineSession {
     this.streams = new ChatStreams(conn, reads, send);
     this.cards = new CardReconciler({
       conn, bus: conn, blobs: options.blobs, knowledgeDir: options.knowledge?.dir, now: this.now,
-      targets: () => ({ agents: this.snapshots.agents, workflows: this.snapshots.workflows?.workflows ?? null }),
+      targets: () => ({ workflows: this.snapshots.workflows?.workflows ?? null }),
     });
     this.cards.reconcileAll(); // what changed while the engine was cold: removed packs, a restart mid-approval
     this.handlers = {
@@ -258,10 +257,6 @@ export class EngineSession {
       this.hub.notify('workflows', '*'); // roadmap cards showing slices with no run yet take the new steps
       this.cards.note('workflow', '*');
       this.options.pipeline?.resume();
-    },
-    'snapshot.agents': ({ agents }) => {
-      this.snapshots.agents = agents;
-      this.cards.note('agent', '*');
     },
     // Once the host's tools are known, chats a restart left with queued messages run them.
     'snapshot.quota': ({ quota }) => {

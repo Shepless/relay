@@ -130,8 +130,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   recipe: change(LEAD, ['preview.saveRecipe'], SAME),
   // Settings, set-up and the host's AI tools
   project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
-  ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get', 'global.agents.list', 'global.agents.read']),
-  agent: destroy(LEAD, ['global.agents.change'], {}, { remove: OWNER, reset: OWNER }),
+  ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get']),
   workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead'], {}, { remove: OWNER }),
   subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE),
   integration: destroy(LEAD, ['integrations.connections', 'integrations.bindings'], OUTSIDE, { remove: OWNER }),
@@ -229,7 +228,7 @@ const CORE_TOOLS: Readonly<Record<AgentRole, readonly ToolName[]>> = {
 /** Whether tool `name` is one of `session`'s core tools, listed with `ALWAYS_LOAD_META`. */
 export const alwaysLoads = (name: string, session: ToolSession): boolean => (CORE_TOOLS[session.role] as readonly string[]).includes(name);
 
-const RELAY_WORDS = 'In Relay, "roadmap", "slices", "workflows", "subscriptions" and "agents" always mean Relay\'s own data, reached through these tools, '
+const RELAY_WORDS = 'In Relay, "roadmap", "slices", "workflows" and "subscriptions" always mean Relay\'s own data, reached through these tools, '
   + 'never the runner\'s own (such as .claude/workflows/ or a Workflow tool). A tool of several actions takes the one it does as `action`.';
 
 const CHAT_DETAIL = [
@@ -247,13 +246,13 @@ const CHAT_DETAIL = [
  */
 const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
   lead: [
-    `Relay tools for Lead. ${RELAY_WORDS} Read the roadmap with \`roadmap\`; subscriptions, workflows and agents with \`ai_tools\`. `
+    `Relay tools for Lead. ${RELAY_WORDS} Read the roadmap with \`roadmap\`; subscriptions and workflows with \`ai_tools\`. `
       + 'Ask the owner with `ask_user`. Never edit project files yourself: a change is a slice (`slice` save, then `slice_run` build).',
     'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Have the owner run any other '
       + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects the steps of slices, playbooks, A/B tests and releases.',
     ...CHAT_DETAIL,
     'Stop, revert or settle a slice with `slice_run`; reach other chats with `chat`. Settings, set-up and house rules: `project`; how the product runs and builds: `recipe`; the host\'s AI set-up: '
-      + '`workflow`, `agent` and `subscription`; the host\'s integrations and how the project releases: `integration`. Removals and other owner cards only take effect on the owner\'s click.',
+      + '`workflow` and `subscription`; the host\'s integrations and how the project releases: `integration`. Removals and other owner cards only take effect on the owner\'s click.',
   ].join('\n\n'),
   chat: [
     `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with \`roadmap\`. Ask the owner with \`ask_user\`. `

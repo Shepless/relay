@@ -89,17 +89,16 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
 
   expect(spawn).toHaveBeenCalledTimes(1);
   const types = () => engine('p-a').sent.map((message) => serverToEngine.parse(message).type);
-  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.agents', 'snapshot.quota']);
+  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.quota']);
 
   const subscriptions = new SubscriptionService(store, supervisor, fakeTools());
   const rpc = globalHandlers({ store, engines: supervisor, subscriptions });
   store.workflows.seedDefaults();
   const feature = store.workflows.list().find(({ workflow }) => workflow.slug === 'feature')!.workflow;
   await rpc['global.workflows.change']({ op: 'save', projectId: 'p-a', workflow: { ...feature, title: 'A feature' } });
-  await rpc['global.agents.change']({ op: 'save', name: 'helper', instructions: 'Help.' });
   await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'claude', label: 'Claude' });
 
-  expect(types().slice(4)).toEqual(['snapshot.workflows', 'snapshot.agents', 'snapshot.quota']);
+  expect(types().slice(3)).toEqual(['snapshot.workflows', 'snapshot.quota']);
   expect(supervisor.state('p-b')).toBe('cold');
 });
 

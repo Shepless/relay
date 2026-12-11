@@ -1,4 +1,4 @@
-import { BlobStore, defaultAgentFor, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,6 @@ afterEach(() => {
 
 type Conn = ReturnType<typeof openProjectDatabase>;
 const tick = (): Promise<void> => new Promise(setImmediate);
-const REVIEWER = defaultAgentFor('Reviewer')!;
 
 /** A project with a reconciler over it, the host targets it reads (mutable), and the items each commit announced. */
 function project() {
@@ -28,7 +27,7 @@ function project() {
   made.push({ conn, dir });
   const blobs = new BlobStore(join(dir, 'blobs'));
   const knowledgeDir = join(dir, 'knowledge');
-  const targets: { -readonly [K in keyof HostTargets]: HostTargets[K] } = { agents: null, workflows: null };
+  const targets: { -readonly [K in keyof HostTargets]: HostTargets[K] } = { workflows: null };
   const items: number[] = [];
   conn.onChange(({ table, entityId }) => (table === 'items' ? void items.push(Number(entityId)) : undefined));
   const cards = new CardReconciler({ conn, bus: conn, blobs, targets: () => targets, knowledgeDir, now: () => 777 });
@@ -64,7 +63,7 @@ function change(conn: Conn, table: string, id: string, sql: string): void {
   });
 }
 
-test('each of the 9 bound approval actions settles live once its target is settled outside chat, and its chat stops waiting', async () => {
+test('each of the 8 bound approval actions settles live once its target is settled outside chat, and its chat stops waiting', async () => {
   const { conn, knowledgeDir, targets, items, cards, roadmap } = project();
   roadmap.addMilestone({ id: 'm1', title: 'Ship', position: 1 });
   roadmap.addMilestone({ id: 'm2', title: 'Retry', position: 2 });
@@ -75,7 +74,6 @@ test('each of the 9 bound approval actions settles live once its target is settl
     INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('r1', 'm1', 'm1:1', 'Ship', 't', 'awaiting_gate', 5, 5);`);
   const gone = chat(conn, 'idle');
   mkdirSync(join(knowledgeDir, 'old-pack'), { recursive: true });
-  targets.agents = [{ name: 'Scout', role: 'r', instructions: 'i', tools: [] }, { ...REVIEWER, instructions: 'Mine.' }];
   targets.workflows = [{ id: 'w1', slug: 'fast' }];
   const cases = [
     { approval: { tool: 'milestone', action: 'release', bindings: [{ kind: 'release', id: 'm1' }], releaseId: 'r1' }, answer: 'Releasing',
@@ -90,10 +88,6 @@ test('each of the 9 bound approval actions settles live once its target is settl
       act: () => void roadmap.removeMilestone('m3', 1) },
     { approval: { tool: 'chat', action: 'delete', bindings: [{ kind: 'chat', id: gone }] }, answer: 'Already deleted',
       act: () => change(conn, 'sessions', gone, `DELETE FROM sessions WHERE id = '${gone}'`) },
-    { approval: { tool: 'agent', action: 'remove', bindings: [{ kind: 'agent', id: 'Scout' }] }, answer: 'Already removed',
-      act: () => { targets.agents = [{ ...REVIEWER, instructions: 'Mine.' }]; cards.note('agent', '*'); } },
-    { approval: { tool: 'agent', action: 'reset', bindings: [{ kind: 'agent', id: 'Reviewer' }] }, answer: 'Already reset to default',
-      act: () => { targets.agents = [REVIEWER]; cards.note('agent', '*'); } },
     { approval: { tool: 'workflow', action: 'remove', bindings: [{ kind: 'workflow', id: 'fast' }], targetWorkflowId: 'w1' }, answer: 'Already removed',
       act: () => { targets.workflows = []; cards.note('workflow', '*'); } },
     { approval: { tool: 'knowledge', action: 'remove_packs', bindings: [{ kind: 'knowledge_pack', id: 'old-pack' }] }, answer: 'Already removed',
@@ -115,6 +109,21 @@ test('each of the 9 bound approval actions settles live once its target is settl
     expect({ i, ...payload(conn, id), items: [...items] }).toMatchObject({ i, state: 'settled', answer, approval: { settledAt: 777 }, items: [id] });
     expect(stateOf(conn, sessionId)).toBe('idle');
   }
+});
+
+test('a legacy standalone-agent card still open when the engine starts is settled as retired, never run, and its chat stops waiting', async () => {
+  const { conn, cards } = project();
+  const sessionId = chat(conn);
+  const removal = card(conn, sessionId, { tool: 'agent', action: 'remove', bindings: [{ kind: 'agent', id: 'Scout' }], args: { names: ['Scout'] } });
+  const reset = card(conn, sessionId, { tool: 'agent', action: 'reset', args: { name: 'Reviewer' } });
+
+  cards.reconcileAll();
+  await tick();
+
+  for (const id of [removal, reset]) {
+    expect(payload(conn, id)).toMatchObject({ state: 'settled', answer: 'Standalone agents were retired', approval: { settledAt: 777 } });
+  }
+  expect(stateOf(conn, sessionId)).toBe('idle');
 });
 
 test('a release card settles as the release goes: held back, dismissed, released; a card from before any release waits', async () => {
@@ -188,7 +197,7 @@ test('reconciling 10,000 chat items seeks only the open cards through items_open
   const stale = card(conn, sessionId, { tool: 'milestone', action: 'remove', bindings: [{ kind: 'milestone', id: 'gone' }] });
 
   await withinBudget(conn.db, { maxQueries: 16 }, async (db) => {
-    const reconciler = new CardReconciler({ conn: plainConnection(db), bus: { onChange: () => () => undefined }, blobs, targets: () => ({ agents: null, workflows: null }), now: () => 9 });
+    const reconciler = new CardReconciler({ conn: plainConnection(db), bus: { onChange: () => () => undefined }, blobs, targets: () => ({ workflows: null }), now: () => 9 });
     reconciler.reconcileAll();
     await tick();
     reconciler.close();

@@ -52,7 +52,6 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
       'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'),
     },
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${++segment}`, 'question', update), true),
-    snapshots: () => ({ workflows: null, quota: null, config: null, agents: AGENTS }),
   };
   /** The owner's next message: `answers` by each question's wording, as their card sends them. */
   const answer = (answers: Record<string, string>): void => {
@@ -74,9 +73,6 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   const chatState = () => (conn.prepare('SELECT state FROM sessions WHERE id = ?').get(LEAD_CHAT) as { state: string }).state;
   return { dir, conn, places, tools: composeTools(approvalTools(places)), answer, cards, lastBound, chatState, hostCalls, pipelineCalls };
 }
-
-const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], custom: false };
-const AGENTS = [CODER, { ...CODER, name: 'Helper', role: 'helper', custom: true }];
 
 function seed(conn: ReturnType<typeof openProjectDatabase>, dir: string): void {
   const roadmap = new RoadmapStore(conn, now);
@@ -100,8 +96,6 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { tool: 'project', action: 'remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project', bound: [] },
     { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command', bound: [] },
     { tool: 'knowledge', action: 'remove_packs', missing: { packs: ['../repo'] }, args: { packs: ['old-notes'] }, approve: 'Remove packs', bound: [{ kind: 'knowledge_pack', id: 'old-notes' }] },
-    { tool: 'agent', action: 'remove', missing: { names: ['Nobody'] }, args: { names: [' helper', 'Helper'] }, approve: 'Remove agents', bound: [{ kind: 'agent', id: 'Helper' }] },
-    { tool: 'agent', action: 'reset', missing: { name: 'Nobody' }, args: { name: 'coder ' }, approve: 'Reset agent', bound: [{ kind: 'agent', id: 'Coder' }] },
     // the Lead chat, replying now, is never deleted: assertDeletableChats refuses it before the card
     { tool: 'chat', action: 'delete', missing: { chatIds: [CHAT, LEAD_CHAT] }, args: { chatIds: [CHAT] }, approve: 'Delete chat', bound: [{ kind: 'chat', id: CHAT }] },
   ];
@@ -131,10 +125,7 @@ test('each approval action refuses a missing target, else asks on an approval ca
   expect(p.hostCalls).toEqual([
     { name: 'preview.backup', input: { op: 'restore', backupId: 'b1' } },
     { name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: false } },
-    { name: 'global.agents.change', input: { op: 'remove', name: 'Helper' } },
-    { name: 'global.agents.change', input: { op: 'reset', name: 'Coder' } },
   ]);
-  expect(p.cards().filter((card) => card.title.includes('agent')).map((card) => card.title)).toEqual(['Remove agents Helper?', 'Reset agent Coder to its default?']);
   expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
   expect(existsSync(join(p.dir, 'knowledge', 'old-notes'))).toBe(false);
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
@@ -207,16 +198,6 @@ test('milestone remove and slice remove refuse a slice past planned or ever run 
   expect(p.cards()).toEqual([]);
 });
 
-test('agent remove takes only custom agents and agent reset only built-in ones: a missing or wrong agent in the list refuses before any card', async () => {
-  const p = project();
-  for (const [tool, args, error] of [
-    ['agent', { action: 'remove', names: ['Helper', 'Coder'] }, 'Coder is built in'],
-    ['agent', { action: 'remove', names: ['Coder', 'Nobody'] }, 'No agent Nobody'],
-    ['agent', { action: 'reset', name: 'helper' }, 'Helper is not built in'],
-  ] as const) await expect(p.tools[tool]?.(args, LEAD)).rejects.toThrow(error);
-  expect(p.cards()).toEqual([]);
-});
-
 test('an approved slice remove card whose slice was queued since it went up removes nothing', async () => {
   const p = project();
   seed(p.conn, p.dir);
@@ -281,12 +262,12 @@ test('only the exact approve answer runs, once: Cancel, an unanswered card or ot
   seed(p.conn, p.dir);
   const titles: string[] = [];
   for (const [tool, args] of [
-    ['slice', { action: 'remove', sliceId: SLICE }], ['agent', { action: 'reset', name: 'Coder' }],
-    ['milestone', { action: 'release', milestoneId: MILESTONE }], ['agent', { action: 'remove', names: ['Helper'] }],
+    ['slice', { action: 'remove', sliceId: SLICE }], ['knowledge', { action: 'remove_packs', packs: ['old-notes'] }],
+    ['milestone', { action: 'release', milestoneId: MILESTONE }], ['chat', { action: 'delete', chatIds: [CHAT] }],
   ] as const) titles.push(((await p.tools[tool]?.(args, LEAD)) as { card: string }).card);
   const [slice, reset, release, remove] = titles as [string, string, string, string];
   // The release card stays open: the owner's message answers other cards and sends nothing for it.
-  p.answer({ [slice]: 'Remove slice', [reset]: 'Cancel', [remove]: 'Remove agents please' });
+  p.answer({ [slice]: 'Remove slice', [reset]: 'Cancel', [remove]: 'Delete chat please' });
 
   expect(await executeApproval(p.places, LEAD_CHAT)).toEqual({ note: 'The owner approved, and Relay ran:\n- slice remove: removed', ran: [slice] });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('');
@@ -296,7 +277,7 @@ test('only the exact approve answer runs, once: Cancel, an unanswered card or ot
     { title: slice, state: 'answered', answer: 'Remove slice — removed' },
     { title: reset, state: 'answered', answer: 'Cancel' },
     { title: release, state: 'open', answer: null },
-    { title: remove, state: 'answered', answer: 'Remove agents please' },
+    { title: remove, state: 'answered', answer: 'Delete chat please' },
   ]);
 });
 

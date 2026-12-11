@@ -1,4 +1,4 @@
-// v2's host-wide configuration (`settings.json`, `agents/*.agent.md`, `projects.json`, `push-subscriptions.json` and
+// v2's host-wide configuration (`settings.json`, `projects.json`, `push-subscriptions.json` and
 // the `usage_limits` of every v2 store) written into a fresh v3 `global.db` through the GlobalStore's own parts.
 import { launchConfigProblems, RPC_CATALOG, type LaunchConfig } from '@relay-v3/contract';
 import { existsSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { builtInSubscription, type QuotaWindowInput, type SubscriptionInput } fr
 import { groupBy } from '../group-by';
 import { assertIntegrity } from './integrity';
 import type { MigrationReport } from './report';
-import { attachReadOnly, readAgentFiles, readJson, type AgentFile } from './source';
+import { attachReadOnly, readJson } from './source';
 import { builtInWorkflows, readTiers, runnerOf, type V2Settings } from './workflows';
 
 /** A project as v2's `projects.json` lists it. */
@@ -29,9 +29,6 @@ const RETIRED_SETTINGS = [
 ];
 const TIER_SETTING = /^modelTiers\./;
 
-/** Front-matter keys that chose a model; v3 agents name none, so they are stripped and reported. */
-const ROUTING_KEYS = ['tier', 'effort', 'model', 'agent', 'runner', 'fallbacks'];
-
 const V2_SPILL_DEFAULT = 95;
 const V3_SPILL_DEFAULT = 80;
 
@@ -46,7 +43,6 @@ export function migrateGlobal(v2Home: string, path: string, now: () => number, r
     report.workflows = store.workflows.list().length;
     store.settings.set({ ...carriedSettings(settings, report), leadDefault: tiers.standard[0] ?? null, spillWatermarkPercent: spillOf(settings) });
     report.droppedSettings.push(...Object.keys(settings).filter((key) => RETIRED_SETTINGS.includes(key) || TIER_SETTING.test(key)).sort());
-    for (const agent of readAgentFiles(v2Home)) saveAgent(store, agent, report);
     projects.forEach((project, position) => store.projects.add({ id: project.id, name: project.name, path: project.root, position }));
     savePushSubscriptions(store, v2Home);
     for (const tool of v2Tools(settings, report)) store.subscriptions.save(tool);
@@ -83,26 +79,6 @@ function spillOf(settings: V2Settings): number {
   const percent = settings['fallbacks.switchAtPercent'];
   const kept = typeof percent === 'number' && Number.isInteger(percent) && percent >= 1 && percent <= 100 && percent !== V2_SPILL_DEFAULT;
   return kept ? percent : V3_SPILL_DEFAULT;
-}
-
-const listOf = (value: string | string[] | undefined): string[] => (Array.isArray(value) ? value : value ? [value] : []);
-
-function saveAgent(store: GlobalStore, { meta, instructions }: AgentFile, report: MigrationReport): void {
-  const name = listOf(meta['name'])[0]?.trim();
-  if (!name) {
-    report.anomalies.push('an agent file with no name was skipped');
-    return;
-  }
-  const stripped = ROUTING_KEYS.filter((key) => key in meta);
-  if (stripped.length > 0) report.strippedAgentKeys[name] = stripped;
-  // A role is the slug workflow steps find their worker by; v2's `description` is prose and never one.
-  const shipped = store.agents.defaultFor(name);
-  const role = shipped?.role ?? (listOf(meta['role'])[0]?.trim() || slugOf(name) || name);
-  store.agents.save({
-    name, role, instructions,
-    tools: listOf(meta['tools']),
-    custom: shipped === undefined,
-  });
 }
 
 interface V2PushSubscription {

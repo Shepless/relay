@@ -1,12 +1,10 @@
 // Lead's tools whose data the host owns: the preview and running product, the product's backups, its run and build
-// recipes, its settings (the project's own in `project.db`, the host's over the bridge), the host's agents, and the
-// host's AI tools and workflows. Reads of what the host last pushed come from the snapshots at once; everything else
-// goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
+// recipes, its settings (the project's own in `project.db`, the host's over the bridge), and the host's AI tools and
+// workflows. Reads of what the host last pushed come from the snapshots at once; everything else goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
 import { launchConfigProblems, RPC_CATALOG, type LaunchConfig, type RpcHandlerMap } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
-import { agentNamed, sentAgents, type Agent } from './agents';
 import type { HostBridge, HostInput } from './preview';
 import type { ToolParts } from './actions';
 import type { ToolHandler } from './server';
@@ -15,7 +13,6 @@ type Args = Readonly<Record<string, unknown>>;
 const fail = (message: string): never => { throw new Error(message); };
 type PreviewStatus = { services: { name: string }[]; targets: { branch: string | null; path: string }[] } & Record<string, unknown>;
 type SettingsChanges = HostInput<'global.settings.set'>['changes'];
-type AgentSave = Omit<Extract<HostInput<'global.agents.change'>, { op: 'save' }>, 'op'>;
 type Workflow = Extract<HostInput<'global.workflows.change'>, { op: 'save' }>['workflow'];
 type WorkflowStep = Workflow['steps'][number];
 type SubscriptionChange = HostInput<'global.subscriptions.change'>;
@@ -98,43 +95,6 @@ const orNone = (value: string): string | null => (/^(none|)$/i.test(value.trim()
 /** `fields` without the ones left out, so an optional field is not sent as `undefined`. */
 function defined<T extends Record<string, unknown>>(fields: T): { [K in keyof T]?: Exclude<T[K], undefined> } {
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
-}
-
-/** The agent `agent` `save` names, if it is there, refusing a new agent that is or an existing one that is not. */
-function agentToSave(args: Args, agents: readonly Agent[]): { name: string; existing: Agent | undefined } {
-  const name = text(args, 'name').trim();
-  const existing = agentNamed(agents, name);
-  if (args.new !== true) return existing ? { name, existing } : fail(`No agent ${name} (pass new: true to add one)`);
-  if (args.renameTo !== undefined) fail('a new agent is added under its name: renameTo is for an existing one');
-  return existing ? fail(`There is already an agent ${existing.name}`) : { name, existing };
-}
-
-/** The name `agent` `save` saves under: `current`, or a custom agent's new name that no other agent has, ignoring case. */
-function savedName(args: Args, agents: readonly Agent[], existing: Agent | undefined, current: string): string {
-  const renameTo = args.renameTo === undefined ? current : text(args, 'renameTo').trim();
-  if (renameTo === current) return renameTo;
-  if (existing && !existing.custom) fail(`${existing.name} is built in, so it cannot be renamed`);
-  const taken = agentNamed(agents, renameTo);
-  if (taken && taken === existing) fail(`${current} cannot be renamed to ${renameTo}: agent names ignore case`);
-  return taken ? fail(`There is already an agent ${taken.name}`) : renameTo;
-}
-
-/**
- * What `agent` `save` saves, checked in full before anything is sent: the agent `args` names (`existing`, absent for a new
- * one) with what `args` change, under its new name when renamed, and the name to remove once saved. A built-in agent
- * keeps its name, so a rename never leaves a duplicate of it behind.
- */
-function agentSave(args: Args, agents: readonly Agent[]): { save: AgentSave; replaces?: string } {
-  const { name, existing } = agentToSave(args, agents);
-  const role = args.role === undefined ? undefined : text(args, 'role').trim();
-  const current = existing?.name ?? name;
-  const renameTo = savedName(args, agents, existing, current);
-  const instructions = (args.instructions as string | undefined) ?? existing?.instructions;
-  if (instructions === undefined) throw new Error('a new agent needs its instructions');
-  // Whether an agent is custom is the host's to keep, so it is not sent back.
-  const kept = existing && { role: existing.role, tools: existing.tools };
-  const save = { ...kept, name: renameTo, instructions, ...defined({ role }) };
-  return renameTo === current ? { save } : { save, replaces: current };
 }
 
 /** The preview target a `preview` `target` names, by its branch or its folder. */
@@ -235,32 +195,16 @@ export function hostTools(places: HostToolPlaces): ToolParts {
         return { set: setting };
       },
     },
-    agent: {
-      /** Adds an agent or changes one, keeping what it is not told; a rename saves the new name, then removes the old. */
-      save: async (args) => {
-        const { save, replaces } = agentSave(args, sentAgents(places.snapshots().agents));
-        await bridge.host('global.agents.change', { op: 'save', ...save });
-        if (replaces !== undefined) await bridge.host('global.agents.change', { op: 'remove', name: replaces });
-        return { saved: save.name };
-      },
-    },
     /**
-     * The host's subscriptions, workflows and agents as it last pushed them (`agentName`: one agent in full); what a
-     * subscription can be added from, and the host's live settings (never pushed to engines), only when asked.
+     * The host's subscriptions and workflows as it last pushed them; what a subscription can be added from, and the
+     * host's live settings (never pushed to engines), only when asked.
      */
     ai_tools: async (args) => {
-      const agentName = optionalString(args, 'agentName');
-      const include = (args.include as readonly string[] | undefined) ?? (agentName === undefined ? ['subscriptions', 'workflows'] : []);
+      const include = (args.include as readonly string[] | undefined) ?? ['subscriptions', 'workflows'];
       const fromHost = include.includes('presets') || include.includes('registry') ? await bridge.host('global.subscriptions.registry', {}) : null;
       const hostSettings = include.includes('settings') ? await bridge.host('global.settings.get', {}) : null;
-      const agents = sentAgents(places.snapshots().agents);
-      const parts: Record<string, unknown> = {
-        ...listed(places.snapshots()), agents: agents.map(({ name, role, custom }) => ({ name, role, custom })), ...fromHost, ...hostSettings,
-      };
-      return {
-        ...Object.fromEntries(include.map((part) => [part, parts[part]])), ...(fromHost === null ? {} : { fetchedAt: fromHost.fetchedAt }),
-        ...(agentName === undefined ? {} : { agent: agentNamed(agents, agentName) ?? fail(`No agent ${agentName.trim()}`) }),
-      };
+      const parts: Record<string, unknown> = { ...listed(places.snapshots()), ...fromHost, ...hostSettings };
+      return { ...Object.fromEntries(include.map((part) => [part, parts[part]])), ...(fromHost === null ? {} : { fetchedAt: fromHost.fetchedAt }) };
     },
     workflow: {
       /** Saves a whole workflow, held to the efforts its subscriptions offer. */

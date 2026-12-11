@@ -40,12 +40,12 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
   expectTypeOf<{ [N in RpcName]: HasAny<RpcInput<N>> | HasAny<RpcOutput<N>> }[RpcName]>().toEqualTypeOf<false>();
   expectTypeOf<RpcHandlerMap['chat.transcript']>().parameter(0).toEqualTypeOf<RpcInput<'chat.transcript'>>();
 
-  const listAgents: RpcHandler<'global.agents.list'> = async () => ({ agents: [{ name: 'coder', role: 'coder', custom: false }] });
+  const listWorkflows: RpcHandler<'global.workflows.list'> = async () => ({ workflows: [] });
   // @ts-expect-error an answer missing a field the output schema requires
-  const broken: RpcHandler<'global.agents.list'> = async () => ({ agents: [{ name: 'coder' }] });
+  const broken: RpcHandler<'global.workflows.list'> = async () => ({ workflows: [{ scope: 'global' }] });
   // @ts-expect-error an input field the procedure does not take
   const wrongInput: RpcHandler<'git.remove'> = async (input) => ({ ok: input.index });
-  expect([listAgents, broken, wrongInput]).toHaveLength(3);
+  expect([listWorkflows, broken, wrongInput]).toHaveLength(3);
 });
 
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
@@ -467,19 +467,13 @@ test('M43: a slice step names its dispatch, the server status carries the govern
   expect(RPC_CATALOG['efficiency.sliceWaterfall'].input.safeParse({ sliceId: SLICE, runId: 'r1' })).toMatchObject({ ok: false, issues: [{ path: '$.runId' }] });
 });
 
-test('settings and agents carry no model tier, effort or background knowledge upkeep', () => {
+test('settings carry no model tier, effort or background knowledge upkeep', () => {
   const settings = RPC_CATALOG['global.settings.set'].input;
   expect(settings.parse({ changes: { theme: 'midnight', highlight: 'teal' } })).toEqual({ changes: { theme: 'midnight', highlight: 'teal' } });
   expect(settings.safeParse({ changes: { highlight: 'purple' } })).toMatchObject({ ok: false, issues: [{ path: '$.changes.highlight' }] });
   expect(settings.parse({ changes: { leadDefault: null, spillWatermarkPercent: 100 } })).toEqual({ changes: { leadDefault: null, spillWatermarkPercent: 100 } });
   for (const [field, value] of [['modelTiers', {}], ['checkSources', true], ['deepPerDay', 1], ['spillWatermarkPercent', 0]] as const) {
     expect(settings.safeParse({ changes: { [field]: value } }), field).toMatchObject({ ok: false, issues: [{ path: `$.changes.${field}` }] });
-  }
-  const agent = { name: 'Coder', role: 'coder', instructions: 'Build it.', tools: ['ask'], custom: false };
-  expect(RPC_CATALOG['global.agents.read'].output.parse(agent)).toEqual(agent);
-  for (const field of ['model', 'tier', 'effort', 'readOnly']) {
-    expect(RPC_CATALOG['global.agents.read'].output.safeParse({ ...agent, [field]: field === 'readOnly' ? true : 'deep' }), field).toMatchObject({ ok: false });
-    expect(RPC_CATALOG['global.agents.change'].input.safeParse({ op: 'save', name: 'Coder', instructions: '', [field]: field === 'readOnly' ? true : 'deep' }), field).toMatchObject({ ok: false });
   }
 });
 

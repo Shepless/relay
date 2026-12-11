@@ -146,7 +146,7 @@ const session: EngineSession = new EngineSession({
   handlers: pipeline.handlers,
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
   // Start the trigger schedules (catching up a slot missed while cold) only after
-  // the server has pushed initial host snapshots (config, workflows, agents, quota): a triggered run needs its workflow.
+  // the server has pushed initial host snapshots (config, workflows, quota): a triggered run needs its workflow.
   onQuota: () => {
     triggers.start();
   },

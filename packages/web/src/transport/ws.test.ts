@@ -54,10 +54,10 @@ test('typed RPC checks input before sending and answers against the contract; vi
 
   const saved = socket.call('global.settings.set', { changes: { theme: 'carbon' } });
   const broken = socket.call('global.settings.get', {});
-  const refused = socket.call('global.agents.list', {}, 'p-a');
+  const refused = socket.call('global.workflows.list', {}, 'p-a');
   const lost = socket.call('health.get', {});
   expect(sent.map((message) => message['callId'])).toEqual([1, 2, 3, 4]);
-  expect(sent[2]).toMatchObject({ type: 'rpc.call', projectId: 'p-a', call: { name: 'global.agents.list' } });
+  expect(sent[2]).toMatchObject({ type: 'rpc.call', projectId: 'p-a', call: { name: 'global.workflows.list' } });
   say({ type: 'rpc.answer', callId: 1, answer: { name: 'global.settings.set', output: { ok: true } } });
   say({ type: 'rpc.answer', callId: 2, answer: { name: 'global.settings.get', output: { settings: { theme: 'neon' } } } });
   say({ type: 'rpc.error', callId: 3, error: { code: 'notFound', message: 'gone' } });

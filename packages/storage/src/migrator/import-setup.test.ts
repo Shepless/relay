@@ -108,7 +108,7 @@ test('imports the house rules, packs, check and recipes read-only, marking unver
   expect(readFileSync(join(knowledge, 'checked', 'pack.md'), 'utf8')).toBe('---\ntitle: Checked\npaths: [src]\n---\n# Checked\n');
 
   expect(existsSync(join(v3, 'agents')) || existsSync(join(v3, 'global.db')) || existsSync(join(v3, 'vapid.json'))).toBe(false);
-  expect(report.skipped).toEqual(expect.arrayContaining(['agents (v3 keeps its own)', 'vapid.json (a secret key)',
+  expect(report.skipped).toEqual(expect.arrayContaining(['agents (standalone agents are retired)', 'vapid.json (a secret key)',
     'push-subscriptions.json (secrets)', 'chats and runs (the preview starts its own)',
     "knowledge pack checked: verified 0114675 is not in the repository's history, marked stale"]));
   expect(report.unmapped).toEqual(expect.arrayContaining(['settings.json plan.buildAtOnce', 'knowledge pack layers: diagram.png not carried (only top-level .md files are)']));

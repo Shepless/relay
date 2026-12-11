@@ -39,7 +39,6 @@ const baseline = projectView('baseline', {}, RPC_CATALOG['pipeline.baseline'].ou
 const releases = projectView('releases', {}, RPC_CATALOG['release.list'].output);
 const triggers = projectView('triggers', {}, RPC_CATALOG['triggers.list'].output);
 const all = systemView('projects', projects);
-const agents = systemView('agents', RPC_CATALOG['global.agents.list'].output);
 const workflows = systemView('workflows', RPC_CATALOG['global.workflows.list'].output);
 const subscriptions = systemView('subscriptions', RPC_CATALOG['global.subscriptions.list'].output);
 const health = systemView('health', RPC_CATALOG['health.get'].output);
@@ -96,7 +95,7 @@ const viewRef = discriminated(
   'name',
   plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, git.ref, knowledge.ref, baseline.ref, releases.ref, preview.ref,
   projectWorkflows.ref, triggers.ref,
-  all.ref, agents.ref, workflows.ref, subscriptions.ref, health.ref, server.ref, host.ref, integrations.ref,
+  all.ref, workflows.ref, subscriptions.ref, health.ref, server.ref, host.ref, integrations.ref,
 );
 
 /** A view's name with its current value. */
@@ -104,7 +103,7 @@ const viewValue = discriminated(
   'name',
   plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, git.value, knowledge.value, baseline.value, releases.value,
   preview.value, projectWorkflows.value, triggers.value,
-  all.value, agents.value, workflows.value, subscriptions.value, health.value, server.value, host.value, integrations.value,
+  all.value, workflows.value, subscriptions.value, health.value, server.value, host.value, integrations.value,
 );
 
 /** Names one subscription on one socket; the client picks it and every later message about it carries it. */

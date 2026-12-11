@@ -7,7 +7,7 @@ import { projectDataDir } from '../http/layout';
 import { CodedError, type ProjectServices } from '../ws/project-served';
 import { integrationsListing } from '../ws/system-views';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
-import { pushAgents, pushTo, pushWorkflows, type ActiveEngines } from './engines';
+import { pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import type { IntegrationsService } from './integrations';
 import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
 import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
@@ -20,9 +20,6 @@ type GlobalName =
   | 'global.workflows.replaceModel'
   | 'global.projects.add'
   | 'global.projects.browse'
-  | 'global.agents.list'
-  | 'global.agents.read'
-  | 'global.agents.change'
   | 'global.settings.get'
   | 'global.settings.set'
   | 'global.subscriptions.list'
@@ -85,7 +82,7 @@ interface ServerPlane {
 
 /** Every `global.*` handler over one control plane. A change pushes the matching snapshot to the engines it affects. */
 export function globalHandlers(plane: ControlPlane): GlobalHandlers {
-  return { ...workflowHandlers(plane), ...projectHandlers(plane), ...agentHandlers(plane), ...settingsHandlers(plane), ...subscriptionHandlers(plane) };
+  return { ...workflowHandlers(plane), ...projectHandlers(plane), ...settingsHandlers(plane), ...subscriptionHandlers(plane) };
 }
 
 function workflowHandlers({ store, engines, subscriptions }: ControlPlane) {
@@ -294,55 +291,6 @@ export function integrationHandlers(integrations: IntegrationsService): { readon
           return { testResult: await integrations.test(input), ...listing() };
       }
     },
-  };
-}
-
-function agentHandlers({ store, engines }: ControlPlane) {
-  return {
-    'global.agents.list': async () => ({ agents: store.agents.list() }),
-    'global.agents.read': async ({ name }: RpcInput<'global.agents.read'>) => {
-      const agent = store.agents.read(name);
-      if (!agent) throw new Error(`No agent ${name}`);
-      return agent;
-    },
-    'global.agents.change': async (input: RpcInput<'global.agents.change'>) => {
-      // An agent is saved under its trimmed name, so it is found, removed and reset by that name too.
-      const name = input.name.trim();
-      const stored = store.agents.read(name);
-      if (input.op === 'save') store.agents.save(agentToSave({ ...input, name }, stored));
-      else if (input.op === 'remove') removeAgent(store, name, stored);
-      else resetAgent(store, name);
-      pushAgents(store, engines);
-      return DONE;
-    },
-  };
-}
-
-type Agent = RpcOutput<'global.agents.read'>;
-
-/** Only a custom agent can be removed: a built-in one is part of every workflow. */
-function removeAgent(store: GlobalStore, name: string, stored: Agent | undefined): void {
-  if (!stored) throw new Error(`No agent ${name}`);
-  if (!stored.custom) throw new Error(`${name} cannot be removed: it is built in`);
-  store.agents.remove(name);
-}
-
-/** A built-in agent goes back to the definition Relay ships; a custom one has none to go back to. */
-function resetAgent(store: GlobalStore, name: string): void {
-  const shipped = store.agents.defaultFor(name);
-  if (!shipped) throw new Error(`${name} cannot be reset: it is not built in`);
-  store.agents.save(shipped);
-}
-
-/** The saved agent: what the change gives, the stored definition for what it leaves out, and plain defaults for a new one. */
-function agentToSave(input: Extract<RpcInput<'global.agents.change'>, { op: 'save' }>, stored: Agent | undefined): Agent {
-  const base = stored ?? { role: input.name, tools: [], custom: true };
-  return {
-    name: input.name,
-    role: input.role ?? base.role,
-    instructions: input.instructions,
-    tools: input.tools ?? base.tools,
-    custom: base.custom,
   };
 }
 

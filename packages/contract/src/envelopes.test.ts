@@ -56,13 +56,13 @@ test('view and stream envelopes round-trip, refuse malformed payloads and type e
   const delta: StreamDelta = { type: 'stream.delta', subId: 's1', seq: 0, stream: { name: 'checkLog', chunk: { lines: ['ok'] } } };
   roundTrips(viewSub, [
     sub,
-    { type: 'view.sub', subId: 'v2', view: { name: 'agents' } },
+    { type: 'view.sub', subId: 'v2', view: { name: 'workflows' } },
     { type: 'view.sub', subId: 'v3', view: { name: 'preview', projectId: 'relay' } },
     { type: 'view.sub', subId: 'v4', view: { name: 'projectWorkflows', projectId: 'relay' } },
   ], [
     [{ ...sub, view: { name: 'slice', projectId: 'relay', sliceId: 'S-1' } }, '$.view.sliceId'],
     [{ ...sub, view: { name: 'plan' } }, '$.view.projectId'],
-    [{ ...sub, view: { name: 'agents', projectId: 'relay' } }, '$.view.projectId'],
+    [{ ...sub, view: { name: 'workflows', projectId: 'relay' } }, '$.view.projectId'],
     [{ ...sub, view: { name: 'preview' } }, '$.view.projectId'],
     [{ ...sub, view: { name: 'projectWorkflows' } }, '$.view.projectId'],
     [{ ...sub, view: { name: 'everything' } }, '$.view.name'],
@@ -116,7 +116,6 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     { type: 'quota.carryOn', subscriptionId: 'claude-work' },
     { type: 'quota.carryOn' },
     { type: 'snapshot.workflows', workflows: [{ ...feature, id: 'w1' }], catalog: [{ runner: 'agy', model: 'gemini', available: false }] },
-    { type: 'snapshot.agents', agents: [{ name: 'Coder', role: 'coder', instructions: 'Build it.', tools: ['ask'], custom: false }] },
     { type: 'lease.grant', requestId: 'r1', leaseId: 'l1' },
     { type: 'lease.deny', requestId: 'r2', reason: 'memory' },
     { type: 'lease.deny', requestId: 'r3', reason: 'expired' },
@@ -138,9 +137,6 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     [{ type: 'snapshot.workflows', workflows: [{ ...feature, id: 'w1', steps: [{ ...feature.steps[0], models: ['claude/haiku'] }] }], catalog: [] }, '$.workflows[0].steps[0].models[0]'],
     [{ type: 'snapshot.config', config: { settings: { modelTiers: { fast: [] } } } }, '$.config.settings.modelTiers'],
     [{ type: 'snapshot.config', config: { settings: { spillWatermarkPercent: 101 } } }, '$.config.settings.spillWatermarkPercent'],
-    [{ type: 'snapshot.agents', agents: [{ name: 'Coder', role: 'coder', instructions: '', tools: [], tier: 'deep' }] }, '$.agents[0].tier'],
-    [{ type: 'snapshot.agents', agents: [{ name: 'Coder', role: 'coder', instructions: '', readOnly: false, tools: [] }] }, '$.agents[0].readOnly'],
-    [{ type: 'snapshot.agents', agents: [{ name: 'Coder', role: 'coder', instructions: '', tools: [], knowledgePacks: [], custom: false }] }, '$.agents[0].knowledgePacks'],
     [{ type: 'lease.deny', requestId: 'r2' }, '$.reason'],
     [{ type: 'lease.deny', requestId: 'r2', reason: 'timeout' }, '$.reason'],
     [{ type: 'lease.grant', requestId: 'r5', leaseId: 'l2', resourceBudget: { ...BUDGET, cpuCores: 0 } }, '$.resourceBudget.cpuCores'],
@@ -186,7 +182,7 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
   roundTrips(serverToClient, [
     answer,
     { type: 'rpc.error', callId: 7, error: { code: 'failed', message: 'The project engine stopped' } },
-    { type: 'view.patch', subId: 'v1', rev: 0, view: { name: 'agents', value: { agents: [] } } },
+    { type: 'view.patch', subId: 'v1', rev: 0, view: { name: 'workflows', value: { workflows: [] } } },
     { type: 'stream.delta', subId: 's1', seq: 0, stream: { name: 'checkLog', chunk: { lines: ['ok'] } } },
     { type: 'sub.error', subId: 'v1', error: { code: 'notFound', message: 'The plan view is not served yet' } },
     { type: 'server.lifecycle', mode: 'updating', fromVersion: '3.3.0', toVersion: '3.4.0', startedAt: 1_700_000_000_000, fromBootId: 'boot-1' },

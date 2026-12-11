@@ -31,13 +31,6 @@ export function pushQuota(store: GlobalStore, engines: ActiveEngines): void {
   pushTo(engines, undefined, () => ({ type: 'snapshot.quota', quota }));
 }
 
-/** Pushes every active engine the host's agent definitions, read once however many engines run. */
-export function pushAgents(store: GlobalStore, engines: ActiveEngines): void {
-  if (engines.active().length === 0) return;
-  const agents = store.agents.all();
-  pushTo(engines, undefined, () => ({ type: 'snapshot.agents', agents }));
-}
-
 /** The command line a project's engine is started with: its data folder, and the git repository it works in. */
 export function engineArgs(dataDir: string, repoDir: string): string[] {
   return ['--project-dir', dataDir, '--repo-dir', repoDir];

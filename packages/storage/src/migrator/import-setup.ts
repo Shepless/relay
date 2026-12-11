@@ -33,7 +33,7 @@ export interface SetupImport {
 
 /** v2 home entries that hold secrets or another layer v3 keeps its own way, never carried. */
 const NOT_CARRIED: Readonly<Record<string, string>> = {
-  agents: 'agents (v3 keeps its own)',
+  agents: 'agents (standalone agents are retired)',
   'vapid.json': 'vapid.json (a secret key)',
   'push-subscriptions.json': 'push-subscriptions.json (secrets)',
 };

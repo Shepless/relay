@@ -10,8 +10,6 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ReleaseStore } from '../release/store';
 import { assertDeletableChats } from '../views/chat-writes';
 import { projectHandlers } from '../views/project-handlers';
-import type { Snapshots } from '../views/session';
-import { agentNamed, sentAgents } from './agents';
 import { scopeOf } from './host-tools';
 import type { HostBridge } from './preview';
 import type { ToolParts } from './actions';
@@ -34,8 +32,6 @@ interface ApprovalPlaces {
   readonly pipeline: PipelineHandlers;
   /** Writes `update` into chat `sessionId`'s turn in flight; false when it has none. */
   readonly post: (sessionId: string, update: Readonly<Record<string, unknown>> & { readonly sessionUpdate: string }) => boolean;
-  /** The host's latest pushes (`EngineSession.snapshots`): its agents. */
-  readonly snapshots: () => Readonly<Snapshots>;
   /** Told of a target changed where the database cannot announce it (a knowledge pack's folder), so cards bound to it settle. */
   readonly onTargetChanged?: ((binding: CardBinding) => void) | undefined;
   readonly now?: () => number;
@@ -52,7 +48,7 @@ interface PendingApproval {
   readonly approveLabel: string;
   /** When the card was claimed to run (or set aside, unapproved); a claimed card is never claimed again. */
   readonly settledAt?: number;
-  /** Every domain target the card is about (one for most; several for deleting chats, removing agents or packs); absent on a card about none. */
+  /** Every domain target the card is about (one for most; several for deleting chats, removing packs); absent on a card about none. */
   readonly bindings?: readonly CardBinding[];
   /** `milestone` `release`: the milestone's open release when the card went up, `null` when it had none yet. */
   readonly releaseId?: string | null;
@@ -298,18 +294,6 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     assertDeletableChats(conn, ids);
     return ids.map((id) => `"${titles.get(id) ?? id}"`);
   };
-  /** The host's spellings of agents `wanted` (each once), checked as the card goes up and again as it is approved: all must exist and be custom (`custom`) or built in. */
-  const agents = (wanted: readonly string[], custom: boolean): string[] => {
-    const known = sentAgents(places.snapshots().agents);
-    const missing = wanted.filter((name) => !agentNamed(known, name)).map((name) => name.trim());
-    if (missing.length > 0) throw new Error(`No agent ${missing.join(', ')}`);
-    const named = known.filter((agent) => wanted.some((name) => agentNamed([agent], name)));
-    const wrong = named.filter((agent) => agent.custom !== custom).map((agent) => agent.name);
-    if (wrong.length > 0) throw new Error(`${wrong.join(', ')} ${wrong.length === 1 ? 'is' : 'are'} ${custom ? 'built in: reset it with agent reset instead' : 'not built in: only a built-in agent has a default'}`);
-    return named.map((agent) => agent.name);
-  };
-  /** The host's spelling of built-in agent `name`. */
-  const builtIn = (args: Args): string => agents([text(args, 'name')], false).join('');
   const topics = (args: Args): string[] => {
     const wanted = names(args, 'packs');
     const bad = wanted.filter((name) => !PLAIN_NAME.test(name));
@@ -408,16 +392,6 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return Promise.resolve(`removed ${removed.join(', ')}`);
       },
     },
-    'agent.remove': {
-      card: (args) => {
-        const removed = agents(names(args, 'names'), true);
-        return { title: `Remove agents ${removed.join(', ')}?`, approveLabel: 'Remove agents', bindings: removed.map((id) => ({ kind: 'agent', id })) };
-      },
-      run: async (args) => {
-        for (const name of agents(names(args, 'names'), true)) await bridge.host('global.agents.change', { op: 'remove', name });
-        return 'removed';
-      },
-    },
     'workflow.remove': {
       card: async (args) => {
         const slug = text(args, 'slug');
@@ -453,13 +427,6 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return { title: `Remove the connection "${found.label}" and its stored access token?`, approveLabel: 'Remove connection' };
       },
       run: async (args) => (await bridge.host('integrations.connections', { op: 'remove', id: text(args, 'connectionId') }), 'removed'),
-    },
-    'agent.reset': {
-      card: (args) => {
-        const id = builtIn(args);
-        return { title: `Reset agent ${id} to its default?`, approveLabel: 'Reset agent', bindings: [{ kind: 'agent', id }] };
-      },
-      run: async (args) => (await bridge.host('global.agents.change', { op: 'reset', name: builtIn(args) }), 'reset'),
     },
   };
 }

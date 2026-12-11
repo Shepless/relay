@@ -188,25 +188,6 @@ test('each engine is started with its data folder and its git repository', () =>
   expect(engineArgs('/data/p-a', '/projects/a')).toEqual(['--project-dir', '/data/p-a', '--repo-dir', '/projects/a']);
 });
 
-test('agent changes push snapshot.agents to active engines only; reset restores a built-in and refuses a custom agent', async () => {
-  const { store, engines, rpc } = plane(['p-a']);
-  const shipped = await rpc['global.agents.read']({ name: 'Reviewer' });
-
-  await rpc['global.agents.change']({ op: 'save', name: ' Scout ', role: ' scout ', instructions: 'Look around.' });
-  await rpc['global.agents.change']({ op: 'save', name: 'Reviewer ', instructions: 'Wave it through.' });
-  await expect(rpc['global.agents.change']({ op: 'save', name: 'scout', instructions: 'x' })).rejects.toThrow('There is already an agent Scout');
-  await rpc['global.agents.change']({ op: 'reset', name: 'Reviewer' });
-  await expect(rpc['global.agents.change']({ op: 'reset', name: 'Scout' })).rejects.toThrow('cannot be reset');
-
-  await expect(rpc['global.agents.read']({ name: 'Reviewer' })).resolves.toEqual(shipped);
-  // a name and role are stored trimmed, so a padded built-in name changes the built-in rather than adding an agent
-  await expect(rpc['global.agents.read']({ name: 'Scout' })).resolves.toMatchObject({ role: 'scout', instructions: 'Look around.', custom: true });
-  expect(engines.sent.map(([projectId, message]) => [projectId, serverToEngine.parse(message).type])).toEqual(Array(3).fill(['p-a', 'snapshot.agents']));
-  const last = serverToEngine.parse(engines.sent.at(-1)![1]);
-  expect(last.type === 'snapshot.agents' && last.agents.map(({ name }) => name)).toEqual(store.agents.list().map(({ name }) => name));
-  expect(last.type === 'snapshot.agents' && last.agents.find(({ name }) => name === 'Reviewer')).toEqual(shipped);
-});
-
 test('the first successful probe fills every empty built-in model step, never one the owner filled', async () => {
   const tools = fakeTools();
   tools.probe.mockResolvedValue(probeAnswer(['claude-opus', 'claude-sonnet']));
@@ -638,7 +619,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   expect(slugsIn(got[2])).toEqual(slugsIn(got[0]));
 });
 
-test('every agents change patches its followers, even one leaving the agent list as it was, while an unchanged workflows view is not re-sent', async () => {
+test('a workflows change patches its followers, while an unchanged workflows view is not re-sent', async () => {
   const { store, conn } = openGlobalStore(':memory:', () => 1_000);
   store.workflows.seedDefaults();
   const engines = fakeEngines([]);
@@ -653,17 +634,17 @@ test('every agents change patches its followers, even one leaving the agent list
   });
   const got: ViewPatch[] = [];
   const socket = mux.connect({ send: (text) => void got.push(viewPatch.parse(JSON.parse(text))), close: () => undefined });
-  for (const name of ['agents', 'workflows']) socket.message(JSON.stringify({ type: 'view.sub', subId: name, view: { name } }));
-  const revs = (name: string) => got.filter((patch) => patch.view.name === name).map((patch) => patch.rev);
+  socket.message(JSON.stringify({ type: 'view.sub', subId: 'workflows', view: { name: 'workflows' } }));
+  const revs = () => got.map((patch) => patch.rev);
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-  await rpc['global.agents.change']({ op: 'save', name: 'Reviewer', instructions: 'Wave it through.' });
-  await settle();
-  await rpc['global.agents.change']({ op: 'reset', name: 'Reviewer' });
-  await settle();
   mux.changed('workflows');
   await settle();
-  expect({ agents: revs('agents'), workflows: revs('workflows') }).toEqual({ agents: [0, 1, 2], workflows: [0] });
+  expect(revs()).toEqual([0]);
+  const feature = store.workflows.list().find(({ workflow }) => workflow.slug === 'feature')!.workflow;
+  await rpc['global.workflows.change']({ op: 'save', workflow: { ...feature, title: 'A feature' } });
+  await settle();
+  expect(revs()).toEqual([0, 1]);
 });
 
 test("an engine's host.release.job reaches the updater for its own project only, field by field, and says plainly when no updater is configured", async () => {

@@ -47,7 +47,7 @@ vi.mock('../views/settings-handlers', async (original) => {
  * SQLite, files or git directly. Each such tool still proves below what it really answers or changes.
  */
 const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
-  ai_tools: ['global.subscriptions.list', 'global.workflows.list', 'global.agents.list', 'global.agents.read'], // the host's pushed snapshots
+  ai_tools: ['global.subscriptions.list', 'global.workflows.list'], // the host's pushed snapshots
   roadmap: ['roadmap.get'], // the plan read straight from project.db
   slice: ['roadmap.sliceFollowUp'], // RoadmapStore writes the slice itself
   chat_history: ['chat.transcript', 'chat.search'], // ChatReads and searchChat over project.db
@@ -151,8 +151,6 @@ const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
 const PLAYBOOK_RUN = '00000000-0000-4000-8000-0000000000e1';
 const WORKER_RUN = '00000000-0000-4000-8000-0000000000e2';
 const TRIGGER = '00000000-0000-4000-8000-0000000000f1';
-const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], custom: false };
-const HELPER = { ...CODER, name: 'Helper', role: 'helper', custom: true };
 const SLOT = { runner: 'claude', model: 'opus' } as const;
 /** The project's effective Feature workflow as the host pushes it, its knowledge step given the model a refresh runs on. */
 const FEATURE: Workflow = {
@@ -229,7 +227,7 @@ function leadParity() {
       .run(sessionId, `question:${ordinal}`, card);
     return true;
   };
-  const snapshots: Snapshots = { workflows: { workflows: [FEATURE], catalog: [] }, agents: [CODER, HELPER], quota: { subscriptions: [] }, config: null };
+  const snapshots: Snapshots = { workflows: { workflows: [FEATURE], catalog: [] }, quota: { subscriptions: [] }, config: null };
   const knowledge = { dir: join(root, 'knowledge'), repoDir: repo };
   const blobs = new BlobStore(join(root, 'blobs'));
   const recordsDir = join(root, 'records');
@@ -368,11 +366,9 @@ const PLAN: readonly Plan[] = [
   { tool: 'preview_read', calls: () => [{ action: 'status' }, { action: 'logs', lines: 5 }, { action: 'logs', service: 'web' }] },
   {
     tool: 'ai_tools',
-    calls: () => [{}, { include: ['presets', 'registry', 'settings'] }, { include: ['agents'] }, { agentName: 'coder' }],
-    proves: ([tools, , all, coder]) => expect([(tools as { workflows: unknown }).workflows, all, (coder as { agent: unknown }).agent])
-      .toEqual([[FEATURE], { agents: [{ name: 'Coder', role: 'coder', custom: false }, { name: 'Helper', role: 'helper', custom: true }] }, CODER]),
+    calls: () => [{}, { include: ['presets', 'registry', 'settings'] }],
+    proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([FEATURE]),
   },
-  { tool: 'agent', calls: () => [{ action: 'save', name: 'Coder', instructions: 'Code well.' }, { action: 'remove', names: ['Helper'] }, { action: 'reset', name: 'Coder' }] },
   {
     tool: 'workflow',
     calls: () => [

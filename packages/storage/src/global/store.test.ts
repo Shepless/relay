@@ -25,11 +25,6 @@ test('the global store reads back what it writes in every table (subscriptions i
     expect(store.previews.get('p2')?.pinned).toBe(true);
     expect(store.previews.idle(600)).toEqual(['p1']);
 
-    const coder = { name: 'Coder', role: 'coder', instructions: 'Build it.', tools: [], custom: false };
-    store.agents.save(coder);
-    store.agents.save({ ...coder, instructions: 'Build it well.', tools: ['ask'], custom: true });
-    expect(store.agents.read('Coder')).toEqual({ ...coder, instructions: 'Build it well.', tools: ['ask'], custom: true });
-
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k1', auth: 'a1' });
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' });
 
@@ -44,8 +39,6 @@ test('the global store reads back what it writes in every table (subscriptions i
     ['projects', 'p1'],
     ['previews', 'p1'],
     ['previews', 'p2'],
-    ['agents', 'Coder'],
-    ['agents', 'Coder'],
     ['push_subscriptions', 1],
     ['push_subscriptions', 1],
     ['settings', 1],
@@ -55,11 +48,10 @@ test('the global store reads back what it writes in every table (subscriptions i
   // List reads, each of which returns its whole table.
   await withinBudget(
     db,
-    { maxQueries: 5, allowScans: { projects: LISTS, agents: LISTS, push_subscriptions: LISTS } },
+    { maxQueries: 5, allowScans: { projects: LISTS, push_subscriptions: LISTS } },
     (counted) => {
       const store = storeAt(counted, clock);
       expect(store.projects.list().map((project) => project.id)).toEqual(['p1', 'p2']);
-      expect(store.agents.list()).toEqual([{ name: 'Coder', role: 'coder', custom: true }]);
       expect(store.pushSubscriptions.list()).toEqual([{ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' }]);
       expect(store.settings.get()).toMatchObject({
         theme: 'carbon', highlight: 'rose', notify: false, notifyEvents: { failures: false, questions: true },
@@ -73,7 +65,6 @@ test('the global store reads back what it writes in every table (subscriptions i
   await withinBudget(db, { maxQueries: 20 }, (counted) => {
     const store = storeAt(counted, clock);
     expect(store.pushSubscriptions.remove('https://push/a')).toBe(true);
-    expect(store.agents.remove('Coder')).toBe(true);
     store.settings.set({ leadDefault: null, governorTestSlots: null });
     expect(store.settings.get()).toMatchObject({ leadDefault: null, governorTestSlots: null });
     expect(store.projects.remove('p1')).toBe(true);

@@ -3,7 +3,7 @@
 // open stops waiting on the owner. Every open card is found through `items_open_questions` (project.db 018), so a
 // reconcile costs O(open cards) however many items the chats hold; nothing is kept in memory but what to look at next.
 import { CARD_BINDING_KINDS, type CardBinding } from '@relay-v3/contract';
-import { ItemPayloads, RoadmapStore, defaultAgentFor, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -11,11 +11,8 @@ type CardBindingKind = CardBinding['kind'];
 
 type Change = { readonly table: string; readonly entityId: string | number };
 
-type HostAgent = { readonly name: string; readonly role: string; readonly instructions: string; readonly tools: readonly string[] };
-
 /** What the host last pushed that cards are checked against: null until it has sent each. */
 interface HostTargets {
-  readonly agents: readonly HostAgent[] | null;
   readonly workflows: readonly { readonly id: string; readonly slug: string }[] | null;
 }
 
@@ -81,6 +78,10 @@ const TRIGGERS: Readonly<Record<string, (id: string) => readonly (readonly [Card
   sessions: (id) => [['chat', id]],
 };
 
+/** The tool of the approval cards standalone agents once put up; any still open when the engine starts is settled, never run. */
+const RETIRED_AGENT_TOOL = 'agent';
+const RETIRED_AGENT_OUTCOME = 'Standalone agents were retired';
+
 const GATE_DECISIONS = new Set(['approve', 'request_changes']);
 
 interface ReleaseRow {
@@ -139,19 +140,6 @@ function chat(card: OpenCard, { conn }: Places): string | null {
   return (conn.prepare(CHATS).get(JSON.stringify(card.ids)) as { n: number }).n === 0 ? 'Already deleted' : null;
 }
 
-function agent(card: OpenCard, { targets }: Places): string | null {
-  const { agents } = targets();
-  if (agents === null) return null;
-  const named = (id: string): HostAgent | undefined => agents.find((each) => each.name.toLowerCase() === id.trim().toLowerCase());
-  if (card.key === 'agent.remove') return card.ids.some((id) => named(id) !== undefined) ? null : 'Already removed';
-  const current = named(card.ids[0] ?? '');
-  if (!current) return 'Agent removed';
-  const shipped = defaultAgentFor(current.name);
-  const same = shipped !== undefined && shipped.role === current.role && shipped.instructions === current.instructions
-    && JSON.stringify(shipped.tools) === JSON.stringify(current.tools);
-  return same ? 'Already reset to default' : null;
-}
-
 function workflow(card: OpenCard, { targets }: Places): string | null {
   const { workflows } = targets();
   if (workflows === null) return null;
@@ -170,7 +158,7 @@ function knowledgePack(card: OpenCard, { knowledgeDir }: Places): string | null 
 
 /** One check per kind of target a card binds to: adding a kind is adding its check here. */
 const RECONCILERS: Readonly<Record<CardBindingKind, ReconcileFn>> = {
-  release, slice, milestone, chat, agent, workflow, knowledge_pack: knowledgePack,
+  release, slice, milestone, chat, workflow, knowledge_pack: knowledgePack,
 };
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value : [value]).filter((each): each is string => typeof each === 'string' && each !== '');
@@ -181,8 +169,6 @@ const LEGACY: Readonly<Record<string, readonly [CardBindingKind, string]>> = {
   'slice.remove': ['slice', 'sliceId'],
   'milestone.remove': ['milestone', 'milestoneId'],
   'chat.delete': ['chat', 'chatIds'],
-  'agent.remove': ['agent', 'names'],
-  'agent.reset': ['agent', 'name'],
   'workflow.remove': ['workflow', 'slug'],
   'knowledge.remove_packs': ['knowledge_pack', 'packs'],
 };
@@ -268,7 +254,14 @@ export class CardReconciler {
     const { conn } = this.options;
     const chats = new Set<string>();
     for (const row of conn.prepare(OPEN).all() as unknown as OpenRow[]) {
-      const card = this.cardOf(row, dirty);
+      const open = this.openApproval(row);
+      if (!open) continue;
+      if (open.approval.tool === RETIRED_AGENT_TOOL) {
+        this.settle({ id: row.id, ...open }, RETIRED_AGENT_OUTCOME);
+        chats.add(row.sessionId);
+        continue;
+      }
+      const card = this.cardOf(row, open, dirty);
       if (!card) continue;
       const outcome = RECONCILERS[card.kind](card, this.options);
       if (outcome === null) continue;
@@ -278,11 +271,16 @@ export class CardReconciler {
     for (const sessionId of chats) this.stopWaiting(sessionId);
   }
 
-  /** Row `row` as an open approval card `dirty` touches, or null when it is a plain question, already claimed, or untouched. */
-  private cardOf(row: OpenRow, dirty: Dirty): OpenCard | null {
+  /** Row `row`'s payload and approval when it is an open approval card not yet claimed; null for a plain question or a settled card. */
+  private openApproval(row: OpenRow): { payload: Payload; approval: Approval } | null {
     const payload = this.payloadOf(row);
     const approval = payload?.approval;
     if (!payload || (payload.state ?? 'open') !== 'open' || !approval || approval.settledAt !== undefined) return null;
+    return { payload, approval };
+  }
+
+  /** Row `row`, an open approval card, as one `dirty` touches; null when it is bound to nothing or not looked at now. */
+  private cardOf(row: OpenRow, { payload, approval }: { payload: Payload; approval: Approval }, dirty: Dirty): OpenCard | null {
     const key = typeof approval.action === 'string' ? `${String(approval.tool)}.${approval.action}` : String(approval.tool);
     const bindings = bindingsOf(key, approval);
     const kind = bindings[0]?.kind;
@@ -305,7 +303,7 @@ export class CardReconciler {
    * Settles `card` with `outcome`, claimed at once so its approval never runs (`executeApproval` skips a claimed card).
    * Read and written with nothing between, so an answer cannot land in the gap.
    */
-  private settle({ id, payload, approval }: OpenCard, outcome: string): void {
+  private settle({ id, payload, approval }: Pick<OpenCard, 'id' | 'payload' | 'approval'>, outcome: string): void {
     this.payloads.write(id, JSON.stringify({ ...payload, state: 'settled', answer: outcome, approval: { ...approval, settledAt: this.options.now() } }));
   }
 

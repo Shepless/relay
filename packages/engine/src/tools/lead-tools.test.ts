@@ -158,7 +158,6 @@ const mcpCall = async (mcp: JsonRpcPeer, name: string, args: Readonly<Record<str
   return answer.isError ? { error: answer.content[0]?.text } : JSON.parse(answer.content[0]?.text ?? 'null');
 };
 
-const LEAD_AGENT = { name: 'Lead', role: 'lead', instructions: 'Plan in slices.', tools: [], custom: false };
 const CLAUDE: Subscription = {
   id: 'claude', label: 'Claude', providerKey: 'claude', launch: { command: 'claude-code-acp', args: [], env: {} }, status: 'ready',
   lastError: null, lastProbedAt: null, auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },
@@ -193,11 +192,11 @@ const PERMISSION_CALLS = [
 /** The tools that take no arguments; none does now, and one that did would publish an explicit empty, strict object. */
 const NO_ARGUMENTS: string[] = [];
 
-/** The tools retired in M6/16e, M6/16f and M46/07: merged into another tool or unused. */
+/** The tools retired in M6/16e, M6/16f, M46/07 and M69: merged into another tool or unused. */
 const RETIRED_TOOLS = [
   'consult', 'gate_create', 'gate_resolve', 'check_start', 'status',
   'topic_merge', 'topic_split', 'topic_write', 'propose_knowledge', 'efficiency_suggestions', 'investigation_save',
-  'workers', 'mail', 'inbox', 'ask', 'report_done',
+  'workers', 'mail', 'inbox', 'ask', 'report_done', 'agent',
 ];
 
 /** Every tool the registry gives a Lead: the set a Lead session's relay-mcp must list, no more and no fewer. */
@@ -206,7 +205,6 @@ const LEAD_SET = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audienc
 test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves the host\'s AI tools, while ACP permissions auto-approve', async () => {
   let listed: { name: string; description: string; inputSchema: JsonSchema }[] = [];
   let hostTools: unknown = null;
-  let agents: unknown = null;
   let allowed: unknown[] = [];
   let otherPermissions: unknown[] = [];
   let badKind: unknown = null;
@@ -217,7 +215,6 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
     await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'runner', version: '1' } });
     listed = ((await mcp.request('tools/list', {})) as { tools: typeof listed }).tools;
     hostTools = await mcpCall(mcp, 'ai_tools');
-    agents = await mcpCall(mcp, 'ai_tools', { include: ['agents'] });
     allowed = await Promise.all([{ kind: 'read' }, ...RELAY_CALLS].map((call) => permission(peer, call)));
     otherPermissions = await Promise.all(PERMISSION_CALLS.map((call) => permission(peer, call)));
     badKind = await tools.call(token, 'slice', { action: 'save', title: 'A', plan: 'B', kind: 'hotfix', milestoneId: 'M1' });
@@ -226,7 +223,6 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   });
   await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [CLAUDE] } });
   await engine.session.receive({ type: 'snapshot.workflows', workflows: [DELIVERY], catalog: [] });
-  await engine.session.receive({ type: 'snapshot.agents', agents: [LEAD_AGENT] });
 
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Plan the views' });
 
@@ -243,7 +239,6 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   expect(badQuestions).toEqual({ error: expect.stringContaining('\n- questions: expected array, got string\n') });
   // ai_tools answers from the host's pushes alone: the add-from registry is read only when asked for
   expect(hostTools).toEqual({ subscriptions: [CLAUDE], workflows: [DELIVERY] });
-  expect(agents).toEqual({ agents: [{ name: 'Lead', role: 'lead', custom: false }] });
   expect(allowed).toEqual(allowed.map(() => 'yes'));
   expect(otherPermissions).toEqual(PERMISSION_CALLS.map(() => 'yes'));
   expect(badKind).toEqual({ ok: false, error: expect.stringContaining('\n- kind: expected one of feature, bugfix, docs, revert, got "hotfix"\n') });
@@ -251,11 +246,11 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   // Default-deny still holds for everyone else: a worker gets no chat-only tools.
   const tools = engine.tools();
   const worker = tools.list(tools.grant({ role: 'worker', sessionId: 'w', dispatchId: null }))?.map((tool) => tool.name);
-  const chatOnly = ['slice', 'slice_run', 'milestone', 'worker_read', 'chat', 'command_run', 'agent', 'project'];
+  const chatOnly = ['slice', 'slice_run', 'milestone', 'worker_read', 'chat', 'command_run', 'project'];
   expect(worker?.filter((name) => chatOnly.includes(name))).toEqual([]);
   const chat = tools.list(tools.grant({ role: 'chat', sessionId: 'c', dispatchId: null }))?.map((tool) => tool.name);
   expect(chat?.filter((name) => TOOL_REGISTRY[name]?.audiences.includes('chat') !== true)).toEqual([]);
-  expect(chat).toEqual(expect.not.arrayContaining(['worker_read', 'command_run', 'agent']));
+  expect(chat).toEqual(expect.not.arrayContaining(['worker_read', 'command_run']));
   // The tools M6/16e, M6/16f and M68 retired are in no session's list (TOOL_SCHEMAS is keyed by the registry's names).
   for (const list of [names, chat, worker]) expect(list?.filter((name) => RETIRED_TOOLS.includes(name))).toEqual([]);
 });

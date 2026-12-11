@@ -116,7 +116,6 @@ export function assembleEngine(options: {
   const snapshots = (): Snapshots => ({
     workflows: { workflows: flows, catalog: CATALOG },
     quota: { subscriptions: [subscription('claude', 0)] },
-    agents: [{ name: 'Researcher', role: 'researcher', instructions: '', tools: [], custom: false }],
     config: null,
   });
 

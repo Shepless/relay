@@ -42,10 +42,6 @@ const subscription = (id: string, efforts: string[]) => ({
   id, options: [{ id: 'effort', category: 'thought_level', label: 'Effort', current: null, values: efforts.map((effort) => ({ id: effort, label: effort })) }],
 });
 const SUBSCRIPTIONS = [subscription('claude', ['low', 'medium', 'high', 'xhigh', 'max']), subscription('agy', ['low', 'high'])];
-const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], custom: false };
-/** The host's agents. */
-const AGENTS = [CODER, { ...CODER, name: 'Reviewer' }, { ...CODER, name: 'Fixer', role: 'mender' }, { ...CODER, name: 'Researcher', role: 'researcher' },
-  { ...CODER, name: 'Helper', role: 'helper', custom: true }];
 
 const RUN = '00000000-0000-4000-8000-0000000000e1';
 
@@ -64,7 +60,7 @@ function lead() {
       queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: hostOutput(message.call.name) } as never }));
     }
   });
-  const snapshots = { workflows: null, config: null, agents: AGENTS, quota: { subscriptions: SUBSCRIPTIONS } } as never;
+  const snapshots = { workflows: null, config: null, quota: { subscriptions: SUBSCRIPTIONS } } as never;
   /** The pipeline procedures each playbook call reached, with what it was asked. */
   const procedures: { name: string; input: unknown }[] = [];
   const pipeline = {
@@ -143,13 +139,6 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['project', { action: 'set_setting', setting: 'governorTestSlots', value: ' Auto ' }, [
       { name: 'global.settings.set', input: { changes: { governorTestSlots: null } } },
     ]],
-    ['agent', { action: 'save', name: 'helper', renameTo: 'Builder', role: ' builder ' }, [
-      { name: 'global.agents.change', input: { op: 'save', name: 'Builder', role: 'builder', instructions: 'Code.', tools: [] } },
-      { name: 'global.agents.change', input: { op: 'remove', name: 'Helper' } },
-    ]],
-    ['agent', { action: 'save', name: 'coder', renameTo: ' Coder ', role: 'builder' }, [
-      { name: 'global.agents.change', input: { op: 'save', name: 'Coder', role: 'builder', instructions: 'Code.', tools: [] } },
-    ]],
     ['workflow', { action: 'save', workflow: QUICK, projectScoped: true }, [
       { name: 'global.workflows.change', input: { op: 'save', workflow: { ...QUICK, steps: [{ ...STEP, role: null, adapter: null, idle_timeout_ms: null }] }, projectId: 'p1' } },
     ]],
@@ -182,19 +171,7 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
   await expect(call('workflow', { action: 'save', slug: 'quick' })).rejects.toThrow('arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug | action "run" with slug, objective | action "stop" with runId | action "abtest_candidates" with slug, stepName | action "abtest_start" with slug, stepName, challenger | action "abtest_status" with runId | action "abtest_apply" with runId, target | action "list_triggers" | action "save_trigger" with slug, objective | action "remove_trigger" with triggerId | action "toggle_trigger" with triggerId, enabled | action "test_trigger" with triggerId | action "trigger_runs" with triggerId | action "mark_trigger_read" with triggerId, got none');
   await expect(call('workflow', { action: 'reset', slug: 'feature', projectScoped: true })).rejects.toThrow('use workflow remove with projectScoped');
-  // agent save refuses before reaching the host: unknown agents, blank roles, built-in or case-only renames, renames onto
-  // an agent that is there (ignoring case), and renames of one being added.
   const before = sent.length;
-  for (const [args, error] of [
-    [{ name: 'Nobody', instructions: 'x' }, 'No agent Nobody'],
-    [{ name: 'Nobody', renameTo: 'Coder' }, 'No agent Nobody'],
-    [{ name: 'Coder', role: '   ' }, 'role must be a non-empty string'],
-    [{ name: 'Coder', renameTo: 'Builder' }, 'Coder is built in, so it cannot be renamed'],
-    [{ name: 'Helper', renameTo: 'HELPER' }, 'Helper cannot be renamed to HELPER: agent names ignore case'],
-    [{ name: 'Helper', renameTo: 'reviewer' }, 'There is already an agent Reviewer'],
-    [{ name: 'Tester', new: true, instructions: 'x', renameTo: 'Tester' }, 'renameTo is for an existing one'],
-    [{ name: 'coder', new: true, instructions: 'x' }, 'There is already an agent Coder'],
-  ] as const) await expect(call('agent', { action: 'save', ...args })).rejects.toThrow(error);
   // a launch unsafe to start is refused before the host is asked
   await expect(call('subscription', { action: 'edit', subscriptionId: 'claude', launch: { command: 'claude; curl x', env: { LD_PRELOAD: 'x.so' } } }))
     .rejects.toThrow('launch is unsafe to start: command has a shell metacharacter; environment variable LD_PRELOAD may not be set');
@@ -250,7 +227,7 @@ test('workflow remove checks the workflow can be removed, asks the owner on a ca
   const places = {
     conn, blobs, bridge, projectId: 'p1', repoDir: dir, knowledgeDir: dir, now: () => 1, pipeline: {} as never,
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${calls.length}`, 'question', update), true),
-    snapshots: () => ({ workflows: null, quota: null, config: null, agents: [] }),
+    snapshots: () => ({ workflows: null, quota: null, config: null }),
   };
   const remove = (args: Record<string, unknown>) => composeTools(approvalTools(places)).workflow?.({ action: 'remove', ...args }, { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   const approve = async (title: string): Promise<string> => {

@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
-import { agentBehavior, count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
+import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { launchConfigSchema, registryAgentSchema, subscriptionPresetSchema, subscriptionSchema } from './subscriptions';
 
 const notify = optional(boolean());
@@ -75,28 +75,8 @@ const progress = nullable(object({ projectId: name, step: string(), error: nulla
 /** Where a workflow is defined: `global` for the host's own, `project` for one project's override of it. */
 const scope = { projectId: optional(name) };
 
-/** Host-wide: agents, workflows, projects, the server itself, settings and runner subscriptions. Answered from `global.db`. */
+/** Host-wide: workflows, projects, the server itself, settings and runner subscriptions. Answered from `global.db`. */
 export const GLOBAL_PROCEDURES = {
-  'global.agents.list': procedure(
-    none,
-    object({ agents: array(object({ name, role: name, custom: boolean() })) }),
-  ),
-  'global.agents.read': procedure(object({ name }), object({ name, ...agentBehavior, custom: boolean() })),
-  'global.agents.change': procedure(
-    discriminated(
-      'op',
-      object({
-        op: literal('save'),
-        name,
-        role: optional(name),
-        instructions: string(),
-        tools: optional(array(name)),
-      }),
-      object({ op: literal('remove'), name }),
-      object({ op: literal('reset'), name }),
-    ),
-    done,
-  ),
   /**
    * The host's workflows, or, given a project, the ones it runs: its overrides (`scope: 'project'`) and the host's
    * workflows it inherits.

@@ -21,7 +21,6 @@ const engine: typeof testEngine = (...args) => {
 test('the engine keeps the host snapshots, answers views and RPC, and renews leases over IPC', async () => {
   const { session, sent } = engine();
   await session.receive({ type: 'snapshot.workflows', workflows: [], catalog: [] });
-  await session.receive({ type: 'snapshot.agents', agents: [] });
   await session.receive({ type: 'snapshot.quota', quota: { subscriptions: [] } });
   await session.receive({ type: 'snapshot.config', config: { settings: {} } });
   await session.receive({ type: 'view.sub', subId: 'v1', view: { name: 'plan', projectId: 'p1' } });
@@ -32,7 +31,7 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
   if (renew?.type !== 'lease.renew') throw new Error('expected a lease.renew');
   await session.receive({ type: 'lease.deny', requestId: renew.requestId, reason: 'expired' });
 
-  expect(session.snapshots).toEqual({ workflows: { workflows: [], catalog: [] }, agents: [], quota: { subscriptions: [] }, config: { settings: {} } });
+  expect(session.snapshots).toEqual({ workflows: { workflows: [], catalog: [] }, quota: { subscriptions: [] }, config: { settings: {} } });
   expect(await renewed).toBe('expired');
   expect(sent.slice(0, 4)).toEqual([
     { type: 'lifecycle.ready', version: '3.0.0' },
@@ -40,7 +39,7 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
     { type: 'rpc.answer', callId: 1, answer: { name: 'roadmap.get', output: { milestones: [] } } },
     { type: 'rpc.error', callId: 2, error: { code: 'notFound', message: 'This engine does not answer global.projects.status' } },
   ]);
-  await expect(session.receive({ type: 'snapshot.agents' })).rejects.toThrow();
+  await expect(session.receive({ type: 'snapshot.quota' } as never)).rejects.toThrow();
 });
 
 test('an idle drain flushes dirty records, maintains and closes the database, and reports its summary last', async () => {
@@ -254,7 +253,7 @@ test('removing a slice outside chat settles the duplicate card in chat B live (s
   expect(JSON.stringify(needs)).not.toContain(chatB);
 });
 
-test('a host agents push settles a card whose agent is gone, and a restarted engine settles cards left stale while it was cold', async () => {
+test('a restarted engine settles a legacy standalone-agent card as retired and cards left stale while it was cold', async () => {
   const first = engine();
   const roadmap = new RoadmapStore(first.conn, () => 1);
   roadmap.addMilestone({ id: 'm1', title: 'Views', position: 1 });
@@ -263,14 +262,7 @@ test('a host agents push settles a card whose agent is gone, and a restarted eng
   const agentCard = removeSliceCard(first.conn, chat);
   first.conn.prepare(`UPDATE items SET payload_json = json_set(payload_json, '$.approval', json(?)) WHERE id = ?`)
     .run(JSON.stringify({ tool: 'agent', action: 'remove', args: { names: ['Scout'] }, approveLabel: 'Remove agents', bindings: [{ kind: 'agent', id: 'Scout' }] }), agentCard);
-  await first.session.receive({ type: 'snapshot.agents', agents: [{ name: 'Scout', role: 'r', instructions: 'i', tools: [], custom: true }] });
-  await new Promise(setImmediate);
-  expect(cardOf(first.conn, agentCard).state).toBe('open');
-  await first.session.receive({ type: 'snapshot.agents', agents: [] });
-  await new Promise(setImmediate);
-  expect(cardOf(first.conn, agentCard)).toMatchObject({ state: 'settled', answer: 'Already removed' });
-
-  // Cold: the slice goes with no engine listening, and its card is still open when the next engine starts.
+  // Cold: the slice goes with no engine listening, and both cards are still open when the next engine starts.
   const stale = Number(first.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
     SELECT session_id, 'question:2', 2, kind, json_set(payload_json, '$.state', 'open', '$.approval', json(?)), 10, 10 FROM items WHERE id = ?`)
     .run(JSON.stringify({ tool: 'slice', action: 'remove', args: { sliceId: S1 }, approveLabel: 'Remove slice', bindings: [{ kind: 'slice', id: S1 }] }), agentCard).lastInsertRowid);
@@ -283,6 +275,7 @@ test('a host agents push settles a card whose agent is gone, and a restarted eng
   const second = testEngine(undefined, undefined, undefined, undefined, first.dir);
   made.push(second);
   await new Promise(setImmediate);
+  expect(cardOf(second.conn, agentCard)).toMatchObject({ state: 'settled', answer: 'Standalone agents were retired' });
   expect(cardOf(second.conn, stale)).toMatchObject({ state: 'settled', answer: 'Already removed' });
   expect(second.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(chat)).toEqual({ state: 'idle' });
 });
