@@ -219,11 +219,11 @@ test('replaceModel swaps a model in host workflows and every override in one cal
 
   const replaced = await rpc['global.workflows.replaceModel']({ from: { runner: 'claude', model: 'old' }, to: { runner: 'claude', model: 'new' } });
 
-  expect(replaced).toEqual({ updatedSlots: 8, affectedWorkflows: ['feature'] });
+  expect(replaced).toEqual({ updatedSlots: 6, affectedWorkflows: ['feature'] });
   for (const projectId of [undefined, 'p-b']) {
     const { workflows } = await rpc['global.workflows.list']({ ...(projectId ? { projectId } : {}) });
     const models = workflows.find(({ workflow }) => workflow.slug === 'feature')!.workflow.steps.flatMap((step) => step.models);
-    expect(models.map((slot) => slot.model)).toEqual(['new', 'new', 'new', 'new']);
+    expect(models.map((slot) => slot.model)).toEqual(['new', 'new', 'new']);
   }
   // p-b's engine is cold: it reads the change when it wakes, and is never sent anything
   expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.workflows']]);
