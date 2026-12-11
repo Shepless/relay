@@ -12,7 +12,7 @@ import { WorkTypeBadge, WorkTypeIcon } from '../ui/work-type-badge';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
-import { RELEASE_STATUS, NoteForm, ReleaseNotices, StepBar, milestoneName, useReleaseAction, type NoteFormProps, type Release } from './release-parts';
+import { RELEASE_STATUS, NoteForm, ReleaseNotices, StepBar, milestoneName, useReleaseAction, type Release } from './release-parts';
 import { messageOf } from '../transport/error';
 
 /**
@@ -299,11 +299,4 @@ function IncludedSlices({ slices }: { readonly slices: readonly PlanSlice[] }) {
       {more > 0 && <li className="text-xs text-muted-foreground">{`+ ${more} more`}</li>}
     </ul>
   );
-}
-
-/** An outline button that first asks for a note, then sends it trimmed (a required one only once written). */
-export function NoteAction({ label, ...form }: Omit<NoteFormProps, 'onCancel'> & { readonly label: string }) {
-  const [asking, setAsking] = useState(false);
-  if (!asking) return <Button size="sm" variant="outline" className="cursor-pointer" disabled={form.busy} onClick={() => setAsking(true)}>{label}</Button>;
-  return <NoteForm {...form} onCancel={() => setAsking(false)} />;
 }

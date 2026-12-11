@@ -249,8 +249,8 @@ test('the Roadmap rail picks a milestone whose two-line rows carry both badges, 
   expect(card(BLOCKED).textContent).toContain('Waits on04');
   await click(button('04', card(BLOCKED)));
   await screen.show('slice', { ...DETAIL, sliceId: RUNNING, state: 'active' });
-  expect(dialog()?.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toBe('M604');
-  await click(button('Close', dialog() as HTMLElement));
+  expect(dialog()?.querySelector('header span.tabular-nums')?.textContent).toBe('M6 › 04');
+  await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement); // the inspector's Close is an icon button
 
   // a milestone's Build ready queues every planned slice in it, a later wave too (Docs waits on Engine)
   await click(button('Build ready · 2'));

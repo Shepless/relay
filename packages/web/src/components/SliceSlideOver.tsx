@@ -1,25 +1,28 @@
 import { sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { ChevronRight, MoreHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { settingsHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
-import { ConfirmModal } from '../ui/modal';
-import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
-import { Textarea } from '../ui/textarea';
-import { SliceStepTrack } from './SliceStepTrack';
-import { FailureTail, SliceTabs, type Run, type SliceDep } from './SliceTabs';
-import { NoteAction } from './WorkReleases';
-import { SliceStatusBadge } from '../ui/status-badge';
-import { WorkTypeBadge } from '../ui/work-type-badge';
 import { messageOf } from '../transport/error';
+import { ConfirmModal } from '../ui/modal';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { ActionMenu } from './relay/Menu';
+import { Button, ButtonGroup } from './relay/Button';
+import { Callout, Chip } from './relay/Extras';
+import { Textarea } from './relay/Form';
+import type { IconName } from './relay/Icon';
+import { Panel, PanelRow } from './relay/Panel';
+import { SliceStatusBadge, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
+import { Sheet } from './relay/Templates';
+import { Tabs } from './relay/Tabs';
+import { NoteForm } from './release-parts';
+import { SliceStepTrack } from './SliceStepTrack';
+import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
 
 /**
- * One slice in the contextual slide-over: a header that stays put (where it sits, its title, work type and state, the
- * one way forward its state allows and the rest behind `⋯`), the track of its steps, a card for whatever it waits on the owner for, then its tabs. The
- * `slice` view is followed only while it is open; its plan is read once when it opens, its runs again as it moves.
+ * One slice in the inspector sheet: a header that stays put (where it sits, its title, the actions its state allows),
+ * its work type and state, the track of its steps and its tab row, then the body: a card for whatever it waits on the
+ * owner for, and the tab shown. Below `md` the actions move to the sheet's sticky footer. The `slice` view is
+ * followed only while it is open; its plan is read once when it opens, its runs again as it moves.
  */
 
 type Detail = RpcOutput<'pipeline.slice'>;
@@ -42,18 +45,9 @@ interface SliceSlideOverProps {
   readonly onOpenSlice: (sliceId: SliceId) => void;
 }
 
-export function SliceSlideOver({ sliceId, onClose, ...body }: SliceSlideOverProps) {
-  return (
-    <Sheet open={sliceId !== null} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent aria-describedby={undefined} className={SHEET}>
-        {sliceId !== null && <SliceBody key={sliceId} sliceId={sliceId} onClose={onClose} {...body} />}
-      </SheetContent>
-    </Sheet>
-  );
+export function SliceSlideOver({ sliceId, ...body }: SliceSlideOverProps) {
+  return sliceId === null ? null : <SliceBody key={sliceId} sliceId={sliceId} {...body} />;
 }
-
-/** About 680px on the right; below 768px the shared bottom sheet, held at a fixed 92% of the screen so it never resizes while closing. */
-const SHEET = 'gap-0 max-md:h-[92vh] md:w-[min(680px,92vw)] md:max-w-2xl';
 
 /** One read made when the component mounts; its answer, or why it failed. */
 function useRead<T>(read: () => Promise<T>): { readonly value: T | null; readonly error: string | null } {
@@ -90,47 +84,22 @@ interface Shown { readonly detail: Detail; readonly status: SliceStatus }
 const movedKey = ({ detail, status }: Shown): string =>
   [status.kind, 'code' in status ? status.code : '', detail.currentStep, detail.steps.map((step) => step.status).join()].join('|');
 
-interface SliceHeaderProps {
-  /** Empty until the plan is read. */
-  readonly title: string | undefined;
-  readonly shown: Shown | null;
-  readonly place: string | undefined;
-  readonly failed: string | null;
-  readonly actions: Actions;
-}
-
 /** `M6 · 07k` as its milestone and the slice's code; the code never holds the separator, so the last one splits them. */
 function crumbsOf(place: string): readonly [string, string] {
   const at = place.lastIndexOf(' · ');
   return at === -1 ? [place, ''] : [place.slice(0, at), place.slice(at + 3)];
 }
 
-/** Stays put while the body scrolls: where the slice sits, its title, then work type, state and actions on one line, and a failure once. */
-function SliceHeader({ title, shown, place, failed, actions }: SliceHeaderProps) {
-  const crumbs = place === undefined ? null : crumbsOf(place);
-  return (
-    <header className="flex shrink-0 flex-col gap-2 border-b border-border p-4 pb-3">
-      {crumbs !== null && (
-        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 pr-10 font-mono text-[11px] text-muted-foreground">
-          <span className="truncate">{crumbs[0]}</span>
-          {crumbs[1] !== '' && <><ChevronRight aria-hidden className="size-3 shrink-0" /><span>{crumbs[1]}</span></>}
-        </nav>
-      )}
-      <SheetTitle className="pr-10 text-base leading-snug font-semibold">{title}</SheetTitle>
-      {shown !== null && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <WorkTypeBadge slug={shown.detail.workflowSlug} />
-          <SliceStatusBadge status={shown.status} />
-          <StateActions status={shown.status} actions={actions} />
-        </div>
-      )}
-      {failed !== null && <p role="alert" className="text-xs text-destructive">{failed}</p>}
-    </header>
-  );
-}
+/** `M6 › 07k`: the milestone, then the slice's code. */
+const breadcrumbOf = (place: string): string => crumbsOf(place).filter((part) => part !== '').join(' › ');
+
+const tabOf = (value: string): SliceTab => (value === 'checks' || value === 'activity' ? value : 'overview');
 
 function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onClose, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId'> & { readonly sliceId: SliceId }) {
   const socket = useTransport();
+  const phone = useMediaQuery(BELOW_MD);
+  const [tab, setTab] = useState<SliceTab>('overview');
+  const [putting, setPutting] = useState(false);
   const entry = useView({ name: 'slice', projectId, sliceId });
   const detail = useLastReady(entry);
   const item = useRead(() => socket.call('roadmap.item', { target: 'slice', sliceId }, projectId));
@@ -139,20 +108,41 @@ function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onClos
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
   const failed = entry.status === 'error' && detail === null ? entry.message : (item.error ?? actions.error ?? runs.error);
   const milestoneLabel = place === undefined ? undefined : crumbsOf(place)[0];
+  // a slice that moved on (put back, built) no longer offers the note it was asked for
+  const asking = putting && shown !== null && allowed(shown.status).includes('Put back');
+  const noteForm = (
+    <NoteForm confirm="Put back" prompt="Why put it back" busy={actions.busy} onCancel={() => setPutting(false)}
+      onSend={(reason) => { setPutting(false); void actions.putBack(reason); }} />
+  );
+  const controls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} />;
   return (
-    <>
-      <SliceHeader title={item.value?.title} shown={shown} place={place} failed={failed} actions={actions} />
-      {shown !== null && <SliceStepTrack {...shown} />}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 text-[13px]">
+    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]"
+      breadcrumb={place === undefined ? undefined : breadcrumbOf(place)} title={item.value?.title ?? 'Slice'}
+      badges={shown === null ? undefined : <><WorkTypeLabel type={workTypeFromSlug(shown.detail.workflowSlug)} /><SliceStatusBadge status={shown.status} /></>}
+      actions={phone || controls === null ? undefined : <ButtonGroup>{controls}</ButtonGroup>}
+      footer={phone && controls !== null ? (asking ? noteForm : controls) : undefined}
+      below={(
+        <>
+          {failed !== null && <p role="alert" className="px-4 pb-2 text-xs text-destructive md:px-6">{failed}</p>}
+          {shown !== null && (
+            <>
+              <SliceStepTrack {...shown} />
+              <Tabs variant={phone ? 'equal' : 'row'} value={tab} onValueChange={(value) => setTab(tabOf(value))} items={sliceTabItems(shown.detail, phone)} />
+            </>
+          )}
+        </>
+      )}>
+      <div className="flex flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
         {shown !== null ? (
           <>
-            <HoldCard {...shown} projectId={projectId} actions={actions} />
-            <SliceTabs projectId={projectId} {...shown} plan={planOf(item)} runs={runs.runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail}
+            {asking && !phone && <Panel title="Put back"><PanelRow top>{noteForm}</PanelRow></Panel>}
+            {tab === 'overview' && <HoldCard {...shown} projectId={projectId} actions={actions} touch={phone} />}
+            <SliceTabPanel projectId={projectId} tab={tab} onTab={setTab} {...shown} plan={planOf(item)} runs={runs.runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail}
               place={place} milestoneLabel={milestoneLabel} />
           </>
         ) : entry.status !== 'error' && <p className="text-muted-foreground">Loading the slice…</p>}
       </div>
-    </>
+    </Sheet>
   );
 }
 
@@ -212,8 +202,18 @@ const allowed = (status: SliceStatus): readonly Act[] => {
  * wait behind the `⋯` menu.
  */
 const FORWARD: ReadonlySet<Act> = new Set<Act>(['Build', 'Retry']);
+const FORWARD_ICON: Readonly<Record<'Build' | 'Retry', IconName>> = { Build: 'play', Retry: 'rotate-ccw' };
 
-function StateActions({ status, actions }: { readonly status: SliceStatus; readonly actions: Actions }) {
+interface SliceActionsProps {
+  readonly status: SliceStatus;
+  readonly actions: Actions;
+  /** The sticky phone footer: 44px buttons sharing its width. */
+  readonly touch: boolean;
+  readonly onPutBack: () => void;
+}
+
+/** The slice's actions as buttons for the header's group or the footer: the sheet shows them in one place, never both. */
+function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) {
   const [confirming, setConfirming] = useState(false);
   const acts = allowed(status);
   // only a slice that never ran can be deleted; anything with a run keeps its history
@@ -224,20 +224,18 @@ function StateActions({ status, actions }: { readonly status: SliceStatus; reado
   const forward = acts.find((act): act is Exclude<Act, 'Put back'> => FORWARD.has(act));
   const more = acts.filter((act): act is Exclude<Act, 'Put back'> => act !== forward && act !== 'Put back');
   if (acts.length === 0) return null;
+  const size = touch ? 'touch' : 'md';
   return (
-    <div className="ml-auto flex flex-wrap items-start justify-end gap-1.5 max-md:w-full">
-      {forward !== undefined && <Button size="sm" className="cursor-pointer" disabled={actions.busy} onClick={() => void run[forward]()}>{forward}</Button>}
-      {acts.includes('Put back') && <NoteAction label="Put back" confirm="Put back" prompt="Why put it back" busy={actions.busy} onSend={(reason) => void actions.putBack(reason)} />}
+    <>
+      {forward !== undefined && (
+        <Button variant="primary" size={size} block={touch} icon={FORWARD_ICON[forward as keyof typeof FORWARD_ICON]} disabled={actions.busy} onClick={() => void run[forward]()}>{forward}</Button>
+      )}
+      {acts.includes('Put back') && <Button size={size} block={touch} disabled={actions.busy} onClick={onPutBack}>Put back</Button>}
       {(more.length > 0 || deletable) && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button size="icon" variant="outline" className="size-8 cursor-pointer" aria-label="More actions" disabled={actions.busy}><MoreHorizontal /></Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {more.map((act) => <DropdownMenuItem key={act} onSelect={() => void run[act]()}>{act}</DropdownMenuItem>)}
-            {deletable && <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)}>Delete slice</DropdownMenuItem>}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <ActionMenu label="Slice actions" size={size} items={[
+          ...more.map((act) => ({ id: act, label: act, onSelect: () => void run[act]() })),
+          ...(deletable ? [{ id: 'delete', label: 'Delete slice', icon: 'trash-2' as const, destructive: true, onSelect: () => setConfirming(true) }] : []),
+        ]} />
       )}
       <ConfirmModal
         open={confirming && deletable}
@@ -250,28 +248,43 @@ function StateActions({ status, actions }: { readonly status: SliceStatus; reado
           void actions.remove();
         }}
       />
+    </>
+  );
+}
+
+/** The icon on a hold's card: what kind of wait it is. */
+const HOLD_ICON: Readonly<Record<CardCode | 'waiting_owner', IconName>> = {
+  waiting_owner: 'hand', needs_decision: 'hand', owner_requested: 'hand', no_model: 'plug', no_reviewer: 'plug', escalation_exhausted: 'triangle-alert',
+  check_did_not_run: 'triangle-alert', merge_failed: 'git-merge', quota: 'clock', baseline_failing: 'octagon-x', stopped: 'circle-pause',
+};
+
+interface HoldProps {
+  readonly code: CardCode | 'waiting_owner';
+  readonly heading: string;
+  readonly children?: ReactNode;
+  readonly actions: ReactNode;
+  readonly touch: boolean;
+}
+
+/** The slice's one card for what it waits on: its heading and what it carries, then the controls that move it on (the header never repeats them). */
+function Hold({ code, heading, children, actions, touch }: HoldProps) {
+  return (
+    <div role="region" aria-label={heading}>
+      <Callout tone="attention" icon={HOLD_ICON[code]} title={heading} description={children} actions={actions} stacked={touch} />
     </div>
   );
 }
 
-function Hold({ heading, children, actions }: { readonly heading: string; readonly children?: ReactNode; readonly actions: ReactNode }) {
-  return (
-    <section aria-label={heading} className="flex flex-col gap-2 rounded-[var(--radius)] border border-primary/35 bg-primary/6 p-3">
-      <h3 className="text-[13px] font-medium">{heading}</h3>{children}<div className="flex flex-wrap items-center gap-1.5">{actions}</div>
-    </section>
-  );
-}
-
 /** What holds the slice, with the way on that resolves it: the gate's own card, else the hold's reason and its controls. */
-function HoldCard({ projectId, detail, status, actions }: { readonly projectId: string; readonly detail: Detail; readonly status: SliceStatus; readonly actions: Actions }) {
+function HoldCard({ projectId, detail, status, actions, touch }: { readonly projectId: string; readonly detail: Detail; readonly status: SliceStatus; readonly actions: Actions; readonly touch: boolean }) {
   if (!('code' in status)) return null;
   const { code } = status;
-  if (code === 'waiting_owner') return <GateCard actions={actions} />;
+  if (code === 'waiting_owner') return <GateCard actions={actions} touch={touch} />;
   const found = detail.holdDetail;
-  return <ReasonCard projectId={projectId} code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} />;
+  return <ReasonCard projectId={projectId} code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} touch={touch} />;
 }
 
-const go = (href: string, label: string) => <a key={href} href={href} className="text-xs text-primary underline-offset-2 hover:underline">{label}</a>;
+const go = (href: string, label: string) => <a key={href} href={href} className="inline-flex items-center text-xs text-primary underline-offset-2 hover:underline max-md:min-h-11">{label}</a>;
 const muted = (text: string) => <p className="text-muted-foreground">{text}</p>;
 const of = <C extends HoldDetail['code']>(detail: HoldDetail | null, code: C) => (detail?.code === code ? (detail as Extract<HoldDetail, { code: C }>) : null);
 
@@ -283,12 +296,13 @@ interface ReasonCardProps {
   /** What the hold carries beyond its words, when it has any. */
   readonly detail: HoldDetail | null;
   readonly actions: Actions;
+  readonly touch: boolean;
 }
 
 /** The controls a card can offer: a resolve or resume on the slide-over's actions. */
 interface Controls {
   readonly again: (label: 'Resume' | 'Retry') => ReactNode;
-  readonly settle: (label: string, settle: 'retry' | 'accept' | 'putBack', variant: 'default' | 'outline') => ReactNode;
+  readonly settle: (label: string, settle: 'retry' | 'accept' | 'putBack', variant: 'primary' | 'outline') => ReactNode;
   /** The project whose Settings the card's links open. */
   readonly projectId: string;
   /** The card's heading, so its body does not say it again. */
@@ -303,7 +317,7 @@ const decide = (detail: HoldDetail | null, { settle, reason }: Controls): Way =>
   const decision = of(detail, 'needs_decision');
   const summary = beyond(decision?.summary, reason);
   return {
-    controls: [settle('Accept as is', 'accept', 'default'), settle('Fix and retry', 'retry', 'outline'), settle('Put back', 'putBack', 'outline')],
+    controls: [settle('Accept as is', 'accept', 'primary'), settle('Fix and retry', 'retry', 'outline'), settle('Put back', 'putBack', 'outline')],
     body: decision !== null && (
       <>
         {summary !== '' && <p>{summary}</p>}
@@ -322,7 +336,7 @@ const noModel = (detail: HoldDetail | null, { again, projectId }: Controls): Way
         {slots.map((slot) => (
           <li key={`${slot.runner}/${slot.model}`} className="flex items-center justify-between gap-2">
             <span className="font-mono text-xs">{slot.model}</span>
-            <Badge variant="warning">{SLOT_REASON[slot.reason]}</Badge>
+            <StatusBadge tone="needs_user" icon={false}>{SLOT_REASON[slot.reason]}</StatusBadge>
           </li>
         ))}
       </ul>
@@ -341,7 +355,7 @@ const mergeFailed = (detail: HoldDetail | null, { again }: Controls): Way => {
     controls: again('Retry'),
     body: merge !== null && (
       <>
-        {merge.files.length > 0 && <span className="flex flex-wrap gap-1">{merge.files.map((file) => <span key={file} className="rounded border border-border px-1 font-mono text-[10.5px] text-muted-foreground">{file}</span>)}</span>}
+        {merge.files.length > 0 && <span className="flex flex-wrap gap-1">{merge.files.map((file) => <Chip key={file} code>{file}</Chip>)}</span>}
         <FailureTail text={merge.lastError} />
       </>
     ),
@@ -371,34 +385,35 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
 };
 
 /** Any hold but the gate, and a stop: its plain reason as the heading, what it carries, and the controls that move it on. */
-function ReasonCard({ projectId, code, reason, detail, actions }: ReasonCardProps) {
-  const act = (label: string, onClick: () => void, variant: 'default' | 'outline') => (
-    <Button key={label} size="sm" variant={variant} className="cursor-pointer" disabled={actions.busy} onClick={onClick}>{label}</Button>
+function ReasonCard({ projectId, code, reason, detail, actions, touch }: ReasonCardProps) {
+  const act = (label: string, onClick: () => void, variant: 'primary' | 'outline') => (
+    <Button key={label} variant={variant} size={touch ? 'touch' : 'md'} disabled={actions.busy} onClick={onClick}>{label}</Button>
   );
   const controls: Controls = {
-    again: (label) => act(label, () => void actions.retry(), 'default'),
+    again: (label) => act(label, () => void actions.retry(), 'primary'),
     settle: (label, settle, variant) => act(label, () => void actions.resolve({ of: 'failure', settle }), variant),
     projectId,
     reason,
   };
   const way = WAYS[code](detail, controls);
-  return <Hold heading={reason} actions={way.controls}>{way.body}</Hold>;
+  return <Hold code={code} heading={reason} actions={way.controls} touch={touch}>{way.body}</Hold>;
 }
 
 const SLOT_REASON = { unconfigured: 'Not set up', signed_out: 'Signed out', unavailable: 'Unavailable', over_quota: 'Over quota' } as const;
 
 /** The gate: approve, or send it back with a note saying what to change (the note is then required). */
-function GateCard({ actions }: { readonly actions: Actions }) {
+function GateCard({ actions, touch }: { readonly actions: Actions; readonly touch: boolean }) {
   const [note, setNote] = useState('');
   const [missing, setMissing] = useState(false);
   const trimmed = note.trim();
+  const size = touch ? 'touch' : 'md';
   const changes = () => (trimmed === '' ? setMissing(true) : void actions.resolve({ of: 'gate', approve: false, note: trimmed }));
   return (
-    <Hold heading="Review the work at its gate" actions={[
-      <Button key="approve" size="sm" className="cursor-pointer" disabled={actions.busy} onClick={() => void actions.resolve({ of: 'gate', approve: true, ...(trimmed === '' ? {} : { note: trimmed }) })}>Approve</Button>,
-      <Button key="changes" size="sm" variant="outline" className="cursor-pointer" disabled={actions.busy} onClick={changes}>Changes needed</Button>,
+    <Hold code="waiting_owner" heading="Review the work at its gate" touch={touch} actions={[
+      <Button key="approve" variant="primary" size={size} disabled={actions.busy} onClick={() => void actions.resolve({ of: 'gate', approve: true, ...(trimmed === '' ? {} : { note: trimmed }) })}>Approve</Button>,
+      <Button key="changes" size={size} disabled={actions.busy} onClick={changes}>Changes needed</Button>,
     ]}>
-      <Textarea aria-label="Note" aria-invalid={missing && trimmed === ''} rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="What should change" />
+      <Textarea aria-label="Note" invalid={missing && trimmed === ''} rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="What should change" />
     </Hold>
   );
 }

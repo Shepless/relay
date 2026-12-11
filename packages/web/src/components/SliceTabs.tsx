@@ -3,19 +3,20 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { optimistic } from '../transport/rpc';
 import { useTransport } from '../transport/react';
 import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
-import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { ChatMarkdown } from './ChatMarkdown';
 import { AttachmentChips } from './RecordAttachments';
+import { Chip, Stat, StatGrid } from './relay/Extras';
+import { Checkbox } from './relay/Form';
+import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
+import { SliceStatusBadge, StatusBadge, type StatusTone } from './relay/Status';
 import { duration } from './SliceStepTrack';
-import { SliceStatusBadge, StatusBadge } from '../ui/status-badge';
-import type { StatusTone } from '../ui/status-dot';
 import { messageOf } from '../transport/error';
 
 /**
  * A slice's body in three tabs: Overview (outcome, the facts strip, tasks, the rest of the plan), Checks & Evidence
- * (the latest verdict and each check with what proves it), and Activity (events and runs, grouped by revision).
+ * (the latest verdict and each check with what proves it), and Activity (events and runs, grouped by revision). The
+ * tab row itself sits in the inspector's header, so the slide-over holds which tab is shown and this file draws it.
  */
 
 type Detail = RpcOutput<'pipeline.slice'>;
@@ -29,8 +30,22 @@ export interface SliceDep {
   readonly status: SliceStatus;
 }
 
-interface SliceTabsProps {
+export type SliceTab = 'overview' | 'checks' | 'activity';
+
+/** The tab row's items: Checks & Evidence counts the checks met, and shortens to Checks where three tabs share a phone's width. */
+export function sliceTabItems(detail: Detail, short: boolean) {
+  const met = detail.checks.filter((check) => check.status === 'met').length;
+  return [
+    { value: 'overview', label: 'Overview' },
+    { value: 'checks', label: short ? 'Checks' : 'Checks & Evidence', count: `${met}/${detail.checks.length}` },
+    { value: 'activity', label: 'Activity' },
+  ] as const;
+}
+
+interface SliceTabPanelProps {
   readonly projectId: string;
+  readonly tab: SliceTab;
+  readonly onTab: (tab: SliceTab) => void;
   readonly detail: Detail;
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
@@ -47,26 +62,17 @@ interface SliceTabsProps {
   readonly milestoneLabel?: string | undefined;
 }
 
-type Tab = 'overview' | 'checks' | 'activity';
-
-export function SliceTabs({ projectId, detail, status, plan, runs, deps, onOpenSlice, onError, place, milestoneLabel }: SliceTabsProps) {
-  const [tab, setTab] = useState<Tab>('overview');
+export function SliceTabPanel({ projectId, tab, onTab, detail, status, plan, runs, deps, onOpenSlice, onError, place, milestoneLabel }: SliceTabPanelProps) {
   const read = useMemo(() => (plan === undefined ? null : readPlan(plan)), [plan]);
-  const tabs = [
-    { value: 'overview', label: 'Overview' },
-    { value: 'checks', label: `Checks & Evidence ${detail.checks.length}` },
-    { value: 'activity', label: 'Activity' },
-  ] as const;
   return (
     <>
-      <ButtonGroup label="Slice section" options={tabs} value={tab} onChange={setTab} className="[&>button]:cursor-pointer" />
       {tab !== 'activity' && read === null && <p className="text-muted-foreground">Loading the plan…</p>}
       {tab === 'overview' && read !== null && (
         <>
           <Outcome text={read.outcome} />
           <AttachmentChips variant="section" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
             targetLabel={place} milestoneLabel={milestoneLabel} onError={onError} />
-          <FactStrip detail={detail} status={status} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onChecks={() => setTab('checks')} />
+          <FactStrip detail={detail} status={status} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onChecks={() => onTab('checks')} />
           <Tasks projectId={projectId} detail={detail} tasks={read.tasks} onError={onError} />
           <PlanNotes sections={read.extraSections} />
         </>
@@ -81,7 +87,7 @@ const Label = ({ children }: { readonly children: ReactNode }) => <span classNam
 
 const Outcome = ({ text }: { readonly text: string }) =>
   text !== '' && (
-    <section aria-label="Outcome" className="flex flex-col gap-1 rounded-lg border border-border bg-muted/40 p-3.5 text-[13.5px] leading-relaxed">
+    <section aria-label="Outcome" className="flex flex-col gap-1 text-[13.5px] leading-relaxed">
       <Label>Outcome</Label><p className="whitespace-pre-wrap">{text}</p>
     </section>
   );
@@ -101,9 +107,10 @@ const newest = (revisions: readonly Revision[]): Revision | null =>
   revisions.reduce<Revision | null>((latest, each) => (latest === null || each.n > latest.n ? each : latest), null);
 const revisionName = (revision: Revision): string => [`Rev ${revision.n}`, ...(revision.commit === null ? [] : [revision.commit.slice(0, 7)])].join(' · ');
 
-const pill = 'cursor-pointer rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] hover:border-muted-foreground/60';
+/** A fact's own button (a dependency, the checks): at least 44px tall on a phone. */
+const pill = 'cursor-pointer rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] hover:border-muted-foreground/60 max-md:min-h-11';
 
-interface FactStripProps extends Pick<SliceTabsProps, 'detail' | 'status' | 'runs' | 'deps' | 'onOpenSlice'> {
+interface FactStripProps extends Pick<SliceTabPanelProps, 'detail' | 'status' | 'runs' | 'deps' | 'onOpenSlice'> {
   readonly onChecks: () => void;
 }
 
@@ -111,23 +118,23 @@ function FactStrip({ detail, status, runs, deps, onOpenSlice, onChecks }: FactSt
   const revision = newest(detail.revisions);
   const met = detail.checks.filter((check) => check.status === 'met').length;
   const total = detail.checks.length;
-  const cell = (label: string, value: ReactNode) => (
-    <div className="flex min-w-0 flex-col gap-1 bg-background p-3"><dt><Label>{label}</Label></dt><dd className="flex flex-wrap items-center gap-1">{value}</dd></div>
-  );
   return (
-    <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border md:grid-cols-4">
-      {cell('Depends on', deps.length === 0 ? 'None' : deps.map((dep) => (
-        <button key={dep.sliceId} type="button" className={cn(pill, 'flex max-w-full flex-wrap items-center gap-1.5')} onClick={() => onOpenSlice(dep.sliceId)}>
-          {dep.place}<SliceStatusBadge status={dep.status} className="font-sans" />
-        </button>
-      )))}
-      {cell('Revision', revision === null ? 'Not built yet'
-        : <span className="font-mono text-xs">{revisionName(revision)}</span>)}
-      {cell('Checks', total === 0 ? 'None' : (
+    <StatGrid cols={4} framed>
+      <Stat label="Depends on" value={deps.length === 0 ? 'None' : (
+        <span className="flex flex-wrap gap-1">
+          {deps.map((dep) => (
+            <button key={dep.sliceId} type="button" className={cn(pill, 'flex max-w-full flex-wrap items-center gap-1.5')} onClick={() => onOpenSlice(dep.sliceId)}>
+              {dep.place}<SliceStatusBadge status={dep.status} />
+            </button>
+          ))}
+        </span>
+      )} />
+      <Stat label="Revision" value={revision === null ? 'Not built yet' : <span className="font-mono text-xs">{revisionName(revision)}</span>} />
+      <Stat label="Checks" value={total === 0 ? 'None' : (
         <button type="button" className={cn(pill, met === total && 'border-success/40 text-success')} onClick={onChecks}>{`${met} / ${total} met`}</button>
-      ))}
-      {cell('Timing', timingOf(status, runs))}
-    </dl>
+      )} />
+      <Stat label="Timing" value={timingOf(status, runs)} />
+    </StatGrid>
   );
 }
 
@@ -144,29 +151,25 @@ function Tasks({ projectId, detail, tasks, onError }: { readonly projectId: stri
       .catch((error: unknown) => onError(messageOf(error)));
   const done = tasks.filter((_, at) => ticked(at + 1)).length;
   return (
-    <section aria-label="Tasks" className="flex flex-col gap-1.5">
-      <Label>Tasks <span className="font-mono">{done}/{tasks.length}</span></Label>
-      <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
-        {tasks.map((task, at) => {
-          const position = at + 1; // the engine numbers a slice's tasks from 1
-          return (
-            <li key={position}>
-              <label className="flex cursor-pointer items-start gap-2.5 px-3 py-2.5">
-                <Checkbox aria-label={task} className="mt-0.5 cursor-pointer" checked={ticked(position)} onCheckedChange={(next) => tick(position, next)} />
-                <span className={cn(ticked(position) && 'text-muted-foreground line-through')}>{task}</span>
-              </label>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
+    <Panel title="Tasks" count={`${done}/${tasks.length}`}>
+      {tasks.map((task, at) => {
+        const position = at + 1; // the engine numbers a slice's tasks from 1
+        return (
+          <PanelRow key={position} top>
+            <Checkbox checked={ticked(position)} onCheckedChange={(next) => tick(position, next)}>
+              <span className={cn(ticked(position) && 'text-muted-foreground line-through')}>{task}</span>
+            </Checkbox>
+          </PanelRow>
+        );
+      })}
+    </Panel>
   );
 }
 
 function Disclosure({ summary, children }: { readonly summary: string; readonly children: ReactNode }) {
   return (
     <details className="rounded-md border border-border/60 px-3 py-1.5 [&[open]>summary]:mb-1.5">
-      <summary className="cursor-pointer text-xs text-muted-foreground select-none">{summary}</summary>
+      <summary className="cursor-pointer text-xs text-muted-foreground select-none max-md:flex max-md:min-h-11 max-md:items-center">{summary}</summary>
       {children}
     </details>
   );
@@ -184,9 +187,11 @@ const OUTCOME: Readonly<Record<NonNullable<Revision['outcome']>, Said>> = {
   approved: ['Approved', 'completed'], approved_with_fixes: ['Approved with fixes', 'completed'], changes: ['Changes', 'retrying'], needs_decision: ['Needs decision', 'needs_user'],
 };
 const CHECK: Readonly<Record<Detail['checks'][number]['status'], Said>> = { met: ['Met', 'completed'], 'not-met': ['Not met', 'failed'], unknown: ['Pending', 'planned'] };
-/** A word in its tone, as every status in the drawer is said. */
-const SaidBadge = ({ said: [word, tone] }: { readonly said: Said }) => <StatusBadge tone={tone}>{word}</StatusBadge>;
-const card = 'flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3';
+/** A word in its tone, as every status in the drawer is said (its glyph already leads the row). */
+const SaidBadge = ({ said: [word, tone] }: { readonly said: Said }) => <StatusBadge tone={tone} icon={false}>{word}</StatusBadge>;
+
+/** What sits under a row's line: its own text and evidence, inset to the row's padding. */
+const Under = ({ children }: { readonly children: ReactNode }) => <div className="flex flex-col gap-2 px-4 pt-0 pb-3 text-[13px]">{children}</div>;
 
 function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly checks: Plan['checks'] }) {
   const verdict = newest(detail.revisions.filter((each) => each.outcome !== null));
@@ -194,29 +199,36 @@ function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly check
   for (const each of detail.evidence) byCheck.set(each.checkId, [...(byCheck.get(each.checkId) ?? []), each]);
   const loose = byCheck.get(null) ?? [];
   return (
-    <div className="flex flex-col gap-2.5">
+    <>
       {verdict?.outcome != null && (
-        <section aria-label="Verdict" className={card}>
-          <span className="flex items-center gap-2">
-            <SaidBadge said={OUTCOME[verdict.outcome]} />
-            <span className="ml-auto font-mono text-[11px] text-muted-foreground">{revisionName(verdict)}</span>
-          </span>
-          {verdict.outcomeText !== null && <p className="whitespace-pre-wrap">{verdict.outcomeText}</p>}
-        </section>
+        <Panel title="Verdict">
+          <div>
+            <StatusRow layout="stacked" tone={OUTCOME[verdict.outcome][1]} title={OUTCOME[verdict.outcome][0]} code={revisionName(verdict)} />
+            {verdict.outcomeText !== null && <Under><p className="whitespace-pre-wrap">{verdict.outcomeText}</p></Under>}
+          </div>
+        </Panel>
       )}
-      {detail.checks.length === 0 && <p className="text-muted-foreground">No checks.</p>}
-      {detail.checks.map((check) => (
-        <section key={check.checkId} data-check={check.checkId} className={card}>
-          <span className="flex items-start gap-2">
-            <SaidBadge said={CHECK[check.status]} />
-            <span className="min-w-0 text-[13px] font-medium">{checks.get(check.checkId) ?? check.checkId}</span>
-          </span>
-          {(check.reason !== null || check.status === 'unknown') && <span className="text-xs text-muted-foreground">{check.reason ?? 'Not ruled yet'}</span>}
-          <Evidence items={byCheck.get(check.checkId) ?? []} />
-        </section>
-      ))}
-      {loose.length > 0 && <section aria-label="Slice evidence" className={card}><Evidence items={loose} /></section>}
-    </div>
+      {detail.checks.length === 0 ? <EmptyState size="inline" description="No checks." /> : (
+        <Panel title="Checks" count={detail.checks.length}>
+          {detail.checks.map((check) => {
+            const items = byCheck.get(check.checkId) ?? [];
+            const reason = check.reason ?? (check.status === 'unknown' ? 'Not ruled yet' : null);
+            return (
+              <div key={check.checkId} data-check={check.checkId}>
+                <StatusRow layout="stacked" tone={CHECK[check.status][1]} code={check.n} title={checks.get(check.checkId) ?? check.checkId} badge={<SaidBadge said={CHECK[check.status]} />} />
+                {(reason !== null || items.length > 0) && (
+                  <Under>
+                    {reason !== null && <span className="text-xs text-muted-foreground">{reason}</span>}
+                    <Evidence items={items} />
+                  </Under>
+                )}
+              </div>
+            );
+          })}
+        </Panel>
+      )}
+      {loose.length > 0 && <Panel title="Slice evidence"><Under><Evidence items={loose} /></Under></Panel>}
+    </>
   );
 }
 
@@ -245,7 +257,7 @@ function Evidence({ items }: { readonly items: readonly Detail['evidence'][numbe
             <li key={each.id} className="flex flex-col gap-1">
               <pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{each.text}</pre>
               <Findings findings={each.findings} />
-              {each.files.length > 0 && <span className="flex flex-wrap gap-1">{each.files.map((file) => <span key={file} className="rounded border border-border px-1 font-mono text-[10.5px] text-muted-foreground">{file}</span>)}</span>}
+              {each.files.length > 0 && <span className="flex flex-wrap gap-1">{each.files.map((file) => <Chip key={file} code>{file}</Chip>)}</span>}
             </li>
           ))}
         </ul>
@@ -259,14 +271,21 @@ interface Entry { readonly at: number; readonly kind: string; readonly tone: Sta
 const LONG = 160;
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-/** Events and runs as one newest-first list, each under the newest revision put up before it. */
-function timeline(events: Detail['events'], runs: readonly Run[], revisions: Detail['revisions']): { entry: Entry; revision: number | null }[] {
+/** Events and runs as one newest-first list, grouped under the newest revision put up before each. */
+function timeline(events: Detail['events'], runs: readonly Run[], revisions: Detail['revisions']): { revision: number | null; entries: Entry[] }[] {
   const entries: Entry[] = [
     ...events.map((event) => ({ at: event.at, kind: event.kind, tone: 'planned' as const, detail: event.detail })),
     ...runs.map((run) => ({ at: run.startedAt, kind: run.status, tone: RUN_TONE[run.status], detail: `${run.step ?? 'Run'} run` })),
   ].sort((a, b) => b.at - a.at);
   const newestFirst = [...revisions].sort((a, b) => b.at - a.at);
-  return entries.map((entry) => ({ entry, revision: newestFirst.find((revision) => revision.at <= entry.at)?.n ?? null }));
+  const groups: { revision: number | null; entries: Entry[] }[] = [];
+  for (const entry of entries) {
+    const revision = newestFirst.find((each) => each.at <= entry.at)?.n ?? null;
+    const last = groups.at(-1);
+    if (last?.revision === revision) last.entries.push(entry);
+    else groups.push({ revision, entries: [entry] });
+  }
+  return groups;
 }
 
 function ActivityTab({ projectId, detail, runs }: { readonly projectId: string; readonly detail: Detail; readonly runs: readonly Run[] }) {
@@ -282,28 +301,22 @@ function ActivityTab({ projectId, detail, runs }: { readonly projectId: string; 
       setOlder((now) => ({ events: [...(now?.events ?? []), ...page.events], more: page.more })); setLoad({ busy: false, error: null });
     }, (failure: unknown) => setLoad({ busy: false, error: messageOf(failure) }));
   };
-  const rows = timeline(events, runs, detail.revisions);
-  if (rows.length === 0) return <p className="text-muted-foreground">No activity yet.</p>;
+  const groups = timeline(events, runs, detail.revisions);
+  if (groups.length === 0) return <EmptyState size="inline" description="No activity yet." />;
   return (
-    <div className="flex flex-col gap-2">
-      <ol aria-label="Activity" className="relative flex flex-col gap-2 pl-4 before:absolute before:top-1 before:bottom-1 before:left-[4px] before:w-px before:bg-border">
-        {rows.map(({ entry, revision }, at) => (
-          <li key={`${entry.at}-${at}`} data-entry={entry.kind} className="flex flex-col gap-1">
-            {revision !== null && revision !== rows[at - 1]?.revision && <span className="-ml-4 bg-background font-mono text-[10.5px] tracking-[.06em] text-muted-foreground">REVISION {revision}</span>}
-            <div className="relative flex flex-col gap-1">
-              <span aria-hidden className={cn('absolute top-[7px] -left-4 size-[9px] rounded-full border border-border', at === 0 ? 'border-primary bg-primary' : 'bg-background')} />
-              <span className="flex min-w-0 items-start gap-2">
-                <StatusBadge tone={entry.tone}>{entry.kind}</StatusBadge>
-                <span className="min-w-0 flex-1 truncate">{entry.detail.split('\n', 1)[0]}</span>
-                <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{when(entry.at)}</span>
-              </span>
-              {(entry.detail.length > LONG || entry.detail.includes('\n')) && <Disclosure summary="Details"><pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{entry.detail}</pre></Disclosure>}
+    <>
+      {groups.map(({ revision, entries }) => (
+        <Panel key={revision ?? 'before'} {...(revision === null ? {} : { title: `Revision ${revision}` })}>
+          {entries.map((entry, at) => (
+            <div key={`${entry.at}-${at}`} data-entry={entry.kind}>
+              <StatusRow tone={entry.tone} title={entry.detail.split('\n', 1)[0]} badge={<StatusBadge tone={entry.tone} icon={false}>{entry.kind}</StatusBadge>} cue={when(entry.at)} />
+              {(entry.detail.length > LONG || entry.detail.includes('\n')) && <Under><Disclosure summary="Details"><pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{entry.detail}</pre></Disclosure></Under>}
             </div>
-          </li>
-        ))}
-      </ol>
+          ))}
+        </Panel>
+      ))}
       {load.error !== null && <p className="text-destructive">{load.error}</p>}
-      {more && <Button size="sm" variant="ghost" className="cursor-pointer self-start" disabled={load.busy} onClick={loadOlder}>Load older</Button>}
-    </div>
+      {more && <Button size="sm" variant="ghost" className="cursor-pointer self-start max-md:min-h-11" disabled={load.busy} onClick={loadOlder}>Load older</Button>}
+    </>
   );
 }

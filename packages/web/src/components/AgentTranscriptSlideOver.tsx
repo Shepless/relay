@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { Button } from '../ui/button';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
 import { StatusBadge } from '../ui/status-badge';
 import { StatusDot } from '../ui/status-dot';
 import { ChatFeed } from './ChatFeed';
 import { feedReads, useChatItems, type RunningAgent } from './lead-chat-state';
+import { BrandIcon } from './relay/BrandIcon';
+import { brandOfProvider } from './relay/brands';
+import { Sheet } from './relay/Templates';
 import { duration } from './SliceStepTrack';
 
 /**
@@ -47,36 +49,32 @@ interface AgentTranscriptSlideOverProps {
 }
 
 /**
- * One agent session's transcript, read-only, in a slide-over: its title, agent, how it stands and how long it has
+ * One agent session's transcript, read-only, in an inspector sheet: its title, agent, how it stands and how long it has
  * worked, then its feed streaming live. There is no composer: the owner watches, Lead talks to it.
  */
 export function AgentTranscriptSlideOver({ projectId, agent, onClose }: AgentTranscriptSlideOverProps) {
-  return (
-    <Sheet open={agent !== null} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent side="right" className="gap-0 md:w-full md:max-w-xl">
-        {agent !== null && <TranscriptBody key={agent.sessionId} projectId={projectId} agent={agent} />}
-      </SheetContent>
-    </Sheet>
-  );
+  return agent === null ? null : <TranscriptBody key={agent.sessionId} projectId={projectId} agent={agent} onClose={onClose} />;
 }
 
-function TranscriptBody({ projectId, agent }: { readonly projectId: string; readonly agent: RunningAgent }) {
+function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: string; readonly agent: RunningAgent; readonly onClose: () => void }) {
   const socket = useTransport();
   const stream = useChatItems(socket, projectId, agent.sessionId);
   const reads = useMemo(() => feedReads(socket, projectId, agent.sessionId), [socket, projectId, agent.sessionId]);
   const running = agent.state === 'running';
   const now = useNow(running);
   return (
-    <>
-      <SheetHeader className="border-b pr-12">
-        <SheetTitle className="truncate">{agent.title}</SheetTitle>
-        <SheetDescription className="flex min-w-0 items-center gap-2">
-          {agent.title !== agent.agent && <span className="truncate">{agent.agent}</span>}
+    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" title={agent.title}
+      badges={(
+        <>
+          <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <BrandIcon name={brandOfProvider(agent.agent)} size={14} />
+            <span className="truncate">{agent.agent}</span>
+          </span>
           <AgentStateCue state={agent.state} />
-          <span className="shrink-0 tabular-nums">{elapsedOf(agent, now)}</span>
-        </SheetDescription>
-      </SheetHeader>
-      <div className="flex min-h-0 flex-1 flex-col">
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{elapsedOf(agent, now)}</span>
+        </>
+      )}>
+      <div className="flex h-full min-h-0 flex-col">
         {stream.items.length > 0 ? (
           <ChatFeed items={stream.items} turns={stream.turns} running={running} openNeeds={NO_OPEN_NEEDS} author={agent.agent} readOnly actions={reads} history={stream} />
         ) : (
@@ -93,6 +91,6 @@ function TranscriptBody({ projectId, agent }: { readonly projectId: string; read
           </div>
         )}
       </div>
-    </>
+    </Sheet>
   );
 }

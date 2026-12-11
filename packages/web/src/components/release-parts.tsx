@@ -73,7 +73,7 @@ export function StepBar({ steps }: { readonly steps: Release['steps'] }) {
   );
 }
 
-export interface NoteFormProps {
+interface NoteFormProps {
   /** What the button that sends it reads. */
   readonly confirm: string;
   /** What the note is asked for: the note field's name. */
