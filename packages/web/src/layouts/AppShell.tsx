@@ -59,6 +59,13 @@ const keyboardCoversScreen = () => window.visualViewport != null && window.inner
 /** Whether a phone's software keyboard covers the screen, from the visual viewport shrinking; false where there is none (desktop, tests). */
 const useKeyboardOpen = (): boolean => useSyncExternalStore(subscribeToViewport, keyboardCoversScreen, () => false);
 
+/** Whether the phone's More sheet is open. Its unmounting (leaving the project, widening past `md`) never reports a close, so losing `available` closes it; else it would reopen on return. */
+function useMoreOpen(available: boolean): readonly [boolean, (open: boolean) => void] {
+  const [open, setOpen] = useState(false);
+  if (open && !available) setOpen(false);
+  return [open, setOpen];
+}
+
 /** The project the place is in, or the one Settings was opened from. */
 const projectIdOf = (location: AppLocation): string | null => (location.kind === 'project' ? location.projectId : location.kind === 'settings' ? location.fromProjectId : null);
 
@@ -74,10 +81,10 @@ const brandWidthOf = (phone: boolean, location: AppLocation): NonNullable<Compon
 export function AppShell({ location, contextSwitcher, projectTitle = null, unreadScreens = NONE, version, updateTo, settingsCloseHref, children }: AppShellProps) {
   const phone = useMediaQuery(BELOW_MD);
   const keyboardOpen = useKeyboardOpen();
-  const [moreOpen, setMoreOpen] = useState(false);
   const inSettings = location.kind === 'settings';
   const project = location.kind === 'project' ? location : null;
   const fromProjectId = projectIdOf(location);
+  const [moreOpen, setMoreOpen] = useMoreOpen(phone && project !== null);
   const versionLine = version === null ? null : <VersionLine version={version} updateTo={updateTo} projectId={fromProjectId} onNavigate={() => setMoreOpen(false)} />;
   return (
     <HeaderSlotProvider>
@@ -201,7 +208,7 @@ interface VersionLineProps {
 function VersionLine({ version, updateTo, projectId, onNavigate }: VersionLineProps) {
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span className="font-mono">{shownVersion(version)}</span>
+      <span className="tabular-nums">{shownVersion(version)}</span>
       {updateTo !== null && (
         <a href={settingsHref('server', projectId)} onClick={onNavigate} className="font-medium text-primary underline-offset-4 hover:underline">
           Update to {shownVersion(updateTo)}

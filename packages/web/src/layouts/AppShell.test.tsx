@@ -2,11 +2,12 @@
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { PageHeader } from '../components/relay/Shell';
 import { Button } from '../ui/button';
 import { AppShell } from './AppShell';
 import { HeaderSlot } from './header-slot';
 import { parseHash, type ProjectScreen } from './nav';
-import { SettingsShell } from './SettingsShell';
+import { SettingsShell, useSettingsHeaderTitle } from './SettingsShell';
 import { SlideOverProvider, useSlideOver } from './slide-over';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,18 +32,25 @@ const stubKeyboard = (covered: number) =>
   Object.defineProperty(window, 'visualViewport', { configurable: true, value: { height: window.innerHeight - covered, addEventListener: () => undefined, removeEventListener: () => undefined } });
 
 /** The shell at `hash`, running v3.20.0, with a page that opens the slide-over. */
-function renderShell(hash: string, { unread = new Set(), updateTo = '3.21.0', children = <OpensSlideOver />, closeHref = '#/home' }: ShellOptions = {}) {
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() =>
-    root.render(
-      <SlideOverProvider>
-        <AppShell location={parseHash(hash)} contextSwitcher={<div>Context switcher</div>} projectTitle="Relay" unreadScreens={unread} version="3.20.0" updateTo={updateTo} settingsCloseHref={closeHref}>
-          {children}
-        </AppShell>
-      </SlideOverProvider>,
-    ),
+function shellAt(hash: string, { unread = new Set(), updateTo = '3.21.0', children = <OpensSlideOver />, closeHref = '#/home' }: ShellOptions = {}) {
+  return (
+    <SlideOverProvider>
+      <AppShell location={parseHash(hash)} contextSwitcher={<div>Context switcher</div>} projectTitle="Relay" unreadScreens={unread} version="3.20.0" updateTo={updateTo} settingsCloseHref={closeHref}>
+        {children}
+      </AppShell>
+    </SlideOverProvider>
   );
+}
+
+function renderShell(hash: string, options?: ShellOptions) {
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => root.render(shellAt(hash, options)));
   return root;
+}
+
+/** A migrated Settings screen: its own page header, titled by the shell's section picker. */
+function OwnsHeader() {
+  return <PageHeader title={useSettingsHeaderTitle('Workflows')} meta="3 workflows" />;
 }
 
 function find(selector: string, within: ParentNode = document): HTMLElement {
@@ -217,6 +225,40 @@ test('on a phone Settings\' sections are a picker in the page header, not a rail
   expect(rows.find((button) => button.getAttribute('aria-current') === 'true')?.textContent).toBe('Workflows');
   click(rows[4] ?? sheet);
   expect(window.location.hash).toBe('#/settings/server?from=p1');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  act(() => root.unmount());
+});
+
+test('a Settings screen with its own page header takes the section picker as its title, so the top bar holds one header', () => {
+  const page = (
+    <SettingsShell section="workflows" fromProjectId="p1" updateAvailable={false}>
+      <OwnsHeader />
+    </SettingsShell>
+  );
+  const desktop = renderShell('#/settings/workflows?from=p1', { children: page });
+  expect(find('header h1').textContent).toBe('Workflows');
+  expect(document.querySelector('header button[aria-haspopup="dialog"]')).toBeNull();
+  act(() => desktop.unmount());
+  document.body.innerHTML = '';
+
+  stubPhone();
+  const root = renderShell('#/settings/workflows?from=p1', { children: page });
+  const header = find('header');
+  expect(header.querySelectorAll('button[aria-haspopup="dialog"]')).toHaveLength(1);
+  expect(header.querySelectorAll('span.flex-1')).toHaveLength(1);
+  expect(header.textContent).toContain('3 workflows');
+  click(find('button[aria-haspopup="dialog"]', header));
+  expect(find('[role="dialog"]').textContent).toContain('Server & Updates');
+  act(() => root.unmount());
+});
+
+test('More does not reopen on returning to a project it was left open in', () => {
+  stubPhone();
+  const root = renderShell('#/p/p1/work');
+  click(buttons(find('nav[aria-label="Primary navigation"]'))[3] ?? document.body);
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  act(() => root.render(shellAt('#/home')));
+  act(() => root.render(shellAt('#/p/p1/work')));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => root.unmount());
 });

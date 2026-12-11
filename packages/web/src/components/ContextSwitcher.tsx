@@ -61,7 +61,7 @@ function DesktopSwitcher({ chosen, shown, note, query, setQuery, go }: Choices) 
   };
   return (
     <>
-      <a href={homeHref()} aria-label="Relay home" className="grid size-8 shrink-0 place-items-center rounded-full outline-none hover:bg-secondary focus-visible:outline-2 focus-visible:outline-primary">
+      <a href={homeHref()} aria-label="Relay home" className="grid size-8 shrink-0 place-items-center rounded-md outline-none hover:bg-secondary focus-visible:outline-2 focus-visible:outline-primary">
         <RelayLogo className="size-6" />
       </a>
       <Popover
