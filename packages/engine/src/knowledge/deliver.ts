@@ -18,10 +18,10 @@ interface PromptSources {
   readonly now?: () => number;
 }
 
-/** One agent's prompt to make: whose session it starts, its role, that role's instructions, its lanes and task. */
+/** One agent's prompt to make: whose session it starts, its role (none for a lean workflow step), its instructions, lanes and task. */
 export interface AgentPrompt {
   readonly sessionId: string;
-  readonly role: string;
+  readonly role?: string;
   readonly instructions: string;
   readonly lanes: readonly string[];
   readonly task: string;

@@ -50,3 +50,19 @@ test('an agent\'s prompt carries both sets of rules and the packs for its role a
     { pack: 'house', hash: sha('House notes.') },
   ]);
 });
+
+test('a lean step with no role still gets everyone, path and worker-role packs, recorded against its session, but not Lead-only packs', async () => {
+  const dir = knowledgeDir({
+    house: { head: ['title: House', 'everyone: true'], body: 'House notes.' },
+    workers: { head: ['title: Workers', 'roles: [coder]'], body: 'Worker notes.' },
+    lead: { head: ['title: Lead', 'roles: [lead]'], body: 'Lead notes.' },
+  });
+  const conn = dispatchProject();
+  const assemble = promptAssembler(conn, { knowledgeDir: dir, globalRules: async () => '', projectRules: async () => '', now: () => 7 });
+  const text = await assemble({ sessionId: 'lead', instructions: 'Do it.', lanes: [], task: 'Build it.' });
+  expect(text).toContain('House notes.');
+  expect(text).toContain('Worker notes.');
+  expect(text).not.toContain('Lead notes.');
+  expect(conn.prepare('SELECT pack_name AS pack FROM knowledge_deliveries WHERE session_id = ? ORDER BY pack').all('lead'))
+    .toEqual([{ pack: 'house' }, { pack: 'workers' }]);
+});

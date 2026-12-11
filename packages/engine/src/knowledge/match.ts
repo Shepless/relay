@@ -50,20 +50,31 @@ function globsOverlap(a: string, b: string): boolean {
   return headA.startsWith(headB) || headB.startsWith(headA);
 }
 
-/** What an agent is doing: the lanes (globs) its slice may change and the role it plays. */
+/** What an agent is doing: the lanes (globs) its slice may change and, for agents that still have one, the role it plays. */
 export interface MatchInput {
   readonly lanes: readonly string[];
-  readonly role: string;
+  readonly role?: string | undefined;
 }
+
+const LEAD_ROLE = 'lead';
+
+/**
+ * Interim bridge until Knowledge Packs are redesigned: a step without a role still gets the packs written for workers
+ * (role-only, no paths, at least one non-Lead role). Packs with paths stay path-matched; Lead-only packs stay Lead's.
+ */
+const isWorkerRolePack = (pack: KnowledgePack): boolean =>
+  pack.paths.length === 0 && pack.roles.some((r) => r.trim().toLowerCase() !== LEAD_ROLE);
 
 /**
  * The packs for `input`, alphabetical by name and each at most once: every-agent packs, the role's packs (role compared
- * ignoring case) and packs whose paths meet a lane.
+ * ignoring case; without a role, the worker packs) and packs whose paths meet a lane.
  */
 export function matchPacks(packs: readonly KnowledgePack[], input: MatchInput): KnowledgePack[] {
-  const role = input.role.trim().toLowerCase();
+  const role = input.role?.trim().toLowerCase();
+  const forRole = (pack: KnowledgePack): boolean =>
+    role === undefined ? isWorkerRolePack(pack) : pack.roles.some((r) => r.toLowerCase() === role);
   return packs
-    .filter((pack) => pack.everyone || pack.roles.some((r) => r.toLowerCase() === role)
+    .filter((pack) => pack.everyone || forRole(pack)
       || pack.paths.some((path) => input.lanes.some((lane) => globsOverlap(path, lane))))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }

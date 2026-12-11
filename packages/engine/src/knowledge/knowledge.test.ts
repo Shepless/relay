@@ -8,6 +8,7 @@ import { afterEach, expect, test } from 'vitest';
 import { commit, tempRepo } from '../git/fixture';
 import { testProject, workflow } from '../pipeline/fixture';
 import { assemblePrompt, checkPacks, KnowledgeProposals, loadPacks, matchPacks, planRefresh } from '../index';
+import type { KnowledgePack } from './packs';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
@@ -134,6 +135,23 @@ test('CRLF and quoted frontmatter is read, and plain or recursive pack paths mee
   expect(names(['relay-v3/packages/engine/src'])).toEqual(['file', 'sql', 'ts']);
   expect(names(['relay-v3/packages/web/src/**'])).toEqual(['sql', 'web']);
   expect(names(['relay-v3/packages/storage'])).toEqual(['sql']);
+});
+
+test('without a role, packs for everyone, matching paths and non-Lead roles are given and Lead-only or unmatched path packs are not; role "lead" is unchanged', () => {
+  const pack = (name: string, meta: { paths?: string[]; roles?: string[]; everyone?: boolean }): KnowledgePack =>
+    ({ name, title: name, text: name, verified: null, paths: [], roles: [], everyone: false, ...meta });
+  const packs = [
+    pack('house', { everyone: true }),
+    pack('engine', { paths: ['relay-v3/packages/engine/**'] }),
+    pack('workers', { roles: ['coder'] }),
+    pack('mixed', { roles: ['lead', 'coder'] }),
+    pack('lead-only', { roles: ['lead'] }),
+    pack('web-coder', { roles: ['coder'], paths: ['relay-v3/packages/web/**'] }),
+  ];
+  const lanes = ['relay-v3/packages/engine/src/main.ts'];
+  const names = (role?: string) => matchPacks(packs, { lanes, role }).map((p) => p.name);
+  expect(names()).toEqual(['engine', 'house', 'mixed', 'workers']);
+  expect(names('lead')).toEqual(['engine', 'house', 'lead-only', 'mixed']);
 });
 
 test('v2 knowledge areas migrated by migrateV2ToV3 load as valid v3 packs, scoped and with the contents list gone', async () => {
