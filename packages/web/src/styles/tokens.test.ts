@@ -41,6 +41,10 @@ test('text and the accent read at WCAG AA (>= 4.5:1) on all four surfaces of eve
   const primary = token(rootBlock, 'primary')!;
   expect(primary).toBe('#9b85d0');
   expect(rootBlock).toMatch(/--primary-foreground:\s*var\(--background\)/);
+  // The solid destructive button fill carries page-ground text; without the token Tailwind drops the utility and the label inherits --foreground (~2.6:1).
+  const destructive = token(rootBlock, 'destructive')!;
+  expect(rootBlock).toMatch(/--destructive-foreground:\s*var\(--background\)/);
+  expect(css).toMatch(/--color-destructive-foreground:\s*var\(--destructive-foreground\)/);
   for (const tint of TINTS) {
     const block = tintBlock(tint);
     for (const surface of SURFACES) {
@@ -50,6 +54,7 @@ test('text and the accent read at WCAG AA (>= 4.5:1) on all four surfaces of eve
       expect(contrast(primary, token(block, surface)!), `${tint} --primary on --${surface}`).toBeGreaterThanOrEqual(4.5);
     }
     expect(contrast(token(block, 'background')!, primary), `${tint} text on --primary`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(token(block, 'background')!, destructive), `${tint} text on --destructive`).toBeGreaterThanOrEqual(4.5);
   }
 });
 

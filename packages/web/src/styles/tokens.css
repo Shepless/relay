@@ -23,6 +23,8 @@
   --primary-foreground: var(--background);
   /* The 5 signals: red broke, amber waits on you, green done, teal shipped, blue in motion. */
   --destructive: #d97b79;
+  /* Text on a solid destructive fill (ui/button.tsx's destructive variant) is the page ground, like --primary-foreground. */
+  --destructive-foreground: var(--background);
   --warning: #d2b371;
   --success: #89b691;
   --released: #6cc0c5;
@@ -307,6 +309,7 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-warning: var(--warning);
   --color-success: var(--success);
   --color-released: var(--released);
