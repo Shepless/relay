@@ -72,10 +72,18 @@ test('a model step\'s brief and output round-trip, and a save without them clear
   const briefed = { ...research, steps: research.steps.map((step) => ({ ...step, brief: 'Cite every source.', output: 'slices' as const })) };
   store.workflows.save(briefed);
   expect(steps('research')).toEqual(briefed.steps);
-  store.workflows.save({ ...research, steps: research.steps.map(({ step_name, step_type, role, adapter, enabled, models, max_retries, timeout_ms, idle_timeout_ms }) =>
-    ({ step_name, step_type, role, adapter, enabled, models, max_retries, timeout_ms, idle_timeout_ms })) });
+  store.workflows.save({ ...research, steps: research.steps.map(({ step_name, step_type, adapter, enabled, models, max_retries, timeout_ms, idle_timeout_ms }) =>
+    ({ step_name, step_type, adapter, enabled, models, max_retries, timeout_ms, idle_timeout_ms })) });
   expect(steps('research')?.[0]).not.toHaveProperty('brief');
   expect(steps('research')?.[0]).not.toHaveProperty('output');
+});
+
+test('a step saved with a historical role is stored but never listed with one', () => {
+  const { db, store } = seededHost();
+  const research = DEFAULT_WORKFLOW_TEMPLATES.research;
+  store.workflows.save({ ...research, steps: research.steps.map((step) => ({ ...step, role: 'researcher' })) });
+  expect(store.workflows.list().find((scoped) => scoped.workflow.slug === 'research')?.workflow.steps).toEqual(research.steps);
+  expect(db.prepare(`SELECT s.role FROM workflow_steps AS s JOIN workflows AS w ON w.id = s.workflow_id WHERE w.slug = 'research'`).all()).toEqual([{ role: 'researcher' }]);
 });
 
 test('removing a project takes its overrides, their steps and their models with it', () => {

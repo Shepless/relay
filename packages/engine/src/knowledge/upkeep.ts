@@ -1,4 +1,4 @@
-// Knowledge upkeep, only ever when asked: by the owner (`knowledge.upkeep`) or by a workflow's `knowledge` step.
+// Knowledge upkeep, only ever when asked: by the owner (`knowledge.upkeep`), on the Research workflow's models.
 // There is no scheduler and no setting that runs it in the background. `check` is git alone (no model call);
 // `refresh` says which packs to rewrite and on which ordered models, for the caller to dispatch like any step.
 import type { RpcInput, StepSlotConfig, Workflow } from '@relay-v3/contract';
@@ -61,14 +61,14 @@ const stepModels = (workflows: readonly Workflow[], slug: string, step: string):
   workflows.find((workflow) => workflow.slug === slug)?.steps.find((candidate) => candidate.step_name === step)?.models ?? [];
 
 /**
- * Plans a refresh: the slot asked for, else the project's effective `feature` workflow's `knowledge` step models
- * (whether or not that step is enabled), else `research.investigate`'s. No models at all throws, so the owner is
- * told rather than a refresh silently doing nothing.
+ * Plans a refresh: the slot asked for, else the project's effective `research` workflow's `investigate` models, else
+ * those of a `knowledge` step an owner kept on the `feature` workflow (built-in workflows no longer ship one). No
+ * models at all throws, so the owner is told rather than a refresh silently doing nothing.
  */
 export function planRefresh(input: RefreshInput, packs: readonly KnowledgePack[], workflows: readonly Workflow[]): RefreshPlan {
   const targets = chosen(packs, input.pack).map((target) => target.name);
-  const knowledge = stepModels(workflows, 'feature', 'knowledge');
-  const models = input.slot ? [input.slot] : knowledge.length > 0 ? knowledge : stepModels(workflows, 'research', 'investigate');
-  if (models.length === 0) throw new Error('No model is set for knowledge refresh: set one on the Feature workflow\'s knowledge step');
+  const investigate = stepModels(workflows, 'research', 'investigate');
+  const models = input.slot ? [input.slot] : investigate.length > 0 ? investigate : stepModels(workflows, 'feature', 'knowledge');
+  if (models.length === 0) throw new Error('No model is set for knowledge refresh: set one on the Research workflow\'s investigate step');
   return { packs: targets, models };
 }

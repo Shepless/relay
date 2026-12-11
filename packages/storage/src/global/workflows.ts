@@ -34,7 +34,6 @@ interface StepRow {
   workflow_id: string;
   step_name: string;
   step_type: WorkflowStep['step_type'];
-  role: string | null;
   adapter: string | null;
   enabled: number;
   max_retries: number;
@@ -61,7 +60,7 @@ const IN_SCOPE = 'w.project_id IS NULL OR w.project_id = ?';
 
 const SELECT_WORKFLOWS = `SELECT w.id, w.project_id, w.slug, w.title, w.kind, w.uses_worktree, w.on_failure, w.built_in
   FROM workflows AS w WHERE ${IN_SCOPE} ORDER BY w.slug, w.project_id`;
-const SELECT_STEPS = `SELECT s.id, s.workflow_id, s.step_name, s.step_type, s.role, s.adapter, s.enabled, s.max_retries, s.timeout_ms,
+const SELECT_STEPS = `SELECT s.id, s.workflow_id, s.step_name, s.step_type, s.adapter, s.enabled, s.max_retries, s.timeout_ms,
     s.idle_timeout_ms, s.token_or_cost_cap, s.brief, s.output
   FROM workflows AS w JOIN workflow_steps AS s ON s.workflow_id = w.id WHERE ${IN_SCOPE} ORDER BY s.workflow_id, s.position`;
 const SELECT_SLOTS = `SELECT m.step_id, m.runner, m.model, m.effort, m.speed
@@ -215,7 +214,7 @@ export class Workflows {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`);
     steps.forEach((step, position) => {
       const { id } = insert.get(
-        workflowId, position, step.step_name, step.step_type, step.role, step.adapter, flag(step.enabled),
+        workflowId, position, step.step_name, step.step_type, step.role ?? null, step.adapter, flag(step.enabled),
         step.max_retries, step.timeout_ms, step.idle_timeout_ms, step.token_or_cost_cap ?? null, step.brief ?? null, step.output ?? null,
       ) as { id: number };
       this.insertSlots(id, step.models);
@@ -240,7 +239,6 @@ function workflowOf(row: WorkflowRow, steps: readonly StepRow[], slots: Readonly
     steps: steps.map((step) => ({
       step_name: step.step_name,
       step_type: step.step_type,
-      role: step.role,
       adapter: step.adapter,
       enabled: step.enabled === 1,
       models: (slots.get(step.id) ?? []).map((slot) => slotOf(slot.runner, slot.model, slot.effort, slot.speed)),

@@ -11,8 +11,8 @@ export type V2Settings = Readonly<Record<string, unknown>>;
 
 /** Each built-in workflow's model steps and the v2 tiers their slots come from, in fallback order. */
 const STEP_TIERS: Readonly<Record<BuiltInSlug, Readonly<Record<string, readonly Tier[]>>>> = {
-  feature: { build: ['standard'], review: ['standard'], repair: ['standard', 'deep'], knowledge: ['fast', 'standard'] },
-  bugfix: { build: ['standard'], review: ['standard'], repair: ['deep', 'standard'], knowledge: ['fast', 'standard'] },
+  feature: { build: ['standard'], review: ['standard'], repair: ['standard', 'deep'] },
+  bugfix: { build: ['standard'], review: ['standard'], repair: ['deep', 'standard'] },
   docs: { build: ['fast', 'standard'], repair: ['standard'] },
   revert: { build: ['fast', 'standard'], repair: ['standard'] },
   research: { investigate: ['standard', 'fast'] },

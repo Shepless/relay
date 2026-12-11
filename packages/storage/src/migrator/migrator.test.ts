@@ -66,7 +66,7 @@ describe('v2 → v3 migrator core', () => {
     expect(modelsOf('bugfix', 'repair')).toBe('agy/gemini-4-neon:high, claude/fable:high, claude/opus:medium, agy/gemini-4-neon:medium');
     expect(modelsOf('release', 'release_notes')).toBe('claude/haiku, agy/gemini-4-hydrogen, claude/opus:medium, agy/gemini-4-neon:medium');
     expect(modelsOf('feature', 'merge')).toBeNull();
-    expect(slots.find((row) => row.slug === 'feature' && row.step === 'knowledge')).toMatchObject({ enabled: 0 });
+    expect(slots.some((row) => row.step === 'knowledge')).toBe(false);
     expect(new Set(slots.map((row) => row.slug)).size).toBe(8);
     expect(report.anomalies).toEqual(expect.arrayContaining([expect.stringContaining('"Cursor/composer" skipped'), expect.stringContaining('"Codex/" skipped')]));
 

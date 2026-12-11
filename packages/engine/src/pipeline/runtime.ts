@@ -335,7 +335,7 @@ export class RuntimeStore {
     const { n: attempt } = this.conn.prepare(NEXT_ATTEMPT).get(runId, step.step_name) as { n: number };
     const deadlines: DispatchDeadlines = { timeoutMs: step.timeout_ms, idleTimeoutMs: step.idle_timeout_ms };
     this.conn.prepare(INSERT_DISPATCH).run(
-      id, step.step_name, step.step_type, step.role, attempt, JSON.stringify(deadlines), at, at, runId,
+      id, step.step_name, step.step_type, step.role ?? null, attempt, JSON.stringify(deadlines), at, at, runId,
     );
     this.conn.changed('step_dispatches', id);
     return { id, attempt };

@@ -58,7 +58,7 @@ test('packs are matched only by their frontmatter (everyone, roles, paths agains
   expect(head(second.text)).toBe(head(first.text));
 });
 
-test('check finds stale packs from git alone, and refresh runs only when asked, on the knowledge step models', async () => {
+test('check finds stale packs from git alone, and refresh runs only when asked, on the research investigate models', async () => {
   const repo = repoWithPacks({
     engine: { head: ['title: Engine', 'paths: [src/engine/**]', 'verified: PLACEHOLDER'], body: 'E' },
     storage: { head: ['title: Storage', 'paths: [src/storage/**]', 'verified: PLACEHOLDER'], body: 'S' },
@@ -83,13 +83,16 @@ test('check finds stale packs from git alone, and refresh runs only when asked, 
   ]);
   await expect(checkPacks(repo, packs, 'nope')).rejects.toThrow('No knowledge pack named "nope"');
 
-  const knowledgeModel = { runner: 'codex', model: 'gpt' } as const;
-  const workflows = [workflow('feature', {}, { knowledge: { models: [knowledgeModel] } }), workflow('research')];
-  expect(planRefresh({ op: 'refresh', pack: 'engine' }, packs, workflows)).toEqual({ packs: ['engine'], models: [knowledgeModel] });
-  const unset = [workflow('feature', {}, { knowledge: { models: [] } }), workflow('research')];
-  expect(planRefresh({ op: 'refresh' }, packs, unset).models).toEqual([{ runner: 'claude', model: 'opus' }]);
+  const investigateModel = { runner: 'codex', model: 'gpt' } as const;
+  const workflows = [workflow('feature'), workflow('research', {}, { investigate: { models: [investigateModel] } })];
+  expect(planRefresh({ op: 'refresh', pack: 'engine' }, packs, workflows)).toEqual({ packs: ['engine'], models: [investigateModel] });
   const asked = { runner: 'agy', model: 'gemini' } as const;
   expect(planRefresh({ op: 'refresh', slot: asked }, packs, workflows).models).toEqual([asked]);
+  // a `knowledge` step an owner kept on their feature workflow is the fallback when research has no models
+  const kept = { runner: 'claude', model: 'haiku' } as const;
+  const feature = workflow('feature');
+  const custom = { ...feature, steps: [...feature.steps, { ...feature.steps[0]!, step_name: 'knowledge', models: [kept] }] };
+  expect(planRefresh({ op: 'refresh' }, packs, [custom, workflow('research', {}, { investigate: { models: [] } })]).models).toEqual([kept]);
   expect(() => planRefresh({ op: 'refresh' }, packs, [])).toThrow('No model is set for knowledge refresh');
 });
 

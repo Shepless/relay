@@ -381,7 +381,9 @@ const askFor = (
   conn: SqlConnection, name: string, builds: boolean, buildFiles: readonly string[] = [], reviewed?: Parameters<typeof stepTask>[4],
   playbook: Pick<WorkflowStep, 'brief' | 'output'> = {},
 ): string => {
-  const step = { ...workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep, ...playbook };
+  // The built-in steps ship a craft brief; only a brief the caller passes belongs in the task under test.
+  const step: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep, ...playbook };
+  if (playbook.brief === undefined) delete step.brief;
   return stepTask({ conn, blobs: new BlobStore(join(tmpdir(), 'relay-no-blobs')) }, {
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,

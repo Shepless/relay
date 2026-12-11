@@ -378,8 +378,8 @@ test('repair_then_replan: repairs running out replan once on the architecture de
 
   const runs = engine.conn.prepare("SELECT id, state FROM runs WHERE slice_id = 's-replan' ORDER BY created_at, rowid").all() as { id: string; state: string }[];
   expect(runs.map((run) => run.state)).toEqual(['replanned', 'completed']);
-  const replan = engine.conn.prepare("SELECT run_id AS runId, outcome, head_commit AS head, role FROM step_dispatches WHERE step_name = 'replan'").all();
-  expect(replan).toEqual([{ runId: runs[0]!.id, outcome: 'succeeded', head: null, role: 'architect' }]);
+  const replan = engine.conn.prepare("SELECT run_id AS runId, outcome, head_commit AS head FROM step_dispatches WHERE step_name = 'replan'").all();
+  expect(replan).toEqual([{ runId: runs[0]!.id, outcome: 'succeeded', head: null }]);
   const fresh = engine.conn.prepare('SELECT step_name AS step, outcome FROM step_dispatches WHERE run_id = ? ORDER BY rowid').all(runs[1]!.id);
   expect(fresh).toEqual([{ step: 'build', outcome: 'succeeded' }, { step: 'test', outcome: 'succeeded' }, { step: 'review', outcome: 'succeeded' }, { step: 'merge', outcome: 'succeeded' }]);
   expect(prompts.filter((prompt) => prompt.includes('Revised approach: write FIXED'))).toHaveLength(1);

@@ -140,7 +140,7 @@ const workflowStep = obj({
   models: list(stepModel, 'Ordered fallbacks for an agent, review or repair step; [] for an adapter step.'),
   max_retries: int('Retries after a failure.', 0), timeout_ms: int('The step\'s time limit in milliseconds.', 1),
 }, {
-  role: str('The agent a model step runs as (omit when none).'), adapter: str('What an adapter step runs (omit when none).'),
+  adapter: str('What an adapter step runs (omit when none).'),
   idle_timeout_ms: int('How long in milliseconds the step may go quiet (omit when none).', 1), token_or_cost_cap: num('The step\'s spending cap, above 0.'),
   brief: text(`A model step's playbook: instructions its task carries, at most ${STEP_BRIEF_MAX_CHARS} characters (omit when none).`),
   output: choice(STEP_OUTPUT_KINDS, 'What a model step leaves behind (omit for what its type implies): "verdict" on a review step only.'),

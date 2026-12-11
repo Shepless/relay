@@ -98,9 +98,9 @@ test('every tool names its fields, and a tool whose fields are all optional take
   expect(issues('slice', { action: 'save', title: 'Board', plan: '# Board', deps: 's-1' })).toEqual(['deps: expected array, got string']);
 });
 
-test('workflow save holds a workflow\'s nested steps to their roles, models (effort, speed) and limits', () => {
+test('workflow save holds a workflow\'s nested steps to their models (effort, speed) and limits', () => {
   const step = {
-    step_name: 'build', step_type: 'agent', enabled: true, role: 'Coder', max_retries: 1, timeout_ms: 600000, token_or_cost_cap: 2.5,
+    step_name: 'build', step_type: 'agent', enabled: true, max_retries: 1, timeout_ms: 600000, token_or_cost_cap: 2.5,
     models: [{ runner: 'claude', model: 'opus', effort: 'high', speed: 'fast' }, { runner: 'codex', model: 'gpt' }],
   };
   const workflow = { slug: 'quick', title: 'Quick', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only', steps: [step] };
@@ -114,6 +114,7 @@ test('workflow save holds a workflow\'s nested steps to their roles, models (eff
   expect(save({ ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort: 'ultra' }] }] })).toEqual(['workflow.steps[0].models[0].effort: expected one of default, low, medium, high, xhigh, max, got "ultra"']);
   expect(save({ ...workflow, steps: [{ ...step, timeout_ms: '10m' }] })).toEqual(['workflow.steps[0].timeout_ms: expected integer, got string']);
   expect(save({ ...workflow, steps: [{ ...step, step_type: undefined }] })).toEqual(['workflow.steps[0].step_type: missing']);
+  expect(save({ ...workflow, steps: [{ ...step, role: 'Coder' }] })).toEqual(['workflow.steps[0].role: unknown field']);
 });
 
 test('workflow save_trigger takes an event kind or a cron, a name and a cooldown held to their least lengths; trigger_runs holds its limit to 1 to 20; every trigger action needs its id', () => {

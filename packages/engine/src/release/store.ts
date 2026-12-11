@@ -161,7 +161,7 @@ export class ReleaseStore {
   openDispatch(releaseId: string, runId: string, step: WorkflowStep, attempt: number, at: number): string {
     const id = randomUUID();
     const deadlines = JSON.stringify({ timeoutMs: step.timeout_ms, idleTimeoutMs: step.idle_timeout_ms });
-    this.conn.prepare(INSERT_DISPATCH).run(id, step.step_name, step.step_type, step.role, attempt, deadlines, at, at, runId);
+    this.conn.prepare(INSERT_DISPATCH).run(id, step.step_name, step.step_type, step.role ?? null, attempt, deadlines, at, at, runId);
     this.conn.changed('step_dispatches', id);
     this.conn.changed('releases', releaseId);
     return id;

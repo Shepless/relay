@@ -169,7 +169,7 @@ test('adds from the palette, edits a model slot, saves to the server, stays save
 test('a Release palette holds no Merge, and a custom workflow is deleted and created', async () => {
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
   // A Release workflow's palette holds the Release gate in place of the Human gate, and never a Merge.
-  switchTo('Feature', 'Release5');
+  switchTo('Feature', 'Release4');
   expect(all('[aria-label^="Add "]', panel()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add Agent step', 'Add Review', 'Add Repair', 'Add Test / Check', 'Add Release gate']);
   expect(all('[aria-label^="Merge"]', panel())).toEqual([]);
 
@@ -311,7 +311,7 @@ test('This Project scope subscribes to projectWorkflows, keeps drafts per scope,
   expect([unsaved('Feature'), document.body.textContent?.includes('Inherited from global. Saving creates a project override.'), (byText('Save') as HTMLButtonElement).disabled]).toEqual([null, true, true]);
   expect(all('button').filter((each) => ['Reset', 'Delete'].includes(each.textContent?.trim() ?? ''))).toEqual([]);
   openMenu(byLabel('Workflow: Feature'));
-  expect(all('[role="menuitemradio"]').map((each) => each.textContent)).toEqual(['FeatureGlobal7', 'ResearchOverride1', 'HotfixProject only1']);
+  expect(all('[role="menuitemradio"]').map((each) => each.textContent)).toEqual(['FeatureGlobal6', 'ResearchOverride1', 'HotfixProject only1']);
   click(byText('ResearchOverride1'));
 
   const banner = document.querySelector<HTMLElement>('section[aria-label="Project override"]') as HTMLElement;

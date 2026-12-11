@@ -83,7 +83,7 @@ test('stepNamed finds a workflow step, the replan, the conflict resolution and t
   expect(stepNamed(feature, 'test', null)).toBe(stepOf('test'));
   expect(stepNamed(feature, 'replan', design)).toMatchObject({ step_name: 'replan', step_type: 'agent' });
   expect(stepNamed(feature, 'replan', null)).toBeUndefined();
-  expect(stepNamed(feature, RESOLVE_CONFLICT, null)).toMatchObject({ step_name: RESOLVE_CONFLICT, step_type: 'repair', role: stepOf('repair').role });
+  expect(stepNamed(feature, RESOLVE_CONFLICT, null)).toMatchObject({ step_name: RESOLVE_CONFLICT, step_type: 'repair' });
   expect(stepNamed(feature, REBASE_REPAIR, null)).toEqual({ ...stepOf('repair'), step_name: REBASE_REPAIR });
   expect(stepNamed(feature, 'nothing', null)).toBeUndefined();
 });

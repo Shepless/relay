@@ -2,7 +2,7 @@
 // gate drive: the real `Worktrees` + `worktree-setup`, `liveAdapters`, `MergeQueue`, `WorkflowRunner`,
 // `PipelineCoordinator`, `ToolServer`, `ChatRunner`, `WakeScheduler` and the `worker_read`, `task_done` and `verdict` tools, on a real temp git repository,
 // with a fast in-memory ACP runner whose every turn is answered by the test's `onTurn`.
-import type { Workflow, WorkflowStep } from '@relay-v3/contract';
+import { isModelStepType, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -79,7 +79,7 @@ export function twoFamilyFlow(slug: 'docs' | 'feature', stepOverrides: Record<st
     ...base,
     steps: base.steps.map((step) => ({
       ...step,
-      models: step.role ? [OPUS, GEMINI] : [],
+      models: isModelStepType(step.step_type) ? [OPUS, GEMINI] : [],
       ...stepOverrides[step.step_name],
     })),
   };

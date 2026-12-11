@@ -102,7 +102,7 @@ export const stepSlotConfig: Schema<StepSlotConfig> = object({ runner, model: na
 const workflowStep: Schema<WorkflowStep> = object({
   step_name: name,
   step_type: stepType,
-  role: nullable(name),
+  role: optional(nullable(name)),
   adapter: nullable(name),
   enabled: boolean(),
   models: array(stepSlotConfig),

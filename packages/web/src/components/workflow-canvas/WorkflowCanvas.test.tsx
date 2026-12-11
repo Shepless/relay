@@ -76,17 +76,17 @@ test('each kind draws its custom nodes and edges, never connectable, with the + 
   expect(edgePath('fails')).not.toBe(edgePath('re-test'));
   expect(label('fails')).not.toBe(label('re-test'));
   expect(count('.react-flow__node-trigger')).toBe(1);
-  expect(count('.react-flow__node-agentStep')).toBe(4); // build, review, knowledge on the spine; repair below it
+  expect(count('.react-flow__node-agentStep')).toBe(3); // build and review on the spine; repair below it
   expect(count('.react-flow__node-adapterStep')).toBe(3); // test, human gate, merge
-  expect(count('.react-flow__node-subNode')).toBe(2 + 3); // build's 2 models; one pick for each other AI step
+  expect(count('.react-flow__node-subNode')).toBe(2 + 2); // build's 2 models; one pick for each other AI step
   expect(count('.react-flow__node-escalation')).toBe(1);
-  expect(count('.react-flow__edge-spine')).toBe(6);
-  expect(count('.react-flow__edge-sub')).toBe(5);
+  expect(count('.react-flow__edge-spine')).toBe(5);
+  expect(count('.react-flow__edge-sub')).toBe(4);
   expect(all('.react-flow__edge-repair').length).toBe(4);
   expect(document.body.textContent).toContain('changes needed');
   expect(count('.react-flow__handle.connectable, .react-flow__handle.connectionindicator')).toBe(0);
   expect(button('Add a step at the end')).toBeNull(); // Delivery ending in Merge has no trailing stub
-  expect(count('button[aria-label="Add a step here"]')).toBe(6);
+  expect(count('button[aria-label="Add a step here"]')).toBe(5);
   // Each circle reads as its subscription advertises it, with its model family's logo.
   const logo = (label: string) => button(label).querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo');
   expect([logo('Model 1: Opus'), logo('Model 2: Claude Opus 5.5')]).toEqual(['claude', 'claude']);
@@ -109,7 +109,7 @@ test('each kind draws its custom nodes and edges, never connectable, with the + 
 
   reset();
   renderCanvas(DEFAULT_WORKFLOW_TEMPLATES.release);
-  expect([count('.react-flow__node-agentStep'), count('.react-flow__node-adapterStep')]).toEqual([1, 4]);
+  expect([count('.react-flow__node-agentStep'), count('.react-flow__node-adapterStep')]).toEqual([1, 3]);
   expect(button('Trigger: Release prepared')).not.toBeNull();
 
   for (const template of [DEFAULT_WORKFLOW_TEMPLATES.feature, DEFAULT_WORKFLOW_TEMPLATES.research, DEFAULT_WORKFLOW_TEMPLATES.release]) {
@@ -129,7 +129,7 @@ test('steps and model circles carry a trash, the Trigger and Pick circles never;
   const trash = all('button[aria-label^="Delete "], button[aria-label^="Remove "]').map((each) => each.getAttribute('aria-label'));
   expect(trash).toEqual([
     'Delete Build', 'Remove Opus from build', 'Remove Claude Opus 5.5 from build',
-    'Delete Test', 'Delete Review', 'Delete Knowledge', 'Delete Human gate', 'Delete Merge', 'Delete Repair',
+    'Delete Test', 'Delete Review', 'Delete Human gate', 'Delete Merge', 'Delete Repair',
   ]);
   act(() => button('Remove Claude Opus 5.5 from build').click());
   expect(calls.remove).toHaveBeenCalledWith({ id: 'model:build:1', kind: 'model', step: 'build', slot: 1 });
@@ -152,9 +152,9 @@ test('steps and model circles carry a trash, the Trigger and Pick circles never;
   expect(popups()).toBe(0);
 
   reset();
-  const off = renderCanvas({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_name === 'knowledge' ? { ...step, enabled: false } : step)) });
-  act(() => button('Enable Knowledge').click());
-  expect(off.calls.toggle).toHaveBeenCalledWith('knowledge', true);
+  const off = renderCanvas({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_name === 'human_gate' ? { ...step, enabled: false } : step)) });
+  act(() => button('Enable Human gate').click());
+  expect(off.calls.toggle).toHaveBeenCalledWith('human_gate', true);
 });
 
 test('a step dropped on the canvas is inserted where it lands, and a card the workflow cannot take is refused', () => {
@@ -177,10 +177,12 @@ test('a step dropped on the canvas is inserted where it lands, and a card the wo
 
 test('step cards wear calm outline output pills and a brief cue; only a playbook\'s links hand an output on', () => {
   const [investigate] = DEFAULT_WORKFLOW_TEMPLATES.research.steps as [WorkflowStep];
-  // work (code, with a brief) → report (report)
+  // work (code, with a brief) → report (report, none: the built-in step's own brief is dropped)
+  const report: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...investigate, step_name: 'report' };
+  delete report.brief;
   renderCanvas({
     ...DEFAULT_WORKFLOW_TEMPLATES.research,
-    steps: [{ ...investigate, step_name: 'work', output: 'code', brief: 'Prototype the drawer.\nKeep it small.' }, { ...investigate, step_name: 'report' }],
+    steps: [{ ...investigate, step_name: 'work', output: 'code', brief: 'Prototype the drawer.\nKeep it small.' }, report],
   });
   const card = (title: string) => button(`Step ${title}`);
   const pills = all('[data-output]');

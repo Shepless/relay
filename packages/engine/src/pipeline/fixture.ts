@@ -1,5 +1,5 @@
 // Test-only: never imported by a program.
-import { DEFAULT_WORKFLOW_TEMPLATES, type HoldCode, type ReviewVerdict, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, isModelStepType, type HoldCode, type ReviewVerdict, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import type { DatabaseSync } from 'node:sqlite';
 import type { HoldDetail } from './fsm';
@@ -37,7 +37,7 @@ export function workflow(slug: BuiltInWorkflowSlug, patch: Partial<Workflow> = {
   const template = DEFAULT_WORKFLOW_TEMPLATES[slug];
   return {
     ...template, id: `wf-${slug}`, ...patch,
-    steps: template.steps.map((step) => ({ ...step, models: step.role ? [SLOT] : [], ...steps[step.step_name] })),
+    steps: template.steps.map((step) => ({ ...step, models: isModelStepType(step.step_type) ? [SLOT] : [], ...steps[step.step_name] })),
   };
 }
 

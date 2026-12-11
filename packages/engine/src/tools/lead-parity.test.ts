@@ -152,16 +152,16 @@ const PLAYBOOK_RUN = '00000000-0000-4000-8000-0000000000e1';
 const WORKER_RUN = '00000000-0000-4000-8000-0000000000e2';
 const TRIGGER = '00000000-0000-4000-8000-0000000000f1';
 const SLOT = { runner: 'claude', model: 'opus' } as const;
-/** The project's effective Feature workflow as the host pushes it, its knowledge step given the model a refresh runs on. */
-const FEATURE: Workflow = {
-  id: 'feature', ...DEFAULT_WORKFLOW_TEMPLATES.feature,
-  steps: DEFAULT_WORKFLOW_TEMPLATES.feature.steps.map((step) => (step.step_name === 'knowledge' ? { ...step, models: [SLOT] } : step)),
+/** The project's effective Research workflow as the host pushes it, its investigate step given the model a refresh runs on. */
+const RESEARCH: Workflow = {
+  id: 'research', ...DEFAULT_WORKFLOW_TEMPLATES.research,
+  steps: DEFAULT_WORKFLOW_TEMPLATES.research.steps.map((step) => (step.step_name === 'investigate' ? { ...step, models: [SLOT] } : step)),
 };
-/** A whole workflow as Lead writes it: a step's role, adapter and idle limit left out when none, which `workflow` `save` sends as null. */
+/** A whole workflow as Lead writes it: a step's adapter and idle limit left out when none, which `workflow` `save` sends as null. */
 const CUSTOM = {
   slug: 'custom', title: 'Custom', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only',
-  steps: DEFAULT_WORKFLOW_TEMPLATES.docs.steps.map(({ step_name, step_type, role, adapter, enabled, models, max_retries, timeout_ms }) =>
-    ({ step_name, step_type, ...(role === null ? {} : { role }), ...(adapter === null ? {} : { adapter }), enabled, models, max_retries, timeout_ms })),
+  steps: DEFAULT_WORKFLOW_TEMPLATES.docs.steps.map(({ step_name, step_type, adapter, enabled, models, max_retries, timeout_ms }) =>
+    ({ step_name, step_type, ...(adapter === null ? {} : { adapter }), enabled, models, max_retries, timeout_ms })),
 };
 const STATUS = {
   state: 'running', url: 'http://localhost:5173', pinned: false, adapter: 'web-compose', target: null, services: [{ name: 'web', state: 'running' }],
@@ -227,7 +227,7 @@ function leadParity() {
       .run(sessionId, `question:${ordinal}`, card);
     return true;
   };
-  const snapshots: Snapshots = { workflows: { workflows: [FEATURE], catalog: [] }, quota: { subscriptions: [] }, config: null };
+  const snapshots: Snapshots = { workflows: { workflows: [RESEARCH], catalog: [] }, quota: { subscriptions: [] }, config: null };
   const knowledge = { dir: join(root, 'knowledge'), repoDir: repo };
   const blobs = new BlobStore(join(root, 'blobs'));
   const recordsDir = join(root, 'records');
@@ -367,7 +367,7 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'ai_tools',
     calls: () => [{}, { include: ['presets', 'registry', 'settings'] }],
-    proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([FEATURE]),
+    proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([RESEARCH]),
   },
   {
     tool: 'workflow',

@@ -1,7 +1,9 @@
 import { expect, test } from 'vitest';
 import {
+  allowedStepOutputs,
   BUILT_IN_WORKFLOW_SLUGS,
   DEFAULT_WORKFLOW_TEMPLATES,
+  isModelStepType,
   REVIEW_VERDICTS,
   SLICE_KINDS,
   type ReviewVerdict,
@@ -12,7 +14,7 @@ import {
   type WorkflowStep,
 } from './index';
 
-const { feature, research, release } = DEFAULT_WORKFLOW_TEMPLATES;
+const { feature, research, release, architecture } = DEFAULT_WORKFLOW_TEMPLATES;
 const step = (workflow: WorkflowDefinition, name: string): WorkflowStep => workflow.steps.find((s) => s.step_name === name)!;
 const without = (workflow: WorkflowDefinition, name: string): WorkflowStep[] => workflow.steps.filter((s) => s.step_name !== name);
 
@@ -25,9 +27,24 @@ test('all eight built-in workflows validate, and only the delivery ones merge', 
     expect(workflow.slug, slug).toBe(slug);
     expect(workflowProblems(workflow), slug).toEqual([]);
     expect(workflowMerges(workflow), slug).toBe(workflow.kind === 'delivery');
+    for (const each of workflow.steps) {
+      expect(each, `${slug}/${each.step_name}`).not.toHaveProperty('role');
+      expect(['knowledge', 'post_release_verify']).not.toContain(each.step_name);
+      // release notes are deterministic, so only the other model steps carry a craft brief
+      if (isModelStepType(each.step_type) && slug !== 'release') expect(each.brief?.trim(), `${slug}/${each.step_name}`).toBeTruthy();
+    }
   }
-  // optional steps ship disabled, so a toggle keeps their models
-  expect([step(feature, 'knowledge'), step(feature, 'human_gate'), step(release, 'post_release_verify')].map((s) => s.enabled)).toEqual([false, false, false]);
+  // an optional step ships disabled, so a toggle keeps its models
+  expect(step(feature, 'human_gate').enabled).toBe(false);
+});
+
+test('a step\'s allowed outputs follow its type, then its workflow kind and whether it has a worktree', () => {
+  expect(allowedStepOutputs('delivery', 'review')).toEqual(['verdict']);
+  expect(allowedStepOutputs('thinking', 'repair')).toEqual(['code']);
+  expect(allowedStepOutputs('delivery', 'agent')).toEqual(['code', 'report', 'design', 'slices', 'none']);
+  expect(allowedStepOutputs('thinking', 'agent', true)).toEqual(['report', 'design', 'slices', 'code', 'none']);
+  expect(allowedStepOutputs('thinking', 'agent', false)).toEqual(['report', 'design', 'slices', 'none']);
+  expect(allowedStepOutputs('release', 'agent', false)).toEqual(['report', 'none']);
 });
 
 test('the four review verdicts are stated once, and repeated model slots are told apart by runner, model, effort and speed', () => {
@@ -37,7 +54,7 @@ test('the four review verdicts are stated once, and repeated model slots are tol
   expect(withoutRepeatedSlots(slots)).toEqual([slots[0], slots[1]]);
 });
 
-test('a step is refused when routed the wrong way, with bad models or with bad limits', () => {
+test('a step is refused when routed the wrong way, with bad models or with bad limits, and a role is accepted but never required', () => {
   const agent: WorkflowStep = {
     step_name: 'investigate', step_type: 'agent', role: ' ', adapter: 'merge-queue', enabled: true,
     models: [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'opus' }, { runner: 'Bad Runner!', model: '' }],
@@ -45,10 +62,10 @@ test('a step is refused when routed the wrong way, with bad models or with bad l
   };
   const gate: WorkflowStep = { ...agent, step_name: 'gate', step_type: 'gate', role: 'reviewer', adapter: '', models: [{ runner: 'codex', model: 'x' }], max_retries: 0, timeout_ms: 1, idle_timeout_ms: null, token_or_cost_cap: 1 };
   expect(workflowProblems({ ...research, steps: [agent, gate] })).toEqual([
-    'investigate: needs a role', 'investigate: must not name an adapter', 'investigate: model 2: invalid runner Bad Runner!', 'investigate: model 2: needs a model',
+    'investigate: must not name an adapter', 'investigate: model 2: invalid runner Bad Runner!', 'investigate: model 2: needs a model',
     'investigate: models must not repeat', 'investigate: max_retries must be a whole number of 0 or more', 'investigate: timeout_ms must be a whole number above 0',
     'investigate: idle_timeout_ms must be null or a whole number above 0', 'investigate: token_or_cost_cap must be a finite number above 0',
-    'gate: must not name a role', 'gate: needs an adapter', 'gate: must not list models',
+    'gate: needs an adapter', 'gate: must not list models',
   ]);
 });
 
@@ -67,6 +84,10 @@ test('a playbook brief and output sit only on model steps: a bounded brief, a kn
     'review: brief must not be blank (omit it for none)', 'review: a review step\'s output is its verdict',
     'odd: unknown output essay', 'test: must not have a brief', 'test: must not name an output',
   ]);
+  expect(workflowProblems({ ...research, steps: [{ ...investigate, output: 'code' }, { ...step(feature, 'repair'), step_name: 'fix', output: 'report' }] })).toEqual([
+    'investigate: code output requires a worktree', 'fix: a repair step only outputs code', 'only a delivery workflow may have a repair step',
+  ]);
+  expect(workflowProblems({ ...feature, steps: feature.steps.map((s) => (s.step_name === 'build' ? { ...s, output: 'code' } : s)) })).toEqual([]);
 });
 
 test('the onFailure policy, the fields and the step list are checked whatever the kind', () => {
@@ -75,7 +96,7 @@ test('the onFailure policy, the fields and the step list are checked whatever th
     'slug "Feature!" must be lowercase letters, digits, _ or -', 'needs a title', 'onFailure repair_then_replan needs an enabled repair step',
   ]);
   expect(workflowProblems({ ...research, onFailure: 'repair_then_replan', steps: [...research.steps, { ...step(feature, 'repair'), enabled: false }] })).toEqual([
-    'onFailure repair_then_replan needs an enabled repair step', 'only a delivery workflow may replan',
+    'onFailure repair_then_replan needs an enabled repair step', 'only a delivery workflow may have a repair step', 'only a delivery workflow may repair or replan',
   ]);
   const disabled = research.steps.map((s) => ({ ...s, enabled: false }));
   expect(workflowProblems({ ...research, steps: [...disabled, ...disabled] })).toEqual(['a workflow needs at least one enabled step', 'step names must be unique']);
@@ -93,11 +114,14 @@ test('delivery builds in a worktree and ends in its one merge; thinking never me
     'a delivery workflow needs an enabled merge step', 'a delivery workflow must not publish or gate a release',
   ]);
   expect(workflowProblems({ ...research, steps: [...research.steps, merge] })).toEqual(['a thinking workflow never merges or publishes']);
+  expect(workflowProblems({ ...architecture, steps: [...architecture.steps, step(release, 'release_gate'), step(feature, 'human_gate')] })).toEqual([
+    'a thinking workflow cannot use a release gate',
+  ]);
 });
 
 test('a release runs on the main checkout and publishes exactly once, after its gate', () => {
-  const [notes, verify, gate, publish, after] = release.steps as WorkflowStep[];
-  expect(workflowProblems({ ...release, usesWorktree: true, steps: [notes!, verify!, publish!, gate!, after!] })).toEqual([
+  const [notes, verify, gate, publish] = release.steps as WorkflowStep[];
+  expect(workflowProblems({ ...release, usesWorktree: true, steps: [notes!, verify!, publish!, gate!] })).toEqual([
     'a release workflow runs on the main checkout, not a worktree', 'an enabled release-gate step must come before the publish step',
   ]);
   expect(workflowProblems({ ...release, steps: [notes!, gate!, publish!, { ...publish!, step_name: 'publish2' }] })).toEqual([
@@ -105,5 +129,16 @@ test('a release runs on the main checkout and publishes exactly once, after its 
   ]);
   expect(workflowProblems({ ...release, steps: [notes!, { ...gate!, enabled: false }, publish!, step(feature, 'merge')] })).toEqual([
     'a release workflow never merges', 'an enabled release-gate step must come before the publish step',
+  ]);
+});
+
+test('a release never repairs, reviews or asks a human gate, and a model step there only reports', () => {
+  expect(workflowProblems({
+    ...release, onFailure: 'repair_only',
+    steps: [{ ...release.steps[0]!, output: 'slices' }, step(feature, 'review'), step(feature, 'human_gate'), step(feature, 'repair'), ...release.steps.slice(1)],
+  })).toEqual([
+    'release_notes: a release step only outputs a report or none',
+    'only a delivery workflow may have a repair step', 'only a delivery workflow may repair or replan',
+    'a release workflow cannot run a review step', 'a release workflow uses a release gate, not a human gate',
   ]);
 });

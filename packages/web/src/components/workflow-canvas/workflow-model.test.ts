@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, FAILURE_POLICIES, workflowProblems, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, FAILURE_POLICIES, isModelStepType, workflowProblems, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import {
   applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, removeWorkflowStep, reorderStepModels, slugify, stepPalette,
@@ -8,7 +8,7 @@ const TEMPLATES: readonly WorkflowDefinition[] = Object.values(DEFAULT_WORKFLOW_
 const SLOTS = [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5.5' }, { runner: 'agy', model: 'gemini' }];
 const withModels = (workflow: WorkflowDefinition, count: number): WorkflowDefinition => ({
   ...workflow,
-  steps: workflow.steps.map((step) => (step.role === null ? step : { ...step, models: SLOTS.slice(0, count) })),
+  steps: workflow.steps.map((step) => (isModelStepType(step.step_type) ? { ...step, models: SLOTS.slice(0, count) } : step)),
 });
 const step = (workflow: WorkflowDefinition, name: string): WorkflowStep => workflow.steps.find((each) => each.step_name === name) as WorkflowStep;
 const FEATURE = DEFAULT_WORKFLOW_TEMPLATES.feature;
@@ -55,7 +55,7 @@ test('a Trigger-only workflow of every kind shows the + stub, and only a Deliver
     expect(edges).toEqual([{ id: 'stub', kind: 'stub', source: 'trigger', target: 'add', insertAt: 0 }]);
   }
   expect(layoutWorkflow(FEATURE).nodes.some((node) => node.kind === 'add')).toBe(false);
-  expect(layoutWorkflow(DEFAULT_WORKFLOW_TEMPLATES.release).edges.find((edge) => edge.kind === 'stub')?.insertAt).toBe(5);
+  expect(layoutWorkflow(DEFAULT_WORKFLOW_TEMPLATES.release).edges.find((edge) => edge.kind === 'stub')?.insertAt).toBe(4);
 });
 
 test('raw problems read as plain English, and each quick-fix edit clears the problem it is offered for', () => {

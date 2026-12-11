@@ -22,7 +22,7 @@ export interface V2Project {
 /** The v2 store of a project, under the v2 home. */
 export const v2ProjectStore = (v2Home: string, projectId: string): string => join(v2Home, 'projects', projectId, 'relay.db');
 
-/** The background knowledge-upkeep settings v3 retires: knowledge upkeep is a disabled workflow step now. */
+/** The background knowledge-upkeep settings v3 retires: a manual refresh runs on the Research workflow's investigate step now. */
 const RETIRED_SETTINGS = [
   'knowledge.checkSources', 'knowledge.deepWhenShareFlagged', 'knowledge.deepPerDay',
   'knowledge.deepBelowUsagePercent', 'knowledge.quickRunsOn', 'knowledge.deepRunsOn',
