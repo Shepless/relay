@@ -501,6 +501,8 @@ test('revise redoes the step before the gate handed its earlier output and the o
   expect([h.prompts.length, runRow(h.conn, runId)]).toEqual([2, { state: 'awaiting_gate', kind: 'thinking' }]);
   await second.resolveGate(runId, false, 'Shorter', true);
   await waitUntil(parked(h.conn, runId));
+  // each park at the gate notifies the owner under its own event id, so a re-park after a revise is not deduplicated away
+  expect(h.notified.map((each) => each.eventId)).toEqual([`playbook-gate:${runId}:human_gate`, `playbook-gate:${runId}:human_gate:r1`, `playbook-gate:${runId}:human_gate:r2`]);
   const third = h.prompts[2]!.text;
   expect(third).toMatch(/### investigate\nFirst take\.[\s\S]*Add the costs\n\n### investigate\nSecond take\.\n\n### human_gate\n[^\n]*\nShorter\n\n# Step/);
 
@@ -510,6 +512,29 @@ test('revise redoes the step before the gate handed its earlier output and the o
   expect(h.prompts[3]!.text).toContain('### investigate\nThird take.');
   expect(h.prompts[3]!.text).not.toMatch(/Earlier attempts|First take|Second take/);
   expect(runRow(h.conn, runId)).toEqual({ state: 'completed', kind: 'thinking' });
+});
+
+test('revising past an already approved gate sends that gate back too: its approval no longer counts as done, and the redo parks at it first', async () => {
+  const h = harness([playbook([step('investigate', 'agent', { output: 'none' }), gate('first_gate'), gate('second_gate')])], {
+    investigate: [{ say: 'First take.' }, { say: 'Second take.' }],
+  });
+  const runner = h.start();
+  const { runId } = runner.run({ slug: 'pb', objective: 'Pick', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(parked(h.conn, runId));
+  await runner.resolveGate(runId, true, 'Looks fine');
+  await waitUntil(() => cardOf(h.conn, runId).card.steps[2]!.status === 'waiting');
+
+  await runner.resolveGate(runId, false, 'Add the costs', true);
+  await waitUntil(parked(h.conn, runId));
+
+  expect(dispatchesOf(h.conn, runId)).toEqual([
+    { step: 'investigate', outcome: 'revised', summary: 'First take.' },
+    { step: 'first_gate', outcome: 'revised', summary: 'Approved by the owner.\n\nOwner guidance:\nLooks fine' },
+    { step: 'second_gate', outcome: 'revised', summary: 'The owner sent the step before this gate back with this feedback:\nAdd the costs' },
+    { step: 'investigate', outcome: 'succeeded', summary: 'Second take.' },
+  ]);
+  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'awaiting_gate', steps: [{ status: 'succeeded' }, { status: 'waiting' }, { status: 'pending' }] });
+  expect(cardOf(h.conn, runId).card.steps[1]).not.toHaveProperty('gateNote');
 });
 
 test('a run parked at its gate stops cleanly on a refusal or a stop: the gate step stops, its copy goes, and Lead is told when Lead started it and another stopped it', async () => {

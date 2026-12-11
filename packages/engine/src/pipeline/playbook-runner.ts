@@ -148,7 +148,11 @@ const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHER
 const DONE_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WHERE run_id = ? AND outcome = 'succeeded' ORDER BY rowid";
 /** What owner revisions left, in order: a step's output they sent back, and the gate dispatch holding their note. */
 const REVISED_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WHERE run_id = ? AND outcome = 'revised' ORDER BY rowid";
-const REVISE_STEPS = "UPDATE step_dispatches SET outcome = 'revised', updated_at = ?1 WHERE run_id = ?2 AND step_name IN (?3, ?4) AND outcome = 'succeeded' RETURNING id";
+/** Sends back every step from the redone one through the gate (`?3`, a JSON array of names), so an approved gate between them runs again too. */
+const REVISE_STEPS = `UPDATE step_dispatches SET outcome = 'revised', updated_at = ?1
+  WHERE run_id = ?2 AND step_name IN (SELECT value FROM json_each(?3)) AND outcome = 'succeeded' RETURNING id`;
+/** How often the owner already sent a gate's step back: each re-park at that gate notifies under its own event id. */
+const GATE_REVISIONS = "SELECT COUNT(*) AS n FROM step_dispatches WHERE run_id = ? AND step_name = ? AND outcome = 'revised'";
 const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const CARD = 'SELECT payload_json AS payload FROM items WHERE session_id = ? AND item_key = ?';
 
@@ -427,8 +431,10 @@ export class PlaybookRunner {
     });
     if (!parked || sessionId === null || !isId('session', sessionId)) return;
     if (run.playbook.initiatedBy === 'lead') this.options.onMail(sessionId);
+    // Notifications dedupe by event id, so a gate parked at again after a revise needs its own; the first visit keeps the plain one.
+    const { n } = this.conn.prepare(GATE_REVISIONS).get(run.runId, step.step_name) as { n: number };
     this.options.onNotify?.({
-      event: 'questions', eventId: `playbook-gate:${run.runId}:${step.step_name}`, sessionId, title: run.playbook.title, body: `Waiting for your approval at ${step.step_name}`,
+      event: 'questions', eventId: `playbook-gate:${run.runId}:${step.step_name}${n > 0 ? `:r${n}` : ''}`, sessionId, title: run.playbook.title, body: `Waiting for your approval at ${step.step_name}`,
     });
   }
 
@@ -475,21 +481,24 @@ export class PlaybookRunner {
   private reviseStep(runId: string, note: string): void {
     const { run, gate } = this.waitingGate(runId);
     const steps = enabledSteps(run.playbook);
-    const target = steps.slice(0, steps.findIndex((each) => each.step_name === gate.step_name)).reverse().find((each) => each.step_type !== 'gate');
-    if (!target) throw new Error(`Gate ${gate.step_name} has no step before it to send back`);
+    const gateAt = steps.findIndex((each) => each.step_name === gate.step_name);
+    const targetAt = steps.slice(0, gateAt).findLastIndex((each) => each.step_type !== 'gate');
+    if (targetAt < 0) throw new Error(`Gate ${gate.step_name} has no step before it to send back`);
+    // Any gate between the step and this one was approved for the output now sent back, so it runs again as well.
+    const redone = new Set(steps.slice(targetAt, gateAt + 1).map((each) => each.step_name));
     const at = this.now();
     this.conn.prepare(UNPARK_RUN).run(at, runId);
-    // The gate's own dispatch holds the note; both it and the step's output end as `revised` in one statement, so neither counts as done.
+    // The gate's own dispatch holds the note; it, the step's output and any gate between end as `revised` in one statement, so none counts as done.
     const { id } = this.store.openDispatch(runId, gate, at);
     this.store.finishDispatch(id, toEnd({ outcome: 'succeeded', summary: `${GATE_REVISED}\n${note}` }), at);
-    for (const { id: revised } of this.conn.prepare(REVISE_STEPS).all(at, runId, target.step_name, gate.step_name) as { id: string }[]) this.conn.changed('step_dispatches', revised);
+    for (const { id: revised } of this.conn.prepare(REVISE_STEPS).all(at, runId, JSON.stringify([...redone])) as { id: string }[]) this.conn.changed('step_dispatches', revised);
     this.conn.changed('runs', runId);
     const card = this.cardOf(run);
     this.saveCard(run.sessionId, {
       ...card, state: 'running',
-      steps: card.steps.map((each) => (each.name === target.step_name || each.name === gate.step_name
+      steps: card.steps.map(({ gateNote, ...each }) => (redone.has(each.name)
         ? { ...each, status: 'pending' as const, artifacts: [], sessionId: null, startedAt: null, endedAt: null }
-        : each)),
+        : { ...each, ...(gateNote === undefined ? {} : { gateNote }) })),
     }, at);
   }
 
