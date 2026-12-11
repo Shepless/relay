@@ -1,91 +1,58 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { Badge } from '../../ui/badge';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../ui/card';
+import { Badge } from '../relay/Badge';
+import { Panel, PanelRow } from '../relay/Panel';
 import { Progress } from '../../ui/progress';
 import { dollars, failureLabel, isCurrentFailureKind, percent, span, verdictLabel } from './format';
+import { ReportNote } from './ReportNote';
 
 type Report = RpcOutput<'efficiency.report'>;
-
-function Empty({ children }: { readonly children: string }) {
-  return <p className="text-sm text-muted-foreground">{children}</p>;
-}
 
 /** One labelled figure row: a name on the left, its figures on the right, wrapping on a narrow screen. */
 function Line({ label, figures, retired = false }: { readonly label: string; readonly figures: string; readonly retired?: boolean }) {
   return (
-    <li className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-      <span className="flex min-w-0 items-center gap-2 text-sm">
-        <span className="truncate">{label}</span>
-        {retired && <Badge variant="outline" size="xs">Retired</Badge>}
+    <PanelRow className="flex-wrap justify-between gap-y-1">
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="label truncate">{label}</span>
+        {retired && <Badge variant="outline">Retired</Badge>}
       </span>
-      <span className="text-xs text-muted-foreground tabular-nums">{figures}</span>
-    </li>
+      <span className="small tabular-nums text-muted-foreground">{figures}</span>
+    </PanelRow>
   );
 }
 
 /** Why dispatches failed, how reviews ended, and how well each model's prompt cache worked, from one `efficiency.report`. */
 export function DiagnosticsSection({ failures, verdicts, cacheByModel }: Pick<Report, 'failures' | 'verdicts' | 'cacheByModel'>) {
   return (
-    <section aria-label="Diagnostics" className="grid gap-4 md:grid-cols-3">
-      <Card className="min-w-0">
-        <CardHeader>
-          <CardTitle>Failure reasons</CardTitle>
-          <CardDescription>Why steps failed, with the time and money they cost.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {failures.length === 0 ? <Empty>No failures in this window.</Empty> : (
-            <ul className="flex flex-col gap-3">
-              {failures.map((failure) => (
-                <Line
-                  key={failure.failureKind}
-                  label={failureLabel(failure.failureKind)}
-                  retired={!isCurrentFailureKind(failure.failureKind)}
-                  figures={`${failure.count}× · ${span(failure.timeLostMs)} · ${dollars(failure.costLostUsd)}`}
-                />
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
-      <Card className="min-w-0">
-        <CardHeader>
-          <CardTitle>Review verdicts</CardTitle>
-          <CardDescription>How reviews ended, and what they took.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {verdicts.length === 0 ? <Empty>No reviews in this window.</Empty> : (
-            <ul className="flex flex-col gap-3">
-              {verdicts.map((verdict) => (
-                <Line key={verdict.verdict} label={verdictLabel(verdict.verdict)} figures={`${verdict.count}× · ${span(verdict.totalActiveMs)} · ${dollars(verdict.totalCostUsd)}`} />
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
-      <Card className="min-w-0">
-        <CardHeader>
-          <CardTitle>Prompt cache</CardTitle>
-          <CardDescription>Share of input served from each model's cache.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {cacheByModel.length === 0 ? <Empty>No model usage in this window.</Empty> : (
-            <ul className="flex flex-col gap-3">
-              {cacheByModel.map((stat) => {
-                const name = `${stat.runner}/${stat.model}`;
-                return (
-                  <li key={name} className="flex flex-col gap-1.5">
-                    <div className="flex items-baseline justify-between gap-4 text-sm">
-                      <span className="min-w-0 truncate">{name}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{stat.cacheHitRate === null ? 'Not reported' : percent(stat.cacheHitRate)}</span>
-                    </div>
-                    {stat.cacheHitRate !== null && <Progress value={stat.cacheHitRate * 100} aria-label={`${name} cache hit rate`} />}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
-    </section>
+    <>
+      <Panel title="Failure reasons" count={failures.length}>
+        {failures.length === 0 ? <ReportNote>No failures in this window.</ReportNote> : failures.map((failure) => (
+          <Line
+            key={failure.failureKind}
+            label={failureLabel(failure.failureKind)}
+            retired={!isCurrentFailureKind(failure.failureKind)}
+            figures={`${failure.count}× · ${span(failure.timeLostMs)} · ${dollars(failure.costLostUsd)}`}
+          />
+        ))}
+      </Panel>
+      <Panel title="Review verdicts" count={verdicts.length}>
+        {verdicts.length === 0 ? <ReportNote>No reviews in this window.</ReportNote> : verdicts.map((verdict) => (
+          <Line key={verdict.verdict} label={verdictLabel(verdict.verdict)} figures={`${verdict.count}× · ${span(verdict.totalActiveMs)} · ${dollars(verdict.totalCostUsd)}`} />
+        ))}
+      </Panel>
+      <Panel title="Prompt cache" count={cacheByModel.length}>
+        {cacheByModel.length === 0 ? <ReportNote>No model usage in this window.</ReportNote> : cacheByModel.map((stat) => {
+          const name = `${stat.runner}/${stat.model}`;
+          return (
+            <PanelRow key={name} className="flex-col items-stretch gap-1.5">
+              <div className="flex items-baseline justify-between gap-4">
+                <span className="label min-w-0 truncate">{name}</span>
+                <span className="small shrink-0 tabular-nums text-muted-foreground">{stat.cacheHitRate === null ? 'Not reported' : percent(stat.cacheHitRate)}</span>
+              </div>
+              {stat.cacheHitRate !== null && <Progress value={stat.cacheHitRate * 100} aria-label={`${name} cache hit rate`} />}
+            </PanelRow>
+          );
+        })}
+      </Panel>
+    </>
   );
 }

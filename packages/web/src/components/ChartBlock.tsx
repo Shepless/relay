@@ -1,11 +1,12 @@
 import { parseChartSpec, type ChartSpec } from '@relay-v3/contract';
 import { Maximize2 } from 'lucide-react';
 import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
-import { ButtonGroup } from '../ui/button-group';
 import { Modal } from '../ui/modal';
 import { BlockFrame } from './CodeBlock';
+import { Button } from './relay/Button';
+import { Panel } from './relay/Panel';
+import { SegmentedControl } from './relay/SegmentedControl';
 
 /** The chart-only palette is five colours; a sixth series wraps back to the first. */
 const SERIES_COUNT = 5;
@@ -49,27 +50,46 @@ export const ChartBlock = memo(function ChartBlock({ text }: { readonly text: st
   );
 });
 
-/**
- * A validated spec drawn in the code frame with a Chart/Table toggle and Expand. `onSelect(index)` makes each bar, point or
- * segment activatable: by click or tap, or by Enter or Space on the item the arrow keys have reached.
- */
-export function Chart({ spec, height = 240, onSelect }: { readonly spec: ChartSpec; readonly height?: number; readonly onSelect?: (index: number) => void }) {
+/** What a chart shares wherever it sits: its body in either view, its controls (Chart/Table, Expand) and the expanded modal. */
+function useChart(spec: ChartSpec, height: number, onSelect: ((index: number) => void) | undefined) {
   const [view, setView] = useState<View>('chart');
   const [expanded, setExpanded] = useState(false);
   const body = (tall: number) => (view === 'chart' ? <ChartView spec={spec} height={tall} onSelect={onSelect} /> : <ChartTable spec={spec} />);
   const unit = spec.unit !== undefined && spec.unit !== '' && <span className="shrink-0">({spec.unit})</span>;
   const title = <span className="flex min-w-0 flex-1 items-center gap-1.5 pr-2"><span className="truncate font-medium text-foreground">{spec.title}</span>{unit}</span>;
-  const actions = (
+  const controls = (
     <span className="flex shrink-0 items-center gap-1">
-      <ButtonGroup label="Chart view" options={VIEWS} value={view} onChange={setView} className="[&_button]:h-6 [&_button]:px-2 [&_button]:text-[11px]" />
-      <Button variant="ghost" onClick={() => setExpanded(true)} className="h-6 gap-1 px-1.5 text-[11px] font-normal text-muted-foreground [&_svg]:size-3"><Maximize2 /> Expand</Button>
+      <SegmentedControl size="sm" aria-label="Chart view" items={VIEWS} value={view} onValueChange={(next) => setView(next === 'table' ? 'table' : 'chart')} />
+      <Button variant="ghost" size="sm" onClick={() => setExpanded(true)} className="text-muted-foreground"><Maximize2 aria-hidden className="size-3.5" /> Expand</Button>
     </span>
   );
+  const modal = <Modal open={expanded} onOpenChange={setExpanded} title={spec.title} description="A chart from this chat"><div className="min-h-0 flex-1 overflow-y-auto p-4">{body(420)}</div></Modal>;
+  return { drawn: body(height), title, controls, modal };
+}
+
+/**
+ * A validated spec drawn in the code frame with a Chart/Table toggle and Expand. `onSelect(index)` makes each bar, point or
+ * segment activatable: by click or tap, or by Enter or Space on the item the arrow keys have reached.
+ */
+export function Chart({ spec, height = 240, onSelect }: { readonly spec: ChartSpec; readonly height?: number; readonly onSelect?: (index: number) => void }) {
+  const { drawn, title, controls, modal } = useChart(spec, height, onSelect);
   return (
-    <BlockFrame title={title} actions={actions} className="bg-card">
-      {body(height)}
-      <Modal open={expanded} onOpenChange={setExpanded} title={spec.title} description="A chart from this chat"><div className="min-h-0 flex-1 overflow-y-auto p-4">{body(420)}</div></Modal>
+    <BlockFrame title={title} actions={controls} className="bg-card">
+      {drawn}
+      {modal}
     </BlockFrame>
+  );
+}
+
+/** The same chart as a screen's own `Panel` (its title, the Chart/Table toggle and Expand in the header), for a page that draws one. `toolbar` is a row above the chart, for a choice of what it draws. */
+export function ChartPanel({ spec, height = 240, onSelect, toolbar }: { readonly spec: ChartSpec; readonly height?: number; readonly onSelect?: (index: number) => void; readonly toolbar?: ReactNode }) {
+  const { drawn, title, controls, modal } = useChart(spec, height, onSelect);
+  return (
+    <Panel title={title} actions={controls}>
+      {toolbar}
+      {drawn}
+      {modal}
+    </Panel>
   );
 }
 

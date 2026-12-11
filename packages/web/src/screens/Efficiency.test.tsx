@@ -96,8 +96,13 @@ const body = (selector: string) => Array.from(document.body.querySelectorAll<HTM
 const text = () => document.body.textContent ?? '';
 const click = (node: Element | null | undefined) => act(() => void node?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const button = (label: string) => body('button, [role="radio"]').find((node) => node.textContent === label);
-const region = (title: string) => document.querySelector(`[role="region"][aria-label="${title}"]`);
-const skeletons = () => body('[data-slot="skeleton"]').length;
+/** A Radix tab selects on mouse down, not on click. */
+const tab = (label: string) => act(() => void body('[role="tab"]').find((node) => node.textContent === label)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
+const refresh = () => document.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]');
+/** The Panel titled `title`: its header starts with it (a count may follow). */
+const panel = (title: string) => body('section').find((node) => node.querySelector(':scope > header')?.textContent?.startsWith(title));
+const skeletons = () => body('[class*="animate-pulse"]').length;
+const kpis = () => body('.display').map((value) => value.previousElementSibling?.textContent);
 const checkRows = () => body('table[aria-label="Check telemetry"] tbody tr').map((row) => Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent));
 
 test('the screen reads the 30-day report and splits it over three tabs under one figures strip, with each check row told apart by phase', async () => {
@@ -109,31 +114,32 @@ test('the screen reads the 30-day report and splits it over three tabs under one
   await screen.answer('efficiency.report', reportOf());
 
   expect(body('[role="tab"]').map((tab) => `${tab.textContent}${tab.getAttribute('aria-selected') === 'true' ? '*' : ''}`)).toEqual(['Releases*', 'Spend & Time', 'Quality & Models']);
-  const strip = () => body('[data-slot="card"]').slice(0, 4).map((card) => card.querySelector('p')?.textContent);
-  expect(strip()).toEqual(['Total spend', 'Delivery time', 'First-pass rate', 'Cache hit rate']);
-  expect(body('[aria-label="Release trends"]')).toHaveLength(1);
-  expect(body('[aria-label="Breakdown"], [aria-label="Diagnostics"], [aria-label="Step model comparison"], table')).toEqual([]);
-  expect(body('[aria-label="Releases, newest first"] li')[0]?.textContent).toContain('3.1.0');
+  const STRIP = ['Total spend', 'Delivery time', 'First-pass rate', 'Cache hit rate'];
+  expect(kpis()).toEqual(STRIP);
+  expect(panel('Releases')?.querySelectorAll('[role="button"]')[0]?.textContent).toContain('3.1.0');
+  expect(panel('Failure reasons')).toBeUndefined();
+  expect(body('table')).toEqual([]);
 
-  click(button('Quality & Models'));
-  expect(strip()).toEqual(['Total spend', 'Delivery time', 'First-pass rate', 'Cache hit rate']); // the strip stays on every tab
-  expect(body('[aria-label="Release trends"], [aria-label="Breakdown"]')).toEqual([]);
-  expect(text()).toContain('Failure reasons');
-  expect(body('[aria-label="Step model comparison"] li')[0]?.textContent).toContain('claude/opus@high');
+  tab('Quality & Models');
+  expect(kpis()).toEqual(STRIP); // the strip stays on every tab
+  expect(panel('Releases')).toBeUndefined();
+  expect(panel('Failure reasons')).toBeTruthy();
+  expect(panel('feature · build')?.textContent).toContain('claude/opus@high');
 
-  click(button('Spend & Time'));
-  expect(body('[role="tabpanel"]').map((panel) => panel.getAttribute('aria-label'))).toEqual(['Spend & Time']);
-  expect(text()).toContain('Spend by category and phase');
-  expect(body('[aria-label="Diagnostics"], [aria-label="Step model comparison"]')).toEqual([]);
+  tab('Spend & Time');
+  expect(body('[role="tabpanel"]').map((each) => each.getAttribute('aria-label'))).toEqual(['Spend & Time']);
+  expect(panel('Spend by phase')).toBeTruthy();
+  expect(panel('Spend by kind of work')).toBeTruthy();
+  expect(panel('Failure reasons')).toBeUndefined();
 
   expect(checkRows().map((row) => row.slice(0, 3))).toEqual([['npm test', 'Initial', '5'], ['npm test', 'Merge retest', '2']]);
   expect(checkRows()[0]).toEqual(['npm test', 'Initial', '5', '3', '1', '1', '1.0 min', '1.6 min', '4.2 s', '2.0', '3.5', '2048 MB', '17']);
-  expect(body('table[aria-label="Check telemetry"] [data-slot="badge"]').map((badge) => badge.textContent)).toEqual(['Initial', 'Merge retest']);
+  expect(body('table[aria-label="Check telemetry"] tbody td:nth-child(2) > span').map((badge) => badge.textContent)).toEqual(['Initial', 'Merge retest']);
 
-  click(button('Quality & Models'));
-  const cards = Array.from(document.querySelectorAll('[role="region"][aria-label="Recommendations"] [role="article"]'));
+  tab('Quality & Models');
+  const cards = Array.from(panel('Recommendations')?.querySelectorAll('[role="article"]') ?? []);
   expect(cards.map((card) => card.getAttribute('aria-label'))).toEqual(['Check oversubscribed', 'Over-provisioned']);
-  expect(cards[0]?.querySelector('[data-slot="badge"]')?.className).toContain('text-warning');
+  expect(cards[0]?.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('needs_user');
   expect(cards[1]?.textContent).toContain('Instead: claude/sonnet@medium');
 });
 
@@ -141,7 +147,7 @@ test('the window selector offers 24 hours to 90 days, reads again over the chose
   vi.useFakeTimers({ now: NOW });
   onTestFinished(() => void vi.useRealTimers());
   const screen = renderPage();
-  expect(body('[role="radiogroup"][aria-label="Window"] [role="radio"]').map((radio) => radio.textContent)).toEqual(['24 hours', '7 days', '30 days', '90 days']);
+  expect(body('[aria-label="Window"] [role="radio"]').map((radio) => radio.textContent)).toEqual(['24 hours', '7 days', '30 days', '90 days']);
   click(button('24 hours'));
   click(button('7 days'));
   click(button('90 days'));
@@ -156,9 +162,9 @@ test('the window selector offers 24 hours to 90 days, reads again over the chose
   expect(document.querySelector('table')).toBeNull();
   expect(skeletons()).toBeGreaterThan(0);
   await screen.answer('efficiency.report', reportOf({ rows: [], checkStats: [], releases: [] }));
-  click(button('Spend & Time'));
+  tab('Spend & Time');
   expect(checkRows()).toEqual([]);
-  expect(region('Check telemetry')?.textContent).toContain('No check runs in this window.');
+  expect(panel('Check telemetry')?.textContent).toContain('No check runs in this window.');
 });
 
 test('Refresh and a new window draw an outline of the screen instead of a bare spinner, and keep the chosen tab', async () => {
@@ -167,21 +173,21 @@ test('Refresh and a new window draw an outline of the screen instead of a bare s
   expect(body('[role="tab"]')).toHaveLength(3); // the tabs are there while the figures load
   await screen.answer('efficiency.report', reportOf());
   expect(skeletons()).toBe(0);
-  click(button('Spend & Time'));
-  expect(button('Refresh')?.hasAttribute('disabled')).toBe(false);
+  tab('Spend & Time');
+  expect(refresh()?.disabled).toBe(false);
 
-  click(button('Refresh'));
+  click(refresh());
   expect(screen.calls('efficiency.report')).toHaveLength(2);
-  expect(button('Refresh')?.hasAttribute('disabled')).toBe(true);
-  expect(body('[aria-busy="true"] [data-slot="skeleton"]').length).toBeGreaterThan(0);
+  expect(refresh()?.disabled).toBe(true);
+  expect(body('[aria-busy="true"] [class*="animate-pulse"]').length).toBeGreaterThan(0);
   expect(checkRows()).toEqual([]);
   expect(button('Spend & Time')?.getAttribute('aria-selected')).toBe('true');
   await screen.answer('efficiency.report', reportOf({ checkStats: [CHECK] }));
   expect(skeletons()).toBe(0);
   expect(checkRows()).toHaveLength(1);
-  expect(button('Refresh')?.hasAttribute('disabled')).toBe(false);
+  expect(refresh()?.disabled).toBe(false);
 
-  click(button('Refresh'));
+  click(refresh());
   await screen.fail('efficiency.report', 'engine asleep');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('The efficiency report could not be read: engine asleep');
   expect(skeletons()).toBe(0);
@@ -195,30 +201,30 @@ test('Refresh and a new window draw an outline of the screen instead of a bare s
 test('choosing a release opens its slices, choosing a slice its waterfall, and closing returns to the overview without reading the report again', async () => {
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf());
-  const releaseRow = body('[aria-label="Releases, newest first"] button')[0];
+  const releaseRow = panel('Releases')?.querySelector('[role="button"]');
   expect(releaseRow?.className).toContain('cursor-pointer');
   expect(releaseRow?.querySelector('svg.lucide-chevron-right')).not.toBeNull();
   click(releaseRow);
   expect(screen.calls('efficiency.releaseSlices')).toEqual([{ releaseId: 'rel-1' }]);
   await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
   expect(text()).toContain('Login release · 1 slice');
+  expect(body('[role="dialog"]')[0]?.className).toContain('w-sheet-lg'); // an inspector sheet
 
-  const sliceRow = body('[aria-label="Slices"] button')[0];
+  const sliceRow = body('[role="dialog"] [role="button"]')[0];
   expect(sliceRow?.className).toContain('cursor-pointer');
-  expect(sliceRow?.querySelector('svg.lucide-chevron-right')).not.toBeNull();
   click(sliceRow);
   expect(screen.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE }]);
-  expect(body('[aria-label="Slices"]')).toEqual([]);
+  expect(panel('Slices')).toBeUndefined();
   await screen.answer('efficiency.sliceWaterfall', WATERFALL);
   expect(text()).toContain('Back to release');
 
   click(button('Back to release'));
   await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
-  expect(body('[aria-label="Slices"] > li')).toHaveLength(1);
+  expect(body('[role="dialog"] [role="button"]')).toHaveLength(1);
 
-  click(button('Close'));
+  click(document.querySelector('button[aria-label="Close"]'));
   expect(body('[role="dialog"]')).toEqual([]);
-  expect(body('[aria-label="Releases, newest first"]')).toHaveLength(1);
+  expect(panel('Releases')).toBeTruthy();
   expect(screen.calls('efficiency.report')).toHaveLength(1);
 });
 
@@ -236,15 +242,28 @@ test('a window with only uncosted turns is not empty', async () => {
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf({ ...EMPTY, spend: { ...EMPTY_SPEND, uncostedTurns: 3 } }));
   expect(document.body.textContent).not.toContain('Nothing ran in this window yet');
-  click(button('Spend & Time'));
-  expect(region('Check telemetry')).toBeTruthy();
+  tab('Spend & Time');
+  expect(panel('Check telemetry')).toBeTruthy();
 });
 
 test('a section with nothing in it says so', async () => {
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf({ checkStats: [], suggestions: undefined }));
-  click(button('Quality & Models'));
-  expect(region('Recommendations')?.textContent).toContain('No recommendations');
-  click(button('Spend & Time'));
-  expect(region('Check telemetry')?.textContent).toContain('No check runs in this window.');
+  tab('Quality & Models');
+  expect(panel('Recommendations')?.textContent).toContain('No recommendations');
+  tab('Spend & Time');
+  expect(panel('Check telemetry')?.textContent).toContain('No check runs in this window.');
+});
+
+test('at 390px the tabs share the width under the title, the window is Pills and Refresh stays in the header', async () => {
+  window.matchMedia = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+  onTestFinished(() => void delete (window as Partial<Window>).matchMedia);
+  const screen = renderPage();
+  await screen.answer('efficiency.report', reportOf());
+  expect(body('[aria-label="Window"] [role="radio"]').map((radio) => radio.textContent)).toEqual(['24 hours', '7 days', '30 days', '90 days']);
+  expect(body('[aria-label="Window"]')[0]?.className).toContain('overflow-x-auto'); // Pills, not the desktop segmented control
+  expect(body('[role="tab"]').map((each) => each.className.includes('flex-1'))).toEqual([true, true, true]);
+  expect(refresh()?.className).toContain('size-11');
+  click(button('7 days'));
+  expect(screen.calls('efficiency.report')).toHaveLength(2);
 });

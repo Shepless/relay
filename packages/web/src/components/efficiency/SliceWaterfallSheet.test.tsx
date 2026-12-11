@@ -92,6 +92,10 @@ const body = (selector: string) => Array.from(document.body.querySelectorAll(sel
 const text = () => document.body.textContent ?? '';
 const click = (node: Element | null | undefined) => act(() => void node?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const button = (label: string | RegExp) => body('button, [role="radio"]').find((node) => (typeof label === 'string' ? node.textContent === label : label.test(node.textContent ?? '')));
+/** A Stat's value by its label. */
+const stat = (label: string) => body('span.small').find((node) => node.textContent === label)?.nextElementSibling?.textContent;
+const panel = (title: string) => body('section').find((node) => node.querySelector(':scope > header')?.textContent?.startsWith(title));
+const stepRows = () => Array.from(panel('Step waterfall')?.querySelectorAll('ul:not([aria-label]) > li') ?? []);
 const facts = (root: Element) => Object.fromEntries(Array.from(root.querySelectorAll('dt')).map((term) => [term.textContent, term.nextElementSibling?.textContent]));
 const stepBars = () => body('[role="img"][aria-label*="working"]') as HTMLElement[];
 
@@ -113,17 +117,18 @@ test('the release sheet reads its release and lists each slice with its work typ
   expect(text()).toContain('Reading the release…');
   await sheet.answer('efficiency.releaseSlices', RELEASE);
 
-  const rows = body('[aria-label="Slices"] > li');
-  expect(rows.map((row) => row.querySelector('.truncate')?.textContent)).toEqual(['Add login', 'Fix logout']);
-  expect(rows.map((row) => Array.from(row.querySelectorAll('[data-slot="badge"]')).map((badge) => badge.textContent))).toEqual([
-    ['Feature', 'Merged', 'Reported', 'Reworked'],
-    ['Bug fix', 'At gate'],
-  ]);
+  const rows = body('[role="dialog"] [role="button"]');
+  expect(body('[role="dialog"]')[0]?.className).toContain('w-sheet-lg');
+  expect(rows.map((row) => row.querySelector('.label')?.textContent)).toEqual(['Add login', 'Fix logout']);
+  expect(rows.map((row) => row.querySelector('[data-work-type]')?.textContent)).toEqual(['Feature', 'Bug fix']);
+  // the status badge is the one `data-tone` element with words; the glyph that leads the row has none
+  expect(rows.map((row) => Array.from(row.querySelectorAll('[data-tone]')).map((tone) => tone.textContent).filter(Boolean))).toEqual([['Merged'], ['At gate']]);
+  expect(rows[0]?.textContent).toContain('Reported');
+  expect(rows[0]?.textContent).toContain('Reworked');
   expect(rows[0]?.textContent).toContain('5.0 min');
   expect(rows[0]?.textContent).toContain('$1.50');
   expect(rows[0]?.textContent).toContain('1 repair');
   expect(rows[1]?.textContent).toContain('No cost data');
-  expect(rows[1]?.querySelector('[data-slot="status-dot"]')).not.toBeNull();
   expect(text()).toContain('Login release · 3 slices');
   expect(text()).toContain('Showing the first 2 of 3 slices.');
 });
@@ -142,9 +147,9 @@ test('the release sheet says when its read failed, offering a retry, and when th
 test('choosing a slice opens its waterfall with a way back to the release', async () => {
   const sheet = render(<Drilldown />);
   await sheet.answer('efficiency.releaseSlices', RELEASE);
-  click(body('[aria-label="Slices"] button')[1]);
+  click(body('[role="dialog"] [role="button"]')[1]);
   expect(sheet.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE_B }]);
-  expect(body('[aria-label="Slices"]')).toEqual([]);
+  expect(panel('Slices')).toBeUndefined();
   expect(text()).toContain('Reading the slice…');
   await sheet.answer('efficiency.sliceWaterfall', waterfall({ sliceId: SLICE_B, title: 'Fix logout', sliceKind: 'bugfix', state: 'queued', hold: { code: 'waiting_owner', reason: 'Approve it', since: 1 } }));
   expect(text()).toContain('Fix logout');
@@ -153,7 +158,7 @@ test('choosing a slice opens its waterfall with a way back to the release', asyn
   click(button('Back to release'));
   expect(sheet.calls('efficiency.releaseSlices')).toHaveLength(2);
   await sheet.answer('efficiency.releaseSlices', RELEASE);
-  expect(body('[aria-label="Slices"] > li')).toHaveLength(2);
+  expect(body('[role="dialog"] [role="button"]')).toHaveLength(2);
   expect(text()).not.toContain('Back to release');
 });
 
@@ -161,8 +166,11 @@ test('the waterfall draws each step as a proportional bar, outlines and labels t
   const sheet = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} onClose={() => undefined} />);
   await sheet.answer('efficiency.sliceWaterfall', waterfall({}));
 
-  expect(facts(body('[aria-label="Summary"]')[0] as Element)).toMatchObject({ Delivery: '8.0 min', 'Model time': '3.0 min', 'Lease wait': '4.0 s', Cost: '$0.500Estimated', 'Cache hit': '75%' });
-  expect(body('[aria-label="Step waterfall"] > ul > li').map((row) => row.querySelector('button')?.textContent)).toEqual(['build', 'testFailed']);
+  expect(['Delivery', 'Model time', 'Lease wait', 'Cost', 'Cache hit'].map(stat)).toEqual(['8.0 min', '3.0 min', '4.0 s', '$0.500Estimated', '75%']);
+  expect(Array.from(panel('Step waterfall')?.querySelectorAll('[aria-label="Legend"] li') ?? [], (item) => [item.textContent, item.firstElementChild?.getAttribute('style')])).toEqual(
+    ['Agent', 'Command', 'Review', 'Repair', 'Merge'].map((name, at) => [name, `background: var(--series-${at + 1});`]),
+  );
+  expect(stepRows().map((row) => row.querySelector('button')?.textContent)).toEqual(['build', 'testFailed']);
   expect(stepBars().map((bar) => [bar.style.left, bar.style.width])).toEqual([['0%', '50%'], ['50%', '50%']]);
   expect(stepBars().map((bar) => bar.firstElementChild?.getAttribute('style'))).toEqual([expect.stringContaining('var(--series-1)'), expect.stringContaining('var(--series-2)')]);
   expect(stepBars().map((bar) => bar.className.includes('ring-destructive'))).toEqual([false, true]);
@@ -170,10 +178,10 @@ test('the waterfall draws each step as a proportional bar, outlines and labels t
   expect(text()).not.toContain('npm test'); // folded until the step opens
 
   click(button('build'));
-  expect(facts(body('[aria-label="Step waterfall"] dl')[0] as Element)).toMatchObject({ Route: 'claude/opus@high', Time: '50.0 s working · 10.0 s waiting', Cost: '$0.500Estimated', Tokens: '1.2k in · 300 out · 4.0k cached' });
+  expect(facts(panel('Step waterfall')?.querySelector('dl') as Element)).toMatchObject({ Route: 'claude/opus@high', Time: '50.0 s working · 10.0 s waiting', Cost: '$0.500Estimated', Tokens: '1.2k in · 300 out · 4.0k cached' });
   click(button(/^test/));
   const checks = body('[aria-label="Check runs of test"] > li');
-  expect(checks.map((check) => Array.from(check.querySelectorAll('[data-slot="badge"]')).map((badge) => badge.textContent))).toEqual([['Initial', 'failed'], ['Baseline', 'passed']]);
+  expect(checks.map((check) => Array.from(check.querySelectorAll('div:first-child > span')).map((badge) => badge.textContent))).toEqual([['Initial', 'failed'], ['Baseline', 'passed']]);
   expect(checks.map((check) => facts(check))).toEqual([
     { Duration: '45.0 s', 'Lease wait': '4.0 s', 'CPU time': '1.5 min', 'Peak RAM': '2048 MB', 'Peak procs': '17' },
     { Duration: '900 ms', 'Lease wait': '—', 'CPU time': '—', 'Peak RAM': '—', 'Peak procs': '—' },
@@ -197,14 +205,14 @@ test('the run switcher appears only with more than one run, and the answer to th
 
   const single = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_B} onClose={() => undefined} />);
   await single.answer('efficiency.sliceWaterfall', waterfall({ sliceId: SLICE_B, runs: [{ runId: RUN_2, state: 'done', createdAt: 2, endedAt: 3, workflowSlug: 'feature' }] }));
-  expect(body('[role="radiogroup"]')).toHaveLength(1); // the first sheet's only
+  expect(body('[aria-label="Run"]')).toHaveLength(1); // the first sheet's only
 });
 
 test('a step whose outcome failed or timed out is marked failed even without a failure kind', async () => {
   const sheet = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} onClose={() => undefined} />);
   await sheet.answer('efficiency.sliceWaterfall', waterfall({ steps: [step({ outcome: 'failed' }), step({ dispatchId: 'd2', outcome: 'timed_out', createdAt: MIN, endedAt: 2 * MIN })] }));
   expect(stepBars().map((bar) => bar.className.includes('ring-destructive'))).toEqual([true, true]);
-  expect(body('[aria-label="Step waterfall"] > ul > li').map((row) => row.querySelector('button')?.textContent)).toEqual(['buildFailed', 'buildFailed']);
+  expect(stepRows().map((row) => row.querySelector('button')?.textContent)).toEqual(['buildFailed', 'buildFailed']);
 });
 
 test('the waterfall says when its read failed or the slice has no steps, and marks a cut step list', async () => {

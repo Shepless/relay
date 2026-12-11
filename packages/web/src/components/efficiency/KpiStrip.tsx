@@ -1,7 +1,5 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import type { ReactNode } from 'react';
-import { Card } from '../../ui/card';
-import { Skeleton } from '../../ui/skeleton';
+import { Stat, StatGrid, Skeleton } from '../relay/Extras';
 import { CostSourceBadge, costText } from './CostSourceBadge';
 import { percent, span } from './format';
 
@@ -43,15 +41,7 @@ function cacheHitRate(models: Report['cacheByModel']): number | null {
   return prompt === 0 ? null : hits / prompt;
 }
 
-function Kpi({ label, value, note }: { readonly label: string; readonly value: ReactNode; readonly note: ReactNode }) {
-  return (
-    <Card className="min-w-0 gap-1 px-4 py-3">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="truncate text-xl font-semibold tabular-nums">{value}</p>
-      <p className="flex min-h-5 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">{note}</p>
-    </Card>
-  );
-}
+const LABELS = ['Total spend', 'Delivery time', 'First-pass rate', 'Cache hit rate'] as const;
 
 /** The four headline figures of the report: spend, delivery time, first-pass rate and prompt-cache hit rate. */
 export function KpiStrip({ report }: { readonly report: Pick<Report, 'releases' | 'spend' | 'cacheByModel'> }) {
@@ -59,29 +49,25 @@ export function KpiStrip({ report }: { readonly report: Pick<Report, 'releases' 
   const avg = weightedMean(releases, (r) => r.avgDeliveryMs, (r) => r.measuredSliceCount);
   const median = medianOf(releases.map((r) => r.medianDeliveryMs));
   return (
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <Kpi label="Total spend" value={costText(spend.totalCostUsd, spend.costSource)} note={<>
+    <StatGrid framed>
+      <Stat size="lg" label={LABELS[0]} value={costText(spend.totalCostUsd, spend.costSource)} sub={<>
         <CostSourceBadge source={spend.costSource} />
         {spend.uncostedTurns > 0 && <span>{`${spend.uncostedTurns} turns without cost data`}</span>}
       </>} />
-      <Kpi label="Delivery time" value={span(avg)} note={`Median ${span(median)}`} />
-      <Kpi label="First-pass rate" value={percent(weightedMean(releases, (r) => r.firstPassRate, (r) => r.sliceCount))} note="Slices that passed first time" />
-      <Kpi label="Cache hit rate" value={percent(cacheHitRate(report.cacheByModel))} note="Prompt tokens served from cache" />
-    </div>
+      <Stat size="lg" label={LABELS[1]} value={span(avg)} sub={`Median ${span(median)}`} />
+      <Stat size="lg" label={LABELS[2]} value={percent(weightedMean(releases, (r) => r.firstPassRate, (r) => r.sliceCount))} sub="Slices that passed first time" />
+      <Stat size="lg" label={LABELS[3]} value={percent(cacheHitRate(report.cacheByModel))} sub="Prompt tokens served from cache" />
+    </StatGrid>
   );
 }
 
-/** The strip's outline while the report is read: the same grid and cards, so nothing jumps when the figures arrive. */
+/** The strip's outline while the report is read: the same grid and cells, so nothing jumps when the figures arrive. */
 export function KpiStripSkeleton() {
   return (
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      {[0, 1, 2, 3].map((index) => (
-        <Card key={index} className="min-w-0 gap-1 px-4 py-3">
-          <Skeleton className="h-4 w-20" />
-          <Skeleton className="h-7 w-24" />
-          <Skeleton className="h-4 w-32" />
-        </Card>
+    <StatGrid framed>
+      {LABELS.map((label) => (
+        <Stat key={label} size="lg" label={label} value={<Skeleton className="h-7 w-24" />} sub={<Skeleton className="h-4 w-32" />} />
       ))}
-    </div>
+    </StatGrid>
   );
 }

@@ -67,24 +67,24 @@ test('the release metric switches the chart, and a release row or a chart point 
   expect(chartTitles(at)).toEqual(['Delivery time per slice']);
   expect(legend(at)).toEqual(['Median', 'Average']);
 
-  click(Array.from(at.querySelectorAll('[role="radio"]')).find((radio) => radio.textContent === 'Cost / slice'));
+  click(Array.from(at.querySelectorAll('[role="radio"]')).find((radio) => radio.textContent === 'Cost'));
   expect(chartTitles(at)).toEqual(['Cost per slice']);
   expect(legend(at)).toEqual(['Reported', 'Estimated']);
   expect(text(at)).toContain('1 releases without this measure are left out.'); // the uncosted v2 release has no point
 
-  click(Array.from(at.querySelectorAll('[role="radio"]')).find((radio) => radio.textContent === 'First-pass %'));
+  click(Array.from(at.querySelectorAll('[role="radio"]')).find((radio) => radio.textContent === 'First pass'));
   expect(chartTitles(at)).toEqual(['First-pass rate']);
   expect(legend(at)).toEqual([]); // one series needs no legend
 
   click(at.querySelector('[data-hit="0"]')); // oldest first: the v2 release
   expect(onSelect).toHaveBeenLastCalledWith('r-v2');
-  click(Array.from(at.querySelectorAll('li button')).find((row) => text(row).includes('3.0.0')));
+  click(Array.from(at.querySelectorAll('[role="button"]')).find((row) => text(row).includes('3.0.0')));
   expect(onSelect).toHaveBeenLastCalledWith('r-v3');
 });
 
 test('an uncosted release says No cost data rather than $0.00, and every release row shows it opens a drill-down', () => {
   const at = show(<ReleaseTrendsSection report={{ releases: [V3, V2] }} onSelectRelease={vi.fn()} />);
-  const buttons = Array.from(at.querySelectorAll('li button'));
+  const buttons = Array.from(at.querySelectorAll('[role="button"]'));
   const rows = buttons.map((row) => text(row));
   expect(rows[0]).toContain('$4.00');
   expect(rows[0]).toContain('Mixed');
@@ -97,7 +97,7 @@ test('an uncosted release says No cost data rather than $0.00, and every release
 });
 
 test('the headline figures roll the releases up, and say so when there is nothing to roll up', () => {
-  const kpis = (node: React.ReactNode) => Array.from(show(node).querySelectorAll('[data-slot="card"]')).map((card) => text(card));
+  const kpis = (node: React.ReactNode) => Array.from(show(node).querySelectorAll('.display'), (value) => text(value.parentElement ?? value));
   expect(kpis(<KpiStrip report={{ releases: [V3, V2], spend: SPEND, cacheByModel: CACHE }} />)).toEqual([
     'Total spend$4.50Mixed3 turns without cost data',
     'Delivery time15.0 minMedian 13.0 min',
@@ -113,18 +113,18 @@ test('with no releases, no costed release, or no data at all, each part says so 
   expect(none.querySelector('svg')).toBeNull();
 
   const uncosted = show(<ReleaseTrendsSection report={{ releases: [V2] }} onSelectRelease={vi.fn()} />);
-  click(Array.from(uncosted.querySelectorAll('[role="radio"]')).find((radio) => radio.textContent === 'Cost / slice'));
+  click(Array.from(uncosted.querySelectorAll('[role="radio"]')).find((radio) => radio.textContent === 'Cost'));
   expect(text(uncosted)).toContain('No cost data for these releases.');
   expect(uncosted.querySelector('svg[role="img"]')).toBeNull();
 });
 
 test('spend shows every kind of work beside the delivery phases with neutral source badges, and time splits initial checks from merge retests', () => {
   const at = show(<BreakdownSection spend={SPEND} timeSplit={TIME} />);
-  const [spend, time] = Array.from(at.querySelectorAll('[role="region"]'));
+  const [spend, time, kindsPanel] = Array.from(at.querySelectorAll('section'));
   expect(chartTitles(spend as Element)).toEqual(['Spend by phase']);
   const phases = Array.from((spend as Element).querySelectorAll('[data-hit]')).length;
   expect(phases).toBe(4); // build, Lead chat, playbooks, workers
-  const kinds = Array.from((spend as Element).querySelectorAll('ul[aria-label="Spend by kind of work"] li')).map((li) => text(li));
+  const kinds = Array.from((kindsPanel as Element).querySelectorAll(':scope > div > div'), (row) => text(row));
   expect(kinds).toEqual(['Delivery$3.00Mixed', 'Lead chat$1.00Reported', 'Playbooks$0.500Estimated', 'WorkersNo cost data']);
   expect(chartTitles(time as Element)).toEqual(['Delivery time split']);
   expect(Array.from(time?.querySelectorAll('[data-hit]') ?? [])).toHaveLength(6);

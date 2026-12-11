@@ -1,20 +1,22 @@
 import type { ChartSpec, RpcOutput } from '@relay-v3/contract';
-import { ChevronRight } from 'lucide-react';
 import { useState } from 'react';
-import { ButtonGroup } from '../../ui/button-group';
-import { Card } from '../../ui/card';
-import { Chart } from '../ChartBlock';
+import { ChartPanel } from '../ChartBlock';
+import { Badge } from '../relay/Badge';
+import { Icon } from '../relay/Icon';
+import { Panel, PanelRow } from '../relay/Panel';
+import { SegmentedControl } from '../relay/SegmentedControl';
 import { CostSourceBadge, costText, NO_COST } from './CostSourceBadge';
 import { percent } from './format';
+import { ReportNote } from './ReportNote';
 
 type Report = RpcOutput<'efficiency.report'>;
 type Release = Report['releases'][number];
 type Metric = 'delivery' | 'cost' | 'firstPass';
 
 const METRICS: readonly { readonly value: Metric; readonly label: string }[] = [
-  { value: 'delivery', label: 'Delivery time' },
-  { value: 'cost', label: 'Cost / slice' },
-  { value: 'firstPass', label: 'First-pass %' },
+  { value: 'delivery', label: 'Time' },
+  { value: 'cost', label: 'Cost' },
+  { value: 'firstPass', label: 'First pass' },
 ];
 const MINUTE_MS = 60_000;
 const round2 = (value: number): number => Math.round(value * 100) / 100;
@@ -50,19 +52,26 @@ function seriesOf(metric: Metric, releases: readonly Release[]): { readonly show
 
 function ReleaseRow({ release, onSelect }: { readonly release: Release; readonly onSelect: (releaseId: string) => void }) {
   return (
-    <li>
-      <button type="button" onClick={() => onSelect(release.releaseId)} className="grid w-full cursor-pointer grid-cols-[1fr_auto] items-center gap-x-3 gap-y-0.5 px-3.5 py-2.5 text-left text-sm outline-none hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:grid-cols-[minmax(0,2fr)_6rem_4rem_minmax(0,9rem)_4rem_1rem] sm:px-5">
-        <span className="min-w-0 truncate font-medium">{nameOf(release)}{release.version !== null && release.milestoneCode !== null && <span className="ml-2 font-normal text-muted-foreground">{release.milestoneCode}</span>}</span>
-        <span className="text-xs text-muted-foreground sm:text-sm">{dayOf(release)}</span>
-        <span className="text-xs tabular-nums text-muted-foreground sm:text-sm">{`${release.sliceCount} slices`}</span>
-        <span className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm">
-          <span className={release.costSource === 'unknown' ? 'text-muted-foreground' : 'tabular-nums'}>{costText(release.totalCostUsd, release.costSource)}</span>
-          <CostSourceBadge source={release.costSource} focusable={false} />
+    <PanelRow top onClick={() => onSelect(release.releaseId)}>
+      <Icon name="package" className="mt-0.5 text-muted-foreground" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1 md:flex-row md:items-center md:gap-4">
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          {release.version !== null && <Badge variant="outline">{release.version}</Badge>}
+          <span className="label truncate">{release.version === null ? nameOf(release) : release.title}</span>
+          {release.version !== null && release.milestoneCode !== null && <span className="small text-muted-foreground">{release.milestoneCode}</span>}
         </span>
-        <span className="text-xs tabular-nums text-muted-foreground sm:text-right sm:text-sm">{`${percent(release.reworkRate)} rework`}</span>
-        <ChevronRight aria-hidden className="size-4 shrink-0 justify-self-end text-muted-foreground" />
-      </button>
-    </li>
+        <span className="small flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums text-muted-foreground md:shrink-0">
+          <span>{dayOf(release)}</span>
+          <span>{`${release.sliceCount} slices`}</span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className={release.costSource === 'unknown' ? undefined : 'text-foreground'}>{costText(release.totalCostUsd, release.costSource)}</span>
+            <CostSourceBadge source={release.costSource} focusable={false} />
+          </span>
+          <span>{`${percent(release.reworkRate)} rework`}</span>
+        </span>
+      </div>
+      <Icon name="chevron-right" className="mt-0.5 text-muted-foreground" />
+    </PanelRow>
   );
 }
 
@@ -75,29 +84,25 @@ export function ReleaseTrendsSection({ report, onSelectRelease }: { readonly rep
   // the same order the dates shown read in (and the store's timeline index), with the id breaking ties
   const oldestFirst = [...report.releases].sort((a, b) => (a.releasedAt ?? a.createdAt) - (b.releasedAt ?? b.createdAt) || a.releaseId.localeCompare(b.releaseId));
   const drawn = seriesOf(metric, oldestFirst);
+  if (report.releases.length === 0) {
+    return <Panel title="Releases"><ReportNote>No releases yet: trends appear once a release ships.</ReportNote></Panel>;
+  }
+  const picker = (
+    <div className="flex px-4 py-2.5">
+      <SegmentedControl size="sm" aria-label="Release metric" items={METRICS} value={metric} onValueChange={(next) => setMetric(METRICS.find((each) => each.value === next)?.value ?? metric)} />
+    </div>
+  );
   return (
-    <section aria-label="Release trends" className="flex flex-col gap-3">
-      <Card role="region" aria-label="Releases" className="gap-0 overflow-hidden py-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-3 sm:px-5">
-          <h2 className="text-sm font-semibold">Releases</h2>
-          <ButtonGroup label="Release metric" options={METRICS} value={metric} onChange={setMetric} />
-        </div>
-        {report.releases.length === 0 ? (
-          <p className="border-t px-3.5 py-3 text-sm text-muted-foreground sm:px-5">No releases yet: trends appear once a release ships.</p>
-        ) : (
-          <>
-            <div className="border-t p-3 sm:px-5">
-              {drawn === null
-                ? <p className="text-sm text-muted-foreground">{metric === 'cost' ? `${NO_COST} for these releases.` : 'No release has this measure yet.'}</p>
-                : <Chart spec={drawn.spec} onSelect={(index) => { const release = drawn.shown[index]; if (release !== undefined) onSelectRelease(release.releaseId); }} />}
-              {drawn !== null && drawn.shown.length < report.releases.length && <p className="pt-2 text-xs text-muted-foreground">{`${report.releases.length - drawn.shown.length} releases without this measure are left out.`}</p>}
-            </div>
-            <ul aria-label="Releases, newest first" className="divide-y border-t">
-              {[...oldestFirst].reverse().map((release) => <ReleaseRow key={release.releaseId} release={release} onSelect={onSelectRelease} />)}
-            </ul>
-          </>
-        )}
-      </Card>
-    </section>
+    <>
+      {drawn === null ? (
+        <Panel title="Trends">{picker}<ReportNote>{metric === 'cost' ? `${NO_COST} for these releases.` : 'No release has this measure yet.'}</ReportNote></Panel>
+      ) : (
+        <ChartPanel spec={drawn.spec} toolbar={picker} onSelect={(index) => { const release = drawn.shown[index]; if (release !== undefined) onSelectRelease(release.releaseId); }} />
+      )}
+      {drawn !== null && drawn.shown.length < report.releases.length && <p className="small -mt-2 text-muted-foreground">{`${report.releases.length - drawn.shown.length} releases without this measure are left out.`}</p>}
+      <Panel title="Releases" count={report.releases.length}>
+        {[...oldestFirst].reverse().map((release) => <ReleaseRow key={release.releaseId} release={release} onSelect={onSelectRelease} />)}
+      </Panel>
+    </>
   );
 }

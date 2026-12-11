@@ -1,8 +1,8 @@
 import type { ChartSpec, RpcOutput } from '@relay-v3/contract';
-import type { ReactNode } from 'react';
-import { Card } from '../../ui/card';
-import { Chart } from '../ChartBlock';
+import { ChartPanel } from '../ChartBlock';
+import { Panel, PanelRow } from '../relay/Panel';
 import { CostSourceBadge, costText } from './CostSourceBadge';
+import { ReportNote } from './ReportNote';
 
 type Report = RpcOutput<'efficiency.report'>;
 type Spend = Report['spend'];
@@ -25,18 +25,10 @@ const TIME_PARTS: readonly { readonly key: keyof TimeSplit; readonly label: stri
 ];
 const round2 = (value: number): number => Math.round(value * 100) / 100;
 
-function Panel({ title, empty, children }: { readonly title: string; readonly empty: string | null; readonly children: ReactNode }) {
-  return (
-    <Card role="region" aria-label={title} className="min-w-0 gap-0 overflow-hidden py-0">
-      <h2 className="px-3.5 py-3 text-sm font-semibold sm:px-5">{title}</h2>
-      {empty === null ? children : <p className="border-t px-3.5 py-3 text-sm text-muted-foreground sm:px-5">{empty}</p>}
-    </Card>
-  );
-}
-
-/** Spend per delivery phase and per kind of work as one chart (reported dollars beside estimated) and a list that names each kind's source. */
-function SpendPanel({ spend }: { readonly spend: Spend }) {
+/** Spend per delivery phase as one chart: reported dollars beside estimated. */
+function SpendChart({ spend }: { readonly spend: Spend }) {
   const phases = spend.phases.filter((row) => row.dispatches > 0 || row.costUsd > 0);
+  if (phases.length === 0) return <Panel title="Spend by phase"><ReportNote>No spend in this window yet.</ReportNote></Panel>;
   const spec: ChartSpec = {
     type: 'hbar', title: 'Spend by phase', unit: 'USD', x: phases.map((row) => PHASE[row.phase]),
     series: [
@@ -44,44 +36,46 @@ function SpendPanel({ spend }: { readonly spend: Spend }) {
       { name: 'Estimated', values: phases.map((row) => round2(row.estimatedCostUsd)) },
     ],
   };
+  return <ChartPanel spec={spec} />;
+}
+
+/** Spend per kind of work, each row naming where its figure came from. */
+function SpendByKind({ spend }: { readonly spend: Spend }) {
   return (
-    <Panel title="Spend by category and phase" empty={phases.length === 0 ? 'No spend in this window yet.' : null}>
-      <div className="border-t p-3 sm:px-5"><Chart spec={spec} /></div>
-      <ul aria-label="Spend by kind of work" className="divide-y border-t">
-        {spend.categories.map((row) => (
-          <li key={row.category} className="flex items-center justify-between gap-3 px-3.5 py-2 text-sm sm:px-5">
-            <span className="min-w-0 truncate">{CATEGORY[row.category]}</span>
-            <span className="flex shrink-0 items-center gap-1.5">
-              <span className={row.costSource === 'unknown' ? 'text-muted-foreground' : 'tabular-nums'}>{costText(row.costUsd, row.costSource)}</span>
-              <CostSourceBadge source={row.costSource} />
-            </span>
-          </li>
-        ))}
-      </ul>
+    <Panel title="Spend by kind of work" count={spend.categories.length}>
+      {spend.categories.map((row) => (
+        <PanelRow key={row.category}>
+          <span className="label min-w-0 flex-1 truncate">{CATEGORY[row.category]}</span>
+          <span className="flex shrink-0 items-center gap-1.5">
+            <span className={row.costSource === 'unknown' ? 'small text-muted-foreground' : 'small tabular-nums'}>{costText(row.costUsd, row.costSource)}</span>
+            <CostSourceBadge source={row.costSource} />
+          </span>
+        </PanelRow>
+      ))}
     </Panel>
   );
 }
 
 /** Where delivery time went: model time, initial checks apart from merge retests, and the waits for a lease, the queue and holds. */
-function TimePanel({ timeSplit }: { readonly timeSplit: TimeSplit }) {
+function TimeChart({ timeSplit }: { readonly timeSplit: TimeSplit }) {
   const parts = TIME_PARTS.map((part) => ({ label: part.label, ms: timeSplit[part.key] }));
   const peak = Math.max(...parts.map((part) => part.ms));
+  if (peak === 0) return <Panel title="Delivery time split"><ReportNote>No delivery time recorded in this window yet.</ReportNote></Panel>;
   // seconds while the biggest part is under a minute, else minutes, so a short window does not round every bar to 0
   const [unit, per] = peak < 60_000 ? (['s', 1_000] as const) : (['min', 60_000] as const);
   const spec: ChartSpec = { type: 'hbar', title: 'Delivery time split', unit, x: parts.map((part) => part.label), series: [{ name: 'Time', values: parts.map((part) => round2(part.ms / per)) }] };
-  return (
-    <Panel title="Delivery time split" empty={peak === 0 ? 'No delivery time recorded in this window yet.' : null}>
-      <div className="border-t p-3 sm:px-5"><Chart spec={spec} /></div>
-    </Panel>
-  );
+  return <ChartPanel spec={spec} />;
 }
 
-/** What the window cost and where its time went, side by side on desktop and stacked at 390px. */
+/** What the window cost and where its time went: the two charts side by side on desktop and stacked at 390px, then spend by kind of work. */
 export function BreakdownSection({ spend, timeSplit }: { readonly spend: Spend; readonly timeSplit: TimeSplit }) {
   return (
-    <section aria-label="Breakdown" className="grid gap-3 lg:grid-cols-2">
-      <SpendPanel spend={spend} />
-      <TimePanel timeSplit={timeSplit} />
-    </section>
+    <>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <SpendChart spend={spend} />
+        <TimeChart timeSplit={timeSplit} />
+      </div>
+      {spend.categories.length > 0 && <SpendByKind spend={spend} />}
+    </>
   );
 }

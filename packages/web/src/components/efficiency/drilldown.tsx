@@ -1,12 +1,7 @@
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { useTransport } from '../../transport/react';
-import { Button } from '../../ui/button';
-import { cn } from '../../ui/cn';
 import { messageOf } from '../../transport/error';
-
-/** About 680px on the right; below 768px the shared bottom sheet, held at a fixed 92% of the screen so it never resizes while closing. */
-export const DRILLDOWN_SHEET = 'gap-0 max-md:h-[92vh] md:w-[min(680px,92vw)] md:max-w-2xl';
 
 type DrillName = 'efficiency.releaseSlices' | 'efficiency.sliceWaterfall';
 interface Settled<T> {
@@ -37,14 +32,4 @@ export function useDrilldown<N extends DrillName>(name: N, input: RpcInput<N>, p
   }, [socket, name, projectId, key]);
   const pending = settled?.key !== key;
   return { value: settled?.value ?? null, error: pending ? null : (settled?.error ?? null), pending, retry: () => setAttempt((now) => now + 1) };
-}
-
-/** A line saying what the sheet is doing or why it has nothing: reading, failed (with a retry) or empty. */
-export function DrilldownNote({ children, onRetry }: { readonly children: ReactNode; readonly onRetry?: () => void }) {
-  return (
-    <div role={onRetry === undefined ? 'status' : 'alert'} className={cn('flex flex-wrap items-center gap-3 py-4 text-sm', onRetry === undefined ? 'text-muted-foreground' : 'text-destructive')}>
-      <p className="min-w-0 break-words">{children}</p>
-      {onRetry !== undefined && <Button type="button" variant="outline" size="sm" onClick={onRetry}>Retry</Button>}
-    </div>
-  );
 }

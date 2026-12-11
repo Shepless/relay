@@ -3,7 +3,7 @@ import { parseChartSpec } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { Chart, ChartBlock } from './ChartBlock';
+import { Chart, ChartBlock, ChartPanel } from './ChartBlock';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -211,4 +211,17 @@ test('Chart reports the activated item by click and by Enter or Space after arro
   const plain = draw(spec('bar'));
   fire(plain.querySelector('[data-hit="1"]'), 'click');
   expect(onSelect).toHaveBeenCalledTimes(3);
+});
+
+test('a ChartPanel is a Panel titled by the chart, with its toolbar above the chart, the same Chart/Table toggle and series in token order', () => {
+  const parsed = parseChartSpec(spec('stacked-bar', [...two, { name: 'Held', values: [1, 1, 1] }, { name: 'Retried', values: [0, 1, 0] }, { name: 'Merged late', values: [2, 0, 1] }]));
+  if (!parsed.ok) throw new Error(parsed.reason);
+  const host = document.body.appendChild(document.createElement('div'));
+  act(() => createRoot(host).render(<ChartPanel spec={parsed.spec} toolbar={<p>Pick a measure</p>} />));
+  const panel = host.querySelector('section');
+  expect(panel?.querySelector(':scope > header')?.textContent).toContain('Slices');
+  expect(panel?.querySelector(':scope > div > p')?.textContent).toBe('Pick a measure');
+  expect(fills(panel as Element, '[data-mark="bar"]').filter((fill, at, every) => every.indexOf(fill) === at)).toEqual([1, 2, 3, 4, 5].map((n) => `var(--series-${n})`));
+  act(() => panel?.querySelector<HTMLButtonElement>('[role="radio"]:nth-child(2)')?.click());
+  expect(panel?.querySelector('caption')?.textContent).toBe('Slices');
 });

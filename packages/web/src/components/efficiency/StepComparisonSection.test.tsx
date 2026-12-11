@@ -34,19 +34,19 @@ function mount(node: React.ReactNode): HTMLElement {
   return host;
 }
 
-test('only a route with fewer than 3 dispatches is flagged Low sample, and each card shows its figures', () => {
+test('only a route with fewer than 3 dispatches is flagged Low sample, and each row shows its figures', () => {
   const view = mount(<StepComparisonSection rows={[row(), row({ model: 'haiku', dispatches: 2 }), row({ model: 'opus', dispatches: 3, costSource: 'estimated' })]} />);
-  const cards = Array.from(view.querySelectorAll('li'));
+  const cards = Array.from(view.querySelectorAll('section > div > div'));
   expect(cards.map((card) => card.textContent?.includes('Low sample'))).toEqual([false, true, false]);
   expect(cards[0]?.textContent).toContain('n = 5');
   expect(cards[0]?.textContent).toMatch(/First pass80%.*Repair20%.*Avg cost\$0\.100.*Total cost\$0\.500Reported.*Avg active time1\.0 min.*Cache hit80%/);
   expect(cards[2]?.textContent).toContain('Estimated');
 });
 
-test('routes are grouped under one card per workflow step', () => {
+test('routes are grouped under one panel per workflow step', () => {
   const view = mount(<StepComparisonSection rows={[row(), row({ stepName: 'review', model: 'opus' }), row({ model: 'haiku' })]} />);
-  expect(Array.from(view.querySelectorAll('[data-slot="card-title"]')).map((title) => title.textContent)).toEqual(['feature · build', 'feature · review']);
-  expect(view.querySelectorAll('li')).toHaveLength(3);
+  expect(Array.from(view.querySelectorAll('section > header'), (header) => header.firstChild?.textContent)).toEqual(['feature · build', 'feature · review']);
+  expect(view.querySelectorAll('section > div > div')).toHaveLength(3);
 });
 
 test('steps with no rows show an empty state', () => {
@@ -74,7 +74,7 @@ test('diagnostics list current and retired failure kinds, verdicts and per-model
   expect(view.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b/i);
 });
 
-test('diagnostics show an empty state in each card', () => {
+test('diagnostics show an empty state in each panel', () => {
   const text = mount(<DiagnosticsSection failures={[]} verdicts={[]} cacheByModel={[]} />).textContent ?? '';
   expect(text).toContain('No failures in this window.');
   expect(text).toContain('No reviews in this window.');

@@ -1,26 +1,27 @@
 import type { RpcOutput, SliceId } from '@relay-v3/contract';
-import { RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { BreakdownSection } from '../components/efficiency/BreakdownSection';
+import { CheckTelemetry } from '../components/efficiency/CheckTelemetry';
 import { DiagnosticsSection } from '../components/efficiency/DiagnosticsSection';
-import { DASH, checkRunPhaseLabel, span } from '../components/efficiency/format';
 import { KpiStrip, KpiStripSkeleton } from '../components/efficiency/KpiStrip';
+import { Recommendations } from '../components/efficiency/Recommendations';
 import { ReleaseDrilldownSheet } from '../components/efficiency/ReleaseDrilldownSheet';
 import { ReleaseTrendsSection } from '../components/efficiency/ReleaseTrendsSection';
+import { ReportNote } from '../components/efficiency/ReportNote';
 import { SliceWaterfallSheet } from '../components/efficiency/SliceWaterfallSheet';
 import { StepComparisonSection } from '../components/efficiency/StepComparisonSection';
-import { useTransport } from '../transport/react';
-import { Badge, type BadgeVariant } from '../ui/badge';
-import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
-import { Card } from '../ui/card';
-import { cn } from '../ui/cn';
-import { Skeleton } from '../ui/skeleton';
+import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
+import { Pills, Skeleton } from '../components/relay/Extras';
+import { EmptyState, Panel } from '../components/relay/Panel';
+import { SegmentedControl } from '../components/relay/SegmentedControl';
+import { PageHeader } from '../components/relay/Shell';
+import { Tabs } from '../components/relay/Tabs';
+import { Page } from '../components/relay/Templates';
 import { messageOf } from '../transport/error';
+import { useTransport } from '../transport/react';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 type Report = RpcOutput<'efficiency.report'>;
-type CheckStat = Report['checkStats'][number];
-type Suggestion = NonNullable<Report['suggestions']>[number];
 type Window = '1d' | '7d' | '30d' | '90d';
 type Tab = 'releases' | 'spend' | 'quality';
 type Loaded =
@@ -42,22 +43,11 @@ const TABS: readonly { readonly value: Tab; readonly label: string }[] = [
 ];
 const WINDOW_DAYS: Readonly<Record<Window, number>> = { '1d': 1, '7d': 7, '30d': 30, '90d': 90 };
 
-/** Each advisor rule's title and how loud its card is: the bad-actor check rules warn, the route rules inform. */
-const SUGGESTION: Readonly<Record<Suggestion['kind'], { readonly title: string; readonly variant: BadgeVariant }>> = {
-  cache_bleed: { title: 'Cache bleed', variant: 'info' },
-  over_provisioned: { title: 'Over-provisioned', variant: 'info' },
-  false_economy: { title: 'False economy', variant: 'info' },
-  bottleneck: { title: 'Bottleneck', variant: 'warning' },
-  check_oversubscribed: { title: 'Check oversubscribed', variant: 'warning' },
-  check_contention: { title: 'Lease contention', variant: 'warning' },
-  check_flaky_timeouts: { title: 'Flaky timeouts', variant: 'destructive' },
-  check_high_memory: { title: 'High memory', variant: 'warning' },
-  check_slow: { title: 'Slow check', variant: 'warning' },
-  merge_retest_overhead: { title: 'Merge retest overhead', variant: 'warning' },
-  runner_abort_rate: { title: 'Runner aborts', variant: 'destructive' },
+/** The option a header control's string names; nothing for one the control does not offer. */
+const choose = <T extends string>(options: readonly { readonly value: T }[], set: (value: T) => void) => (next: string) => {
+  const found = options.find((option) => option.value === next);
+  if (found !== undefined) set(found.value);
 };
-
-const fixed = (value: number | null): string => (value === null ? DASH : value.toFixed(1));
 
 /**
  * Efficiency (`#/efficiency`): the project's `efficiency.report` over a chosen window, the same report the Lead's
@@ -95,63 +85,41 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
   const [window, setWindow] = useState<Window>('30d');
   const { loaded, reload } = useReport(projectId, window);
   const [tab, setTab] = useState<Tab>('releases');
-  const busy = loaded.status === 'loading';
+  const phone = useMediaQuery(BELOW_MD);
+  const tabs = <Tabs variant={phone ? 'equal' : 'bar'} items={TABS} value={tab} onValueChange={choose(TABS, setTab)} />;
+  const range = phone
+    ? <Pills aria-label="Window" items={WINDOWS} value={window} onValueChange={choose(WINDOWS, setWindow)} />
+    : <SegmentedControl aria-label="Window" items={WINDOWS} value={window} onValueChange={choose(WINDOWS, setWindow)} />;
+  const refresh = <IconButton icon="refresh-cw" label="Refresh" variant="outline" size={phone ? 'touch' : 'md'} disabled={loaded.status === 'loading'} onClick={reload} />;
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 py-4 md:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-lg font-semibold">Efficiency</h1>
-        <div className="flex flex-wrap items-center gap-2">
-          <ButtonGroup label="Window" options={WINDOWS} value={window} onChange={setWindow} />
-          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={reload}>
-            <RefreshCw aria-hidden className={cn(busy && 'animate-spin')} />Refresh
-          </Button>
-        </div>
-      </div>
-      {loaded.status === 'loading' && <Loading tab={tab} onTab={setTab} />}
-      {loaded.status === 'failed' && (
-        <Said alert>
-          <span>{`The efficiency report could not be read: ${loaded.error}`}</span>
-          <Button type="button" variant="outline" size="sm" onClick={reload}>Retry</Button>
-        </Said>
-      )}
-      {loaded.status === 'ready' && <ReportView projectId={projectId} report={loaded.report} tab={tab} onTab={setTab} window={window} onShowLonger={() => setWindow('30d')} />}
-    </div>
+    <>
+      {phone ? (
+        <>
+          <PageHeader title="Efficiency" actions={refresh} />
+          {tabs}
+        </>
+      ) : <PageHeader title="Efficiency" tabs={tabs} actions={<ButtonGroup>{range}{refresh}</ButtonGroup>} />}
+      <Page>
+        {phone && range}
+        {loaded.status === 'loading' && <Loading />}
+        {loaded.status === 'failed' && <Panel tone="failed"><ReportNote onRetry={reload}>{`The efficiency report could not be read: ${loaded.error}`}</ReportNote></Panel>}
+        {loaded.status === 'ready' && <ReportView projectId={projectId} report={loaded.report} tab={tab} window={window} onShowLonger={() => setWindow('30d')} />}
+      </Page>
+    </>
   );
 }
 
-/** The screen's outline while the report is read: the figures strip, the tabs and a panel's worth of blocks. */
-function Loading({ tab, onTab }: { readonly tab: Tab; readonly onTab: (tab: Tab) => void }) {
+/** The screen's outline while the report is read: the figures strip and a panel's worth of blocks. */
+function Loading() {
   return (
-    <div aria-busy="true" className="flex flex-col gap-4">
+    <div aria-busy="true" className="flex flex-col gap-4 md:gap-6">
       <span role="status" className="sr-only">Reading the efficiency report…</span>
       <KpiStripSkeleton />
-      <TabBar tab={tab} onTab={onTab} />
       {[0, 1].map((index) => (
-        <Card key={index} className="gap-0 overflow-hidden py-0">
-          <div className="px-3.5 py-3.5 sm:px-5"><Skeleton className="h-4 w-40" /></div>
-          <div className="border-t p-3.5 sm:px-5"><Skeleton className="h-36 w-full" /></div>
-        </Card>
+        <Panel key={index} title={<Skeleton className="h-4 w-40" />}>
+          <div className="p-4"><Skeleton className="h-36 w-full" /></div>
+        </Panel>
       ))}
-    </div>
-  );
-}
-
-function TabBar({ tab, onTab }: { readonly tab: Tab; readonly onTab: (tab: Tab) => void }) {
-  return (
-    <div role="tablist" aria-label="Efficiency views" className="grid grid-cols-3 gap-1 rounded-md bg-muted/60 p-1">
-      {TABS.map((option) => (
-        <Button key={option.value} type="button" role="tab" aria-selected={tab === option.value} size="sm" variant={tab === option.value ? 'secondary' : 'ghost'} className="h-auto min-h-8 min-w-0 cursor-pointer px-1 py-1.5 text-xs leading-tight whitespace-normal" onClick={() => onTab(option.value)}>
-          {option.label}
-        </Button>
-      ))}
-    </div>
-  );
-}
-
-function Said({ alert = false, children }: { readonly alert?: boolean; readonly children: ReactNode }) {
-  return (
-    <div role={alert ? 'alert' : 'status'} className={cn('flex flex-wrap items-center gap-3 py-4 text-sm', alert ? 'text-destructive' : 'text-muted-foreground')}>
-      {children}
     </div>
   );
 }
@@ -182,33 +150,36 @@ interface Drill {
 }
 const CLOSED: Drill = { releaseId: null, sliceId: null };
 
-function ReportView({ projectId, report, tab, onTab, window, onShowLonger }: {
+function ReportView({ projectId, report, tab, window, onShowLonger }: {
   readonly projectId: string;
   readonly report: Report;
   readonly tab: Tab;
-  readonly onTab: (tab: Tab) => void;
   readonly window: Window;
   readonly onShowLonger: () => void;
 }) {
   const [drill, setDrill] = useState<Drill>(CLOSED);
   if (isEmpty(report)) {
     return (
-      <Said>
-        <span>Nothing ran in this window yet: releases, spend, step comparisons and check telemetry appear once work does.</span>
-        {window !== '30d' && window !== '90d' && <Button type="button" variant="outline" size="sm" onClick={onShowLonger}>Show 30 days</Button>}
-      </Said>
+      <div role="status">
+        <EmptyState
+          size="panel"
+          icon="gauge"
+          title="Nothing ran in this window yet"
+          description="Releases, spend, step comparisons and check telemetry appear once work does."
+          action={window !== '30d' && window !== '90d' ? <Button onClick={onShowLonger}>Show 30 days</Button> : undefined}
+        />
+      </div>
     );
   }
   return (
-    <div className="flex flex-col gap-4">
+    <>
       <KpiStrip report={report} />
-      <TabBar tab={tab} onTab={onTab} />
-      <div role="tabpanel" aria-label={TABS.find((option) => option.value === tab)?.label} className="flex flex-col gap-4">
+      <div role="tabpanel" aria-label={TABS.find((option) => option.value === tab)?.label} className="flex flex-col gap-4 md:gap-6">
         {tab === 'releases' && <ReleaseTrendsSection report={report} onSelectRelease={(releaseId) => setDrill({ releaseId, sliceId: null })} />}
         {tab === 'spend' && (
           <>
             <BreakdownSection spend={report.spend} timeSplit={report.timeSplit} />
-            <Checks stats={report.checkStats} />
+            <CheckTelemetry stats={report.checkStats} />
           </>
         )}
         {tab === 'quality' && (
@@ -231,81 +202,6 @@ function ReportView({ projectId, report, tab, onTab, window, onShowLonger }: {
         onBack={() => setDrill((now) => ({ ...now, sliceId: null }))}
         onClose={() => setDrill(CLOSED)}
       />
-    </div>
-  );
-}
-
-/** A titled card; its body or, with nothing to show, a line saying so. */
-function Section({ title, empty, children }: { readonly title: string; readonly empty: string | null; readonly children: ReactNode }) {
-  return (
-    <Card role="region" aria-label={title} className="gap-0 overflow-hidden py-0">
-      <h2 className="px-3.5 py-3.5 text-sm font-semibold sm:px-5">{title}</h2>
-      {empty === null ? children : <p className="border-t px-3.5 py-3 text-sm text-muted-foreground sm:px-5">{empty}</p>}
-    </Card>
-  );
-}
-
-/** The advisor's suggestions as cards: the rule, what it is about, what to use instead, and why. */
-function Recommendations({ suggestions }: { readonly suggestions: readonly Suggestion[] }) {
-  return (
-    <Section title="Recommendations" empty={suggestions.length === 0 ? 'No recommendations: nothing in this window stands out.' : null}>
-      <ul className="grid gap-3 border-t p-3.5 sm:grid-cols-2 sm:p-5">
-        {suggestions.map((suggestion, index) => <RecommendationCard key={`${suggestion.kind}-${index}`} suggestion={suggestion} />)}
-      </ul>
-    </Section>
-  );
-}
-
-function RecommendationCard({ suggestion }: { readonly suggestion: Suggestion }) {
-  const rule = SUGGESTION[suggestion.kind];
-  const subject = suggestion.command ?? suggestion.route ?? ([suggestion.workflowSlug, suggestion.stepName].filter((part) => part !== null).join(' · ') || null);
-  return (
-    <li role="article" aria-label={rule.title} className="flex min-w-0 flex-col gap-1.5 rounded-md border p-3">
-      <Badge variant={rule.variant}>{rule.title}</Badge>
-      {subject !== null && <p className="truncate font-mono text-xs">{subject}</p>}
-      <p className="text-sm">{suggestion.detail}</p>
-      {suggestion.instead !== null && <p className="text-xs text-muted-foreground">Instead: <span className="font-mono">{suggestion.instead}</span></p>}
-    </li>
-  );
-}
-
-const CHECK_HEAD = ['Command', 'Phase', 'Runs', 'Passed', 'Failed', 'Timed out', 'Duration', 'Max', 'Lease wait', 'CPU budget', 'Parallelism', 'Peak RSS', 'Peak procs'];
-const Cell = ({ children }: { readonly children: ReactNode }) => <td className="border-t px-3 py-2 whitespace-nowrap first:pl-3.5 sm:first:pl-5">{children}</td>;
-
-/** Each check command's runs, outcomes and resource telemetry, one row per phase: merge retests are told apart from initial runs and baselines. */
-function Checks({ stats }: { readonly stats: readonly CheckStat[] }) {
-  return (
-    <Section title="Check telemetry" empty={stats.length === 0 ? 'No check runs in this window.' : null}>
-      <div className="overflow-x-auto border-t">
-        <table aria-label="Check telemetry" className="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr className="text-muted-foreground">
-              {CHECK_HEAD.map((cell) => <th key={cell} scope="col" className="px-3 py-2 font-medium whitespace-nowrap first:pl-3.5 sm:first:pl-5">{cell}</th>)}
-            </tr>
-          </thead>
-          <tbody className="font-mono tabular-nums">{stats.map((stat) => <CheckRow key={`${stat.command}/${stat.phase}`} stat={stat} />)}</tbody>
-        </table>
-      </div>
-    </Section>
-  );
-}
-
-function CheckRow({ stat }: { readonly stat: CheckStat }) {
-  return (
-    <tr>
-      <Cell>{stat.command}</Cell>
-      <Cell><Badge variant="outline" size="xs" className="font-sans">{checkRunPhaseLabel(stat.phase)}</Badge></Cell>
-      <Cell>{stat.runs}</Cell>
-      <Cell>{stat.passed}</Cell>
-      <Cell>{stat.failed}</Cell>
-      <Cell>{stat.timedOut}</Cell>
-      <Cell>{span(stat.avgDurationMs)}</Cell>
-      <Cell>{span(stat.maxDurationMs)}</Cell>
-      <Cell>{span(stat.avgLeaseWaitMs)}</Cell>
-      <Cell>{fixed(stat.avgCpuBudget)}</Cell>
-      <Cell>{fixed(stat.cpuParallelism)}</Cell>
-      <Cell>{stat.peakRssMb === null ? DASH : `${stat.peakRssMb} MB`}</Cell>
-      <Cell>{stat.peakProcs ?? DASH}</Cell>
-    </tr>
+    </>
   );
 }
