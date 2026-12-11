@@ -1,9 +1,9 @@
-import { File, FileCode, FileText, Film, Globe, Image, Loader2, Music } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
 import { fileKindOf, FileViewerModal, type FileKind, type FileMeta } from './FileViewerModal';
 import { InlineCard } from './InlineCard';
+import { Badge } from './relay/Badge';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
 
 const KIND_LABEL: Readonly<Record<FileKind, string>> = {
   markdown: 'Markdown',
@@ -17,14 +17,14 @@ const KIND_LABEL: Readonly<Record<FileKind, string>> = {
 };
 
 const KIND_ICON: Readonly<Record<FileKind, ReactNode>> = {
-  markdown: <FileText />,
-  code: <FileCode />,
-  image: <Image />,
-  pdf: <FileText />,
-  html: <Globe />,
-  audio: <Music />,
-  video: <Film />,
-  binary: <File />,
+  markdown: <Icon name="file-text" />,
+  code: <Icon name="file-code" />,
+  image: <Icon name="image" />,
+  pdf: <Icon name="file-text" />,
+  html: <Icon name="globe" />,
+  audio: <Icon name="music" />,
+  video: <Icon name="film" />,
+  binary: <Icon name="file" />,
 };
 
 function formatSize(bytes: number): string {
@@ -96,12 +96,12 @@ export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly 
   const size = state.status === 'ready' ? formatSize(state.meta.size) : null;
   const kind = state.status === 'ready' ? state.meta.kind : null;
   return (
-    <InlineCard icon={kind === null ? <File /> : KIND_ICON[kind]} badge={<Badge variant="secondary">{kind === null ? 'File' : KIND_LABEL[kind]}</Badge>}>
+    <InlineCard icon={kind === null ? <Icon name="file" /> : KIND_ICON[kind]} badge={<Badge>{kind === null ? 'File' : KIND_LABEL[kind]}</Badge>}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex min-w-0 flex-1 flex-col">
           <FileName path={path} name={name} line={line} size={size} />
         </div>
-        {state.status === 'loading' && <Loader2 aria-label="Reading the file" className="size-4 animate-spin text-muted-foreground" />}
+        {state.status === 'loading' && <span role="img" aria-label="Reading the file" className="text-muted-foreground"><Icon name="loader-circle" className="motion-safe:animate-spin" /></span>}
         {state.status === 'ready' && (
           <Button size="sm" className="cursor-pointer" onClick={() => setOpen(true)}>
             Open

@@ -61,6 +61,7 @@ afterEach(() => {
   document.body.innerHTML = '';
   window.location.hash = '';
   vi.unstubAllGlobals();
+  delete (window as Partial<Window>).matchMedia;
 });
 
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -70,8 +71,19 @@ const button = (text: string) => {
   return found;
 };
 const click = (text: string) => act(() => button(text).click());
-const tabs = () => Array.from(document.querySelectorAll('[role="radiogroup"][aria-label="Documents"] [role="radio"]')).map((each) => `${each.textContent}${each.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
-const names = () => Array.from(document.querySelectorAll('[aria-label="Reports, designs and screenshots"] li')).map((each) => each.querySelector('.truncate')?.textContent);
+/** A list row (a file, a pack): a pressable row, not a `button`. */
+const row = (text: string) => {
+  const found = Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.includes(text));
+  if (found === undefined) throw new Error(`no row ${text}`);
+  return found;
+};
+const tabs = () => Array.from(document.querySelectorAll('[role="tab"]')).map((each) => `${each.textContent}${each.getAttribute('aria-selected') === 'true' ? '*' : ''}`);
+/** Radix activates a tab on mouse down, never on a bare click. */
+const openTab = (label: string) => act(() => void (Array.from(document.querySelectorAll('[role="tab"]')).find((each) => each.textContent === label) as HTMLElement).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
+const names = () => Array.from(document.querySelectorAll('[role="button"] .code')).map((each) => each.textContent);
+const phone = (matches: boolean) => {
+  window.matchMedia = ((query: string) => ({ matches, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+};
 const type = (selector: string, text: string) =>
   act(() => {
     const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
@@ -97,7 +109,7 @@ test('the tab lives in the URL: Files by default (and for an unknown tab), a cli
   expect(tabs()).toEqual(['Files*', 'Knowledge packs', 'House rules']);
   expect(screen.calls('knowledge.list')).toEqual([]);
 
-  click('Knowledge packs');
+  openTab('Knowledge packs');
   expect(window.location.hash).toBe('#/p/p-a/documents?tab=packs');
   expect(tabs()).toEqual(['Files', 'Knowledge packs*', 'House rules']);
   expect(screen.calls('knowledge.list')).toHaveLength(1);
@@ -118,7 +130,8 @@ test('Files lists reports, designs and screenshots newest first, narrows by name
   renderDocuments();
   await settle();
   expect(names()).toEqual(['home.png', 'new.md', 'home.html', 'old.md']); // folders are left out
-  expect(document.querySelector('[aria-label="Reports, designs and screenshots"] li')?.textContent).toContain('Screenshot');
+  expect(row('home.png').textContent).toContain('Screenshot');
+  expect(row('home.png').textContent).toMatch(/\d+[a-z]+ ago/); // kept: relative, not an absolute date
 
   type('input[aria-label="Search files"]', 'HOME');
   expect(names()).toEqual(['home.png', 'home.html']);
@@ -131,7 +144,7 @@ test('Files lists reports, designs and screenshots newest first, narrows by name
   expect(names()).toEqual(['new.md', 'old.md']);
   click('All');
 
-  click('new.md');
+  act(() => row('new.md').click());
   await settle();
   await settle();
   const report = document.querySelector('[role="dialog"]');
@@ -139,7 +152,7 @@ test('Files lists reports, designs and screenshots newest first, narrows by name
   act(() => (report?.querySelector('[aria-label="Close"]') as HTMLButtonElement | null)?.click());
   await settle();
 
-  click('home.html');
+  act(() => row('home.html').click());
   await settle();
   const design = document.querySelector('[role="dialog"]');
   const frame = design?.querySelector('iframe');
@@ -149,7 +162,7 @@ test('Files lists reports, designs and screenshots newest first, narrows by name
   act(() => (design?.querySelector('[aria-label="Close"]') as HTMLButtonElement | null)?.click());
   await settle();
 
-  click('home.png');
+  act(() => row('home.png').click());
   await settle();
   expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/api/file/p-a@records/qa/home.png');
 });
@@ -159,18 +172,19 @@ test('Knowledge packs show their standing and render the chosen pack file as Mar
   await screen.answer('knowledge.proposals', { proposals: [] });
   await screen.answer('knowledge.list', PACKS);
   expect(document.querySelector('[aria-label="Pending proposals"]')).toBeNull(); // nothing waits: no banner
-  const badge = (title: string) => button(title).querySelector('[data-slot="badge"]');
+  const badge = (title: string) => Array.from(row(title).querySelectorAll<HTMLElement>('span')).find((each) => /^(Fresh|Stale|Unverified|Orphaned)$/.test(each.textContent ?? ''));
   expect([badge('Architecture')?.textContent, badge('UI kit')?.textContent]).toEqual(['Fresh', 'Stale']);
+  expect([badge('Architecture')?.dataset.tone, badge('UI kit')?.dataset.tone]).toEqual(['completed', 'needs_user']);
   // A pack with content but no commit is calmly unverified, one whose verified commit is gone is orphaned: neither is missing.
   expect(badge('New pack')?.textContent).toBe('Unverified');
-  expect(badge('New pack')?.className).toContain('bg-secondary');
+  expect(badge('New pack')?.dataset.tone).toBeUndefined();
   expect(badge('Old pack')?.textContent).toBe('Orphaned');
-  expect(badge('Old pack')?.className).toContain('text-warning');
+  expect(badge('Old pack')?.dataset.tone).toBe('needs_user');
   expect(screen.calls('knowledge.read')).toEqual([{ pack: 'arch', file: 'pack.md' }]);
   click('notes.md');
   expect(screen.calls('knowledge.read').at(-1)).toEqual({ pack: 'arch', file: 'notes.md' });
   await screen.answer('knowledge.read', { pack: 'arch', text: '# Layers\n\nOne **direction**', links: [] });
-  expect(document.querySelector('h1')?.textContent).toBe('Layers');
+  expect(Array.from(document.querySelectorAll('h1')).map((each) => each.textContent)).toContain('Layers');
   expect(document.querySelector('strong')?.textContent).toBe('direction');
 });
 
@@ -188,7 +202,7 @@ test('the proposals banner accepts (reading the packs again) or dismisses, and g
   expect(button('Accept').disabled).toBe(true); // still busy until every reload is shown: never resolved twice
   await screen.answer('knowledge.list', { packs: [...PACKS.packs, { pack: 'db', title: 'Database', standing: 'fresh', files: ['pack.md'] }] });
   expect(button('Accept').disabled).toBe(false);
-  expect(button('Database').textContent).toContain('Fresh'); // the accepted proposal's pack is listed
+  expect(row('Database').textContent).toContain('Fresh'); // the accepted proposal's pack is listed
 
   click('Dismiss');
   expect(screen.calls('knowledge.resolveProposal').at(-1)).toEqual({ id: 'k2', accept: false });
@@ -214,4 +228,30 @@ test('House rules load, save only once changed, and say when the project was imp
   expect(field()?.value).toBe('Be kinder');
   expect(button('Save').disabled).toBe(true);
   expect(document.body.textContent).not.toContain('Imported from v2');
+});
+
+test('a phone shortens the tabs, stacks each file under its name, opens a pack as a page Back returns from, and saves rules from the footer', async () => {
+  phone(true);
+  const screen = renderDocuments();
+  await settle();
+  expect(tabs()).toEqual(['Files*', 'Packs', 'House rules']);
+  expect(row('home.png').textContent).toMatch(/^home\.pngScreenshot · \d+[a-z]+ ago$/);
+
+  openTab('Packs');
+  await screen.answer('knowledge.proposals', PROPOSALS);
+  await screen.answer('knowledge.list', PACKS);
+  expect(document.querySelector('[aria-label="Pending proposals"]')?.textContent).toContain('Database rules');
+  act(() => row('UI kit').click());
+  expect(window.location.hash).toBe('#/p/p-a/documents?tab=packs&pack=ui');
+  expect(screen.calls('knowledge.read')).toEqual([{ pack: 'ui', file: 'pack.md' }]);
+  expect(button('Back to Packs')).toBeDefined();
+  click('Back to Packs');
+  expect(window.location.hash).toBe('#/p/p-a/documents?tab=packs');
+  expect(row('UI kit')).toBeDefined();
+
+  openTab('House rules');
+  await screen.answer('roadmap.rules', { content: 'Be kind', importedFromV2At: null });
+  type('textarea[aria-label="House rules"]', 'Be kinder');
+  click('Save');
+  expect(screen.calls('roadmap.rules').at(-1)).toEqual({ op: 'set', content: 'Be kinder' });
 });

@@ -1,8 +1,8 @@
 import { RECORD_FOLDER_KIND, RECORD_FOLDERS, recordUrlOf, type RecordKind } from '@relay-v3/contract';
-import { FileText, Globe, Image } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
 import { useFileMeta } from './FileCard';
 import { FileViewerModal } from './FileViewerModal';
+import { Icon, type IconName } from './relay/Icon';
 
 /** A file in the records folder: `reports/<name>`, `designs/<name>` or `qa/<name>` (a Visual QA screenshot). */
 export interface RecordFile {
@@ -12,10 +12,11 @@ export interface RecordFile {
   readonly mtimeMs: number;
 }
 
-export const RECORD_KIND_STYLE: Readonly<Record<RecordKind, { readonly icon: ReactNode; readonly label: string }>> = {
-  report: { icon: <FileText className="size-4 shrink-0" />, label: 'Report' },
-  design: { icon: <Globe className="size-4 shrink-0" />, label: 'Design' },
-  screenshot: { icon: <Image className="size-4 shrink-0" />, label: 'Screenshot' },
+/** A kind's label and glyph: `icon` is the drawn glyph, `iconName` for a row (StatusRow) that draws its own. */
+export const RECORD_KIND_STYLE: Readonly<Record<RecordKind, { readonly icon: ReactNode; readonly iconName: IconName; readonly label: string }>> = {
+  report: { icon: <Icon name="file-text" />, iconName: 'file-text', label: 'Report' },
+  design: { icon: <Icon name="globe" />, iconName: 'globe', label: 'Design' },
+  screenshot: { icon: <Icon name="image" />, iconName: 'image', label: 'Screenshot' },
 };
 
 type Listed = { readonly entries: readonly { readonly name: string; readonly isDir: boolean; readonly mtimeMs: number }[] };

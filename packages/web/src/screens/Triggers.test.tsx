@@ -74,12 +74,23 @@ const button = (text: string, scope: ParentNode = document) => {
   return found;
 };
 const click = (text: string, scope?: ParentNode) => act(() => button(text, scope).click());
-/** Opens a list row (its first button; the second is its Enable switch). */
-const pick = (row: HTMLElement | undefined) => act(() => row?.querySelector('button')?.click());
-const rows = () => Array.from(document.querySelectorAll<HTMLElement>('ul[aria-label="Triggers"] > li'));
-const pane = () => document.querySelector<HTMLElement>('section');
+const press = (row: Element | undefined) => act(() => (row as HTMLElement | undefined)?.click());
+/** The desktop rail's rows. */
+const rows = () => Array.from(document.querySelectorAll<HTMLElement>('aside [role="button"]'));
+/** The rows of the panel headed `title`. */
+const panelRows = (title: string) => {
+  const panel = Array.from(document.querySelectorAll('section')).find((each) => each.querySelector('header')?.textContent?.startsWith(title));
+  return Array.from(panel?.querySelectorAll<HTMLElement>('[role="button"]') ?? []);
+};
+/** Every pressable row on the page: on a phone, the list's rows. */
+const pressables = () => Array.from(document.querySelectorAll<HTMLElement>('[role="button"]'));
+const heading = () => document.querySelector('h2')?.textContent;
 const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]');
-const field = (label: string) => document.getElementById(Array.from(document.querySelectorAll('label')).find((each) => each.textContent === label)?.htmlFor ?? '') as HTMLInputElement;
+/** A sheet field's control, found by its label. */
+const field = (label: string) => Array.from(document.querySelectorAll('label')).find((each) => each.querySelector('span')?.textContent === label)?.querySelector('input, textarea') as HTMLInputElement;
+/** Opens a ⋯ menu the way a keyboard does (Radix opens on pointer down or Enter, never on a bare click). */
+const openMenu = (label: string) => act(() => void button(label).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+const menuItem = (text: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((each) => each.textContent?.startsWith(text));
 const phone = (matches: boolean) => {
   window.matchMedia = ((query: string) => ({ matches, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
 };
@@ -87,6 +98,7 @@ const phone = (matches: boolean) => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
+  window.location.hash = '#/p/p1/triggers';
   phone(false);
   // FileCard reads each kept file's type and size by HEAD
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: true, status: 200, headers: new Headers({ 'content-type': 'text/markdown', 'content-length': '120' }) })));
@@ -95,46 +107,47 @@ afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
   vi.useRealTimers();
+  window.location.hash = '';
   vi.unstubAllGlobals();
   delete (window as Partial<Window>).matchMedia;
 });
 
-test('desktop lists each trigger beside the first one picked, and its Enable, Edit and Delete act on it; no hardcoded colours', async () => {
+test('desktop lists each trigger in the rail beside the first one picked, and its Enable, Edit and Delete act on it; no hardcoded colours', async () => {
   const screen = render();
   expect(document.querySelector('[aria-label="Loading triggers"]')).not.toBeNull();
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1 });
 
   const [event, cron] = rows() as [HTMLElement, HTMLElement];
-  const attr = (row: HTMLElement, selector: string, name: string) => row.querySelector(selector)?.getAttribute(name);
-  expect(attr(event, '[data-slot="work-type-icon"]', 'aria-label')).toBe('Research');
-  expect([event, cron].map((row) => attr(row, '[data-slot="status-dot"]', 'data-tone'))).toEqual(['building', 'completed']);
+  expect([event, cron].map((row) => row.querySelector('[data-tone]')?.getAttribute('data-tone'))).toEqual(['building', 'completed']);
   expect([event, cron].map((row) => row.querySelector('[aria-label="Unread"]') !== null)).toEqual([true, false]);
   expect(event.textContent).toContain('The baseline check fails');
-  // a named trigger shows its name, then its workflow beneath
+  expect(cron.textContent).toContain('Weekly review');
   expect(cron.textContent).toContain('Every Mon at 09:00 UTC');
-  expect(cron.textContent).toContain('Architecture');
-  // the first trigger is picked
-  expect(event.querySelector('[aria-current="true"]')).not.toBeNull();
-  expect(pane()?.getAttribute('aria-label')).toBe('Research');
+  // the first trigger is picked; its workflow is in its facts
+  expect(event.getAttribute('aria-current')).toBe('true');
+  expect(heading()).toBe('Research');
+  expect(document.body.textContent).toContain('Research');
 
   click('Enable Weekly review', cron);
   expect(screen.calls('triggers.toggle')).toEqual([{ input: { triggerId: CRON_ID, enabled: false }, projectId: 'p1' }]);
 
-  await pick(cron);
-  expect(pane()?.getAttribute('aria-label')).toBe('Weekly review');
-  expect(pane()?.textContent).toContain('Next 2026-12-14 09:00 UTC');
-  click('Edit', pane() as HTMLElement);
+  await press(cron);
+  expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${CRON_ID}`);
+  expect(heading()).toBe('Weekly review');
+  expect(document.body.textContent).toContain('2026-12-14 09:00 UTC');
+  click('Edit');
   expect(sheet()?.textContent).toContain('Edit trigger');
   expect(field('Name').value).toBe('Weekly review');
   click('Cancel', sheet() as HTMLElement);
 
-  click('Delete', pane() as HTMLElement);
-  click('Confirm delete', pane() as HTMLElement);
+  openMenu('Trigger actions');
+  await act(async () => menuItem('Delete')?.click());
+  click('Confirm delete');
   expect(screen.calls('triggers.remove')).toEqual([{ input: { triggerId: CRON_ID }, projectId: 'p1' }]);
   // once the view drops it, the pane falls back to the first trigger
   await screen.show('triggers', { triggers: [EVENT], unreadCount: 1 });
-  expect(pane()?.getAttribute('aria-label')).toBe('Research');
+  expect(heading()).toBe('Research');
 
   expect(document.body.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|\b(?:bg|text|border)-(?:red|green|blue|yellow|orange|gray|slate|zinc|white|black)\b/);
 });
@@ -145,14 +158,15 @@ test("the output pane marks a trigger read once per run, reads its runs again as
   await screen.show('triggers', { triggers: [EVENT], unreadCount: 1 });
   expect(screen.calls('triggers.markRead')).toEqual([{ input: { triggerId: EVENT_ID }, projectId: 'p1' }]);
   expect(screen.calls('triggers.runs')).toEqual([{ input: { triggerId: EVENT_ID, limit: 10 }, projectId: 'p1' }]);
-  expect(pane()?.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Reading its runs"]')).not.toBeNull();
 
   await screen.answer('triggers.runs', { runs: [RUNNING, FAILED] });
   const output = () => document.querySelector<HTMLElement>('article[aria-label="Run output"]') as HTMLElement;
   expect(output().querySelector('h1')?.textContent).toBe('Findings');
   expect(output().textContent).toContain('triage.md');
   expect(output().textContent).toContain('fix.html');
-  expect(document.querySelectorAll('ul[aria-label="Runs"] [aria-label="Unread"]')).toHaveLength(1);
+  expect(panelRows('Run history')).toHaveLength(2);
+  expect(panelRows('Run history').map((row) => row.querySelector('[aria-label="Unread"]') !== null)).toEqual([true, false]);
 
   click('Stop', output());
   expect(screen.calls('pipeline.stop')).toEqual([{ input: { target: 'run', runId: RUN }, projectId: 'p1' }]);
@@ -160,15 +174,14 @@ test("the output pane marks a trigger read once per run, reads its runs again as
   expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((dialog) => dialog.textContent?.includes('Research · research'))).toBe(true);
 
   // an older run, picked, shows why it failed
-  const older = Array.from(document.querySelectorAll<HTMLButtonElement>('ul[aria-label="Runs"] button'))[1] as HTMLButtonElement;
-  await act(() => older.click());
+  await press(panelRows('Run history')[1]);
   expect(output().querySelector('[role="alert"]')?.textContent).toBe('Runner hit its usage window');
 
   // the same trigger again is no new read; Run now and a new last run read the runs again and mark that run read
   await screen.show('triggers', { triggers: [{ ...EVENT }], unreadCount: 1 });
   expect(screen.calls('triggers.markRead')).toHaveLength(1);
   expect(screen.calls('triggers.runs')).toHaveLength(1);
-  click('Run now', pane() as HTMLElement);
+  click('Run now');
   expect(screen.calls('triggers.test')).toEqual([{ input: { triggerId: EVENT_ID }, projectId: 'p1' }]);
   await screen.answer('triggers.test', { runId: NEXT_RUN });
   expect(screen.calls('triggers.runs')).toHaveLength(2);
@@ -184,7 +197,7 @@ test('a run parked at its gate shows Waiting for approval with the gate controls
   const parked = run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] });
   await screen.answer('triggers.runs', { runs: [parked] });
   const output = document.querySelector<HTMLElement>('article[aria-label="Run output"]') as HTMLElement;
-  expect(output.querySelector('[data-slot="badge"]')?.textContent).toBe('Waiting for approval');
+  expect(Array.from(output.querySelectorAll('[data-tone="needs_user"]')).map((each) => each.textContent).filter(Boolean)).toEqual(['Needs you', 'Waiting for approval']);
   expect(output.textContent).not.toContain('Working on it');
 
   const note = output.querySelector('textarea') as HTMLTextAreaElement;
@@ -206,10 +219,9 @@ test('a failed read offers Retry, and an empty project offers starters that open
 
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [], unreadCount: 0 });
-  expect(Array.from(document.querySelectorAll('ul[aria-label="Starter examples"] button')).map((each) => each.querySelector('span')?.textContent)).toEqual([
-    'Baseline failure triage', 'Preview health watch', 'Weekly architecture check',
-  ]);
-  act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('ul[aria-label="Starter examples"] button'))[2]?.click());
+  const starters = panelRows('Start from an example');
+  expect(starters.map((each) => each.querySelector('.label')?.textContent)).toEqual(['Baseline failure triage', 'Preview health watch', 'Weekly architecture check']);
+  await press(starters[2]);
   expect(field('Name').value).toBe('Weekly architecture check');
   expect(screen.calls('triggers.save')).toEqual([]);
   click('Save', sheet() as HTMLElement);
@@ -226,14 +238,17 @@ test('a phone shows the list, drills into one trigger (marking it read only then
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1 });
-  expect(pane()).toBeNull();
+  expect(document.querySelector('h1')?.textContent).toBe('Triggers');
+  expect(pressables()).toHaveLength(2);
   expect(screen.calls('triggers.markRead')).toEqual([]);
 
-  await pick(rows()[0]);
-  expect(pane()?.getAttribute('aria-label')).toBe('Research');
-  expect(rows()).toHaveLength(0);
+  await press(pressables()[0]);
+  expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}`);
+  expect(document.querySelector('h1')?.textContent).toBe('Research');
   expect(screen.calls('triggers.markRead')).toHaveLength(1);
-  click('Triggers');
-  expect(pane()).toBeNull();
-  expect(rows()).toHaveLength(2);
+  expect(button('Run now')).toBeDefined(); // the sticky footer
+  click('Back to Triggers');
+  expect(window.location.hash).toBe('#/p/p1/triggers');
+  expect(document.querySelector('h1')?.textContent).toBe('Triggers');
+  expect(pressables()).toHaveLength(2);
 });

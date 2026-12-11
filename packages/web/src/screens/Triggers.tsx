@@ -1,23 +1,25 @@
 import type { TriggerId } from '@relay-v3/contract';
-import { ChevronLeft, Plus, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { firesText, lastRunTone, TriggerOutputPane, UnreadDot } from '../components/TriggerOutputPane';
 import { TriggerSheet, useThinkingWorkflows, type Trigger, type TriggerPrefill, type TriggerSave } from '../components/TriggerSheet';
-import { useLastReady, useTransport, useView } from '../transport/react';
-import { Button } from '../ui/button';
-import { Card } from '../ui/card';
-import { cn } from '../ui/cn';
-import { Skeleton } from '../ui/skeleton';
-import { StatusDot } from '../ui/status-dot';
-import { Switch } from '../ui/switch';
-import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { WorkTypeIcon } from '../ui/work-type-badge';
+import { Button, IconButton } from '../components/relay/Button';
+import { Banner, Skeleton } from '../components/relay/Extras';
+import { Switch } from '../components/relay/Form';
+import { Icon } from '../components/relay/Icon';
+import { Row, Text } from '../components/relay/Layout';
+import { EmptyState, Panel, PanelRow, StatusRow } from '../components/relay/Panel';
+import { PageHeader } from '../components/relay/Shell';
+import { StatusIcon, type StatusTone } from '../components/relay/Status';
+import { Page, Rail, RailItem } from '../components/relay/Templates';
+import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
-
+import { useLastReady, useTransport, useView } from '../transport/react';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 /**
  * Triggers (`#/triggers`): what starts a thinking workflow by itself, on an event or a UTC schedule, and what each run
- * of it found. A master-detail split on desktop; on a phone the list drills into one trigger and Back returns.
+ * of it found. A master-detail split on desktop; on a phone the list drills into one trigger and Back returns. The
+ * chosen trigger lives in the URL (`?trigger=<id>`), so Back, Forward and bookmarks restore it.
  */
 export function Triggers({ projectId }: { readonly projectId: string }) {
   const [attempt, setAttempt] = useState(0);
@@ -87,16 +89,13 @@ function useTriggerChanges(projectId: string) {
 }
 
 /** Which trigger is shown: the chosen one; a deleted or unchosen one falls back to the first on desktop, and to the list on a phone. */
-function useSelection(triggers: readonly Trigger[] | null, phone: boolean) {
-  const [selectedId, setSelectedId] = useState<TriggerId | null>(null);
-  const [drilled, setDrilled] = useState(false);
-  const chosen = triggers?.find((trigger) => trigger.triggerId === selectedId);
-  const shown = phone ? (drilled ? chosen : undefined) : (chosen ?? triggers?.[0]);
-  const choose = (triggerId: TriggerId) => {
-    setSelectedId(triggerId);
-    setDrilled(true);
-  };
-  return { shown, choose, select: setSelectedId, back: () => setDrilled(false) };
+function useSelection(projectId: string, triggers: readonly Trigger[] | null, phone: boolean) {
+  const requested = useLocation().params.get('trigger');
+  const chosen = triggers?.find((trigger) => trigger.triggerId === requested);
+  const shown = phone ? chosen : (chosen ?? triggers?.[0]);
+  // a desktop pick only moves the highlight, so it replaces the entry; a phone's drill-in is a step Back returns from
+  const choose = (triggerId: TriggerId) => navigate(projectHref(projectId, 'triggers', { trigger: triggerId }), { replace: !phone });
+  return { shown, choose };
 }
 
 type Workflows = ReturnType<typeof useThinkingWorkflows>;
@@ -127,8 +126,8 @@ function ProjectTriggersScreen({ projectId, onRetry }: { readonly projectId: str
   const workflows = useThinkingWorkflows(projectId);
   const phone = useMediaQuery(BELOW_MD);
   const changes = useTriggerChanges(projectId);
-  const selection = useSelection(triggers, phone);
-  const sheets = useSheet(changes, workflows, selection.select);
+  const selection = useSelection(projectId, triggers, phone);
+  const sheets = useSheet(changes, workflows, selection.choose);
   const workflowTitle = (slug: string): string => workflows.find((workflow) => workflow.slug === slug)?.title ?? slug;
   const onNew = () => sheets.open({ editing: null, prefill: null });
   const listed = triggers !== null && triggers.length > 0;
@@ -137,13 +136,20 @@ function ProjectTriggersScreen({ projectId, onRetry }: { readonly projectId: str
   else if (triggers !== null) body = <Welcome onNew={onNew} onStarter={sheets.startFrom} />;
   else body = view.status === 'error' ? <ReadFailure message={view.message} onRetry={onRetry} /> : <Loading />;
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
-      {phone && selection.shown !== undefined ? <BackBar onBack={selection.back} /> : <TitleBar onNew={listed ? onNew : null} />}
-      {changes.toggleError !== null && <p role="alert" className="shrink-0 border-b px-4 py-2 text-sm break-words text-destructive">{changes.toggleError}</p>}
+    <>
+      {/* an opened trigger on a phone has its own header (the DrillPage's) */}
+      {!(phone && selection.shown !== undefined) && <PageHeader title="Triggers" actions={listed ? <NewTrigger phone={phone} onNew={onNew} /> : undefined} />}
+      {changes.toggleError !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{changes.toggleError}</span></Banner>}
       {body}
       <SheetHost sheets={sheets} workflows={workflows} changes={changes} />
-    </div>
+    </>
   );
+}
+
+/** New trigger, once there is a list to add to (the welcome page has its own). */
+function NewTrigger({ phone, onNew }: { readonly phone: boolean; readonly onNew: () => void }) {
+  if (phone) return <IconButton icon="plus" label="New trigger" size="touch" onClick={onNew} />;
+  return <Button icon="plus" onClick={onNew}>New trigger</Button>;
 }
 
 /** The add/edit sheet while one is open, mounted per trigger so each opening starts from its saved values. */
@@ -175,146 +181,119 @@ interface BrowserProps {
   readonly onEdit: (trigger: Trigger) => void;
 }
 
-/** The list beside the shown trigger's output on desktop; on a phone, one or the other. */
+/** The list rail beside the shown trigger on a desktop; on a phone, the list or the opened trigger. */
 function Browser({ projectId, triggers, shown, phone, workflowTitle, changes, onChoose, onEdit }: BrowserProps) {
   const titleOf = (trigger: Trigger): string => trigger.name || workflowTitle(trigger.workflowSlug);
-  const pane = shown !== undefined && (
+  if (phone && shown === undefined) return <TriggerPanel triggers={triggers} titleOf={titleOf} changes={changes} onChoose={onChoose} />;
+  const rail = <TriggerRail triggers={triggers} selectedId={shown?.triggerId ?? null} titleOf={titleOf} changes={changes} onChoose={onChoose} />;
+  if (shown === undefined) return null;
+  return (
     <TriggerOutputPane
       key={shown.triggerId}
       projectId={projectId}
       trigger={shown}
       title={titleOf(shown)}
       workflowTitle={workflowTitle(shown.workflowSlug)}
-      toggling={changes.toggling === shown.triggerId}
-      onToggle={(enabled) => changes.toggle(shown, enabled)}
+      phone={phone}
+      rail={rail}
       onEdit={() => onEdit(shown)}
     />
-  );
-  const list = <TriggerList triggers={triggers} selectedId={shown?.triggerId ?? null} titleOf={titleOf} workflowTitle={workflowTitle} changes={changes} onChoose={onChoose} />;
-  if (phone) return pane || list;
-  return (
-    <div className="flex min-h-0 min-w-0 flex-1">
-      <div className="flex w-80 shrink-0 flex-col overflow-y-auto border-r lg:w-96">{list}</div>
-      {pane}
-    </div>
-  );
-}
-
-/** The screen's title, and New trigger once there is a list to add to (the welcome card has its own). */
-function TitleBar({ onNew }: { readonly onNew: (() => void) | null }) {
-  return (
-    <div className="flex shrink-0 items-center gap-3 border-b px-4 py-3">
-      <h1 className="flex-1 text-lg font-semibold">Triggers</h1>
-      {onNew !== null && (
-        <Button size="sm" onClick={onNew}>
-          <Plus />
-          New trigger
-        </Button>
-      )}
-    </div>
-  );
-}
-
-/** On a phone, a trigger's detail returns to the list. */
-function BackBar({ onBack }: { readonly onBack: () => void }) {
-  return (
-    <div className="sticky top-0 z-10 flex shrink-0 items-center border-b bg-background px-2 py-1.5">
-      <Button variant="ghost" size="sm" onClick={onBack}>
-        <ChevronLeft />
-        Triggers
-      </Button>
-    </div>
   );
 }
 
 function ReadFailure({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
   return (
-    <div role="alert" className="m-4 flex min-w-0 flex-wrap items-center gap-3 rounded-md border px-4 py-3 text-sm text-destructive">
-      <span className="min-w-0 flex-1 break-words">Could not read triggers: {message}</span>
-      <Button size="sm" variant="outline" onClick={onRetry}>Retry</Button>
-    </div>
+    <Page>
+      <Panel tone="failed">
+        <PanelRow>
+          <p role="alert" className="small m-0 min-w-0 flex-1 break-words text-destructive">Could not read triggers: {message}</p>
+          <Button size="sm" onClick={onRetry}>Retry</Button>
+        </PanelRow>
+      </Panel>
+    </Page>
   );
 }
 
 function Loading() {
   return (
-    <div aria-label="Loading triggers" className="flex min-h-0 min-w-0 flex-1">
-      <div className="flex w-full flex-col gap-2 p-3 md:w-80 md:border-r lg:w-96">
+    <Page>
+      <div aria-label="Loading triggers" className="flex flex-col gap-2">
         {[0, 1, 2].map((index) => <Skeleton key={index} className="h-14 w-full" />)}
       </div>
-      <div className="hidden min-w-0 flex-1 flex-col gap-3 p-4 md:flex">
-        <Skeleton className="h-8 w-1/2" />
-        <Skeleton className="h-40 w-full" />
-      </div>
-    </div>
+    </Page>
   );
 }
 
 /** No triggers yet: what they are, New trigger, and three starters that open the sheet prefilled. */
 function Welcome({ onNew, onStarter }: { readonly onNew: () => void; readonly onStarter: (starter: Starter) => void }) {
   return (
-    <div className="flex min-w-0 flex-1 justify-center overflow-y-auto p-4 md:p-8">
-      <Card className="h-fit w-full max-w-xl items-center gap-4 p-6 text-center">
-        <span className="flex size-12 items-center justify-center rounded-xl bg-primary/14 text-primary">
-          <Zap className="size-6" aria-hidden />
-        </span>
-        <div className="flex flex-col gap-1">
-          <h2 className="text-base font-semibold">No triggers yet</h2>
-          <p className="text-sm text-muted-foreground">A trigger starts a thinking workflow by itself, on an event or a schedule, and keeps what it found here.</p>
-        </div>
-        <Button onClick={onNew}>
-          <Plus />
-          New trigger
-        </Button>
-        <ul aria-label="Starter examples" className="flex w-full min-w-0 flex-col gap-2">
-          {STARTERS.map((starter) => (
-            <li key={starter.title} className="min-w-0">
-              <Button variant="outline" className="h-auto w-full min-w-0 flex-col items-start gap-0.5 px-3 py-2.5 text-left whitespace-normal" onClick={() => onStarter(starter)}>
-                <span className="font-medium">{starter.title}</span>
-                <span className="text-xs font-normal text-muted-foreground">{starter.detail}</span>
-              </Button>
-            </li>
-          ))}
-        </ul>
-      </Card>
-    </div>
+    <Page width="narrow">
+      <EmptyState icon="zap" title="No triggers yet" description="A trigger starts a thinking workflow by itself, on an event or a schedule, and keeps what it found here." action={<Button variant="primary" icon="plus" onClick={onNew}>New trigger</Button>} />
+      <Panel title="Start from an example">
+        {STARTERS.map((starter) => <StatusRow key={starter.title} icon="zap" title={starter.title} meta={starter.detail} onClick={() => onStarter(starter)} />)}
+      </Panel>
+    </Page>
   );
 }
 
+/** A disabled trigger reads as parked; an enabled one by how its last run went (never run reads as planned). */
+const toneOf = (trigger: Trigger): StatusTone => (trigger.enabled ? lastRunTone(trigger) : 'archived');
+
 interface TriggerListProps {
   readonly triggers: readonly Trigger[];
-  readonly selectedId: TriggerId | null;
   readonly titleOf: (trigger: Trigger) => string;
-  readonly workflowTitle: (slug: string) => string;
   readonly changes: Pick<ReturnType<typeof useTriggerChanges>, 'toggling' | 'toggle'>;
   readonly onChoose: (triggerId: TriggerId) => void;
 }
 
-/** Each trigger: its workflow, how its last run went, its title, unread cue, what fires it, and its Enable switch. */
-function TriggerList({ triggers, selectedId, titleOf, workflowTitle, changes, onChoose }: TriggerListProps) {
+/** A trigger's title (with its unread cue) over what fires it. */
+function TriggerText({ trigger, title }: { readonly trigger: Trigger; readonly title: string }) {
   return (
-    <ul aria-label="Triggers" className="flex min-w-0 flex-col gap-1 p-2">
+    <span className="flex min-w-0 flex-1 flex-col">
+      <Row gap={1}>
+        <Text variant="label" truncate muted={!trigger.enabled}>{title}</Text>
+        {trigger.unread && <UnreadDot />}
+      </Row>
+      <Text variant="small" muted truncate>{firesText(trigger)}</Text>
+    </span>
+  );
+}
+
+/** A desktop's rail: each trigger's status glyph, title, unread cue, what fires it, and its Enable switch. */
+function TriggerRail({ triggers, selectedId, titleOf, changes, onChoose }: TriggerListProps & { readonly selectedId: TriggerId | null }) {
+  return (
+    <Rail label="Triggers" count={triggers.length}>
       {triggers.map((trigger) => {
         const title = titleOf(trigger);
-        const selected = trigger.triggerId === selectedId;
         return (
-          <li key={trigger.triggerId} className={cn('flex min-w-0 items-center gap-2 rounded-md pr-2', selected && 'bg-primary/14')}>
-            <Button variant="ghost" aria-current={selected ? 'true' : undefined} className={cn('h-auto min-w-0 flex-1 justify-start gap-3 px-2 py-2 text-left font-normal', selected && 'hover:bg-transparent')} onClick={() => onChoose(trigger.triggerId)}>
-              <WorkTypeIcon slug={trigger.workflowSlug} kind="thinking" title={workflowTitle(trigger.workflowSlug)} size="md" />
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <StatusDot tone={lastRunTone(trigger)} />
-                  <span className={cn('truncate text-sm font-medium', !trigger.enabled && 'text-muted-foreground')} title={title}>{title}</span>
-                  {trigger.unread && <UnreadDot />}
-                </span>
-                <span className="truncate text-xs text-muted-foreground">{firesText(trigger)}</span>
-                {trigger.name !== '' && <span className="truncate text-xs text-muted-foreground">{workflowTitle(trigger.workflowSlug)}</span>}
-              </span>
-            </Button>
+          <RailItem key={trigger.triggerId} selected={trigger.triggerId === selectedId} onClick={() => onChoose(trigger.triggerId)}>
+            <span className="pt-0.5"><StatusIcon tone={toneOf(trigger)} /></span>
+            <TriggerText trigger={trigger} title={title} />
             <Switch aria-label={`Enable ${title}`} checked={trigger.enabled} disabled={changes.toggling === trigger.triggerId} onCheckedChange={(enabled) => changes.toggle(trigger, enabled)} />
-          </li>
+          </RailItem>
         );
       })}
-    </ul>
+    </Rail>
+  );
+}
+
+/** A phone's list: one panel, each row with its Enable switch, opening the trigger. */
+function TriggerPanel({ triggers, titleOf, changes, onChoose }: TriggerListProps) {
+  return (
+    <Page>
+      <Panel>
+        {triggers.map((trigger) => {
+          const title = titleOf(trigger);
+          return (
+            <PanelRow key={trigger.triggerId} touch onClick={() => onChoose(trigger.triggerId)}>
+              <StatusIcon tone={toneOf(trigger)} />
+              <TriggerText trigger={trigger} title={title} />
+              <Switch touch aria-label={`Enable ${title}`} checked={trigger.enabled} disabled={changes.toggling === trigger.triggerId} onCheckedChange={(enabled) => changes.toggle(trigger, enabled)} />
+              <Icon name="chevron-right" className="text-muted-foreground" />
+            </PanelRow>
+          );
+        })}
+      </Panel>
+    </Page>
   );
 }

@@ -1,13 +1,11 @@
 import { isValidCron, parseCron, TRIGGER_EVENT_KINDS, type RpcInput, type RpcOutput, type TriggerEventKind } from '@relay-v3/contract';
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
-import { Button } from '../ui/button';
-import { ButtonGroup } from '../ui/button-group';
-import { Input } from '../ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
-import { Textarea } from '../ui/textarea';
 import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group';
+import { Button } from './relay/Button';
+import { Field, Input, Select, Textarea } from './relay/Form';
+import { SegmentedControl } from './relay/SegmentedControl';
+import { Sheet } from './relay/Templates';
 import { CADENCES, cronToVisual, describeCron, nextCronRuns, visualToCron, WEEKDAYS, type VisualSchedule } from './trigger-schedule';
 
 export type Trigger = RpcOutput<'triggers.list'>['triggers'][number];
@@ -31,16 +29,6 @@ const COOLDOWNS: readonly { readonly value: string; readonly label: string }[] =
 
 /** `2026-12-11 09:00 UTC`: a cron's next run is always read in UTC, as the schedule is. */
 const utcText = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-
-function Field({ label, htmlFor, hint, children }: { readonly label: string; readonly htmlFor?: string; readonly hint?: ReactNode; readonly children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <label htmlFor={htmlFor} className="text-sm font-medium">{label}</label>
-      {children}
-      {hint !== undefined && <p className="text-xs break-words text-muted-foreground">{hint}</p>}
-    </div>
-  );
-}
 
 interface Workflows {
   readonly slug: string;
@@ -99,7 +87,7 @@ const wholeNumber = (text: string): number | null => (/^\d{1,3}$/.test(text) ? N
  * A bounded whole-number input. The owner's text is kept as typed so a digit can be cleared and retyped;
  * only an in-range number is committed while typing, and leaving the field clamps it or restores the last value.
  */
-function NumberField({ label, id, value, min, max, onChange }: { readonly label: string; readonly id: string; readonly value: number; readonly min: number; readonly max: number; readonly onChange: (value: number) => void }) {
+function NumberField({ label, value, min, max, onChange }: { readonly label: string; readonly value: number; readonly min: number; readonly max: number; readonly onChange: (value: number) => void }) {
   const [draft, setDraft] = useState(String(value));
   const [shown, setShown] = useState(value);
   // A value set from outside (a committed edit, or Custom read back into the builder) replaces the draft.
@@ -119,8 +107,8 @@ function NumberField({ label, id, value, min, max, onChange }: { readonly label:
     if (settled !== value) onChange(settled);
   };
   return (
-    <Field label={label} htmlFor={id}>
-      <Input id={id} type="number" inputMode="numeric" min={min} max={max} className="font-mono" value={draft} onChange={(event) => type(event.currentTarget.value)} onBlur={leave} />
+    <Field label={label}>
+      <Input type="number" inputMode="numeric" min={min} max={max} code value={draft} onChange={(event) => type(event.currentTarget.value)} onBlur={leave} />
     </Field>
   );
 }
@@ -141,70 +129,60 @@ function SchedulePreview({ cron, custom }: { readonly cron: string | null; reado
 }
 
 /** The Visual Schedule Builder: a cadence, its days and UTC time, or (Custom) the raw cron; both ways stay in step. */
-function CronField({ id, schedule, onChange }: { readonly id: string; readonly schedule: VisualSchedule; readonly onChange: (schedule: VisualSchedule) => void }) {
+function CronField({ schedule, onChange }: { readonly schedule: VisualSchedule; readonly onChange: (schedule: VisualSchedule) => void }) {
   const { cadence } = schedule;
   const cron = visualToCron(schedule);
   const change = (more: Partial<VisualSchedule>) => onChange({ ...schedule, ...more });
   // Custom starts from the schedule being left; leaving it adopts what its text says, if that is a plain pattern.
-  const setCadence = (next: VisualSchedule['cadence']) => {
-    if (next === 'custom') return change({ cadence: next, custom: cron ?? '' });
+  const setCadence = (next: string) => {
+    const chosen = next as VisualSchedule['cadence'];
+    if (chosen === 'custom') return change({ cadence: chosen, custom: cron ?? '' });
     const typed = cronToVisual(schedule.custom);
-    change(cadence === 'custom' && typed.cadence !== 'custom' ? { ...typed, cadence: next } : { cadence: next });
+    change(cadence === 'custom' && typed.cadence !== 'custom' ? { ...typed, cadence: chosen } : { cadence: chosen });
   };
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <ButtonGroup label="Repeats" options={CADENCES} value={cadence} onChange={setCadence} fill />
+      <SegmentedControl aria-label="Repeats" items={CADENCES} value={cadence} onValueChange={setCadence} />
       {cadence === 'weekly' && (
         <ToggleGroup type="multiple" aria-label="Days" className="flex w-full" value={schedule.days.map(String)} onValueChange={(days) => change({ days: days.map(Number) })}>
           {WEEKDAYS.map((day) => <ToggleGroupItem key={day.value} value={String(day.value)} className="h-7 min-w-0 flex-1 px-1 text-xs">{day.label}</ToggleGroupItem>)}
         </ToggleGroup>
       )}
       {cadence === 'custom' ? (
-        <Field label="Cron expression" htmlFor={id} hint={<SchedulePreview cron={cron} custom />}>
-          <Input id={id} placeholder="0 9 * * 1" className="font-mono" aria-invalid={cron !== '' && !isValidCron(cron ?? '')} value={schedule.custom} onChange={(event) => change({ custom: event.currentTarget.value })} />
-        </Field>
+        <>
+          <Field label="Cron expression">
+            <Input placeholder="0 9 * * 1" code invalid={cron !== '' && !isValidCron(cron ?? '')} value={schedule.custom} onChange={(event) => change({ custom: event.currentTarget.value })} />
+          </Field>
+          <p className="small m-0 break-words text-muted-foreground"><SchedulePreview cron={cron} custom /></p>
+        </>
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3">
-            {cadence === 'monthly' && <NumberField label="Day of month" id={`${id}-day`} value={schedule.dayOfMonth} min={1} max={31} onChange={(dayOfMonth) => change({ dayOfMonth })} />}
-            {cadence !== 'hourly' && <NumberField label="Hour (UTC)" id={`${id}-hour`} value={schedule.hour} min={0} max={23} onChange={(hour) => change({ hour })} />}
-            <NumberField label={cadence === 'hourly' ? 'Minute past the hour' : 'Minute'} id={`${id}-minute`} value={schedule.minute} min={0} max={59} onChange={(minute) => change({ minute })} />
+            {cadence === 'monthly' && <NumberField label="Day of month" value={schedule.dayOfMonth} min={1} max={31} onChange={(dayOfMonth) => change({ dayOfMonth })} />}
+            {cadence !== 'hourly' && <NumberField label="Hour (UTC)" value={schedule.hour} min={0} max={23} onChange={(hour) => change({ hour })} />}
+            <NumberField label={cadence === 'hourly' ? 'Minute past the hour' : 'Minute'} value={schedule.minute} min={0} max={59} onChange={(minute) => change({ minute })} />
           </div>
-          <p className="text-xs break-words text-muted-foreground"><SchedulePreview cron={cron} custom={false} /></p>
+          <p className="small m-0 break-words text-muted-foreground"><SchedulePreview cron={cron} custom={false} /></p>
         </>
       )}
     </div>
   );
 }
 
-function EventField({ id, value, onChange }: { readonly id: string; readonly value: TriggerEventKind; readonly onChange: (kind: TriggerEventKind) => void }) {
+function EventField({ value, onChange }: { readonly value: TriggerEventKind; readonly onChange: (kind: TriggerEventKind) => void }) {
   return (
-    <Field label="Event" htmlFor={id}>
-      <Select value={value} onValueChange={(kind) => onChange(kind as TriggerEventKind)}>
-        <SelectTrigger id={id} className="w-full min-w-0">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {TRIGGER_EVENT_KINDS.map((kind) => <SelectItem key={kind} value={kind}>{EVENT_LABEL[kind]}</SelectItem>)}
-        </SelectContent>
-      </Select>
+    <Field label="Event">
+      <Select aria-label="Event" value={value} options={TRIGGER_EVENT_KINDS.map((kind) => ({ value: kind, label: EVENT_LABEL[kind] }))} onValueChange={(kind) => onChange(kind as TriggerEventKind)} className="w-full" />
     </Field>
   );
 }
 
 /** The thinking workflows to start; the trigger's own, if it is no longer one, stays listed so opening the sheet never changes it. */
-function WorkflowField({ id, value, workflows, onChange }: { readonly id: string; readonly value: string; readonly workflows: readonly Workflows[]; readonly onChange: (slug: string) => void }) {
+function WorkflowField({ value, workflows, onChange }: { readonly value: string; readonly workflows: readonly Workflows[]; readonly onChange: (slug: string) => void }) {
   const choices = value === '' || workflows.some((workflow) => workflow.slug === value) ? workflows : [...workflows, { slug: value, title: value }];
   return (
-    <Field label="Workflow" htmlFor={id} hint={choices.length === 0 ? 'This project has no thinking workflow to start' : undefined}>
-      <Select value={value} onValueChange={onChange} disabled={choices.length === 0}>
-        <SelectTrigger id={id} className="w-full min-w-0">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {choices.map((workflow) => <SelectItem key={workflow.slug} value={workflow.slug}>{workflow.title}</SelectItem>)}
-        </SelectContent>
-      </Select>
+    <Field label="Workflow" {...(choices.length === 0 ? { hint: 'This project has no thinking workflow to start' } : {})}>
+      <Select aria-label="Workflow" value={value} options={choices.map((workflow) => ({ value: workflow.slug, label: workflow.title }))} onValueChange={onChange} disabled={choices.length === 0} className="w-full" />
     </Field>
   );
 }
@@ -214,7 +192,7 @@ function CooldownField({ value, onChange }: { readonly value: string; readonly o
   const options = COOLDOWNS.some((option) => option.value === value) ? COOLDOWNS : [...COOLDOWNS, { value, label: `${Math.round(Number(value) / 60_000)} min` }];
   return (
     <Field label="Cooldown" hint="At least this long between runs">
-      <ButtonGroup label="Cooldown" options={options} value={value} onChange={onChange} fill />
+      <Select aria-label="Cooldown" value={value} options={options} onValueChange={onChange} className="w-full" />
     </Field>
   );
 }
@@ -234,33 +212,34 @@ interface TriggerSheetProps {
 
 /** Add or change one trigger. Mounted per edit, so each opening starts from the trigger's saved values. */
 export function TriggerSheet({ editing, prefill = null, workflows, busy, error, onSave, onClose }: TriggerSheetProps) {
-  const ids = useId();
   const form = useTriggerForm(editing, prefill, workflows);
   return (
-    <Sheet open onOpenChange={(open) => !open && onClose()}>
-      <SheetContent className="min-w-0 overflow-y-auto">
-        <SheetHeader>
-          <SheetTitle>{editing === null ? 'Add trigger' : 'Edit trigger'}</SheetTitle>
-          <SheetDescription>Starts a thinking workflow by itself.</SheetDescription>
-        </SheetHeader>
-        <div className="flex min-w-0 flex-1 flex-col gap-4 px-4">
-          <Field label="Name" htmlFor={`${ids}-name`} hint="Optional — defaults to the workflow's title">
-            <Input id={`${ids}-name`} maxLength={120} placeholder="Weekly architecture audit" value={form.name} onChange={(event) => form.setName(event.currentTarget.value)} />
-          </Field>
-          <ButtonGroup label="Fires" options={FIRES} value={form.fires} onChange={form.setFires} fill />
-          {form.fires === 'event' ? <EventField id={`${ids}-event`} value={form.eventKind} onChange={form.setEventKind} /> : <CronField id={`${ids}-cron`} schedule={form.schedule} onChange={form.setSchedule} />}
-          <WorkflowField id={`${ids}-workflow`} value={form.workflowSlug} workflows={workflows} onChange={form.setWorkflowSlug} />
-          <Field label="Objective" htmlFor={`${ids}-objective`}>
-            <Textarea id={`${ids}-objective`} rows={4} placeholder="What the workflow should look into" value={form.objective} onChange={(event) => form.setObjective(event.currentTarget.value)} />
-          </Field>
-          <CooldownField value={form.cooldown} onChange={form.setCooldown} />
-          {error !== null && <p role="alert" className="text-sm break-words text-destructive">{error}</p>}
-        </div>
-        <div className="flex justify-end gap-2 border-t px-4 py-3">
-          <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-          <Button size="sm" disabled={!form.valid || busy} onClick={() => onSave(form.toSave())}>{busy ? 'Saving…' : 'Save'}</Button>
-        </div>
-      </SheetContent>
+    <Sheet
+      open
+      onOpenChange={(open) => !open && onClose()}
+      kind="form"
+      title={editing === null ? 'Add trigger' : 'Edit trigger'}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={!form.valid || busy} onClick={() => onSave(form.toSave())}>{busy ? 'Saving…' : 'Save'}</Button>
+        </>
+      }
+    >
+      <div className="flex min-w-0 flex-col gap-4 px-4 py-4 md:px-6">
+        <p className="small m-0 text-muted-foreground">Starts a thinking workflow by itself.</p>
+        <Field label="Name" hint="Optional — defaults to the workflow's title">
+          <Input maxLength={120} placeholder="Weekly architecture audit" value={form.name} onChange={(event) => form.setName(event.currentTarget.value)} />
+        </Field>
+        <SegmentedControl aria-label="Fires" items={FIRES} value={form.fires} onValueChange={(fires) => form.setFires(fires as Fires)} />
+        {form.fires === 'event' ? <EventField value={form.eventKind} onChange={form.setEventKind} /> : <CronField schedule={form.schedule} onChange={form.setSchedule} />}
+        <WorkflowField value={form.workflowSlug} workflows={workflows} onChange={form.setWorkflowSlug} />
+        <Field label="Objective">
+          <Textarea rows={4} placeholder="What the workflow should look into" value={form.objective} onChange={(event) => form.setObjective(event.currentTarget.value)} />
+        </Field>
+        <CooldownField value={form.cooldown} onChange={form.setCooldown} />
+        {error !== null && <p role="alert" className="small m-0 break-words text-destructive">{error}</p>}
+      </div>
     </Sheet>
   );
 }

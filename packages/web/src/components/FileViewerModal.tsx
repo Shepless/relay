@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Check, Copy, Download, ExternalLink, Loader2 } from 'lucide-react';
+import { Download } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '../ui/button';
@@ -7,6 +7,7 @@ import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { ChatMarkdown } from './ChatMarkdown';
 import { HtmlFrame, openPreview, PreviewToolbar } from './InlineHtmlPreview';
+import { Icon } from './relay/Icon';
 import { messageOf } from '../transport/error';
 
 /** How a file is shown: decided by the type the file route sends it as, so the server's one MIME table is the only rule. */
@@ -80,7 +81,7 @@ function FileActions({ path, url, raw }: { readonly path: string; readonly url: 
         {path}
       </span>
       <Button variant="ghost" size="sm" aria-label={said} onClick={copy} onBlur={() => setCopied(false)}>
-        {copied === true ? <Check /> : <Copy />} <span className="hidden sm:inline">{said}</span>
+        <Icon name={copied === true ? 'check' : 'copy'} size={14} /> <span className="hidden sm:inline">{said}</span>
       </Button>
       <Button asChild variant="ghost" size="sm">
         <a href={downloadUrl(url)} download aria-label="Download">
@@ -90,7 +91,7 @@ function FileActions({ path, url, raw }: { readonly path: string; readonly url: 
       {raw && (
         <Button asChild variant="ghost" size="sm">
           <a href={url} target="_blank" rel="noreferrer" aria-label="Open raw">
-            <ExternalLink /> <span className="hidden sm:inline">Open raw</span>
+            <Icon name="external-link" size={14} /> <span className="hidden sm:inline">Open raw</span>
           </a>
         </Button>
       )}
@@ -173,7 +174,9 @@ function Failed({ error }: { readonly error: string }) {
 function Loading({ label }: { readonly label: string }) {
   return (
     <Centred>
-      <Loader2 aria-label={label} className="size-5 animate-spin text-muted-foreground" />
+      <span role="img" aria-label={label} className="text-muted-foreground">
+        <Icon name="loader-circle" size={20} className="motion-safe:animate-spin" />
+      </span>
     </Centred>
   );
 }
