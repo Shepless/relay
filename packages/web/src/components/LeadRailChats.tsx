@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState, type ComponentProps, type Key
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
-import { Button as UiButton } from '../ui/button';
 import { cn } from '../ui/cn';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Modal } from '../ui/modal';
@@ -549,9 +548,9 @@ function DeleteChat({ chat, onClose, onDelete }: { readonly chat: ChatSummary | 
           <Button size={size} disabled={busy} onClick={close}>
             Cancel
           </Button>
-          <UiButton variant="destructive" size={size} disabled={busy} onClick={() => void confirm()}>
+          <Button variant="danger" size={size} disabled={busy} onClick={() => void confirm()}>
             {busy ? 'Deleting…' : 'Delete'}
-          </UiButton>
+          </Button>
         </div>
       </div>
     </Modal>

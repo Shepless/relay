@@ -197,10 +197,8 @@ interface NeedRowProps {
 /** A chat asking the owner (opened in its Lead chat), or a slice waiting on them (opened in the slice slide-over). */
 function NeedRow({ need, leadChat, onOpenChat, onOpenSlice }: NeedRowProps) {
   const { sessionId, sliceId } = need;
-  const open = () => {
-    if (sessionId !== null && leadChat) onOpenChat(sessionId);
-    else if (sliceId !== null) onOpenSlice(sliceId);
-  };
+  // A chat ask raised outside the Lead chats has nowhere to open here, so its row stays inert rather than looking clickable.
+  const open = sessionId !== null && leadChat ? () => onOpenChat(sessionId) : sliceId !== null ? () => onOpenSlice(sliceId) : undefined;
   const asks = sessionId !== null;
   return (
     <StatusRow
@@ -209,7 +207,7 @@ function NeedRow({ need, leadChat, onOpenChat, onOpenSlice }: NeedRowProps) {
       title={need.title}
       badge={<StatusBadge tone="needs_user" icon={asks}>{asks ? 'Ask' : 'Waiting'}</StatusBadge>}
       cue={waiting(need.at)}
-      onClick={open}
+      {...(open === undefined ? {} : { onClick: open })}
     />
   );
 }

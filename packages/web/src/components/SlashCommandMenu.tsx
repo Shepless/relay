@@ -3,10 +3,11 @@ import { Activity, ChevronLeft, ChevronRight, FlaskConical, LoaderCircle, Messag
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
-import { WorkTypeIcon } from '../ui/work-type-badge';
 import type { Mention } from './composer-trigger';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
+import { IconTile } from './relay/Panel';
+import { workTypeFromSlug } from './relay/Status';
 import { commandsMatching, slashTrigger, SLASH_COMMANDS, type SlashCommand, type SlashCommandName, type SlashHint as Hint, type SlashTrigger } from './slash-commands';
 
 /** A thinking workflow `/workflow` can run, as the picker shows it. */
@@ -274,7 +275,7 @@ function CommandRow({ spec, disabled }: { readonly spec: Spec; readonly disabled
 function PlaybookRow({ playbook }: { readonly playbook: Playbook }) {
   return (
     <>
-      <WorkTypeIcon slug={playbook.slug} kind={playbook.kind} title={playbook.title} size="md" />
+      <IconTile icon={workTypeFromSlug(playbook.slug) === 'spike' ? 'flask-conical' : 'workflow'} size="sm" />
       <Lines
         first={
           <>
@@ -294,7 +295,7 @@ function PlaybookRow({ playbook }: { readonly playbook: Playbook }) {
 /** Under the box while a command that takes arguments is typed: the command and its arguments, the one being typed lit. */
 export function SlashHint({ hint }: { readonly hint: Hint }) {
   return (
-    <Badge variant="outline" data-slash-hint="" className="max-w-full gap-1.5 rounded-full font-mono">
+    <Badge variant="outline" data-slash-hint="" className="max-w-full gap-1.5 font-mono">
       <span className="text-primary">/{hint.name}</span>
       {hint.args.map((arg) => (
         <span key={arg.name} data-state={arg.state} className={cn(arg.state === 'current' && 'font-semibold text-foreground', arg.state === 'done' && 'line-through opacity-70')}>

@@ -1460,7 +1460,7 @@ test('/ at column 0 opens the command menu: /compact is disabled and skipped whi
   expect(box.value).toBe('/workflow ');
   expect(document.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('Playbooks');
   expect(options().map((option) => option.textContent)).toEqual(['Researchresearchinvestigate1 step', 'Architecturearchitecturedesign1 step', 'Auditauditinvestigate1 step']);
-  expect(options()[0]!.querySelector('[data-slot="work-type-icon"]')?.getAttribute('aria-label')).toBe('Research');
+  expect(options()[0]!.querySelector('svg.lucide-flask-conical')).not.toBeNull(); // a thinking playbook shows the research glyph
   expect(Array.from(document.querySelectorAll('[data-slash-hint] [data-state]')).map((arg) => arg.getAttribute('data-state'))).toEqual(['current', 'todo']);
   await key(box, 'Enter');
   expect(box.value).toBe('/workflow research ');

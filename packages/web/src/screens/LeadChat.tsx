@@ -744,6 +744,8 @@ function ChatHeader({ chats, activity }: ChatHeaderProps) {
   const docked = useMediaQuery(XL_UP);
   const phone = useMediaQuery(BELOW_MD);
   const [activityOpen, setActivityOpen] = useState(false);
+  // Docking unmounts the sheet; drop its open flag so shrinking back below `xl` does not reopen it.
+  if (docked && activityOpen) setActivityOpen(false);
   return (
     <>
       <PageHeader
