@@ -35,7 +35,7 @@ test('every checking or researching built-in ends on how to report, and UIDesign
   const text = (name: string): string => store.agents.read(name)!.instructions;
 
   for (const name of ['Architect', 'Researcher', 'Reviewer', 'Security', 'UIDesigner', 'Writer']) {
-    expect(text(name), name).toMatch(/End the way your task says\.[\s\S]*report_done[\s\S]*even when you could not do it\.$/);
+    expect(text(name), name).toMatch(/End the way your task says\.[\s\S]*your reply, or with the\s+artifact its brief asks for, even when you could not do it\.$/);
   }
   expect(text('UIDesigner')).toContain('artifact "save_design" { title, html }');
   expect(text('UIDesigner')).toContain('shadcn/ui');
@@ -43,6 +43,14 @@ test('every checking or researching built-in ends on how to report, and UIDesign
   // Relay's preview frame gives each mock-up its width and tint, so the page is only the design itself
   expect(text('UIDesigner')).toMatch(/pure responsive HTML[\s\S]*never draw a viewport switcher, a tint bar or a\s+fake phone frame[\s\S]*small CSS-only state toggle/);
   expect(text('Lead')).toContain("anything the owner can do in Relay's screens, you can do with a Relay tool");
+});
+
+test('no built-in names a retired coordinator tool: Lead runs research as a playbook and Coder ticks its plan with task_done', () => {
+  const { store } = openGlobalStore(':memory:');
+
+  for (const name of BUILT_IN) expect(store.agents.read(name)!.instructions, name).not.toMatch(/\b(?:workers|report_done|ask)\b(?!_)/);
+  expect(store.agents.read('Lead')!.instructions).toContain('playbook: workflow "run"');
+  expect(store.agents.read('Coder')!.instructions).toMatch(/ask_user[\s\S]*task_done/);
 });
 
 test('Lead charts data natively, keeps mermaid for diagrams and themes HTML previews with Relay variables', () => {
@@ -80,7 +88,7 @@ test('reopening seeds nothing again and never overwrites an owner-edited built-i
 test('a built-in agent resets to its shipped definition; a custom agent has none', () => {
   const { store } = openGlobalStore(':memory:');
   const shipped = store.agents.read('Reviewer')!;
-  store.agents.save({ ...shipped, instructions: 'Wave it through.', tools: ['ask'] });
+  store.agents.save({ ...shipped, instructions: 'Wave it through.', tools: ['verdict'] });
   store.agents.save({ name: 'Scout', role: 'Scout', instructions: 'Look around.', tools: [], custom: true });
 
   store.agents.save(store.agents.defaultFor('Reviewer')!);

@@ -35,6 +35,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 14, name: 'uidesigner_visual_qa' },
     { version: 15, name: 'uidesigner_responsive_preview' },
     { version: 16, name: 'integrations' },
+    { version: 17, name: 'retire_coord_workers' },
   ]);
   // a fresh host seeds the built-ins with no retired read_only column
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -156,8 +157,12 @@ even when you could not do it.`;
 
   expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 6))).toBe(1);
   const text = (name: string): string => (db.prepare('SELECT instructions FROM agents WHERE name = ?').get(name) as { instructions: string }).instructions;
-  const reviewer = DEFAULT_AGENTS.Reviewer!.instructions; // the new paragraph is exactly what a fresh host seeds
-  expect(text('Reviewer')).toBe(`Review.\n\n${reviewer.slice(reviewer.indexOf('End the way your task says.'))}`);
+  expect(text('Reviewer')).toBe(`Review.
+
+End the way your task says. A check Relay gave you ends with one call of verdict: the verdict ("approve",
+"approve_with_fixes", "changes_needed" or "needs_decision"), a short summary, each finding (text, file, line, severity)
+and your ruling on each acceptance check (checkId, met, reason). Any other task a coordinator gave you is reported once with report_done (points in its summary),
+even when you could not do it.`);
   expect(text('Helper')).toBe(old);
   expect(text('Writer')).toBe('My own words.');
 });
@@ -326,4 +331,26 @@ test.each([14, 15])('%i gives an untouched built-in UIDesigner its next text, le
     .run(`${shipped}\nAlways use teal.`);
   migrate(plainConnection(edited), GLOBAL_MIGRATIONS);
   expect(edited.prepare("SELECT instructions FROM agents WHERE name = 'UIDesigner'").get()).toEqual({ instructions: `${shipped}\nAlways use teal.` });
+});
+
+test('017 gives each untouched built-in agent the text a fresh host seeds, leaving rewritten built-ins and custom agents alone', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 16));
+  const shipped = Object.fromEntries(
+    Array.from(GLOBAL_MIGRATIONS[16]!.sql.matchAll(/WHERE name = '(\w+)' AND custom = 0 AND instructions = '((?:[^']|'')*)'/g), (match) => [match[1]!, match[2]!.replaceAll("''", "'")]),
+  );
+  expect(Object.keys(shipped).sort()).toEqual(Object.keys(DEFAULT_AGENTS).sort());
+  db.exec('DELETE FROM agents');
+  const insert = db.prepare('INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES (?, ?, ?, ?, 1)');
+  for (const { name, role } of Object.values(DEFAULT_AGENTS)) {
+    insert.run(name, role, name === 'Writer' ? `${shipped[name]}\nAlways use teal.` : shipped[name]!, 0);
+  }
+  insert.run('Helper', 'coder', shipped.Coder!, 1);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 17))).toBe(1);
+  const rows = db.prepare('SELECT name, instructions FROM agents ORDER BY name').all() as { name: string; instructions: string }[];
+  expect(rows).toEqual(rows.map(({ name }) => ({
+    name,
+    instructions: name === 'Helper' ? shipped.Coder : name === 'Writer' ? `${shipped.Writer}\nAlways use teal.` : DEFAULT_AGENTS[name]!.instructions,
+  })));
+  expect(rows).toHaveLength(9);
 });
