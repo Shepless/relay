@@ -236,7 +236,8 @@ describe('Work mutations run live through relay-engine', () => {
     }
 
     expect(await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never })).toEqual({ queued: [ids.s1] });
-    await until(() => releaseState(e) === 'awaiting_gate');
+    // The slice's completion runs real git (`removeForRun`) before its release is prepared: waited on by the poll phase too.
+    await until(() => releaseState(e) === 'awaiting_gate', true);
 
     expect(e.calls).toEqual(['build', 'test', 'merge']);
     await until(() => (e.view('releases') as { releases: { state: string }[] } | undefined)?.releases[0]?.state === 'awaiting_gate');
@@ -257,7 +258,7 @@ describe('Work mutations run live through relay-engine', () => {
     await e.connect();
 
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => releaseState(e) === 'released');
+    await until(() => releaseState(e) === 'released', true);
 
     expect(e.published).toEqual(['1.0.0']);
   });
@@ -268,7 +269,7 @@ describe('Work mutations run live through relay-engine', () => {
     await e.session.receive({ type: 'view.sub', subId: 'releases', view: { name: 'releases', projectId: 'p1' } });
 
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => releaseState(e) === 'awaiting_gate');
+    await until(() => releaseState(e) === 'awaiting_gate', true);
 
     await rpc(e, 'release.decide', { milestoneId: M1 as never, decision: 'dismiss' });
     expect(releaseState(e)).toBeUndefined();
