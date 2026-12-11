@@ -111,7 +111,9 @@ interface Ran { readonly result: StepResult; readonly artifacts: readonly Artifa
 interface Handed { readonly step: string; readonly summary: string | null }
 
 /** At most this much of what the steps before left is handed to a step (and mailed to Lead at the end). */
-const HANDOFF_MAX_BYTES = 12 * 1024;
+const HANDOFF_MAX_BYTES = 24 * 1024;
+/** How a gate's summary opens when the owner approves it: the steps after it are handed it whole, with any note. */
+const GATE_APPROVED = 'Approved by the owner.';
 /** At most this much of one step's output is kept on its dispatch. */
 const OUTPUT_MAX_BYTES = 4000;
 export const OBJECTIVE_MAX_CHARS = 8000;
@@ -190,22 +192,31 @@ function keep(kept: Artifact[], artifact: Artifact): void {
 }
 
 /**
- * What the steps before handed on, as one section each in step order: the newest kept whole first, older ones cut or left
- * out, so the whole is at most HANDOFF_MAX_BYTES. Empty before the first step.
+ * What the steps before handed on, as one section each in step order. What a later step cannot do without is always kept:
+ * every heading, every `Kept <type> ...` record line and every approved gate's words. The prose between is cut to what room
+ * is left, the newest step's first, so the whole is at most HANDOFF_MAX_BYTES. Empty before the first step.
  */
 function handoffOf(prior: readonly Handed[], recordsDir: string): string {
   if (prior.length === 0) return '';
   const header = `Records named below are kept under ${recordsDir}.`;
-  let room = HANDOFF_MAX_BYTES - bytes(header);
-  const kept: string[] = [];
-  for (const { step, summary } of [...prior].reverse()) {
-    if (room <= 2) break;
-    const section = clip(`### ${step}\n${summary?.trim() || '(it said nothing)'}`, room - 2);
-    kept.unshift(section);
-    room -= bytes(section) + 2;
+  const parts = prior.map(({ step, summary }) => {
+    const text = summary?.trim() || '(it said nothing)';
+    const lines = text.split('\n');
+    if (text.startsWith(GATE_APPROVED)) return { head: [`### ${step}`, text].join('\n'), prose: '' };
+    return { head: [`### ${step}`, ...lines.filter(isKeptLine)].join('\n'), prose: lines.filter((line) => !isKeptLine(line)).join('\n').trim() };
+  });
+  let room = HANDOFF_MAX_BYTES - bytes(header) - parts.reduce((sum, { head }) => sum + bytes(head) + 2, 0);
+  const sections = parts.map(({ head }) => head);
+  for (let at = parts.length - 1; at >= 0 && room > 1; at--) {
+    const { prose } = parts[at]!;
+    if (!prose) continue;
+    const kept = clip(prose, room - 1);
+    sections[at] += `\n${kept}`;
+    room -= bytes(kept) + 1;
   }
-  return [header, ...kept].join('\n\n');
+  return clip([header, ...sections].join('\n\n'), HANDOFF_MAX_BYTES);
 }
+const isKeptLine = (line: string): boolean => /^Kept (report|design|screenshot) /.test(line);
 
 export class PlaybookRunner {
   private readonly conn: SqlConnection;
@@ -413,7 +424,7 @@ export class PlaybookRunner {
       const { run, gate } = this.waitingGate(runId);
       const at = this.now();
       // The gate counts as a succeeded step, so a restart resumes after it and the steps after it are handed the owner's words.
-      const summary = trimmed ? `Approved by the owner.\n\nOwner guidance:\n${trimmed}` : 'Approved by the owner.';
+      const summary = trimmed ? `${GATE_APPROVED}\n\nOwner guidance:\n${trimmed}` : GATE_APPROVED;
       this.conn.prepare(UNPARK_RUN).run(at, runId);
       const { id } = this.store.openDispatch(runId, gate, at);
       this.store.finishDispatch(id, toEnd({ outcome: 'succeeded', summary }), at);

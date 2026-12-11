@@ -189,20 +189,45 @@ test('a playbook runs its enabled steps in order, each handed what the steps bef
   expect([cardOf(h.conn, owned.runId).card.state, h.mailed, mailTo(h.conn)]).toEqual(['completed', [LEAD], [expect.any(String)]]);
 });
 
-test('each step is handed at most 12 KB of what the steps before left: the newest whole, the oldest cut', async () => {
-  const names = ['s1', 's2', 's3', 's4', 'last'];
+test('each step is handed at most 24 KB of what the steps before left: the newest prose whole, the oldest cut, every heading kept', async () => {
+  const names = ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 'last'];
   const h = harness([playbook(names.map((name) => step(name, 'agent', { output: 'none' })))],
     Object.fromEntries(names.map((name, i) => [name, [{ say: String.fromCharCode(97 + i).repeat(6_000) }]])));
   const { runId } = h.start().run({ slug: 'pb', objective: 'Big', sessionId: LEAD as never, initiatedBy: 'owner' });
   await waitUntil(ended(h.conn, runId));
 
   const handoff = handoffIn(h.prompts.at(-1)!.text);
-  expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(12 * 1024);
-  // each step's output is kept to 4000 bytes; the newest three are handed on whole, the oldest only as far as there is room
-  expect(handoff.endsWith(`### s4\n${'d'.repeat(3_997)}…`)).toBe(true);
-  expect(handoff).toContain(`### s2\n${'b'.repeat(3_997)}…\n\n### s3`);
-  expect(handoff).toMatch(/### s1\na+…\n\n### s2/);
-  expect(handoff.length).toBeGreaterThan(12 * 1024 - 100);
+  expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(24 * 1024);
+  // each step's output is kept to 4000 bytes; the newest are handed on whole, the oldest only as far as there is room, in step order
+  expect(handoff.endsWith(`### s7\n${'g'.repeat(3_997)}…`)).toBe(true);
+  expect(handoff).toContain(`### s6\n${'f'.repeat(3_997)}…\n\n### s7`);
+  expect(handoff).toMatch(/### s1\n(a+…\n\n)?### s2/);
+  expect([...handoff.matchAll(/^### (s\d)$/gm)].map((each) => each[1])).toEqual(names.slice(0, 7));
+  expect(Buffer.byteLength(handoff)).toBeGreaterThan(24 * 1024 - 100);
+});
+
+test('a long playbook keeps every record path and both gate notes in its handoff, however much the steps said', async () => {
+  const prose = ['ideas', 'critique', 'more', 'write', 'extra'];
+  const h = harness([playbook([step('research', 'agent'), gate('gate_one'), ...prose.slice(0, 3).map((name) => step(name, 'agent', { output: 'none' })),
+    gate('gate_two'), ...prose.slice(3).map((name) => step(name, 'agent', { output: 'none' })), step('last', 'agent', { output: 'none' })])], {
+    research: [{ say: 'r'.repeat(6_000), report: 'Research' }], last: [{ say: 'Done.' }],
+    ...Object.fromEntries(prose.map((name) => [name, [{ say: name[0]!.repeat(6_000) }]])),
+  });
+  const runner = h.start();
+  const { runId } = runner.run({ slug: 'pb', objective: 'Ideas', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(parked(h.conn, runId));
+  await runner.resolveGate(runId, true, `First: ${'1'.repeat(3_000)}`);
+  await waitUntil(parked(h.conn, runId));
+  await runner.resolveGate(runId, true, `Second: ${'2'.repeat(3_000)}`);
+  await waitUntil(ended(h.conn, runId));
+
+  // the steps before `last` left over 30 KB: more than fits
+  const handoff = handoffIn(h.prompts.at(-1)!.text);
+  expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(24 * 1024);
+  expect(handoff).toMatch(/### research\nKept report "Research": reports\/research\.md\n/);
+  expect(handoff).toContain(`Owner guidance:\nFirst: ${'1'.repeat(3_000)}`);
+  expect(handoff).toContain(`Owner guidance:\nSecond: ${'2'.repeat(3_000)}`);
+  expect([...handoff.matchAll(/^### (\w+)$/gm)].map((each) => each[1])).toEqual(['research', 'gate_one', ...prose.slice(0, 3), 'gate_two', ...prose.slice(3)]);
 });
 
 test.each([
