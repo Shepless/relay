@@ -46,6 +46,7 @@ interface SettingsShellProps {
 export function SettingsShell({ section, fromProjectId, updateAvailable, children }: SettingsShellProps) {
   const phone = useMediaQuery(BELOW_MD);
   const [open, setOpen] = useState(false);
+  if (open && !phone) setOpen(false);
   const [claims, setClaims] = useState(0);
   const label = SETTINGS_NAV.find((item) => item.id === section)?.label ?? section;
   const claim = useCallback(() => {

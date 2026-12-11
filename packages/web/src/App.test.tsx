@@ -148,7 +148,7 @@ test('a server.lifecycle frame replaces the whole app with the update splash, wh
   act(() => app.events?.message(JSON.stringify(lifecycle)));
   const splashOnly = () => {
     expect(document.querySelector('h1')?.textContent).toBe('Updating Relay');
-    expect(document.querySelector('header a[aria-label="Settings"]')).toBeNull();
+    expect(document.querySelector('header button[aria-label="Settings"]')).toBeNull();
     expect(document.body.textContent).not.toMatch(/Switch context|Reconnecting/);
   };
   splashOnly();

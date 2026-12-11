@@ -54,7 +54,7 @@ const subscribeToViewport = (onChange: () => void) => {
   window.visualViewport?.addEventListener('resize', onChange);
   return () => window.visualViewport?.removeEventListener('resize', onChange);
 };
-const keyboardCoversScreen = () => window.visualViewport != null && window.innerHeight - window.visualViewport.height > KEYBOARD_PX;
+const keyboardCoversScreen = () => window.visualViewport != null && window.innerHeight - window.visualViewport.height * (window.visualViewport.scale ?? 1) > KEYBOARD_PX;
 
 /** Whether a phone's software keyboard covers the screen, from the visual viewport shrinking; false where there is none (desktop, tests). */
 const useKeyboardOpen = (): boolean => useSyncExternalStore(subscribeToViewport, keyboardCoversScreen, () => false);
@@ -107,7 +107,7 @@ export function AppShell({ location, contextSwitcher, projectTitle = null, unrea
         {/* Until every screen lays out its own scrolling (a template's page), this keeps a tall one reachable. */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">{children}</div>
       </ShellFrame>
-      {phone && project !== null && <MoreSheet project={project} projectTitle={projectTitle} open={moreOpen} onOpenChange={setMoreOpen} footer={versionLine} />}
+      {phone && project !== null && <MoreSheet project={project} projectTitle={projectTitle} unreadScreens={unreadScreens} open={moreOpen} onOpenChange={setMoreOpen} footer={versionLine} />}
     </HeaderSlotProvider>
   );
 }
@@ -135,13 +135,14 @@ function DesktopRail({ location, unreadScreens, updateTo, footer }: DesktopRailP
 interface MoreSheetProps {
   readonly project: Extract<AppLocation, { readonly kind: 'project' }>;
   readonly projectTitle: string | null;
+  readonly unreadScreens: ReadonlySet<ProjectScreen>;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly footer: ReactNode;
 }
 
 /** The phone's picker for the project's pages that are not tabs, headed by the project, with the version at the foot. */
-function MoreSheet({ project, projectTitle, open, onOpenChange, footer }: MoreSheetProps) {
+function MoreSheet({ project, projectTitle, unreadScreens, open, onOpenChange, footer }: MoreSheetProps) {
   return (
     <Sheet
       open={open}
@@ -164,7 +165,12 @@ function MoreSheet({ project, projectTitle, open, onOpenChange, footer }: MoreSh
             navigate(projectHref(project.projectId, item.id));
           }}
           leading={<Icon name={NAV_ICON[item.id]} size={18} className="text-muted-foreground" />}
-          trailing={<Icon name="chevron-right" className="text-muted-foreground" />}
+          trailing={
+            <>
+              {unreadScreens.has(item.id) && item.id !== project.screen && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
+              <Icon name="chevron-right" className="text-muted-foreground" />
+            </>
+          }
         >
           {item.label}
         </PickRow>

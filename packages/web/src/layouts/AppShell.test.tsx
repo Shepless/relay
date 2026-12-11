@@ -24,12 +24,30 @@ interface ShellOptions {
   readonly closeHref?: string;
 }
 
-/** A phone: every media query matches, so `md` and up do not. */
-const stubPhone = () => vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+/** A phone: every media query matches, so `md` and up do not. Returns a switcher to simulate widening/narrowing the viewport. */
+const stubPhone = () => {
+  let matches = true;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    get matches() {
+      return matches;
+    },
+    media: query,
+    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+  }));
+  return (next: boolean) => {
+    matches = next;
+    act(() => listeners.forEach((listener) => listener()));
+  };
+};
 
-/** A software keyboard covering `covered` px of the screen, as the visual viewport reports it. */
-const stubKeyboard = (covered: number) =>
-  Object.defineProperty(window, 'visualViewport', { configurable: true, value: { height: window.innerHeight - covered, addEventListener: () => undefined, removeEventListener: () => undefined } });
+/** A software keyboard covering `covered` px of the screen (or pinch-zoomed by `scale`), as the visual viewport reports it. */
+const stubViewport = (covered: number, scale?: number) =>
+  Object.defineProperty(window, 'visualViewport', {
+    configurable: true,
+    value: { height: scale ? (window.innerHeight - covered) / scale : window.innerHeight - covered, ...(scale !== undefined ? { scale } : {}), addEventListener: () => undefined, removeEventListener: () => undefined },
+  });
 
 /** The shell at `hash`, running v3.20.0, with a page that opens the slide-over. */
 function shellAt(hash: string, { unread = new Set(), updateTo = '3.21.0', children = <OpensSlideOver />, closeHref = '#/home' }: ShellOptions = {}) {
@@ -162,7 +180,9 @@ test('on a phone a project has a Lead, Work, Releases and More tab bar instead o
   const sheet = find('[role="dialog"]');
   expect(sheet.getAttribute('data-side')).toBe('bottom');
   expect(sheet.textContent).toContain('Relay');
-  expect(buttons(sheet).filter((button) => button.getAttribute('aria-label') !== 'Close').map((button) => button.textContent)).toEqual(['Preview', 'Triggers', 'Documents', 'Efficiency', 'Project settings']);
+  const sheetRows = buttons(sheet).filter((button) => button.getAttribute('aria-label') !== 'Close');
+  expect(sheetRows.map((button) => button.textContent)).toEqual(['Preview', 'Triggers', 'Documents', 'Efficiency', 'Project settings']);
+  expect(sheetRows.filter((button) => dots(button, 'Unread') > 0).map((button) => button.textContent)).toEqual(['Triggers']);
   expect(sheet.textContent).toContain('v3.20.0');
   click(buttons(sheet).find((button) => button.textContent === 'Documents') ?? sheet);
   expect(window.location.hash).toBe('#/p/p1/documents');
@@ -183,18 +203,24 @@ test('the fourth tab names the page open from More, dropping its unread dot, and
   act(() => root.unmount());
 });
 
-test('the tab bar goes while the software keyboard is open, and Home and Settings never have one', () => {
+test('the tab bar goes while the software keyboard is open, stays during pinch-zoom, and Home and Settings never have one', () => {
   stubPhone();
-  stubKeyboard(300);
+  stubViewport(300);
   const root = renderShell('#/p/p1/lead');
   expect(document.querySelector('nav[aria-label="Primary navigation"]')).toBeNull();
   act(() => root.unmount());
   document.body.innerHTML = '';
   Reflect.deleteProperty(window, 'visualViewport');
-  stubKeyboard(40);
+  stubViewport(40);
   const shown = renderShell('#/p/p1/lead');
   expect(document.querySelector('nav[aria-label="Primary navigation"]')).not.toBeNull();
   act(() => shown.unmount());
+  document.body.innerHTML = '';
+  Reflect.deleteProperty(window, 'visualViewport');
+  stubViewport(0, 2);
+  const zoomed = renderShell('#/p/p1/lead');
+  expect(document.querySelector('nav[aria-label="Primary navigation"]')).not.toBeNull();
+  act(() => zoomed.unmount());
   document.body.innerHTML = '';
   for (const hash of ['#/home', '#/settings/general']) {
     const other = renderShell(hash);
@@ -252,8 +278,8 @@ test('a Settings screen with its own page header takes the section picker as its
   act(() => root.unmount());
 });
 
-test('More does not reopen on returning to a project it was left open in', () => {
-  stubPhone();
+test('More and Settings section pickers do not reopen after closing via navigation or widening past md', () => {
+  const setPhone = stubPhone();
   const root = renderShell('#/p/p1/work');
   click(buttons(find('nav[aria-label="Primary navigation"]'))[3] ?? document.body);
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
@@ -261,6 +287,22 @@ test('More does not reopen on returning to a project it was left open in', () =>
   act(() => root.render(shellAt('#/p/p1/work')));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => root.unmount());
+  document.body.innerHTML = '';
+
+  const settings = renderShell('#/settings/workflows?from=p1', {
+    children: (
+      <SettingsShell section="workflows" fromProjectId="p1" updateAvailable={false}>
+        <p>Workflows page</p>
+      </SettingsShell>
+    ),
+  });
+  click(find('header button[aria-haspopup="dialog"]'));
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  setPhone(false);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  setPhone(true);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  act(() => settings.unmount());
 });
 
 test('a HeaderSlot portals into the top bar on a desktop, else shows its fallback in the page', () => {
