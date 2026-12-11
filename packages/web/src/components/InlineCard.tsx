@@ -61,7 +61,7 @@ export function InlineCard({ icon, badge, tone = 'secondary', children, settled 
   return (
     <div data-slot="card" className="min-w-0">
       <Panel tone={settled === undefined ? frame : 'default'}>
-        <div data-slot="card-head" className={cn('flex min-h-11 min-w-0 items-center gap-2 px-4 py-2 text-sm', CARD_TONE[tone])}>
+        <div data-slot="card-head" className={cn('flex min-h-11 min-w-0 items-center gap-2 px-4 py-2 text-sm [&>svg]:size-4 [&>svg]:shrink-0', CARD_TONE[tone])}>
           {icon}
           {badge}
         </div>

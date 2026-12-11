@@ -99,13 +99,13 @@ function Head({ status, version }: { readonly status: ReactNode; readonly versio
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
       {status}
       <WorkTypeLabel type="release" />
-      {version !== null && <Badge className="code">{version}</Badge>}
+      {version !== null && <Badge>{version}</Badge>}
     </div>
   );
 }
 
 const CARD_TONE_OF: Readonly<Record<Release['state'], CardTone>> = {
-  awaiting_gate: 'highlight', pending: 'info', running: 'info', held: 'destructive', released: 'success',
+  awaiting_gate: 'warning', pending: 'info', running: 'info', held: 'destructive', released: 'success',
 };
 
 /** A release not yet out: at the gate, publishing, or held after a failed publish. Keyed on its state, so an action begun at one never carries into the next. */

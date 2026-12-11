@@ -162,7 +162,7 @@ function SectionRow({ row, milestoneLabel = 'milestone', busy, onOpen, onDetach 
           {inherited(row) && (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Badge variant="outline" tabIndex={0} className="code"><Icon name="flag" size={12} />{milestoneLabel}</Badge>
+                <Badge variant="outline" tabIndex={0}><Icon name="flag" size={12} />{milestoneLabel}</Badge>
               </TooltipTrigger>
               <TooltipContent>{`Attached to milestone ${milestoneLabel}. Detach it there.`}</TooltipContent>
             </Tooltip>
@@ -235,7 +235,7 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
           {ready && (
             <div className="flex flex-col gap-1">
               <Input aria-label="Note" placeholder="Optional note, e.g. Concept 3C" maxLength={NOTE_MAX} value={note} onChange={(event) => setNote(event.target.value)} />
-              <span className="code self-end text-xs text-muted-foreground">{`${note.length} / ${NOTE_MAX}`}</span>
+              <span className="caption self-end text-muted-foreground">{`${note.length} / ${NOTE_MAX}`}</span>
             </div>
           )}
           {sending.error !== null && <p role="alert" className="text-destructive">{sending.error}</p>}

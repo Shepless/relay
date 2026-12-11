@@ -253,7 +253,7 @@ function WakeStrip({ messages, at }: { readonly messages: readonly WakeMessage[]
           <span className="truncate">{many ? `${messages.length} new` : first.sender}</span>
         </Badge>
         <span className="min-w-0 flex-1 truncate">{many ? batchSummary(messages) : first.headline}</span>
-        <time dateTime={new Date(at).toISOString()} className="code shrink-0">
+        <time dateTime={new Date(at).toISOString()} className="caption shrink-0">
           {clock(at)}
         </time>
         <Icon name="chevron-right" size={14} className="transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" />

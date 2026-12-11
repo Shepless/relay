@@ -634,7 +634,7 @@ function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachmen
  */
 function MentionPill({ mention, label, roadmap }: { readonly mention: Mention; readonly label: string; readonly roadmap: RoadmapOpens | null }) {
   const title = `${mention.kind === 'slice' ? 'Slice' : 'Milestone'} · ${mention.title}`;
-  const pill = 'code mx-px align-baseline';
+  const pill = 'caption mx-px align-baseline';
   if (roadmap === null) {
     return (
       <Badge variant="outline" title={title} className={pill}>
