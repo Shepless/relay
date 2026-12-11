@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { workflowProblems } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import { GLOBAL_MIGRATIONS, migrate, openGlobalStore } from '../index';
 import { migratedGlobalDb, plainConnection, storeAt } from './fixture';
@@ -35,6 +36,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 15, name: 'uidesigner_responsive_preview' },
     { version: 16, name: 'integrations' },
     { version: 17, name: 'retire_coord_workers' },
+    { version: 18, name: 'lean_workflows_retire_agents' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -349,4 +351,66 @@ test('017 gives each untouched built-in agent its next text, leaving rewritten b
   edited.prepare("INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES ('Writer', 'writer', ?, 0, 1)").run(`${writer.shipped}\nAlways use teal.`);
   migrate(plainConnection(edited), GLOBAL_MIGRATIONS.slice(0, 17));
   expect(edited.prepare("SELECT instructions FROM agents WHERE name = 'Writer'").get()).toEqual({ instructions: `${writer.shipped}\nAlways use teal.` });
+});
+
+test('018 keeps owner-written agent instructions as step briefs, backfills built-in briefs and drops the disabled dead steps', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 17));
+  const unedited = /SET instructions = '((?:[^']|'')*)'\s+WHERE name = 'Reviewer' AND custom = 0/.exec(GLOBAL_MIGRATIONS[16]!.sql)![1]!.replaceAll("''", "'");
+  const insertAgent = db.prepare('INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES (?, ?, ?, ?, 1)');
+  insertAgent.run('Coder', 'coder', '  My Coder rules.\n', 0); // a built-in the owner rewrote
+  insertAgent.run('Reviewer', 'reviewer', unedited, 0); // a built-in left as 017 shipped it: nothing to keep
+  insertAgent.run('Researcher', 'researcher', `\n${'x'.repeat(5000)}`, 0);
+  insertAgent.run('Architect', 'architect', ' \n\t', 0); // blank: nothing to keep
+  insertAgent.run('Scribe', 'writer', 'Write notes warmly.', 1);
+  insertAgent.run('Stylist', 'ui-designer', 'Use teal.', 1);
+
+  db.exec(`INSERT INTO workflows (id, slug, title, kind, uses_worktree, on_failure, built_in, updated_at) VALUES
+    ('feature', 'feature', 'Feature', 'delivery', 1, 'repair_then_replan', 1, 1), ('bugfix', 'bugfix', 'Bug fix', 'delivery', 1, 'repair_then_replan', 1, 1),
+    ('release', 'release', 'Release', 'release', 0, 'pause_owner', 1, 1), ('research', 'research', 'Research', 'thinking', 0, 'pause_owner', 1, 1),
+    ('architecture', 'architecture', 'Architecture', 'thinking', 0, 'pause_owner', 1, 1), ('mine', 'mine', 'Mine', 'delivery', 1, 'repair_only', 0, 1)`);
+  db.exec(`INSERT INTO workflow_steps (workflow_id, position, step_name, step_type, role, adapter, enabled, timeout_ms, brief, output) VALUES
+    ('feature', 0, 'build', 'agent', 'coder', NULL, 1, 1, NULL, NULL), ('feature', 1, 'test', 'command', NULL, 'project-check', 1, 1, NULL, NULL),
+    ('feature', 2, 'review', 'review', 'reviewer', NULL, 1, 1, NULL, NULL), ('feature', 3, 'repair', 'repair', 'coder', NULL, 1, 1, 'Own repair.', NULL),
+    ('feature', 4, 'knowledge', 'agent', 'writer', NULL, 0, 1, NULL, NULL), ('feature', 5, 'human_gate', 'gate', NULL, 'owner-gate', 0, 1, NULL, NULL),
+    ('feature', 6, 'merge', 'merge', NULL, 'merge-queue', 1, 1, NULL, NULL),
+    ('bugfix', 0, 'build', 'agent', 'coder', NULL, 1, 1, NULL, NULL), ('bugfix', 1, 'test', 'command', NULL, 'project-check', 1, 1, NULL, NULL),
+    ('bugfix', 2, 'repair', 'repair', 'coder', NULL, 1, 1, NULL, NULL), ('bugfix', 3, 'knowledge', 'agent', 'writer', NULL, 1, 1, NULL, NULL),
+    ('bugfix', 4, 'merge', 'merge', NULL, 'merge-queue', 1, 1, NULL, NULL),
+    ('release', 0, 'release_notes', 'agent', 'writer', NULL, 1, 1, NULL, NULL), ('release', 1, 'post_release_verify', 'command', NULL, 'post-release-check', 0, 1, NULL, NULL),
+    ('release', 2, 'release_gate', 'gate', NULL, 'release-gate', 1, 1, NULL, NULL), ('release', 3, 'publish', 'command', NULL, 'release-publish', 1, 1, NULL, NULL),
+    ('research', 0, 'investigate', 'agent', 'researcher', NULL, 1, 1, NULL, 'report'), ('architecture', 0, 'design', 'agent', 'architect', NULL, 1, 1, NULL, 'report'),
+    ('mine', 0, 'build', 'agent', 'STYLIST', NULL, 1, 1, NULL, NULL), ('mine', 1, 'test', 'command', NULL, 'project-check', 1, 1, NULL, NULL),
+    ('mine', 2, 'repair', 'repair', 'coder', NULL, 1, 1, NULL, NULL), ('mine', 3, 'knowledge', 'agent', 'writer', NULL, 0, 1, NULL, NULL),
+    ('mine', 4, 'merge', 'merge', NULL, 'merge-queue', 1, 1, NULL, NULL)`);
+  db.exec("INSERT INTO workflow_step_models (step_id, position, runner, model) SELECT id, 0, 'claude', 'opus' FROM workflow_steps WHERE step_name = 'knowledge' AND workflow_id = 'feature'");
+  const before = db.prepare('SELECT name, role, instructions, custom, updated_at FROM agents ORDER BY name').all();
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+
+  const steps = db.prepare('SELECT workflow_id AS wf, position, step_name AS step, brief FROM workflow_steps ORDER BY workflow_id, position').all() as
+    { wf: string; position: number; step: string; brief: string | null }[];
+  const brief = (wf: string, step: string): string | null => steps.find((row) => row.wf === wf && row.step === step)!.brief;
+  expect(brief('feature', 'build')).toBe('My Coder rules.'); // owner's rewrite wins over the template brief, trimmed
+  expect(brief('feature', 'review')).toMatch(/^Read the whole diff/); // an unedited built-in agent keeps nothing: the template's brief
+  expect(brief('feature', 'repair')).toBe('Own repair.'); // a brief already there is never replaced
+  expect(brief('bugfix', 'repair')).toBe('My Coder rules.');
+  expect(brief('research', 'investigate')).toBe('x'.repeat(4000));
+  expect(brief('architecture', 'design')).toMatch(/^Never write implementation code/); // a blank rewrite keeps nothing
+  expect(brief('release', 'release_notes')).toBe('Write notes warmly.'); // a custom agent's text, found by role
+  expect(brief('mine', 'build')).toBe('Use teal.'); // ... or by name, in a workflow that is not built in
+  expect(brief('mine', 'repair')).toBe('My Coder rules.');
+  expect(brief('feature', 'test')).toBeNull();
+
+  // the untouched disabled dead steps go; an owner-enabled one and any outside the built-ins stay; positions stay 0..N-1
+  const names = (wf: string): string[] => steps.filter((row) => row.wf === wf).map((row) => `${row.position}:${row.step}`);
+  expect(names('feature')).toEqual(['0:build', '1:test', '2:review', '3:repair', '4:human_gate', '5:merge']);
+  expect(names('bugfix')).toEqual(['0:build', '1:test', '2:repair', '3:knowledge', '4:merge']);
+  expect(names('release')).toEqual(['0:release_notes', '1:release_gate', '2:publish']);
+  expect(names('mine')).toEqual(['0:build', '1:test', '2:repair', '3:knowledge', '4:merge']);
+  expect(db.prepare('SELECT COUNT(*) AS n FROM workflow_step_models').get()).toEqual({ n: 0 });
+
+  // the agents table is history: untouched
+  expect(db.prepare('SELECT name, role, instructions, custom, updated_at FROM agents ORDER BY name').all()).toEqual(before);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  for (const { workflow } of storeAt(db, { now: 1 }).workflows.list()) expect(workflowProblems(workflow)).toEqual([]);
 });

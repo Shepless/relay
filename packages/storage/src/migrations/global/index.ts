@@ -16,6 +16,7 @@ import uidesignerVisualQa from './014_uidesigner_visual_qa';
 import uidesignerResponsivePreview from './015_uidesigner_responsive_preview';
 import integrations from './016_integrations';
 import retireCoordWorkers from './017_retire_coord_workers';
+import leanWorkflowsRetireAgents from './018_lean_workflows_retire_agents';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -36,4 +37,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 15, name: 'uidesigner_responsive_preview', sql: uidesignerResponsivePreview },
   { version: 16, name: 'integrations', sql: integrations },
   { version: 17, name: 'retire_coord_workers', sql: retireCoordWorkers },
+  { version: 18, name: 'lean_workflows_retire_agents', sql: leanWorkflowsRetireAgents },
 ];
