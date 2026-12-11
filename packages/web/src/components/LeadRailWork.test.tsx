@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
+import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -45,6 +45,19 @@ const WORK = {
   playbooks: [],
 };
 
+const runId = (n: number) => `${n}1111111-2222-4333-8444-555555555555` as RunId;
+const step = (name: string, type: string, status: string, over: object = {}) => ({ name, type, output: 'report', status, sessionId: null, artifacts: [], startedAt: null, endedAt: null, ...over });
+/** A playbook run as the `workRail` view carries it. */
+const playbook = (n: number, title: string, state: string, steps: object[]) => ({
+  runId: runId(n), workflowSlug: 'research', title, objective: 'Look into it', state, error: null, createdAt: 0, updatedAt: 0, steps,
+});
+const PLAYBOOKS = [
+  playbook(1, 'Plan the launch', 'awaiting_gate', [step('research', 'agent', 'succeeded', { sessionId: AGENT.sessionId }), step('approve plan', 'gate', 'waiting')]),
+  playbook(2, 'Draft the brief', 'running', [step('draft', 'agent', 'running')]),
+  playbook(3, 'Audit the docs', 'completed', [step('audit', 'agent', 'succeeded')]),
+  playbook(4, 'Bad run', 'failed', [step('crash', 'agent', 'failed')]),
+];
+
 const roots: Root[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
@@ -71,13 +84,14 @@ function renderRail(fed: Fed = BUSY, wide = true) {
   act(() => events?.opened());
   const opened: SliceId[] = [];
   const agents: string[] = [];
+  const playbooks: RunId[] = [];
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
   act(() => root.render(
     <TransportProvider socket={socket}>
       <LeadRail
         projectId="p1" needs={fed.needs} leadChats={[]} runningAgents={fed.agents}
-        onOpenChat={() => undefined} onOpenAgent={(agent) => void agents.push(agent.title)} onOpenSlice={(id) => void opened.push(id)}
+        onOpenChat={() => undefined} onOpenAgent={(agent) => void agents.push(agent.title)} onOpenSlice={(id) => void opened.push(id)} onOpenPlaybook={(id) => void playbooks.push(id)}
       />
     </TransportProvider>,
   ));
@@ -87,7 +101,7 @@ function renderRail(fed: Fed = BUSY, wide = true) {
   };
   patch('workRail', fed.work);
   patch('releases', { releases: fed.releases });
-  return { sent, opened, agents };
+  return { sent, opened, agents, playbooks };
 }
 
 const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
@@ -170,4 +184,26 @@ test('with nothing live the rail says one calm "All quiet" with a way to Work, n
   expect(rail()?.querySelector('[role="tabpanel"]')?.textContent).toBe('All quietOpen Work');
   act(() => link('Open Work').click());
   expect(window.location.hash).toBe('#/p/p1/work');
+});
+
+test('playbook runs are grouped by where they stand and open their run; a run\'s step sessions are not listed again as agents', () => {
+  const { playbooks, agents } = renderRail({ ...BUSY, work: { ...WORK, playbooks: PLAYBOOKS } });
+  expect(labels()).toEqual(['Needs you', 'Active', 'Queued']);
+  // the gate's run waits for the owner, naming the gate, with a Gate badge that is not colour alone
+  expect(texts('Needs you')[3]).toMatch(/^Plan the launchGateapprove planwaiting/);
+  expect(rows('Needs you')[3]?.querySelector('[data-tone="needs_user"]')).not.toBeNull();
+  // a running run shows its active step and spins; the agent that ran the gate run's step is not a second row
+  expect(texts('Active')).toEqual([expect.stringMatching(/^Composer/), expect.stringMatching(/^Retry one/), expect.stringMatching(/^Draft the briefdraft\d+[smhd]$/)]);
+  expect(tonesOf(rows('Active')[2]!)[0]).toBe('building');
+  expect(tabs().map((tab) => tab.textContent)).toEqual(['Live9', 'Recent7']);
+  act(() => rows('Needs you')[3]!.click());
+  act(() => rows('Active')[2]!.click());
+  expect(playbooks).toEqual([runId(1), runId(2)]);
+  expect(agents).toEqual([]);
+
+  choose(tabs()[1]!);
+  expect(texts('Recent').slice(4, 6).map((text) => text?.replace(/\d+[smhd]$/, ''))).toEqual(['Audit the docsCompleted', 'Bad runFailed']);
+  expect(rows('Recent').slice(4, 6).map((row) => tonesOf(row)[0])).toEqual(['completed', 'failed']);
+  act(() => rows('Recent')[5]!.click());
+  expect(playbooks.at(-1)).toBe(runId(4));
 });

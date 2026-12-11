@@ -1,0 +1,143 @@
+// @vitest-environment jsdom
+import { recordUrlOf, type RunId, type SessionId } from '@relay-v3/contract';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, expect, test, vi } from 'vitest';
+import { TransportProvider } from '../transport/react';
+import { RelaySocket } from '../transport/ws';
+import { PlaybookSlideOver } from './PlaybookSlideOver';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type Sent = { readonly type: string; readonly subId?: string; readonly view?: { readonly name: string } };
+
+const RUN = '11111111-2222-4333-8444-555555555555' as RunId;
+const SESSION = '66666666-6666-4666-8666-666666666666' as SessionId;
+const step = (name: string, type: string, status: string, over: object = {}) => ({
+  name, type, output: 'report', status, sessionId: null, artifacts: [], startedAt: null, endedAt: null, ...over,
+});
+const REPORT = { type: 'report', title: 'Launch research', path: 'reports/launch-research.md' };
+/** A playbook run as the `workRail` view carries it: one step done (kept a report, ran in a session), then the gate. */
+const run = (state: string, over: object = {}) => ({
+  runId: RUN, workflowSlug: 'research', title: 'Plan the launch', objective: 'Find the best launch week', state, error: null, createdAt: 0, updatedAt: 0,
+  steps: [
+    step('research', 'agent', 'succeeded', { sessionId: SESSION, artifacts: [REPORT], startedAt: 1_000, endedAt: 66_000 }),
+    step('approve plan', 'gate', state === 'awaiting_gate' ? 'waiting' : 'succeeded', { gateNote: state === 'awaiting_gate' ? undefined : 'Go' }),
+  ],
+  ...over,
+});
+
+const roots: Root[] = [];
+afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  vi.unstubAllGlobals();
+});
+
+/** The slide-over on a fake wire: `show` pushes the `workRail` view with these playbooks. */
+function open(runId: RunId | null = RUN) {
+  const sent: Sent[] = [];
+  let events: { opened(): void; message(text: string): void } | undefined;
+  const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
+    frames: { request: () => 1, cancel: () => undefined },
+    timer: () => () => undefined,
+  });
+  act(() => events?.opened());
+  const actions = { stop: vi.fn(() => Promise.resolve()), resolveGate: vi.fn(() => Promise.resolve()) };
+  let closed = 0;
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  roots.push(root);
+  act(() => root.render(
+    <TransportProvider socket={socket}>
+      <PlaybookSlideOver projectId="p1" runId={runId} actions={actions} onClose={() => void (closed += 1)} />
+    </TransportProvider>,
+  ));
+  let rev = 0;
+  const show = (...playbooks: object[]) =>
+    act(() => events?.message(JSON.stringify({
+      type: 'view.patch', subId: sent.find((message) => message.view?.name === 'workRail')?.subId, rev: (rev += 1),
+      view: { name: 'workRail', value: { active: [], queued: [], recent: [], playbooks } },
+    })));
+  return { sent, actions, show, closed: () => closed };
+}
+
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const button = (label: string | RegExp) =>
+  Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((each) => (typeof label === 'string' ? each.textContent?.trim() === label || each.getAttribute('aria-label') === label : label.test(each.textContent ?? '')))!;
+
+// one place reads the open sheet, so each test states only what it expects of it
+const text = () => dialog()?.textContent ?? '';
+const header = () => dialog()?.querySelector('header')?.textContent ?? '';
+const title = () => dialog()?.querySelector('h2')?.textContent;
+const sheetClass = () => dialog()?.className ?? '';
+
+test('no run shown means no sheet and no subscription', () => {
+  const screen = open(null);
+  expect(dialog()).toBeNull();
+  expect(screen.sent.filter((message) => message.type === 'view.sub')).toEqual([]);
+});
+
+test('a run opens as an inspector sheet that follows the workRail view: loading, then its objective, state and steps, then missing once it leaves the rail', () => {
+  const screen = open();
+  expect(sheetClass()).toContain('md:w-sheet-lg');
+  expect(sheetClass()).toContain('max-md:h-[92vh]');
+  expect(text()).toContain('Loading the playbook…');
+  expect(screen.sent.filter((message) => message.type === 'view.sub').map((message) => message.view?.name)).toEqual(['workRail']);
+
+  screen.show(run('awaiting_gate'));
+  expect(title()).toBe('Plan the launch');
+  expect(header()).toContain('Waiting for approval');
+  expect(header()).toContain('1/2 steps');
+  expect(text()).toContain('Find the best launch week');
+  const steps = Array.from(dialog()!.querySelectorAll('ol[aria-label="Steps"] > li'));
+  expect(steps.map((each) => each.querySelector('[role="img"]')?.getAttribute('aria-label'))).toEqual(['Succeeded', 'Waiting for approval']);
+  expect(steps[0]?.textContent).toContain('1m'); // endedAt - startedAt
+
+  screen.show(run('completed'));
+  expect(header()).toContain('Completed');
+  expect(text()).toContain('Your note: Go');
+  expect(dialog()?.querySelector('textarea')).toBeNull();
+
+  screen.show();
+  expect(text()).toContain('This run is no longer on the rail.');
+  act(() => button('Close').click());
+  expect(screen.closed()).toBe(1);
+});
+
+test('a kept record opens in the viewer from its row, and a step that ran opens its transcript in a second sheet', async () => {
+  const fetched: string[] = [];
+  vi.stubGlobal('fetch', (url: string) => (fetched.push(url), Promise.resolve(new Response(null, { status: 404 }))));
+  const screen = open();
+  screen.show(run('completed'));
+
+  await act(async () => button(/Launch research/).click());
+  expect(fetched).toEqual([recordUrlOf('p1', REPORT.path)]);
+  // a record that is gone is said, in the sheet, rather than opening an empty viewer
+  expect(text()).toContain('reports/launch-research.md: This file is no longer there.');
+
+  act(() => button('Open research transcript').click());
+  const sheets = Array.from(document.querySelectorAll('[role="dialog"] h2'), (each) => each.textContent);
+  expect(sheets).toEqual(['Plan the launch', 'Plan the launch · research']);
+});
+
+test('at its gate the run asks Approve, Redo the step before it (note required) or Stop, then offers Stop alone once running again', async () => {
+  const screen = open();
+  screen.show(run('awaiting_gate'));
+  expect(button('Stop')).toBeDefined();
+  expect(button('Redo research')).toBeDefined();
+
+  act(() => button('Redo research').click());
+  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Say what research should change, then redo it.');
+  expect(screen.actions.resolveGate).not.toHaveBeenCalled();
+
+  await act(async () => button(/Approve/).click());
+  expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, true, undefined);
+  await act(async () => button('Stop').click());
+  expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, false, undefined);
+
+  screen.show(run('running', { steps: [step('research', 'agent', 'running', { startedAt: 1_000 })] }));
+  expect(dialog()?.querySelector('textarea')).toBeNull();
+  expect(button(/Approve/)).toBeUndefined();
+  await act(async () => button('Stop').click());
+  expect(screen.actions.stop).toHaveBeenCalledWith(RUN);
+});

@@ -1,10 +1,10 @@
-import type { RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
+import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { RailGroup, RailNote } from './lead-rail-parts';
-import { ActiveWork, QueuedWork, RecentWork, useRailWork, type RailSlice } from './LeadRailWork';
+import { ActiveWork, PlaybookRow, QueuedWork, RecentWork, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
 import { StatusRow } from './relay/Panel';
 import { SLICE_STATUS_TONE, StatusBadge, workTypeFromSlug } from './relay/Status';
@@ -31,6 +31,8 @@ interface LeadRailProps {
   readonly onOpenAgent: (agent: RunningAgent) => void;
   /** Opens a slice in the screen's live slice slide-over. */
   readonly onOpenSlice: (sliceId: SliceId) => void;
+  /** Opens a playbook run in the screen's live playbook slide-over. */
+  readonly onOpenPlaybook: (runId: RunId) => void;
 }
 
 /**
@@ -62,7 +64,7 @@ export function LeadActivity({ open, ...props }: LeadActivityProps) {
   return open ? <OpenActivity {...props} /> : null;
 }
 
-function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, ...rail }: Omit<LeadActivityProps, 'open'>) {
+function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook, ...rail }: Omit<LeadActivityProps, 'open'>) {
   const phone = useMediaQuery(BELOW_MD);
   const closeThen =
     <A extends unknown[]>(act: (...args: A) => void) =>
@@ -70,7 +72,7 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, ...r
       onOpenChange(false);
       act(...args);
     };
-  const view = useRailView({ ...rail, onOpenChat: closeThen(onOpenChat), onOpenAgent: closeThen(onOpenAgent), onOpenSlice: closeThen(onOpenSlice) });
+  const view = useRailView({ ...rail, onOpenChat: closeThen(onOpenChat), onOpenAgent: closeThen(onOpenAgent), onOpenSlice: closeThen(onOpenSlice), onOpenPlaybook: closeThen(onOpenPlaybook) });
   return (
     <Sheet
       open
@@ -88,6 +90,7 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, ...r
 const NO_RELEASES: readonly Release[] = [];
 const NO_NEEDS: readonly Need[] = [];
 const NO_SLICES: readonly RailSlice[] = [];
+const NO_PLAYBOOKS: readonly RailPlaybook[] = [];
 
 /** The rail's facts: what needs the owner, what runs and is queued, what just finished, with each tab's count. */
 function useRailFacts(projectId: string, needList: readonly Need[] | null, agents: readonly RunningAgent[]) {
@@ -103,22 +106,34 @@ function useRailFacts(projectId: string, needList: readonly Need[] | null, agent
   }, [needs, work]);
   const running = work?.running ?? NO_SLICES;
   const queued = work?.queued ?? NO_SLICES;
-  const needCount = gates.length + needs.length + ownerSlices.length;
+  const { ownerPlaybooks, runningPlaybooks, recentPlaybooks, otherAgents } = usePlaybookFacts(work, agents);
+  const needCount = gates.length + needs.length + ownerSlices.length + ownerPlaybooks.length;
   return {
-    work, gates, shipped, needs, ownerSlices, running, queued, needCount,
-    liveCount: needCount + running.length + agents.length + queued.length,
-    recentCount: (work?.recent.length ?? 0) + shipped.length,
+    work, gates, shipped, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount,
+    liveCount: needCount + running.length + runningPlaybooks.length + otherAgents.length + queued.length,
+    recentCount: (work?.recent.length ?? 0) + recentPlaybooks.length + shipped.length,
     loading: needList === null || work === null,
   };
 }
 
+/** The rail's playbook runs by group, and the running agents that are not a playbook step (those show as their run). */
+function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]) {
+  const otherAgents = useMemo(() => (work === null ? agents : agents.filter((agent) => !work.playbookSessions.has(agent.sessionId))), [agents, work]);
+  return {
+    ownerPlaybooks: work?.playbooks.owner ?? NO_PLAYBOOKS,
+    runningPlaybooks: work?.playbooks.running ?? NO_PLAYBOOKS,
+    recentPlaybooks: work?.playbooks.recent ?? NO_PLAYBOOKS,
+    otherAgents,
+  };
+}
+
 /** The tabs and the open tab's panel, shared by the docked rail and the Activity sheet. */
-function useRailView({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice }: LeadRailProps) {
+function useRailView({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps) {
   const [tab, setTab] = useState<Tab>('live');
   const facts = useRailFacts(projectId, needs, runningAgents);
   const onOpenWork = () => navigate(projectHref(projectId, 'work'));
   const onOpenReleases = () => navigate(projectHref(projectId, 'releases'));
-  const { work, gates, ownerSlices, running, queued, needCount } = facts;
+  const { work, gates, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount } = facts;
 
   const live =
     facts.liveCount === 0 ? (
@@ -132,13 +147,14 @@ function useRailView({ projectId, needs, leadChats, runningAgents, onOpenChat, o
               <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
             ))}
             {ownerSlices.map((owned) => <OwnerSliceRow key={owned.slice.sliceId} {...owned} onOpenSlice={onOpenSlice} />)}
+            {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} cue={waiting(run.updatedAt)} onOpenPlaybook={onOpenPlaybook} />)}
           </RailGroup>
         )}
-        <ActiveWork running={running} agents={runningAgents} onOpenSlice={onOpenSlice} onOpenAgent={onOpenAgent} />
+        <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
         <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
       </>
     );
-  const recent = work === null ? <Loading /> : <RecentWork recent={work.recent} shipped={facts.shipped} onOpenWork={onOpenWork} onOpenReleases={onOpenReleases} onOpenSlice={onOpenSlice} />;
+  const recent = work === null ? <Loading /> : <RecentWork recent={work.recent} playbooks={work.playbooks.recent} shipped={facts.shipped} onOpenWork={onOpenWork} onOpenReleases={onOpenReleases} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} />;
   return {
     tab,
     select: (value: string) => setTab(value === 'recent' ? 'recent' : 'live'),

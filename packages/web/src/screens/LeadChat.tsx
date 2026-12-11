@@ -19,6 +19,7 @@ import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelP
 import { playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
 import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
+import { PlaybookSlideOver } from '../components/PlaybookSlideOver';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import { Button, IconButton } from '../components/relay/Button';
 import { EmptyState } from '../components/relay/Panel';
@@ -102,6 +103,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const slice = useSliceOpener(projectId);
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
+  const shownRun = useShownRun();
   const abTest = useAbTestTrials(socket, projectId, stream.items);
   const mentionSource = useMentionSource(socket, projectId);
   const cards = useComposerCards(socket, projectId, fail);
@@ -125,6 +127,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     onOpenChat: thread.select,
     onOpenAgent: agent.open,
     onOpenSlice: slice.roadmap.openSlice,
+    onOpenPlaybook: shownRun.open,
   };
   return (
     <>
@@ -184,6 +187,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         )}
       </WorkspaceSplit>
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
+      <PlaybookSlideOver projectId={projectId} runId={shownRun.shown} actions={playbook.actions} onClose={shownRun.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={agent.watched} onClose={agent.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={playbook.watched} onClose={playbook.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={abTest.watched} onClose={abTest.close} />
@@ -587,6 +591,13 @@ function useSliceOpener(projectId: string) {
     [projectId],
   );
   return { shown, close, roadmap };
+}
+
+/** The one playbook run shown in the live playbook slide-over, opened from the rail. */
+function useShownRun() {
+  const [shown, setShown] = useState<RunId | null>(null);
+  const close = useCallback(() => setShown(null), []);
+  return { shown, open: setShown, close };
 }
 
 /** A turn card's reports and designs, opened from the project's records folder, and its proposals answered. */

@@ -496,6 +496,44 @@ test('the Lead rail is docked beside the chat (shown from xl up) on the bounded 
   act(() => screen.root.unmount());
 });
 
+/** A running playbook run on the work rail, as its view carries it. */
+function feedPlaybook(screen: ReturnType<typeof renderLeadChat>) {
+  const run = {
+    runId: '99999999-8888-4777-8666-555555555555', workflowSlug: 'research', title: 'Plan the launch', objective: 'Find the best launch week', state: 'running', error: null,
+    createdAt: 0, updatedAt: 0, steps: [{ name: 'research', type: 'agent', output: 'report', status: 'running', sessionId: null, artifacts: [], startedAt: 0, endedAt: null }],
+  };
+  // the newest subscription: the slide-over opens its own once the Activity sheet that held the first has closed
+  const subId = screen.sent.findLast((message) => message.view?.name === 'workRail')?.subId;
+  screen.say({ type: 'view.patch', subId, rev: 1, view: { name: 'workRail', value: { active: [], queued: [], recent: [], playbooks: [run] } } });
+}
+const playbookRow = (scope: ParentNode) => Array.from(scope.querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Plan the launch'))!;
+const playbookSheet = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.querySelector('h2')?.textContent === 'Plan the launch');
+
+test('a playbook run on the docked rail opens in the live playbook slide-over, with its objective and Stop', async () => {
+  screenWidth(true);
+  const screen = renderLeadChat();
+  await openChat(screen);
+  feedPlaybook(screen);
+  expect(railSections()).toEqual(['Active']);
+  act(() => playbookRow(rail()!).click());
+  expect(playbookSheet()?.textContent).toContain('Find the best launch week');
+  expect(playbookSheet()?.textContent).toContain('Stop');
+  act(() => screen.root.unmount());
+});
+
+test('on a phone a playbook run in the Activity sheet closes it and opens the playbook slide-over', async () => {
+  screenWidth(false, true);
+  const screen = renderLeadChat();
+  await openChat(screen);
+  act(() => button('Activity').click());
+  feedPlaybook(screen);
+  act(() => playbookRow(Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Activity'))!).click());
+  expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
+  feedPlaybook(screen);
+  expect(playbookSheet()?.textContent).toContain('Find the best launch week');
+  act(() => screen.root.unmount());
+});
+
 /** What the app's one top bar holds. */
 const inBar = (selector: string) => document.querySelector(`header[class*="bg-sidebar"] ${selector}`);
 
