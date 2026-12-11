@@ -108,7 +108,7 @@ const newest = (revisions: readonly Revision[]): Revision | null =>
 const revisionName = (revision: Revision): string => [`Rev ${revision.n}`, ...(revision.commit === null ? [] : [revision.commit.slice(0, 7)])].join(' · ');
 
 /** A fact's own button (a dependency, the checks): at least 44px tall on a phone. */
-const pill = 'cursor-pointer rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] hover:border-muted-foreground/60 max-md:min-h-11';
+const pill = 'cursor-pointer rounded-md border border-border px-1.5 py-0.5 text-[11px] tabular-nums hover:border-muted-foreground/60 max-md:min-h-11';
 
 interface FactStripProps extends Pick<SliceTabPanelProps, 'detail' | 'status' | 'runs' | 'deps' | 'onOpenSlice'> {
   readonly onChecks: () => void;
@@ -129,7 +129,7 @@ function FactStrip({ detail, status, runs, deps, onOpenSlice, onChecks }: FactSt
           ))}
         </span>
       )} />
-      <Stat label="Revision" value={revision === null ? 'Not built yet' : <span className="font-mono text-xs">{revisionName(revision)}</span>} />
+      <Stat label="Revision" value={revision === null ? 'Not built yet' : <span className="text-xs">{revisionName(revision)}</span>} />
       <Stat label="Checks" value={total === 0 ? 'None' : (
         <button type="button" className={cn(pill, met === total && 'border-success/40 text-success')} onClick={onChecks}>{`${met} / ${total} met`}</button>
       )} />

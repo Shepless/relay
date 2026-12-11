@@ -81,20 +81,23 @@ interface NoteFormProps {
   /** The note may be left empty. */
   readonly optional?: boolean;
   readonly busy: boolean;
+  /** Its buttons are 44px tall: a phone's sticky footer. */
+  readonly touch?: boolean;
   readonly onSend: (note: string) => void;
   readonly onCancel: () => void;
 }
 
 /** A note field that sends its note trimmed (a required one only once written), or is cancelled. */
-export function NoteForm({ confirm, prompt, optional = false, busy, onSend, onCancel }: NoteFormProps) {
+export function NoteForm({ confirm, prompt, optional = false, busy, touch = false, onSend, onCancel }: NoteFormProps) {
   const [note, setNote] = useState('');
   const trimmed = note.trim();
+  const size = touch ? 'touch' : 'sm';
   return (
     <div className="flex w-full flex-col gap-1.5">
       <Textarea aria-label={prompt} placeholder={prompt} rows={2} value={note} onChange={(event) => setNote(event.target.value)} />
       <div className="flex gap-1.5">
-        <Button size="sm" className="cursor-pointer" disabled={busy || (!optional && trimmed === '')} onClick={() => onSend(trimmed)}>{confirm}</Button>
-        <Button size="sm" variant="ghost" className="cursor-pointer" onClick={onCancel}>Cancel</Button>
+        <Button size={size} className="cursor-pointer" disabled={busy || (!optional && trimmed === '')} onClick={() => onSend(trimmed)}>{confirm}</Button>
+        <Button size={size} variant="ghost" className="cursor-pointer" onClick={onCancel}>Cancel</Button>
       </div>
     </div>
   );

@@ -110,7 +110,7 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
   const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);
   // a slice that moved on (put back, built) no longer offers the note it was asked for
   const note = putting && shown !== null && allowed(shown.status).includes('Put back') ? (
-    <NoteForm confirm="Put back" prompt="Why put it back" busy={actions.busy} onCancel={() => setPutting(false)}
+    <NoteForm confirm="Put back" prompt="Why put it back" busy={actions.busy} touch={phone} onCancel={() => setPutting(false)}
       onSend={(reason) => { setPutting(false); void actions.putBack(reason); }} />
   ) : null;
   const controls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} />;
@@ -285,8 +285,8 @@ function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) 
       {acts.includes('Put back') && <Button size={size} block={touch} disabled={actions.busy} onClick={onPutBack}>Put back</Button>}
       {(more.length > 0 || deletable) && (
         <ActionMenu label="Slice actions" size={size} items={[
-          ...more.map((act) => ({ id: act, label: act, onSelect: () => void run[act]() })),
-          ...(deletable ? [{ id: 'delete', label: 'Delete slice', icon: 'trash-2' as const, destructive: true, onSelect: () => setConfirming(true) }] : []),
+          ...more.map((act) => ({ id: act, label: act, disabled: actions.busy, onSelect: () => void run[act]() })),
+          ...(deletable ? [{ id: 'delete', label: 'Delete slice', icon: 'trash-2' as const, destructive: true, disabled: actions.busy, onSelect: () => setConfirming(true) }] : []),
         ]} />
       )}
       <ConfirmModal
@@ -359,17 +359,21 @@ interface Controls {
   readonly projectId: string;
   /** The card's heading, so its body does not say it again. */
   readonly reason: string;
+  /** A phone's stacked card, where a row of three buttons has to wrap. */
+  readonly touch: boolean;
 }
 interface Way { readonly body?: ReactNode; readonly controls: ReactNode }
 
 /** A summary beyond the heading: empty when the engine gave the hold the same words. */
 const beyond = (text: string | undefined, reason: string): string => (text === undefined || text.trim() === reason ? '' : text);
 
-const decide = (detail: HoldDetail | null, { settle, reason }: Controls): Way => {
+const decide = (detail: HoldDetail | null, { settle, reason, touch }: Controls): Way => {
   const decision = of(detail, 'needs_decision');
   const summary = beyond(decision?.summary, reason);
+  const settles = [settle('Accept as is', 'accept', 'primary'), settle('Fix and retry', 'retry', 'outline'), settle('Put back', 'putBack', 'outline')];
   return {
-    controls: [settle('Accept as is', 'accept', 'primary'), settle('Fix and retry', 'retry', 'outline'), settle('Put back', 'putBack', 'outline')],
+    // three 44px buttons are wider than a 390px card: they wrap there rather than clip
+    controls: touch ? <div className="flex min-w-0 flex-1 flex-wrap gap-2 [&>button]:flex-1">{settles}</div> : settles,
     body: decision !== null && (
       <>
         {summary !== '' && <p>{summary}</p>}
@@ -387,7 +391,7 @@ const noModel = (detail: HoldDetail | null, { again, projectId }: Controls): Way
       <ul className="flex flex-col gap-1">
         {slots.map((slot) => (
           <li key={`${slot.runner}/${slot.model}`} className="flex items-center justify-between gap-2">
-            <span className="font-mono text-xs">{slot.model}</span>
+            <span className="text-xs">{slot.model}</span>
             <StatusBadge tone="needs_user" icon={false}>{SLOT_REASON[slot.reason]}</StatusBadge>
           </li>
         ))}
@@ -446,6 +450,7 @@ function ReasonCard({ projectId, code, reason, detail, actions, touch }: ReasonC
     settle: (label, settle, variant) => act(label, () => void actions.resolve({ of: 'failure', settle }), variant),
     projectId,
     reason,
+    touch,
   };
   const way = WAYS[code](detail, controls);
   return <Hold code={code} heading={reason} actions={way.controls} touch={touch}>{way.body}</Hold>;

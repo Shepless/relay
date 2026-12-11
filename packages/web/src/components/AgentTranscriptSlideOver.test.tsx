@@ -29,6 +29,7 @@ test('a watched agent opens as an inspector sheet: its title, brand, state and e
   show(agent, () => void (closed += 1));
   const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
   expect(dialog.className).toContain('md:w-sheet-lg');
+  expect(dialog.className).toContain('max-md:h-[92vh]'); // a definite height below md, so the virtual feed has room
   expect(dialog.querySelector('h2')?.textContent).toBe('Review the gate card');
   const header = dialog.querySelector('header') as HTMLElement;
   expect(header.querySelector('[data-provider-logo="claude"]')).not.toBeNull();

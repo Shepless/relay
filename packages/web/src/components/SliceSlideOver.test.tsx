@@ -443,6 +443,7 @@ test('on a phone the actions move to a sticky footer of 44px buttons, Put back a
   click('Put back');
   expect(dialog.querySelector('footer textarea[aria-label="Why put it back"]')).not.toBeNull();
   expect(buttons()).not.toContain('Retry');
+  expect(Array.from(dialog.querySelectorAll('footer button'), (each) => each.className.includes('h-11'))).toEqual([true, true]); // the note's own buttons too
   type('Why put it back', 'Wrong approach');
   click('Put back'); // the form's confirm
   expect(screen.calls('pipeline.putBack')).toEqual([{ sliceId: SLICE, reason: 'Wrong approach' }]);
@@ -452,6 +453,12 @@ test('on a phone the actions move to a sticky footer of 44px buttons, Put back a
   await screen.show(detail({ ...held('owner_requested', 'Changes asked for at the gate') }));
   expect(actionsOf('footer')).toEqual(['Put back', '⋯Stop']);
   expect(card('Changes asked for at the gate')?.textContent?.endsWith('Resume')).toBe(true);
+
+  // a decision's three settles wrap inside the card rather than clip at 390px
+  await screen.show(detail({ ...held('needs_decision', 'The review and the tests disagree') }));
+  const settles = Array.from(card('The review and the tests disagree')?.querySelectorAll('button') ?? []);
+  expect(settles.map((each) => each.textContent)).toEqual(['Accept as is', 'Fix and retry', 'Put back']);
+  expect(settles.every((each) => each.className.includes('h-11') && each.parentElement?.className.includes('flex-wrap'))).toBe(true);
 });
 
 test('on desktop Put back asks why in a panel above the tabs\' content and sends the note', async () => {

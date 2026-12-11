@@ -63,7 +63,7 @@ function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: str
   const running = agent.state === 'running';
   const now = useNow(running);
   return (
-    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" title={agent.title}
+    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]" title={agent.title}
       badges={(
         <>
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
