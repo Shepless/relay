@@ -9,9 +9,9 @@ import { cn } from '../ui/cn';
 import { ChatMarkdown } from './ChatMarkdown';
 import { AttachmentChips } from './RecordAttachments';
 import { duration } from './SliceStepTrack';
-import { messageOf } from './release-parts';
 import { SliceStatusBadge, StatusBadge } from '../ui/status-badge';
 import type { StatusTone } from '../ui/status-dot';
+import { messageOf } from '../transport/error';
 
 /**
  * A slice's body in three tabs: Overview (outcome, the facts strip, tasks, the rest of the plan), Checks & Evidence

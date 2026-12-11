@@ -4,7 +4,6 @@ import { WorkBoard, ago, indexOf, isReady, type Plan, type PlanIndex } from '../
 import { ArchiveToast, useArchivedPlan, useMilestoneArchive } from '../components/MilestoneParts';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import type { SliceDep } from '../components/SliceTabs';
-import { messageOf } from '../components/release-parts';
 import { FilterBar, FilterSheet, NO_FILTER, cleared, narrowed, narrows, typesOf, type WorkFilter } from '../components/WorkFilters';
 import { BuildReady, WorkRoadmap } from '../components/WorkRoadmap';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
@@ -15,6 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { StatusDot } from '../ui/status-dot';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { messageOf } from '../transport/error';
 
 /**
  * Work (`#/p/<project>/work`, its tab in `?tab=board`): the chosen project's Roadmap and Board over the live `plan` and `baseline` views, and one slide-over for whichever slice the owner opens. Nothing is polled: every number here is derived from

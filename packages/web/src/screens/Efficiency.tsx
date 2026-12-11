@@ -9,7 +9,6 @@ import { ReleaseDrilldownSheet } from '../components/efficiency/ReleaseDrilldown
 import { ReleaseTrendsSection } from '../components/efficiency/ReleaseTrendsSection';
 import { SliceWaterfallSheet } from '../components/efficiency/SliceWaterfallSheet';
 import { StepComparisonSection } from '../components/efficiency/StepComparisonSection';
-import { messageOf } from '../components/release-parts';
 import { useTransport } from '../transport/react';
 import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -17,6 +16,7 @@ import { ButtonGroup } from '../ui/button-group';
 import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { Skeleton } from '../ui/skeleton';
+import { messageOf } from '../transport/error';
 
 type Report = RpcOutput<'efficiency.report'>;
 type CheckStat = Report['checkStats'][number];

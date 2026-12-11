@@ -18,6 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { StatusBadge } from '../ui/status-badge';
 import { StatusDot } from '../ui/status-dot';
 import { UndoToast } from '../ui/undo-toast';
+import { messageOf } from '../transport/error';
 
 /**
  * Workflows (`#/workflows`): the host's workflows, edited one at a time on a canvas. Every edit is a draft kept per
@@ -46,7 +47,6 @@ const draftKey = (scope: Scope, slug: string): string => `${scope}:${slug}`;
 const TAGS: Readonly<Record<Origin, string | null>> = { global: null, inherited: 'Global', override: 'Override', project: 'Project only' };
 const AGENTS = { name: 'agents' } as const;
 const NO_AGENTS: readonly never[] = [];
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** Only the fields a save carries: what a draft and its saved row are compared on. */
 const definitionOf = ({ slug, title, kind, usesWorktree, onFailure, steps }: WorkflowDefinition): WorkflowDefinition =>

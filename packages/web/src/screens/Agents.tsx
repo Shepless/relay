@@ -6,6 +6,7 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Separator } from '../ui/separator';
+import { messageOf } from '../transport/error';
 
 /**
  * Agents (`#/agents`): the host's global agents, model-free. A list of built-in then custom agents beside one agent's
@@ -21,7 +22,6 @@ type Pending = { readonly kind: 'switch'; readonly name: string } | { readonly k
 type Busy = { readonly name: string; readonly kind: 'save' | 'delete' | 'reset' } | null;
 
 const AGENTS = { name: 'agents' } as const;
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** The built-in agents in the order the list shows them, each with its icon. */
 const BUILT_IN_ICONS: ReadonlyMap<string, LucideIcon> = new Map([

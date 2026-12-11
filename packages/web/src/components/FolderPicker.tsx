@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { messageOf } from './SettingsPanel';
+import { messageOf } from '../transport/error';
 
 export const joinPath = (parent: string, name: string): string => `${parent.replace(/\/+$/, '')}/${name}`;
 

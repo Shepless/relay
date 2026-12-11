@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { CardAction } from './BtwCard';
 import { DEFAULT_ROUTE } from './lead-chat-state';
 import { isEffort, ModelPicker, type LeadRoute, type Provider } from './ModelPicker';
+import { messageOf } from '../transport/error';
 
 type Step = AbTestCard['stepName'];
 
@@ -33,7 +34,6 @@ interface AbTestPickerCardProps {
 const STEP_TYPE: Readonly<Record<Step, string>> = { build: 'agent', review: 'review' };
 const STEPS = ['build', 'review'] as const satisfies readonly Step[];
 const hasStep = (workflow: Workflow, step: Step): boolean => workflow.steps.some((each) => each.enabled && each.step_name === step && each.step_type === STEP_TYPE[step]);
-const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
 interface Candidates {
   readonly slices: readonly AbTestCandidate[] | null;

@@ -18,6 +18,7 @@ import { RUN_STYLE, StepRow, StopRun, stepAgentOf } from './PlaybookRunCard';
 import { duration } from './SliceStepTrack';
 import { describeCron } from './trigger-schedule';
 import { EVENT_LABEL, type Trigger } from './TriggerSheet';
+import { messageOf } from '../transport/error';
 
 type TriggerRun = RpcOutput<'triggers.runs'>['runs'][number];
 type RunStep = TriggerRun['steps'][number];
@@ -25,7 +26,6 @@ type RunStep = TriggerRun['steps'][number];
 /** How many of a trigger's runs the history shows: the newest, enough to compare without paging. */
 const RUNS_SHOWN = 10;
 
-const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 const utcText = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const cooldownText = (ms: number): string => (ms === 0 ? 'No cooldown' : `Cooldown ${duration(ms)}`);

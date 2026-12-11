@@ -12,6 +12,7 @@ import { Button } from '../ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Switch } from '../ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { messageOf } from '../transport/error';
 
 /** The chosen project's running product, full canvas. */
 export function Preview({ projectId }: { readonly projectId: string }) {
@@ -24,7 +25,6 @@ type Control = RpcInput<'preview.control'>;
 /** The Select's value for the project's own checkout; a branch/worktree is keyed by its folder. */
 const OWN_CHECKOUT = 'own-checkout';
 const FRAME_ICONS: Record<FrameMode, LucideIcon> = { desktop: Monitor, tablet: Tablet, mobile: Smartphone };
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** Control actions after which the page shown is a fresh one, so the frame loads it again. */
 const RELOADS: ReadonlySet<Control['action']> = new Set(['refresh', 'restart']);

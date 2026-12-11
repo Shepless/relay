@@ -4,6 +4,7 @@ import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { STEP_STATUS_TONE, type StatusTone } from '../ui/status-dot';
 import { Textarea } from '../ui/textarea';
+import { messageOf } from '../transport/error';
 
 /**
  * Release presentation shared by the Releases screen and Lead Chat's release card: the status words, the step bar, the
@@ -33,7 +34,6 @@ const SEGMENT: Readonly<Record<StatusTone, string>> = {
   released: 'bg-status-released', failed: 'bg-status-failed', archived: 'bg-status-archived',
 };
 
-export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 export const milestoneName = (release: Release): string => (release.milestoneCode === null ? release.milestoneTitle : `${release.milestoneCode} · ${release.milestoneTitle}`);
 /** What the summary must still say: the publish phase while it ships, why it failed, or that it is held back. */
 export function ReleaseNotices({ release }: { readonly release: Release }) {

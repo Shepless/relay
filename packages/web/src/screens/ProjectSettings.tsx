@@ -2,7 +2,7 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { Fragment, useState, type ReactNode } from 'react';
 import { ProjectIntegrationsPanel } from '../components/ProjectIntegrationsPanel';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
-import { Failure, filled, messageOf, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
+import { Failure, filled, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
 import { SettingRow } from '../components/ThemeControls';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -12,6 +12,7 @@ import { ButtonGroup } from '../ui/button-group';
 import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
+import { messageOf } from '../transport/error';
 
 type Tab = 'general' | 'integrations' | 'engine';
 type Tests = RpcOutput<'pipeline.tests'>;

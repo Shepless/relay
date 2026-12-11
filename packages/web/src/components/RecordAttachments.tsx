@@ -10,7 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Skeleton } from '../ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { listRecords, OpenedRecord, RECORD_KIND_STYLE, type RecordFile } from './records';
-import { messageOf } from './release-parts';
+import { messageOf } from '../transport/error';
 
 /**
  * The kept records (designs, reports, Visual QA screenshots) a slice or milestone is built from: a rich list in a

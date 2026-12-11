@@ -12,7 +12,8 @@ import { WorkTypeBadge, WorkTypeIcon } from '../ui/work-type-badge';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
-import { RELEASE_STATUS, NoteForm, ReleaseNotices, StepBar, messageOf, milestoneName, useReleaseAction, type NoteFormProps, type Release } from './release-parts';
+import { RELEASE_STATUS, NoteForm, ReleaseNotices, StepBar, milestoneName, useReleaseAction, type NoteFormProps, type Release } from './release-parts';
+import { messageOf } from '../transport/error';
 
 /**
  * The Releases view of Work, calm by default: each release still in flight is one restrained card (version, status,

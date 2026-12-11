@@ -5,6 +5,7 @@ import { useStore, type Store } from '../transport/store';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Separator } from '../ui/separator';
+import { messageOf } from '../transport/error';
 
 /** The most log lines kept on screen: a long-running preview's log grows without end, what is shown does not. */
 const KEEP_LINES = 1000;
@@ -73,7 +74,6 @@ function PreviewLog({ projectId }: { readonly projectId: string }) {
   );
 }
 
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 function Backups({ projectId, backups }: { readonly projectId: string; readonly backups: BackupList }) {
   const socket = useTransport();

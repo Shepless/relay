@@ -8,6 +8,7 @@ import { ChatTailCache, chatKey, tailOf, type ChatTail } from './chat-tail-cache
 import type { FeedHistory, FeedReads } from './ChatFeed';
 import type { ContextUse } from './ContextMeter';
 import { sameRoute, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
+import { messageOf } from '../transport/error';
 
 /** An owner message waiting while Lead replies, out of the feed until it is taken. */
 export type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
@@ -198,7 +199,6 @@ interface Paging {
   window: number;
 }
 
-const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
 /**
  * One chat's structured items from its scoped `chat` stream, once a frame: it opens on the chat's tail (the newest

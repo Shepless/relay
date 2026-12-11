@@ -3,7 +3,7 @@ import { useTransport } from '../transport/react';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Modal } from '../ui/modal';
-import { messageOf } from './SettingsPanel';
+import { messageOf } from '../transport/error';
 
 /** The project a removal is asked about. */
 export interface RemoveTarget {

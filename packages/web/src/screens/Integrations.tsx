@@ -12,6 +12,7 @@ import { Modal } from '../ui/modal';
 import { Skeleton } from '../ui/skeleton';
 import { StatusBadge } from '../ui/status-badge';
 import type { StatusTone } from '../ui/status-dot';
+import { messageOf } from '../transport/error';
 
 type Definition = (typeof INTEGRATION_CATALOG)[number];
 type Area = (typeof INTEGRATION_AREAS)[number];
@@ -27,7 +28,6 @@ const STATUS: Readonly<Record<IntegrationConnection['status'], { readonly label:
 const BUILT_IN = INTEGRATION_CATALOG.filter((definition) => definition.builtIn);
 const AVAILABLE = INTEGRATION_CATALOG.filter((definition) => !definition.builtIn);
 
-const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
 /** What the Add/Edit modal is open on: a new connection, or a saved one (token field first when it still needs one). */
 type Editing = { readonly connection: IntegrationConnection | null; readonly focusToken: boolean; readonly initialKey?: string | undefined };

@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useTransport } from '../../transport/react';
 import { Button } from '../../ui/button';
 import { cn } from '../../ui/cn';
-import { messageOf } from '../release-parts';
+import { messageOf } from '../../transport/error';
 
 /** About 680px on the right; below 768px the shared bottom sheet, held at a fixed 92% of the screen so it never resizes while closing. */
 export const DRILLDOWN_SHEET = 'gap-0 max-md:h-[92vh] md:w-[min(680px,92vw)] md:max-w-2xl';

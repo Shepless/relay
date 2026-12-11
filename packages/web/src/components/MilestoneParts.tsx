@@ -10,7 +10,7 @@ import { SliceStatusDot } from '../ui/status-dot';
 import { Toast } from '../ui/toast';
 import { AttachmentChips } from './RecordAttachments';
 import { ago, statusOf, type Milestone, type Plan } from './WorkBoard';
-import { messageOf } from './release-parts';
+import { messageOf } from '../transport/error';
 
 /**
  * What the Roadmap's desktop and phone layouts share about a milestone: its progress, its `⋯` menu that archives it

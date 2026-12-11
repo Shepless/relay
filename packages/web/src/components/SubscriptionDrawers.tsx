@@ -7,13 +7,13 @@ import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { ProviderLogo } from './ProviderLogo';
+import { messageOf } from '../transport/error';
 
 type Change = RpcInput<'global.subscriptions.change'>;
 type Catalog = RpcOutput<'global.subscriptions.registry'>;
 
 /** The generic provider: any ACP tool that is not a built-in runner. */
 const ACP = 'acp';
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** One subscription change, sent once: what is under way, and why the last one failed. `onDone` follows a change that went through. */
 function useChange(onDone: () => void) {

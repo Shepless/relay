@@ -6,7 +6,7 @@ import { ButtonGroup } from '../ui/button-group';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
 import { FolderPicker, joinPath } from './FolderPicker';
-import { messageOf } from './SettingsPanel';
+import { messageOf } from '../transport/error';
 
 type Source = 'folder' | 'init';
 const SOURCES = [{ value: 'folder', label: 'Existing folder' }, { value: 'init', label: 'New repository' }] as const;

@@ -8,6 +8,7 @@ import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { IntegrationLogo } from './IntegrationLogo';
+import { messageOf } from '../transport/error';
 
 /** The registry a new connection starts on: Docker Hub. */
 const DEFAULT_HOST = 'docker.io';
@@ -17,7 +18,6 @@ const ADDABLE = INTEGRATION_CATALOG.filter((definition) => !definition.builtIn);
 
 type Outcome = { readonly kind: 'testing' } | { readonly kind: 'passed' | 'failed'; readonly message: string };
 
-const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
 interface IntegrationModalProps {
   /** The saved connection to edit; null adds a new one. */

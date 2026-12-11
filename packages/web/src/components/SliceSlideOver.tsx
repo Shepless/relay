@@ -11,10 +11,10 @@ import { Textarea } from '../ui/textarea';
 import { SliceStepTrack } from './SliceStepTrack';
 import { FailureTail, SliceTabs, type Run, type SliceDep } from './SliceTabs';
 import { ConfirmModal } from './AgentEditor';
-import { messageOf } from './release-parts';
 import { NoteAction } from './WorkReleases';
 import { SliceStatusBadge } from '../ui/status-badge';
 import { WorkTypeBadge } from '../ui/work-type-badge';
+import { messageOf } from '../transport/error';
 
 /**
  * One slice in the contextual slide-over: a header that stays put (where it sits, its title, work type and state, the

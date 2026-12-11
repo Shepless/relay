@@ -13,13 +13,13 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { UndoToast } from '../ui/undo-toast';
 import { AgentStateCue } from './AgentTranscriptSlideOver';
 import { evictChatTail } from './lead-chat-state';
+import { messageOf } from '../transport/error';
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Shelf = 'active' | 'archived';
 /** The last archive or restore, with what Undo puts back; numbered so a newer one restarts its toast's wait. */
 interface Undo { readonly chat: ChatSummary; readonly archived: boolean; readonly text: string; readonly seq: number }
 
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
  * A chat title as shown: inline Markdown syntax (headings, quotes, bold, italics, strikethrough, code ticks, links)

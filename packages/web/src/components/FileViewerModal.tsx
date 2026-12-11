@@ -7,6 +7,7 @@ import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { ChatMarkdown } from './ChatMarkdown';
 import { HtmlFrame, openPreview, PreviewToolbar } from './InlineHtmlPreview';
+import { messageOf } from '../transport/error';
 
 /** How a file is shown: decided by the type the file route sends it as, so the server's one MIME table is the only rule. */
 export type FileKind = 'markdown' | 'code' | 'image' | 'pdf' | 'html' | 'audio' | 'video' | 'binary';
@@ -179,7 +180,6 @@ function Loading({ label }: { readonly label: string }) {
 
 type Loaded<T> = { readonly status: 'loading' } | { readonly status: 'ready'; readonly value: T } | { readonly status: 'failed'; readonly error: string };
 
-const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
 /** A text file's first `TEXT_CAP` bytes (one ranged read), and whether that is all of it. */
 function TextView({ url, size, children }: { readonly url: string; readonly size: number; readonly children: (text: string) => ReactNode }) {

@@ -4,7 +4,7 @@
 import { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type IntegrationConnection, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { Ban, RotateCw, TriangleAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { settingsHref } from '../layouts/nav';
+import { navigate, settingsHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -12,8 +12,9 @@ import { Input } from '../ui/input';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from '../ui/select';
 import { Switch } from '../ui/switch';
 import { IntegrationLogo } from './IntegrationLogo';
-import { Failure, filled, messageOf, Panel, Saving, useDraft, useRemote, waiting, type Remote } from './SettingsPanel';
+import { Failure, filled, Panel, Saving, useDraft, useRemote, waiting, type Remote } from './SettingsPanel';
 import { SettingRow } from './ThemeControls';
+import { messageOf } from '../transport/error';
 
 type Bindings = RpcOutput<'integrations.bindings'>;
 type Target = Bindings['deployment']['target'];
@@ -192,7 +193,7 @@ function Deployment({ projectId, bindings, deployment }: { readonly projectId: s
   const save = () => next !== null && void bindings.run(() => socket.call('integrations.bindings', { op: 'save', binding: next }, projectId));
   const reset = () => void bindings.run(() => socket.call('integrations.bindings', { op: 'reset', area: 'deployment' }, projectId));
   const choose = (value: string) => {
-    if (value === MANAGE) window.location.hash = settingsHref('integrations', projectId);
+    if (value === MANAGE) navigate(settingsHref('integrations', projectId));
     else setDraft({ ...draft, choice: value });
   };
   return (

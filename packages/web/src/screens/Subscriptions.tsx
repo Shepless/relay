@@ -7,11 +7,11 @@ import { useSlideOver } from '../layouts/slide-over';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { Button } from '../ui/button';
+import { messageOf } from '../transport/error';
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 /** The busy key of a call about every subscription at once. */
 const ALL = '*';
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
  * Calls about subscriptions: which are under way (by subscription id, or `ALL`), what each card's last sign-in said,

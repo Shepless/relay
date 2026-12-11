@@ -12,8 +12,8 @@ import { StatusDot } from '../ui/status-dot';
 import { Switch } from '../ui/switch';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { WorkTypeIcon } from '../ui/work-type-badge';
+import { messageOf } from '../transport/error';
 
-const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 
 /**
  * Triggers (`#/triggers`): what starts a thinking workflow by itself, on an event or a UTC schedule, and what each run

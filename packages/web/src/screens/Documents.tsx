@@ -1,8 +1,8 @@
 import type { RecordKind, RpcOutput } from '@relay-v3/contract';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChatMarkdown } from '../components/ChatMarkdown';
 import { listRecords, OpenedRecord, RECORD_KIND_STYLE, type RecordFile } from '../components/records';
-import { Failure, messageOf, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
+import { Failure, Panel, Saving, useDraft, useRemote, waiting, type Remote } from '../components/SettingsPanel';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { Badge, type BadgeVariant } from '../ui/badge';
@@ -11,6 +11,7 @@ import { ButtonGroup } from '../ui/button-group';
 import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
+import { messageOf } from '../transport/error';
 
 const TABS = [
   { value: 'files', label: 'Files' },
@@ -43,43 +44,13 @@ export function Documents({ projectId }: { readonly projectId: string }) {
 
 type Pack = RpcOutput<'knowledge.list'>['packs'][number];
 type Proposal = RpcOutput<'knowledge.proposals'>['proposals'][number];
-type Loaded<T> = { readonly status: 'loading' } | { readonly status: 'ready'; readonly value: T } | { readonly status: 'failed'; readonly error: string };
-
-/**
- * What `load` answers, read on mount and again by `reload`; a reload keeps the last answer shown until the new one.
- * Only the latest read's answer is shown, and none after unmount; `reload` settles once its answer is shown.
- */
-function useLoaded<T>(load: () => Promise<T>) {
-  const [state, setState] = useState<Loaded<T>>({ status: 'loading' });
-  const live = useRef(true);
-  /** Bumped by every read and every unmount. */
-  const seq = useRef(0);
-  const reload = useCallback(async () => {
-    const id = ++seq.current;
-    const current = () => live.current && id === seq.current;
-    try {
-      const value = await load();
-      if (current()) setState({ status: 'ready', value });
-    } catch (error) {
-      if (current()) setState({ status: 'failed', error: messageOf(error) });
-    }
-  }, [load]);
-  useEffect(() => {
-    live.current = true;
-    void reload();
-    return () => {
-      live.current = false;
-      seq.current += 1;
-    };
-  }, [reload]);
-  return [state, reload] as const;
-}
-
 /** The packs, with a banner above them while proposals wait on the owner. */
 function KnowledgePacks({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
-  const [packs, reloadPacks] = useLoaded(useCallback(() => socket.call('knowledge.list', {}, projectId).then((out) => out.packs), [socket, projectId]));
-  const [proposals, reloadProposals] = useLoaded(useCallback(() => socket.call('knowledge.proposals', {}, projectId).then((out) => out.proposals), [socket, projectId]));
+  const readPacks = () => socket.call('knowledge.list', {}, projectId).then((out) => out.packs);
+  const readProposals = () => socket.call('knowledge.proposals', {}, projectId).then((out) => out.proposals);
+  const packs = useRemote(readPacks);
+  const proposals = useRemote(readProposals);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -97,7 +68,7 @@ function KnowledgePacks({ projectId }: { readonly projectId: string }) {
     setError(null);
     try {
       await socket.call('knowledge.resolveProposal', { id, accept }, projectId);
-      await Promise.all([reloadProposals(), accept && reloadPacks()]); // an accepted proposal may add a pack or a file
+      await Promise.all([proposals.run(readProposals, 'Could not read'), accept && packs.run(readPacks, 'Could not read')]); // an accepted proposal may add a pack or a file
     } catch (failure) {
       if (live.current) setError(messageOf(failure));
     } finally {
@@ -105,10 +76,10 @@ function KnowledgePacks({ projectId }: { readonly projectId: string }) {
     }
   };
 
-  const waiting = proposals.status === 'ready' ? proposals.value : [];
+  const waiting = proposals.value ?? [];
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {proposals.status === 'failed' && <Said alert>{`The proposals could not be read: ${proposals.error}`}</Said>}
+      {proposals.error !== null && <Said alert>{proposals.error}</Said>}
       {(waiting.length > 0 || error !== null) && <Proposals proposals={waiting} busy={busy} error={error} onResolve={(id, accept) => void resolve(id, accept)} />}
       <Loads state={packs} what="packs">{(list) => <Packs projectId={projectId} packs={list} />}</Loads>
     </div>
@@ -116,9 +87,9 @@ function KnowledgePacks({ projectId }: { readonly projectId: string }) {
 }
 
 /** A read's value once it is in; until then, that it is being read, or why it failed. */
-function Loads<T>({ state, what, children }: { readonly state: Loaded<T>; readonly what: string; readonly children: (value: T) => ReactNode }) {
-  if (state.status === 'ready') return <>{children(state.value)}</>;
-  if (state.status === 'failed') return <Said alert>{`The ${what} could not be read: ${state.error}`}</Said>;
+function Loads<T>({ state, what, children }: { readonly state: Remote<T>; readonly what: string; readonly children: (value: T) => ReactNode }) {
+  if (state.value !== null) return <>{children(state.value)}</>;
+  if (state.error !== null) return <Said alert>{state.error}</Said>;
   return <Said>{`Reading the ${what}…`}</Said>;
 }
 
@@ -184,7 +155,7 @@ function Packs({ projectId, packs }: { readonly projectId: string; readonly pack
 
 function PackFile({ projectId, pack, file }: { readonly projectId: string; readonly pack: string; readonly file: string | undefined }) {
   const socket = useTransport();
-  const [read] = useLoaded(useCallback(() => socket.call('knowledge.read', { pack, ...(file === undefined ? {} : { file }) }, projectId).then((out) => out.text), [socket, projectId, pack, file]));
+  const read = useRemote(() => socket.call('knowledge.read', { pack, ...(file === undefined ? {} : { file }) }, projectId).then((out) => out.text));
   return (
     <Loads state={read} what="file">
       {(text) => (
@@ -241,7 +212,7 @@ const KIND_FILTERS: readonly { readonly value: KindFilter; readonly label: strin
 const nameOf = (record: RecordFile): string => record.path.slice(record.path.indexOf('/') + 1);
 
 function Files({ projectId }: { readonly projectId: string }) {
-  const [records] = useLoaded(useCallback(() => listRecords(projectId), [projectId]));
+  const records = useRemote(() => listRecords(projectId));
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<KindFilter>('all');
   /** The record last clicked, and which click it was: clicking it again reads its type again. */
@@ -253,8 +224,8 @@ function Files({ projectId }: { readonly projectId: string }) {
   };
   const needle = query.trim().toLowerCase();
   const shown = useMemo(
-    () => (records.status === 'ready' ? records.value.filter((record) => (kind === 'all' || record.kind === kind) && nameOf(record).toLowerCase().includes(needle)) : []),
-    [records, kind, needle],
+    () => (records.value ?? []).filter((record) => (kind === 'all' || record.kind === kind) && nameOf(record).toLowerCase().includes(needle)),
+    [records.value, kind, needle],
   );
   return (
     <Loads state={records} what="files">

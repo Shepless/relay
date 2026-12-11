@@ -24,7 +24,7 @@ import { SliceSlideOver } from '../components/SliceSlideOver';
 import { StatusCard } from '../components/StatusCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
 import { HeaderSlot } from '../layouts/header-slot';
-import { projectHref, workHref } from '../layouts/nav';
+import { navigate, projectHref, workHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
@@ -32,9 +32,9 @@ import type { RelaySocket } from '../transport/ws';
 import { Button } from '../ui/button';
 import { StatusDot } from '../ui/status-dot';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { messageOf } from '../transport/error';
 
 const whole = <T,>(value: T): T => value;
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** The Lead chat of `projectId`; remounted per project so no thread state crosses over. */
 export function LeadChat({ projectId }: { readonly projectId: string }) {
@@ -384,7 +384,7 @@ function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActio
       projectId,
       decide: (milestoneId, decision, note) => socket.call('release.decide', { milestoneId, decision, ...(note === undefined || note === '' ? {} : { note }) }, projectId),
       retry: (milestoneId) => socket.call('pipeline.retry', { target: 'milestone', milestoneId }, projectId),
-      openReleases: () => void (window.location.hash = projectHref(projectId, 'releases')),
+      openReleases: () => navigate(projectHref(projectId, 'releases')),
     }),
     [socket, projectId],
   );
@@ -544,7 +544,7 @@ function useSlashSource(
           cards.showStatus();
           return;
         case 'preview':
-          window.location.hash = projectHref(projectId, 'preview');
+          navigate(projectHref(projectId, 'preview'));
           return;
         case 'new':
           runs.newChat();
@@ -573,7 +573,7 @@ function useSliceOpener(projectId: string) {
   const [shown, setShown] = useState<SliceId | null>(null);
   const close = useCallback(() => setShown(null), []);
   const roadmap = useMemo<RoadmapOpens>(
-    () => ({ projectId, openSlice: setShown, openRoadmap: (target) => void (window.location.hash = workHref(target, projectId)) }),
+    () => ({ projectId, openSlice: setShown, openRoadmap: (target) => navigate(workHref(target, projectId)) }),
     [projectId],
   );
   return { shown, close, roadmap };

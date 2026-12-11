@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
+import { messageOf } from '../transport/error';
 
-export const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
 export const filled = (text: string | undefined): boolean => (text ?? '').trim() !== '';
 
 /** A titled card; `description` sits under the title, `aside` right of it (a Save, a badge, a link). */

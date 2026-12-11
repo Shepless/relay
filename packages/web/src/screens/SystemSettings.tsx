@@ -3,7 +3,7 @@ import { CircleCheck } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
-import { Failure, messageOf, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
+import { Failure, Panel, Saving, useDraft, useRemote, waiting } from '../components/SettingsPanel';
 import { SettingRow, ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
 import { useLocation } from '../layouts/nav';
@@ -21,6 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Slider } from '../ui/slider';
 import { Switch } from '../ui/switch';
 import { Textarea } from '../ui/textarea';
+import { messageOf } from '../transport/error';
 
 type Settings = RpcOutput<'global.settings.get'>['settings'];
 type Changes = RpcInput<'global.settings.set'>['changes'];
