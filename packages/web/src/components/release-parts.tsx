@@ -27,11 +27,11 @@ export const RELEASE_STATUS: Readonly<Record<Release['state'], { readonly word: 
   released: { word: 'Released', tone: 'released', sub: 'shipped' },
 };
 
-/** A step bar segment's solid fill, in the same `--status-*` colour its tone's dot uses (a pending one `bg-border`: `bg-muted` is the card's own colour). */
+/** A step bar segment's solid fill, in the same signal colour its tone's dot uses (a pending one `bg-border`: `bg-muted` is the card's own colour). */
 const SEGMENT: Readonly<Record<StatusTone, string>> = {
-  planned: 'bg-border', queued: 'bg-status-queued', building: 'bg-status-building motion-safe:animate-pulse', retrying: 'bg-status-retrying',
-  review: 'bg-status-review', needs_user: 'bg-status-needs-user', held: 'bg-status-held', completed: 'bg-status-completed',
-  released: 'bg-status-released', failed: 'bg-status-failed', archived: 'bg-status-archived',
+  planned: 'bg-border', queued: 'bg-muted-foreground', building: 'bg-info motion-safe:animate-pulse', retrying: 'bg-info',
+  review: 'bg-info', needs_user: 'bg-warning', held: 'bg-muted-foreground', completed: 'bg-success',
+  released: 'bg-released', failed: 'bg-destructive', archived: 'bg-muted-foreground',
 };
 
 export const milestoneName = (release: Release): string => (release.milestoneCode === null ? release.milestoneTitle : `${release.milestoneCode} · ${release.milestoneTitle}`);

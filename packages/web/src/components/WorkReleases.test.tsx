@@ -109,7 +109,7 @@ test('details open inline one release at a time: step bar, included slices by ty
   expect(regions()).toEqual(['M6 · Work screen details']);
   const details = card().querySelector('[role="region"]') as HTMLElement;
   expect(Array.from(details.querySelectorAll('ol[aria-label="Steps"] > li > span:first-child')).map((each) => each.className)).toEqual([
-    expect.stringContaining('bg-status-completed'), expect.stringContaining('bg-status-needs-user'), expect.stringContaining('bg-border'),
+    expect.stringContaining('bg-success'), expect.stringContaining('bg-warning'), expect.stringContaining('bg-border'),
   ]);
   const included = Array.from(details.querySelectorAll('ul[aria-label="Included slices"] > li'));
   expect(included.map((each) => [each.querySelector('[data-slot="work-type-icon"]')?.getAttribute('aria-label'), each.textContent])).toEqual([

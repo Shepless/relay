@@ -7,8 +7,10 @@ import { ButtonGroup } from '../ui/button-group';
 import { Modal } from '../ui/modal';
 import { BlockFrame } from './CodeBlock';
 
+/** The chart-only palette is five colours; a sixth series wraps back to the first. */
+const SERIES_COUNT = 5;
 /** Every colour a chart draws with is a Relay token: series in order, text in text tokens, grid and axes recessive. */
-const seriesColour = (index: number) => `var(--series-${(index % 8) + 1})`;
+const seriesColour = (index: number) => `var(--series-${(index % SERIES_COUNT) + 1})`;
 const TEXT = 'var(--foreground)';
 const MUTED = 'var(--muted-foreground)';
 const GRID = 'var(--border)';

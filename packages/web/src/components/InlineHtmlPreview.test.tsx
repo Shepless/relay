@@ -64,7 +64,7 @@ test('an interactive page runs as written in Relay theme tokens, scripts allowed
   const tokens = document.documentElement.style;
   tokens.setProperty('--foreground', '#fafafa');
   tokens.setProperty('--card', '#262626');
-  for (let at = 1; at <= 8; at++) tokens.setProperty(`--series-${at}`, `#00000${at}`);
+  for (let at = 1; at <= 5; at++) tokens.setProperty(`--series-${at}`, `#00000${at}`);
   const root = mount();
   act(() => root.render(<InlineHtmlPreview html={APP} />));
   click(document.querySelector('button[aria-label="Expand"]'));
@@ -76,7 +76,7 @@ test('an interactive page runs as written in Relay theme tokens, scripts allowed
     expect(page.slice(page.indexOf('</style>') + 8)).toBe(APP); // the page itself, untouched, after the theme
     expect(style).toMatch(/^:root\[data-tint\]\{color-scheme:dark;/); // outranks a page's bare `:root` fallbacks
     expect(style).toContain('--foreground:#fafafa;--card:#262626;');
-    expect(style).toContain('--series-1:#000001;--series-2:#000002;--series-3:#000003;--series-4:#000004;--series-5:#000005;--series-6:#000006;--series-7:#000007;--series-8:#000008;');
+    expect(style).toContain('--series-1:#000001;--series-2:#000002;--series-3:#000003;--series-4:#000004;--series-5:#000005;');
     expect(style).toContain('background:var(--background);color:var(--foreground)');
   }
   act(() => root.unmount());

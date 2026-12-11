@@ -176,7 +176,7 @@ test('at 390 px the chart is drawn to the card width, nothing past its edge', ()
 });
 
 test('every colour drawn is a Relay token: no literal hex, rgb or hsl, and only the allowed variables', () => {
-  const allowed = new Set(['--card', '--foreground', '--muted-foreground', '--border', ...Array.from({ length: 8 }, (_, i) => `--series-${i + 1}`)]);
+  const allowed = new Set(['--card', '--foreground', '--muted-foreground', '--border', ...Array.from({ length: 5 }, (_, i) => `--series-${i + 1}`)]);
   const eight = Array.from({ length: 8 }, (_, i) => ({ name: `s${i}`, values: [1, 2, 3] }));
   for (const type of ['bar', 'hbar', 'line', 'area', 'stacked-bar', 'donut', 'stat']) {
     const host = draw(spec(type, eight));

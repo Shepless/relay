@@ -104,7 +104,6 @@ test('a model switch or compaction is a centred divider naming old → new in ea
   // with no reply to head, the switch-only exchange draws no empty Lead header above its divider
   expect(document.querySelectorAll('article')[1]?.textContent).toBe('Ask 6opus→gpt-5.5· Switched to gpt-5.5· you chose');
   expect(Array.from(dividers[0]!.querySelectorAll('[data-provider]'), (each) => each.getAttribute('data-provider'))).toEqual(['claude', 'codex']);
-  expect(dividers[0]!.querySelector('[data-provider="claude"]')?.className).toContain('text-provider-claude');
   // the switches came after the reply, so they are drawn below its footer, where they happened
   expect(footers()[0]!.compareDocumentPosition(dividers[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

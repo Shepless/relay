@@ -50,7 +50,7 @@ test('mermaid loads only once a diagram fence closes, draws it strictly with Rel
   root.setProperty('--foreground', '#fafafa');
   root.setProperty('--border', '#404040');
   root.setProperty('--accent', '#333333');
-  for (let at = 1; at <= 8; at++) root.setProperty(`--series-${at}`, `#00000${at}`);
+  for (let at = 1; at <= 5; at++) root.setProperty(`--series-${at}`, `#00000${at}`);
   const { host, show } = draw();
 
   await show('No diagram here.\n\n```ts\nconst a = 1;\n```');
@@ -69,9 +69,9 @@ test('mermaid loads only once a diagram fence closes, draws it strictly with Rel
   const variables = mermaid.initialize.mock.lastCall?.[0].themeVariables;
   expect(variables).toMatchObject({
     primaryColor: '#262626',
-    xyChart: { backgroundColor: '#171717', titleColor: '#fafafa', dataLabelColor: '#fafafa', legendTextColor: '#fafafa', xAxisLineColor: '#404040', yAxisTickColor: '#404040', plotColorPalette: '#000001, #000002, #000003, #000004, #000005, #000006, #000007, #000008' },
+    xyChart: { backgroundColor: '#171717', titleColor: '#fafafa', dataLabelColor: '#fafafa', legendTextColor: '#fafafa', xAxisLineColor: '#404040', yAxisTickColor: '#404040', plotColorPalette: '#000001, #000002, #000003, #000004, #000005' },
     pie1: '#000001',
-    pie8: '#000008',
+    pie5: '#000005',
     pieStrokeColor: '#171717',
     pieLegendTextColor: '#fafafa',
     quadrant1Fill: '#262626',

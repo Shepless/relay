@@ -5,22 +5,18 @@ import { cn } from './cn';
 
 /**
  * The one visual grammar for what a slice is (its workflow), shared by every screen that shows it, so a Feature reads
- * the same on the Roadmap, the graph, the Board, Releases, the Lead rail and Workflows. Each type has its own colour
- * (`--work-*` in tokens.css) and its own icon, so colour is never the only cue. Where a slice stands is `status-dot`.
+ * the same on the Roadmap, the graph, the Board, Releases, the Lead rail and Workflows. Colour says status and nothing
+ * else, so every type is neutral and its own icon and word tell it apart. Where a slice stands is `status-dot`.
  */
 type Kind = WorkflowDefinition['kind'];
 type WorkTone = 'feature' | 'bugfix' | 'docs' | 'spike' | 'revert' | 'release' | 'custom';
 type Size = 'xs' | 'sm' | 'md';
 
-/** A type's 12% wash and ink in its colour. */
+const NEUTRAL = 'bg-secondary text-muted-foreground';
+
+/** A type's tile and ink: the same neutral for every type, since the icon and word tell them apart. */
 export const WORK_WASH: Readonly<Record<WorkTone, string>> = {
-  feature: 'bg-work-feature/12 text-work-feature',
-  bugfix: 'bg-work-bugfix/12 text-work-bugfix',
-  docs: 'bg-work-docs/12 text-work-docs',
-  spike: 'bg-work-spike/12 text-work-spike',
-  revert: 'bg-work-revert/12 text-work-revert',
-  release: 'bg-work-release/12 text-work-release',
-  custom: 'bg-work-custom/12 text-work-custom',
+  feature: NEUTRAL, bugfix: NEUTRAL, docs: NEUTRAL, spike: NEUTRAL, revert: NEUTRAL, release: NEUTRAL, custom: NEUTRAL,
 };
 
 const ICON: Readonly<Record<WorkTone, LucideIcon>> = {
@@ -70,7 +66,7 @@ const BADGE_ICON: Readonly<Record<Size, string>> = { xs: '[&>svg]:size-2.5', sm:
 
 type WorkTypeProps = WorkType & { readonly size?: Size; readonly className?: string };
 
-/** A workflow's icon alone on a 12% tile of its colour, named for assistive tech by its word. */
+/** A workflow's icon alone on a neutral tile, named for assistive tech by its word. */
 export function WorkTypeIcon({ size = 'sm', className, ...type }: WorkTypeProps) {
   const { word, tone, icon: Icon } = workTypeOf(type);
   return (
@@ -80,7 +76,7 @@ export function WorkTypeIcon({ size = 'sm', className, ...type }: WorkTypeProps)
   );
 }
 
-/** A workflow's icon and word on a 12% wash of its colour. */
+/** A workflow's icon and word on a neutral wash. */
 export function WorkTypeBadge({ size = 'sm', className, ...type }: WorkTypeProps) {
   const { word, tone, icon: Icon } = workTypeOf(type);
   return (

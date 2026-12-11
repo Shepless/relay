@@ -10,17 +10,22 @@ const classOf = (markup: string) => markup.match(/class="([^"]*)"/)?.[1] ?? '';
 const dotClass = (tone: StatusTone) => classOf(renderToStaticMarkup(<StatusDot tone={tone} />));
 const shapeOf = (classes: string) => ['rotate-45', 'rounded-full', 'rounded-[2px]'].find((shape) => classes.includes(shape));
 
-test('every tone draws in its own colour, only building moves and only with motion allowed, and shape is a second cue', () => {
+// Eleven tones, five colours: grey for not moving, blue in motion, amber waiting on you, red broke, green done, teal shipped.
+const SIGNAL: Readonly<Record<StatusTone, string>> = {
+  planned: 'muted-foreground', queued: 'muted-foreground', held: 'muted-foreground', archived: 'muted-foreground',
+  building: 'info', retrying: 'info', review: 'info', needs_user: 'warning', failed: 'destructive', completed: 'success', released: 'released',
+};
+
+test('every tone draws in its one signal colour, only building moves and only with motion allowed, and shape is a second cue', () => {
   for (const tone of TONES) {
-    const token = tone.replace('_', '-');
-    expect(dotClass(tone), tone).toContain(`status-${token}`);
-    expect(STATUS_WASH[tone].split(' '), tone).toEqual([`bg-status-${token}/12`, `text-status-${token}`]);
+    expect(dotClass(tone), tone).toContain(`-${SIGNAL[tone]}`);
+    expect(STATUS_WASH[tone].split(' '), tone).toEqual([`bg-${SIGNAL[tone]}/12`, `text-${SIGNAL[tone]}`]);
   }
   expect(TONES.filter((tone) => dotClass(tone).includes('animate-pulse'))).toEqual(['building']);
   expect(dotClass('building')).toContain('motion-safe:animate-pulse');
   // released reads apart from completed by its halo, not by colour alone
   expect(shapeOf(dotClass('released'))).toBe(shapeOf(dotClass('completed')));
-  expect(dotClass('released')).toContain('ring-status-released/35');
+  expect(dotClass('released')).toContain('ring-released/35');
   expect(new Set(TONES.map((tone) => shapeOf(dotClass(tone)))).size).toBe(3);
 });
 
@@ -77,14 +82,14 @@ test('a workflow reads by its slug when built in, by its title and kind when cus
     read({ slug: 'unknown' }),
     read({ slug: 'constructor' }), // never an inherited key
   ]).toEqual(['Hotfix:feature:Workflow', 'Deep dive:spike:Workflow', 'Ship it:release:Workflow', 'unknown:custom:Workflow', 'constructor:custom:Workflow']);
-  for (const [tone, wash] of Object.entries(WORK_WASH)) expect(wash.split(' '), tone).toEqual([`bg-work-${tone}/12`, `text-work-${tone}`]);
+  for (const [tone, wash] of Object.entries(WORK_WASH)) expect(wash, tone).toBe('bg-secondary text-muted-foreground');
 });
 
 test('a work-type icon and badge draw every size, custom workflows the same as built-ins', () => {
   for (const slug of ['feature', 'my-flow']) {
     const icons = (['xs', 'sm', 'md'] as const).map((size) => renderToStaticMarkup(<WorkTypeIcon slug={slug} kind="delivery" title="My flow" size={size} />));
     expect(icons.map((icon) => /size-\d(\.5)? /.exec(classOf(icon))?.[0].trim()), slug).toEqual(['size-4', 'size-5', 'size-6']);
-    expect(icons.every((icon) => icon.includes('role="img"') && classOf(icon).includes('bg-work-feature/12')), slug).toBe(true);
+    expect(icons.every((icon) => icon.includes('role="img"') && classOf(icon).includes('bg-secondary')), slug).toBe(true);
     const badges = (['xs', 'sm', 'md'] as const).map((size) => renderToStaticMarkup(<WorkTypeBadge slug={slug} kind="delivery" title="My flow" size={size} />));
     expect(badges.map((badge) => classOf(badge).match(/text-(\[10px\]|xs|sm)/)?.[1]), slug).toEqual(['[10px]', 'xs', 'sm']);
     expect(badges.map((badge) => badge.includes('<svg') && classOf(badge).replaceAll('&amp;', '&').replaceAll('&gt;', '>').match(/\[&>svg\]:size-[\d.]+/)?.[0]), slug).toEqual(['[&>svg]:size-2.5', '[&>svg]:size-3', '[&>svg]:size-3.5']);

@@ -4,11 +4,11 @@ import { cn } from './cn';
 /** One tapered arc of the mark, drawn at 0° (the amber one); the other two are this arc turned a third of a turn. */
 const ARC = 'M 67.3 11.2 A 40.5 40.5 0 0 1 88.2 55.4 A 2.6 2.6 0 0 1 83.1 54.6 A 31.5 31.5 0 0 0 62.0 23.1 A 6.5 6.5 0 0 1 67.3 11.2 Z';
 
-/** The three arms of the mark: each arc's turn about the centre, the dot it trails into, and its brand colour token. */
+/** The three arms of the mark: each arc's turn about the centre, the dot it trails into, and its brand colour (artwork, so literal hex rather than a design token). */
 const ARMS = [
-  { colour: 'var(--brand-violet)', turn: 240, cx: 50, cy: 14 },
-  { colour: 'var(--brand-amber)', turn: 0, cx: 81.2, cy: 68 },
-  { colour: 'var(--brand-cyan)', turn: 120, cx: 18.8, cy: 68 },
+  { colour: '#9b7bff', turn: 240, cx: 50, cy: 14 },
+  { colour: '#f59e1b', turn: 0, cx: 81.2, cy: 68 },
+  { colour: '#2cb5f6', turn: 120, cx: 18.8, cy: 68 },
 ] as const;
 
 /** The mark's shapes in their brand colours, or all in one `fill` (white, for a mask). */

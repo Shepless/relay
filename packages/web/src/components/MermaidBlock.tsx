@@ -66,7 +66,7 @@ function themeVariables(): Record<string, unknown> {
       clusterBorder: t.border,
       noteBkgColor: t.secondary,
       noteTextColor: t.foreground,
-      fontFamily: t['font-sans-face'],
+      fontFamily: t['font-sans'],
       // Slices are parted by the page colour, and labelled in it too: the series colours are light enough to carry dark text.
       pieStrokeColor: t.background,
       pieOuterStrokeColor: t.border,

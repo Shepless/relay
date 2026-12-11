@@ -69,7 +69,7 @@ function AntigravityMark() {
 /** Each brand's mark on a 24-unit grid: Claude's clay starburst, Antigravity's multi-colour curved A, OpenAI's knot, and a plain ACP plug. */
 const MARKS: Readonly<Record<Brand, ReactNode>> = {
   claude: (
-    <g stroke="var(--provider-claude)" strokeWidth="2.4" strokeLinecap="round">
+    <g stroke="#d97757" strokeWidth="2.4" strokeLinecap="round">
       {RAYS.map((angle, index) => (
         <line key={angle} x1="12" y1={index % 2 === 0 ? 2.5 : 4.5} x2="12" y2="10" transform={`rotate(${angle} 12 12)`} />
       ))}
@@ -77,7 +77,7 @@ const MARKS: Readonly<Record<Brand, ReactNode>> = {
   ),
   agy: <AntigravityMark />,
   codex: (
-    <g fill="none" stroke="var(--provider-codex)" strokeWidth="1.7" strokeLinejoin="round">
+    <g fill="none" stroke="#10a37f" strokeWidth="1.7" strokeLinejoin="round">
       {[0, 60, 120, 180, 240, 300].map((angle) => (
         <path key={angle} d="M12 3.2a4.4 4.4 0 0 1 4.4 4.4V12l-3.3 1.9" transform={`rotate(${angle} 12 12)`} />
       ))}
@@ -91,14 +91,6 @@ const MARKS: Readonly<Record<Brand, ReactNode>> = {
   ),
 };
 
-/** Each brand's colour, from its `--provider-*` token: the generic ACP glyph has none, so it reads in the muted text colour. */
-const BRAND_TEXT: Readonly<Record<Brand, string>> = {
-  claude: 'text-provider-claude',
-  agy: 'text-provider-agy',
-  codex: 'text-provider-codex',
-  acp: 'text-muted-foreground',
-};
-
 /** A provider's logo, drawn inline so it stays crisp at any size; decorative, so the name beside it is what is read out. */
 export function ProviderLogo({ provider, className }: { readonly provider: string; readonly className?: string }) {
   const brand = brandOf(provider);
@@ -109,10 +101,10 @@ export function ProviderLogo({ provider, className }: { readonly provider: strin
   );
 }
 
-/** A provider's logo and a name beside it (its model, as a rule), both in the provider's brand colour. */
+/** A provider's logo and a name beside it (its model, as a rule); the brand colour is the logo's artwork, the name keeps the text colour around it. */
 export function ProviderName({ provider, children, className }: { readonly provider: string; readonly children: ReactNode; readonly className?: string }) {
   return (
-    <span data-provider={brandOf(provider)} className={cn('inline-flex min-w-0 items-center gap-1 font-medium', BRAND_TEXT[brandOf(provider)], className)}>
+    <span data-provider={brandOf(provider)} className={cn('inline-flex min-w-0 items-center gap-1 font-medium', className)}>
       <ProviderLogo provider={provider} className="size-3.5" />
       <span className="truncate">{children}</span>
     </span>

@@ -87,11 +87,11 @@ function Body({ html, options, fill }: { readonly html: string; readonly options
   );
 }
 
-const SERIES = ['series-1', 'series-2', 'series-3', 'series-4', 'series-5', 'series-6', 'series-7', 'series-8'] as const;
+const SERIES = ['series-1', 'series-2', 'series-3', 'series-4', 'series-5'] as const;
 /** The tokens a page or chart may draw with: Relay's surfaces, text, states, faces, radius and the categorical series. */
 const THEME_TOKENS = [
   'background', 'foreground', 'card', 'popover', 'secondary', 'muted', 'muted-foreground', 'accent', 'border', 'input',
-  'primary', 'primary-foreground', 'destructive', 'warning', 'success', 'info', 'font-sans-face', 'font-mono-face', 'radius',
+  'primary', 'primary-foreground', 'destructive', 'warning', 'success', 'info', 'font-sans', 'font-mono', 'radius',
   ...SERIES,
 ] as const;
 type ThemeToken = (typeof THEME_TOKENS)[number];
@@ -138,7 +138,7 @@ function withTintedRoot(html: string, tint: Tint): string {
  */
 function themedPage(html: string, tokens: ThemeTokens): string {
   const variables = Object.entries(tokens).map(([name, value]) => `--${name}:${value};`).join('');
-  const style = `<style data-relay-theme>:root[data-tint]{color-scheme:dark;${variables}}:where(html,body){background:var(--background);color:var(--foreground);font-family:var(--font-sans-face)}</style>`;
+  const style = `<style data-relay-theme>:root[data-tint]{color-scheme:dark;${variables}}:where(html,body){background:var(--background);color:var(--foreground);font-family:var(--font-sans)}</style>`;
   const page = withTintedRoot(html, appTint());
   const head = page.search(/<\/head\s*>/i);
   if (head !== -1) return page.slice(0, head) + style + page.slice(head);

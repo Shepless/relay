@@ -88,15 +88,15 @@ function NeedsYou({ projects }: { readonly projects: readonly Project[] }) {
   ]);
   if (rows.length === 0) return null;
   return (
-    <Card role="region" aria-label="Needs you" className="gap-0 overflow-hidden border-status-needs-user/30 py-0">
+    <Card role="region" aria-label="Needs you" className="gap-0 overflow-hidden border-warning/30 py-0">
       <div className="flex items-center gap-2 border-b px-3.5 py-2.5 text-[13px] font-semibold">
-        <AlertCircle className="size-4 text-status-needs-user" />Needs you<Badge variant="warning">{rows.length}</Badge>
+        <AlertCircle className="size-4 text-warning" />Needs you<Badge variant="warning">{rows.length}</Badge>
       </div>
       <ul className="divide-y">
         {rows.map((row) => (
           <li key={`${row.project.projectId}/${row.key}`}>
             <a href={row.href} className="flex min-w-0 items-center gap-2.5 px-3.5 py-2.5 outline-none hover:bg-accent focus-visible:bg-accent">
-              <ProjectMonogram projectId={row.project.projectId} title={titleOf(row.project)} />
+              <ProjectMonogram title={titleOf(row.project)} />
               <span className="min-w-0 flex-1 truncate text-sm"><b>{titleOf(row.project)}</b> <span className="text-muted-foreground">· {row.text}</span></span>
               <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-primary">{row.go}<ArrowRight className="size-3.5" /></span>
             </a>
@@ -123,7 +123,7 @@ function ProjectCard({ project, onRemove }: { readonly project: Project; readonl
   return (
     <Card className="relative gap-3 p-3.5 hover:border-input">
       <div className="flex min-w-0 items-start gap-3">
-        <ProjectMonogram projectId={project.projectId} title={title} size="lg" />
+        <ProjectMonogram title={title} size="lg" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <a href={projectHref(project.projectId, 'lead')} className="truncate text-[14.5px] font-semibold outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{title}</a>
           {project.path !== undefined && <span className="truncate font-mono text-xs text-muted-foreground" title={project.path}>{project.path}</span>}

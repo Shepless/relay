@@ -11,7 +11,7 @@ const BLOCKS = [[3.6, 8.2], [6.6, 8.2], [9.6, 8.2], [12.6, 8.2], [6.6, 5.5], [9.
 /** Each catalog logo but Relay's own on a 24-unit grid: Docker's blue whale. */
 const MARKS: Readonly<Record<Exclude<Logo, 'relay'>, ReactNode>> = {
   docker: (
-    <g fill="var(--provider-docker)">
+    <g fill="#1d63ed">
       {BLOCKS.map(([x, y]) => (
         <rect key={`${x},${y}`} x={x} y={y} width="2.5" height="2.2" rx=".3" />
       ))}

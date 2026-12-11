@@ -134,7 +134,7 @@ function ReleaseCard({ projectId, release, slices, pulls, open, onToggle }: Disc
   return (
     <Card
       aria-label={milestoneName(release)}
-      className={cn('flex min-w-0 flex-col gap-3.5 rounded-xl p-4 sm:px-5', release.state === 'awaiting_gate' && 'border-status-needs-user/35', release.state === 'held' && 'border-status-failed/35')}
+      className={cn('flex min-w-0 flex-col gap-3.5 rounded-xl p-4 sm:px-5', release.state === 'awaiting_gate' && 'border-warning/35', release.state === 'held' && 'border-destructive/35')}
     >
       <div className="flex min-w-0 items-center gap-2">
         {release.version !== null && <Badge variant="secondary" className="font-mono">{release.version}</Badge>}

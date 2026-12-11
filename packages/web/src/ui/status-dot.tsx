@@ -2,40 +2,41 @@ import type { SliceStatus } from '@relay-v3/contract';
 import { cn } from './cn';
 
 /**
- * The one visual grammar for where work stands. Each tone has its own colour (`--status-*` in tokens.css) and a
- * shape, so two tones never rely on colour alone: circles for the normal flow, diamonds for what needs a look, squares
- * for what is parked. Only `building` moves, and only when the owner allows motion.
+ * The one visual grammar for where work stands. Eleven tones share five colours (grey for not moving, blue in motion,
+ * amber waiting on you, red broke, green done, teal shipped), so each has its own shape too and no two rely on colour
+ * alone: circles for the normal flow, diamonds for what needs a look, squares for what is parked. Only `building`
+ * moves, and only when the owner allows motion.
  */
 export type StatusTone =
   | 'planned' | 'queued' | 'building' | 'retrying' | 'review' | 'needs_user' | 'held' | 'completed' | 'released' | 'failed' | 'archived';
 
 const DOT: Readonly<Record<StatusTone, string>> = {
-  planned: 'rounded-full border-[1.5px] border-status-planned',
-  queued: 'rounded-full bg-status-queued',
-  building: 'rounded-full bg-status-building motion-safe:animate-pulse',
-  retrying: 'rounded-full border-[1.5px] border-status-retrying bg-status-retrying/35',
-  review: 'rotate-45 rounded-[1px] border-[1.5px] border-status-review',
-  needs_user: 'rotate-45 rounded-[1px] bg-status-needs-user',
-  held: 'rounded-[2px] bg-status-held',
-  completed: 'rounded-full bg-status-completed',
-  released: 'rounded-full bg-status-released ring-2 ring-status-released/35',
-  failed: 'rotate-45 rounded-[1px] bg-status-failed',
-  archived: 'rounded-[2px] border-[1.5px] border-status-archived',
+  planned: 'rounded-full border-[1.5px] border-muted-foreground',
+  queued: 'rounded-full bg-muted-foreground',
+  building: 'rounded-full bg-info motion-safe:animate-pulse',
+  retrying: 'rounded-full border-[1.5px] border-info bg-info/35',
+  review: 'rotate-45 rounded-[1px] border-[1.5px] border-info',
+  needs_user: 'rotate-45 rounded-[1px] bg-warning',
+  held: 'rounded-[2px] bg-muted-foreground',
+  completed: 'rounded-full bg-success',
+  released: 'rounded-full bg-released ring-2 ring-released/35',
+  failed: 'rotate-45 rounded-[1px] bg-destructive',
+  archived: 'rounded-[2px] border-[1.5px] border-muted-foreground',
 };
 
 /** A badge's 12% wash and ink in a tone's colour, beside its dot so the two never drift apart. */
 export const STATUS_WASH: Readonly<Record<StatusTone, string>> = {
-  planned: 'bg-status-planned/12 text-status-planned',
-  queued: 'bg-status-queued/12 text-status-queued',
-  building: 'bg-status-building/12 text-status-building',
-  retrying: 'bg-status-retrying/12 text-status-retrying',
-  review: 'bg-status-review/12 text-status-review',
-  needs_user: 'bg-status-needs-user/12 text-status-needs-user',
-  held: 'bg-status-held/12 text-status-held',
-  completed: 'bg-status-completed/12 text-status-completed',
-  released: 'bg-status-released/12 text-status-released',
-  failed: 'bg-status-failed/12 text-status-failed',
-  archived: 'bg-status-archived/12 text-status-archived',
+  planned: 'bg-muted-foreground/12 text-muted-foreground',
+  queued: 'bg-muted-foreground/12 text-muted-foreground',
+  building: 'bg-info/12 text-info',
+  retrying: 'bg-info/12 text-info',
+  review: 'bg-info/12 text-info',
+  needs_user: 'bg-warning/12 text-warning',
+  held: 'bg-muted-foreground/12 text-muted-foreground',
+  completed: 'bg-success/12 text-success',
+  released: 'bg-released/12 text-released',
+  failed: 'bg-destructive/12 text-destructive',
+  archived: 'bg-muted-foreground/12 text-muted-foreground',
 };
 
 /** A slice status kind's tone: an owner-stopped slice reads as parked, a merged one as completed. */

@@ -46,7 +46,7 @@ export function ContextSwitcher({ selected }: { readonly selected: string | null
     >
       <PopoverTrigger asChild>
         <Button variant="ghost" className="w-full justify-between gap-2 px-2 text-sidebar-foreground" aria-label="Switch context">
-          {chosen === undefined ? <Home className="size-4 shrink-0 text-muted-foreground" /> : <ProjectMonogram projectId={chosen.projectId} title={titleOf(chosen)} />}
+          {chosen === undefined ? <Home className="size-4 shrink-0 text-muted-foreground" /> : <ProjectMonogram title={titleOf(chosen)} />}
           <span className="truncate">{chosen === undefined ? 'Home' : titleOf(chosen)}</span>
           <ChevronDown className="size-4 shrink-0 opacity-50" />
         </Button>
@@ -68,7 +68,7 @@ export function ContextSwitcher({ selected }: { readonly selected: string | null
           {shown.map((project) => (
             <li key={project.projectId}>
               <button type="button" className={cn(ROW, project.projectId === chosen?.projectId && 'bg-accent/50')} onClick={() => go(projectHref(project.projectId, 'lead'))}>
-                <ProjectMonogram projectId={project.projectId} title={titleOf(project)} />
+                <ProjectMonogram title={titleOf(project)} />
                 <span className="flex-1 truncate">{titleOf(project)}</span>
                 {project.summary.needs > 0 && <Badge variant="warning" size="xs" shape="pill">Needs you</Badge>}
                 {project.projectId === chosen?.projectId && <Check className="size-4 shrink-0 text-primary" aria-label="Current" />}

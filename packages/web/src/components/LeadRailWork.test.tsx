@@ -115,7 +115,7 @@ test('the docked rail is all work: Live holds Needs you (amber rule), Active sli
   expect(labels()).toEqual(['Needs you', 'Active', 'Queued']);
 
   // a release at its gate, then the need, then an owner-held slice no need names; held for the system or stopped, a slice is off the rail
-  expect(section('Needs you')?.querySelector('ul')?.className).toContain('border-status-needs-user');
+  expect(section('Needs you')?.querySelector('ul')?.className).toContain('border-warning');
   expect(texts('Needs you')).toEqual(['Approve release v3.14.0Gate', 'Approve the gateWaiting', 'Merge oneMerge failed']);
   expect(rows('Needs you').map((row) => row.querySelector('[role="img"]')?.getAttribute('aria-label'))).toEqual(['Release gate', 'Waiting on you', 'Waiting on you']);
   expect(rail()?.textContent).not.toMatch(/Stopped one|Quota one/);

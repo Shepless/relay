@@ -78,10 +78,9 @@ test('each project is a card with its monogram, folder, engine, what it needs an
     'Add project',
   ]);
   expect(link('Relay', cards[0])?.getAttribute('href')).toBe('#/p/p1/lead');
-  const tile = (card: Element | null | undefined) => card?.querySelector<HTMLElement>('[data-slot="project-monogram"]')?.style.backgroundColor;
-  expect(tile(cards[0])).toMatch(/^var\(--monogram-[1-8]\)$/);
-  await wire.show('projects', { projects: [{ ...RELAY, summary: summary({ title: 'Renamed' }) }] });
-  expect(tile(document.querySelector('ul[aria-label="Projects"] > li'))).toBe(tile(cards[0]));
+  const tile = (card: Element | null | undefined) => card?.querySelector<HTMLElement>('[data-slot="project-monogram"]');
+  expect(tile(cards[0])?.className).toContain('bg-secondary');
+  expect(tile(cards[0])?.textContent).toBe('R');
 });
 
 test('the host strip shows version, engines, CPU, disk and the way to Server settings, and the update only when one is waiting', async () => {

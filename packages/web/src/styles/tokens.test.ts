@@ -29,42 +29,52 @@ const contrast = (a: string, b: string) => {
   return (hi! + 0.05) / (lo! + 0.05);
 };
 
-test('every status colour reads at WCAG AA (>= 4.5:1) on its tint’s card', () => {
+const rootBlock = css.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '';
+const SURFACES = ['background', 'card', 'secondary', 'sidebar'];
+const SIGNALS = ['info', 'warning', 'destructive', 'success', 'released'];
+const SERIES = Array.from({ length: 5 }, (_, index) => `series-${index + 1}`);
+/** `signal` laid over `ground` at `alpha`, as the 12% wash behind a badge. */
+const wash = (signal: string, ground: string, alpha = 0.12) =>
+  '#' + [1, 3, 5].map((at) => Math.round(parseInt(signal.slice(at, at + 2), 16) * alpha + parseInt(ground.slice(at, at + 2), 16) * (1 - alpha)).toString(16).padStart(2, '0')).join('');
+
+test('text and the accent read at WCAG AA (>= 4.5:1) on all four surfaces of every tint, and the accent text on the accent', () => {
+  const primary = token(rootBlock, 'primary')!;
+  expect(primary).toBe('#9b85d0');
+  expect(rootBlock).toMatch(/--primary-foreground:\s*var\(--background\)/);
   for (const tint of TINTS) {
     const block = tintBlock(tint);
-    const card = token(block, 'card');
-    expect(card, tint).toBeDefined();
-    for (const status of ['warning', 'destructive', 'success', 'info']) {
-      const colour = token(block, status);
-      expect(colour, `${tint} --${status}`).toBeDefined();
-      expect(contrast(colour!, card!), `${tint} --${status}`).toBeGreaterThanOrEqual(4.5);
+    for (const surface of SURFACES) {
+      for (const text of ['foreground', 'muted-foreground']) {
+        expect(contrast(token(block, text)!, token(block, surface)!), `${tint} --${text} on --${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrast(primary, token(block, surface)!), `${tint} --primary on --${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast(token(block, 'background')!, primary), `${tint} text on --primary`).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test('control outlines (--input) read at >= 3:1 on the page and on the card of every tint', () => {
+  for (const tint of TINTS) {
+    const block = tintBlock(tint);
+    for (const surface of ['background', 'card']) {
+      expect(contrast(token(block, 'input')!, token(block, surface)!), `${tint} --input on --${surface}`).toBeGreaterThanOrEqual(3);
     }
   }
 });
 
-// HSL saturation: a calm highlight stays well below the neon (near 1) of a fully saturated hue.
-const saturation = (hex: string) => {
-  const channels = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
-  const [max, min] = [Math.max(...channels), Math.min(...channels)];
-  const lightness = (max + min) / 2;
-  return max === min ? 0 : (max - min) / (1 - Math.abs(2 * lightness - 1));
-};
-
-test('every tint’s highlight is muted and reads at WCAG AA (>= 4.5:1) on its own card and against its own text', () => {
+test('the five signals are one fixed set that reads at >= 4.5:1 on every tint’s card and on its own 12% wash', () => {
   for (const tint of TINTS) {
     const block = tintBlock(tint);
-    const colour = token(block, 'tint-highlight');
-    const ink = token(block, 'tint-on-highlight');
-    expect(colour && ink, tint).toBeTruthy();
-    expect(saturation(colour!), `${tint} saturation`).toBeLessThanOrEqual(0.55);
-    expect(contrast(colour!, ink!), `${tint} on its text`).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(colour!, token(block, 'card')!), `${tint} on its card`).toBeGreaterThanOrEqual(4.5);
+    expect(block, `${tint} redefines no signal, accent or series`).not.toMatch(/--(?:info|warning|destructive|success|released|primary|series-\d)\b/);
+    const card = token(block, 'card')!;
+    for (const name of SIGNALS) {
+      const colour = token(rootBlock, name);
+      expect(colour, `--${name}`).toBeDefined();
+      expect(contrast(colour!, card), `${tint} --${name} on --card`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(colour!, wash(colour!, card)), `${tint} --${name} on its wash`).toBeGreaterThanOrEqual(4.5);
+    }
   }
 });
-
-const rootBlock = css.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '';
-const SERIES = Array.from({ length: 8 }, (_, index) => `series-${index + 1}`);
-const STATUSES = ['warning', 'destructive', 'success', 'info'];
 
 // Machado, Oliveira & Fernandes (2009) full-severity dichromacy matrices, applied in linear RGB.
 const VISIONS = {
@@ -83,38 +93,19 @@ const seenAs = (hex: string, vision: keyof typeof VISIONS) => {
 };
 const deltaE = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
 
-test('the chart series palette is one set on :root that reads on every tint’s card and is never a status colour', () => {
-  const series = SERIES.map((name) => token(rootBlock, name));
-  expect(series.every(Boolean), 'every --series-1..8 on :root').toBe(true);
-  for (const tint of TINTS) {
-    const block = tintBlock(tint);
-    expect(block, `${tint} redefines no series`).not.toMatch(/--series-/);
-    const card = token(block, 'card')!;
-    for (const [index, colour] of series.entries()) {
-      expect(contrast(colour!, card), `--series-${index + 1} on ${tint}`).toBeGreaterThanOrEqual(4.5);
-      for (const status of STATUSES) {
-        const statusColour = token(block, status)!;
-        expect(colour, `--series-${index + 1} vs ${tint} --${status}`).not.toBe(statusColour);
-        expect(deltaE(seenAs(colour!, 'typical'), seenAs(statusColour, 'typical')), `--series-${index + 1} vs ${tint} --${status}`).toBeGreaterThanOrEqual(15);
-      }
+test('the five signals and the accent stay apart from each other (delta E >= 15)', () => {
+  const colours = [...SIGNALS, 'primary'].map((name) => [name, token(rootBlock, name)!] as const);
+  for (const [a, [nameA, colourA]] of colours.entries()) {
+    for (const [nameB, colourB] of colours.slice(a + 1)) {
+      expect(deltaE(seenAs(colourA, 'typical'), seenAs(colourB, 'typical')), `--${nameA} vs --${nameB}`).toBeGreaterThanOrEqual(15);
     }
   }
 });
 
-test('every project monogram tile carries the dark monogram foreground at WCAG AA (>= 4.5:1) and is never a chart series', () => {
-  const foreground = token(rootBlock, 'monogram-foreground');
-  expect(foreground).toBe('#141416');
-  const tiles = Array.from({ length: 8 }, (_, index) => token(rootBlock, `monogram-${index + 1}`));
-  for (const [index, tile] of tiles.entries()) {
-    expect(tile, `--monogram-${index + 1}`).toBeDefined();
-    expect(contrast(foreground!, tile!), `--monogram-${index + 1}`).toBeGreaterThanOrEqual(4.5);
-    expect(SERIES.map((name) => token(rootBlock, name)), `--monogram-${index + 1}`).not.toContain(tile);
-  }
-  expect(new Set(tiles).size).toBe(8);
-});
-
-test('every pair of chart series stays apart for typical vision and under deuteranopia, protanopia and tritanopia', () => {
+test('every pair of the five chart series stays apart for typical vision and under deuteranopia, protanopia and tritanopia', () => {
   const series = SERIES.map((name) => token(rootBlock, name)!);
+  expect(series.every(Boolean), 'every --series-1..5 on :root').toBe(true);
+  expect(css).not.toMatch(/--series-[6-9]/);
   for (const vision of Object.keys(VISIONS) as (keyof typeof VISIONS)[]) {
     for (let a = 0; a < series.length; a++) {
       for (let b = a + 1; b < series.length; b++) {
@@ -124,32 +115,20 @@ test('every pair of chart series stays apart for typical vision and under deuter
   }
 });
 
+test('the theme names the three radii, the three named widths and nine type styles, and retires every per-status, per-work-type and per-brand token', () => {
+  expect(css).toMatch(/@theme\s*\{[^}]*--radius-sm:\s*3px;[^}]*--radius-md:\s*4px;[^}]*--radius-lg:\s*6px;/);
+  expect(css).toMatch(/--container-rail-nav:\s*14rem;[^}]*--container-rail-list:\s*17\.5rem;[^}]*--container-sheet-lg:\s*42\.5rem;/);
+  expect(css).toMatch(/--font-sans:\s*'Inter Variable'/);
+  expect([...css.matchAll(/@utility ([a-z]+) \{/g)].map(([, name]) => name).filter((name) => name !== 'overlay-motion')).toEqual([
+    'display', 'title', 'heading', 'label', 'body', 'small', 'caption', 'overline', 'code',
+  ]);
+  expect(css).not.toMatch(/midnight|--tint-|--highlight|data-highlight|--status-|--work-|--monogram|--brand-|--provider-|font-sans-face|font-mono-face/);
+});
+
 test('tinted badges sit on a 12% wash of their own colour, and the highlight badge uses the brand colour', () => {
   const classesOf = (variant: BadgeVariant) => renderToStaticMarkup(createElement(Badge, { variant })).match(/class="([^"]*)"/)?.[1] ?? '';
   for (const [variant, colour] of [['destructive', 'destructive'], ['success', 'success'], ['warning', 'warning'], ['info', 'info'], ['highlight', 'primary']] as const) {
     expect(classesOf(variant).split(' ')).toEqual(expect.arrayContaining([`bg-${colour}/12`, `text-${colour}`]));
-  }
-});
-
-const LIFECYCLE = ['planned', 'queued', 'building', 'retrying', 'review', 'needs-user', 'held', 'completed', 'released', 'failed', 'archived'];
-
-test('every lifecycle status colour reads at WCAG AA on every tint’s card and stays apart from every other status', () => {
-  for (const tint of TINTS) {
-    const block = tintBlock(tint);
-    // a status either names a hex on :root or aliases one of the tint's own colours
-    const colourOf = (name: string): string => {
-      const alias = rootBlock.match(new RegExp(String.raw`--status-${name}:\s*var\(--([a-z-]+)\)`))?.[1];
-      return (alias === undefined ? token(rootBlock, `status-${name}`) : token(block, alias))!;
-    };
-    const card = token(block, 'card')!;
-    const colours = LIFECYCLE.map(colourOf);
-    for (const [index, colour] of colours.entries()) {
-      expect(colour, `${tint} --status-${LIFECYCLE[index]}`).toBeDefined();
-      expect(contrast(colour, card), `${tint} --status-${LIFECYCLE[index]}`).toBeGreaterThanOrEqual(4.5);
-      for (let other = index + 1; other < colours.length; other++) {
-        expect(deltaE(seenAs(colour, 'typical'), seenAs(colours[other]!, 'typical')), `${tint} ${LIFECYCLE[index]} vs ${LIFECYCLE[other]}`).toBeGreaterThanOrEqual(15);
-      }
-    }
   }
 });
 

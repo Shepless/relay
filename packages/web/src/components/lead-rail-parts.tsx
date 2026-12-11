@@ -36,9 +36,9 @@ export function Tile({ tone, label, children }: { readonly tone: 'needs' | 'agen
       aria-label={label}
       className={cn(
         'inline-flex size-6 shrink-0 items-center justify-center rounded-md [&>svg]:size-3.5',
-        tone === 'needs' && 'bg-status-needs-user/12 text-status-needs-user',
+        tone === 'needs' && 'bg-warning/12 text-warning',
         tone === 'agent' && 'text-muted-foreground ring-1 ring-border ring-inset',
-        tone === 'release' && 'bg-work-release/12 text-work-release',
+        tone === 'release' && 'bg-secondary text-muted-foreground',
       )}
     >
       {children}

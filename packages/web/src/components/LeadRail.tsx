@@ -86,7 +86,7 @@ function RailBody({ projectId, needs, leadChats, runningAgents, onOpenChat, onOp
     ) : (
       <>
         {needCount > 0 && (
-          <Section title="Needs you" count={needCount} listClassName="ml-0.5 gap-0 border-l-2 border-status-needs-user">
+          <Section title="Needs you" count={needCount} listClassName="ml-0.5 gap-0 border-l-2 border-warning">
             {gates.map((release) => <GateRow key={release.releaseId} release={release} review={releasesLink} />)}
             {facts.needs.map((need) => (
               <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />

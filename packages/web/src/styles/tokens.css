@@ -1,85 +1,55 @@
 /*
- * Relay's design tokens: shadcn/ui's semantic variables, dark only. A surface tint (`<html data-tint>`) sets the
- * surfaces, text, lines and the tint's own font; a highlight preset (`<html data-highlight>`) sets `--primary` and
- * `--ring`, the one brand colour. `tint` (the default) keeps the tint's own highlight. In shadcn/ui `--accent` is the
- * hover surface, not the brand colour.
+ * Relay's design tokens (the Claude Design handoff): shadcn/ui's semantic variables, dark only. 15 interface colours
+ * and 5 chart-only series. A surface tint (`<html data-tint>`) sets the 8 surface/text/line tokens; the accent
+ * (`--primary`), the 5 signals and the series are one fixed set on every tint. Colour is never the only cue for a
+ * status: the glyph or shape says which state it is (ui/status-dot.tsx).
  */
 @import 'tailwindcss';
 @import 'tw-animate-css';
 
 :root {
   color-scheme: dark;
-  --radius: 0.625rem;
-  --font-mono-face: 'JetBrains Mono Variable', ui-monospace, Menlo, monospace;
-  --destructive-foreground: #ffffff;
+  /* Read by two `rounded-[var(--radius)]` callers and handed on to inline pages; the same 6 px as `rounded-lg`. */
+  --radius: 6px;
   /* Every slide-over and modal opens and closes this fast (the `motion-sheet` / `motion-fade` classes below). */
   --overlay-open: 200ms;
   --overlay-close: 150ms;
   /* Decelerate into place, accelerate away. */
   --ease-drawer-open: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-drawer-close: cubic-bezier(0.4, 0, 1, 1);
-  /* Each built-in provider's brand colour, the same on every tint: drawn by its logo and its name beside a model switch. */
-  --provider-claude: #d97757;
-  --provider-agy: #4c8df6;
-  --provider-codex: #10a37f;
-  --provider-docker: #1d63ed;
-  /* Relay's own brand mark (ui/relay-logo.tsx, public/favicon.svg): three arcs and dots, the same on every tint. */
-  --brand-violet: #9b7bff;
-  --brand-amber: #f59e1b;
-  --brand-cyan: #2cb5f6;
-  /*
-   * Chart series, the same on every tint and highlight and never a status colour: each reads at >= 4.5:1 on every
-   * tint's `--card`, and every pair stays apart under deuteranopia, protanopia and tritanopia (checked by tokens.test.ts).
-   */
+
+  /* The one accent: a muted violet from the logo, kept clear of the five signals. Text on it is the page ground. */
+  --primary: #9b85d0;
+  --primary-foreground: var(--background);
+  /* The 5 signals: red broke, amber waits on you, green done, teal shipped, blue in motion. */
+  --destructive: #d97b79;
+  --warning: #d2b371;
+  --success: #89b691;
+  --released: #6cc0c5;
+  --info: #789ecc;
+  /* Chart series, chart-only and never a status colour; every pair stays apart under the three dichromacies (checked by tokens.test.ts). */
   --series-1: #5fa194;
   --series-2: #c3a6f6;
   --series-3: #b78934;
   --series-4: #7de8ee;
   --series-5: #ad7eb8;
-  --series-6: #b4e2bc;
-  --series-7: #8b9a5e;
-  --series-8: #d9db7f;
-  /*
-   * Project monogram tiles (Home cards, context switcher): eight pastel fills, the same on every tint, each carrying
-   * the dark `--monogram-foreground` initial at >= 4.5:1 (checked by tokens.test.ts). Kept apart from the chart-only
-   * `--series-*` and from status colours.
-   */
-  --monogram-1: #f2b8c6;
-  --monogram-2: #f5c9a0;
-  --monogram-3: #eedc9a;
-  --monogram-4: #b9e3a8;
-  --monogram-5: #a3e0d0;
-  --monogram-6: #a8d4f5;
-  --monogram-7: #c4b8f5;
-  --monogram-8: #e6b3ea;
-  --monogram-foreground: #141416;
-  /*
-   * Lifecycle status colours: one per status, each reading at >= 4.5:1 on every tint's `--card` and every pair at
-   * delta E >= 15 (checked by tokens.test.ts). Five alias the tint's own muted status colours; the rest are fixed here.
-   * Shape tells them apart too (ui/status-dot.tsx), so colour is never the only cue.
-   */
-  --status-planned: var(--muted-foreground);
-  --status-queued: var(--info);
-  --status-building: #b18cf0;
-  --status-retrying: #e0915a;
-  --status-review: #d77fc0;
-  --status-needs-user: var(--warning);
-  --status-held: #a8a07a;
-  --status-completed: var(--success);
-  --status-released: #4fc3c9;
-  --status-failed: var(--destructive);
-  --status-archived: #c49a8a;
-  /*
-   * Work-type colours: what a slice is (its workflow), each an alias of a semantic colour so it inherits that
-   * colour's contrast on every tint. The icon (ui/work-type-badge.tsx) tells them apart too, never colour alone.
-   */
-  --work-feature: var(--primary);
-  --work-bugfix: var(--destructive);
-  --work-docs: var(--info);
-  --work-spike: var(--muted-foreground);
-  --work-revert: var(--warning);
-  --work-release: var(--success);
-  --work-custom: var(--foreground);
+
+  /* Names the shadcn primitives expect: aliases of the tokens above, not extra design tokens. */
+  --popover: var(--card);
+  --muted: var(--card);
+  --accent: var(--secondary);
+  --ring: var(--primary);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
 }
 
 /* Reduced motion: overlays appear and go at once, with no slide or fade. */
@@ -272,135 +242,53 @@
 }
 
 /* ── Surface tints ─────────────────────────────────────────────────────────────── */
-/* Status colours are muted, and each reads at >= 4.5:1 on its tint's `--card` (checked by tokens.test.ts). */
+/* Text reads at >= 4.5:1 on all four surfaces and `--input` at >= 3:1 on `--background` and `--card` (checked by tokens.test.ts). */
 
 :root,
 :root[data-tint='original'] {
-  --background: #1f1f1f;
-  --foreground: #cccccc;
-  --card: #262626;
-  --popover: #262626;
-  --secondary: #2a2a2a;
-  --muted: #262626;
-  --muted-foreground: #9d9d9d;
-  --accent: #2a2a2a;
-  --border: #2b2b2b;
-  --input: #3c3c3c;
-  --sidebar: #181818;
-  --tint-highlight: #8f8fd6;
-  --tint-on-highlight: #141424;
-  --destructive: #e06c6c;
-  --warning: #d6b25e;
-  --success: #7fb88a;
-  --info: #6a9fd8;
-  --font-sans-face: 'Inter Variable', system-ui, sans-serif;
+  --background: #191919;
+  --foreground: #e3e3e3;
+  --card: #202020;
+  --secondary: #282828;
+  --muted-foreground: #9c9c9c;
+  --border: #2d2d2d;
+  --input: #6a6a6a;
+  --sidebar: #131313;
 }
 
 :root[data-tint='graphite'] {
-  --background: #1b1a19;
-  --foreground: #ebe6e0;
-  --card: #242220;
-  --popover: #242220;
-  --secondary: #2a2826;
-  --muted: #242220;
-  --muted-foreground: #a39c93;
-  --accent: #2a2826;
-  --border: #2f2c29;
-  --input: #433f3b;
-  --sidebar: #141312;
-  --tint-highlight: #cc8aa3;
-  --tint-on-highlight: #1b1a19;
-  --destructive: #e07a70;
-  --warning: #d4b066;
-  --success: #8fbf8a;
-  --info: #7aa6d6;
-  --font-sans-face: 'Inter Variable', system-ui, sans-serif;
-}
-
-:root[data-tint='midnight'] {
-  --background: #0f1521;
-  --foreground: #d8e0ec;
-  --card: #162033;
-  --popover: #162033;
-  --secondary: #1a2539;
-  --muted: #162033;
-  --muted-foreground: #8b98ad;
-  --accent: #1a2539;
-  --border: #1e2a3e;
-  --input: #2c3b55;
-  --sidebar: #0a0f18;
-  --tint-highlight: #63aaa4;
-  --tint-on-highlight: #05211f;
-  --destructive: #e57a7a;
-  --warning: #d9b866;
-  --success: #7fbf8f;
-  --info: #7aa3e0;
-  --font-sans-face: 'IBM Plex Sans', system-ui, sans-serif;
+  --background: #1b1a18;
+  --foreground: #e8e4de;
+  --card: #23211f;
+  --secondary: #2b2926;
+  --muted-foreground: #a39d95;
+  --border: #302e2b;
+  --input: #716a63;
+  --sidebar: #151413;
 }
 
 :root[data-tint='carbon'] {
-  --background: #0b0b0c;
-  --foreground: #f3f3f4;
-  --card: #141416;
-  --popover: #141416;
-  --secondary: #18181b;
-  --muted: #141416;
-  --muted-foreground: #8f8f98;
-  --accent: #18181b;
-  --border: #212125;
-  --input: #33333a;
+  --background: #070707;
+  --foreground: #ededed;
+  --card: #0f0f0f;
+  --secondary: #171717;
+  --muted-foreground: #8f8f8f;
+  --border: #1f1f1f;
+  --input: #5f5f5f;
   --sidebar: #000000;
-  --tint-highlight: #a59bd6;
-  --tint-on-highlight: #120d24;
-  --destructive: #e36a6a;
-  --warning: #d8b45c;
-  --success: #7cbf8e;
-  --info: #6fa3dc;
-  --font-sans-face: 'Geist Variable', system-ui, sans-serif;
 }
 
-/* ── Highlight presets ─────────────────────────────────────────────────────────── */
-/* Muted like the status colours: each reads at >= 4.5:1 on every tint's `--card` and against its own foreground. */
-
-:root {
-  --primary: var(--tint-highlight);
-  --primary-foreground: var(--tint-on-highlight);
-}
-:root[data-highlight='indigo'] {
-  --primary: #8589c8;
-  --primary-foreground: #10102a;
-}
-:root[data-highlight='teal'] {
-  --primary: #63a8a0;
-  --primary-foreground: #042f2e;
-}
-:root[data-highlight='amber'] {
-  --primary: #c9a461;
-  --primary-foreground: #2b1d02;
-}
-:root[data-highlight='emerald'] {
-  --primary: #6eae8c;
-  --primary-foreground: #022c22;
-}
-:root[data-highlight='rose'] {
-  --primary: #cc7e89;
-  --primary-foreground: #2c0710;
-}
-
-/* Derived from the tint and the highlight above, so every preset works on every tint. */
-:root {
-  --ring: var(--primary);
-  --card-foreground: var(--foreground);
-  --popover-foreground: var(--foreground);
-  --secondary-foreground: var(--foreground);
-  --accent-foreground: var(--foreground);
-  --sidebar-foreground: var(--foreground);
-  --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: var(--accent);
-  --sidebar-accent-foreground: var(--foreground);
-  --sidebar-border: var(--border);
-  --sidebar-ring: var(--ring);
+@theme {
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --container-rail-nav: 14rem;
+  --container-rail-list: 17.5rem;
+  --container-sheet-lg: 42.5rem;
+  --font-sans: 'Inter Variable', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --default-transition-duration: 100ms;
+  --default-transition-timing-function: ease-out;
 }
 
 @theme inline {
@@ -419,41 +307,15 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
   --color-warning: var(--warning);
   --color-success: var(--success);
+  --color-released: var(--released);
   --color-info: var(--info);
-  --color-status-planned: var(--status-planned);
-  --color-status-queued: var(--status-queued);
-  --color-status-building: var(--status-building);
-  --color-status-retrying: var(--status-retrying);
-  --color-status-review: var(--status-review);
-  --color-status-needs-user: var(--status-needs-user);
-  --color-status-held: var(--status-held);
-  --color-status-completed: var(--status-completed);
-  --color-status-released: var(--status-released);
-  --color-status-failed: var(--status-failed);
-  --color-status-archived: var(--status-archived);
-  --color-work-feature: var(--work-feature);
-  --color-work-bugfix: var(--work-bugfix);
-  --color-work-docs: var(--work-docs);
-  --color-work-spike: var(--work-spike);
-  --color-work-revert: var(--work-revert);
-  --color-work-release: var(--work-release);
-  --color-work-custom: var(--work-custom);
-  --color-provider-claude: var(--provider-claude);
-  --color-provider-agy: var(--provider-agy);
-  --color-provider-codex: var(--provider-codex);
-  --color-provider-docker: var(--provider-docker);
-  --color-monogram-1: var(--monogram-1);
-  --color-monogram-2: var(--monogram-2);
-  --color-monogram-3: var(--monogram-3);
-  --color-monogram-4: var(--monogram-4);
-  --color-monogram-5: var(--monogram-5);
-  --color-monogram-6: var(--monogram-6);
-  --color-monogram-7: var(--monogram-7);
-  --color-monogram-8: var(--monogram-8);
-  --color-monogram-foreground: var(--monogram-foreground);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-series-5: var(--series-5);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -465,12 +327,57 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --font-sans: var(--font-sans-face);
-  --font-mono: var(--font-mono-face);
+}
+
+/* ── Type scale ────────────────────────────────────────────────────────────────── */
+@utility display {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+@utility title {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+@utility heading {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+@utility label {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+@utility body {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+@utility small {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+}
+@utility caption {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+@utility overline {
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+@utility code {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  font-family: var(--font-mono);
 }
 
 @layer base {
