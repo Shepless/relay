@@ -6,7 +6,9 @@
 // succeeded. Its copy is removed whenever it stops being driven, and only a run Lead started mails Lead its outcome. A run a
 // trigger started (`runTriggered`) has its card in the project's Lead chat when one is open, and wakes no one. A `gate` step
 // parks the run (`runs.state = 'awaiting_gate'`) with no dispatch open and no lease held, so the watchdog never reaps an
-// overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on.
+// overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on. The owner may
+// also send the step before the gate back (`revise`): that step's succeeded dispatch becomes `outcome = 'revised'`, the gate
+// keeps their note as a `revised` dispatch of its own, and the redo is handed both, so a restart in the redo resumes the same way.
 import { isId, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -114,6 +116,8 @@ interface Handed { readonly step: string; readonly summary: string | null }
 const HANDOFF_MAX_BYTES = 24 * 1024;
 /** How a gate's summary opens when the owner approves it: the steps after it are handed it whole, with any note. */
 const GATE_APPROVED = 'Approved by the owner.';
+/** How a gate's `revised` summary opens: the owner's note follows, as the redone step is handed it. */
+const GATE_REVISED = 'The owner sent the step before this gate back with this feedback:';
 /** At most this much of one step's output is kept on its dispatch. */
 const OUTPUT_MAX_BYTES = 4000;
 export const OBJECTIVE_MAX_CHARS = 8000;
@@ -142,6 +146,9 @@ const UNPARK_RUN = "UPDATE runs SET state = 'active', updated_at = ? WHERE id = 
 const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHERE id = ?3 AND ended_at IS NULL';
 /** What each succeeded step of the run left, in the order it ran. */
 const DONE_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WHERE run_id = ? AND outcome = 'succeeded' ORDER BY rowid";
+/** What owner revisions left, in order: a step's output they sent back, and the gate dispatch holding their note. */
+const REVISED_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WHERE run_id = ? AND outcome = 'revised' ORDER BY rowid";
+const REVISE_STEPS = "UPDATE step_dispatches SET outcome = 'revised', updated_at = ?1 WHERE run_id = ?2 AND step_name IN (?3, ?4) AND outcome = 'succeeded' RETURNING id";
 const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const CARD = 'SELECT payload_json AS payload FROM items WHERE session_id = ? AND item_key = ?';
 
@@ -217,6 +224,22 @@ function handoffOf(prior: readonly Handed[], recordsDir: string): string {
     room -= bytes(kept) + 1;
   }
   return clip([header, ...sections].join('\n\n'), HANDOFF_MAX_BYTES);
+}
+/**
+ * What the owner's revisions of one step left, oldest first: each earlier output of it and the feedback sent with it. When all of
+ * it will not fit HANDOFF_MAX_BYTES the newest is kept whole and the oldest cut, so the redo always sees the latest feedback.
+ */
+function revisionsOf(history: readonly Handed[]): string {
+  const heading = '## Earlier attempts the owner sent back';
+  let room = HANDOFF_MAX_BYTES - bytes(heading) - 2;
+  const parts: string[] = [];
+  for (let at = history.length - 1; at >= 0 && room > 64; at--) {
+    const { step, summary } = history[at]!;
+    const part = clip(`### ${step}\n${summary?.trim() || '(it said nothing)'}`, room - 2);
+    parts.unshift(part);
+    room -= bytes(part) + 2;
+  }
+  return [heading, ...parts].join('\n\n');
 }
 const isKeptLine = (line: string): boolean => /^Kept (report|design|screenshot) /.test(line);
 
@@ -411,11 +434,19 @@ export class PlaybookRunner {
 
   /**
    * The owner's answer to the gate run `runId` waits at: approved, its `note` is handed to the steps after the gate and they carry
-   * on; else the run stops, as `stop` does it. Refused unless the run is parked at a gate, so a second answer finds nothing to settle.
+   * on; revised, the step before the gate runs again handed its earlier output and the `note`, and the run parks here once more;
+   * else the run stops, as `stop` does it. Refused unless the run is parked at a gate, so a second answer finds nothing to settle.
    */
-  async resolveGate(runId: string, approve: boolean, note?: string, actor: StopActor = 'owner'): Promise<void> {
+  async resolveGate(runId: string, approve: boolean, note?: string, revise = false, actor: StopActor = 'owner'): Promise<void> {
     if (note !== undefined && note.length > GATE_NOTE_MAX_CHARS) throw new Error(`note must be at most ${GATE_NOTE_MAX_CHARS} characters`);
     const trimmed = note?.trim() ?? '';
+    if (revise) {
+      if (approve) throw new Error('revise sends the step back: it cannot also approve the gate');
+      if (!trimmed) throw new Error('revise needs a note saying what to change');
+      this.conn.transaction(() => this.reviseStep(runId, trimmed));
+      this.drive(runId);
+      return;
+    }
     if (!approve) {
       const { run, gate } = this.waitingGate(runId);
       this.finish(run, this.cardOf(run), 'stopped', trimmed ? `Stopped at ${gate.step_name}: ${trimmed}` : STOP_REASON[actor], actor !== 'lead');
@@ -438,6 +469,28 @@ export class PlaybookRunner {
       this.saveCard(run.sessionId, { ...card, state: 'running', steps }, at);
     });
     this.drive(runId);
+  }
+
+  /** Unparks the run and sends the step before its gate back: inside the caller's transaction, so a crash leaves it parked or fully sent back. */
+  private reviseStep(runId: string, note: string): void {
+    const { run, gate } = this.waitingGate(runId);
+    const steps = enabledSteps(run.playbook);
+    const target = steps.slice(0, steps.findIndex((each) => each.step_name === gate.step_name)).reverse().find((each) => each.step_type !== 'gate');
+    if (!target) throw new Error(`Gate ${gate.step_name} has no step before it to send back`);
+    const at = this.now();
+    this.conn.prepare(UNPARK_RUN).run(at, runId);
+    // The gate's own dispatch holds the note; both it and the step's output end as `revised` in one statement, so neither counts as done.
+    const { id } = this.store.openDispatch(runId, gate, at);
+    this.store.finishDispatch(id, toEnd({ outcome: 'succeeded', summary: `${GATE_REVISED}\n${note}` }), at);
+    for (const { id: revised } of this.conn.prepare(REVISE_STEPS).all(at, runId, target.step_name, gate.step_name) as { id: string }[]) this.conn.changed('step_dispatches', revised);
+    this.conn.changed('runs', runId);
+    const card = this.cardOf(run);
+    this.saveCard(run.sessionId, {
+      ...card, state: 'running',
+      steps: card.steps.map((each) => (each.name === target.step_name || each.name === gate.step_name
+        ? { ...each, status: 'pending' as const, artifacts: [], sessionId: null, startedAt: null, endedAt: null }
+        : each)),
+    }, at);
   }
 
   /** Run `runId` and the gate step it is parked at; throws unless it is open and parked there. */
@@ -589,9 +642,23 @@ export class PlaybookRunner {
         + 'approve, approve_with_fixes, changes_needed or needs_decision, with your `summary` and each of your `findings` (text, file, line, severity).'
       : `Do step "${step.step_name}" of this playbook.${briefOf(step)}\n\n${kind === 'code' ? CODE_DONE : OUTPUT_DONE[kind]}`;
     const handoff = handoffOf(prior, this.options.recordsDir);
+    const revisions = this.revisionsFor(run, step);
     return [
-      `# Playbook: ${run.playbook.title}`, `## Objective\n\n${run.objective}`, ...(handoff ? [`## Handed on by the steps before\n\n${handoff}`] : []), `# Step\n\n${ask}`,
+      `# Playbook: ${run.playbook.title}`, `## Objective\n\n${run.objective}`, ...(handoff ? [`## Handed on by the steps before\n\n${handoff}`] : []),
+      ...(revisions ? [revisions] : []), `# Step\n\n${ask}`,
     ].join('\n\n');
+  }
+
+  /** What the owner sent `step` back with so far (its earlier outputs and their notes, kept on the step and the gates right after it); empty when never sent back. */
+  private revisionsFor(run: Run, step: WorkflowStep): string {
+    const steps = enabledSteps(run.playbook);
+    const names = new Set([step.step_name]);
+    for (const each of steps.slice(steps.findIndex((other) => other.step_name === step.step_name) + 1)) {
+      if (each.step_type !== 'gate') break;
+      names.add(each.step_name);
+    }
+    const history = (this.conn.prepare(REVISED_STEPS).all(run.runId) as unknown as Handed[]).filter((each) => names.has(each.step));
+    return history.length === 0 ? '' : revisionsOf(history);
   }
 
   /** Where the run's steps work: its own copy when its workflow uses one (made the first time a step needs it), else the repository. */

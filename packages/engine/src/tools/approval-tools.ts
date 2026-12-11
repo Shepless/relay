@@ -185,6 +185,11 @@ function playbookGateCard(conn: SqlConnection, args: Args): CardSpec {
   const run = conn.prepare(WAITING_PLAYBOOK).get(runId) as { title: string } | undefined;
   if (!run) throw new Error(`Run ${runId} is not a playbook waiting at a gate`);
   const bindings = [{ kind: 'playbook', id: runId }] as const;
+  if (args.revise === true) {
+    if (args.approve) throw new Error('revise sends the step back: give approve false');
+    if (typeof args.note !== 'string' || !args.note.trim()) throw new Error('revise needs a note saying what to change');
+    return { title: `Send playbook "${run.title}" back to redo the step before its gate, with your feedback?`, approveLabel: 'Redo step', bindings };
+  }
   return args.approve
     ? { title: `Approve playbook "${run.title}" at its gate, and carry on?`, approveLabel: 'Approve & continue', bindings }
     : { title: `Stop playbook "${run.title}" at its gate?`, approveLabel: 'Stop playbook', bindings };
@@ -414,8 +419,11 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       card: (args) => playbookGateCard(conn, args),
       run: async (args) => {
         const approve = args.approve === true;
-        await pipeline['pipeline.resolve']({ of: 'playbookGate', runId: text(args, 'runId') as RunId, approve, ...(typeof args.note === 'string' ? { note: args.note } : {}) });
-        return approve ? 'approved' : 'stopped';
+        const revise = args.revise === true;
+        await pipeline['pipeline.resolve']({
+          of: 'playbookGate', runId: text(args, 'runId') as RunId, approve, ...(revise ? { revise } : {}), ...(typeof args.note === 'string' ? { note: args.note } : {}),
+        });
+        return revise ? 'sent back to redo' : approve ? 'approved' : 'stopped';
       },
     },
     'workflow.remove': {

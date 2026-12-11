@@ -822,6 +822,7 @@ describe('pipeline.resolve of a playbook gate', () => {
     const playbooks = { resolveGate: (...args: unknown[]) => (answered.push(args), Promise.resolve()) } as unknown as CoordinatorOptions['playbooks'];
     await new PipelineCoordinator(options(playbooks)).handlers['pipeline.resolve'](input);
     await expect(new PipelineCoordinator(options()).handlers['pipeline.resolve'](input)).rejects.toThrow('This engine runs no playbooks');
-    expect(answered).toEqual([[input.runId, true, 'Use option B']]);
+    await new PipelineCoordinator(options(playbooks)).handlers['pipeline.resolve']({ ...input, approve: false, revise: true });
+    expect(answered).toEqual([[input.runId, true, 'Use option B', undefined], [input.runId, false, 'Use option B', true]]);
   });
 });

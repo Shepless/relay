@@ -175,6 +175,26 @@ test('workflow settle_gate asks the owner only about a playbook parked at its ga
   expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: true, note: 'Use option B' } }]);
 });
 
+test('workflow settle_gate revise asks the owner to send the step before the gate back, needs a note and no approval, and its click forwards revise', async () => {
+  const p = project();
+  const RUN = '00000000-0000-4000-8000-0000000000e1';
+  p.conn.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
+    VALUES (?, 'Pick', '{"title":"Plan Feature"}', 'awaiting_gate', 'wf', 'plan', 'thinking', 1, 1)`).run(RUN);
+  const settle = (args: Record<string, unknown>) => p.tools.workflow?.({ action: 'settle_gate', runId: RUN, ...args }, LEAD);
+
+  await expect(settle({ approve: true, revise: true, note: 'Redo' })).rejects.toThrow('give approve false');
+  await expect(settle({ approve: false, revise: true, note: '  ' })).rejects.toThrow('revise needs a note');
+  expect(p.cards()).toEqual([]);
+
+  await settle({ approve: false, revise: true, note: 'Cover rollbacks' });
+  expect(p.cards().map((card) => [card.title, card.options[0]?.label])).toEqual([
+    ['Send playbook "Plan Feature" back to redo the step before its gate, with your feedback?', 'Redo step'],
+  ]);
+  p.answer({ [p.cards()[0]!.title]: 'Redo step' });
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('- workflow settle_gate: sent back to redo');
+  expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: false, revise: true, note: 'Cover rollbacks' } }]);
+});
+
 test('a release card keeps the milestone\'s open release it saw, and a workflow removal card the id of the exact workflow row it was put up for', async () => {
   const p = project();
   seed(p.conn, p.dir);

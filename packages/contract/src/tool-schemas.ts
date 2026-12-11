@@ -393,7 +393,8 @@ const ACTION_SETS = {
     fields: {
       workflow, slug: text('The workflow.'), projectScoped: bool('This project\'s override, not the host\'s own workflow.'),
       objective: text('What the run works on: the question, task or topic each of its steps is given.'), runId,
-      approve: bool('"settle_gate": true carries the playbook on past its gate; false stops it.'),
+      approve: bool('"settle_gate": true carries the playbook on past its gate; false stops it (or, with revise, redoes the step before the gate).'),
+      revise: bool('"settle_gate": with approve false and a note, sends the step before the gate back to be redone with the note as feedback, instead of stopping the playbook.'),
       note: str('"settle_gate": steering the owner\'s approval hands to the steps after the gate (or why it is stopped), at most 4000 characters.'),
       stepName: choice(ABTEST_STEPS, 'The delivery step replayed: "build" rebuilds each slice from the commit it started at; "review" reviews what it landed.'),
       challenger: { ...stepModel, description: 'The route replayed against the step\'s recorded one (the Control).' },
@@ -418,8 +419,9 @@ const ACTION_SETS = {
       },
       stop: { does: 'Stop a playbook run or an A/B test.', needs: ['runId'] },
       settle_gate: {
-        does: 'Ask the owner to settle a playbook paused at its human gate: approve to carry on (the note is handed to the steps after it), or stop the playbook.',
-        needs: ['runId', 'approve'], takes: ['note'],
+        does: 'Ask the owner to settle a playbook paused at its human gate: approve to carry on (the note is handed to the steps after it), stop the playbook, '
+          + 'or revise: send the step before the gate back to be redone with the note as feedback (approve false, revise true, a note required).',
+        needs: ['runId', 'approve'], takes: ['note', 'revise'],
       },
       abtest_candidates: { does: 'List the completed slices a delivery workflow\'s step can be A/B tested on.', needs: ['slug', 'stepName'] },
       abtest_start: {

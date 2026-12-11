@@ -454,6 +454,64 @@ test('a gate settles once: a second or concurrent answer, a note over its bound 
   await expect(runner.resolveGate(runId, true)).rejects.toThrow('is no open playbook run');
 });
 
+test('revise sends the step before the gate back: refused with an approval, a blank note or no step before the gate, and a refusal leaves the run parked', async () => {
+  const h = harness([playbook([step('think', 'agent', { output: 'none' }), gate('sign_off')]), playbook([gate('first_gate')], { id: 'wf-bare', slug: 'bare' })], { think: [{ say: 'Done.' }] });
+  const runner = h.start();
+  const { runId } = runner.run({ slug: 'pb', objective: 'Sign', sessionId: LEAD as never, initiatedBy: 'owner' });
+  const bare = runner.run({ slug: 'bare', objective: 'Nothing before', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(() => parked(h.conn, runId)() && parked(h.conn, bare.runId)());
+
+  await expect(runner.resolveGate(runId, true, 'Redo', true)).rejects.toThrow('cannot also approve');
+  await expect(runner.resolveGate(runId, false, '  ', true)).rejects.toThrow('revise needs a note');
+  await expect(runner.resolveGate(runId, false, undefined, true)).rejects.toThrow('revise needs a note');
+  await expect(runner.resolveGate(bare.runId, false, 'Redo', true)).rejects.toThrow('has no step before it to send back');
+  expect([runRow(h.conn, runId), runRow(h.conn, bare.runId), dispatchesOf(h.conn, runId), h.prompts.length]).toEqual([
+    { state: 'awaiting_gate', kind: 'thinking' }, { state: 'awaiting_gate', kind: 'thinking' }, [{ step: 'think', outcome: 'succeeded', summary: 'Done.' }], 1,
+  ]);
+});
+
+test('revise redoes the step before the gate handed its earlier output and the owner\'s feedback (all of it after several revisions, across a restart), then parks at the gate again', async () => {
+  const h = harness([playbook([step('investigate', 'agent', { output: 'none' }), gate('human_gate'), step('design', 'agent', { output: 'none' })])], {
+    investigate: [{ say: 'First take.' }, { say: 'Second take.' }, { say: 'Third take.' }], design: [{ say: 'Designed.' }],
+  });
+  const first = h.start();
+  const { runId } = first.run({ slug: 'pb', objective: 'Pick', sessionId: LEAD as never, initiatedBy: 'lead' });
+  await waitUntil(parked(h.conn, runId));
+
+  await first.resolveGate(runId, false, '  Add the costs  ', true);
+  // sent back atomically: unparked, the step on the card started over (its old session and records cleared) and the gate reset, the first output and the note kept as revised dispatches
+  expect(runRow(h.conn, runId)).toEqual({ state: 'active', kind: 'thinking' });
+  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'running', steps: [{ status: 'running', sessionId: null, artifacts: [] }, { status: 'pending', startedAt: null }, { status: 'pending' }] });
+  await waitUntil(parked(h.conn, runId));
+  await first.close();
+
+  expect(dispatchesOf(h.conn, runId)).toEqual([
+    { step: 'investigate', outcome: 'revised', summary: 'First take.' },
+    { step: 'human_gate', outcome: 'revised', summary: 'The owner sent the step before this gate back with this feedback:\nAdd the costs' },
+    { step: 'investigate', outcome: 'succeeded', summary: 'Second take.' },
+  ]);
+  expect(h.prompts[1]!.text).toMatch(/## Earlier attempts the owner sent back\n\n### investigate\nFirst take\.\n\n### human_gate\nThe owner sent the step before this gate back with this feedback:\nAdd the costs\n\n# Step/);
+  expect(openDispatches(h.conn, runId)).toBe(0);
+  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'awaiting_gate', steps: [{ status: 'succeeded' }, { status: 'waiting' }, { status: 'pending' }] });
+
+  // after a restart the run is still parked, and a second revision is handed both earlier rounds
+  const second = h.start();
+  second.resume();
+  await Promise.resolve();
+  expect([h.prompts.length, runRow(h.conn, runId)]).toEqual([2, { state: 'awaiting_gate', kind: 'thinking' }]);
+  await second.resolveGate(runId, false, 'Shorter', true);
+  await waitUntil(parked(h.conn, runId));
+  const third = h.prompts[2]!.text;
+  expect(third).toMatch(/### investigate\nFirst take\.[\s\S]*Add the costs\n\n### investigate\nSecond take\.\n\n### human_gate\n[^\n]*\nShorter\n\n# Step/);
+
+  await second.resolveGate(runId, true);
+  await waitUntil(ended(h.conn, runId));
+  // the steps after the gate are handed only the latest output, not the revisions
+  expect(h.prompts[3]!.text).toContain('### investigate\nThird take.');
+  expect(h.prompts[3]!.text).not.toMatch(/Earlier attempts|First take|Second take/);
+  expect(runRow(h.conn, runId)).toEqual({ state: 'completed', kind: 'thinking' });
+});
+
 test('a run parked at its gate stops cleanly on a refusal or a stop: the gate step stops, its copy goes, and Lead is told when Lead started it and another stopped it', async () => {
   const h = harness([playbook([gate('human_gate'), step('after', 'agent')], { usesWorktree: true })], {});
   const runner = h.start();

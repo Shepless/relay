@@ -132,6 +132,7 @@ test('workflow settle_gate needs the run and a yes or no, and may carry a note',
   expect(issues('workflow', { action: 'settle_gate', runId: 'r-1', approve: true, note: 'Use option B' })).toBeNull();
   expect(issues('workflow', { action: 'settle_gate', runId: 'r-1' })?.[0]).toContain('approve');
   expect(issues('workflow', { action: 'settle_gate', approve: false })?.[0]).toContain('runId');
+  expect(issues('workflow', { action: 'settle_gate', runId: 'r-1', approve: false, revise: true, note: 'Redo it' })).toBeNull();
 });
 
 test('workflow abtest_start takes a challenger model and 1 to 3 slices or a count, and abtest_apply one of its targets', () => {
