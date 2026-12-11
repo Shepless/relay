@@ -180,13 +180,13 @@ function SplashHero({ state }: { readonly state: SplashState }) {
         <RelayLoader pace="calm" label={lifecycle.mode === 'updating' ? 'Updating Relay' : 'Restarting Relay'} className="size-18 sm:size-24" />
       )}
       <h1 className={cn('mt-6 text-lg font-semibold tracking-tight sm:text-xl', phase === 'rollback' && 'text-destructive')}>{heading(state)}</h1>
-      <Badge variant="outline" className="mt-2.5 max-w-full truncate font-mono">
+      <Badge variant="outline" className="mt-2.5 max-w-full truncate tabular-nums">
         {pill}
       </Badge>
       <Progress value={state.pct} tone={progressTone(phase)} aria-label="Update progress" className="mt-6 w-full max-w-xs" />
       <div className="mt-3 flex w-full min-w-0 max-w-xs items-baseline justify-between gap-3">
         <p className={cn('min-w-0 text-left text-[13px]', phase !== 'rollback' && 'truncate')}>{stage(state)}</p>
-        <span className="shrink-0 font-mono text-xs text-muted-foreground/70 tabular-nums">{formatElapsed(state.elapsedMs)}</span>
+        <span className="shrink-0 text-xs text-muted-foreground/70 tabular-nums">{formatElapsed(state.elapsedMs)}</span>
       </div>
     </>
   );

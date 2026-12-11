@@ -18,12 +18,13 @@ const buttonVariants = cva(
         danger: 'border-foreground/15 bg-transparent text-destructive hover:bg-secondary active:bg-foreground/12',
         destructive: 'border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90 active:bg-destructive/80',
       },
+      // A touch screen grows the dense sizes to the 44px touch target, so no call site has to remember to.
       size: {
-        sm: 'h-7 px-2.5 text-[13px] leading-[18px]',
-        md: 'h-8 px-3 text-[13px] leading-[18px]',
+        sm: 'h-7 px-2.5 text-[13px] leading-[18px] pointer-coarse:h-11',
+        md: 'h-8 px-3 text-[13px] leading-[18px] pointer-coarse:h-11',
         touch: 'h-11 px-4 text-[15px] leading-5',
-        'icon-sm': 'size-7 p-0',
-        'icon-md': 'size-8 p-0',
+        'icon-sm': 'size-7 p-0 pointer-coarse:size-11',
+        'icon-md': 'size-8 p-0 pointer-coarse:size-11',
         'icon-touch': 'size-11 p-0',
       },
     },

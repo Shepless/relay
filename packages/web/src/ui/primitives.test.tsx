@@ -58,6 +58,9 @@ test('Button is the outline md one unless told otherwise, with the solid red kep
   expect(classOf(<Button size="touch" />)).toContain('h-11');
   expect(classOf(<Button size="icon-sm" />)).toContain('size-7');
   expect(classOf(<Button size="icon-touch" />)).toContain('size-11');
+  // The dense sizes still meet the 44px touch target on a touch screen.
+  expect(classOf(<Button size="sm" />)).toContain('pointer-coarse:h-11');
+  expect(classOf(<Button size="icon-sm" />)).toContain('pointer-coarse:size-11');
 });
 
 test('Checkbox is a Radix checkbox that reports a plain boolean and toggles on Space', () => {

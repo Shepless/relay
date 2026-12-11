@@ -185,6 +185,6 @@ test('no screen sets its own page padding, max width or card radius: Page, the t
 });
 
 test('the retired per-status, per-work-type and monogram classes are used nowhere', () => {
-  const retired = /(?:status-(?:planned|queued|building|retrying|review|needs_user|held|completed|released|failed|archived)|work-(?:feature|bugfix|docs|spike|revert|release|custom)|monogram-)(?![\w-])/;
+  const retired = /(?:status-(?:planned|queued|building|retrying|review|needs_user|held|completed|released|failed|archived)|work-(?:feature|bugfix|docs|spike|revert|release|custom))(?![\w-])|monogram-[\w-]+/;
   expect(offenders(retired, () => true)).toEqual([]);
 });
