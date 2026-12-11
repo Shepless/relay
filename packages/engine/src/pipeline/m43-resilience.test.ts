@@ -115,8 +115,6 @@ test('a silent reviewer is switched and audited without repair, a repair poisoni
     outcome: 'failed', classification: 'tests_failed', exitCode: 1, countsKnown: true, passed: 1, failed: 1,
     outputTail: expect.stringContaining('FAIL app.test.js > status'),
   })]);
-  // Read-only: Lead may look, but a pipeline dispatch is not a worker of Lead's to stop.
-  expect((await engine.tools.call(engine.leadToken, 'workers', { action: 'stop', dispatchId: failedCheck.id })).ok).toBe(false);
 });
 
 test('a conflict resolved in a workflow with no check step forgets its rollback refs once the merge lands', async () => {

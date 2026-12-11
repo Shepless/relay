@@ -29,7 +29,7 @@ async function silentToolServer(): Promise<{ url: string; server: Server; close(
 }
 
 test('relay-mcp negotiates the protocol, passes calls to the loopback ToolServer under its session token, and words refusals for the agent', async () => {
-  const tools = new ToolServer({ knowledge_read: () => ({ text: '# v3' }), report_done: () => 'done', workers: () => 'made' });
+  const tools = new ToolServer({ knowledge_read: () => ({ text: '# v3' }), task_done: () => 'ticked', worker_read: () => 'read' });
   const listening = await serveLoopback(tools);
   const token = tools.grant({ role: 'worker', sessionId: 'w', dispatchId: null });
   const agent = connect(httpToolClient(listening.url, token));
@@ -45,12 +45,12 @@ test('relay-mcp negotiates the protocol, passes calls to the loopback ToolServer
 
     // only the worker's core tool carries the eager-load hint
     const listed = (await agent.request('tools/list', {})) as { tools: { name: string; _meta?: unknown }[] };
-    expect(listed.tools.map(({ name, _meta }) => [name, _meta])).toEqual([['knowledge_read', undefined], ['report_done', ALWAYS_LOAD_META]]);
+    expect(listed.tools.map(({ name, _meta }) => [name, _meta])).toEqual([['knowledge_read', undefined], ['task_done', ALWAYS_LOAD_META]]);
     expect(await agent.request('tools/call', { name: 'knowledge_read', arguments: { action: 'pack', pack: 'v3' } }))
       .toEqual({ content: [{ type: 'text', text: '{"text":"# v3"}' }], isError: false });
     expect(await agent.request('tools/call', { name: 'knowledge_read', arguments: { action: 'pack', pack: 3 } })).toMatchObject({ isError: true });
     // a name the session is not offered, or no name at all, is invalid params, never a run of the tool
-    await expect(agent.request('tools/call', { name: 'workers', arguments: {} })).rejects.toMatchObject({ code: -32602 });
+    await expect(agent.request('tools/call', { name: 'worker_read', arguments: {} })).rejects.toMatchObject({ code: -32602 });
     await expect(agent.request('tools/call', { name: 'shell', arguments: {} })).rejects.toMatchObject({ code: -32602 });
     await expect(agent.request('tools/call', { arguments: {} })).rejects.toMatchObject({ code: -32602 });
 

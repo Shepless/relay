@@ -1,13 +1,12 @@
 // Assembled-engine delivery workflow exit gate suite (M40/11): proves the real assembled engine components
 // (`Worktrees` + `worktree-setup`, `liveAdapters`, `MergeQueue`, `WorkflowRunner`, `PipelineCoordinator`, `ToolServer`,
-// `ChatRunner`, `WakeScheduler`, `coordTools`) end-to-end on real temp git repositories with a fast in-memory ACP runner.
+// `ChatRunner`, `WakeScheduler`) end-to-end on real temp git repositories with a fast in-memory ACP runner.
 import type { SliceId } from '@relay-v3/contract';
 import { spawn as spawnChild } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { commit, read, sh, tempRepo } from '../git/fixture';
-import type { LeaseClient } from '../views/session';
 import { addPlannedSlice, assembleEngine, OPUS, seedProject, twoFamilyFlow, waitUntil, writeIn } from './assembled.fixture';
 import { sliceRow, workflow } from './fixture';
 import { isPidAlive } from './watchdog';
@@ -142,7 +141,7 @@ test('feature slice runs build -> failing test -> single repair -> passing test 
     .toEqual({ classification: 'did_not_run', exit_code: 127 });
 });
 
-test('omitted verdict and omitted report_done preserve last assistant text cleanly', async () => {
+test('an omitted verdict preserves the reviewer\'s last assistant text cleanly', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const engine = assembleEngine({
@@ -152,10 +151,6 @@ test('omitted verdict and omitted report_done preserve last assistant text clean
       if (prompt.includes('Review the change')) {
         say('Reviewer noticed a subtle boundary condition.');
         return; // deliberately omits `verdict`
-      }
-      if (prompt.includes('Silent check')) {
-        say('Worker finished investigation without calling report_done.');
-        return; // deliberately omits `report_done`
       }
       writeIn(cwd, 'file.txt', 'hello\n');
     },
@@ -175,19 +170,6 @@ test('omitted verdict and omitted report_done preserve last assistant text clean
     .toEqual([{ model: 'gemini', kind: 'no_verdict' }, { model: 'opus', kind: 'no_verdict' }]);
   expect(engine.conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE slice_id = 's-noverdict' AND kind = 'review_fallback'").get()).toEqual({ n: 1 });
   expect(engine.conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_type = 'repair'").get()).toEqual({ n: 0 });
-
-  const runRes = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_run', objective: 'Check fallback' });
-  expect(runRes.ok).toBe(true);
-  const runId = (runRes.ok ? (runRes.value as { runId: string }).runId : '');
-  const taskRes = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_task', runId, title: 'Silent check', spec: 'Investigate silently', role: 'other' });
-  expect(taskRes.ok).toBe(true);
-  const taskId = (taskRes.ok ? (taskRes.value as { taskId: string }).taskId : '');
-  const started = await engine.tools.call(engine.leadToken, 'workers', { action: 'start', taskId, agent: 'Researcher', worktree: 'current' });
-  expect(started.ok).toBe(true);
-
-  await waitUntil(() => (engine.conn.prepare("SELECT count(*) AS n FROM agent_mail WHERE recipient_session_id = 'lead'").get() as { n: number }).n >= 1);
-  const mail = engine.conn.prepare("SELECT body FROM agent_mail WHERE recipient_session_id = 'lead' ORDER BY id DESC LIMIT 1").get() as { body: string };
-  expect(mail.body).toContain('Worker finished investigation without calling report_done.');
 });
 
 test('main moving triggers rebase + retest preserving node_modules; a real conflict releases its queue slot, gets one rollback-safe resolution, and holds as merge_failed or lands', async () => {
@@ -366,83 +348,6 @@ test('simulated engine restart mid-step recovers without stuck slices, orphaned 
   expect(read(repo, 'docs/recovered.md')).toBe('# Recovered\n');
 });
 
-test('worker report_done wakes an idle Lead immediately and a busy Lead once its turn ends', async () => {
-  const { root, repo, cleanup } = tempRepo();
-  cleanups.push(cleanup);
-  const leadPrompts: string[] = [];
-  let releaseLeadTurn: (() => void) | null = null;
-  let holdNextLeadTurn = false;
-
-  let task1 = '';
-  let task2 = '';
-  let reportFields: string[] = [];
-
-  const engine = assembleEngine({
-    root, repo,
-    async onTurn({ prompt, token, callTool }) {
-      // a worker knows neither its task nor its dispatch: report_done takes them from the session it runs in
-      if (prompt.includes('Do worker task 1')) {
-        reportFields = Object.keys(engine.tools.list(token)?.find(({ name }) => name === 'report_done')?.inputSchema.properties ?? {});
-        const r = await callTool('report_done', { outcome: 'succeeded', summary: 'Task 1 finished cleanly' });
-        expect(r.ok).toBe(true);
-        return;
-      }
-      if (prompt.includes('Do worker task 2')) {
-        const r = await callTool('report_done', { outcome: 'succeeded', summary: 'Task 2 finished while busy' });
-        expect(r.ok).toBe(true);
-        return;
-      }
-      leadPrompts.push(prompt);
-      if (holdNextLeadTurn) {
-        holdNextLeadTurn = false;
-        await new Promise<void>((resolve) => { releaseLeadTurn = resolve; });
-      }
-    },
-  });
-  cleanups.push(() => engine.close());
-  seedProject(engine.conn, 'true');
-
-  const runRes = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_run', objective: 'Wake check' });
-  const runId = (runRes.ok ? (runRes.value as { runId: string }).runId : '');
-  const t1 = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_task', runId, title: 'Do worker task 1', spec: 'Run task 1', role: 'other' });
-  const t2 = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_task', runId, title: 'Do worker task 2', spec: 'Run task 2', role: 'other' });
-  expect(t1.ok && t2.ok).toBe(true);
-  task1 = (t1.ok ? (t1.value as { taskId: string }).taskId : '');
-  task2 = (t2.ok ? (t2.value as { taskId: string }).taskId : '');
-
-  const unreadLeadMail = (): number =>
-    (engine.conn.prepare("SELECT count(*) AS n FROM agent_mail WHERE recipient_session_id = 'lead' AND read_at IS NULL").get() as { n: number }).n;
-
-  // Case A: Lead is idle -> report_done wakes Lead immediately once.
-  const w1 = await engine.tools.call(engine.leadToken, 'workers', { action: 'start', taskId: task1, agent: 'Researcher', worktree: 'current' });
-  expect(w1.ok).toBe(true);
-  await waitUntil(() => leadPrompts.length === 1 && unreadLeadMail() === 0 && !engine.chat.busy('lead'));
-  expect(leadPrompts[0]).toContain('Task 1 finished cleanly');
-  // a non-review worker is shown the standard report_done fields, never a review's verdict nor any id
-  expect(reportFields.sort()).toEqual(['changes', 'doesNow', 'files', 'outcome', 'summary']);
-  expect(unreadLeadMail()).toBe(0);
-
-  // Case B: Lead is busy -> report_done queues unread mail, wakes Lead only after its turn ends.
-  holdNextLeadTurn = true;
-  const stored = engine.queue.store({ text: 'Owner talking to Lead' }, false, 'owner');
-  engine.conn.transaction(() => engine.queue.append('lead', stored, false, 'owner'));
-  const ownerTurn = engine.chat.sent('lead');
-  await waitUntil(() => releaseLeadTurn !== null && engine.chat.busy('lead'));
-
-  const w2 = await engine.tools.call(engine.leadToken, 'workers', { action: 'start', taskId: task2, agent: 'Researcher', worktree: 'current' });
-  expect(w2.ok).toBe(true);
-  await waitUntil(() => unreadLeadMail() === 1);
-  // Flush two setImmediate ticks (WakeScheduler defers via setImmediate) to confirm busy Lead was not woken.
-  await new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));
-  expect(leadPrompts).toHaveLength(2); // 1st wake + owner turn; no wake yet while busy
-
-  releaseLeadTurn!();
-  await ownerTurn;
-  await waitUntil(() => leadPrompts.length === 3 && unreadLeadMail() === 0 && !engine.chat.busy('lead'));
-  expect(leadPrompts[2]).toContain('Task 2 finished while busy');
-  expect(unreadLeadMail()).toBe(0);
-});
-
 test('repair_then_replan: repairs running out replan once on the architecture design step, changing nothing, and a fresh run builds to the revised approach', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
@@ -480,47 +385,4 @@ test('repair_then_replan: repairs running out replan once on the architecture de
   expect(prompts.filter((prompt) => prompt.includes('Revised approach: write FIXED'))).toHaveLength(1);
   expect(read(repo, 'app.js')).toBe('export const status = "FIXED";\n');
   expect(engine.conn.prepare('SELECT count(*) AS n FROM worktrees WHERE removed_at IS NULL').get()).toEqual({ n: 0 });
-});
-
-test('a coordinated worker runs under an agent lease, and one that hangs is killed by the watchdog and its coordinator told', async () => {
-  const { root, repo, cleanup } = tempRepo();
-  cleanups.push(cleanup);
-  const leaseEvents: string[] = [];
-  const leases: LeaseClient = {
-    requestLease: async (kind, runId) => (leaseEvents.push(`req:${kind}:${runId}`), { granted: true, leaseId: `${kind}:${runId}` }),
-    renewLease: async () => 'granted',
-    releaseLease: (leaseId) => void leaseEvents.push(`rel:${leaseId}`),
-  };
-  let skew = 0;
-  let hung = false;
-  const engine = assembleEngine({
-    root, repo, leases, now: () => Date.now() + skew, watchdogIntervalMs: 5,
-    onTurn({ prompt }) {
-      if (!prompt.includes('Hang here')) return;
-      hung = true;
-      return new Promise<void>(() => {});
-    },
-  });
-  cleanups.push(() => engine.close());
-  seedProject(engine.conn, 'true');
-  await engine.coordinator.recover();
-
-  const created = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_run', objective: 'Watchdog' });
-  const runId = created.ok ? (created.value as { runId: string }).runId : '';
-  const task = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_task', runId, title: 'Hang here', spec: 'Never finish', role: 'other' });
-  const taskId = task.ok ? (task.value as { taskId: string }).taskId : '';
-  const started = await engine.tools.call(engine.leadToken, 'workers', { action: 'start', taskId, agent: 'Researcher', worktree: 'current' });
-  const { dispatchId } = started.ok ? started.value as { dispatchId: string } : { dispatchId: '' };
-  await waitUntil(() => hung);
-  expect(leaseEvents).toEqual([`req:agent:${runId}`]);
-
-  skew = 2 * 60 * 60_000; // past the worker's wall timeout
-  const mail = (): string | undefined => (engine.conn.prepare("SELECT body FROM agent_mail WHERE recipient_session_id = 'lead' AND kind = 'report'").get() as { body: string } | undefined)?.body;
-  await waitUntil(() => mail() !== undefined && leaseEvents.length === 2);
-
-  expect(mail()).toContain(`Task ${taskId} "Hang here" failed: wall_timeout`);
-  expect(leaseEvents[1]).toBe(`rel:agent:${runId}`);
-  expect(engine.conn.prepare('SELECT outcome FROM step_dispatches WHERE id = ?').get(dispatchId)).toEqual({ outcome: 'timed_out' });
-  const plan = JSON.parse((engine.conn.prepare('SELECT pipeline_json AS plan FROM runs WHERE id = ?').get(runId) as { plan: string }).plan) as { tasks: { state: string }[] };
-  expect(plan.tasks[0]?.state).toBe('failed');
 });

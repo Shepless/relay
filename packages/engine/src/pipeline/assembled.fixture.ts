@@ -1,6 +1,6 @@
 // Test-only: never imported by a program. The assembled engine the delivery exit gate (M40/11) and the M43 resilience
 // gate drive: the real `Worktrees` + `worktree-setup`, `liveAdapters`, `MergeQueue`, `WorkflowRunner`,
-// `PipelineCoordinator`, `ToolServer`, `ChatRunner`, `WakeScheduler` and `coordTools`, on a real temp git repository,
+// `PipelineCoordinator`, `ToolServer`, `ChatRunner`, `WakeScheduler` and the `worker_read`, `task_done` and `verdict` tools, on a real temp git repository,
 // with a fast in-memory ACP runner whose every turn is answered by the test's `onTurn`.
 import type { Workflow, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
@@ -10,8 +10,9 @@ import { mockRunner, toolTokenOf } from '../acp/fixture';
 import type { AcpSessionOptions, RelayMcp } from '../acp/session';
 import { ChatRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
-import { coordTools } from '../tools/coord-tools';
 import type { ToolCaller, ToolOutcome } from '../tools/server';
+import { taskDoneTool } from '../tools/task-done';
+import { workerReadTool } from '../tools/worker-read';
 import { ChatQueue } from '../views/chat-queue';
 import { wakeDelivery } from '../views/chat-writes';
 import type { LeaseClient, Snapshots } from '../views/session';
@@ -103,12 +104,8 @@ export function assembleEngine(options: {
   readonly dbPath?: string;
   readonly workflows?: readonly Workflow[];
   readonly runnerPid?: () => number | undefined;
-  readonly leases?: LeaseClient;
   /** Leases for the pipeline's own steps (`agent` turns, `test` checks): their budgets contain what the steps run. */
   readonly pipelineLeases?: LeaseClient;
-  /** The coordinator's clock and watchdog sweep interval, to make the watchdog reap. */
-  readonly now?: () => number;
-  readonly watchdogIntervalMs?: number;
   readonly onTurn: TurnHandler;
 }): AssembledEngine {
   const conn = openProjectDatabase(options.dbPath ?? join(options.root, 'project.db'));
@@ -162,11 +159,7 @@ export function assembleEngine(options: {
   });
   const queue = new ChatQueue(conn, blobs, Date.now);
   const scheduler = new WakeScheduler(conn, { busy: (id) => chat.busy(id), deliver: wakeDelivery(conn, queue, chat) }, blobs);
-  const coord = coordTools({
-    conn, blobs, repoDir: options.repo, worktrees, spawn, tools: mcp, snapshots,
-    onMail: (sessionId) => scheduler.notify(sessionId), ...(options.leases ? { leases: options.leases } : {}),
-  });
-  const tools = new ToolServer({ ...coord.handlers, verdict: verdictTool(conn) });
+  const tools = new ToolServer({ worker_read: workerReadTool({ conn, blobs }), task_done: taskDoneTool(conn, Date.now), verdict: verdictTool(conn) });
   const leadToken = tools.grant(LEAD_CALLER);
   const adapters = liveAdapters({
     conn, blobs, worktrees, spawn, tools: mcp, snapshots, now: Date.now, recordsDir: join(options.root, 'records'),
@@ -174,15 +167,13 @@ export function assembleEngine(options: {
     ...(options.pipelineLeases ? { leases: options.pipelineLeases } : {}),
   });
   const coordinator = new PipelineCoordinator({
-    conn, worktrees, snapshots, ...adapters, abortDispatch: (id, reason) => coord.abortDispatch(id, reason),
-    ...(options.now ? { now: options.now } : {}), ...(options.watchdogIntervalMs ? { watchdogIntervalMs: options.watchdogIntervalMs } : {}),
+    conn, worktrees, snapshots, ...adapters,
   });
   return {
     conn, blobs, worktrees, tools, chat, queue, scheduler, coordinator, leadToken,
     async close() {
       scheduler.close();
       await coordinator.close();
-      await coord.drain();
       await chat.close();
       if (conn.db.isOpen) conn.db.close();
     },

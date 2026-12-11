@@ -13,10 +13,6 @@ import { ChatQueue } from '../views/chat-queue';
 import { wakeDelivery } from '../views/chat-writes';
 import { rpc, testEngine } from '../views/fixture';
 import { dispatchProject, mockRunner } from './fixture';
-import { tempRepo, testWorktrees } from '../git/fixture';
-import { coordTools } from '../tools/coord-tools';
-import { composeTools } from '../tools/actions';
-import type { ToolCaller } from '../tools/server';
 import type { AcpSessionOptions } from './session';
 
 const made: { remove: () => Promise<void> }[] = [];
@@ -357,40 +353,6 @@ test('a wake marks its mail read once its own turn ends, not after the whole que
   expect(failures()).toEqual({ n: 0 });
 });
 
-test('a started worker is given its role, the rules and its role\'s packs, each recorded against its session, and its report wakes Lead', async () => {
-  const conn = dispatchProject();
-  conn.prepare("UPDATE sessions SET model_id = 'opus' WHERE id = 'lead'").run();
-  const { root, repo, cleanup } = tempRepo();
-  made.push({ remove: async () => cleanup() });
-  const knowledgeDir = join(root, 'knowledge');
-  mkdirSync(join(knowledgeDir, 'builds'), { recursive: true });
-  writeFileSync(join(knowledgeDir, 'builds', 'pack.md'), '---\ntitle: Builds\nroles: [build]\n---\nBuild notes.\n');
-  const woken: string[] = [];
-  const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: (_session, prompt) => (woken.push(prompt), Promise.resolve('delivered')) }, { read: () => '' });
-  const worker = heldRunner();
-  const coder = { name: 'Coder', role: 'Build', instructions: 'You write code.', tools: [], custom: false };
-  const coord = coordTools({
-    conn, blobs: new BlobStore(join(root, 'blobs')), repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn: worker.spawn,
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ workflows: null, config: null, quota: null, agents: [coder] }), onMail: (sessionId) => scheduler.notify(sessionId), now: () => 50,
-    assemble: promptAssembler(conn, { knowledgeDir, globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
-  });
-  made.push({ remove: () => coord.drain() });
-  const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
-  type Ids = Record<'runId' | 'taskId' | 'sessionId', string>;
-  const call = (name: string, args: Record<string, unknown>): Promise<Ids> => Promise.resolve(composeTools(coord.handlers)[name]?.(args, lead)) as Promise<Ids>;
-
-  const { runId } = await call('workers', { action: 'create_run', objective: 'Ship the parser' });
-  const { taskId } = await call('workers', { action: 'create_task', runId, title: 'Parse', spec: 'Write the parser' });
-  const { sessionId } = await call('workers', { action: 'start', taskId, agent: 'Coder', worktree: 'current' });
-  await settle(() => woken.length === 1);
-
-  expect(worker.prompts).toHaveLength(1);
-  expect(worker.prompts[0]).toMatch(/You write code\.[\s\S]*- Be plain\.[\s\S]*- v3 only\.[\s\S]*Build notes\.[\s\S]*# Parse\n\nWrite the parser/);
-  expect(conn.prepare('SELECT pack_name AS pack FROM knowledge_deliveries WHERE session_id = ?').all(sessionId)).toEqual([{ pack: 'builds' }]);
-  expect(woken[0]).toContain(`Task ${taskId} "Parse" completed`);
-});
-
 test('a queued system wake never folds with an owner turn, stays out of the owner queue, and leaves question settlement working', async () => {
   const live = heldRunner();
   const { engine, lead, queue } = await wiredLead(live.spawn);
@@ -573,38 +535,4 @@ test('a slice the pipeline completes wakes the Lead that queued it, though its r
   expect(conn.prepare("SELECT ended_at IS NOT NULL AS closed FROM runs WHERE slice_id = 's1'").get()).toEqual({ closed: 1 });
   expect(woken).toEqual([expect.stringMatching(/\[report from Relay\] Slice "Parser" completed/)]);
   expect(unread(conn)).toEqual({ n: 0 });
-});
-
-test('finishWorker skips sending report mail when the coordinated run is already closed', async () => {
-  const conn = dispatchProject();
-  conn.prepare("UPDATE sessions SET model_id = 'opus' WHERE id = 'lead'").run();
-  const { root, repo, cleanup } = tempRepo();
-  made.push({ remove: async () => cleanup() });
-  const woken: string[] = [];
-  const worker = heldRunner();
-  worker.state.held = true;
-  const coder = { name: 'Coder', role: 'Build', instructions: 'You write code.', tools: [], custom: false };
-  const coord = coordTools({
-    conn, blobs: new BlobStore(join(root, 'blobs')), repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn: worker.spawn,
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ workflows: null, config: null, quota: null, agents: [coder] }), onMail: (sessionId) => void woken.push(sessionId), now: () => 50,
-  });
-  made.push({ remove: () => coord.drain() });
-  const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
-  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(composeTools(coord.handlers)[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId', string>>;
-
-  const { runId } = await call('workers', { action: 'create_run', objective: 'Close early' });
-  const { taskId } = await call('workers', { action: 'create_task', runId, title: 'Work', spec: 'Do work' });
-  await call('workers', { action: 'start', taskId, agent: 'Coder', worktree: 'current' });
-  await settle(() => worker.prompts.length === 1);
-
-  // Mark the run closed before the worker finishes; finishWorker must not insert a report or wake Lead.
-  conn.prepare("UPDATE runs SET state = 'completed', ended_at = 50 WHERE id = ?").run(runId);
-  worker.state.held = false;
-  worker.state.release();
-  await settle(() => (conn.prepare('SELECT ended_at FROM step_dispatches WHERE run_id = ?').get(runId) as { ended_at: number | null }).ended_at !== null);
-  await settle();
-
-  expect(woken).toEqual([]);
-  expect(conn.prepare('SELECT count(*) AS n FROM agent_mail WHERE run_id = ?').get(runId)).toEqual({ n: 0 });
 });

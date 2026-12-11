@@ -1,70 +1,39 @@
-// The live agent sessions of Lead's work on the `chats` view and `chat.list`: workers of an open coordinated run
-// and open side chats with other agents, started through Lead's real coordination tools over an in-memory runner.
+// The live agent sessions of Lead's work on the `chats` view and `chat.list`: agents of an open Playbook run and open
+// side chats with other agents, over a real engine session and the rows the pipeline writes.
 import { RPC_CATALOG, type EngineToServer } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
-import { mockRunner } from '../acp/fixture';
-import { coordTools } from '../tools/coord-tools';
-import { composeTools } from '../tools/actions';
-import { ToolServer, type ToolCaller } from '../tools/server';
 import { ChatReads } from './chat-reads';
 import { rpc, testEngine } from './fixture';
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
-const SIDE = '00000000-0000-4000-8000-0000000000c1';
-const lead: ToolCaller = { role: 'lead', sessionId: LEAD, dispatchId: null };
+/** The canonical session id of the run `n`. */
+const sessionOf = (n: number): string => `00000000-0000-4000-8000-0000000000${n.toString(16).padStart(2, '0')}`;
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-/** Each prompt is held until `answer()` settles it: true ends the turn, false fails it. */
-function heldRunner() {
-  const waiting: ((ok: boolean) => void)[] = [];
-  const spawn = () => {
-    const live = mockRunner(7, {
-      notification: () => undefined,
-      request: async (method) => {
-        if (method === 'session/new') return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
-        if (method !== 'session/prompt') return {};
-        const ok = await new Promise<boolean>((resolve) => waiting.push(resolve));
-        if (!ok) throw new Error('runner crashed');
-        return { stopReason: 'end_turn' };
-      },
-    });
-    return live.child;
-  };
-  /** Settles the oldest held prompt once one is held. */
-  const answer = async (ok: boolean): Promise<void> => {
-    while (waiting.length === 0) await new Promise((resolve) => setImmediate(resolve));
-    waiting.shift()?.(ok);
-  };
-  return { spawn, answer };
-}
-
-/** An engine on a fresh project with the Lead chat on claude/opus, its `chats` view followed, and Lead's coordination tools. */
+/** An engine on a fresh project with the Lead chat on claude/opus and its `chats` view followed. */
 async function setup() {
   const engine = testEngine();
   cleanups.push(engine.remove);
   engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at)
     VALUES ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'open', 1, 1)`);
-  const held = heldRunner();
-  let mailed: () => void = () => undefined;
-  const tools = coordTools({
-    conn: engine.conn, blobs: engine.blobs, repoDir: engine.dir, worktrees: { createBuild: () => Promise.reject(new Error('no copies')), removeForRun: () => Promise.resolve() },
-    spawn: held.spawn, tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ workflows: null, config: null, quota: null, agents: ['Coder', 'Reviewer'].map((name) => ({ name, role: name.toLowerCase(), instructions: '', tools: [], custom: false })) }), onMail: () => mailed(), now: () => 50,
-  });
-  cleanups.push(() => tools.drain());
   await engine.session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });
-  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(composeTools(tools.handlers)[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId' | 'sessionId', string>>;
-  /** Settles the oldest held prompt and waits for the mail its ending sends. */
-  const settle = async (ok: boolean): Promise<void> => {
-    const arrived = new Promise<void>((resolve) => (mailed = resolve));
-    await held.answer(ok);
-    await arrived;
-  };
+  /** An open run of `workflowKind` (none: a legacy run) with one agent's dispatch, started at `at`, and its session. */
+  const addRun = (n: number, workflowKind: string | null, agent: string, title: string, at: number, sliceId: string | null = null) => engine.conn.transaction(() => {
+    const [id, session] = [`r${n}`, sessionOf(n)];
+    engine.conn.db.exec(`
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at)
+      VALUES ('${id}', ${sliceId === null ? 'NULL' : `'${sliceId}'`}, 'Do', '[]', 'active', ${workflowKind === null ? 'NULL' : `'${workflowKind}'`}, ${at}, ${at});
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d-${id}', '${id}', 'work', 'agent', 'running', ${at}, ${at});
+    INSERT INTO sessions (id, agent_name, title, runner_kind, dispatch_id, state, created_at, updated_at) VALUES ('${session}', '${agent}', '${title}', 'claude', 'd-${id}', 'open', ${at}, ${at});`);
+    engine.conn.changed('runs', id);
+    engine.conn.changed('step_dispatches', `d-${id}`);
+    engine.conn.changed('sessions', session);
+  });
   /** The `running` the `chats` view last patched, once its pending changes are pushed, checked against the live contract. */
   const viewed = async () => {
     await new Promise((resolve) => setImmediate(resolve));
@@ -72,17 +41,19 @@ async function setup() {
     const value = RPC_CATALOG['chat.list'].output.parse(JSON.parse(JSON.stringify((patch?.view as { value: unknown }).value)));
     return value.running ?? [];
   };
-  return { engine, call, settle, viewed };
+  return { engine, addRun, viewed };
 }
 
-test('chat.list carries running agents its contract accepts, only on the first page', async () => {
-  const { engine, call } = await setup();
-  const { runId } = await call('workers', { action: 'create_run', objective: 'Ship' });
-  const { taskId } = await call('workers', { action: 'create_task', runId, title: 'Write\n  the   parser', spec: 'x' });
-  const { sessionId } = await call('workers', { action: 'start', taskId, agent: 'Coder', worktree: 'current' });
+test('chat.list carries the agents of open Playbook runs its contract accepts, only on the first page, and never a slice build or legacy run', async () => {
+  const { engine, addRun } = await setup();
+  engine.conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Engine', 1, 1, 1);
+    INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('sl1', 'm1', 'Build', 1, 'active', 1, 1);`);
+  addRun(1, 'thinking', 'Researcher', 'Write the parser', 50);
+  addRun(2, 'delivery', 'Coder', 'Build', 51, 'sl1');
+  addRun(3, null, 'Coder', 'Legacy', 52);
 
   const listed = RPC_CATALOG['chat.list'].output.parse(await rpc(engine, 'chat.list', {}));
-  expect(listed.running).toEqual([{ sessionId, agent: 'Coder', title: 'Write the parser', kind: 'worker', state: 'running', startedAt: 50, endedAt: null }]);
+  expect(listed.running).toEqual([{ sessionId: sessionOf(1), agent: 'Researcher', title: 'Write the parser', kind: 'worker', state: 'running', startedAt: 50, endedAt: null }]);
   expect((await rpc(engine, 'chat.list', { before: 1 })).running).toBeUndefined();
 
   // The first page costs two reads, each walking only open rows: the open-run and open-session partial indexes.
@@ -98,28 +69,30 @@ test('chat.list carries running agents its contract accepts, only on the first p
   expect(plan).not.toMatch(/runs_slice|runs_release/);
 });
 
-test('a worker shows running, then done or failed while its run is open, and goes once workers finish_run closes the run; slice builds never show', async () => {
-  const { engine, call, settle, viewed } = await setup();
-  engine.conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Engine', 1, 1, 1);
-    INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('s1', 'm1', 'Build', 1, 'active', 1, 1);
-    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r1', 's1', 'Build', '[]', 'active', 1, 1);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d1', 'r1', 'build', 'agent', 'running', 1, 1);
-    INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, state, created_at, updated_at) VALUES ('${SIDE}', 'Coder', 'claude', 'd1', 'open', 1, 1);`);
-  const { runId } = await call('workers', { action: 'create_run', objective: 'Ship' });
-  const parse = await call('workers', { action: 'create_task', runId, title: 'Parse', spec: 'x' });
-  const lint = await call('workers', { action: 'create_task', runId, title: 'Lint', spec: 'x' });
-
-  const parser = await call('workers', { action: 'start', taskId: parse.taskId, agent: 'Coder', worktree: 'current' });
-  expect(await viewed()).toEqual([expect.objectContaining({ sessionId: parser.sessionId, title: 'Parse', kind: 'worker', state: 'running' })]);
-  await settle(true);
-  const linter = await call('workers', { action: 'start', taskId: lint.taskId, agent: 'Reviewer', worktree: 'current' });
-  await settle(false);
+test('a Playbook agent shows running, then done or failed while its run is open, and goes once the run closes', async () => {
+  const { engine, addRun, viewed } = await setup();
+  addRun(1, 'thinking', 'Coder', 'Parse', 50);
+  addRun(2, 'thinking', 'Reviewer', 'Lint', 60);
   expect(await viewed()).toEqual([
-    { sessionId: linter.sessionId, agent: 'Reviewer', title: 'Lint', kind: 'worker', state: 'failed', startedAt: 50, endedAt: 50 },
-    { sessionId: parser.sessionId, agent: 'Coder', title: 'Parse', kind: 'worker', state: 'done', startedAt: 50, endedAt: 50 },
-  ].sort((a, b) => a.sessionId.localeCompare(b.sessionId)));
+    expect.objectContaining({ sessionId: sessionOf(2), title: 'Lint', state: 'running' }),
+    expect.objectContaining({ sessionId: sessionOf(1), title: 'Parse', state: 'running' }),
+  ]);
 
-  await call('workers', { action: 'finish_run', runId, outcome: 'completed' });
+  engine.conn.transaction(() => {
+    engine.conn.db.exec("UPDATE step_dispatches SET ended_at = 70, outcome = 'succeeded' WHERE id = 'd-r1'; UPDATE step_dispatches SET ended_at = 71, outcome = 'failed' WHERE id = 'd-r2'");
+    engine.conn.changed('step_dispatches', 'd-r1');
+    engine.conn.changed('step_dispatches', 'd-r2');
+  });
+  expect(await viewed()).toEqual([
+    { sessionId: sessionOf(2), agent: 'Reviewer', title: 'Lint', kind: 'worker', state: 'failed', startedAt: 60, endedAt: 71 },
+    { sessionId: sessionOf(1), agent: 'Coder', title: 'Parse', kind: 'worker', state: 'done', startedAt: 50, endedAt: 70 },
+  ]);
+
+  engine.conn.transaction(() => {
+    engine.conn.db.exec("UPDATE runs SET state = 'completed', ended_at = 72 WHERE id IN ('r1', 'r2')");
+    engine.conn.changed('runs', 'r1');
+    engine.conn.changed('runs', 'r2');
+  });
   expect(await viewed()).toEqual([]);
 });
 
