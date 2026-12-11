@@ -90,12 +90,13 @@ function crumbsOf(place: string): readonly [string, string] {
   return at === -1 ? [place, ''] : [place.slice(0, at), place.slice(at + 3)];
 }
 
-/** `M6 › 07k`: the milestone, then the slice's code. */
-const breadcrumbOf = (place: string): string => crumbsOf(place).filter((part) => part !== '').join(' › ');
+/** `M6 › 07k`: the milestone, then the slice's code; none when its place is not known. */
+const breadcrumbOf = (place: string | undefined): string | undefined =>
+  place === undefined ? undefined : crumbsOf(place).filter((part) => part !== '').join(' › ');
 
 const tabOf = (value: string): SliceTab => (value === 'checks' || value === 'activity' ? value : 'overview');
 
-function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onClose, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId'> & { readonly sliceId: SliceId }) {
+function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId'> & { readonly sliceId: SliceId }) {
   const socket = useTransport();
   const phone = useMediaQuery(BELOW_MD);
   const [tab, setTab] = useState<SliceTab>('overview');
@@ -106,43 +107,94 @@ function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onClos
   const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
   const runs = useRuns(projectId, shown);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
-  const failed = entry.status === 'error' && detail === null ? entry.message : (item.error ?? actions.error ?? runs.error);
-  const milestoneLabel = place === undefined ? undefined : crumbsOf(place)[0];
+  const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);
   // a slice that moved on (put back, built) no longer offers the note it was asked for
-  const asking = putting && shown !== null && allowed(shown.status).includes('Put back');
-  const noteForm = (
+  const note = putting && shown !== null && allowed(shown.status).includes('Put back') ? (
     <NoteForm confirm="Put back" prompt="Why put it back" busy={actions.busy} onCancel={() => setPutting(false)}
       onSend={(reason) => { setPutting(false); void actions.putBack(reason); }} />
-  );
+  ) : null;
   const controls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} />;
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]"
-      breadcrumb={place === undefined ? undefined : breadcrumbOf(place)} title={item.value?.title ?? 'Slice'}
-      badges={shown === null ? undefined : <><WorkTypeLabel type={workTypeFromSlug(shown.detail.workflowSlug)} /><SliceStatusBadge status={shown.status} /></>}
-      actions={phone || controls === null ? undefined : <ButtonGroup>{controls}</ButtonGroup>}
-      footer={phone && controls !== null ? (asking ? noteForm : controls) : undefined}
-      below={(
-        <>
-          {failed !== null && <p role="alert" className="px-4 pb-2 text-xs text-destructive md:px-6">{failed}</p>}
-          {shown !== null && (
-            <>
-              <SliceStepTrack {...shown} />
-              <Tabs variant={phone ? 'equal' : 'row'} value={tab} onValueChange={(value) => setTab(tabOf(value))} items={sliceTabItems(shown.detail, phone)} />
-            </>
-          )}
-        </>
-      )}>
+      breadcrumb={breadcrumbOf(place)} title={item.value === null ? 'Slice' : item.value.title}
+      badges={shown === null ? undefined : <SliceBadges {...shown} />}
+      {...placeActions(phone, controls, note)}
+      below={<SliceBelow failed={failed} shown={shown} phone={phone} tab={tab} onTab={setTab} />}>
       <div className="flex flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
         {shown !== null ? (
-          <>
-            {asking && !phone && <Panel title="Put back"><PanelRow top>{noteForm}</PanelRow></Panel>}
-            {tab === 'overview' && <HoldCard {...shown} projectId={projectId} actions={actions} touch={phone} />}
-            <SliceTabPanel projectId={projectId} tab={tab} onTab={setTab} {...shown} plan={planOf(item)} runs={runs.runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail}
-              place={place} milestoneLabel={milestoneLabel} />
-          </>
+          <SliceContent projectId={projectId} shown={shown} tab={tab} onTab={setTab} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
+            place={place} actions={actions} onOpenSlice={onOpenSlice} />
         ) : entry.status !== 'error' && <p className="text-muted-foreground">Loading the slice…</p>}
       </div>
     </Sheet>
+  );
+}
+
+/** The first failure of the slice's reads and changes, said once. */
+const firstError = (...errors: readonly (string | null)[]): string | null => errors.find((error) => error !== null) ?? null;
+
+interface SliceContentProps {
+  readonly projectId: string;
+  readonly shown: Shown;
+  readonly tab: SliceTab;
+  readonly onTab: (tab: SliceTab) => void;
+  readonly phone: boolean;
+  /** The put-back note being asked for, shown in the body on desktop (the phone's footer carries it there). */
+  readonly note: ReactNode;
+  readonly plan: string | undefined;
+  readonly runs: readonly Run[] | null;
+  readonly deps: readonly SliceDep[] | undefined;
+  readonly place: string | undefined;
+  readonly actions: Actions;
+  readonly onOpenSlice: (sliceId: SliceId) => void;
+}
+
+/** The tab shown, with the hold's card heading the overview. */
+function SliceContent({ projectId, shown, tab, onTab, phone, note, plan, runs, deps = [], place, actions, onOpenSlice }: SliceContentProps) {
+  return (
+    <>
+      {note !== null && !phone && <Panel title="Put back"><PanelRow top>{note}</PanelRow></Panel>}
+      {tab === 'overview' && <HoldCard {...shown} projectId={projectId} actions={actions} touch={phone} />}
+      <SliceTabPanel projectId={projectId} tab={tab} onTab={onTab} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail}
+        place={place} milestoneLabel={place === undefined ? undefined : crumbsOf(place)[0]} />
+    </>
+  );
+}
+
+/** Its work type, then its one status. */
+const SliceBadges = ({ detail, status }: Shown) => (
+  <><WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} /><SliceStatusBadge status={status} /></>
+);
+
+/**
+ * Where the slice's actions sit: the header's group on desktop, the sticky footer below `md`, where the put-back note
+ * (when asked for) takes their place.
+ */
+function placeActions(phone: boolean, controls: ReactNode, note: ReactNode): { readonly actions?: ReactNode; readonly footer?: ReactNode } {
+  if (controls === null) return {};
+  return phone ? { footer: note ?? controls } : { actions: <ButtonGroup>{controls}</ButtonGroup> };
+}
+
+interface SliceBelowProps {
+  readonly failed: string | null;
+  readonly shown: Shown | null;
+  readonly phone: boolean;
+  readonly tab: SliceTab;
+  readonly onTab: (tab: SliceTab) => void;
+}
+
+/** Under the sheet's header: a failure said once, then the step track and the tab row. */
+function SliceBelow({ failed, shown, phone, tab, onTab }: SliceBelowProps) {
+  return (
+    <>
+      {failed !== null && <p role="alert" className="px-4 pb-2 text-xs text-destructive md:px-6">{failed}</p>}
+      {shown !== null && (
+        <>
+          <SliceStepTrack {...shown} />
+          <Tabs variant={phone ? 'equal' : 'row'} value={tab} onValueChange={(value) => onTab(tabOf(value))} items={sliceTabItems(shown.detail, phone)} />
+        </>
+      )}
+    </>
   );
 }
 

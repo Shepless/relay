@@ -373,10 +373,10 @@ test('Checks & Evidence shows the verdict and each check with its evidence; Acti
   tab('Checks');
   expect(panel('Verdict')?.textContent).toBe('VerdictChangesRev 1 · abcdef1Add a test');
   expect(panel('Verdict')?.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('retrying');
-  const check = document.querySelector('[data-check="gate-check"]');
-  expect(check?.textContent).toContain('The gate resolves1Not metNo test yet');
-  expect(check?.querySelector('pre[aria-label="Failure output"]')?.textContent).toBe('gate.test.ts failed'); // the failure is open to read
-  expect(check?.querySelector('details pre')?.textContent).toBe('gate.test.ts failed');
+  const check = document.querySelector('[data-check="gate-check"]') as HTMLElement;
+  expect(check.textContent).toContain('The gate resolves1Not metNo test yet');
+  expect(check.querySelector('pre[aria-label="Failure output"]')?.textContent).toBe('gate.test.ts failed'); // the failure is open to read
+  expect(check.querySelector('details pre')?.textContent).toBe('gate.test.ts failed');
   // a review's findings are a list in its evidence, not spliced into its text
   const loose = panel('Slice evidence');
   expect(Array.from(loose?.querySelectorAll('details ul[aria-label="Findings"] li') ?? [], (each) => each.textContent)).toEqual(['Name the helper', 'Drop the log']);
