@@ -2,8 +2,8 @@ import type { RpcName } from './rpc/catalog';
 import { actionSchema, actionsOf, TOOL_SCHEMAS, type JsonSchema, type ToolName, type ToolSchema } from './tool-schemas';
 
 /**
- * Who a session is: `lead` (Lead, in its chat with the owner, and the coordinator of runs), `chat` (any other agent in
- * a chat with the owner) or `worker` (an agent given a task by a coordinator).
+ * Who a session is: `lead` (Lead, in its chat with the owner), `chat` (any other agent in a chat with the owner) or
+ * `worker` (an agent running one step of a slice, playbook, A/B test or release).
  */
 type AgentRole = 'lead' | 'chat' | 'worker';
 
@@ -111,16 +111,13 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
     stop: LEAD_ONLY, revert: LEAD_ONLY, settle: LEAD_CARD,
   }),
   tests_run: change(ANY, ['pipeline.baseline', 'pipeline.tests'], OUTSIDE),
-  // An agent's own: questions, artifacts, chats and mail
+  // An agent's own: questions, artifacts and chats
   ask_user: change(ANY),
   artifact: change(ANY, [], OUTSIDE, { show_file: { audiences: CHAT } }),
   chat_history: look(CHAT, ['chat.transcript', 'chat.search']),
   chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
-  inbox: look(ANY),
-  mail: change(ANY),
-  // Coordination: runs, tasks and workers
+  // Step dispatches of slices, playbooks, A/B tests and releases
   worker_read: look(LEAD, ['pipeline.runs']),
-  workers: destroy(LEAD),
   // Knowledge
   knowledge_read: look(ANY, ['knowledge.read', 'knowledge.list', 'knowledge.proposals', 'knowledge.upkeep']),
   knowledge: destroy(ANY, ['knowledge.save', 'knowledge.remove'], {}, { save_pack: LEAD_ONLY, remove_packs: LEAD_CARD }),
@@ -146,8 +143,6 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.releaseSlices', 'efficiency.sliceWaterfall', 'efficiency.runMeasures', 'efficiency.stepRankings']),
   // A worker's own
   verdict: change(WORKER, [], SAME),
-  report_done: change(WORKER),
-  ask: change(WORKER),
   task_done: change(WORKER, [], SAME),
 };
 
@@ -228,7 +223,7 @@ const LEAD_CORE: readonly ToolName[] = ['ask_user', 'roadmap', 'slice', 'slice_r
 const CORE_TOOLS: Readonly<Record<AgentRole, readonly ToolName[]>> = {
   lead: LEAD_CORE,
   chat: LEAD_CORE,
-  worker: ['report_done', 'verdict', 'task_done', 'ask', 'artifact'],
+  worker: ['verdict', 'task_done', 'artifact'],
 };
 
 /** Whether tool `name` is one of `session`'s core tools, listed with `ALWAYS_LOAD_META`. */
@@ -255,10 +250,9 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
     `Relay tools for Lead. ${RELAY_WORDS} Read the roadmap with \`roadmap\`; subscriptions, workflows and agents with \`ai_tools\`. `
       + 'Ask the owner with `ask_user`. Never edit project files yourself: a change is a slice (`slice` save, then `slice_run` build).',
     'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Have the owner run any other '
-      + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects workers and pipeline runs.',
+      + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects the steps of slices, playbooks, A/B tests and releases.',
     ...CHAT_DETAIL,
-    'Stop, revert or settle a slice with `slice_run`. Coordinate workers with `workers`, mail them with `mail` and read replies with `inbox`; reach other '
-      + 'chats with `chat`. Settings, set-up and house rules: `project`; how the product runs and builds: `recipe`; the host\'s AI set-up: '
+    'Stop, revert or settle a slice with `slice_run`; reach other chats with `chat`. Settings, set-up and house rules: `project`; how the product runs and builds: `recipe`; the host\'s AI set-up: '
       + '`workflow`, `agent` and `subscription`; the host\'s integrations and how the project releases: `integration`. Removals and other owner cards only take effect on the owner\'s click.',
   ].join('\n\n'),
   chat: [
@@ -267,12 +261,10 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
     ...CHAT_DETAIL,
   ].join('\n\n'),
   worker: [
-    'Relay tools for your task. End it with exactly one `report_done`, even when you could not do it. Tick each of your slice plan\'s tasks with `task_done` as you '
-      + 'finish it. On a review, give your verdict with `verdict` before `report_done`. Ask your coordinator with `ask`; ask the owner with `ask_user` only for '
-      + 'decisions that are theirs. Keep long findings with `artifact` (write_report).',
+    'Relay tools for your step. Tick each of your slice plan\'s tasks with `task_done` as you finish it. On a review, give your verdict with `verdict`. '
+      + 'Ask the owner with `ask_user` only for decisions that are theirs. Keep long findings with `artifact` (write_report); otherwise end with your reply.',
     '`knowledge_read` reads a knowledge pack named in your brief; `roadmap` reads a slice\'s plan; `tests_run` runs the project check; `git_status` reads git; '
-      + '`preview_read` and `preview` (exec) reach the running product. Write to your coordinator with `mail` and read your messages with `inbox`. '
-      + 'Propose a lasting learning with `knowledge` (propose).',
+      + '`preview_read` and `preview` (exec) reach the running product. Propose a lasting learning with `knowledge` (propose).',
   ].join('\n\n'),
 };
 

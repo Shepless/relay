@@ -8,7 +8,7 @@ const PAGE = 50;
 const PAGE_MAX = 200;
 
 /** A whole number of at least 1 under `key`, or `fallback` when it is not given. */
-export function wholeOf(args: Args, key: string, fallback: number | undefined): number | undefined {
+function wholeOf(args: Args, key: string, fallback: number | undefined): number | undefined {
   const value = args[key];
   if (value === undefined || value === null) return fallback;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) throw new Error(`${key} must be a whole number of at least 1`);

@@ -19,8 +19,8 @@ const chatSummary = object({
 });
 
 /**
- * A live agent session of Lead's work: a worker of an open coordinated run (kept, `done` or `failed`, until the run
- * finishes), a consult still answering, or an open side chat with an agent other than Lead.
+ * A live agent session of Lead's work: a step worker of an open playbook run or A/B test (kept, `done` or `failed`,
+ * until the run ends), a consult still answering, or an open side chat with an agent other than Lead.
  */
 const runningAgent = object({
   sessionId,

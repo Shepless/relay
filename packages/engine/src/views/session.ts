@@ -155,7 +155,7 @@ export interface EngineSessionOptions {
   readonly triggers?: Triggers;
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
   readonly wakes?: { close(): void };
-  /** The agents' tools: the drain ends the workers, consults and checks they started (after the chats' runners). */
+  /** The agents' tools: the drain ends the project checks they started (after the chats' runners). */
   readonly tools?: { drain(): Promise<void> };
   /** Told when the owner carries on past a quota limit: for `subscriptionId`, or for every subscription when absent. */
   readonly onCarryOn?: (subscriptionId?: string) => void;

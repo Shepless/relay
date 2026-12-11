@@ -6,7 +6,7 @@ import { actionSchema, actionsOf } from './tool-schemas';
 
 
 /** The tools that only look: every other tool sends, saves, starts, stops or removes something. */
-const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'git_status', 'inbox', 'knowledge_read', 'preview_read', 'roadmap', 'worker_read'];
+const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'git_status', 'knowledge_read', 'preview_read', 'roadmap', 'worker_read'];
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
@@ -35,18 +35,19 @@ test('look-only tools declare readOnlyHint: true and take no action that changes
 
   const lead: ToolSession = { role: 'lead' };
   const worker: ToolSession = { role: 'worker' };
-  for (const unknown of ['', 'nope', '__proto__', 'toString', 'constructor', 'investigation_save', 'slice_save']) {
-    expect(authorizeTool(unknown, lead), unknown).toMatchObject({ ok: false });
+  // the retired coordinator tools (workers, mail, inbox, ask, report_done) are unknown to every role
+  for (const unknown of ['', 'nope', '__proto__', 'toString', 'constructor', 'investigation_save', 'slice_save', 'workers', 'mail', 'inbox', 'ask', 'report_done']) {
+    for (const session of [lead, worker]) expect(authorizeTool(unknown, session), unknown).toEqual({ ok: false, reason: `there is no tool named ${unknown}` });
   }
   expect(authorizeTool('slice_run', worker)).toEqual({ ok: false, reason: 'slice_run is not given to a worker' });
-  expect(authorizeTool('report_done', lead)).toMatchObject({ ok: false });
+  expect(authorizeTool('worker_read', worker)).toMatchObject({ ok: false });
   for (const role of ['lead', 'chat', 'worker'] as const) {
     for (const [name, tool] of tools) {
       expect(authorizeTool(name, { role }).ok, `${role} ${name}`).toBe(tool.audiences.includes(role));
     }
   }
   for (const name of ['slice', 'artifact', 'milestone']) expect(authorizeTool(name, lead), name).toMatchObject({ ok: true, tool: TOOL_REGISTRY[name] });
-  for (const name of ['verdict', 'report_done', 'tests_run', 'preview']) expect(authorizeTool(name, worker), name).toMatchObject({ ok: true });
+  for (const name of ['verdict', 'task_done', 'tests_run', 'preview']) expect(authorizeTool(name, worker), name).toMatchObject({ ok: true });
   // v2's retired agent fields are unknown; role is how an agent is found by workflow steps
   for (const field of ['access', 'default', 'description', 'effort', 'handoffs', 'icon', 'maxRounds', 'tier']) {
     expect(issues('agent', { action: 'save', name: 'Coder', [field]: 'x' }), field).toEqual([`${field}: unknown field`]);
@@ -91,7 +92,7 @@ test('every tool has an audience, and the registry imports only the contract\'s 
 
 test('every tool names its fields, and a tool whose fields are all optional takes none and refuses any it does not name', () => {
   expect(tools.filter(([, tool]) => Object.keys(tool.inputSchema.properties).length === 0).map(([name]) => name)).toEqual([]);
-  for (const name of ['ai_tools', 'inbox', 'tests_run', 'git_status']) expect(issues(name, {}), name).toBeNull();
+  for (const name of ['ai_tools', 'tests_run', 'git_status']) expect(issues(name, {}), name).toBeNull();
   expect(issues('roadmap', { action: 'status' })).toBeNull();
   expect(issues('ai_tools', { do: 'list' })).toEqual(['do: unknown field']);
   expect(issues('ai_tools', { include: ['presets', 'registry', 'agents'] })).toBeNull();
@@ -100,11 +101,6 @@ test('every tool names its fields, and a tool whose fields are all optional take
   expect(issues('milestone', { action: 'save', title: 'Screens', goal: 'Build the screens' })).toEqual(['goal: unknown field']);
   expect(issues('slice', { action: 'save', title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();
   expect(issues('slice', { action: 'save', title: 'Board', plan: '# Board', deps: 's-1' })).toEqual(['deps: expected array, got string']);
-  // report_done names no ids, which the caller's session holds, and no v2-only fields
-  expect(issues('report_done', { outcome: 'succeeded', summary: 'Done.' })).toBeNull();
-  for (const field of ['taskId', 'dispatchId', 'rulings', 'covers', 'answers']) {
-    expect(issues('report_done', { outcome: 'succeeded', summary: 'Done.', [field]: [] }), field).toEqual([`${field}: unknown field`]);
-  }
 });
 
 test('workflow save holds a workflow\'s nested steps to their roles, models (effort, speed) and limits', () => {
@@ -254,7 +250,7 @@ test('each role\'s MCP instructions fit 4,096 chars, open with a standalone firs
   const core = {
     lead: ['ai_tools', 'ask_user', 'relay_health', 'roadmap', 'slice', 'slice_run', 'worker_read'],
     chat: ['ask_user', 'relay_health', 'roadmap', 'slice', 'slice_run'],
-    worker: ['artifact', 'ask', 'report_done', 'task_done', 'verdict'],
+    worker: ['artifact', 'task_done', 'verdict'],
   } as const;
   for (const role of ['lead', 'chat', 'worker'] as const) {
     const instructions = mcpInstructions({ role });
@@ -268,6 +264,6 @@ test('each role\'s MCP instructions fit 4,096 chars, open with a standalone firs
     expect(named.filter((name) => !authorizeTool(name, { role }).ok), role).toEqual([]);
   }
   expect(mcpInstructions({ role: 'lead' }).slice(0, 512)).toMatch(/`roadmap`[^]*`ai_tools`[^]*`ask_user`[^]*`slice`[^]*`slice_run`/);
-  expect(mcpInstructions({ role: 'worker' }).slice(0, 512)).toMatch(/exactly one `report_done`[^]*`task_done`[^]*`verdict`[^]*`ask`/);
+  expect(mcpInstructions({ role: 'worker' }).slice(0, 512)).toMatch(/`task_done`[^]*`verdict`[^]*`ask_user`[^]*`artifact`/);
   expect(ALWAYS_LOAD_META).toEqual({ 'antigravity/alwaysLoad': true, 'anthropic/alwaysLoad': true });
 });

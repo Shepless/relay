@@ -9,22 +9,22 @@ const lead = (): ToolCaller => ({ role: 'lead', sessionId: 'l', dispatchId: null
 const answer = (): string => 'done';
 /** A handler answering the arguments it was given. */
 const echo: ToolHandler = (args) => args;
-const REPORT = { outcome: 'succeeded', summary: 'Done.' };
+const TICK = { task: 1 };
 
 test('default-deny: a worker is listed and runs its role\'s tools served here, and audience, unknown tools and tokens are refused', async () => {
-  const server = new ToolServer({ report_done: answer, knowledge_read: answer, workers: answer });
+  const server = new ToolServer({ task_done: answer, knowledge_read: answer, worker_read: answer });
   const token = server.grant(worker());
 
-  expect(server.list(token)?.map(({ name }) => name).sort()).toEqual(['knowledge_read', 'report_done']);
-  expect(await server.call(token, 'report_done', REPORT)).toEqual({ ok: true, value: 'done' });
+  expect(server.list(token)?.map(({ name }) => name).sort()).toEqual(['knowledge_read', 'task_done']);
+  expect(await server.call(token, 'task_done', TICK)).toEqual({ ok: true, value: 'done' });
   expect(await server.call(token, 'knowledge_read', { action: 'pack', pack: 'v3' })).toEqual({ ok: true, value: 'done' });
-  expect(await server.call(token, 'workers', { action: 'create_run', objective: 'x' })).toEqual({ ok: false, error: 'workers is not given to a worker', unknownTool: true });
+  expect(await server.call(token, 'worker_read', { dispatchId: 'd' })).toEqual({ ok: false, error: 'worker_read is not given to a worker', unknownTool: true });
   expect(await server.call(token, 'shell', {})).toEqual({ ok: false, error: 'there is no tool named shell', unknownTool: true });
   // the names Relay's tools had before M46 are gone, not translated
   expect(await server.call(token, 'knowledge_get', { pack: 'v3' })).toEqual({ ok: false, error: 'there is no tool named knowledge_get', unknownTool: true });
 
   server.revoke(token);
-  expect(await server.call(token, 'report_done', REPORT)).toMatchObject({ ok: false });
+  expect(await server.call(token, 'task_done', TICK)).toMatchObject({ ok: false });
   expect(server.list('forged')).toBeNull();
   expect(() => new ToolServer({ shell: answer })).toThrow(/shell/);
 });
@@ -75,7 +75,7 @@ test('a verdict on a review with no slice keeps its summary and findings, and ru
 });
 
 test('the listing carries each tool\'s title and MCP hints and leaves out the top-level oneOf, which every call is still held to', async () => {
-  const server = new ToolServer({ workflow: answer, report_done: answer });
+  const server = new ToolServer({ workflow: answer, task_done: answer });
   const token = server.grant(lead());
   const [listed] = server.list(token) ?? [];
   const { title, annotations, inputSchema } = TOOL_REGISTRY.workflow!;
@@ -86,24 +86,8 @@ test('the listing carries each tool\'s title and MCP hints and leaves out the to
   expect(await server.call(token, 'workflow', { action: 'save' })).toMatchObject({ ok: false, error: expect.stringContaining('expected exactly one of action "save" with workflow') });
 });
 
-test('a call is held to the schema its session is shown: a builder\'s report_done refuses a review\'s fields with the fields it takes', async () => {
-  const server = new ToolServer({ report_done: answer });
-  const outcome = await server.call(server.grant(worker()), 'report_done', { ...REPORT, verdict: 'approved', file: ['a.ts'] });
-  expect(outcome).toEqual({ ok: false, error: [
-    'report_done was called with invalid arguments:',
-    '- verdict: unknown field',
-    '- file: unknown field (did you mean "files"?)',
-    'report_done takes these fields:',
-    '  outcome (required): "succeeded" | "failed"',
-    '  summary (required): string',
-    '  files: array of string',
-    '  changes: array of object',
-    '  doesNow: string',
-  ].join('\n') });
-});
-
 test('a session is given its role\'s instructions, and only its role\'s core tools are listed with the alwaysLoad _meta', () => {
-  const server = new ToolServer({ ask_user: answer, report_done: answer, knowledge_read: answer, slice: answer, artifact: answer });
+  const server = new ToolServer({ ask_user: answer, task_done: answer, knowledge_read: answer, slice: answer, artifact: answer });
   const metaOf = (token: string) => Object.fromEntries((server.list(token) ?? []).map((tool) => [tool.name, tool._meta]));
   const asLead = server.grant(lead());
   const builder = server.grant(worker());
@@ -113,6 +97,6 @@ test('a session is given its role\'s instructions, and only its role\'s core too
   expect(server.instructions('forged')).toBeNull();
   // artifact is core to a worker but secondary to Lead; ask_user the other way round
   expect(metaOf(asLead)).toEqual({ ask_user: ALWAYS_LOAD_META, knowledge_read: undefined, slice: ALWAYS_LOAD_META, artifact: undefined });
-  expect(metaOf(builder)).toEqual({ ask_user: undefined, report_done: ALWAYS_LOAD_META, knowledge_read: undefined, artifact: ALWAYS_LOAD_META });
+  expect(metaOf(builder)).toEqual({ ask_user: undefined, task_done: ALWAYS_LOAD_META, knowledge_read: undefined, artifact: ALWAYS_LOAD_META });
   expect(server.list(builder)?.find((tool) => tool.name === 'knowledge_read')).not.toHaveProperty('_meta');
 });

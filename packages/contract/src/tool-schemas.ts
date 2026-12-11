@@ -284,7 +284,7 @@ const ACTION_SETS = {
   },
   chat: {
     fields: {
-      chatIds: { ...texts('Chat ids, or the session ids of running workers ("read", "steer", "stop").'), minItems: 1 },
+      chatIds: { ...texts('Chat ids, or a step\'s session id ("read" only: steer or stop a step through its slice or workflow run).'), minItems: 1 },
       chatId: text('The chat ("rename").'), title: text('The chat\'s new title ("rename").'),
       text: text('What to send or steer with.'), question: str('Only this question of the chat\'s needs ("dismiss_need"); none dismisses all.'),
       includeArchived: bool('Also the archived chats ("list").'),
@@ -293,41 +293,13 @@ const ACTION_SETS = {
       list: { does: 'Every chat not marked done.', takes: ['includeArchived'] },
       read: { does: 'Each chat\'s latest messages.', needs: ['chatIds'] },
       send: { does: 'Post a new message to each chat, as the owner\'s message box does.', needs: ['chatIds', 'text'] },
-      steer: { does: 'Redirect each chat\'s or running worker\'s turn in flight.', needs: ['chatIds', 'text'] },
-      stop: { does: 'Stop each chat\'s or running worker\'s turn.', needs: ['chatIds'] },
+      steer: { does: 'Redirect each chat\'s turn in flight.', needs: ['chatIds', 'text'] },
+      stop: { does: 'Stop each chat\'s turn.', needs: ['chatIds'] },
       dismiss_need: { does: 'Dismiss what each chat needs from the owner.', needs: ['chatIds'], takes: ['question'] },
       rename: { does: 'Give a chat a new title.', needs: ['chatId', 'title'] },
       archive: { does: 'Archive each chat (never the Lead chat nor one replying): it leaves the chat list but keeps its history.', needs: ['chatIds'] },
       unarchive: { does: 'Bring each archived chat back onto the chat list.', needs: ['chatIds'] },
       delete: { does: 'Ask the owner to delete each chat permanently, with all it holds (never the Lead chat, a worker\'s, nor one replying).', needs: ['chatIds'] },
-    },
-  },
-  workers: {
-    fields: {
-      objective: text('What the run is to achieve.'), specPath: str('A file holding the run\'s fuller spec, from the project\'s top folder.'),
-      runId, title: text('The task\'s title.'), spec: text('Everything the agent needs to do the task.'),
-      role: choice(['build', 'check', 'review', 'other'], 'What kind of task it is.'), dependsOn: texts('Ids of tasks that must be completed first.'),
-      taskId: text('The task to give.'), agent: text('The agent\'s name or role (any case).'),
-      worktree: choice(['run', 'current', 'new'], 'Where it works: the run\'s worktree, the current folder, or a new worktree (default: run, or current for a look-only task).'),
-      sessionId: str('For a follow-up: the session of a worker that knows the work.'), dispatchId,
-      outcome: choice(['completed', 'failed'], 'How the run ended.'), summary: str('What the run did, in a few lines.'),
-    },
-    actions: {
-      create_run: { does: 'Start a run you will coordinate by giving tasks to other agents.', needs: ['objective'], takes: ['specPath'] },
-      create_task: { does: 'Add a self-contained task to your run.', needs: ['runId', 'title', 'spec'], takes: ['role', 'dependsOn'] },
-      start: { does: 'Give a ready task to an agent; its report arrives later as a message.', needs: ['taskId', 'agent'], takes: ['worktree', 'sessionId'] },
-      stop: { does: 'Stop a worker of yours.', needs: ['dispatchId'] },
-      finish_run: { does: 'Record your run as finished.', needs: ['runId', 'outcome'], takes: ['summary'] },
-    },
-  },
-  mail: {
-    fields: {
-      to: text('A worker\'s dispatch id, or "coordinator".'), subject: text('The message\'s subject.'), body: text('The message, or the answer.'),
-      messageId: text('The message answered.'),
-    },
-    actions: {
-      send: { does: 'Send a message to a worker of yours (by dispatch id) or to "coordinator".', needs: ['to', 'subject', 'body'] },
-      reply: { does: 'Answer a message you received.', needs: ['messageId', 'body'] },
     },
   },
   knowledge_read: {
@@ -554,7 +526,7 @@ export const TOOL_SCHEMAS = {
     wait: bool('Wait for the checks to end (default true); false answers at once with a jobId, for a long check.'),
     jobId: str('A job started with wait false: read whether it still runs, or its results.'),
   }),
-  // An agent's own: questions, artifacts, chats and mail
+  // An agent's own: questions, artifacts and chats
   ask_user: tool(
     'Ask owner',
     'Ask the owner 1 to 4 questions as one card in the chat; their answers arrive as your next message. Pass exactly one of '
@@ -575,18 +547,11 @@ export const TOOL_SCHEMAS = {
     query: str('Words to search for; none reads the latest.'), limit: int('At most this many, 1 to 200 (default 50).', 1),
     before: int('Only messages before this ordinal: the `more.before` of the page read last, or just past a match\'s ordinal. Not with query.'),
   }),
-  chat: actionTool('Chats', 'List the project\'s chats, read, send to or stop them, steer chats and running workers, dismiss what a chat needs, rename, archive or unarchive chats, or ask to delete them.', ACTION_SETS.chat),
-  inbox: tool('Inbox', 'Your messages: the unread ones (oldest first, then marked read), by default. When `more` is `{ repeat: true }`, call again for the next unread ones; with includeRead, `more.before` pages back.', {}, {
-    includeRead: bool('Also read messages already read (newest first).'), limit: int('At most this many, 1 to 200 (default 50).', 1),
-    before: int('Only messages with a lower id; for includeRead only: the `more.before` of the page read last.'),
-    markRead: bool('Mark the unread ones read (default true).'),
-  }),
-  mail: actionTool('Mail', 'Send a message to a worker of yours or your coordinator, or answer one you received.', ACTION_SETS.mail),
-  // Coordination: runs, tasks and workers
-  worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a worker\'s, or a pipeline slice or release step (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
+  chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, rename, archive or unarchive chats, or ask to delete them.', ACTION_SETS.chat),
+  // Step dispatches of slices, playbooks, A/B tests and releases
+  worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a slice, playbook, A/B test or release step, or a past worker\'s (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
     limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),
   }),
-  workers: actionTool('Workers', 'Coordinate a run of your own: create it and its tasks, start and stop workers on them, and finish it.', ACTION_SETS.workers),
   // Knowledge
   knowledge_read: actionTool('Read knowledge', 'Read a knowledge pack, or how every pack stands.', ACTION_SETS.knowledge_read),
   knowledge: actionTool('Knowledge', 'Propose a lasting learning to a knowledge pack, or add, write and remove packs.', ACTION_SETS.knowledge),
@@ -623,22 +588,13 @@ export const TOOL_SCHEMAS = {
     runId: str('With `sliceId`: the run whose steps to show (default the newest).'),
     limit: int('With `releaseId` or `sliceId`: most slices or steps to return (1-100, default 50).', 1, 100),
   }),
-  // A worker's own: its report, verdict, ticks and questions (the task and dispatch are known from its session: it never names them)
+  // A worker's own: its verdict and ticks (the step and dispatch are known from its session: it never names them)
   verdict: tool('Give verdict', 'Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS, 'Your verdict on the work.') }, {
     summary: str('Your review in a few lines.'), findings,
     checks: list(obj({ checkId: text('The acceptance check\'s id, as the plan gives it.'), met: bool('Whether the work meets it.') }, {
       reason: str('Why it is met or not.'),
     }), 'Your ruling on each of the slice\'s acceptance checks, with why.'),
   }),
-  report_done: tool('Report done', 'Report the end of your task, exactly once, even when you could not do it.', {
-    outcome: choice(['succeeded', 'failed'], 'Whether you did the task.'), summary: text('What you did, or what stopped you.'),
-  }, {
-    files: texts('The files you changed, from the project\'s top folder.'),
-    changes: list(obj({ file: text('The file, from the project\'s top folder.'), why: text('Why it changed.') }), 'Each file you changed, with its reason.'),
-    doesNow: str('What the project does now, in one plain sentence for the owner.'),
-    verdict: choice(['approved', 'approved_with_fixes', 'changes_needed'], 'A review task\'s verdict.'), findings,
-  }),
-  ask: tool('Ask coordinator', 'Ask your coordinator a question; the answer arrives as a new message.', { question: text('What you need to know.') }),
   task_done: tool('Tick task', 'Tick one of your slice plan\'s tasks as done.', { task: int('The task\'s number in the plan, from 1.', 1) }),
 } satisfies Readonly<Record<string, ToolSchema>>;
 

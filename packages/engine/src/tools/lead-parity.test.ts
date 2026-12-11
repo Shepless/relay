@@ -149,6 +149,7 @@ const WORKER = '00000000-0000-4000-8000-00000000000e';
 const CHAT = '00000000-0000-4000-8000-00000000000c';
 const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
 const PLAYBOOK_RUN = '00000000-0000-4000-8000-0000000000e1';
+const WORKER_RUN = '00000000-0000-4000-8000-0000000000e2';
 const TRIGGER = '00000000-0000-4000-8000-0000000000f1';
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], custom: false };
 const HELPER = { ...CODER, name: 'Helper', role: 'helper', custom: true };
@@ -236,13 +237,8 @@ function leadParity() {
     conn, blobs, knowledge, recordsDir, post: approve, snapshots: () => snapshots,
     now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => (reached.push({ name, input }), Promise.resolve((PROCEDURE_OUTPUT[name] ?? { ok: true }) as never)) },
-    worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve(), removeForRun: (runId) => (removed.push(runId), Promise.resolve()) },
-    spawn: () => {
-      throw new Error('no runners here');
-    },
-    tools: { get server(): ToolServer { return server; }, url: '', mcpCommand: [] }, onMail: () => undefined,
+    worktrees: { remove: () => Promise.resolve() },
   });
-  const removed: string[] = [];
   // as main.ts serves them: every Lead tool, and the verdict
   const server = new ToolServer({ ...assembled.handlers, verdict: verdictTool(conn, () => 42) });
   const token = server.grant({ role: 'lead', sessionId: LEAD, dispatchId: null });
@@ -251,7 +247,7 @@ function leadParity() {
     if (!outcome.ok) throw new Error(`${tool} ${JSON.stringify(args)}: ${outcome.error}`);
     return outcome.value;
   };
-  return { conn, blobs, repo, knowledgeDir: knowledge.dir, recordsDir, server, removed, call, executeApproval: () => assembled.executeApproval(LEAD) };
+  return { conn, blobs, repo, knowledgeDir: knowledge.dir, recordsDir, server, call, executeApproval: () => assembled.executeApproval(LEAD) };
 }
 
 type Parity = ReturnType<typeof leadParity>;
@@ -460,11 +456,11 @@ const PLAN: readonly Plan[] = [
 const isCard = (tool: string, args: Readonly<Record<string, unknown>>): boolean =>
   TOOL_REGISTRY[tool]?.approval === 'owner' || TOOL_REGISTRY[tool]?.actions?.[String(args.action)]?.approval === 'owner';
 
-/** A run of Lead's with a worker of Lead's still running in it, and a stash in the repository. */
-async function made(parity: Parity): Promise<void> {
-  const { runId } = (await parity.call('workers', { action: 'create_run', objective: 'Parity' })) as { runId: string };
-  parity.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, effort, state, created_at, updated_at, last_heartbeat_at)
-      VALUES ('${DISPATCH}', '${runId}', 'task', 'agent', 'coder', 1, 'claude', 'opus', NULL, 'running', 1, 1, 1);
+/** A step dispatch still running in a run of its own, its worker's session open, and a stash in the repository. */
+function made(parity: Parity): void {
+  parity.conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${WORKER_RUN}', 'Parity', '{}', 'running', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, effort, state, created_at, updated_at, last_heartbeat_at)
+      VALUES ('${DISPATCH}', '${WORKER_RUN}', 'task', 'agent', 'coder', 1, 'claude', 'opus', NULL, 'running', 1, 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, parent_session_id, state, created_at, updated_at)
       VALUES ('${WORKER}', 'Coder', 'claude', 'opus', '${DISPATCH}', '${LEAD}', 'open', 1, 1);`);
   // a stash for git_status to list and git_tidy to drop
@@ -543,7 +539,7 @@ test('every mapped Lead tool, run as Lead runs it, reaches each RPC it maps on a
   expect([...new Set(PLAN.map((step) => step.tool))].sort()).toEqual([...mapped].sort());
   const parity = leadParity();
   const from = reached.length;
-  await made(parity);
+  made(parity);
   const seen = await runPlan(parity);
 
   const listed = new Set([...pairs(DIRECT_BY_DESIGN), ...pairs(KNOWN_PARITY_GAPS)]);
@@ -589,23 +585,17 @@ const row = (parity: Parity, sql: string, ...params: string[]): unknown => parit
 
 test('every worker tool is live in the assembled ToolServer, the verdict only on a review step', async () => {
   const parity = leadParity();
-  await made(parity);
+  made(parity);
   sliceRun(parity);
   const listing = (dispatchId: string) =>
     parity.server.list(parity.server.grant({ role: 'worker', sessionId: WORKER, dispatchId: dispatchId as never })) ?? [];
   const listed = (dispatchId: string): string[] => listing(dispatchId).map((tool) => tool.name).sort();
   expect([listed(REVIEW), listed(BUILD)]).toEqual([WORKER_TOOLS, WORKER_TOOLS.filter((name) => name !== 'verdict')]);
-  // report_done shows each worker only its own fields: never ids, a builder's files, a review's verdict
-  const reports = (dispatchId: string): string[] =>
-    Object.keys(listing(dispatchId).find(({ name }) => name === 'report_done')?.inputSchema.properties ?? {}).sort();
-  expect({ builds: reports(BUILD), reviews: reports(REVIEW) }).toEqual({
-    builds: ['changes', 'doesNow', 'files', 'outcome', 'summary'], reviews: ['findings', 'outcome', 'summary', 'verdict'],
-  });
 });
 
 test('a verdict keeps its summary and findings and rules any check of the slice, a test-proved one included, with its reason, step and time, all or nothing', async () => {
   const parity = leadParity();
-  await made(parity);
+  made(parity);
   const review = sliceRun(parity)(REVIEW);
   const checks = 'SELECT check_key AS key, met, ruled_reason AS reason, ruled_by AS by, ruled_at AS at FROM acceptance_checks WHERE slice_id = ? ORDER BY position';
   const all = (): unknown => parity.conn.prepare(checks).all(S1);
@@ -625,62 +615,14 @@ test('a verdict keeps its summary and findings and rules any check of the slice,
   ]);
 });
 
-test('a worker reports, asks and ticks its tasks, and a finished run\'s copies are removed', async () => {
+test('a slice\'s builder ticks its plan\'s tasks; a task the plan lacks is refused, and the retired coordinator tools are unknown', async () => {
   const parity = leadParity();
-  await made(parity);
+  made(parity);
   const build = sliceRun(parity)(BUILD);
-  const runId = (row(parity, 'SELECT run_id AS runId FROM step_dispatches WHERE id = ?', DISPATCH) as { runId: string }).runId;
-  const { taskId } = (await parity.call('workers', { action: 'create_task', runId, title: 'Code it', spec: 'Do.' })) as { taskId: string };
-  parity.conn.prepare("UPDATE step_dispatches SET step_name = ? WHERE id = ?").run(taskId, DISPATCH);
-  parity.conn.prepare("UPDATE runs SET pipeline_json = json_set(pipeline_json, '$.tasks[0].state', 'running', '$.tasks[0].dispatchId', ?) WHERE id = ?").run(DISPATCH, runId);
-  const worker = parity.server.grant({ role: 'worker', sessionId: WORKER, dispatchId: DISPATCH as never });
-  const call = (tool: string, args: Readonly<Record<string, unknown>>) => parity.server.call(worker, tool, args);
-  const mail = 'SELECT group_concat(kind || \': \' || body, \' | \') AS mail FROM agent_mail WHERE recipient_session_id = ?';
-
-  expect(await call('ask', { question: 'Which file?' })).toMatchObject({ ok: true });
-  expect(await build('task_done', { task: 2 })).toMatchObject({ ok: true });
+  expect(await build('task_done', { task: 2 })).toEqual({ ok: true, value: { ticked: 2 } });
   expect(await build('task_done', { task: 3 })).toMatchObject({ ok: false });
-  // ids are the session's own, never named; a review's fields are not this builder's
-  expect(await call('report_done', { taskId, outcome: 'succeeded', summary: 'Coded.' })).toMatchObject({ ok: false, error: expect.stringContaining('\n- taskId: unknown field\n') });
-  expect(await call('report_done', { outcome: 'succeeded', summary: 'Coded.', verdict: 'approved' })).toMatchObject({ ok: false, error: expect.stringContaining('\n- verdict: unknown field\n') });
-  expect(await call('report_done', { outcome: 'succeeded', summary: 'Coded.', doesNow: 'It codes.' })).toMatchObject({ ok: true });
-  // a second report is refused; the run then finishes with its copies removed
-  expect(await call('report_done', { outcome: 'failed', summary: 'Again' })).toMatchObject({ ok: false });
-  await parity.call('workers', { action: 'finish_run', runId, outcome: 'completed' });
-
-  expect({
-    checklist: parity.conn.prepare('SELECT position, done FROM slice_checklist WHERE slice_id = ? ORDER BY position').all(S1),
-    dispatch: row(parity, 'SELECT outcome, summary, ended_at IS NOT NULL AS ended FROM step_dispatches WHERE id = ?', DISPATCH),
-    task: row(parity, "SELECT json_extract(pipeline_json, '$.tasks[0].state') AS state FROM runs WHERE id = ?", runId),
-    mail: row(parity, mail, LEAD),
-    removed: parity.removed,
-  }).toEqual({
-    checklist: [{ position: 1, done: 0 }, { position: 2, done: 1 }],
-    dispatch: { outcome: 'succeeded', summary: 'Coded.', ended: 1 },
-    task: { state: 'completed' },
-    mail: { mail: `question: Which file? | report: Task ${taskId} completed. Dispatch ${DISPATCH}.\n\nCoded.\n\nDoes now: It codes.` },
-    removed: [runId],
-  });
-});
-
-test('large agent mail bodies (> 3 KB) are stored in BlobStore with body_hash and resolved in full by inbox', async () => {
-  const parity = leadParity();
-  await made(parity);
-  const worker = parity.server.grant({ role: 'worker', sessionId: WORKER, dispatchId: DISPATCH as never });
-  const largeBody = `Start\n${'a'.repeat(3500)}\nEnd`;
-  const smallBody = 'Short status update';
-
-  expect(await parity.server.call(worker, 'mail', { action: 'send', to: 'coordinator', subject: 'Large report', body: largeBody })).toMatchObject({ ok: true });
-  expect(await parity.server.call(worker, 'mail', { action: 'send', to: 'coordinator', subject: 'Small note', body: smallBody })).toMatchObject({ ok: true });
-
-  const rows = parity.conn.prepare('SELECT body, body_hash AS bodyHash FROM agent_mail WHERE recipient_session_id = ? ORDER BY id').all(LEAD) as { body: string; bodyHash: string | null }[];
-  expect(rows).toHaveLength(2);
-  expect(rows[0]!.bodyHash).toMatch(/^[0-9a-f]{64}$/);
-  expect(Buffer.byteLength(rows[0]!.body)).toBeLessThan(1024);
-  expect(parity.blobs.read(rows[0]!.bodyHash!)).toBe(`Large report\n\n${largeBody}`);
-  expect(rows[1]).toEqual({ body: `Small note\n\n${smallBody}`, bodyHash: null });
-
-  const { messages } = (await parity.call('inbox', {})) as { messages: { body: string; bodyHash?: unknown }[] };
-  expect(messages.map((m) => m.body)).toEqual([`Large report\n\n${largeBody}`, `Small note\n\n${smallBody}`]);
-  expect(messages.every((m) => !('bodyHash' in m))).toBe(true);
+  for (const retired of ['report_done', 'ask', 'mail', 'inbox']) expect(await build(retired, {}), retired).toMatchObject({ ok: false, unknownTool: true });
+  expect(await parity.server.call(parity.server.grant({ role: 'lead', sessionId: LEAD, dispatchId: null }), 'workers', { action: 'create_run', objective: 'x' }))
+    .toMatchObject({ ok: false, unknownTool: true });
+  expect(parity.conn.prepare('SELECT position, done FROM slice_checklist WHERE slice_id = ? ORDER BY position').all(S1)).toEqual([{ position: 1, done: 0 }, { position: 2, done: 1 }]);
 });

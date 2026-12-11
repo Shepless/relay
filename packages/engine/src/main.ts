@@ -110,8 +110,6 @@ const abTests = new AbTestRunner({
 const pipeline = new PipelineCoordinator({
   conn, blobs, worktrees, snapshots: () => session.snapshots,
   onMail: (sessionId) => scheduler.notify(sessionId),
-  // The watchdog kills a coordinated worker it reaped, as it does a pipeline step (called only once sweeping starts, after `lead` is made).
-  abortDispatch: (dispatchId, reason) => lead.abortDispatch(dispatchId, reason),
   playbooks,
   abTests,
   onReleased: (release) => triggers.onEvent('release_shipped', { releaseId: release.id, milestoneId: release.milestoneId, version: release.version }),
@@ -128,9 +126,7 @@ const lead = assembleLeadTools({
   // A tool posts into a chat's turn, else a playbook step's (which keeps the report or design it names as the step's output).
   post: (sessionId, update): boolean => runner.post(sessionId, update) || playbooks.post(sessionId, update),
   snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), procedures: { answer: (name, input) => session.answer(name, input) },
-  worktrees, spawn: spawnRunner, tools: mcp, assemble, leases,
-  // Mail is kept in project.db, read with `inbox`, and wakes its recipient.
-  onMail: (sessionId) => scheduler.notify(sessionId),
+  worktrees, leases,
   // A removed knowledge pack's folder is not in project.db, so the cards bound to it are told directly.
   onTargetChanged: (binding) => session.reconcileCards(binding),
 });

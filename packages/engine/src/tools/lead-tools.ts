@@ -7,11 +7,9 @@ import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { AcpSessionOptions, RelayMcp } from '../acp/session';
 import type { RoadmapChange } from '../acp/stream';
 import type { Worktrees } from '../git/worktrees';
 import { KnowledgeProposals } from '../knowledge/proposals';
-import type { PromptAssembler } from '../knowledge/deliver';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
 import { runVisualQa } from '../visual-qa/runner';
 import type { BrowserDriver, TintAttr, ViewportName } from '../visual-qa/types';
@@ -23,7 +21,6 @@ import type { LeaseClient, Snapshots } from '../views/session';
 import { agentNamed } from './agents';
 import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
-import { coordTools } from './coord-tools';
 import { hostTools } from './host-tools';
 import { opsTools } from './ops-tools';
 import { assertSavedRecord, keepRecord } from './records';
@@ -31,7 +28,9 @@ import { limitOf, transcriptPage } from './paging';
 import { idOf, optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall } from './pipeline-tools';
 import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
+import { taskDoneTool } from './task-done';
 import { TestsJobs } from './tests-jobs';
+import { workerReadTool } from './worker-read';
 
 /** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
 const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide',
@@ -415,25 +414,17 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly projectId: string;
   /** Answers a procedure as the server's call would be (`EngineSession.answer`): the pipeline's and the chats'. */
   readonly procedures: { answer<N extends RpcName>(name: N, input: RpcInput<N>): Promise<RpcOutput<N>> };
-  readonly worktrees: Pick<Worktrees, 'createBuild' | 'remove' | 'removeForRun'>;
-  readonly spawn: AcpSessionOptions['spawn'];
-  readonly tools: RelayMcp;
-  /** Told once mail for a session is kept. */
-  readonly onMail: (sessionId: string) => void;
-  /** Makes each worker's prompt from the rules and packs (`promptAssembler`). */
-  readonly assemble?: PromptAssembler;
-  /** Global concurrency leases each coordinated worker runs under. */
+  readonly worktrees: Pick<Worktrees, 'remove'>;
+  /** Global concurrency leases `tests_run` runs the project check under. */
   readonly leases?: LeaseClient;
   /** Told of a target an approval changed where the database cannot announce it (`EngineSession.reconcileCards`). */
   readonly onTargetChanged?: (binding: CardBinding) => void;
 }
 
-/** Every Lead tool, the drain that ends the workers they started, and the run of approved cards. */
+/** Every Lead tool, the drain that ends the project checks they started, and the run of approved cards. */
 interface LeadAssembly {
   readonly handlers: Record<string, ToolHandler>;
   drain(): Promise<void>;
-  /** Kills the coordinated worker of a dispatch the watchdog reaped, and tells its coordinator. */
-  abortDispatch(dispatchId: string, reason: string): void;
   executeApproval(sessionId: string, only?: ReadonlySet<number>): Promise<ApprovalsRun>;
 }
 
@@ -445,19 +436,17 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const repoDir = knowledge.repoDir;
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
   const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, snapshots, onTargetChanged: places.onTargetChanged, now };
-  const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, snapshots, onMail: places.onMail, ...(places.assemble ? { assemble: places.assemble } : {}), ...(places.leases ? { leases: places.leases } : {}), now });
   const testsJobs = new TestsJobs();
   return {
     handlers: composeTools(
       leadTools(places),
-      pipelineTools({ conn, repoDir, blobs, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
+      pipelineTools({ conn, repoDir, blobs, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
       opsTools({ conn, knowledge, worktrees, host, snapshots, now }),
-      coord.handlers,
+      { worker_read: workerReadTool({ conn, blobs }), task_done: taskDoneTool(conn, now) },
       hostTools({ conn, bridge, projectId, repoDir, snapshots, pipeline: procedures, triggers: procedures, now }),
       approvalTools(approvals),
     ),
-    drain: async () => { await Promise.all([coord.drain(), testsJobs.drain()]); },
-    abortDispatch: (dispatchId, reason) => coord.abortDispatch(dispatchId, reason),
+    drain: () => testsJobs.drain(),
     executeApproval: (sessionId, only) => executeApproval(approvals, sessionId, only),
   };
 }

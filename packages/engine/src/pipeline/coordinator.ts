@@ -30,8 +30,6 @@ export interface CoordinatorOptions {
   /** Where a large Lead mail body is kept (main.ts always gives it). */
   readonly blobs?: Pick<BlobStore, 'put'>;
   readonly onMail?: (sessionId: string) => void;
-  /** Kills a coordinated worker the watchdog reaped and tells its coordinator (`CoordTools.abortDispatch`); pipeline steps are aborted here. */
-  readonly abortDispatch?: (dispatchId: string, reason: string) => void;
   /** Playbook runs (thinking workflows run once outside any slice): started, stopped, resumed, reaped and drained with the pipeline. */
   readonly playbooks?: Pick<PlaybookRunner, 'run' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
   /** Replay A/B tests (a challenger replayed on completed slices outside any slice's run): started, stopped, resumed, reaped and drained with the pipeline. */
@@ -292,7 +290,6 @@ export class PipelineCoordinator {
         this.runner.abort(id, reason);
         this.releases.abort(id, reason);
         for (const side of this.sideRuns) side.abort(id, reason);
-        this.options.abortDispatch?.(id, reason);
       }
     } catch (error) { fail('watchdog sweep')(error); }
   }

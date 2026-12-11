@@ -109,8 +109,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
   const assembled = assembleLeadTools({
     conn, blobs, knowledge, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}),
     snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
-    worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve(), removeForRun: () => Promise.resolve() }, spawn: spawnRunner, tools: mcp,
-    onMail: () => undefined,
+    worktrees: { remove: () => Promise.resolve() },
   });
   const tools = new ToolServer(assembled.handlers);
   const exporter = new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; });
@@ -197,6 +196,7 @@ const NO_ARGUMENTS: string[] = [];
 const RETIRED_TOOLS = [
   'consult', 'gate_create', 'gate_resolve', 'check_start', 'status',
   'topic_merge', 'topic_split', 'topic_write', 'propose_knowledge', 'efficiency_suggestions', 'investigation_save',
+  'workers', 'mail', 'inbox', 'ask', 'report_done',
 ];
 
 /** Every tool the registry gives a Lead: the set a Lead session's relay-mcp must list, no more and no fewer. */
@@ -250,12 +250,12 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   // Default-deny still holds for everyone else: a worker gets no chat-only tools.
   const tools = engine.tools();
   const worker = tools.list(tools.grant({ role: 'worker', sessionId: 'w', dispatchId: null }))?.map((tool) => tool.name);
-  const chatOnly = ['slice', 'slice_run', 'milestone', 'workers', 'chat', 'command_run', 'agent', 'project'];
+  const chatOnly = ['slice', 'slice_run', 'milestone', 'worker_read', 'chat', 'command_run', 'agent', 'project'];
   expect(worker?.filter((name) => chatOnly.includes(name))).toEqual([]);
   const chat = tools.list(tools.grant({ role: 'chat', sessionId: 'c', dispatchId: null }))?.map((tool) => tool.name);
   expect(chat?.filter((name) => TOOL_REGISTRY[name]?.audiences.includes('chat') !== true)).toEqual([]);
-  expect(chat).toEqual(expect.not.arrayContaining(['workers', 'command_run', 'agent']));
-  // The tools M6/16e and M6/16f retired are in no session's list (TOOL_SCHEMAS is keyed by the registry's names).
+  expect(chat).toEqual(expect.not.arrayContaining(['worker_read', 'command_run', 'agent']));
+  // The tools M6/16e, M6/16f and M68 retired are in no session's list (TOOL_SCHEMAS is keyed by the registry's names).
   for (const list of [names, chat, worker]) expect(list?.filter((name) => RETIRED_TOOLS.includes(name))).toEqual([]);
 });
 

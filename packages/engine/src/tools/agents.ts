@@ -16,11 +16,3 @@ export const agentNamed = (agents: Snapshots['agents'], name: string): Agent | u
 
 /** The agent playing `role`, if any. */
 export const agentWithRole = (agents: Snapshots['agents'], role: string): Agent | undefined => agents?.find((agent) => same(agent.role, role));
-
-/** The agent named `nameOrRole`, else the one playing it; throws, listing the agents, when there is none. */
-export function agentFor(agents: Snapshots['agents'], nameOrRole: string): Agent {
-  const known = sentAgents(agents);
-  const agent = agentNamed(known, nameOrRole) ?? agentWithRole(known, nameOrRole);
-  if (!agent) throw new Error(`No agent ${nameOrRole.trim()}. Agents: ${known.map((each) => each.name).join(', ') || 'none'}`);
-  return agent;
-}

@@ -6,7 +6,7 @@ import { REVIEW_VERDICTS, type ReviewVerdict } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { ToolCaller, ToolHandler } from './server';
 
-export interface Finding { readonly text: string; readonly file?: string; readonly line?: number; readonly severity?: string }
+interface Finding { readonly text: string; readonly file?: string; readonly line?: number; readonly severity?: string }
 interface Ruling { readonly checkId: string; readonly met: boolean; readonly reason?: string }
 
 /** Whether a dispatch is a review step's, through its primary key. */
@@ -26,7 +26,7 @@ function isVerdict(value: unknown): value is ReviewVerdict {
 }
 
 /** A finding as the repair step reads it (`findings_json` holds plain lines): its severity and place, then what is wrong. */
-export const findingLine = ({ text, file, line: at, severity }: Finding): string =>
+const findingLine = ({ text, file, line: at, severity }: Finding): string =>
   [severity ? `[${severity}]` : '', file ? `${file}${at === undefined ? '' : `:${at}`}` : '', text].filter(Boolean).join(' ');
 /** A check ruled not met is a finding too, so the repair sees why. */
 const unmet = ({ checkId, met, reason }: Ruling): string[] => (met ? [] : [`Acceptance check ${checkId} is not met${reason ? `: ${reason}` : ''}`]);

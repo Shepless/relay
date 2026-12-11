@@ -44,7 +44,7 @@ interface Note {
 const staleReport = (note: Note): boolean => note.kind === 'report' && note.senderSessionId !== null && note.runEndedAt !== null;
 
 /** A mail's whole body: kept inline, or (a large one) in the blob `body_hash` names, its row holding only a lead-in. */
-export const mailBody = ({ body, bodyHash }: { body: string; bodyHash: string | null }, blobs: Pick<BlobStore, 'read'>): string =>
+const mailBody = ({ body, bodyHash }: { body: string; bodyHash: string | null }, blobs: Pick<BlobStore, 'read'>): string =>
   bodyHash === null ? body : blobs.read(bodyHash);
 
 /** The one prompt a wake delivers: every note, oldest first, with who sent it. */

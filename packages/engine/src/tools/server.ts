@@ -43,9 +43,6 @@ export interface ToolListing {
 }
 
 const TOKEN_BYTES = 32;
-/** report_done's optional fields by who reports: a review its verdict; any other worker its files and what the project does now. */
-const BUILDER_REPORT = ['files', 'changes', 'doesNow'];
-const REVIEW_REPORT = ['verdict', 'findings'];
 
 export class ToolServer {
   /** Callers by the SHA-256 of their token, so a lookup neither keeps raw tokens nor leaks them through timing. */
@@ -82,7 +79,7 @@ export class ToolServer {
       const allowed = authorizeTool(name, caller);
       if (!allowed.ok || !shown(this.handlers[name], caller)) return [];
       const { title, description, annotations } = allowed.tool;
-      const inputSchema = publishedSchema(this.schemaFor(name, caller));
+      const inputSchema = publishedSchema(roleSchema(name, caller));
       const listing: ToolListing = { name, description, inputSchema, annotations: { title, ...annotations } };
       return [alwaysLoads(name, caller) ? { ...listing, _meta: ALWAYS_LOAD_META } : listing];
     });
@@ -105,31 +102,13 @@ export class ToolServer {
     if (!shown(handler, caller)) return { ok: false, error: `${name} is not available to this session`, unknownTool: true };
     const given = args ?? {};
     // a call is held to the schema its session is listed, never to fields only another role is shown
-    const invalid = validateToolArgs(name, given, this.schemaFor(name, caller));
+    const invalid = validateToolArgs(name, given, roleSchema(name, caller));
     if (invalid !== null) return { ok: false, error: invalid };
     try {
       return { ok: true, value: await handler(given as Record<string, unknown>, caller) };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-  }
-
-  /**
-   * Tool `name`'s schema as `caller` is shown it: only the actions its role may call, and report_done with its required
-   * fields and only the optional ones the caller's work has.
-   */
-  private schemaFor(name: string, caller: ToolCaller): JsonSchema {
-    const schema = roleSchema(name, caller);
-    if (name !== 'report_done') return schema;
-    const isReview = this.reviews(caller);
-    const fields = new Set([...(schema.required ?? []), ...(isReview ? REVIEW_REPORT : BUILDER_REPORT)]);
-    return { ...schema, properties: Object.fromEntries(Object.entries(schema.properties ?? {}).filter(([field]) => fields.has(field))) };
-  }
-
-  /** Whether `caller` runs a review: the session the verdict tool is shown to. */
-  private reviews(caller: ToolCaller): boolean {
-    const verdict = Object.hasOwn(this.handlers, 'verdict') ? this.handlers.verdict : undefined;
-    return verdict !== undefined && authorizeTool('verdict', caller).ok && shown(verdict, caller);
   }
 
   private caller(token: string): ToolCaller | undefined {
