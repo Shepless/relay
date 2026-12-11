@@ -1,5 +1,5 @@
 import type { CostSource } from '@relay-v3/contract';
-import { Badge } from '../../ui/badge';
+import { Badge } from '../relay/Badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../ui/tooltip';
 import { costSourceLabel, dollars } from './format';
 
@@ -22,7 +22,7 @@ export const costText = (usd: number | null, source: CostSource): string => (usd
 export function CostSourceBadge({ source, focusable = true }: { readonly source: CostSource; readonly focusable?: boolean }) {
   if (source === 'unknown') return null;
   const badge = (
-    <Badge variant={source === 'reported' ? 'secondary' : 'outline'} size="xs" tabIndex={focusable && EXPLAIN[source] !== undefined ? 0 : undefined}>
+    <Badge variant={source === 'reported' ? 'neutral' : 'outline'} tabIndex={focusable && EXPLAIN[source] !== undefined ? 0 : undefined}>
       {costSourceLabel(source)}
     </Badge>
   );

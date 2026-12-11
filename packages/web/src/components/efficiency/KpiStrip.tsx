@@ -50,10 +50,10 @@ export function KpiStrip({ report }: { readonly report: Pick<Report, 'releases' 
   const median = medianOf(releases.map((r) => r.medianDeliveryMs));
   return (
     <StatGrid framed>
-      <Stat size="lg" label={LABELS[0]} value={costText(spend.totalCostUsd, spend.costSource)} sub={<>
+      <Stat size="lg" label={LABELS[0]} value={costText(spend.totalCostUsd, spend.costSource)} sub={<span className="inline-flex flex-wrap items-center gap-1.5">
         <CostSourceBadge source={spend.costSource} />
         {spend.uncostedTurns > 0 && <span>{`${spend.uncostedTurns} turns without cost data`}</span>}
-      </>} />
+      </span>} />
       <Stat size="lg" label={LABELS[1]} value={span(avg)} sub={`Median ${span(median)}`} />
       <Stat size="lg" label={LABELS[2]} value={percent(weightedMean(releases, (r) => r.firstPassRate, (r) => r.sliceCount))} sub="Slices that passed first time" />
       <Stat size="lg" label={LABELS[3]} value={percent(cacheHitRate(report.cacheByModel))} sub="Prompt tokens served from cache" />

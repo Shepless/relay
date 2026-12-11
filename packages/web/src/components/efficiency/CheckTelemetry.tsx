@@ -14,8 +14,8 @@ const fixed = (value: number | null): string => (value === null ? DASH : value.t
 function CheckRow({ stat }: { readonly stat: CheckStat }) {
   return (
     <tr className="border-t border-border">
-      <Cell>{stat.command}</Cell>
-      <Cell><Badge variant="outline" className="font-sans">{checkRunPhaseLabel(stat.phase)}</Badge></Cell>
+      <Cell><span className="font-mono">{stat.command}</span></Cell>
+      <Cell><Badge variant="outline">{checkRunPhaseLabel(stat.phase)}</Badge></Cell>
       <Cell>{stat.runs}</Cell>
       <Cell>{stat.passed}</Cell>
       <Cell>{stat.failed}</Cell>
@@ -43,7 +43,7 @@ export function CheckTelemetry({ stats }: { readonly stats: readonly CheckStat[]
                 {CHECK_HEAD.map((cell) => <th key={cell} scope="col" className="px-3 py-2 font-medium whitespace-nowrap first:pl-4">{cell}</th>)}
               </tr>
             </thead>
-            <tbody className="font-mono tabular-nums">{stats.map((stat) => <CheckRow key={`${stat.command}/${stat.phase}`} stat={stat} />)}</tbody>
+            <tbody className="tabular-nums">{stats.map((stat) => <CheckRow key={`${stat.command}/${stat.phase}`} stat={stat} />)}</tbody>
           </table>
         </div>
       )}

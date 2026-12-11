@@ -56,7 +56,7 @@ function useChart(spec: ChartSpec, height: number, onSelect: ((index: number) =>
   const [expanded, setExpanded] = useState(false);
   const body = (tall: number) => (view === 'chart' ? <ChartView spec={spec} height={tall} onSelect={onSelect} /> : <ChartTable spec={spec} />);
   const unit = spec.unit !== undefined && spec.unit !== '' && <span className="shrink-0">({spec.unit})</span>;
-  const title = <span className="flex min-w-0 flex-1 items-center gap-1.5 pr-2"><span className="truncate font-medium text-foreground">{spec.title}</span>{unit}</span>;
+  const title = <span className="flex min-w-0 items-center gap-1.5 pr-2"><span className="truncate font-medium text-foreground">{spec.title}</span>{unit}</span>;
   const controls = (
     <span className="flex shrink-0 items-center gap-1">
       <SegmentedControl size="sm" aria-label="Chart view" items={VIEWS} value={view} onValueChange={(next) => setView(next === 'table' ? 'table' : 'chart')} />
