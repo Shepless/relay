@@ -1,7 +1,7 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, test } from 'vitest';
-import { Updater } from './apply';
+import { Updater, type UpdaterDeps } from './apply';
 import { fakeClock, relayHome, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from './fixture';
 import { listenApi } from './http';
 import { Previews } from './previews';
@@ -11,8 +11,8 @@ let server: Server | undefined;
 afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
 
 /** The sidecar on a free port, running Docker commands through `docker`; answers its base URL. */
-async function sidecar(docker: ReturnType<typeof scriptedDocker>): Promise<string> {
-  const updater = new Updater({ config: testConfig(relayHome()), run: docker.run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null, latestVersion: async () => null });
+async function sidecar(docker: ReturnType<typeof scriptedDocker>, registryDeps: Pick<UpdaterDeps, 'latestDigest' | 'latestVersion'> = { latestDigest: async () => null, latestVersion: async () => null }): Promise<string> {
+  const updater = new Updater({ config: testConfig(relayHome()), run: docker.run, clock: fakeClock(), healthy: async () => true, ...registryDeps });
   const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', host: '127.0.0.1' });
   server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a', releases: new ReleaseJobs({ run: docker.run, spawn: scriptedSpawn().spawn, projectPath: () => '/work/p-a' }) }, '127.0.0.1', 0);
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -36,4 +36,21 @@ test('POST /docker-prune runs `docker system prune -f` only behind the token, an
   const failed = await prune(TOKEN);
   expect(failed.status).toBe(500);
   expect(await failed.json()).toMatchObject({ ok: false, message: expect.stringContaining('daemon unreachable') });
+});
+
+test('POST /status forwards the body scheme to the digest and version lookups, and /status and /apply refuse an unknown scheme', async () => {
+  const seen: unknown[] = [];
+  const base = await sidecar(scriptedDocker(() => ''), {
+    latestDigest: async (_registry, _auth, scheme) => (seen.push(scheme), 'sha256:new'),
+    latestVersion: async (_registry, _digest, _auth, scheme) => (seen.push(scheme), '3.13.0'),
+  });
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: { 'x-updater-token': TOKEN }, body: JSON.stringify(body) });
+
+  expect((await post('/status', { registry: 'reg.local:5000', scheme: 'https' })).status).toBe(200);
+  expect(seen).toEqual(['https', 'https']);
+  for (const path of ['/status', '/apply']) {
+    const refused = await post(path, { scheme: 'ftp' });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ ok: false, message: expect.stringContaining('scheme must be') });
+  }
 });

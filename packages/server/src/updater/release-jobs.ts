@@ -6,7 +6,7 @@
 // Only `node:*` modules may be imported here.
 import { createHash } from 'node:crypto';
 import { TAIL_BYTES, trimTailBytes, type RunCommand, type SpawnCommand, type SpawnedCommand } from './commands';
-import { redactSecret, withDockerConfig, type RegistryAuth } from './registry';
+import { matchesRepoDigest, redactSecret, withDockerConfig, type RegistryAuth } from './registry';
 import { checkoutOf, contextInsideCheckout, insideCheckout, isValidProjectId, Refusal, type ProjectPath } from './workspace';
 
 type Phase = 'build' | 'push';
@@ -327,17 +327,17 @@ export class ReleaseJobs {
     if (!this.matches(await this.labelsOf(image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
     await this.step(job, ['push', image], PUSH_MS, env);
     await this.step(job, ['push', `${base}:latest`], PUSH_MS, env);
-    const digest = await this.digestOf(image, base);
+    const digest = await this.digestOf(image, request);
     await this.cleanUp(base, request.version);
     return { digest };
   }
 
-  private async digestOf(image: string, base: string): Promise<string | null> {
+  private async digestOf(image: string, { registry, image: name }: ReleaseRequest): Promise<string | null> {
     const { code, output } = await this.deps.run('docker', ['image', 'inspect', '--format', '{{json .RepoDigests}}', image], QUERY_MS);
     if (code !== 0) return null;
     try {
       const digests = JSON.parse(output.trim()) as unknown;
-      return Array.isArray(digests) ? ((digests as unknown[]).find((d): d is string => typeof d === 'string' && d.startsWith(`${base}@`)) ?? null) : null;
+      return Array.isArray(digests) ? ((digests as unknown[]).find((d): d is string => typeof d === 'string' && matchesRepoDigest(d, registry, name)) ?? null) : null;
     } catch {
       return null;
     }

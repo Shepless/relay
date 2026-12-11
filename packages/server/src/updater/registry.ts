@@ -31,7 +31,8 @@ export interface RegistryAuth {
   readonly password: string;
 }
 
-type RegistryScheme = 'auto' | 'http' | 'https';
+const SCHEMES = ['auto', 'http', 'https'] as const;
+export type RegistryScheme = (typeof SCHEMES)[number];
 
 interface RegistryEndpoint {
   /** Where the `/v2/` API answers, e.g. `https://registry-1.docker.io`. */
@@ -85,6 +86,22 @@ export function parseRegistryBody(body: Readonly<Record<string, unknown>>): stri
   const host = typeof registry === 'string' ? registry.trim().toLowerCase() : '';
   if (!HOST.test(host)) throw new Refusal(400, 'registry must be host[:port], e.g. docker.io or ghcr.io');
   return host;
+}
+
+/** The optional `scheme` of a request body; a value other than `auto`, `http` or `https` is refused, never ignored. */
+export function parseSchemeBody(body: Readonly<Record<string, unknown>>): RegistryScheme | undefined {
+  const scheme = body['scheme'];
+  if (scheme === undefined || scheme === null) return undefined;
+  if (!SCHEMES.includes(scheme as RegistryScheme)) throw new Refusal(400, 'scheme must be auto, http or https');
+  return scheme as RegistryScheme;
+}
+
+/**
+ * Whether a `RepoDigests` entry names `image` in `registry`. Docker Hub records its digests bare
+ * (`shepless/relay@sha256:…`), every other registry prefixed with its host (`ghcr.io/org/app@sha256:…`).
+ */
+export function matchesRepoDigest(digest: string, registry: string, image: string): boolean {
+  return digest.startsWith(`${DOCKER_HUB.has(registry.trim().toLowerCase()) ? '' : `${registry}/`}${image}@`);
 }
 
 /**

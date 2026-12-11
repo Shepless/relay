@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { scratch } from './fixture';
-import { latestDigest, parseAuthBody, registryEndpoint, registryVersion, sameRegistry, sweepDockerConfigs, testRegistryConnection } from './registry';
+import { latestDigest, matchesRepoDigest, parseAuthBody, parseSchemeBody, registryEndpoint, registryVersion, sameRegistry, sweepDockerConfigs, testRegistryConnection } from './registry';
 
 interface Seen {
   readonly method: string;
@@ -176,4 +176,19 @@ test('a failed connection test says what failed in Relay\'s words, never the ups
     [false, null, 'Could not reach reg.example: refused ***'],
   ]);
   expect(JSON.stringify(results)).not.toMatch(/SENTINEL/);
+});
+
+test('a RepoDigest names the image bare on Docker Hub (and its aliases) and host-prefixed on every other registry', () => {
+  expect(matchesRepoDigest('shepless/relay@sha256:a', 'docker.io', 'shepless/relay')).toBe(true);
+  expect(matchesRepoDigest('shepless/relay@sha256:a', 'Registry-1.Docker.io', 'shepless/relay')).toBe(true);
+  expect(matchesRepoDigest('ghcr.io/org/app@sha256:a', 'ghcr.io', 'org/app')).toBe(true);
+  expect(matchesRepoDigest('org/app@sha256:a', 'ghcr.io', 'org/app')).toBe(false);
+  expect(matchesRepoDigest('ghcr.io/org/app@sha256:a', 'docker.io', 'org/app')).toBe(false);
+  expect(matchesRepoDigest('other/app@sha256:a', 'docker.io', 'org/app')).toBe(false);
+});
+
+test('the optional body scheme is auto, http or https; anything else is refused', () => {
+  expect(parseSchemeBody({})).toBeUndefined();
+  expect(parseSchemeBody({ scheme: 'http' })).toBe('http');
+  for (const scheme of ['ftp', 1, '']) expect(() => parseSchemeBody({ scheme })).toThrow(/scheme must be/);
 });

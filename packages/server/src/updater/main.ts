@@ -28,8 +28,8 @@ const updater = new Updater({
   run: runCommand,
   clock: realClock,
   healthy: () => healthOnce(config.healthUrl),
-  latestDigest: (registry, auth) => latestDigest(fetch, registry, config.image, config.tag, auth),
-  latestVersion: (registry, digest, auth) => registryVersion(fetch, registry, config.image, digest, auth),
+  latestDigest: (registry, auth, scheme) => latestDigest(fetch, registry, config.image, config.tag, auth, scheme),
+  latestVersion: (registry, digest, auth, scheme) => registryVersion(fetch, registry, config.image, digest, auth, scheme),
 });
 // preview recipes are the agent's writing: Compose runs them without this sidecar's token or settings to interpolate
 const previews = new Previews({ run: commandRunner({ PATH: process.env['PATH'], HOME: process.env['HOME'] }), projectPath, host: config.previewHost });

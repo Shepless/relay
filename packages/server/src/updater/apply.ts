@@ -5,7 +5,7 @@ import { backupRelay, checkBackupDir, drillBackup, restoreDatabases, type Backup
 import { must, type RunCommand } from './commands';
 import { COMPOSE_VARS, type UpdaterConfig } from './config';
 import { soakHealthy, type Clock } from './health';
-import { redactSecret, withDockerConfig, type RegistryAuth } from './registry';
+import { matchesRepoDigest, redactSecret, withDockerConfig, type RegistryAuth, type RegistryScheme } from './registry';
 
 export interface UpdaterDeps {
   readonly config: UpdaterConfig;
@@ -13,10 +13,10 @@ export interface UpdaterDeps {
   readonly clock: Clock;
   /** One look at Relay's health. */
   readonly healthy: () => Promise<boolean>;
-  /** Asks `registry` (with `auth` when given) for the tag's current digest, or null when it cannot say. */
-  readonly latestDigest: (registry: string, auth?: RegistryAuth) => Promise<string | null>;
+  /** Asks `registry` (with `auth` when given, over `scheme`) for the tag's current digest, or null when it cannot say. */
+  readonly latestDigest: (registry: string, auth?: RegistryAuth, scheme?: RegistryScheme) => Promise<string | null>;
   /** The `RELAY_VERSION` baked into the image behind a digest in `registry`, or null when it cannot say. */
-  readonly latestVersion: (registry: string, digest: string, auth?: RegistryAuth) => Promise<string | null>;
+  readonly latestVersion: (registry: string, digest: string, auth?: RegistryAuth, scheme?: RegistryScheme) => Promise<string | null>;
 }
 
 /** How the last update or restart ended. */
@@ -65,13 +65,13 @@ export class Updater {
 
   /**
    * What runs, what the registry offers and how the last jobs ended. `registry` (default: the configured one) is where
-   * updates come from, and `auth` reaches it when it is private.
+   * updates come from, `auth` reaches it when it is private and `scheme` picks how it is spoken to.
    */
-  async status(auth?: RegistryAuth, registry?: string): Promise<Record<string, unknown>> {
+  async status(auth?: RegistryAuth, registry?: string, scheme?: RegistryScheme): Promise<Record<string, unknown>> {
     const { config } = this.deps;
     const source = registry ?? config.registry;
-    const [running, latest] = await Promise.all([this.runningDigests(), this.deps.latestDigest(source, auth)]);
-    const version = latest === null ? null : await this.versionFor(source, latest, auth);
+    const [running, latest] = await Promise.all([this.runningDigests(source), this.deps.latestDigest(source, auth, scheme)]);
+    const version = latest === null ? null : await this.versionFor(source, latest, auth, scheme);
     return {
       ok: true,
       image: `${source}/${config.image}:${config.tag}`,
@@ -86,10 +86,10 @@ export class Updater {
   }
 
   /** The `RELAY_VERSION` behind `digest`, asked once per digest; an unanswered registry is asked again next look. */
-  private async versionFor(registry: string, digest: string, auth: RegistryAuth | undefined): Promise<string | null> {
+  private async versionFor(registry: string, digest: string, auth: RegistryAuth | undefined, scheme: RegistryScheme | undefined): Promise<string | null> {
     const key = `${registry}@${digest}`;
     if (this.versionOf?.key === key) return this.versionOf.version;
-    const version = await this.deps.latestVersion(registry, digest, auth);
+    const version = await this.deps.latestVersion(registry, digest, auth, scheme);
     if (version !== null) this.versionOf = { key, version };
     return version;
   }
@@ -293,17 +293,17 @@ export class Updater {
   }
 
   /**
-   * Every registry digest of the image the Relay container runs (none for a locally built one). Docker Hub records its
-   * digests bare (`shepless/relay@sha256:…`), other registries as `host/shepless/relay@sha256:…`.
+   * Every registry digest of the image the Relay container runs (none for a locally built one), as recorded for the
+   * configured registry or for `source`, the one being asked: an image pulled from `source` is tagged onto the configured name.
    */
-  private async runningDigests(): Promise<string[]> {
+  private async runningDigests(source: string): Promise<string[]> {
     const id = await this.runningImage();
     if (id === null) return [];
     const { code, output } = await this.deps.run('docker', ['image', 'inspect', '--format', '{{json .RepoDigests}}', id], INSPECT_MS);
     if (code !== 0) return [];
     const digests = JSON.parse(output || '[]') as unknown;
-    const { image } = this.deps.config;
-    const mine = (d: unknown): d is string => typeof d === 'string' && (d.startsWith(`${image}@`) || d.includes(`/${image}@`));
+    const { registry, image } = this.deps.config;
+    const mine = (d: unknown): d is string => typeof d === 'string' && [registry, source].some((r) => matchesRepoDigest(d, r, image));
     return Array.isArray(digests) ? digests.filter(mine).map((d) => d.slice(d.indexOf('@') + 1)) : [];
   }
 }

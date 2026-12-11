@@ -247,6 +247,17 @@ describe('push', () => {
     expect(releases.get('p-a', job.id).state).toBe('succeeded');
   });
 
+  test('a Docker Hub push answers its bare RepoDigest, which Docker records without the registry host', async () => {
+    const hub = { ...REQUEST, registry: 'docker.io', image: 'shepless/relay', phase: 'push' } as const;
+    const digest = `shepless/relay@sha256:${'e'.repeat(64)}`;
+    const base = docker({ labels: { 'docker.io/shepless/relay:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def' } } });
+    const run: typeof base.run = (cmd, args, ms) => (args[3]?.includes('RepoDigests') ? Promise.resolve({ code: 0, output: JSON.stringify(['other/repo@sha256:0', digest]) }) : base.run(cmd, args, ms));
+    const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: '' })));
+    const { job } = releases.start('p-a', hub);
+    await settle();
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', digest });
+  });
+
   test('polling a push between steps or during post-push inspect neither duplicates nor drops step output', async () => {
     const base = docker({ labels: built });
     let releaseDigest: (() => void) | undefined;
