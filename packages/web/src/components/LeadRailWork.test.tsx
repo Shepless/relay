@@ -2,7 +2,7 @@
 import type { RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { LeadRail } from './LeadRail';
@@ -48,13 +48,19 @@ const roots: Root[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 });
+
+/** A window as wide as `xl` (1280px) or not: only the rail's own `min-width: 1280px` query matches when wide. */
+const screenWidth = (wide: boolean) =>
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: wide && query === '(min-width: 1280px)', media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 
 type Fed = { readonly work: object; readonly releases: readonly object[]; readonly needs: RpcOutput<'chat.inbox'>['needs']; readonly agents: readonly RunningAgent[] };
 const BUSY: Fed = { work: WORK, releases: RELEASES, needs: [{ id: 'n1', sessionId: null, sliceId: sliceId(3), title: 'Approve the gate', at: 0 }], agents: [AGENT] };
 
 /** The docked rail on a fake wire, with the work rail and releases views sent. */
-function renderRail(fed: Fed = BUSY) {
+function renderRail(fed: Fed = BUSY, wide = true) {
+  screenWidth(wide);
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -91,11 +97,20 @@ const texts = (title: string) => rows(title).map((row) => row.textContent);
 const tabs = () => Array.from(rail()?.querySelectorAll('[role="tab"]') ?? []) as HTMLButtonElement[];
 const link = (label: string) => Array.from(rail()?.querySelectorAll<HTMLElement>('[data-slot="button"]') ?? []).find((each) => each.textContent === label)!;
 
+test('below xl the rail mounts nothing and opens no view subscription; from xl up it docks and subscribes', () => {
+  const narrow = renderRail(BUSY, false);
+  expect(rail()).toBeNull();
+  expect(narrow.sent.filter((message) => message.type === 'view.sub')).toEqual([]);
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  renderRail(BUSY, true);
+  expect(rail()).not.toBeNull();
+});
+
 test('the docked rail is all work: Live holds Needs you (amber rule), Active slices and agents and Queued; no chats, no Held', () => {
   const { sent } = renderRail();
   expect(sent.filter((message) => message.type === 'view.sub').map((message) => message.view?.name)).toEqual(['workRail', 'releases']);
   expect(rail()?.className).toContain('w-78');
-  expect(rail()?.className).toContain('xl:flex');
   expect(tabs().map((tab) => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([['Live8', 'true'], ['Recent5', 'false']]);
   expect(labels()).toEqual(['Needs you', 'Active', 'Queued']);
 

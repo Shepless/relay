@@ -6,6 +6,7 @@ import { useLastReady, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { SliceStatusDot, StatusDot } from '../ui/status-dot';
+import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { Cue, DisclosureRow, Section, Tile, type RailLink } from './lead-rail-parts';
 import { ActiveWork, Quiet, QueuedWork, RecentWork, useRailWork, type RailSlice } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
@@ -32,10 +33,14 @@ interface LeadRailProps {
   readonly onOpenSlice: (sliceId: SliceId) => void;
 }
 
-/** The Lead rail, all work and no chats: Live (Needs you, Active, Queued) or Recent, docked beside the chat from `xl` up; narrower screens have no rail. */
+/**
+ * The Lead rail, all work and no chats: Live (Needs you, Active, Queued) or Recent, docked beside the chat from `xl` up.
+ * Narrower screens mount nothing, so no live `workRail`/`releases` subscription or timer runs for a rail nobody sees.
+ */
 export function LeadRail(props: LeadRailProps) {
+  if (!useMediaQuery(XL_UP)) return null;
   return (
-    <aside aria-label="Lead panel" className="hidden w-78 shrink-0 flex-col border-l bg-sidebar/40 xl:flex">
+    <aside aria-label="Lead panel" className="flex w-78 shrink-0 flex-col border-l bg-sidebar/40">
       <RailBody {...props} />
     </aside>
   );

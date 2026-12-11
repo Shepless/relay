@@ -484,7 +484,6 @@ test('the Lead rail is docked beside the chat (shown from xl up) on the bounded 
   const screen = renderLeadChat();
   await openChat(screen);
   feedRail(screen);
-  expect(rail()?.className).toContain('xl:flex');
   expect(railSections()).toEqual(RAIL_SECTIONS);
   expect(screen.subOf('plan')).toBeUndefined();
   expect(rail()?.querySelector('section[aria-label="Active"]')?.textContent).toContain('Composer');
@@ -610,8 +609,8 @@ test("the rail's Agents section lists Lead's working agents live from the chats 
   expect(shown()).toContain('Parser fixed.');
   expect(shown()).toContain('done');
   expect(inTranscript('[aria-label="Running"]')).toEqual([]);
-  // the agents come from the view alone: the only list read is the rail's archived chats
-  expect(screen.sent.filter((message) => message.call?.name === 'chat.list').map((message) => message.call?.input)).toEqual([{ archived: 'only', limit: 50 }]);
+  // the agents come from the view alone: no list read at all, the archive is only read once its shelf is opened
+  expect(screen.sent.filter((message) => message.call?.name === 'chat.list')).toEqual([]);
 
   // a worker that fails is marked so in its row
   runningPatch(screen, 5, [worker('failed', 61_000)]);
@@ -1193,16 +1192,17 @@ const OLDER = leadChat(FRESH, 'Older');
 const RUNNING = leadChat(BUSY, 'Busy', { state: 'running' });
 const ARCHIVED = leadChat(SHELVED, 'Shelved', { archivedAt: 5 });
 
-/** The rail's chats on a fake relay: the `chats` view patched to `chats`, and the archived read answered with `archived`. */
-async function manageChats(wide: boolean, archivedMore = false) {
+/** The rail's chats on a fake relay: the `chats` view patched to the active chats; the archive is read (see `answerArchived`) only once its shelf is shown. */
+function manageChats(wide: boolean) {
   screenWidth(wide);
   const screen = renderLeadChat();
   const list = (rev: number, chats: readonly object[]) =>
     screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev, view: { name: 'chats', value: { chats, folders: [], more: false } } });
   list(1, [PRIMARY, OLDER, RUNNING]);
-  await screen.answer('chat.list', { chats: [ARCHIVED], folders: [], more: archivedMore });
   return { ...screen, list };
 }
+const answerArchived = (screen: ReturnType<typeof manageChats>, chats: readonly object[], more = false) => screen.answer('chat.list', { chats, folders: [], more });
+const archivedReads = (screen: ReturnType<typeof manageChats>) => screen.sent.filter((message) => message.call?.name === 'chat.list');
 /** The top bar's chat switcher opens its chats downward in a popover: `chatsSection` is that popover, once opened. */
 const openChats = () => act(() => document.querySelector<HTMLButtonElement>('header [data-slot="popover-trigger"]')!.click());
 const chatsSection = () => document.querySelector('[data-slot="popover-content"]');
@@ -1224,10 +1224,9 @@ const updates = (sent: readonly Sent[]) => sent.filter((message) => message.call
 const openedChat = (sent: readonly Sent[]) => (sent.findLast((message) => message.type === 'stream.sub')?.stream as { sessionId?: string } | undefined)?.sessionId;
 
 test('the top bar\'s switcher manages chats: Active | Archived with counts, rename inline (never blank), archive with Undo falling back to the newest Lead chat, guards on the primary and a running chat', async () => {
-  const screen = await manageChats(true);
+  const screen = manageChats(true);
   openChats();
-  expect(screen.callOf('chat.list')?.call?.input).toEqual({ archived: 'only', limit: 50 });
-  expect(Array.from(chatsSection()?.querySelectorAll('[role="radio"]') ?? []).map((each) => each.textContent)).toEqual(['Active 3', 'Archived 1']);
+  expect(Array.from(chatsSection()?.querySelectorAll('[role="radio"]') ?? []).map((each) => each.textContent)).toEqual(['Active 3', 'Archived']);
   expect(chatRows()).toEqual(['Plan M6/03', 'Older', 'Busy']);
 
   // the primary Lead chat and a chat replying can be renamed, never archived or deleted
@@ -1271,13 +1270,13 @@ test('the top bar\'s switcher manages chats: Active | Archived with counts, rena
   expect(openedChat(screen.sent)).toBe(BUSY);
   screen.list(2, [OLDER, PRIMARY]);
   expect(openedChat(screen.sent)).toBe(FRESH);
-  // the archive is read once the list arrived, and again when the active chats changed
-  expect(screen.sent.filter((message) => message.call?.name === 'chat.list')).toHaveLength(2);
+  // the archive is never read while its shelf stays closed and the open chat is an active one
+  expect(archivedReads(screen)).toEqual([]);
   act(() => screen.root.unmount());
 });
 
 test('Delete asks in a modal, deletes the chat and falls back to the primary Lead chat; at phone width every row keeps a 40 px ⋯', async () => {
-  const screen = await manageChats(false);
+  const screen = manageChats(false);
   openChats();
   const trigger = button('Chat actions for Older');
   expect(trigger.className).toContain('size-10');
@@ -1285,6 +1284,7 @@ test('Delete asks in a modal, deletes the chat and falls back to the primary Lea
 
   const showArchived = () => act(() => chatsSection()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click());
   showArchived();
+  await answerArchived(screen, [ARCHIVED]);
   expect(chatRows()).toEqual(['Shelved']);
   // opening a chat closes the popover
   act(() => textButton('Shelved').click());
@@ -1310,23 +1310,29 @@ test('Delete asks in a modal, deletes the chat and falls back to the primary Lea
   await screen.answer('chat.end', { ok: true });
   expect(dialog()).toBeUndefined();
   expect(openedChat(screen.sent)).toBe(CHAT);
-  // the archive is read again without it
-  await screen.answer('chat.list', { chats: [], folders: [], more: false });
+  // the archive is read again, without it, when its shelf is shown again
+  expect(archivedReads(screen)).toHaveLength(1);
   openChats();
+  await answerArchived(screen, []);
+  expect(archivedReads(screen)).toHaveLength(2);
   expect(chatRows()).toEqual([]);
   expect(chatsSection()?.textContent).toContain('No archived chats');
   act(() => screen.root.unmount());
 });
 
 test('the Archived shelf pages: a full page says "Archived N+" and Load more reads before the oldest shown; an archived chat opened keeps its title and can be unarchived from its own menu', async () => {
-  const screen = await manageChats(true, true);
+  const screen = manageChats(true);
   openChats();
   act(() => chatsSection()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click());
+  await answerArchived(screen, [ARCHIVED], true);
   const badge = () => chatsSection()?.querySelectorAll('[role="radio"]')[1]?.textContent;
   expect(badge()).toBe('Archived 1+');
   act(() => textButton('Load more').click());
   expect(screen.callOf('chat.list')?.call?.input).toEqual({ archived: 'only', limit: 50, before: 5 });
-  await screen.answer('chat.list', { chats: [], folders: [], more: false });
+  // a second press while that page is on its way sends nothing more
+  act(() => textButton('Load more').click());
+  expect(archivedReads(screen)).toHaveLength(2);
+  await answerArchived(screen, []);
   expect(badge()).toBe('Archived 1');
   // an archived chat opened from its shelf keeps its own title in the top bar
   act(() => Array.from(chatsSection()!.querySelectorAll<HTMLButtonElement>('li > button')).find((row) => row.textContent === 'Shelved')!.click());
@@ -1339,6 +1345,35 @@ test('the Archived shelf pages: a full page says "Archived N+" and Load more rea
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'archived', sessionId: SHELVED, archived: false });
   await screen.answer('chat.update', { ok: true });
   expect(document.querySelector('[role="status"]')?.textContent).toContain('Restored “Shelved”');
+  act(() => screen.root.unmount());
+});
+
+test('the archive is read lazily: not on mount or a chat switch, but when its shelf opens or the open chat is an archived one; a Load more is sent once and dropped when a fresh read overtakes it', async () => {
+  const screen = manageChats(true);
+  openChats();
+  act(() => textButton('Older').click());
+  expect(archivedReads(screen)).toEqual([]);
+
+  const older = leadChat(FRESH, 'Older', { archivedAt: 6 });
+  openChats();
+  act(() => chatsSection()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click());
+  expect(archivedReads(screen)).toHaveLength(1);
+  await answerArchived(screen, [ARCHIVED], true);
+  act(() => textButton('Load more').click());
+  act(() => textButton('Load more').click());
+  expect(archivedReads(screen)).toHaveLength(2);
+  // the active list changes while that page is on its way: the fresh read replaces the list, and the late page is dropped
+  screen.list(2, [PRIMARY, RUNNING]);
+  expect(archivedReads(screen)).toHaveLength(3);
+  await screen.answerCall(archivedReads(screen)[2], { chats: [older], folders: [], more: true });
+  await screen.answerCall(archivedReads(screen)[1], { chats: [ARCHIVED], folders: [], more: false });
+  expect(chatRows()).toEqual(['Older', 'Load more']); // the fresh page only: the late one's Shelved is not appended
+
+  // an archived chat is open: the archive is kept current with the popover closed
+  act(() => textButton('Older').click());
+  expect(chatsSection()).toBeNull();
+  screen.list(3, [PRIMARY]);
+  expect(archivedReads(screen)).toHaveLength(4);
   act(() => screen.root.unmount());
 });
 

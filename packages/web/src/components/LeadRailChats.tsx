@@ -59,16 +59,23 @@ interface ArchivedChats {
 }
 
 /**
- * The project's archived Lead chats, newest archived first, a page at a time; null until first read, once the active
- * list is `known`. The first page is read again whenever the active list gains or loses a chat (an archive, a restore
- * or a delete, made here or by Lead) and on `reload`; `loadMore` appends the page before the oldest one shown.
+ * The project's archived Lead chats, newest archived first, a page at a time; null until first read. It reads only while
+ * `shelfShown` (the Archived shelf is open) or the `opened` chat is missing from the active list (so may be archived),
+ * once the active list is `known`: on becoming wanted, whenever the active list gains or loses a chat (an archive, a restore or a
+ * delete, made here or by Lead) and on `reload`. `loadMore` appends the page before the oldest one shown; one runs at a
+ * time, and a fresh read drops the answer of a `loadMore` it overtook.
  */
-function useArchivedChats(socket: RelaySocket, projectId: string, leadChats: readonly ChatSummary[], known: boolean) {
+function useArchivedChats(socket: RelaySocket, projectId: string, leadChats: readonly ChatSummary[], known: boolean, opened: SessionId | null, shelfShown: boolean) {
+  const wanted = shelfShown || (opened !== null && !leadChats.some((chat) => chat.sessionId === opened));
   const membership = leadChats.map((chat) => chat.sessionId).join();
   const [reads, setReads] = useState(0);
   const [archived, setArchived] = useState<ArchivedChats>({ chats: null, more: false, error: null });
+  const generation = useRef(0);
+  const paging = useRef(false);
   useEffect(() => {
-    if (!known) return undefined;
+    generation.current += 1;
+    paging.current = false;
+    if (!known || !wanted) return undefined;
     let current = true;
     socket.call('chat.list', { archived: 'only', limit: ARCHIVED_PAGE }, projectId).then(
       ({ chats, more }) => current && setArchived({ chats: chats.filter((chat) => chat.role === 'lead'), more, error: null }),
@@ -77,18 +84,26 @@ function useArchivedChats(socket: RelaySocket, projectId: string, leadChats: rea
     return () => {
       current = false;
     };
-  }, [socket, projectId, known, membership, reads]);
+  }, [socket, projectId, known, wanted, membership, reads]);
   const reload = useCallback(() => setReads((count) => count + 1), []);
   const before = archived.chats?.at(-1)?.archivedAt ?? undefined;
   const loadMore = useCallback(() => {
+    if (paging.current) return;
+    paging.current = true;
+    const started = generation.current;
+    const settled = (apply: (was: ArchivedChats) => ArchivedChats) => {
+      if (started !== generation.current) return;
+      paging.current = false;
+      setArchived(apply);
+    };
     socket.call('chat.list', { archived: 'only', limit: ARCHIVED_PAGE, ...(before === undefined ? {} : { before }) }, projectId).then(
       ({ chats, more }) =>
-        setArchived((was) => {
+        settled((was) => {
           const seen = new Set(was.chats?.map((chat) => chat.sessionId));
           const next = chats.filter((chat) => chat.role === 'lead' && !seen.has(chat.sessionId));
           return { chats: [...(was.chats ?? []), ...next], more, error: null };
         }),
-      (failure: unknown) => setArchived((was) => ({ ...was, error: messageOf(failure) })),
+      (failure: unknown) => settled((was) => ({ ...was, error: messageOf(failure) })),
     );
   }, [socket, projectId, before]);
   return { ...archived, reload, loadMore };
@@ -132,9 +147,9 @@ function shelfState(
  */
 export function LeadRailChats({ projectId, leadChats, known, opened, onOpenChat, onLeaveChat, onNewChat, onSearch }: LeadRailChatsProps) {
   const socket = useTransport();
-  const archived = useArchivedChats(socket, projectId, leadChats, known);
   const [shelf, setShelf] = useState<Shelf>('active');
   const [open, setOpen] = useState(false);
+  const archived = useArchivedChats(socket, projectId, leadChats, known, opened, open && shelf === 'archived');
   const [renaming, setRenaming] = useState<SessionId | null>(null);
   const [deleting, setDeleting] = useState<ChatSummary | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
