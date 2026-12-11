@@ -1,5 +1,4 @@
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
-import { Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
@@ -14,24 +13,27 @@ import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
-import { LeadRail } from '../components/LeadRail';
+import { LeadActivity, LeadRail } from '../components/LeadRail';
 import { LeadRailChats } from '../components/LeadRailChats';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
 import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { SliceSlideOver } from '../components/SliceSlideOver';
+import { Button, IconButton } from '../components/relay/Button';
+import { EmptyState } from '../components/relay/Panel';
+import { PageHeader } from '../components/relay/Shell';
+import { StatusDot } from '../components/relay/Status';
+import { WorkspaceSplit } from '../components/relay/Templates';
 import { StatusCard } from '../components/StatusCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
-import { HeaderSlot } from '../layouts/header-slot';
 import { navigate, projectHref, workHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import type { RelaySocket } from '../transport/ws';
-import { Button } from '../ui/button';
-import { StatusDot } from '../ui/status-dot';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { BELOW_MD, useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
 
 const whole = <T,>(value: T): T => value;
@@ -115,69 +117,77 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     newChat,
     fail,
   });
+  const rail = {
+    projectId,
+    needs: needs.list,
+    leadChats: thread.leadChats,
+    runningAgents: thread.runningAgents,
+    onOpenChat: thread.select,
+    onOpenAgent: agent.open,
+    onOpenSlice: slice.roadmap.openSlice,
+  };
   return (
-    <div className="flex h-full min-h-0">
-      <div className="flex min-w-0 flex-1 flex-col">
-        <ChatHeader
-          chats={<LeadRailChats projectId={projectId} leadChats={thread.leadChats} known={thread.known} opened={opened} onOpenChat={thread.select} onLeaveChat={thread.leave} onNewChat={newChat} onSearch={search.open} />}
-        />
+    <>
+      <ChatHeader
+        chats={<LeadRailChats projectId={projectId} leadChats={thread.leadChats} known={thread.known} opened={opened} onOpenChat={thread.select} onLeaveChat={thread.leave} status={<ConnectionDot />} onNewChat={newChat} onSearch={search.open} />}
+        activity={rail}
+      />
+      <WorkspaceSplit
+        selfScrolling
+        inspector={<LeadRail {...rail} />}
+        footer={
+          <>
+            <ChatAlert message={error ?? stream.ended ?? stream.pageError} onReconnect={stream.ended === null ? null : stream.retry} />
+            <Composer
+              running={running}
+              onSend={send}
+              onStop={stop}
+              upload={actions.upload}
+              picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
+              queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onSteerNow={queue.steerNow} />}
+              meter={<ContextMeter key={opened} context={context} running={running} onCompact={compact} />}
+              chat={opened}
+              savedDraft={savedDraft}
+              onDraft={draft.change}
+              history={history.messages}
+              editing={editing.shown}
+              onCancelEdit={editing.cancel}
+              {...steeringOf(providers, picked.route.runner)}
+              mentionSource={mentionSource}
+              slash={slash}
+              onEscape={cards.close}
+              cards={
+                <ComposerCards
+                  cards={cards}
+                  projectId={projectId}
+                  context={context}
+                  running={running}
+                  providers={providers}
+                  route={picked.route}
+                  opened={opened}
+                  compact={compact}
+                  workflows={workflows}
+                  abTestPicker={abTestPicker}
+                  onProvidersOpen={onOpenChange}
+                />
+              }
+            />
+          </>
+        }
+      >
         <SearchBar search={search} />
         {/* catch-up pages are held until the last arrives, so the feed opens once, at the bottom, never walking down */}
         {!ready || stream.items.length === 0 ? (
-          <EmptyState loading={!thread.known || (opened !== null && !ready)} />
+          <LeadEmpty loading={!thread.known || (opened !== null && !ready)} />
         ) : (
           <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} jump={search.jump} roadmap={slice.roadmap} releases={releases} history={stream} />
         )}
-        <ChatAlert message={error ?? stream.ended ?? stream.pageError} onReconnect={stream.ended === null ? null : stream.retry} />
-        <Composer
-          running={running}
-          onSend={send}
-          onStop={stop}
-          upload={actions.upload}
-          picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
-          queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onSteerNow={queue.steerNow} />}
-          meter={<ContextMeter key={opened} context={context} running={running} onCompact={compact} />}
-          chat={opened}
-          savedDraft={savedDraft}
-          onDraft={draft.change}
-          history={history.messages}
-          editing={editing.shown}
-          onCancelEdit={editing.cancel}
-          {...steeringOf(providers, picked.route.runner)}
-          mentionSource={mentionSource}
-          slash={slash}
-          onEscape={cards.close}
-          cards={
-            <ComposerCards
-              cards={cards}
-              projectId={projectId}
-              context={context}
-              running={running}
-              providers={providers}
-              route={picked.route}
-              opened={opened}
-              compact={compact}
-              workflows={workflows}
-              abTestPicker={abTestPicker}
-              onProvidersOpen={onOpenChange}
-            />
-          }
-        />
-      </div>
-      <LeadRail
-        projectId={projectId}
-        needs={needs.list}
-        leadChats={thread.leadChats}
-        runningAgents={thread.runningAgents}
-        onOpenChat={thread.select}
-        onOpenAgent={agent.open}
-        onOpenSlice={slice.roadmap.openSlice}
-      />
+      </WorkspaceSplit>
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
       <AgentTranscriptSlideOver projectId={projectId} agent={agent.watched} onClose={agent.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={playbook.watched} onClose={playbook.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={abTest.watched} onClose={abTest.close} />
-    </div>
+    </>
   );
 }
 
@@ -345,10 +355,10 @@ function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<t
 function ChatAlert({ message, onReconnect }: { readonly message: string | null; readonly onReconnect: (() => void) | null }) {
   if (message === null) return null;
   return (
-    <div role="alert" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-4 pb-2 text-xs text-destructive md:px-6">
+    <div role="alert" className="caption flex flex-wrap items-center gap-2 pb-2 text-destructive">
       <span className="min-w-0 flex-1 break-words">{message}</span>
       {onReconnect !== null && (
-        <Button variant="outline" size="sm" className="h-7" onClick={onReconnect}>
+        <Button size="sm" onClick={onReconnect}>
           Reconnect
         </Button>
       )}
@@ -721,40 +731,51 @@ function useQueueActions(socket: RelaySocket, projectId: string, sessionId: Sess
 interface ChatHeaderProps {
   /** The open chat's title and the chats dropdown: switch chats, start a new one, search this one. */
   readonly chats: ReactNode;
+  /** What the Activity sheet lists, below `xl` where the rail is not docked. */
+  readonly activity: ComponentProps<typeof LeadRail>;
 }
 
-/** Lead Chat's bar: the connection dot, the open chat's title (ellipsized), and the chats dropdown. On a desktop it sits in the app's top bar; on a phone, in a bar of its own. */
-function ChatHeader({ chats }: ChatHeaderProps) {
-  const socket = useTransport();
-  const connection = useStore(socket.connection, whole);
-  const online = connection === 'open';
-  const connectionWord = online ? 'Connected' : 'Reconnecting';
-  const controls = (
+/**
+ * Lead Chat's one top bar (a `PageHeader`): the connection's pulsing dot, the open chat's title (ellipsized) and the chats
+ * dropdown, which on a phone is the title itself opening a Chats sheet. From `xl` the rail is docked, so there is no toggle;
+ * below it an Activity button opens the same items in a sheet.
+ */
+function ChatHeader({ chats, activity }: ChatHeaderProps) {
+  const docked = useMediaQuery(XL_UP);
+  const phone = useMediaQuery(BELOW_MD);
+  const [activityOpen, setActivityOpen] = useState(false);
+  return (
     <>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="flex shrink-0 items-center">
-            <StatusDot tone={online ? 'completed' : 'retrying'} label={connectionWord} className="animate-pulse motion-reduce:animate-none" />
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>{connectionWord}</TooltipContent>
-      </Tooltip>
-      {chats}
+      <PageHeader
+        title={chats}
+        actions={docked ? undefined : <IconButton icon="panel-right" label="Activity" size={phone ? 'touch' : 'md'} onClick={() => setActivityOpen(true)} />}
+      />
+      <LeadActivity {...activity} open={activityOpen && !docked} onOpenChange={setActivityOpen} />
     </>
   );
-  return <HeaderSlot fallback={<header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:px-4">{controls}</header>}>{controls}</HeaderSlot>;
 }
 
-function EmptyState({ loading }: { readonly loading: boolean }) {
+/** The connection as one pulsing dot, named for assistive tech and in a tooltip. */
+function ConnectionDot() {
+  const socket = useTransport();
+  const online = useStore(socket.connection, whole) === 'open';
+  const word = online ? 'Connected' : 'Reconnecting';
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-4 py-16 text-center">
-      <span className="flex size-10 items-center justify-center rounded-xl bg-primary/15 text-primary">
-        <Sparkles className="size-5" />
-      </span>
-      <div className="flex flex-col gap-1">
-        <h2 className="text-lg font-semibold tracking-tight">{loading ? 'Loading the chat…' : 'Talk to Lead'}</h2>
-        {!loading && <p className="text-sm text-muted-foreground">Plans, decisions and releases show up here as cards.</p>}
-      </div>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span role="img" aria-label={word} className="flex shrink-0 items-center">
+          <StatusDot tone={online ? 'completed' : 'retrying'} className="animate-pulse motion-reduce:animate-none" />
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{word}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function LeadEmpty({ loading }: { readonly loading: boolean }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto">
+      <EmptyState icon="sparkles" title={loading ? 'Loading the chat…' : 'Talk to Lead'} description={loading ? '' : 'Plans, decisions and releases show up here as cards.'} />
     </div>
   );
 }

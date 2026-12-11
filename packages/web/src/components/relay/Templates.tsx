@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle } from '../../ui/sheet';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -60,13 +60,15 @@ interface RailProps {
   /** Replaces the label row, e.g. Tabs for LeadRail. */
   readonly header?: ReactNode;
   readonly side?: 'left' | 'right';
+  /** Names the landmark when `header` replaces the label; defaults to `label`. */
+  readonly 'aria-label'?: string;
   readonly children: ReactNode;
 }
 
 /** The 280px list rail used by every master list and by LeadRail. */
-export function Rail({ label, count, action, header, side = 'left', children }: RailProps) {
+export function Rail({ label, count, action, header, side = 'left', 'aria-label': ariaLabel, children }: RailProps) {
   return (
-    <aside className={cn('flex min-h-0 w-rail-list shrink-0 flex-col border-border', side === 'left' ? 'border-r' : 'border-l')}>
+    <aside aria-label={ariaLabel ?? label} className={cn('flex min-h-0 w-rail-list shrink-0 flex-col border-border', side === 'left' ? 'border-r' : 'border-l')}>
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4">
         {header ?? (
           <>
@@ -134,17 +136,23 @@ interface WorkspaceSplitProps {
   readonly footer?: ReactNode;
   /** A Rail side="right", docked at xl; a Sheet below. */
   readonly inspector?: ReactNode;
+  /** The children scroll themselves (a virtualized feed with a pinned search bar): they fill the pane, uncapped, with no scroller or padding here. */
+  readonly selfScrolling?: boolean;
 }
 
 /** A feed that sits at the bottom while it is short and scrolls from its top once it is tall. */
-export function WorkspaceSplit({ children, footer, inspector }: WorkspaceSplitProps) {
+export function WorkspaceSplit({ children, footer, inspector, selfScrolling }: WorkspaceSplitProps) {
   return (
     <div className="flex min-h-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* `mt-auto` on the feed, not `justify-end` on the scroller: a justified overflow clips its start above the scroll top */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 md:p-6">
-          <div className="mx-auto mt-auto flex w-full max-w-3xl flex-col gap-4">{children}</div>
-        </div>
+        {selfScrolling ? (
+          <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+        ) : (
+          /* `mt-auto` on the feed, not `justify-end` on the scroller: a justified overflow clips its start above the scroll top */
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 md:p-6">
+            <div className="mx-auto mt-auto flex w-full max-w-3xl flex-col gap-4">{children}</div>
+          </div>
+        )}
         {footer ? (
           <div className="shrink-0 px-4 pb-3 md:px-6">
             <div className="mx-auto max-w-3xl">{footer}</div>
@@ -195,6 +203,8 @@ interface SheetProps {
   /** Sticky footer: mobile actions, or Cancel and confirm for a form. */
   readonly footer?: ReactNode;
   readonly className?: string;
+  /** Runs as the sheet closes; `preventDefault` leaves focus where an action put it instead of returning it to what opened the sheet. */
+  readonly onCloseAutoFocus?: ComponentProps<typeof SheetContent>['onCloseAutoFocus'];
   readonly children: ReactNode;
 }
 
@@ -223,7 +233,7 @@ function SheetHead({ bottom, title, breadcrumb, badges, actions }: SheetHeadProp
  * it. Below `md` it is always a bottom sheet (`ui/sheet.tsx` docks every side there), so it always has the drag
  * handle, a touch-size close and no desktop actions.
  */
-export function Sheet({ open, onOpenChange, kind, side = 'right', title, breadcrumb, badges, actions, below, footer, className, children }: SheetProps) {
+export function Sheet({ open, onOpenChange, kind, side = 'right', title, breadcrumb, badges, actions, below, footer, className, onCloseAutoFocus, children }: SheetProps) {
   const phone = useMediaQuery(BELOW_MD);
   const bottom = side === 'bottom' || phone;
   return (
@@ -232,6 +242,7 @@ export function Sheet({ open, onOpenChange, kind, side = 'right', title, breadcr
         side={bottom ? 'bottom' : side}
         hideClose
         aria-describedby={undefined}
+        onCloseAutoFocus={onCloseAutoFocus}
         // the footer carries the bottom inset itself, so the sheet adds none under it
         className={cn('gap-0 overflow-hidden', kind === 'inspector' ? 'bg-background md:w-sheet-lg md:max-w-sheet-lg' : 'bg-card', bottom && footer && 'pb-0', className)}
       >

@@ -100,9 +100,16 @@ test('typing @ searches once typing rests, lists milestones then slices with liv
       outcome: '', steps: [], checks: { met: 0, total: 0 }, timing: { createdAt: 0, startedAt: 0, endedAt: null, mergeMs: null, currentStepStartedAt: 0 },
     }],
   });
-  expect(options()[0]!.querySelector('[data-slot="badge"]')?.textContent).toBe('Active');
-  expect(options()[1]!.querySelector('[data-slot="work-type-icon"]')?.getAttribute('aria-label')).toBe('Bug fix');
-  expect(options()[1]!.querySelector('[data-slot="badge"]')?.textContent).toBe('Running');
+  // the milestone's and the slice's status are the Relay tones, each named by its word (a dot below `sm`, the badge from it)
+  const toned = (index: number) => Array.from(options()[index]!.querySelectorAll('[data-tone]')).map((each) => [each.getAttribute('data-tone'), each.textContent]);
+  expect(toned(0)).toEqual([['building', ''], ['building', 'Active']]);
+  expect(options()[0]!.querySelectorAll('[role="img"][aria-label="Active"]')).toHaveLength(1);
+  expect(options()[1]!.querySelector('[data-work-type="bugfix"]')?.textContent).toBe('Bug fix');
+  expect(toned(1)).toEqual([['building', ''], ['building', 'Running']]);
+  // codes are numbers, not code; a row is a finger tall on a phone, and the group labels are overlines
+  expect(document.querySelector('[role="listbox"] .font-mono')).toBeNull();
+  expect(Array.from(options()[0]!.classList)).toEqual(expect.arrayContaining(['min-h-11', 'sm:min-h-9']));
+  expect(document.querySelector('[role="group"] > div')?.className).toContain('overline');
 
   composer.press('ArrowDown');
   composer.press('ArrowDown');

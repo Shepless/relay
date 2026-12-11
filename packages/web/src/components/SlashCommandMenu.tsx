@@ -1,12 +1,12 @@
 import type { WorkflowDefinition } from '@relay-v3/contract';
 import { Activity, ChevronLeft, ChevronRight, FlaskConical, LoaderCircle, MessageCircleQuestion, Minimize2, MonitorPlay, Plus, Slash, Workflow, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import { WorkTypeIcon } from '../ui/work-type-badge';
 import type { Mention } from './composer-trigger';
+import { Badge } from './relay/Badge';
+import { Button } from './relay/Button';
 import { commandsMatching, slashTrigger, SLASH_COMMANDS, type SlashCommand, type SlashCommandName, type SlashHint as Hint, type SlashTrigger } from './slash-commands';
 
 /** A thinking workflow `/workflow` can run, as the picker shows it. */
@@ -164,21 +164,21 @@ export function SlashCommandMenu({ menu, anchor, onPick, onBack }: SlashCommandM
           }}
         >
           {trigger.kind === 'command' ? (
-            <div className="flex items-center gap-1.5 border-b px-3 py-2 text-xs text-muted-foreground">
+            <div className="caption flex items-center gap-1.5 border-b border-border px-3 py-2 text-muted-foreground">
               <Slash className="size-3.5 shrink-0" />
               <span>Commands</span>
             </div>
           ) : (
-            <div className="flex items-center gap-2 border-b py-1 pr-1 pl-3 text-xs text-muted-foreground">
-              <Badge variant="highlight" size="xs" className="font-mono">/workflow</Badge>
+            <div className="caption flex items-center gap-2 border-b border-border py-1 pr-1 pl-3 text-muted-foreground">
+              <Badge className="font-mono">/workflow</Badge>
               <span className="min-w-0 flex-1 truncate">Pick a playbook</span>
-              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onMouseDown={(event) => event.preventDefault()} onClick={onBack}>
+              <Button size="sm" variant="ghost" onMouseDown={(event) => event.preventDefault()} onClick={onBack}>
                 <ChevronLeft /> Commands
               </Button>
             </div>
           )}
           <MenuBody menu={menu} onPick={onPick} />
-          <p className="hidden border-t px-3 py-1.5 text-[11px] text-muted-foreground sm:block">↑ ↓ to move · Enter or Tab to choose · Esc to close</p>
+          <p className="caption hidden border-t border-border px-3 py-1.5 text-muted-foreground sm:block">↑ ↓ to move · Enter or Tab to choose · Esc to close</p>
         </PopoverContent>
       )}
     </Popover>
@@ -192,19 +192,19 @@ function MenuBody({ menu, onPick }: { readonly menu: SlashMenu; readonly onPick:
   }, [ids, index]);
   if (menu.loading) {
     return (
-      <div role="status" aria-busy="true" className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
+      <div role="status" aria-busy="true" className="caption flex items-center gap-2 px-3 py-3 text-muted-foreground">
         <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" /> Loading playbooks…
       </div>
     );
   }
   if (options.length === 0) {
     return trigger?.kind === 'playbook' ? (
-      <p role="status" className="flex flex-col gap-0.5 px-3 py-3 text-xs text-muted-foreground">
+      <p role="status" className="caption flex flex-col gap-0.5 px-3 py-3 text-muted-foreground">
         <span>No playbook named <b className="font-mono">{trigger.query}</b></span>
         <span>Add one in Workflows, or press Esc.</span>
       </p>
     ) : (
-      <p role="status" className="flex flex-col gap-0.5 px-3 py-3 text-xs text-muted-foreground">
+      <p role="status" className="caption flex flex-col gap-0.5 px-3 py-3 text-muted-foreground">
         <span>No command <b className="font-mono">/{trigger?.query}</b></span>
         <span>Pick one of the commands, or delete the / to send it as text.</span>
       </p>
@@ -228,7 +228,7 @@ function MenuBody({ menu, onPick }: { readonly menu: SlashMenu; readonly onPick:
             className={cn(
               'flex min-h-11 min-w-0 items-center gap-2.5 px-3 py-1.5 text-sm sm:min-h-9',
               disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
-              at === index && 'bg-accent text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]',
+              at === index && 'bg-secondary text-foreground shadow-[inset_2px_0_0_var(--primary)]',
             )}
           >
             {option.kind === 'command' ? <CommandRow spec={option.spec} disabled={option.disabled} /> : <PlaybookRow playbook={option.playbook} />}
@@ -242,7 +242,7 @@ function MenuBody({ menu, onPick }: { readonly menu: SlashMenu; readonly onPick:
 const Lines = ({ first, second }: { readonly first: ReactNode; readonly second: string }) => (
   <span className="flex min-w-0 flex-1 flex-col">
     <span className="flex min-w-0 items-center gap-2">{first}</span>
-    <span className="truncate text-xs text-muted-foreground">{second}</span>
+    <span className="caption truncate text-muted-foreground">{second}</span>
   </span>
 );
 
@@ -257,13 +257,13 @@ function CommandRow({ spec, disabled }: { readonly spec: Spec; readonly disabled
         first={
           <>
             <span className="font-mono text-sm font-medium">/{spec.name}</span>
-            {spec.args.length > 0 && <span className="truncate font-mono text-xs text-muted-foreground">{spec.args.map((arg) => `[${arg}]`).join(' ')}</span>}
+            {spec.args.length > 0 && <span className="caption truncate font-mono text-muted-foreground">{spec.args.map((arg) => `[${arg}]`).join(' ')}</span>}
           </>
         }
         second={disabled ?? spec.description}
       />
       {spec.name === 'workflow' && (
-        <span className="flex shrink-0 items-center text-xs text-muted-foreground">
+        <span className="caption flex shrink-0 items-center text-muted-foreground">
           playbooks <ChevronRight className="size-3.5" />
         </span>
       )}
@@ -279,12 +279,12 @@ function PlaybookRow({ playbook }: { readonly playbook: Playbook }) {
         first={
           <>
             <span className="truncate font-medium">{playbook.title}</span>
-            <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline">{playbook.slug}</span>
+            <span className="caption hidden truncate font-mono text-muted-foreground sm:inline">{playbook.slug}</span>
           </>
         }
         second={playbook.description}
       />
-      <Badge variant="secondary" size="xs" className="shrink-0">
+      <Badge>
         {playbook.steps} {playbook.steps === 1 ? 'step' : 'steps'}
       </Badge>
     </>
@@ -294,7 +294,7 @@ function PlaybookRow({ playbook }: { readonly playbook: Playbook }) {
 /** Under the box while a command that takes arguments is typed: the command and its arguments, the one being typed lit. */
 export function SlashHint({ hint }: { readonly hint: Hint }) {
   return (
-    <Badge variant="outline" shape="pill" data-slash-hint="" className="max-w-full gap-1.5 font-mono text-muted-foreground">
+    <Badge variant="outline" data-slash-hint="" className="max-w-full gap-1.5 rounded-full font-mono">
       <span className="text-primary">/{hint.name}</span>
       {hint.args.map((arg) => (
         <span key={arg.name} data-state={arg.state} className={cn(arg.state === 'current' && 'font-semibold text-foreground', arg.state === 'done' && 'line-through opacity-70')}>

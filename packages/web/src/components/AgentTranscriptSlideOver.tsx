@@ -29,7 +29,7 @@ export function useNow(ticking: boolean): number {
 export const elapsedOf = (agent: RunningAgent, now: number): string => duration((agent.endedAt ?? now) - agent.startedAt);
 
 /** How an agent stands: a pulsing dot while it runs, else `done` or `failed`. */
-export function AgentStateCue({ state }: { readonly state: RunningAgent['state'] }) {
+function AgentStateCue({ state }: { readonly state: RunningAgent['state'] }) {
   if (state === 'running') return <StatusDot tone="building" size="xs" label="Running" />;
   return (
     <StatusBadge tone={state === 'done' ? 'completed' : 'failed'} size="xs">

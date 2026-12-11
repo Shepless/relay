@@ -1,10 +1,11 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { Minimize2 } from 'lucide-react';
 import { useState } from 'react';
-import { Button } from '../ui/button';
-import { cn } from '../ui/cn';
+import { Button as UiButton } from '../ui/button';
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import type { TurnMeta } from './chat-exchanges';
+import { Button } from './relay/Button';
 
 /** How full a chat's context window is, as its runtime last reported it. */
 export type ContextUse = NonNullable<RpcOutput<'chat.item'>['context']>;
@@ -49,6 +50,7 @@ interface ContextMeterProps {
  */
 export function ContextMeter({ context, running, onCompact }: ContextMeterProps) {
   const popover = useHoverPopover();
+  const phone = useMediaQuery(BELOW_MD);
   const [compacting, setCompacting] = useState(false);
   if (context === null || context.size <= 0) return null;
   const percent = Math.min(100, Math.round((context.used / context.size) * 100));
@@ -65,10 +67,10 @@ export function ContextMeter({ context, running, onCompact }: ContextMeterProps)
   return (
     <Popover {...popover.root}>
       <PopoverTrigger asChild {...popover.trigger}>
-        <Button
+        <UiButton
           variant="ghost"
-          size="icon"
-          className={cn('size-8', TONE[shown])}
+          size={phone ? 'icon-touch' : 'icon-md'}
+          className={TONE[shown]}
           aria-label={`Context ${percent}% used`}
           data-context-meter={shown}
         >
@@ -76,17 +78,17 @@ export function ContextMeter({ context, running, onCompact }: ContextMeterProps)
             <circle cx="9" cy="9" r={RADIUS} fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth="2" />
             <circle cx="9" cy="9" r={RADIUS} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray={CIRCUMFERENCE} strokeDashoffset={CIRCUMFERENCE * (1 - percent / 100)} />
           </svg>
-        </Button>
+        </UiButton>
       </PopoverTrigger>
-      <PopoverContent side="top" className="flex flex-col items-start gap-1.5" {...popover.content}>
+      <PopoverContent side="top" className="small flex flex-col items-start gap-1.5" {...popover.content}>
         <span data-context-summary>
           {COMPACT.format(context.used).toLowerCase()} of {COMPACT.format(context.size).toLowerCase()} tokens ({percent}%){approx}
         </span>
-        <span className="tabular-nums text-muted-foreground">
+        <span className="caption text-muted-foreground">
           {EXACT.format(context.used)} of {EXACT.format(context.size)}
         </span>
-        <Button size="sm" variant="secondary" className="h-7" disabled={running || compacting} onClick={compact}>
-          <Minimize2 /> {compacting ? 'Compacting…' : 'Compact'}
+        <Button size={phone ? 'touch' : 'sm'} disabled={running || compacting} onClick={compact}>
+          <Minimize2 size={14} /> {compacting ? 'Compacting…' : 'Compact'}
         </Button>
       </PopoverContent>
     </Popover>

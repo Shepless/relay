@@ -1,15 +1,15 @@
-import { ArrowUp, Paperclip, Pencil, Square, X, Zap } from 'lucide-react';
 import type { SessionId } from '@relay-v3/contract';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { RelaySocket } from '../transport/ws';
-import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
-import { Textarea } from '../ui/textarea';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Upload } from './attachments';
 import { insertMention, mentionSpans, mentionsIn, mentionTrigger, type Mention, type MentionSpan } from './composer-trigger';
 import type { QueuedMessage } from './lead-chat-state';
+import { Badge } from './relay/Badge';
+import { Button, IconButton } from './relay/Button';
+import { Textarea } from './relay/Form';
+import { Icon } from './relay/Icon';
 import { MentionPicker, useMentionIds, useMentionPicker, type MentionSource } from './MentionPicker';
 import { insertCommand, insertPlaybook, readSlash, slashHint } from './slash-commands';
 import { SlashCommandMenu, SlashHint, useSlashMenu, type SlashOption, type SlashSource } from './SlashCommandMenu';
@@ -69,6 +69,7 @@ export interface EditingMessage {
  * picked or dropped on it upload as chips.
  */
 export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, provider, canSteer = false, mentionSource, slash, cards, onEscape }: ComposerProps) {
+  const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
   // the text as now typed, for a command that resolves after the owner typed on
   const typed = useRef(text);
@@ -152,75 +153,68 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
     );
   };
   return (
-    <div {...drop.handlers} className="shrink-0 px-3 pb-3 md:px-6 md:pb-5">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5">
-        {cards}
-        {queued}
-        <div
-          className={cn(
-            'flex flex-col rounded-xl border bg-card shadow-sm transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50',
-            drop.highlight,
-          )}
-        >
-          {editing !== null && (
-            <EditingBanner
-              files={editing.attachments.length}
-              onCancel={() => {
-                change('');
-                mentions.clear();
-                onCancelEdit?.();
+    <div {...drop.handlers} className="flex flex-col gap-1.5">
+      {cards}
+      {queued}
+      <div
+        className={cn(
+          'flex flex-col rounded-lg border border-foreground/12 bg-card transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary',
+          drop.highlight,
+        )}
+      >
+        {editing !== null && (
+          <EditingBanner
+            files={editing.attachments.length}
+            onCancel={() => {
+              change('');
+              mentions.clear();
+              onCancelEdit?.();
+            }}
+          />
+        )}
+        <AttachmentChips attachments={attachments} className="px-3 pt-3" />
+        <SlashCommandMenu menu={commands} anchor={caret.box} onPick={pickCommand} onBack={backToCommands} />
+        <MentionPicker source={mentionSource} picker={mentions.picker} ids={mentions.ids} onPick={(mention) => mentions.pick(mention, change)} onDismiss={mentions.dismiss}>
+          <div className="relative">
+            <MentionHighlight spans={mentions.spans} scrollTop={mentions.scrollTop} />
+            <Textarea
+              ref={caret.box}
+              aria-label="Message Lead"
+              placeholder={running ? 'Queue a message for Lead…' : 'Message Lead…'}
+              rows={1}
+              value={text}
+              {...(commands.aria ?? mentions.aria)}
+              onChange={(event) => change(event.target.value, event.target.selectionStart)}
+              onSelect={(event) => caret.move(event.currentTarget.selectionStart)}
+              onScroll={(event) => mentions.setScrollTop(event.currentTarget.scrollTop)}
+              onKeyDown={(event) => {
+                if (commands.onKey(event, pickCommand) || mentions.onKey(event, change) || recall.onKey(event)) return;
+                if (event.key === 'Escape') onEscape?.();
+                if (event.key !== 'Enter' || event.shiftKey) return;
+                event.preventDefault();
+                submit(false);
               }}
+              className={cn(BOX_TEXT, 'relative max-h-48 min-h-12 resize-none border-0 bg-transparent focus-visible:outline-none')}
             />
-          )}
-          <AttachmentChips attachments={attachments} className="px-3 pt-3" />
-          <SlashCommandMenu menu={commands} anchor={caret.box} onPick={pickCommand} onBack={backToCommands} />
-          <MentionPicker source={mentionSource} picker={mentions.picker} ids={mentions.ids} onPick={(mention) => mentions.pick(mention, change)} onDismiss={mentions.dismiss}>
-            <div className="relative">
-              <MentionHighlight spans={mentions.spans} scrollTop={mentions.scrollTop} />
-              <Textarea
-                ref={caret.box}
-                aria-label="Message Lead"
-                placeholder={running ? 'Queue a message for Lead…' : 'Message Lead…'}
-                rows={1}
-                value={text}
-                {...(commands.aria ?? mentions.aria)}
-                onChange={(event) => change(event.target.value, event.target.selectionStart)}
-                onSelect={(event) => caret.move(event.currentTarget.selectionStart)}
-                onScroll={(event) => mentions.setScrollTop(event.currentTarget.scrollTop)}
-                onKeyDown={(event) => {
-                  if (commands.onKey(event, pickCommand) || mentions.onKey(event, change) || recall.onKey(event)) return;
-                  if (event.key === 'Escape') onEscape?.();
-                  if (event.key !== 'Enter' || event.shiftKey) return;
-                  event.preventDefault();
-                  submit(false);
-                }}
-                className={cn(BOX_TEXT, 'relative max-h-48 min-h-12 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0')}
-              />
-            </div>
-          </MentionPicker>
-          <div className="flex flex-wrap items-center gap-1 p-2">
-            {files.element}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon" className="size-8" aria-label="Attach files" onClick={files.open}>
-                  <Paperclip />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Attach files</TooltipContent>
-            </Tooltip>
-            {picker}
-            <div className="flex-1" />
-            {meter}
-            <SendControls running={running} hasMessage={hasMessage} canSend={canSend} onSubmit={submit} onStop={onStop} />
           </div>
+        </MentionPicker>
+        <div className="flex flex-wrap items-center gap-1 p-2">
+          {files.element}
+          <IconButton icon="paperclip" label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
+          {picker}
+          <div className="flex-1" />
+          {meter}
+          <SendControls touch={touch} running={running} hasMessage={hasMessage} canSend={canSend} onSubmit={submit} onStop={onStop} />
         </div>
-        <ComposerFooter error={commandError} text={text} commands={slash !== undefined} running={running} provider={provider} canSteer={canSteer} />
       </div>
+      <ComposerFooter error={commandError} text={text} commands={slash !== undefined} running={running} provider={provider} canSteer={canSteer} />
     </div>
   );
 }
 
 interface SendControlsProps {
+  /** A phone: 44 px controls. */
+  readonly touch: boolean;
   readonly running: boolean;
   readonly hasMessage: boolean;
   readonly canSend: boolean;
@@ -229,22 +223,19 @@ interface SendControlsProps {
 }
 
 /** Send (Queue while Lead replies), with Steer beside it while Lead replies, and Stop in its place while nothing is typed. */
-function SendControls({ running, hasMessage, canSend, onSubmit, onStop }: SendControlsProps) {
+function SendControls({ touch, running, hasMessage, canSend, onSubmit, onStop }: SendControlsProps) {
+  const size = touch ? 'touch' : 'md';
   return (
     <>
       {running && (
-        <Button size="sm" variant="outline" className="h-8 rounded-full" disabled={!canSend} onClick={() => onSubmit(true)}>
-          <Zap /> Steer
+        <Button size={size} icon="zap" disabled={!canSend} onClick={() => onSubmit(true)}>
+          Steer
         </Button>
       )}
       {running && !hasMessage ? (
-        <Button size="icon" variant="secondary" className="size-8 rounded-full" aria-label="Stop" onClick={onStop}>
-          <Square className="size-3 fill-current" />
-        </Button>
+        <IconButton icon="square" label="Stop" variant="outline" size={size} onClick={onStop} />
       ) : (
-        <Button size="icon" className="size-8 rounded-full" aria-label={running ? 'Queue' : 'Send'} disabled={!canSend} onClick={() => onSubmit(false)}>
-          <ArrowUp />
-        </Button>
+        <IconButton icon="arrow-up" label={running ? 'Queue' : 'Send'} variant="primary" size={size} disabled={!canSend} onClick={() => onSubmit(false)} />
       )}
     </>
   );
@@ -265,7 +256,7 @@ interface ComposerFooterProps {
 function ComposerFooter({ error, text, commands, running, provider, canSteer }: ComposerFooterProps) {
   if (error !== null) {
     return (
-      <p role="alert" className="px-1 text-xs text-destructive">
+      <p role="alert" className="caption px-1 text-destructive">
         {error}
       </p>
     );
@@ -357,11 +348,11 @@ function MentionHighlight({ spans, scrollTop }: { readonly spans: readonly Menti
  * (shown at every width, the keys only on wider screens).
  */
 function ComposerHint({ running, provider = 'Lead', canSteer, commands }: { readonly running: boolean; readonly provider: string | undefined; readonly canSteer: boolean; readonly commands: boolean }) {
-  if (!running) return <p className="hidden px-1 text-xs text-muted-foreground sm:block">Enter to send · Shift + Enter for a new line · {commands && '/ for commands · '}@ to mention</p>;
+  if (!running) return <p className="caption hidden px-1 text-muted-foreground sm:block">Enter to send · Shift + Enter for a new line · {commands && '/ for commands · '}@ to mention</p>;
   return (
-    <p className="flex items-center gap-1 px-1 text-xs text-muted-foreground">
+    <p className="caption flex items-center gap-1 px-1 text-muted-foreground">
       <span className="hidden sm:inline">Enter to queue ·</span>
-      <Zap className="size-3 shrink-0" />
+      <Icon name="zap" size={12} />
       <span>{`${canSteer ? 'Steers' : 'Interrupts'} ${provider}`}</span>
       <span className="hidden sm:inline">· Shift + Enter for a new line</span>
     </p>
@@ -371,12 +362,12 @@ function ComposerHint({ running, provider = 'Lead', canSteer, commands }: { read
 /** Above the box while the last message is edited: what Send will do, and Cancel to leave the message as it was. */
 function EditingBanner({ files, onCancel }: { readonly files: number; readonly onCancel: () => void }) {
   return (
-    <div role="status" className="flex items-center gap-2 border-b px-3.5 py-1.5 text-xs text-muted-foreground">
-      <Pencil className="size-3 shrink-0" />
+    <div role="status" className="caption flex items-center gap-2 border-b border-border px-3.5 py-1.5 text-muted-foreground">
+      <Icon name="pen-line" size={12} />
       <span className="min-w-0 flex-1 truncate">
         Editing last message{files > 0 && ` · keeps ${files} ${files === 1 ? 'file' : 'files'}`}
       </span>
-      <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={onCancel}>
+      <Button size="sm" variant="ghost" onClick={onCancel}>
         Cancel
       </Button>
     </div>
@@ -526,6 +517,7 @@ interface QueuedBarProps {
 
 /** The messages waiting while Lead replies, one compact row each, with Edit, Remove and Steer now; nothing while none wait. */
 export function QueuedBar({ queued, onEdit, onRemove, onSteerNow }: QueuedBarProps) {
+  const size = useMediaQuery(BELOW_MD) ? 'touch' : 'sm';
   const [editing, setEditing] = useState<{ readonly turnId: number; readonly text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   if (queued.length === 0) return null;
@@ -543,8 +535,8 @@ export function QueuedBar({ queued, onEdit, onRemove, onSteerNow }: QueuedBarPro
     );
   };
   return (
-    <section aria-label="Queued" className="flex flex-col gap-1 rounded-xl border bg-card/60 p-2 text-sm">
-      <h2 className="px-1 text-xs font-medium text-muted-foreground">Queued · {queued.length}</h2>
+    <section aria-label="Queued" className="small flex flex-col gap-1 rounded-lg border border-border bg-card p-2">
+      <h2 className="overline px-1 text-muted-foreground">Queued · {queued.length}</h2>
       <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
         {queued.map((message) => {
           const draft = editing?.turnId === message.turnId ? editing : null;
@@ -565,49 +557,28 @@ export function QueuedBar({ queued, onEdit, onRemove, onSteerNow }: QueuedBarPro
                 className="max-h-32 min-h-9 resize-none"
               />
               <div className="flex justify-end gap-1">
-                <Button size="sm" variant="ghost" className="h-7" onClick={() => setEditing(null)}>
+                <Button size={size} variant="ghost" onClick={() => setEditing(null)}>
                   Cancel
                 </Button>
-                <Button size="sm" className="h-7" disabled={saving || draft.text.trim() === ''} onClick={save}>
+                <Button size={size} variant="primary" disabled={saving || draft.text.trim() === ''} onClick={save}>
                   Save
                 </Button>
               </div>
             </li>
           ) : (
             <li key={message.turnId} className="flex min-w-0 items-center gap-1">
-              {message.steer && <Badge variant="info">Steer</Badge>}
+              {message.steer && <Badge>Steer</Badge>}
               <span className="min-w-0 flex-1 truncate px-1" title={message.text}>
                 {message.text}
               </span>
-              {message.attachments.length > 0 && <span className="shrink-0 text-xs text-muted-foreground">+{message.attachments.length}</span>}
-              <QueuedAction label="Edit" onClick={() => setEditing({ turnId: message.turnId, text: message.text })}>
-                <Pencil />
-              </QueuedAction>
-              {!message.steer && (
-                <QueuedAction label="Steer now" onClick={() => onSteerNow(message.turnId)}>
-                  <Zap />
-                </QueuedAction>
-              )}
-              <QueuedAction label="Remove" onClick={() => onRemove(message.turnId)}>
-                <X />
-              </QueuedAction>
+              {message.attachments.length > 0 && <span className="caption shrink-0 text-muted-foreground">+{message.attachments.length}</span>}
+              <IconButton icon="pen-line" label="Edit" size={size} onClick={() => setEditing({ turnId: message.turnId, text: message.text })} />
+              {!message.steer && <IconButton icon="zap" label="Steer now" size={size} onClick={() => onSteerNow(message.turnId)} />}
+              <IconButton icon="x" label="Remove" size={size} onClick={() => onRemove(message.turnId)} />
             </li>
           );
         })}
       </ul>
     </section>
-  );
-}
-
-function QueuedAction({ label, onClick, children }: { readonly label: string; readonly onClick: () => void; readonly children: ReactNode }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon" className="size-7 shrink-0" aria-label={label} onClick={onClick}>
-          {children}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
   );
 }

@@ -1,15 +1,14 @@
 import { sliceStatusOf } from '@relay-v3/contract';
-import { AtSign, Flag, LoaderCircle, TriangleAlert } from 'lucide-react';
+import { AtSign, LoaderCircle, TriangleAlert } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
-import { MILESTONE_STATUS_STYLE, SliceStatusBadge, StatusBadge } from '../ui/status-badge';
-import { SliceStatusDot, StatusDot } from '../ui/status-dot';
-import { WorkTypeIcon } from '../ui/work-type-badge';
 import { mentionId, type Mention } from './composer-trigger';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
+import { MILESTONE_STATUS_TONE, SLICE_STATUS_TONE, StatusBadge, StatusDot, WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
 
 /** How long typing rests before the roadmap is searched, so a code typed quickly is searched once. */
 export const MENTION_SEARCH_MS = 120;
@@ -137,12 +136,12 @@ export function MentionPicker({ source, picker, ids, onPick, onDismiss, children
             if (event.target instanceof Element && event.target.closest('[data-mention-anchor]') !== null) event.preventDefault();
           }}
         >
-          <div className="flex items-center gap-1.5 border-b px-3 py-2 text-xs text-muted-foreground">
+          <div className="caption flex items-center gap-1.5 border-b border-border px-3 py-2 text-muted-foreground">
             <AtSign className="size-3.5 shrink-0" />
             <span>Mention a milestone or slice</span>
           </div>
           <MentionBody projectId={source.projectId} picker={picker} ids={ids} onPick={onPick} />
-          <p className="hidden border-t px-3 py-1.5 text-[11px] text-muted-foreground sm:block">↑ ↓ to move · Enter or Tab to insert · Esc to close</p>
+          <p className="caption hidden border-t border-border px-3 py-1.5 text-muted-foreground sm:block">↑ ↓ to move · Enter or Tab to insert · Esc to close</p>
         </PopoverContent>
       )}
     </Popover>
@@ -156,17 +155,17 @@ function MentionBody({ projectId, picker, ids, onPick }: { readonly projectId: s
   }, [ids, index]);
   if (found.status === 'loading') {
     return (
-      <div role="status" aria-busy="true" className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
+      <div role="status" aria-busy="true" className="caption flex items-center gap-2 px-3 py-3 text-muted-foreground">
         <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" /> Searching the roadmap…
       </div>
     );
   }
   if (found.status === 'error') {
     return (
-      <div role="alert" className="flex items-center gap-2 px-3 py-2.5 text-xs">
+      <div role="alert" className="caption flex items-center gap-2 px-3 py-2.5">
         <TriangleAlert className="size-3.5 shrink-0 text-destructive" />
         <span className="flex-1">Couldn’t search the roadmap.</span>
-        <Button size="sm" variant="outline" className="h-7" onMouseDown={(event) => event.preventDefault()} onClick={picker.retry}>
+        <Button size="sm" onMouseDown={(event) => event.preventDefault()} onClick={picker.retry}>
           Retry
         </Button>
       </div>
@@ -174,8 +173,8 @@ function MentionBody({ projectId, picker, ids, onPick }: { readonly projectId: s
   }
   if (options.length === 0) {
     return (
-      <p role="status" className="px-3 py-3 text-xs text-muted-foreground">
-        No milestone or slice matches. Try a code like <span className="font-mono">M36</span> or <span className="font-mono">M36/01</span>, or a title word.
+      <p role="status" className="caption px-3 py-3 text-muted-foreground">
+        No milestone or slice matches. Try a code like <span className="tabular-nums">M36</span> or <span className="tabular-nums">M36/01</span>, or a title word.
       </p>
     );
   }
@@ -206,7 +205,7 @@ function MentionList({ projectId, picker, ids, onPick }: { readonly projectId: s
         if (rows.length === 0) return null;
         return (
           <div key={kind} role="group" aria-label={title}>
-            <div className="px-3 pt-1.5 pb-1 text-[11px] font-medium text-muted-foreground">{title}</div>
+            <div className="overline px-3 pt-1.5 pb-1 text-muted-foreground">{title}</div>
             {rows.map(({ mention, at }) => (
               <div
                 key={mentionId(mention)}
@@ -217,7 +216,7 @@ function MentionList({ projectId, picker, ids, onPick }: { readonly projectId: s
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => onPick(mention)}
                 onMouseMove={() => at !== index && picker.setIndex(at)}
-                className={cn('flex min-w-0 cursor-pointer items-center gap-2 px-3 py-1.5 text-sm', at === index && 'bg-accent text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]')}
+                className={cn('flex min-h-11 min-w-0 cursor-pointer items-center gap-2 px-3 text-sm sm:min-h-9', at === index && 'bg-secondary text-foreground shadow-[inset_2px_0_0_var(--primary)]')}
               >
                 {mention.kind === 'milestone' ? <MilestoneRow mention={mention} live={live.milestones.get(mention.milestoneId)} /> : <SliceRow mention={mention} live={live.slices.get(mention.sliceId)} />}
               </div>
@@ -231,24 +230,31 @@ function MentionList({ projectId, picker, ids, onPick }: { readonly projectId: s
 
 type Scope = ViewValue<'roadmapScope'>;
 
-const Code = ({ code }: { readonly code: string | null }) => (code === null ? null : <span className="shrink-0 font-mono text-xs font-medium">{code}</span>);
+const Code = ({ code }: { readonly code: string | null }) => (code === null ? null : <span className="caption shrink-0 font-medium">{code}</span>);
 const Title = ({ title }: { readonly title: string }) => <span className="min-w-0 flex-1 truncate text-muted-foreground" title={title}>{title}</span>;
 
-function MilestoneRow({ mention, live }: { readonly mention: Mention & { readonly kind: 'milestone' }; readonly live: Scope['milestones'][number] | undefined }) {
-  const style = live === undefined ? null : MILESTONE_STATUS_STYLE[live.status];
+/** A row's status: a dot below `sm`, the badge from `sm` up; the dot is named, since the word is hidden there. */
+function RowStatus({ tone, word }: { readonly tone: StatusTone; readonly word: string }) {
   return (
     <>
-      <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-[3px] bg-secondary text-muted-foreground [&>svg]:size-2.5">
-        <Flag aria-hidden />
+      <span role="img" aria-label={word} className="flex sm:hidden">
+        <StatusDot tone={tone} />
       </span>
+      <span className="hidden sm:inline-flex">
+        <StatusBadge tone={tone}>{word}</StatusBadge>
+      </span>
+    </>
+  );
+}
+
+function MilestoneRow({ mention, live }: { readonly mention: Mention & { readonly kind: 'milestone' }; readonly live: Scope['milestones'][number] | undefined }) {
+  const style = live === undefined ? null : MILESTONE_STATUS_TONE[live.status];
+  return (
+    <>
+      <Icon name="flag" size={14} className="text-muted-foreground" />
       <Code code={mention.code} />
       <Title title={mention.title} />
-      {style !== null && (
-        <>
-          <StatusDot tone={style.tone} size="xs" label={style.word} className="sm:hidden" />
-          <StatusBadge tone={style.tone} size="xs" dot className="hidden sm:inline-flex">{style.word}</StatusBadge>
-        </>
-      )}
+      {style !== null && <RowStatus tone={style.tone} word={style.word} />}
     </>
   );
 }
@@ -257,15 +263,14 @@ function SliceRow({ mention, live }: { readonly mention: Mention & { readonly ki
   const status = live === undefined ? null : sliceStatusOf(live);
   return (
     <>
-      {live === undefined ? <span className="size-4 shrink-0" /> : <WorkTypeIcon slug={live.workflowSlug} size="xs" />}
       <Code code={mention.code} />
       <Title title={mention.title} />
-      {status !== null && (
-        <>
-          <SliceStatusDot kind={status.kind} size="xs" label={status.label} className="sm:hidden" />
-          <SliceStatusBadge status={status} size="xs" dot className="hidden sm:inline-flex" />
-        </>
+      {live !== undefined && (
+        <span className="hidden sm:inline-flex">
+          <WorkTypeLabel type={workTypeFromSlug(live.workflowSlug)} />
+        </span>
       )}
+      {status !== null && <RowStatus tone={SLICE_STATUS_TONE[status.kind]} word={status.label} />}
     </>
   );
 }

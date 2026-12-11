@@ -92,11 +92,15 @@ function renderRail(fed: Fed = BUSY, wide = true) {
 
 const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
 const section = (title: string) => rail()?.querySelector(`section[aria-label="${title}"]`);
-const labels = () => Array.from(rail()?.querySelectorAll('section') ?? []).map((each) => each.getAttribute('aria-label'));
-const rows = (title: string) => Array.from(section(title)?.querySelectorAll('li > button, li > [data-slot="collapsible"] > button') ?? []);
+const labels = () => Array.from(rail()?.querySelectorAll('section[aria-label]') ?? []).map((each) => each.getAttribute('aria-label'));
+const rows = (title: string) => Array.from(section(title)?.querySelectorAll<HTMLElement>('[role="button"]') ?? []);
 const texts = (title: string) => rows(title).map((row) => row.textContent);
+/** Radix tabs switch on the press, not the click. */
+const choose = (tab: HTMLElement) => act(() => void tab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
 const tabs = () => Array.from(rail()?.querySelectorAll('[role="tab"]') ?? []) as HTMLButtonElement[];
-const link = (label: string) => Array.from(rail()?.querySelectorAll<HTMLElement>('[data-slot="button"]') ?? []).find((each) => each.textContent === label)!;
+const link = (label: string) => Array.from(rail()?.querySelectorAll<HTMLElement>('button') ?? []).find((each) => each.textContent === label)!;
+/** The status cues of a row: its glyph and badge tones, so colour is never the only cue. */
+const tonesOf = (row: HTMLElement) => Array.from(row.querySelectorAll('[data-tone]')).map((each) => each.getAttribute('data-tone'));
 
 test('below xl the rail mounts nothing and opens no view subscription; from xl up it docks and subscribes', () => {
   const narrow = renderRail(BUSY, false);
@@ -108,73 +112,62 @@ test('below xl the rail mounts nothing and opens no view subscription; from xl u
   expect(rail()).not.toBeNull();
 });
 
-test('the docked rail is all work: Live holds Needs you (amber rule), Active slices and agents and Queued; no chats, no Held', () => {
+test('the docked rail is all work: Live holds Needs you (attention panel), Active slices and agents and Queued, each row stacked with a status glyph; no chats, no Held', () => {
   const { sent } = renderRail();
   expect(sent.filter((message) => message.type === 'view.sub').map((message) => message.view?.name)).toEqual(['workRail', 'releases']);
-  expect(rail()?.className).toContain('w-78');
+  expect(rail()?.className).toContain('w-rail-list');
   expect(tabs().map((tab) => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([['Live8', 'true'], ['Recent5', 'false']]);
   expect(labels()).toEqual(['Needs you', 'Active', 'Queued']);
 
   // a release at its gate, then the need, then an owner-held slice no need names; held for the system or stopped, a slice is off the rail
-  expect(section('Needs you')?.querySelector('ul')?.className).toContain('border-warning');
-  expect(texts('Needs you')).toEqual(['Approve release v3.14.0Gate', 'Approve the gateWaiting', 'Merge oneMerge failed']);
-  expect(rows('Needs you').map((row) => row.querySelector('[role="img"]')?.getAttribute('aria-label'))).toEqual(['Release gate', 'Waiting on you', 'Waiting on you']);
+  expect(section('Needs you')?.querySelector('section')?.className).toContain('border-warning');
+  expect(texts('Needs you').map((text) => text?.replace(/waiting \S+$/, ''))).toEqual(['Approve release v3.14.0M6Gate', 'Approve the gateWaiting', expect.stringMatching(/^Merge one.*Merge failed/)]);
+  // every Needs you row has a leading glyph and a badge in the owner's tone: the gate's and the slice's own are not state glyphs, so their badges carry one
+  expect(rows('Needs you').map(tonesOf)).toEqual([['needs_user'], ['needs_user', 'needs_user'], ['needs_user', 'needs_user']]);
+  expect(rows('Needs you').map((row) => row.querySelector('svg')?.parentElement?.getAttribute('data-tone') ?? 'icon')).toEqual(['icon', 'needs_user', 'needs_user']);
   expect(rail()?.textContent).not.toMatch(/Stopped one|Quota one/);
 
-  // the slices in flight cue their step (a retry waits calmly; only a build pulses), then the agents their run time
-  expect(texts('Active')).toEqual(['Composerbuild', 'Retry onetest', expect.stringMatching(/^Fix the parser\d+[smhd]$/)]);
-  expect(rows('Active').map((row) => row.querySelector('[data-slot="status-dot"]')?.getAttribute('data-tone'))).toEqual(['building', 'retrying', 'building']);
-  expect(rows('Active')[0]?.querySelector('[data-slot="work-type-icon"]')?.className).toContain('size-6');
-  expect(rows('Active')[2]?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Agent run');
-  expect(texts('Queued')).toEqual(['Next up#1', 'After that#2']);
-  expect(section('Queued')?.querySelector('[data-slot="work-type-icon"]')?.getAttribute('aria-label')).toBe('Bug fix');
+  // the slices in flight, then the agents with their run time; a retry waits calmly and only a build spins
+  expect(texts('Active')).toEqual([expect.stringMatching(/^Composer.*build$/), expect.stringMatching(/^Retry one.*test$/), expect.stringMatching(/^Fix the parserCoder\d+[smhd]$/)]);
+  expect(rows('Active').map((row) => tonesOf(row)[0])).toEqual(['building', 'retrying', 'building']);
+  expect(rows('Active')[0]?.querySelector('[data-work-type="feature"]')).not.toBeNull();
+  expect(texts('Queued')).toEqual([expect.stringContaining('Next up'), expect.stringContaining('After that')]);
+  expect(rows('Queued').map((row) => row.textContent?.match(/#\d/)?.[0])).toEqual(['#1', '#2']);
+  expect(section('Queued')?.querySelector('[data-work-type="bugfix"]')?.textContent).toBe('Bug fix');
+  // the 280 px rail leaves a title its width: rows stack, never title, glyph and badge on one line
+  expect(rows('Needs you')[0]?.querySelector('.flex-col')).not.toBeNull();
 });
 
-test('a Needs you or Active row unfolds in place to its full title, facts and links, and folds again', () => {
+test('a row opens what it names: a slice, an agent transcript, the Releases screen, and the owner\'s Ask in its Lead chat', () => {
   const { opened, agents } = renderRail();
-  const composer = () => rows('Active')[0] as HTMLButtonElement;
-  expect(composer().getAttribute('aria-expanded')).toBe('false');
-  expect(composer().querySelector('span.truncate')?.className).toContain('group-data-[state=open]:whitespace-normal');
-  act(() => composer().click());
-  expect(composer().getAttribute('aria-expanded')).toBe('true');
-  const drawer = () => section('Active')?.querySelector('[data-slot="collapsible-content"]');
-  expect(Array.from(drawer()?.querySelectorAll('dt') ?? []).map((term) => term.textContent)).toEqual(['Slice', 'Step', 'Status', 'Updated']);
-  expect(drawer()?.querySelector('dd')?.textContent).toBe('M6 · Rail');
-  act(() => link('Open slice').click());
-  expect(opened).toEqual([sliceId(1)]);
-  act(() => composer().click());
-  expect(drawer()).toBeNull();
-
-  act(() => (rows('Active')[2] as HTMLButtonElement).click());
-  act(() => link('View transcript').click());
+  act(() => rows('Active')[0]!.click());
+  act(() => rows('Needs you')[1]!.click());
+  expect(opened).toEqual([sliceId(1), sliceId(3)]);
+  act(() => rows('Active')[2]!.click());
   expect(agents).toEqual(['Fix the parser']);
-
-  act(() => (rows('Needs you')[0] as HTMLButtonElement).click());
-  expect(link('Review').getAttribute('href')).toBe('#/p/p1/releases');
+  act(() => rows('Needs you')[0]!.click());
+  expect(window.location.hash).toBe('#/p/p1/releases');
 });
 
-test('Recent lists the finished slices with a calm dot and age (no status pills) and the shipped releases, which unfold', () => {
+test('Recent lists the finished slices with their glyph and age and the shipped releases, with Open Work in its header', () => {
   const { opened } = renderRail();
-  act(() => tabs()[1]!.click());
+  choose(tabs()[1]!);
   expect(tabs()[1]?.getAttribute('aria-selected')).toBe('true');
   expect(labels()).toEqual(['Recent']);
-  expect(texts('Recent').map((text) => text?.replace(/\d+[smhd]$/, ''))).toEqual(['Shipped one', 'Merged one', 'Merged two', 'Merged three', 'v3.13.0 · Rail']);
+  expect(texts('Recent').slice(0, 4).map((text) => text?.replace(/\d+[smhd]$/, ''))).toEqual(['Shipped oneFeature', 'Merged oneFeature', 'Merged twoFeature', 'Merged threeFeature']);
+  expect(texts('Recent')[4]).toMatch(/^v3\.13\.0 · Rail.*e325b03/);
+  expect(rows('Recent').map((row) => tonesOf(row)[0])).toEqual(['released', 'completed', 'completed', 'completed', 'released']);
   expect(section('Recent')?.textContent).not.toMatch(/Released|Merged$/);
-  expect(link('Open Work').getAttribute('href')).toBe('#/p/p1/work');
-  act(() => (rows('Recent')[0] as HTMLButtonElement).click());
+  act(() => rows('Recent')[0]!.click());
   expect(opened).toEqual([sliceId(9)]);
-  act(() => (rows('Recent')[4] as HTMLButtonElement).click());
-  expect(section('Recent')?.querySelector('[data-slot="collapsible-content"] .font-mono')?.textContent).toBe('e325b03');
+  act(() => link('Open Work').click());
+  expect(window.location.hash).toBe('#/p/p1/work');
 });
 
 test('with nothing live the rail says one calm "All quiet" with a way to Work, never a run of empty sections', () => {
   renderRail({ work: { active: [], queued: [], recent: [], playbooks: [] }, releases: [], needs: [], agents: [] });
   expect(labels()).toEqual([]);
   expect(rail()?.querySelector('[role="tabpanel"]')?.textContent).toBe('All quietOpen Work');
-  const cta = link('Open Work');
-  expect(cta.tagName).toBe('A');
-  expect(cta.getAttribute('href')).toBe('#/p/p1/work');
-  expect(cta.className).toContain('border-foreground/15');
-  expect(cta.className).toMatch(/(^| )h-7( |$)/);
-  expect(cta.className).not.toContain('underline-offset-4');
+  act(() => link('Open Work').click());
+  expect(window.location.hash).toBe('#/p/p1/work');
 });

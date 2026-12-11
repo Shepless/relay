@@ -356,3 +356,28 @@ test('an edited message keeps its mentions, and a mention whose label was delete
   await act(async () => {});
   expect(onSend).toHaveBeenCalledWith('Is @M36/01 blocking M36?', [], false, [slice]);
 });
+
+/** A window below `md` (a phone) or not: only the below-`md` query matches. */
+const phone = (matches: boolean) => vi.stubGlobal('matchMedia', (query: string) => ({ matches: matches && query === '(max-width: 767px)', media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+
+test('the box has one focus ring, on the card, and its controls are 32 px on a desktop and 44 px on a phone, the meter and the queued bar included', () => {
+  const asked = () => {
+    const host = render(<Composer {...BARE} onSend={async () => undefined} running chat={null} meter={<ContextMeter context={{ used: 1, size: 2, quality: 'full' }} running onCompact={async () => undefined} />} />);
+    const box = host.querySelector('textarea')!;
+    type(box, 'steer me');
+    const sizes = ['Attach files', 'Steer', 'Queue', 'Context 50% used'].map((name) => (host.querySelector(`[aria-label="${name}"]`) ?? Array.from(host.querySelectorAll('button')).find((each) => each.textContent === name))?.className ?? '');
+    return { host, box, sizes };
+  };
+  phone(false);
+  const desktop = asked();
+  // the card draws the ring; the textarea's own outline is off, so focus never shows two nested rings
+  expect(desktop.box.className).toContain('focus-visible:outline-none');
+  expect(desktop.box.closest('.focus-within\\:outline-primary')).not.toBeNull();
+  expect(desktop.box.closest('[class*="ring-"]')).toBeNull();
+  expect(desktop.sizes.map((classes) => /(^| )(size-8|h-8)( |$)/.test(classes))).toEqual([true, true, true, true]);
+
+  phone(true);
+  const touch = asked();
+  expect(touch.sizes.map((classes) => /(^| )(size-11|h-11)( |$)/.test(classes))).toEqual([true, true, true, true]);
+  phone(false);
+});

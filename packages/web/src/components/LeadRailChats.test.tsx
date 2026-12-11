@@ -2,7 +2,7 @@
 import type { SessionId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { cleanChatTitle, LeadRailChats, openChatTitle } from './LeadRailChats';
@@ -17,7 +17,11 @@ const roots: Root[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 });
+
+/** A window below `md`, where the title opens the chats as a bottom sheet. */
+const phoneScreen = () => vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 
 /** The top bar's switcher on a wire that never answers: only what it shows and calls out is under test. */
 function renderBar(props: Partial<Parameters<typeof LeadRailChats>[0]> = {}) {
@@ -39,6 +43,7 @@ function renderBar(props: Partial<Parameters<typeof LeadRailChats>[0]> = {}) {
           leadChats={[chat(A, 'I just added **relay** (`/home/relay`)', { isPrimaryLead: true }), chat(B, '# Plan the release', { unread: true })]}
           known
           opened={A}
+          status={<span data-testid="status" />}
           onOpenChat={(id) => void opened.push(id)}
           onLeaveChat={() => undefined}
           onNewChat={() => void calls.push('new')}
@@ -104,4 +109,47 @@ test('Search this chat is left out while no chat is open', () => {
   renderBar({ opened: null, onSearch: null });
   act(() => trigger().click());
   expect(popover()!.textContent).not.toContain('Search this chat');
+});
+
+test('on a desktop the connection dot, the ellipsized title and the dropdown button are one tight group; picking a row is 44 px tall, 32 px from xl, with a ⋯ that fits', () => {
+  renderBar();
+  const title = document.querySelector('h1')!;
+  expect(title.className).toContain('min-w-0 truncate');
+  expect(title.parentElement?.className).toContain('gap-2');
+  expect(Array.from(title.parentElement!.children).map((each) => each.getAttribute('data-testid') ?? each.tagName)).toEqual(['status', 'H1', 'BUTTON']);
+
+  act(() => trigger().click());
+  const row = Array.from(popover()!.querySelectorAll('li > button')).find((each) => each.textContent === 'Plan the release')!;
+  expect(row.className).toContain('min-h-11');
+  expect(row.className).toContain('xl:min-h-8');
+  expect(row.className).toContain('hover:bg-secondary');
+  expect(row.className).not.toContain('ring-');
+  expect(popover()!.querySelector('button[aria-label^="Chat actions"]')?.className).toContain('max-xl:size-11');
+});
+
+test('on a phone the title, led by the dot, opens the chats as a bottom sheet with 44 px actions and 52 px rows', () => {
+  phoneScreen();
+  const { opened, calls } = renderBar();
+  expect(trigger()).toBeNull();
+  const title = document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+  expect(title.firstElementChild?.getAttribute('data-testid')).toBe('status');
+  expect(title.textContent).toBe('I just added relay (/home/relay)');
+
+  act(() => title.click());
+  const sheet = document.querySelector('[role="dialog"]')!;
+  expect(sheet.textContent).toContain('Chats');
+  const touch = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((each) => each.textContent === label)!;
+  expect(touch('New chat').className).toContain('h-11');
+  expect(touch('Search this chat').className).toContain('h-11');
+  const row = touch('Plan the release');
+  expect(row.className).toContain('min-h-13');
+  expect(sheet.querySelector('button[aria-label^="Chat actions"]')?.className).toContain('size-11');
+  expect(sheet.querySelector('[role="radio"]')?.parentElement?.className).toContain('h-11');
+
+  act(() => row.click());
+  expect(opened).toEqual([B]);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  act(() => title.click());
+  act(() => touch('New chat').click());
+  expect(calls).toEqual(['new']);
 });

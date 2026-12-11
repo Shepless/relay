@@ -1,15 +1,14 @@
 import { isInFlight, needsOwner, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { Bot, Rocket } from 'lucide-react';
 import { useMemo } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
-import { SliceStatusDot, StatusDot } from '../ui/status-dot';
-import { WorkTypeIcon } from '../ui/work-type-badge';
-import { AgentStateCue, elapsedOf, useNow } from './AgentTranscriptSlideOver';
-import { Cue, DisclosureRow, LinkRow, RailLinks, Section, Tile, type RailLink } from './lead-rail-parts';
+import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
+import { RailGroup, RailNote } from './lead-rail-parts';
 import type { RunningAgent } from './lead-chat-state';
+import { StatusRow } from './relay/Panel';
+import { SLICE_STATUS_TONE, StatusBadge, workTypeFromSlug, type StatusTone } from './relay/Status';
+import { TextLink } from './relay/Extras';
 import { duration } from './SliceStepTrack';
-import { ago } from './WorkBoard';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
 type Release = RpcOutput<'release.list'>['releases'][number];
@@ -47,10 +46,22 @@ export function useRailWork(projectId: string): RailWork | null {
   return useMemo(() => (value === null ? null : railWorkOf(value)), [value]);
 }
 
-/** A slice's milestone and type, as its unfolded row names them. */
-const sliceFact = (slice: WorkRailSlice): readonly [string, string] => ['Slice', slice.milestoneCode === null ? slice.milestoneTitle : `${slice.milestoneCode} · ${slice.milestoneTitle}`];
+const AGENT_TONE: Readonly<Record<RunningAgent['state'], StatusTone>> = { running: 'building', done: 'completed', failed: 'failed' };
 
-const sliceIcon = (slice: WorkRailSlice) => <WorkTypeIcon slug={slice.workflowSlug} size="md" />;
+/** A slice as a rail row: its status glyph and work type, opening it on a click. */
+function SliceRow({ slice, status, meta, cue, onOpenSlice }: RailSlice & { readonly meta?: string | undefined; readonly cue?: string; readonly onOpenSlice: (sliceId: SliceId) => void }) {
+  return (
+    <StatusRow
+      layout="stacked"
+      tone={SLICE_STATUS_TONE[status.kind]}
+      title={slice.title}
+      workType={workTypeFromSlug(slice.workflowSlug)}
+      meta={meta}
+      cue={cue}
+      onClick={() => onOpenSlice(slice.sliceId)}
+    />
+  );
+}
 
 interface ActiveProps {
   readonly running: readonly RailSlice[];
@@ -59,37 +70,28 @@ interface ActiveProps {
   readonly onOpenAgent: (agent: RunningAgent) => void;
 }
 
-/** Active: the slices in flight, then the agents working for Lead, each unfolding to its facts and a way on. */
+/** Active: the slices in flight, then the agents working for Lead; a click opens the slice or the agent's transcript. */
 export function ActiveWork({ running, agents, onOpenSlice, onOpenAgent }: ActiveProps) {
   const now = useNow(agents.some((agent) => agent.state === 'running'));
   if (running.length + agents.length === 0) return null;
   return (
-    <Section title="Active" count={running.length + agents.length}>
-      {running.map(({ slice, status }) => (
-        <DisclosureRow
-          key={slice.sliceId}
-          icon={sliceIcon(slice)}
-          title={slice.title}
-          cue={<Cue dot={<SliceStatusDot kind={status.kind} size="xs" label={status.label} />}>{slice.currentStep ?? status.label}</Cue>}
-          facts={[sliceFact(slice), ['Step', slice.currentStep ?? '—'], ['Status', status.label], ['Updated', ago(slice.updatedAt)]]}
-          links={[{ label: 'Open slice', onClick: () => onOpenSlice(slice.sliceId) }]}
-        />
+    <RailGroup title="Active" count={running.length + agents.length}>
+      {running.map((item) => (
+        <SliceRow key={item.slice.sliceId} {...item} meta={item.slice.currentStep ?? undefined} onOpenSlice={onOpenSlice} />
       ))}
       {agents.map((agent) => (
-        <DisclosureRow
+        <StatusRow
           key={agent.sessionId}
-          icon={
-            <Tile tone="agent" label="Agent run">
-              <Bot />
-            </Tile>
-          }
+          layout="stacked"
+          tone={AGENT_TONE[agent.state]}
           title={agent.title}
-          cue={<Cue dot={<AgentStateCue state={agent.state} />}>{elapsedOf(agent, now)}</Cue>}
-          facts={[['Agent', agent.agent], ['Elapsed', elapsedOf(agent, now)]]}
-          links={[{ label: 'View transcript', onClick: () => onOpenAgent(agent) }]}
+          meta={agent.agent}
+          cue={elapsedOf(agent, now)}
+          badge={agent.state === 'running' ? undefined : <StatusBadge tone={AGENT_TONE[agent.state]} icon={false}>{agent.state}</StatusBadge>}
+          onClick={() => onOpenAgent(agent)}
         />
       ))}
-    </Section>
+    </RailGroup>
   );
 }
 
@@ -97,17 +99,11 @@ export function ActiveWork({ running, agents, onOpenSlice, onOpenAgent }: Active
 export function QueuedWork({ queued, onOpenSlice }: { readonly queued: readonly RailSlice[]; readonly onOpenSlice: (sliceId: SliceId) => void }) {
   if (queued.length === 0) return null;
   return (
-    <Section title="Queued" count={queued.length}>
-      {queued.map(({ slice, status }) => (
-        <LinkRow
-          key={slice.sliceId}
-          icon={sliceIcon(slice)}
-          title={slice.title}
-          cue={<Cue dot={<StatusDot tone="queued" size="xs" />}>{status.kind === 'queued' && status.queuePosition !== null ? `#${status.queuePosition}` : status.label}</Cue>}
-          onClick={() => onOpenSlice(slice.sliceId)}
-        />
+    <RailGroup title="Queued" count={queued.length}>
+      {queued.map((item) => (
+        <SliceRow key={item.slice.sliceId} {...item} cue={item.status.kind === 'queued' && item.status.queuePosition !== null ? `#${item.status.queuePosition}` : item.status.label} onOpenSlice={onOpenSlice} />
       ))}
-    </Section>
+    </RailGroup>
   );
 }
 
@@ -115,59 +111,32 @@ interface RecentProps {
   readonly recent: readonly RailSlice[];
   /** The newest shipped releases. */
   readonly shipped: readonly Release[];
-  readonly workLink: RailLink;
-  readonly releasesLink: RailLink;
+  readonly onOpenWork: () => void;
+  readonly onOpenReleases: () => void;
   readonly onOpenSlice: (sliceId: SliceId) => void;
 }
 
-/**
- * Recent: the slices just finished, each a calm dim dot and its age (never a repeated status pill), then the releases
- * just shipped, each unfolding to what it shipped.
- */
-export function RecentWork({ recent, shipped, workLink, releasesLink, onOpenSlice }: RecentProps) {
+/** Recent: the slices just finished, each with its age, then the releases just shipped. */
+export function RecentWork({ recent, shipped, onOpenWork, onOpenReleases, onOpenSlice }: RecentProps) {
   const now = Date.now();
-  const sliceRows = recent.map(({ slice, status }) => (
-    <LinkRow
-      key={slice.sliceId}
-      icon={sliceIcon(slice)}
-      title={slice.title}
-      cue={<Cue dot={<SliceStatusDot kind={status.kind} size="xs" label={status.label} className="opacity-60" />}>{duration(now - slice.updatedAt)}</Cue>}
-      onClick={() => onOpenSlice(slice.sliceId)}
-    />
-  ));
-  const releaseRows = shipped.map((release) => (
-    <DisclosureRow
-      key={release.releaseId}
-      icon={
-        <Tile tone="release" label="Release">
-          <Rocket />
-        </Tile>
-      }
-      title={`${release.version ?? 'Release'} · ${release.milestoneTitle}`}
-      cue={<Cue dot={<StatusDot tone="released" size="xs" label="Released" className="opacity-80" />}>{duration(now - (release.releasedAt ?? release.updatedAt))}</Cue>}
-      facts={[
-        ['Milestone', release.milestoneCode === null ? release.milestoneTitle : `${release.milestoneCode} · ${release.milestoneTitle}`],
-        ['Released', ago(release.releasedAt ?? release.updatedAt)],
-        ...(release.commitId === null ? [] : [['Commit', <span key="commit" className="font-mono">{release.commitId.slice(0, 7)}</span>] as const]),
-      ]}
-      links={[releasesLink]}
-    />
-  ));
-  if (sliceRows.length + releaseRows.length === 0) return <Quiet text="Nothing finished yet" link={workLink} />;
+  const count = recent.length + shipped.length;
+  if (count === 0) return <RailNote text="Nothing finished yet" onOpenWork={onOpenWork} />;
   return (
-    <Section title="Recent" count={sliceRows.length + releaseRows.length} action={<RailLinks links={[workLink]} />}>
-      {sliceRows}
-      {releaseRows}
-    </Section>
-  );
-}
-
-/** One calm line in place of an empty tab, with a way on. */
-export function Quiet({ text, link }: { readonly text: string; readonly link: RailLink }) {
-  return (
-    <div className="flex flex-col items-start gap-1.5 px-2 py-3 text-[12.5px] text-muted-foreground">
-      <p>{text}</p>
-      <RailLinks links={[link]} button />
-    </div>
+    <RailGroup title="Recent" count={count} action={<TextLink onClick={onOpenWork}>Open Work</TextLink>}>
+      {recent.map((item) => (
+        <SliceRow key={item.slice.sliceId} {...item} cue={duration(now - item.slice.updatedAt)} onOpenSlice={onOpenSlice} />
+      ))}
+      {shipped.map((release) => (
+        <StatusRow
+          key={release.releaseId}
+          layout="stacked"
+          tone="released"
+          title={`${release.version ?? 'Release'} · ${release.milestoneTitle}`}
+          meta={release.commitId?.slice(0, 7)}
+          cue={duration(now - (release.releasedAt ?? release.updatedAt))}
+          onClick={onOpenReleases}
+        />
+      ))}
+    </RailGroup>
   );
 }

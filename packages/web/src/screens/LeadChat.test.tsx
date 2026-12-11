@@ -125,9 +125,12 @@ const textButton = (text: string) => {
   return found;
 };
 
+/** The chats dropdown's button, right after the title. */
+const chatsTrigger = () => document.querySelector<HTMLButtonElement>('h1 + [data-slot="popover-trigger"]')!;
+
 /** A command in the header's chats dropdown (New chat, Search this chat), opened first. */
 const dropdownAction = (label: string) => {
-  act(() => document.querySelector<HTMLButtonElement>('header [data-slot="popover-trigger"]')!.click());
+  act(() => chatsTrigger().click());
   act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="popover-content"] button')).find((each) => each.textContent?.startsWith(label))!.click());
 };
 
@@ -147,9 +150,12 @@ function type(text: string) {
   return box;
 }
 
-/** A screen as wide as a desktop (or not). */
-function screenWidth(wide: boolean) {
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: wide, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+const XL = '(min-width: 1280px)';
+const BELOW_MD = '(max-width: 767px)';
+
+/** A screen as wide as `xl` (the Lead rail docks), or a phone below `md`; neither is a desktop narrower than `xl`. */
+function screenWidth(wide: boolean, phone = false) {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: (wide && query === XL) || (phone && query === BELOW_MD), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 }
 
 /** The tab shown or hidden, as the browser says through `visibilitychange`; put back after each test. */
@@ -464,7 +470,7 @@ test("New chat from a chat already on a model starts on the owner's Lead default
 });
 
 const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
-const railSections = () => Array.from(rail()?.querySelectorAll('section') ?? []).map((section) => section.getAttribute('aria-label'));
+const railSections = () => Array.from(rail()?.querySelectorAll('section[aria-label]') ?? []).map((section) => section.getAttribute('aria-label'));
 /** Live's groups for a chat need and a running slice: no chats, and no group left empty. */
 const RAIL_SECTIONS = ['Needs you', 'Active'];
 
@@ -490,41 +496,84 @@ test('the Lead rail is docked beside the chat (shown from xl up) on the bounded 
   act(() => screen.root.unmount());
 });
 
-test('inside the app on a desktop the top bar holds a pulsing connection dot, the long ellipsized title and one chats dropdown with New chat and Search, with no second header, badge or panel toggle; a phone or a bare screen keeps its own compact header', async () => {
-  const inBar = (selector: string) => document.querySelector(`header[class*="bg-sidebar"] ${selector}`);
-  // jsdom has no matchMedia, which reads as a desktop; `screenWidth(true)` would match the below-md query too
-  const wide = renderLeadChat(true);
-  await openChat(wide);
+/** What the app's one top bar holds. */
+const inBar = (selector: string) => document.querySelector(`header[class*="bg-sidebar"] ${selector}`);
+
+test('inside the app the one top bar holds a pulsing connection dot, the ellipsized title and the chats dropdown, tightly grouped, with no desktop rail toggle (an Activity button below xl)', async () => {
+  const dotOf = () => inBar('[role="img"][aria-label]:has([data-tone])');
+  screenWidth(false);
+  const desktop = renderLeadChat(true);
+  await openChat(desktop);
   expect(document.querySelectorAll('header')).toHaveLength(1);
-  const dot = inBar('[data-slot="status-dot"]');
-  expect(dot?.getAttribute('aria-label')).toMatch(/^(Connected|Reconnecting)$/);
-  expect(dot?.className).toContain('animate-pulse');
-  expect(dot?.className).toContain('motion-reduce:animate-none');
-  expect(dot!.compareDocumentPosition(inBar('h1')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(inBar('[data-slot="status-badge"]')).toBeNull();
-  expect(inBar('h1')?.className).toContain('min-w-0 flex-1 truncate');
-  expect(inBar('[aria-label="Lead panel"]')).toBeNull();
+  expect(dotOf()?.getAttribute('aria-label')).toMatch(/^(Connected|Reconnecting)$/);
+  expect(dotOf()?.querySelector('[data-tone]')?.className).toContain('animate-pulse motion-reduce:animate-none');
+  expect(dotOf()!.compareDocumentPosition(inBar('h1')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(inBar('h1')?.className).toContain('min-w-0 truncate');
+  expect(inBar('h1')?.parentElement?.className).toContain('gap-2');
+  expect(inBar('h1')?.parentElement?.querySelectorAll('[data-slot="popover-trigger"]')).toHaveLength(1);
   expect(inBar('[aria-label="Search this chat"]')).toBeNull();
   expect(inBar('[aria-label="New chat"]')).toBeNull();
-  expect(document.querySelectorAll('header [data-slot="popover-trigger"]')).toHaveLength(1);
-  act(() => wide.root.unmount());
+  // below xl the rail is not docked: the Activity button is its only way in
+  expect(inBar('button[aria-label="Activity"]')?.className).toContain('size-8');
+  act(() => desktop.root.unmount());
   document.body.innerHTML = '';
 
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  screenWidth(true);
+  const docked = renderLeadChat(true);
+  await openChat(docked);
+  expect(inBar('button[aria-label="Activity"]')).toBeNull();
+  expect(inBar('[aria-label="Lead panel"]')).toBeNull();
+  act(() => docked.root.unmount());
+});
+
+test('on a phone the one top bar\'s title opens the chats (led by the dot) and an Activity button is 44 px; a bare screen lays its header out inline', async () => {
+  screenWidth(false, true);
   const phone = renderLeadChat(true);
-  const headers = document.querySelectorAll('header');
-  expect(headers).toHaveLength(2);
-  expect(headers[0]?.querySelector('[data-slot="popover-trigger"]')).toBeNull();
-  expect(headers[1]?.querySelector('[data-slot="popover-trigger"]')).not.toBeNull();
+  await openChat(phone);
+  const title = inBar('button[aria-haspopup="dialog"]');
+  expect(title?.textContent).toBe('Plan M6/03');
+  expect(title?.querySelector('[data-tone]')).not.toBeNull();
+  expect(inBar('[data-slot="popover-trigger"]')).toBeNull();
+  expect(inBar('button[aria-label="Activity"]')?.className).toContain('size-11');
   act(() => phone.root.unmount());
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
 
   const bare = renderLeadChat();
   await openChat(bare);
-  expect(document.querySelectorAll('header')).toHaveLength(1);
-  expect(document.querySelector('header [data-slot="popover-trigger"]')).not.toBeNull();
+  expect(document.querySelectorAll('header')).toHaveLength(0);
+  expect(document.querySelector('[data-slot="page-header"] h1 + [data-slot="popover-trigger"]')).not.toBeNull();
   act(() => bare.root.unmount());
+});
+
+test('on a phone the title opens the Chats sheet with New chat and Search this chat; Search closes it and leaves focus in the search box, and Activity opens the rail items with pinned tabs, closing on a row', async () => {
+  screenWidth(false, true);
+  const screen = renderLeadChat();
+  await openChat(screen);
+  const sheet = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Chats'));
+  act(() => document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click());
+  expect(sheet()?.querySelector('[data-slot="popover-content"]')).toBeNull();
+  expect(Array.from(sheet()!.querySelectorAll('[role="radio"]')).map((each) => each.textContent)).toEqual(['Active 1', 'Archived']);
+  act(() => textButton('Search this chat').click());
+  await act(() => new Promise((done) => setTimeout(done, 0)));
+  expect(sheet()).toBeUndefined();
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Search messages');
+
+  // closed, the sheet subscribes to nothing: its views open with it
+  expect(screen.subOf('workRail')).toBeUndefined();
+  act(() => button('Activity').click());
+  feedRail(screen);
+  const activity = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Activity'))!;
+  // the tabs are the sheet's fixed row, the items scroll under them
+  expect(activity().querySelector('[role="tablist"]')).not.toBeNull();
+  expect(activity().querySelector('.overflow-y-auto [role="tablist"]')).toBeNull();
+  expect(Array.from(activity().querySelectorAll('[role="tab"]')).map((tab) => tab.textContent)).toEqual(['Live2', 'Recent0']);
+  expect(Array.from(activity().querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Active']);
+  act(() => (Array.from(activity().querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Composer')))!.click());
+  // the row closes the sheet and opens the slice, live
+  expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
+  expect(screen.sent.some((message) => message.view?.name === 'slice' && message.view.sliceId === SLICE)).toBe(true);
+  act(() => screen.root.unmount());
 });
 
 test('the chats dropdown starts a new chat and opens search, closing itself, and Ctrl/⌘ + F still opens search', async () => {
@@ -541,7 +590,7 @@ test('the chats dropdown starts a new chat and opens search, closing itself, and
   expect(document.querySelector('input[aria-label="Search messages"]')).not.toBeNull();
   dropdownAction('New chat');
   expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
-  expect(document.querySelector('header h1')?.textContent).toBe('New chat');
+  expect(document.querySelector('h1')?.textContent).toBe('New chat');
   act(() => screen.root.unmount());
 });
 
@@ -556,18 +605,14 @@ function runningPatch(screen: ReturnType<typeof renderLeadChat>, rev: number, ru
   screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev, view: { name: 'chats', value } });
 }
 const runningSection = () => rail()?.querySelector('section[aria-label="Active"]');
-/** An agent's row in Active, with its drawer once unfolded. */
+/** An agent's row in Active. */
 const runningRow = (title: string) => {
-  const found = Array.from(runningSection()?.querySelectorAll('li') ?? []).find((each) => each.querySelector('button')?.textContent?.includes(title));
+  const found = Array.from(runningSection()?.querySelectorAll<HTMLElement>('[role="button"]') ?? []).find((each) => each.textContent?.includes(title));
   if (found === undefined) throw new Error(`no Active row for ${title}`);
   return found;
 };
-/** Unfolds an agent's row and follows its View transcript. */
-const openAgent = (title: string) => {
-  const row = runningRow(title);
-  act(() => row.querySelector('button')!.click());
-  act(() => Array.from(row.querySelectorAll('button')).find((each) => each.textContent === 'View transcript')!.click());
-};
+/** Opens an agent's transcript from its row. */
+const openAgent = (title: string) => act(() => runningRow(title).click());
 const transcript = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Fix the parser') || each.textContent?.includes('Where should caching live'));
 const shown = () => transcript()?.textContent ?? '';
 const inTranscript = (selector: string) => Array.from(transcript()?.querySelectorAll(selector) ?? []).map((each) => each.textContent ?? '');
@@ -579,7 +624,7 @@ test("the rail's Agents section lists Lead's working agents live from the chats 
   expect(runningSection()).toBeFalsy();
 
   runningPatch(screen, 2, [worker('running'), sideChat]);
-  expect(runningRow('Fix the parser').querySelector('[aria-label="Running"]')).not.toBeNull();
+  expect(runningRow('Fix the parser').querySelector('[data-tone="building"]')).not.toBeNull();
   openAgent('Fix the parser');
   expect(runningRow('Fix the parser').textContent).toContain('Coder');
   const sub = screen.sent.findLast((message) => message.type === 'stream.sub' && (message.stream as { sessionId?: string } | undefined)?.sessionId === WORKER);
@@ -1204,7 +1249,7 @@ function manageChats(wide: boolean) {
 const answerArchived = (screen: ReturnType<typeof manageChats>, chats: readonly object[], more = false) => screen.answer('chat.list', { chats, folders: [], more });
 const archivedReads = (screen: ReturnType<typeof manageChats>) => screen.sent.filter((message) => message.call?.name === 'chat.list');
 /** The top bar's chat switcher opens its chats downward in a popover: `chatsSection` is that popover, once opened. */
-const openChats = () => act(() => document.querySelector<HTMLButtonElement>('header [data-slot="popover-trigger"]')!.click());
+const openChats = () => act(() => chatsTrigger().click());
 const chatsSection = () => document.querySelector('[data-slot="popover-content"]');
 const chatRows = () => Array.from(chatsSection()?.querySelectorAll('li > button:not([aria-haspopup])') ?? []).map((row) => row.textContent);
 const chatMenu = (title: string) => act(() => button(`Chat actions for ${title}`).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
@@ -1275,11 +1320,11 @@ test('the top bar\'s switcher manages chats: Active | Archived with counts, rena
   act(() => screen.root.unmount());
 });
 
-test('Delete asks in a modal, deletes the chat and falls back to the primary Lead chat; at phone width every row keeps a 40 px ⋯', async () => {
+test('Delete asks in a modal, deletes the chat and falls back to the primary Lead chat; below xl every row keeps a 44 px ⋯', async () => {
   const screen = manageChats(false);
   openChats();
   const trigger = button('Chat actions for Older');
-  expect(trigger.className).toContain('size-10');
+  expect(trigger.className).toContain('max-xl:size-11');
   expect(trigger.className.split(' ').filter((name) => name.includes('opacity-0'))).toEqual(['xl:opacity-0']);
 
   const showArchived = () => act(() => chatsSection()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click());
@@ -1336,7 +1381,7 @@ test('the Archived shelf pages: a full page says "Archived N+" and Load more rea
   expect(badge()).toBe('Archived 1');
   // an archived chat opened from its shelf keeps its own title in the top bar
   act(() => Array.from(chatsSection()!.querySelectorAll<HTMLButtonElement>('li > button')).find((row) => row.textContent === 'Shelved')!.click());
-  expect(document.querySelector('header h1')?.textContent).toBe('Shelved');
+  expect(document.querySelector('h1')?.textContent).toBe('Shelved');
   openChats();
   act(() => chatsSection()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click());
 

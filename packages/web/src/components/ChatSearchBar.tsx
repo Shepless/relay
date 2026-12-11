@@ -1,8 +1,9 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { IconButton } from './relay/Button';
+import { Input } from './relay/Form';
 
 type ChatSearchResult = RpcOutput<'chat.search'>;
 type Match = ChatSearchResult['matches'][number];
@@ -25,6 +26,7 @@ const SEARCH_DEBOUNCE_MS = 150;
  * Enter goes to the next match (Shift + Enter the one before), a click goes to that one, and Escape anywhere in it closes it.
  */
 export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarProps) {
+  const size = useMediaQuery(BELOW_MD) ? 'touch' : 'sm';
   const [query, setQuery] = useState('');
   const box = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -52,11 +54,12 @@ export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarP
     onClose();
   };
   return (
-    <section aria-label="Search this chat" onKeyDown={onEscape} className="shrink-0 border-b bg-background px-3 py-2 md:px-4">
+    <section aria-label="Search this chat" onKeyDown={onEscape} className="shrink-0 border-b border-border bg-background px-4 py-2 md:px-6">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5">
         <div className="flex min-w-0 items-center gap-1">
-          <Search className="size-4 shrink-0 text-muted-foreground" />
-          <input
+          <Input
+            icon="search"
+            size={size}
             aria-label="Search messages"
             placeholder="Search this chat…"
             ref={box}
@@ -66,23 +69,17 @@ export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarP
               setAt(null);
             }}
             onKeyDown={onEnter}
-            className="h-8 min-w-0 flex-1 bg-transparent px-1 text-[16px] outline-none placeholder:text-muted-foreground md:text-sm"
+            className="min-w-0 flex-1"
           />
-          <span role="status" className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          <span role="status" className="caption shrink-0 text-muted-foreground">
             {matchCount(query.trim(), result, at)}
           </span>
-          <Button variant="ghost" size="icon" className="size-7 shrink-0" aria-label="Previous match" disabled={matches.length === 0} onClick={() => step(-1)}>
-            <ChevronUp />
-          </Button>
-          <Button variant="ghost" size="icon" className="size-7 shrink-0" aria-label="Next match" disabled={matches.length === 0} onClick={() => step(1)}>
-            <ChevronDown />
-          </Button>
-          <Button variant="ghost" size="icon" className="size-7 shrink-0" aria-label="Close search" onClick={onClose}>
-            <X />
-          </Button>
+          <IconButton icon="chevron-up" label="Previous match" size={size} disabled={matches.length === 0} onClick={() => step(-1)} />
+          <IconButton icon="chevron-down" label="Next match" size={size} disabled={matches.length === 0} onClick={() => step(1)} />
+          <IconButton icon="x" label="Close search" size={size} onClick={onClose} />
         </div>
         {error !== null && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="caption text-destructive">
             {error}
           </p>
         )}
@@ -108,7 +105,7 @@ function MatchList({ matches, at, onPick }: { readonly matches: readonly Match[]
             type="button"
             aria-current={index === at}
             onClick={() => onPick(index)}
-            className={cn('flex w-full min-w-0 items-baseline gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent', index === at && 'bg-accent')}
+            className={cn('caption flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:min-h-8', index === at && 'bg-secondary')}
           >
             <span className="shrink-0 font-medium text-muted-foreground">{match.kind === 'user_message' ? 'You' : 'Lead'}</span>
             <span className="min-w-0 flex-1 truncate">{match.snippet}</span>
