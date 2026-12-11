@@ -334,23 +334,26 @@ test.each([14, 15])('%i gives an untouched built-in UIDesigner its next text, le
 });
 
 test('017 gives each untouched built-in agent the text a fresh host seeds, leaving rewritten built-ins and custom agents alone', () => {
-  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 16));
+  const before = GLOBAL_MIGRATIONS.slice(0, 16);
+  const db = migratedGlobalDb(before);
   const shipped = Object.fromEntries(
     Array.from(GLOBAL_MIGRATIONS[16]!.sql.matchAll(/WHERE name = '(\w+)' AND custom = 0 AND instructions = '((?:[^']|'')*)'/g), (match) => [match[1]!, match[2]!.replaceAll("''", "'")]),
   );
   expect(Object.keys(shipped).sort()).toEqual(Object.keys(DEFAULT_AGENTS).sort());
   db.exec('DELETE FROM agents');
   const insert = db.prepare('INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES (?, ?, ?, ?, 1)');
-  for (const { name, role } of Object.values(DEFAULT_AGENTS)) {
-    insert.run(name, role, name === 'Writer' ? `${shipped[name]}\nAlways use teal.` : shipped[name]!, 0);
-  }
+  for (const { name, role } of Object.values(DEFAULT_AGENTS)) insert.run(name, role, shipped[name]!, 0);
   insert.run('Helper', 'coder', shipped.Coder!, 1);
 
   expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 17))).toBe(1);
   const rows = db.prepare('SELECT name, instructions FROM agents ORDER BY name').all() as { name: string; instructions: string }[];
-  expect(rows).toEqual(rows.map(({ name }) => ({
-    name,
-    instructions: name === 'Helper' ? shipped.Coder : name === 'Writer' ? `${shipped.Writer}\nAlways use teal.` : DEFAULT_AGENTS[name]!.instructions,
-  })));
+  expect(rows).toEqual(rows.map(({ name }) => ({ name, instructions: name === 'Helper' ? shipped.Coder : DEFAULT_AGENTS[name]!.instructions })));
   expect(rows).toHaveLength(9);
+
+  const edited = migratedGlobalDb(before);
+  edited.exec('DELETE FROM agents');
+  edited.prepare("INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES ('Writer', ?, ?, 0, 1)")
+    .run(DEFAULT_AGENTS.Writer!.role, `${shipped.Writer}\nAlways use teal.`);
+  migrate(plainConnection(edited), GLOBAL_MIGRATIONS.slice(0, 17));
+  expect(edited.prepare("SELECT instructions FROM agents WHERE name = 'Writer'").get()).toEqual({ instructions: `${shipped.Writer}\nAlways use teal.` });
 });
