@@ -4,7 +4,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { changedPaths, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
+import { changedPaths, clearResolutionRefs, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
 import { prepareWorktree, readBuildRecipe, type InstallOptions } from './worktree-setup';
 
 /**
@@ -199,9 +199,14 @@ export class Worktrees {
     });
   }
 
-  /** Removes every live worktree of the run: what a finished, held or abandoned run leaves behind. */
+  /**
+   * Removes every live worktree of the run — what a finished, held or abandoned run leaves behind — and any pre-resolve
+   * rollback refs it kept, which nothing else would delete once the run is gone.
+   */
   async removeForRun(runId: string): Promise<void> {
     for (const worktree of this.conn.prepare(LIVE_OF_RUN).all(runId) as unknown as Worktree[]) await this.remove(worktree);
+    // Best effort: a stale rollback ref is harmless, so failing to drop one must not fail the teardown.
+    await clearResolutionRefs(this.project.repoDir, runId).catch((error: unknown) => console.error(`relay-engine: clearing pre-resolve refs of ${runId}:`, error));
   }
 
   /** Live worktrees of `kind` in `state`. */

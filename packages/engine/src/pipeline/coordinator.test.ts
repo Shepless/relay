@@ -701,6 +701,8 @@ describe('liveAdapters', () => {
     await e.connect();
     const pTools = tools(e);
     await until(() => state(e, 's1') === 'completed');
+    // The completed slice's worktree is torn down (a git call) before Lead is mailed, so s2 must not start until then.
+    await until(() => (e.conn.prepare('SELECT count(*) AS n FROM agent_mail').get() as { n: number }).n === 1);
 
     expect(e.conn.prepare('SELECT lead_session_id AS lead FROM runs WHERE slice_id = ?').get(ids.s1)).toEqual({ lead: leadId });
     await pTools.slice_run!({ action: 'build', sliceId: ids.s2 }, caller);

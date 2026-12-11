@@ -178,6 +178,20 @@ export async function revParse(cwd: string, ref: string): Promise<string> {
   return (await runGit(cwd, ['rev-parse', '--verify', `${ref}^{commit}`])).trim();
 }
 
+/** The commit `ref` names, or null when there is none. */
+export async function refOf(cwd: string, ref: string): Promise<string | null> {
+  return (await runGit(cwd, ['for-each-ref', '--format=%(objectname)', ref])).trim() || null;
+}
+
+/** The refs a merge-conflict resolution or rebase repair of `runId` keeps so it can roll back: the branch tip and the worktree base. */
+export const TIP_REF = (runId: string): string => `refs/relay/pre-resolve/${runId}`;
+export const BASE_REF = (runId: string): string => `refs/relay/pre-resolve-base/${runId}`;
+
+/** Deletes the rollback refs of `runId`'s resolution, whichever are present. */
+export async function clearResolutionRefs(repoDir: string, runId: string): Promise<void> {
+  for (const ref of [TIP_REF(runId), BASE_REF(runId)]) if (await refOf(repoDir, ref)) await runGit(repoDir, ['update-ref', '-d', ref]);
+}
+
 /** Whether `ancestor` is reachable from `descendant` (true when they are the same commit). */
 export function isAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean> {
   return gitTest(cwd, ['merge-base', '--is-ancestor', ancestor, descendant]);

@@ -3,7 +3,7 @@
 // checked for leftover conflicts and committed.
 // Before anything moves, the branch tip and the worktree's base are kept as refs, so any failure (here, in the Coder's
 // turn, in the check after it, or a crash in between) rolls the build back to exactly what it was: nothing is lost.
-import { gitStatus, gitTest, revParse, runGit } from '../git/git';
+import { BASE_REF, clearResolutionRefs, gitStatus, gitTest, refOf, revParse, runGit, TIP_REF } from '../git/git';
 import type { Worktree, Worktrees } from '../git/worktrees';
 
 /** What a prepared resolution left for the Coder: the paths still in conflict (none when the replay applied cleanly). */
@@ -13,14 +13,7 @@ export interface Prepared {
   readonly conflicted: readonly string[];
 }
 
-const TIP_REF = (runId: string): string => `refs/relay/pre-resolve/${runId}`;
-const BASE_REF = (runId: string): string => `refs/relay/pre-resolve-base/${runId}`;
 const MARKER = /leftover conflict marker/;
-
-/** The commit `ref` names, or null when there is none. */
-async function refOf(cwd: string, ref: string): Promise<string | null> {
-  return (await runGit(cwd, ['for-each-ref', '--format=%(objectname)', ref])).trim() || null;
-}
 
 const unmerged = async (cwd: string): Promise<string[]> =>
   [...new Set((await runGit(cwd, ['diff', '--name-only', '-z', '--diff-filter=U'])).split('\0').filter(Boolean))];
@@ -49,8 +42,7 @@ export async function rollbackResolution(worktrees: Worktrees, build: Worktree):
 
 /** Forgets a pending resolution: its check passed (or it was rolled back), so there is nothing to go back to. */
 export async function clearResolution(worktrees: Worktrees, runId: string): Promise<void> {
-  const repo = worktrees.project.repoDir;
-  for (const ref of [TIP_REF(runId), BASE_REF(runId)]) if (await refOf(repo, ref)) await runGit(repo, ['update-ref', '-d', ref]);
+  await clearResolutionRefs(worktrees.project.repoDir, runId);
 }
 
 /**

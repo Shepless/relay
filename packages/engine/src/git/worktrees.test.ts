@@ -165,6 +165,21 @@ test('createReplay makes a detached worktree at the commit with no branch, refus
   expect(sh(repo.repo, 'for-each-ref', 'refs/heads')).toBe(branches);
 });
 
+test('removeForRun deletes the run\'s pre-resolve refs, succeeds when absent, and leaves other runs\' refs', async () => {
+  const { worktrees, runId } = setup();
+  const head = sh(repo.repo, 'rev-parse', 'HEAD');
+  const refs = (id: string) => [`refs/relay/pre-resolve/${id}`, `refs/relay/pre-resolve-base/${id}`];
+  const listed = () => sh(repo.repo, 'for-each-ref', '--format=%(refname)', 'refs/relay');
+
+  await worktrees.removeForRun(runId);
+  for (const ref of [...refs(runId), ...refs('other')]) sh(repo.repo, 'update-ref', ref, head);
+
+  await worktrees.removeForRun(runId);
+
+  expect(listed().split('\n')).toEqual(refs('other').sort());
+  await worktrees.removeForRun(runId);
+});
+
 test('resetTo removes untracked files but keeps ignored dependencies', async () => {
   npmProject();
   const { worktrees, runId } = setup();
