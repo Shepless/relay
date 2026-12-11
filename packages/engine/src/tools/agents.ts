@@ -13,6 +13,3 @@ export function sentAgents(agents: Snapshots['agents']): readonly Agent[] {
 
 /** Agent `name`, if any. */
 export const agentNamed = (agents: Snapshots['agents'], name: string): Agent | undefined => agents?.find((agent) => same(agent.name, name));
-
-/** The agent playing `role`, if any. */
-export const agentWithRole = (agents: Snapshots['agents'], role: string): Agent | undefined => agents?.find((agent) => same(agent.role, role));

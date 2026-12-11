@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { LEAD_INSTRUCTIONS } from './step-prompts';
+import { LEAD_INSTRUCTIONS, stepCoreInstructions, stepIdentity } from './step-prompts';
 
 test("Lead's instructions carry Relay's operating rules and name neither the retired agent tool nor an agents screen", () => {
   expect(LEAD_INSTRUCTIONS).toMatch(/Relay tools \(the relay MCP server\) and their instructions/);
@@ -8,4 +8,19 @@ test("Lead's instructions carry Relay's operating rules and name neither the ret
   expect(LEAD_INSTRUCTIONS).toMatch(/slice_run "build"/);
   expect(LEAD_INSTRUCTIONS).toMatch(/workflow "run"[^]*research, architecture, ui_design/);
   expect(LEAD_INSTRUCTIONS).not.toMatch(/\bagents?\b/i);
+});
+
+test.each([
+  { name: 'a review', step: { step_type: 'review' }, expected: /adversarial reviewer[^]*Never edit files[^]*one relay `verdict` tool call/ },
+  { name: 'a step that outputs a verdict', step: { step_type: 'agent', output: 'verdict' }, expected: /adversarial reviewer/ },
+  { name: 'a repair', step: { step_type: 'repair' }, expected: /root causes[^]*targeted checks only[^]*`task_done`/ },
+  { name: 'a design agent', step: { step_type: 'agent', output: 'design' }, expected: /Never edit the project's source files[^]*`save_design`[^]*`visual_qa`/ },
+  { name: 'any other agent', step: { step_type: 'agent', output: 'report' }, expected: /`ask_user`/ },
+] as const)('$name gets its own core mechanics', ({ step, expected }) => {
+  expect(stepCoreInstructions(step)).toMatch(expected);
+});
+
+test('a step runs as itself with its core mechanics, never a host agent', () => {
+  const step = { step_name: 'mockup', step_type: 'agent', output: 'design' } as const;
+  expect(stepIdentity(step)).toEqual({ name: 'mockup', instructions: stepCoreInstructions(step) });
 });

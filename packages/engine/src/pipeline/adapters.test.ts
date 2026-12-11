@@ -50,10 +50,7 @@ test('a review is routed away from the family of the run\'s latest build, a repa
   expect(routeOf(conn, 'r1', 'feature', review, [], availability)).toMatchObject({ kind: 'dispatch', route: GEMINI });
 });
 
-test.each([
-  { how: 'by role', name: 'Critic', role: 'Reviewer' },
-  { how: 'by name', name: 'Reviewer', role: 'Critic' },
-])('a review step is prompted with its host agent ($how, ignoring case), the rules and the packs for the slice\'s lanes (never one merely assigned to the agent), recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async ({ name, role }) => {
+test('a review step is prompted with its core mechanics, its brief, the rules and the packs for the slice\'s lanes with no host agent consulted, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -61,13 +58,12 @@ test.each([
   writeFileSync(join(dir, 'knowledge', 'engine', 'pack.md'), '---\ntitle: Engine\npaths: [relay-v3/packages/engine/src/**]\n---\nEngine notes.\n');
   mkdirSync(join(dir, 'knowledge', 'style'));
   writeFileSync(join(dir, 'knowledge', 'style', 'pack.md'), '---\ntitle: Style\npaths: [docs/**]\n---\nStyle notes.\n');
-  const reviewer = { name, role, instructions: 'You review.', tools: [], custom: false };
   const prompts: string[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: [reviewer], config: null }),
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     assemble: promptAssembler(conn, { knowledgeDir: join(dir, 'knowledge'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
     spawn: () => {
       const runner = mockRunner(7, {
@@ -86,17 +82,17 @@ test.each([
   });
 
   const result = await adapters.steps.review.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: { ...review, brief: 'Check the plan\'s acceptance.' }, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
 
   expect(result).toMatchObject({ outcome: 'failed', summary: 'The reviewer gave no verdict. Its last words: Two problems found.' });
   expect(prompts).toHaveLength(1);
-  expect(prompts[0]).toMatch(/You review\.[\s\S]*- Be plain\.[\s\S]*- v3 only\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*relay `verdict` tool/);
+  expect(prompts[0]).toMatch(/independent, adversarial reviewer[\s\S]*- Be plain\.[\s\S]*- v3 only\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*This step's brief:\nCheck the plan's acceptance\.[\s\S]*relay `verdict` tool/);
   expect(prompts[0]).not.toContain('Style notes.');
   // The packs given are recorded against the step's own session.
   expect(conn.prepare('SELECT s.agent_name AS agent, k.pack_name AS pack FROM knowledge_deliveries AS k JOIN sessions AS s ON s.id = k.session_id ORDER BY pack').all())
-    .toEqual([{ agent: name, pack: 'engine' }]);
+    .toEqual([{ agent: 'review', pack: 'engine' }]);
 });
 
 test('a review step\'s prompt names the slice\'s attached records, one missing from disk marked and the step still run', async () => {

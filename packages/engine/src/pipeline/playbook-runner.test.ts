@@ -345,3 +345,24 @@ test('stopping an undriven usesWorktree playbook removes its copy, and crash res
     steps: [{ name: 'first', status: 'succeeded' }, { name: 'second', status: 'succeeded' }],
   });
 });
+
+test('a card shows an adapter step (command) as leaving no output, not a report', () => {
+  const check: WorkflowStep = { ...step('check', 'agent'), step_type: 'command', role: null, adapter: 'project-check', models: [] };
+  const h = harness([playbook([step('think', 'agent'), check, step('judge', 'review')])], {});
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Look', sessionId: LEAD as never, initiatedBy: 'owner' });
+  expect(cardOf(h.conn, runId).card.steps.map((each) => [each.name, (each as { output?: string }).output])).toEqual([['think', 'report'], ['check', 'none'], ['judge', 'verdict']]);
+});
+
+test('draining a usesWorktree playbook mid-step keeps its copy, which only the resumed run\'s completion removes', async () => {
+  const h = harness([playbook([step('first', 'agent', { output: 'none' })], { usesWorktree: true })], { first: [{ hang: true }, { say: 'One.' }] });
+  const drained = h.start();
+  const { runId } = drained.run({ slug: 'pb', objective: 'Keep', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(() => h.prompts.length === 1);
+
+  await drained.close();
+  expect([runRow(h.conn, runId), h.removed]).toEqual([{ state: 'active', kind: 'thinking' }, []]);
+
+  h.start().resume();
+  await waitUntil(ended(h.conn, runId));
+  expect([runRow(h.conn, runId), h.removed]).toEqual([{ state: 'completed', kind: 'thinking' }, [runId]]);
+});

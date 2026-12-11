@@ -24,12 +24,13 @@ import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
-import { agentFor, availabilityOf, lastWords, promptOf, runCheck, stepTask, turnUsage } from './adapters';
+import { availabilityOf, lastWords, promptOf, runCheck, stepTask, turnUsage } from './adapters';
 import { keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { toEnd, type StepResult } from './runner';
 import { RuntimeStore } from './runtime';
 import { buildSliceTask } from './slice-prompt';
+import { stepIdentity } from './step-prompts';
 
 type StopActor = 'owner' | 'lead' | 'relay';
 type Start = Extract<RpcInput<'pipeline.abTest'>, { op: 'start' }>;
@@ -549,7 +550,7 @@ export class AbTestRunner {
     signal: AbortSignal, budget: ResourceBudget | undefined, onSession: (sessionId: string) => void,
   ): Promise<StepResult> {
     const { conn, blobs } = this.options;
-    const agent = agentFor(this.options.snapshots(), { step });
+    const agent = stepIdentity(step);
     const sessionId = randomUUID();
     const acp = await AcpSession.start({
       conn, blobs, spawn: this.options.spawn, tools: this.options.tools, route, now: this.now, cwd, env: launch.launch.env,
@@ -560,7 +561,7 @@ export class AbTestRunner {
     const kill = (): void => acp.kill();
     signal.addEventListener('abort', kill, { once: true });
     try {
-      const prompt = await promptOf(this.options, { sessionId, role: agent.role, instructions: agent.instructions, lanes: JSON.parse(slice.lanes) as string[], task });
+      const prompt = await promptOf(this.options, { sessionId, instructions: agent.instructions, lanes: JSON.parse(slice.lanes) as string[], task });
       const end = await acp.prompt(prompt, 'step');
       const usage = turnUsage(conn, dispatchId, route.model, end.usage);
       if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route), usage };

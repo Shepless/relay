@@ -18,11 +18,12 @@ import { keepRecord } from '../tools/records';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
-import { agentFor, availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, routeOf, runCheck, turnUsage } from './adapters';
+import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, routeOf, runCheck, turnUsage } from './adapters';
 import { keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { toEnd, type StepResult } from './runner';
 import { RuntimeStore } from './runtime';
+import { stepIdentity } from './step-prompts';
 
 type StopActor = 'owner' | 'lead' | 'relay';
 type Starter = RpcInput<'pipeline.runWorkflow'>['initiatedBy'] | 'trigger';
@@ -140,8 +141,9 @@ function clip(text: string, max: number): string {
 }
 export const cardKey = (runId: string): string => `playbook:${runId}`;
 export const enabledSteps = (workflow: Workflow): WorkflowStep[] => workflow.steps.filter((step) => step.enabled);
-/** What a step leaves behind: what it names, else a review's verdict or a report. */
-const outputOf = (step: WorkflowStep): StepOutputKind => step.output ?? (step.step_type === 'review' ? 'verdict' : 'report');
+/** What a step leaves behind: nothing for an adapter step (`command`, `gate`), else what it names, else a review's verdict or a report. */
+const outputOf = (step: WorkflowStep): StepOutputKind =>
+  step.adapter !== null ? 'none' : step.output ?? (step.step_type === 'review' ? 'verdict' : 'report');
 const failed = (summary: string, route?: StepSlotConfig): Ran => ({ result: { outcome: 'failed', summary, ...(route ? { route } : {}) }, artifacts: [] });
 
 /** Why `workflow` cannot run as a playbook now; null when it can. */
@@ -271,9 +273,8 @@ export class PlaybookRunner {
     if (driven) {
       driven.abort.abort(new Error(STOP_REASON[actor]));
       await driven.done;
-    } else {
-      await this.options.worktrees.removeForRun(runId).catch(fail(`removing playbook ${runId}'s copy`));
     }
+    await this.discardCopy(runId);
     const run = this.load(runId);
     if (run) this.finish(run, this.cardOf(run), 'stopped', STOP_REASON[actor], actor !== 'lead');
   }
@@ -325,27 +326,32 @@ export class PlaybookRunner {
       card = { ...card, steps: card.steps.map((each) => (each.name === name ? { ...each, ...change } : each)) };
       this.conn.transaction(() => this.saveCard(this.sessionOf(runId), card, this.now()));
     };
-    try {
-      const done = this.conn.prepare(DONE_STEPS).all(runId) as unknown as Handed[];
-      const doneNames = new Set(done.map((each) => each.step));
-      if (card.steps.some((each) => doneNames.has(each.name) && each.status !== 'succeeded')) {
-        card = { ...card, steps: card.steps.map((each) => (doneNames.has(each.name) ? { ...each, status: 'succeeded' } : each)) };
-        this.conn.transaction(() => this.saveCard(this.sessionOf(runId), card, this.now()));
-      }
-      for (const step of enabledSteps(run.playbook)) {
-        if (doneNames.has(step.step_name)) continue;
-        if (driven.abort.signal.aborted) return;
-        mark(step.step_name, { status: 'running', startedAt: this.now(), endedAt: null });
-        const outcome = await this.runStep(run, step, done, driven, (sessionId) => mark(step.step_name, { sessionId }));
-        if (outcome === 'interrupted') return;
-        if (outcome.kind === 'failed') return this.finish(run, card, 'failed', `Step ${step.step_name} failed: ${outcome.reason}`);
-        done.push({ step: step.step_name, summary: outcome.summary });
-        mark(step.step_name, { status: 'succeeded', artifacts: outcome.artifacts, endedAt: this.now() });
-      }
-      this.finish(run, card, 'completed', null);
-    } finally {
-      await this.options.worktrees.removeForRun(runId).catch(fail(`removing playbook ${runId}'s copy`));
+    const done = this.conn.prepare(DONE_STEPS).all(runId) as unknown as Handed[];
+    const doneNames = new Set(done.map((each) => each.step));
+    if (card.steps.some((each) => doneNames.has(each.name) && each.status !== 'succeeded')) {
+      card = { ...card, steps: card.steps.map((each) => (doneNames.has(each.name) ? { ...each, status: 'succeeded' } : each)) };
+      this.conn.transaction(() => this.saveCard(this.sessionOf(runId), card, this.now()));
     }
+    for (const step of enabledSteps(run.playbook)) {
+      if (doneNames.has(step.step_name)) continue;
+      if (driven.abort.signal.aborted) return;
+      mark(step.step_name, { status: 'running', startedAt: this.now(), endedAt: null });
+      const outcome = await this.runStep(run, step, done, driven, (sessionId) => mark(step.step_name, { sessionId }));
+      if (outcome === 'interrupted') return;
+      if (outcome.kind === 'failed') {
+        this.finish(run, card, 'failed', `Step ${step.step_name} failed: ${outcome.reason}`);
+        return await this.discardCopy(runId);
+      }
+      done.push({ step: step.step_name, summary: outcome.summary });
+      mark(step.step_name, { status: 'succeeded', artifacts: outcome.artifacts, endedAt: this.now() });
+    }
+    this.finish(run, card, 'completed', null);
+    await this.discardCopy(runId);
+  }
+
+  /** Removes the run's copy once the run is over (completed, failed or stopped); an open run, drained or paused, keeps it. */
+  private discardCopy(runId: string): Promise<void> {
+    return this.options.worktrees.removeForRun(runId).catch(fail(`removing playbook ${runId}'s copy`));
   }
 
   /**
@@ -418,7 +424,7 @@ export class PlaybookRunner {
   ): Promise<Ran> {
     const { conn, blobs } = this.options;
     const cwd = await this.cwdOf(run);
-    const agent = agentFor(this.options.snapshots(), { step });
+    const agent = stepIdentity(step);
     const sessionId = randomUUID();
     const live: { acp: AcpSession | null; artifacts: Artifact[] } = { acp: null, artifacts: [] };
     this.sessions.set(sessionId, live);
@@ -434,7 +440,7 @@ export class PlaybookRunner {
       signal.addEventListener('abort', kill, { once: true });
       try {
         const task = this.task(run, step, prior);
-        const end = await acp.prompt(await promptOf(this.options, { sessionId, role: agent.role, instructions: agent.instructions, lanes: [], task }), 'step');
+        const end = await acp.prompt(await promptOf(this.options, { sessionId, instructions: agent.instructions, lanes: [], task }), 'step');
         const usage = turnUsage(conn, dispatchId, route.model, end.usage);
         if (end.state === 'failed') return { result: { outcome: 'failed', route, usage, summary: end.stopReason ?? 'The runner failed' }, artifacts: [] };
         const said = lastWords(new ChatReads(conn, (hash) => blobs.read(hash)), sessionId);

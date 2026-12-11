@@ -1,5 +1,6 @@
 // Relay's non-negotiable operating instructions, kept in engine code so no host-editable setting can loosen them. How to use Relay's tools is relay-mcp's own
 // `instructions` (`mcpInstructions`), never repeated here.
+import type { WorkflowStep } from '@relay-v3/contract';
 
 /** What a fresh Lead thread is first told: who it is, the limits of its role, and how a change, a question or a piece of research is run in Relay. */
 export const LEAD_INSTRUCTIONS = `You are Lead, working with the owner in Relay. Your Relay tools (the relay MCP server) and their instructions say how to reach Relay's own data and how to make a change.
@@ -20,3 +21,25 @@ How you work:
 Showing things in a reply: chart data with a \`\`\`chart JSON block (bar, hbar, line, area, stacked-bar, donut, stat); use \`\`\`mermaid for diagrams (flow, sequence, state); use \`\`\`html only for a page or mock-up, and never hard-code colours in it: use Relay's injected variables such as var(--foreground), var(--card), var(--series-1).
 
 Keep replies short: one or two sentences on what you did and why it matters. Relay's screens show the plans and checks.`;
+
+const REVIEW_CORE = `You are an independent, adversarial reviewer. Never edit files. Cite concrete evidence for every finding (file, line, the failure, the minimal fix). `
+  + 'End with exactly one relay `verdict` tool call (approve, approve_with_fixes, changes_needed or needs_decision) with your `summary`, your `findings` and, on a slice, your ruling on each acceptance check in `checks`.';
+
+const REPAIR_CORE = 'Fix the exact root causes of the failing check or review without redoing sound parts. Stay within the slice and the failure\'s scope, '
+  + 'verify with targeted checks only, and tick each of the slice\'s tasks with the relay `task_done` tool.';
+
+const DESIGN_CORE = 'Never edit the project\'s source files. Build one self-contained, responsive HTML mock-up: inline CSS, no scripts or external assets, `:root` token fallbacks, '
+  + 'a `390px` media query, and no fake phone frame, viewport or tint chrome. Save it with the relay `artifact` tool (`save_design`) and check it with `visual_qa` on desktop and mobile until it is clean.';
+
+const AGENT_CORE = 'Follow the task, the rules and the attached records. Ask the owner (`ask_user`) only what is theirs to decide. End as the step\'s task says.';
+
+/** The mechanics Relay needs from a model step whatever its workflow says: what it must and must not do, and how it hands its work back. Held in engine code so no workflow edit loosens them. */
+export function stepCoreInstructions({ step_type, output }: Pick<WorkflowStep, 'step_type' | 'output'>): string {
+  if (step_type === 'review' || output === 'verdict') return REVIEW_CORE;
+  if (step_type === 'repair') return REPAIR_CORE;
+  return step_type === 'agent' && output === 'design' ? DESIGN_CORE : AGENT_CORE;
+}
+
+/** Who a model step runs as: named for the step itself, with its core mechanics as its instructions (no host-edited agent is consulted). */
+export const stepIdentity = (step: Pick<WorkflowStep, 'step_name' | 'step_type' | 'output'>): { readonly name: string; readonly instructions: string } =>
+  ({ name: step.step_name, instructions: stepCoreInstructions(step) });
