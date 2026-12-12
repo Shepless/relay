@@ -117,7 +117,8 @@ test('desktop: Pick element via the Dev Bridge and Draw box fill the tray; categ
   expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'picker', enabled: true }, ORIGIN); // Pick is the tool on entry
 
   bridge({ type: 'pick', selector: 'header > .nav-cta', text: 'Upgrade', rect: { x: 100.4, y: -3, width: 90, height: 32 } });
-  expect(el('button[aria-label="Pin 1, header > .nav-cta"]')).not.toBeNull();
+  const picked = el('button[aria-label="Pin 1, header > .nav-cta"]').parentElement as HTMLElement;
+  expect([picked.style.top, picked.style.height]).toEqual(['0px', '29px']); // clipped at the top edge, not shifted down
   expect(el('section[aria-label="Annotation 1"]').textContent).toContain('header > .nav-cta');
 
   click(control('Draw box'));
@@ -133,11 +134,14 @@ test('desktop: Pick element via the Dev Bridge and Draw box fill the tray; categ
   expect(document.querySelectorAll('section[aria-label^="Annotation"]')).toHaveLength(1);
   expect(el('textarea[aria-label="Note for annotation 1"]')).not.toBeNull();
 
+  // the page's size is the surface's at send time (jsdom lays nothing out, so give it one)
+  vi.spyOn(el('[data-annotate-surface]'), 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 1024.4, height: 640 }));
   click(control('Send to Lead Chat'));
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({
     kind: 'web',
     route: '/billing',
     scrollY: 241,
+    viewport: { width: 1024, height: 640 },
     target: null,
     pins: [{ n: 1, mode: 'box', category: 'performance', note: 'plans grid is cramped', selector: null, rect: { x: 10, y: 20, width: 120, height: 80 } }],
     consoleErrors: ['TypeError: amount'],

@@ -22,8 +22,18 @@ type Rect = Pin['rect'];
 /** Where a pin sits: a free box or a picked element. */
 type Placement = Pick<Pin, 'mode' | 'rect' | 'selector' | 'text'>;
 
-/** The contract takes whole, non-negative boxes; a picked element may start above or left of the viewport. */
-const whole = (rect: Rect): Rect => ({ x: Math.max(0, Math.round(rect.x)), y: Math.max(0, Math.round(rect.y)), width: Math.max(0, Math.round(rect.width)), height: Math.max(0, Math.round(rect.height)) });
+/** One axis clipped at the viewport's leading edge: the overhang past 0 is cut off, so the far edge stays put. */
+const clip = (start: number, size: number): readonly [number, number] => {
+  const from = Math.max(0, Math.round(start));
+  return [from, Math.max(0, Math.round(start + size) - from)];
+};
+
+/** The contract takes whole, non-negative boxes; a picked element or a dragged box may start above or left of the viewport. */
+const whole = (rect: Rect): Rect => {
+  const [x, width] = clip(rect.x, rect.width);
+  const [y, height] = clip(rect.y, rect.height);
+  return { x, y, width, height };
+};
 
 export interface Annotation {
   readonly pins: readonly Pin[];

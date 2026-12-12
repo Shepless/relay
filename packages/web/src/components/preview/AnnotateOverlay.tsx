@@ -95,11 +95,13 @@ export function AnnotateOverlay({ session, error }: OverlayProps) {
   const { annotation, connected, phone, setPicker, onExit } = session;
   const tool = effectiveTool(annotation.tool, connected);
   const [draft, setDraft] = useState<Draft | null>(null);
-  // the picker listens inside the page only while it is the chosen tool, and is switched off when the layer goes
+  // the picker listens inside the page only while it is the chosen tool and another pin fits, and is switched off when
+  // the layer goes; a full set would otherwise leave it highlighting and swallowing clicks that place() drops
+  const picking = tool === 'pick' && !annotation.full;
   useEffect(() => {
-    setPicker(tool === 'pick');
+    setPicker(picking);
     return () => setPicker(false);
-  }, [tool, setPicker]);
+  }, [picking, setPicker]);
   const at = (event: PointerEvent) => {
     const bounds = annotation.surface.current?.getBoundingClientRect();
     return { x: event.clientX - (bounds?.left ?? 0), y: event.clientY - (bounds?.top ?? 0) };
@@ -138,7 +140,8 @@ export function AnnotateOverlay({ session, error }: OverlayProps) {
           <IconButton icon="x" label="Exit annotate" size="sm" onClick={onExit} />
         </div>
       )}
-      {error === null ? null : <p role="alert" className="small pointer-events-auto absolute bottom-3 left-3 z-10 rounded-md border border-destructive/45 bg-card px-3 py-2 text-destructive shadow-lg">{error}</p>}
+      {/* on a phone the pin sheet owns the bottom edge (and stacks above this layer), so the error sits at the top */}
+      {error === null ? null : <p role="alert" className={cn('small pointer-events-auto absolute z-10 rounded-md border border-destructive/45 bg-card px-3 py-2 text-destructive shadow-lg', phone ? 'inset-x-3 top-3' : 'bottom-3 left-3')}>{error}</p>}
     </div>
   );
 }
