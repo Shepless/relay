@@ -159,7 +159,7 @@ function Files({ projectId }: { readonly projectId: string }) {
 
   return (
     <>
-      <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
+      <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
       {chooser.element}
       <Page toolbar={phone ? undefined : <FilesToolbar view={view} />}>
         <div {...drop.handlers} className={cn('flex flex-col gap-4 rounded-lg border border-transparent md:gap-6', drop.highlight)}>
@@ -201,15 +201,17 @@ function EditedDoc({ editing, files, ...rest }: EditedDocProps) {
 
 interface HeaderActionsProps {
   readonly phone: boolean;
+  /** Clean up has nothing to offer while there are no files. */
+  readonly canClean: boolean;
   readonly onNewDoc: () => void;
   readonly onUpload: () => void;
   readonly onCleanUp: () => void;
 }
 
 /** The page's actions: start a Living Doc, upload files, clean up. */
-const HeaderActions = ({ phone, onNewDoc, onUpload, onCleanUp }: HeaderActionsProps) => (phone
-  ? <><IconButton icon="plus" label="New doc" size="touch" onClick={onNewDoc} /><IconButton icon="upload" label="Upload" size="touch" onClick={onUpload} /><IconButton icon="eraser" label="Clean up" size="touch" onClick={onCleanUp} /></>
-  : <><Button variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button><Button icon="upload" onClick={onUpload}>Upload</Button><Button icon="eraser" onClick={onCleanUp}>Clean up…</Button></>);
+const HeaderActions = ({ phone, canClean, onNewDoc, onUpload, onCleanUp }: HeaderActionsProps) => (phone
+  ? <><IconButton icon="plus" label="New doc" size="touch" onClick={onNewDoc} /><IconButton icon="upload" label="Upload" size="touch" onClick={onUpload} /><IconButton icon="eraser" label="Clean up" size="touch" disabled={!canClean} onClick={onCleanUp} /></>
+  : <><Button variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button><Button icon="upload" onClick={onUpload}>Upload</Button><Button icon="eraser" disabled={!canClean} onClick={onCleanUp}>Clean up…</Button></>);
 
 /** A desktop's filters, in the page's toolbar. */
 const FilesToolbar = ({ view }: { readonly view: View }) => (

@@ -3,6 +3,7 @@ import { CLEANUP_BUCKETS } from '@relay-v3/contract';
 import { useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
+import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { formatBytes } from './files-grouping';
 import { Button } from './relay/Button';
@@ -57,7 +58,7 @@ export function RetentionSelect({ projectId, days, onSaved, size = 'md', offLabe
     );
   };
   return (
-    <div className="flex min-w-0 flex-col items-stretch gap-1 md:items-end">
+    <div className="flex w-full min-w-0 flex-col items-stretch gap-1 md:w-auto md:items-end">
       <Select aria-label="Auto-clean after" size={size} className="w-full md:w-36" disabled={saving.busy} value={days === null ? NEVER : String(days)} options={options} onValueChange={choose} />
       {saving.error !== null && <p role="alert" className="small m-0 break-words text-destructive">{saving.error}</p>}
     </div>
@@ -119,14 +120,15 @@ function CleanupForm({ projectId, preview, onClose, onCleaned }: CleanupSheetPro
   const footer = (
     <>
       <Button size={size} disabled={running.busy} onClick={onClose}>Cancel</Button>
-      <span className="flex-1" />
-      <Button size={size} variant="danger" icon="trash-2" disabled={chosen.length === 0} loading={running.busy} onClick={run}>
-        {running.busy ? 'Deleting…' : `Delete selected · ${filesOf(files)} · ${formatBytes(bytes)}`}
+      {!phone && <span className="flex-1" />}
+      {/* a phone's footer is too narrow for the full label: the button takes the rest of the row and its label truncates */}
+      <Button size={size} variant="danger" icon="trash-2" className={cn('min-w-0 shrink', phone && 'flex-1')} disabled={chosen.length === 0} loading={running.busy} onClick={run}>
+        <span className="truncate">{running.busy ? 'Deleting…' : `Delete selected · ${filesOf(files)} · ${formatBytes(bytes)}`}</span>
       </Button>
     </>
   );
   return (
-    <Sheet open onOpenChange={(open) => !open && onClose()} kind="form" title="Clean up files" footer={footer}>
+    <Sheet open onOpenChange={(open) => !open && !running.busy && onClose()} kind="form" title="Clean up files" footer={footer}>
       <div className="flex flex-col gap-4 p-4">
         <span className="small text-muted-foreground">Choose what to delete. Counts and sizes update as files change.</span>
         <Panel>

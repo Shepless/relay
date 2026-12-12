@@ -77,7 +77,7 @@ function FileRetention({ projectId }: { readonly projectId: string }) {
         <SettingRow
           label="Auto-clean unlinked screenshots & uploads after"
           description="Living Docs and files attached to active milestones or slices are never deleted."
-          control={<RetentionSelect projectId={projectId} days={retention.value.retentionDays} size={phone ? 'touch' : 'md'} offLabel="Off" onSaved={() => void retention.run(read, 'Could not read')} />}
+          control={<RetentionSelect projectId={projectId} days={retention.value.retentionDays} size={phone ? 'touch' : 'md'} offLabel="Off" onSaved={(retentionDays) => void retention.run(() => Promise.resolve({ retentionDays }))} />}
         />
       )}
       {retention.error !== null && <PanelRow><p role="alert" className="small text-destructive">{retention.error}</p></PanelRow>}

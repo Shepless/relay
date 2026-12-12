@@ -278,7 +278,7 @@ test('Clean up… opens the clean-up sheet, and a finished clean-up reads the fi
   expect(screen.calls('files.list').length).toBe(listed + 1);
 });
 
-test('a failed read says why and Retry reads again; no files says so', async () => {
+test('a failed read says why and Retry reads again; no files says so and leaves nothing to clean up', async () => {
   const screen = renderDocuments();
   await screen.fail('files.list', 'The engine did not answer');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('The engine did not answer');
@@ -286,6 +286,7 @@ test('a failed read says why and Retry reads again; no files says so', async () 
   await screen.answer('files.list', { files: [], retentionDays: null });
   expect(screen.calls('files.list')).toHaveLength(2);
   expect(document.body.textContent).toContain('No files yet');
+  expect(button('Clean up…').disabled).toBe(true);
 });
 
 test('Upload queues overlapping batches sequentially, reloads only when at least one file succeeds, and reports failures', async () => {
