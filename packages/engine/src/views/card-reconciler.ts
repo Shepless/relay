@@ -4,7 +4,9 @@
 // reconcile costs O(open cards) however many items the chats hold; nothing is kept in memory but what to look at next.
 import { CARD_BINDING_KINDS, type CardBinding } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { lstatSync } from 'node:fs';
 import { parkedGate } from '../pipeline/parked-gate';
+import { projectFileLocation } from '../tools/records';
 
 type CardBindingKind = CardBinding['kind'];
 
@@ -20,6 +22,8 @@ interface CardReconcilerOptions {
   readonly bus: { onChange(listener: (change: Change) => void): () => void };
   readonly blobs: BlobStore;
   readonly targets: () => HostTargets;
+  /** The project's `records/`, where a file card's files are looked for; without it no file card is ever settled. */
+  readonly recordsDir?: string;
   readonly now: () => number;
 }
 
@@ -49,7 +53,7 @@ interface OpenCard {
 
 /** Whether a card's target still stands (null), or what became of it: the settled card's answer. */
 type ReconcileFn = (card: OpenCard, places: Places) => string | null;
-type Places = Pick<CardReconcilerOptions, 'conn' | 'targets'>;
+type Places = Pick<CardReconcilerOptions, 'conn' | 'targets' | 'recordsDir'>;
 
 /** Every open question, inline or held in `blobs/`: spelled as migration 018's predicate so it seeks `items_open_questions`. */
 const OPEN = `SELECT i.id, i.session_id AS sessionId, i.created_at AS createdAt, i.payload_json AS payload, b.hash AS hash
@@ -150,6 +154,16 @@ function workflow(card: OpenCard, { targets }: Places): string | null {
   return there ? null : 'Already removed';
 }
 
+/** A card asking to delete files stands while any of them is still there. */
+function file(card: OpenCard, { recordsDir }: Places): string | null {
+  if (recordsDir === undefined) return null;
+  const there = card.ids.some((path) => {
+    const location = projectFileLocation(recordsDir, path);
+    return location !== undefined && lstatSync(location.file, { throwIfNoEntry: false }) !== undefined;
+  });
+  return there ? null : 'Already deleted';
+}
+
 const PLAYBOOK = 'SELECT state, ended_at AS endedAt FROM runs WHERE id = ?';
 
 /** A playbook gate card stands only while its run is still parked at the gate (and revision) it was put up for; any other change of the run settled it. */
@@ -169,7 +183,7 @@ function playbook({ ids, approval }: OpenCard, { conn }: Places): string | null 
 
 /** One check per kind of target a card binds to: adding a kind is adding its check here. */
 const RECONCILERS: Readonly<Record<CardBindingKind, ReconcileFn>> = {
-  release, slice, milestone, chat, workflow, playbook,
+  release, slice, milestone, chat, workflow, playbook, file,
 };
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value : [value]).filter((each): each is string => typeof each === 'string' && each !== '');

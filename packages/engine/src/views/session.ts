@@ -11,6 +11,7 @@ import { ChatQueue } from './chat-queue';
 import { ChatReads, OWNER_HELD, searchChat } from './chat-reads';
 import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
+import { filesHandlers } from './files-handlers';
 import { ViewHub, type ViewSources } from './hub';
 import { planSource, roadmapPlan } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
@@ -208,7 +209,7 @@ export class EngineSession {
     }, send);
     this.streams = new ChatStreams(conn, reads, send);
     this.cards = new CardReconciler({
-      conn, bus: conn, blobs: options.blobs, now: this.now,
+      conn, bus: conn, blobs: options.blobs, now: this.now, ...(options.recordsDir ? { recordsDir: options.recordsDir } : {}),
       targets: () => ({ workflows: this.snapshots.workflows?.workflows ?? null }),
     });
     this.cards.reconcileAll(); // what changed while the engine was cold: a restart mid-approval
@@ -223,6 +224,7 @@ export class EngineSession {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
       }),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
+      ...(options.recordsDir ? filesHandlers({ conn, recordsDir: options.recordsDir, now: this.now, onDeleted: (paths) => paths.forEach((path) => this.cards.note('file', path)) }) : {}),
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
     };

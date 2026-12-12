@@ -41,6 +41,25 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
   await expect(session.receive({ type: 'snapshot.quota' } as never)).rejects.toThrow();
 });
 
+test('files.* serve the project\'s files over IPC, and a deletion settles the chat card that asked for it', async () => {
+  const e = engine();
+  const saved = await rpc(e, 'files.saveDoc', { title: 'House rules', summary: 'How we work', alwaysInclude: true, body: 'Be plain' });
+  expect(saved).toMatchObject({ path: 'docs/house-rules.md', title: 'House rules', alwaysInclude: true });
+  expect(await rpc(e, 'files.readDoc', { path: saved.path })).toMatchObject({ summary: 'How we work', body: 'Be plain' });
+  expect((await rpc(e, 'files.list', { kind: 'doc' })).files.map((file) => file.path)).toEqual([saved.path]);
+
+  e.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, is_primary_lead, state, created_at, updated_at)
+    VALUES ('00000000-0000-4000-8000-000000000001', 'Lead', 'claude', 'Chat', 0, 'needs_user', 1, 1)`);
+  const approval = { tool: 'files', action: 'delete', args: { paths: [saved.path] }, approveLabel: 'Delete file', bindings: [{ kind: 'file', id: saved.path }] };
+  e.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES ('00000000-0000-4000-8000-000000000001', 'question:1', 1, 'question', ?, 1, 1)`)
+    .run(JSON.stringify({ sessionUpdate: 'question', title: 'Delete?', questionKind: 'approval', state: 'open', answer: null, approval }));
+
+  expect(await rpc(e, 'files.delete', { paths: [saved.path] })).toEqual({ deleted: [saved.path], detached: 0, freedBytes: saved.bytes });
+  await new Promise(setImmediate);
+  expect(JSON.parse((e.conn.prepare('SELECT payload_json AS p FROM items').get() as { p: string }).p)).toMatchObject({ state: 'settled', answer: 'Already deleted' });
+  await expect(rpc(e, 'files.readDoc', { path: saved.path })).rejects.toThrow('no saved record');
+});
+
 test('an idle drain maintains and closes the database, and reports its summary last', async () => {
   let openAtClose: boolean | undefined;
   const wakes = { close: vi.fn(() => void (openAtClose = conn.db.isOpen)) };

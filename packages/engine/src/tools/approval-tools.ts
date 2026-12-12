@@ -5,8 +5,9 @@
 import { isId, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { checkedPaths } from '../files/store';
 import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
 import { parkedGate, type ParkedGate } from '../pipeline/parked-gate';
 import { ReleaseStore } from '../release/store';
@@ -14,11 +15,12 @@ import { assertDeletableChats } from '../views/chat-writes';
 import { projectHandlers } from '../views/project-handlers';
 import { scopeOf } from './host-tools';
 import type { HostBridge } from './preview';
+import { projectFileLocation } from './records';
 import type { ToolParts } from './actions';
 import type { ToolCaller, ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
-type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end'>;
+type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end' | 'files.delete'>;
 
 interface ApprovalPlaces {
   readonly conn: SqlConnection;
@@ -28,6 +30,8 @@ interface ApprovalPlaces {
   readonly projectId: string;
   /** The project's repository: a command runs inside it. */
   readonly repoDir: string;
+  /** The project's `records/`: the files a deletion card names are looked for there (uploads beside it). */
+  readonly recordsDir: string;
   /** The live pipeline's and chats' procedures, as the engine session answers them. */
   readonly pipeline: PipelineHandlers;
   /** Writes `update` into chat `sessionId`'s turn in flight; false when it has none. */
@@ -87,6 +91,8 @@ const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
 /** Chats `?`'s titles as the chat list shows them, by primary key. */
+/** How many milestone and slice attachments the files `?` (a JSON list of paths) hold, through `record_attachments_path`. */
+const ATTACHMENTS = 'SELECT count(*) AS n FROM record_attachments WHERE path IN (SELECT value FROM json_each(?))';
 const CHAT_TITLES = "SELECT id, coalesce(nullif(title, ''), agent_name) AS title FROM sessions WHERE id IN (SELECT value FROM json_each(?))";
 /** The turn chat `?1` is taking as an approval runs: what the approval changed is shown in it. */
 const TAKING = "SELECT id FROM turns WHERE session_id = ? AND state = 'running' ORDER BY id DESC LIMIT 1";
@@ -431,6 +437,22 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         };
       },
       run: async (args) => (await pipeline['chat.end']({ how: 'delete', sessionIds: chatIdsOf(args) }), 'deleted'),
+    },
+    // every file must be there as the card goes up; a file gone by the click is no failure (files.delete detaches what it held)
+    'files.delete': {
+      card: (args) => {
+        const paths = checkedPaths(names(args, 'paths'));
+        const missing = paths.filter((path) => lstatSync(projectFileLocation(places.recordsDir, path)?.file ?? path, { throwIfNoEntry: false }) === undefined);
+        if (missing.length > 0) throw new Error(`No file at ${missing.join(', ')}`);
+        const attached = (conn.prepare(ATTACHMENTS).get(JSON.stringify(paths)) as { n: number }).n;
+        const what = paths.length === 1 ? `"${paths[0]}"` : `${paths.length} files (${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ', …' : ''})`;
+        const detaching = attached === 0 ? '' : ` ${attached} milestone or slice attachment${attached === 1 ? '' : 's'} will be detached.`;
+        return { title: `Permanently delete ${what}?${detaching}`, approveLabel: paths.length === 1 ? 'Delete file' : 'Delete files', bindings: paths.map((id) => ({ kind: 'file', id })) };
+      },
+      run: async (args) => {
+        const { deleted, detached } = await pipeline['files.delete']({ paths: checkedPaths(names(args, 'paths')) });
+        return `deleted ${deleted.length} file${deleted.length === 1 ? '' : 's'}${detached === 0 ? '' : `, detached ${detached} attachment${detached === 1 ? '' : 's'}`}`;
+      },
     },
     // the host's connection, in global.db: checked over the bridge as the card goes up, and removed by the owner's click
     'integration.remove': {

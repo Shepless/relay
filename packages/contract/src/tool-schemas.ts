@@ -9,6 +9,7 @@ import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
+import { FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
 import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
 
 type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
@@ -168,9 +169,9 @@ const PROJECT_SETTINGS = [
 ];
 /** What `project` `setup` does to the project's set-up items. */
 /** The record attached or detached, and what to take from it: the same two fields on the `milestone` and `slice` tools. */
-const recordPath = text('The saved record ("attach", "detach"): "designs/x.html", "reports/x.md" or "qa/x.png", as artifact answers it.');
+const recordPath = text('The project file ("attach", "detach"): "docs/x.md", "reports/x.md", "designs/x.html", "qa/x.png" or "uploads/x", as files_read list answers it.');
 const ATTACH_NOTE = `what to take from the record ("attach"; at most ${ATTACHMENT_NOTE_MAX_CHARS} characters)`;
-const ATTACHED = 'a saved record (mock-up, report or Visual QA screenshot), or replace the note of one attached already';
+const ATTACHED = 'a project file (Living Doc, report, mock-up, Visual QA screenshot or upload), or replace the note of one attached already';
 const DETACH = { does: 'Detach a record; its file need not exist any more.' } as const;
 
 const SETUP_ACTS = ['list', 'fix', 'note', 'not_now', 'hide', 'forget'];
@@ -273,7 +274,7 @@ const ACTION_SETS = {
       waitForSelector: text('A CSS selector to wait for (up to 10 s) before checking the page ("visual_qa").'),
     },
     actions: {
-      show_file: { does: 'Show the owner a file, as a line in your reply that opens it; a saved report, mock-up or Visual QA screenshot ("reports/x.md", "designs/x.html", "qa/x.png") opens as its own card.', needs: ['path'], takes: ['title'] },
+      show_file: { does: 'Show the owner a file, as a line in your reply that opens it; a project file ("docs/x.md", "reports/x.md", "designs/x.html", "qa/x.png", "uploads/x") must be saved, and a report, mock-up or Visual QA screenshot opens as its own card.', needs: ['path'], takes: ['title'] },
       write_report: { does: 'Keep a written report in Relay\'s records.', needs: ['title', 'markdown'] },
       save_design: { does: 'Keep a mock-up for the owner to look at before a build.', needs: ['title', 'html'] },
       visual_qa: {
@@ -464,6 +465,30 @@ const ACTION_SETS = {
       unbind: { does: 'Drop an Area\'s saved binding: it goes back to the default, and a deployment to what the repository suggests.', needs: ['area'] },
     },
   },
+  files_read: {
+    fields: {
+      kind: choice(FILE_KINDS, 'Only files of this kind ("list"); none lists every kind.'),
+      path: text('The Living Doc read ("read_doc"): "docs/x.md".'),
+    },
+    actions: {
+      list: { does: 'The project\'s files of every kind, with what each is attached to (milestones, slices) and what made it (a trigger, a playbook, Visual QA), and the auto-clean window.', takes: ['kind'] },
+      read_doc: { does: 'One Living Doc whole: its title, summary, whether it is always included, and its body.', needs: ['path'] },
+    },
+  },
+  files: {
+    fields: {
+      path: text('The Living Doc changed ("save_doc"): "docs/x.md"; none adds one, named from its title.'),
+      title: text('The Living Doc\'s title ("save_doc"; at most 200 characters).'),
+      summary: str('One line saying what it holds ("save_doc"; at most 280 characters). Left out: an existing doc keeps its own, a new one has none.'),
+      alwaysInclude: bool('Whether every agent\'s first prompt carries it whole ("save_doc"). Left out: an existing doc keeps its own, a new one is on demand.'),
+      body: str('The doc\'s Markdown ("save_doc"; at most 512 KB).'),
+      paths: { ...texts('The project files deleted ("delete"): "docs/x.md", "qa/x.png", "uploads/x"...'), minItems: 1, maxItems: FILES_DELETE_MAX },
+    },
+    actions: {
+      save_doc: { does: 'Write a Living Doc: change one by path, or add one from its title. Plain Markdown in records/docs/.', needs: ['title', 'body'], takes: ['path', 'summary', 'alwaysInclude'] },
+      delete: { does: 'Ask the owner to delete project files permanently; they are detached from every milestone and slice they were attached to.', needs: ['paths'] },
+    },
+  },
   git_tidy: {
     fields: {
       stash: str('The stash dropped, as git lists it (e.g. stash@{0}).'), copyId: str('The id of the worktree copy removed (see git_status).'),
@@ -513,6 +538,8 @@ export const TOOL_SCHEMAS = {
     before: int('Only messages before this ordinal: the `more.before` of the page read last, or just past a match\'s ordinal. Not with query.'),
   }),
   chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, rename, archive or unarchive chats, or ask to delete them.', ACTION_SETS.chat),
+  files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, or read one Living Doc.', ACTION_SETS.files_read),
+  files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), or ask the owner to delete project files.', ACTION_SETS.files),
   // Step dispatches of slices, playbooks, A/B tests and releases
   worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a slice, playbook, A/B test or release step, or a past worker\'s (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
     limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),

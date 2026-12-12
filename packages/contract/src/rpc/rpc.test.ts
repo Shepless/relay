@@ -7,7 +7,7 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'efficiency', 'triggers', 'health', 'integrations'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'efficiency', 'triggers', 'files', 'health', 'integrations'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
@@ -277,6 +277,44 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     badPath: '$.area',
   },
   { name: 'triggers.markRead', input: { triggerId: TRIGGER }, output: { ok: true }, bad: { triggerId: 't-1' }, badPath: '$.triggerId' },
+  {
+    name: 'files.list',
+    input: { kind: 'report' },
+    output: {
+      files: [{
+        path: 'reports/findings.md', kind: 'report', name: 'findings.md', title: 'Findings', summary: null, alwaysInclude: false, bytes: 120, mtimeMs: 5,
+        attachments: [{
+          target: 'slice', id: SLICE, code: 'M72/04', title: 'Files', milestoneId: '5d1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b', milestoneCode: 'M72', milestoneTitle: 'Documents',
+          milestoneStatus: 'active', milestoneArchived: false, milestonePosition: 3, note: 'Read first',
+        }],
+        origin: { kind: 'trigger', triggerId: TRIGGER, triggerName: 'Triage', schedule: '0 6 * * 1', runId: RUN },
+      }],
+      retentionDays: 30,
+    },
+    bad: { kind: 'knowledge' },
+    badPath: '$.kind',
+  },
+  {
+    name: 'files.readDoc',
+    input: { path: 'docs/house-rules.md' },
+    output: { path: 'docs/house-rules.md', title: 'House rules', summary: 'How we work', alwaysInclude: true, body: '# House rules', bytes: 13, mtimeMs: 5 },
+    bad: { path: 'docs/nested/rules.md' },
+    badPath: '$.path',
+  },
+  {
+    name: 'files.saveDoc',
+    input: { title: 'House rules', summary: '', alwaysInclude: false, body: 'Be plain' },
+    output: { path: 'docs/house-rules.md', title: 'House rules', summary: '', alwaysInclude: false, bytes: 8, mtimeMs: 5 },
+    bad: { path: 'docs/house-rules.md', title: '', summary: '', alwaysInclude: false, body: '' },
+    badPath: '$.title',
+  },
+  {
+    name: 'files.delete',
+    input: { paths: ['qa/home.png', 'uploads/photo.jpg'] },
+    output: { deleted: ['qa/home.png'], detached: 2, freedBytes: 2048 },
+    bad: { paths: ['../secret'] },
+    badPath: '$.paths[0]',
+  },
 ];
 
 test('schemas round-trip valid payloads and reject malformed ones in all twelve namespaces, with no runtime dependency', () => {

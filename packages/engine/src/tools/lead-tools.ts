@@ -32,8 +32,10 @@ import { workerReadTool } from './worker-read';
 /** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
 const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide',
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
-  'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update'] as const;
+  'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
+  'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
+type FilesProcedure = 'files.list' | 'files.readDoc' | 'files.saveDoc';
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
 type Update = Readonly<Record<string, unknown>> & { readonly sessionUpdate: string };
 
@@ -102,10 +104,11 @@ function depsOf({ deps }: Args): string[] | undefined {
 const input = <N extends RpcName>(name: N, args: Args): RpcInput<N> => RPC_CATALOG[name].input.parse(args) as RpcInput<N>;
 
 /**
- * A path shaped like a saved record (a design "designs/x.html", a report "reports/x.md", a Visual QA screenshot "qa/x.png"), loosely: one that
- * climbs or nests must still be refused as no saved record (`assertSavedRecord`), never shown as a plain repository file.
+ * A path shaped like a project file (a Living Doc "docs/x.md", a design "designs/x.html", a report "reports/x.md", a Visual QA screenshot
+ * "qa/x.png", an upload "uploads/x"), loosely: one that climbs or nests must still be refused as no saved record (`assertSavedRecord`), never
+ * shown as a plain repository file.
  */
-const LOOKS_LIKE_RECORD = /^(?:designs\/.+\.html|reports\/.+\.md|qa\/.+\.png)$/;
+const LOOKS_LIKE_RECORD = /^(?:docs\/.+\.md|designs\/.+\.html|reports\/.+\.md|qa\/.+\.png|uploads\/.+)$/;
 /** Visual QA screenshots are kept in this folder of the records. */
 const QA_DIR = 'qa';
 
@@ -135,7 +138,7 @@ function questionsOf(args: Args): Update[] {
   return questions;
 }
 
-function leadTools(places: LeadToolPlaces): ToolParts {
+function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesProcedure>): ToolParts {
   const { conn } = places;
   const now = places.now ?? Date.now;
   const reads = new ChatReads(conn, (hash) => places.blobs.read(hash));
@@ -175,6 +178,7 @@ function leadTools(places: LeadToolPlaces): ToolParts {
   const roadmap = roadmapTools(conn, places.blobs, places.recordsDir, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows);
   return {
     ...roadmap,
+    ...filesTools(procedures),
     /** Puts the questions to the owner as one card in the chat; the chat waits on them once the turn ends (`ChatRunner.idle`), not while Lead is still replying. */
     ask_user: (args, caller) => {
       const questions = questionsOf(args);
@@ -206,6 +210,32 @@ function leadTools(places: LeadToolPlaces): ToolParts {
       // A match names its ordinal: reading with `before` just past it shows its context.
       if (args.before !== undefined) throw new Error('before pages the latest messages, not a search: read with before set past a match\'s ordinal instead');
       return searchChat(conn, input('chat.search', { sessionId: caller.sessionId, query, limit: limitOf(args) }));
+    },
+  };
+}
+
+/**
+ * Reading the project's files and writing its Living Docs, through the owner's own procedures. A doc saved by its path with a summary or
+ * `alwaysInclude` left out keeps the doc's own, so an edit of its body never clears them (a path with no doc yet starts them empty).
+ */
+function filesTools(procedures: Pick<Procedures, FilesProcedure>): ToolParts {
+  return {
+    files_read: {
+      list: (args) => procedures['files.list'](input('files.list', args)),
+      read_doc: (args) => procedures['files.readDoc'](input('files.readDoc', args)),
+    },
+    files: {
+      save_doc: async (args) => {
+        const asked = input('files.saveDoc', { summary: '', alwaysInclude: false, ...args });
+        const keeps = args.summary === undefined || args.alwaysInclude === undefined;
+        const kept = asked.path === undefined || !keeps ? undefined : await procedures['files.readDoc']({ path: asked.path }).catch((error: unknown) => {
+          if (error instanceof Error && error.message.startsWith('no saved record')) return undefined; // a doc to add at that path
+          throw error;
+        });
+        return procedures['files.saveDoc']({
+          ...asked, summary: args.summary === undefined ? kept?.summary ?? '' : asked.summary, alwaysInclude: args.alwaysInclude === undefined ? kept?.alwaysInclude ?? false : asked.alwaysInclude,
+        });
+      },
     },
   };
 }
@@ -388,11 +418,11 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const now = places.now ?? Date.now;
   const host: HostCall = (call) => bridge.host(call.name, call.input as never);
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
-  const approvals = { conn, blobs, bridge, projectId, repoDir, pipeline: procedures, post: places.post, now };
+  const approvals = { conn, blobs, bridge, projectId, repoDir, recordsDir: places.recordsDir, pipeline: procedures, post: places.post, now };
   const testsJobs = new TestsJobs();
   return {
     handlers: composeTools(
-      leadTools(places),
+      leadTools(places, procedures),
       pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
       opsTools({ conn, repoDir, worktrees, host, now }),
       { worker_read: workerReadTool({ conn, blobs }), task_done: taskDoneTool(conn, now) },

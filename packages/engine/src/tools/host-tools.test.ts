@@ -225,7 +225,7 @@ test('workflow remove checks the workflow can be removed, asks the owner on a ca
   });
   let turnId = records.startTurn('user');
   const places = {
-    conn, blobs, bridge, projectId: 'p1', repoDir: dir, now: () => 1, pipeline: {} as never,
+    conn, blobs, bridge, projectId: 'p1', repoDir: dir, recordsDir: join(dir, 'records'), now: () => 1, pipeline: {} as never,
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${calls.length}`, 'question', update), true),
     snapshots: () => ({ workflows: null, quota: null, config: null }),
   };

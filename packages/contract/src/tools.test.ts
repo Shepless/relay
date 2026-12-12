@@ -6,11 +6,11 @@ import { actionSchema, actionsOf } from './tool-schemas';
 
 
 /** The tools that only look: every other tool sends, saves, starts, stops or removes something. */
-const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'git_status', 'preview_read', 'roadmap', 'worker_read'];
+const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'files_read', 'git_status', 'preview_read', 'roadmap', 'worker_read'];
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'chat delete', 'command_run', 'integration remove', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
+  'chat delete', 'command_run', 'files delete', 'integration remove', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
   'slice remove', 'slice_run settle', 'workflow remove', 'workflow settle_gate',
 ];
 
@@ -67,7 +67,7 @@ test('an action tool names each of its actions with what it needs, uses every fi
   expect(roleSchema('tests_run', { role: 'worker' })).toBe(TOOL_REGISTRY.tests_run?.inputSchema);
 });
 
-test('removing a milestone, slice, pack or project, and the other owner cards, need the owner\'s click', () => {
+test('removing a milestone, slice, file or project, and the other owner cards, need the owner\'s click', () => {
   const cards = tools.flatMap(([name, tool]) => [
     ...(tool.approval === 'owner' ? [name] : []),
     ...Object.entries(tool.actions ?? {}).filter(([, action]) => action.approval === 'owner').map(([action]) => `${name} ${action}`),
@@ -96,6 +96,19 @@ test('every tool names its fields, and a tool whose fields are all optional take
   expect(issues('milestone', { action: 'save', title: 'Screens', goal: 'Build the screens' })).toEqual(['goal: unknown field']);
   expect(issues('slice', { action: 'save', title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();
   expect(issues('slice', { action: 'save', title: 'Board', plan: '# Board', deps: 's-1' })).toEqual(['deps: expected array, got string']);
+});
+
+test('files_read lists by kind and reads a doc by path; files saves a doc from a title and body and deletes 1 to 200 paths, only on the owner\'s click', () => {
+  expect(issues('files_read', { action: 'list', kind: 'screenshot' })).toBeNull();
+  expect(issues('files_read', { action: 'list', kind: 'pack' })).toEqual(['kind: expected one of doc, report, design, screenshot, upload, got "pack"']);
+  expect(issues('files_read', { action: 'read_doc' })).toEqual(expect.arrayContaining(['arguments: expected exactly one of action "list" | action "read_doc" with path, got none']));
+  expect(issues('files', { action: 'save_doc', title: 'House rules', body: '# Rules', alwaysInclude: true, path: 'docs/house-rules.md' })).toBeNull();
+  expect(issues('files', { action: 'save_doc', body: '# Rules' })).not.toBeNull();
+  expect(issues('files', { action: 'delete', paths: ['qa/a.png'] })).toBeNull();
+  expect(issues('files', { action: 'delete', paths: [] })).toEqual(['paths: expected at least 1 items, got 0']);
+  expect(issues('files', { action: 'delete', paths: Array.from({ length: 201 }, (_, i) => `qa/${i}.png`) })).toEqual(['paths: expected at most 200 items, got 201']);
+  expect(roleSchema('files', { role: 'worker' }).properties?.action?.enum).toEqual(['save_doc']);
+  expect(authorizeTool('files', { role: 'worker' })).toMatchObject({ ok: true });
 });
 
 test('workflow save holds a workflow\'s nested steps to their models (effort, speed) and limits', () => {

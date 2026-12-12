@@ -1,6 +1,6 @@
 import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -29,8 +29,8 @@ function project() {
   const targets: { -readonly [K in keyof HostTargets]: HostTargets[K] } = { workflows: null };
   const items: number[] = [];
   conn.onChange(({ table, entityId }) => (table === 'items' ? void items.push(Number(entityId)) : undefined));
-  const cards = new CardReconciler({ conn, bus: conn, blobs, targets: () => targets, now: () => 777 });
-  return { conn, blobs, targets, items, cards, roadmap: new RoadmapStore(conn, () => 1) };
+  const cards = new CardReconciler({ conn, bus: conn, blobs, targets: () => targets, recordsDir: join(dir, 'records'), now: () => 777 });
+  return { dir, conn, blobs, targets, items, cards, roadmap: new RoadmapStore(conn, () => 1) };
 }
 
 let chats = 0;
@@ -179,6 +179,28 @@ test('a legacy standalone-agent or knowledge-pack card still open when the engin
     expect(payload(conn, id)).toMatchObject({ state: 'settled', answer: 'Standalone agents were retired', approval: { settledAt: 777 } });
   }
   expect(payload(conn, packs)).toMatchObject({ state: 'settled', answer: 'Knowledge packs were retired', approval: { settledAt: 777 } });
+  expect(stateOf(conn, sessionId)).toBe('idle');
+});
+
+test('a files delete card stays open while any file it names is there, then settles as already deleted and its chat stops waiting', async () => {
+  const { dir, conn, cards } = project();
+  mkdirSync(join(dir, 'records', 'qa'), { recursive: true });
+  mkdirSync(join(dir, 'uploads'), { recursive: true });
+  writeFileSync(join(dir, 'records', 'qa', 'a.png'), 'png');
+  writeFileSync(join(dir, 'uploads', 'b.txt'), 'text');
+  const sessionId = chat(conn);
+  const paths = ['qa/a.png', 'uploads/b.txt'];
+  const deletion = card(conn, sessionId, { tool: 'files', action: 'delete', args: { paths }, bindings: paths.map((id) => ({ kind: 'file', id })) });
+
+  rmSync(join(dir, 'records', 'qa', 'a.png'));
+  cards.note('file', 'qa/a.png');
+  await tick();
+  expect([payload(conn, deletion).state, stateOf(conn, sessionId)]).toEqual(['open', 'needs_user']);
+
+  rmSync(join(dir, 'uploads', 'b.txt'));
+  cards.note('file', 'uploads/b.txt');
+  await tick();
+  expect(payload(conn, deletion)).toMatchObject({ state: 'settled', answer: 'Already deleted', approval: { settledAt: 777 } });
   expect(stateOf(conn, sessionId)).toBe('idle');
 });
 

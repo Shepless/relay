@@ -114,6 +114,8 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   // An agent's own: questions, artifacts and chats
   ask_user: change(ANY),
   artifact: change(ANY, [], OUTSIDE, { show_file: { audiences: CHAT } }),
+  files_read: look(ANY, ['files.list', 'files.readDoc']),
+  files: destroy(ANY, ['files.saveDoc', 'files.delete'], {}, { delete: LEAD_CARD }),
   chat_history: look(CHAT, ['chat.transcript', 'chat.search']),
   chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
   // Step dispatches of slices, playbooks, A/B tests and releases
@@ -232,6 +234,7 @@ const CHAT_DETAIL = [
     + 'dependencies). Building: `slice_run` builds a planned slice, retries a failed one or puts one back. Run the project check with `tests_run`; '
     + 'look at the running product with `preview_read`, and start, stop or restart it with `preview`.',
   'Show the owner a file, or keep longer findings as a report or a design, with `artifact`. '
+    + '`files_read` lists the project\'s files and reads Living Docs (plain Markdown house knowledge), which `files` writes; '
     + '`chat_history` searches past chats, `git_status` reads git, `efficiency_report` reads what runs cost.',
 ];
 
@@ -258,7 +261,7 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
   worker: [
     'Relay tools for your step. Tick each of your slice plan\'s tasks with `task_done` as you finish it. On a review, give your verdict with `verdict`. '
       + 'Ask the owner with `ask_user` only for decisions that are theirs. Keep long findings with `artifact` (write_report); otherwise end with your reply.',
-    '`roadmap` reads a slice\'s plan; `tests_run` runs the project check; `git_status` reads git; '
+    '`roadmap` reads a slice\'s plan; `files_read` reads the project\'s Living Docs; `tests_run` runs the project check; `git_status` reads git; '
       + '`preview_read` and `preview` (exec) reach the running product.',
   ].join('\n\n'),
 };

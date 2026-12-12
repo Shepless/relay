@@ -1,6 +1,6 @@
 import { RPC_CATALOG, type CardBinding, type EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -49,9 +49,10 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   let turnId = records.startTurn('user');
   let segment = 0;
   const places = {
-    conn, blobs, bridge, projectId: 'p1', repoDir: join(dir, 'repo'), now,
+    conn, blobs, bridge, projectId: 'p1', repoDir: join(dir, 'repo'), recordsDir: join(dir, 'records'), now,
     pipeline: {
       'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'),
+      'files.delete': (input: { paths: readonly string[] }) => (pipelineCalls.push({ name: 'files.delete', input }), Promise.resolve({ deleted: input.paths, detached: 1, freedBytes: 0 })),
     },
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${++segment}`, 'question', update), true),
   };
@@ -83,6 +84,10 @@ function seed(conn: ReturnType<typeof openProjectDatabase>, dir: string): void {
   conn.db.exec(`UPDATE slices SET hold_code = 'escalation_exhausted', hold_message = 'The build step failed after 3 attempts', hold_since = 1 WHERE id = '${SLICE}'`);
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, title, state, created_at, updated_at) VALUES ('${CHAT}', 'Researcher', 'claude', 'opus', 'Notes', 'idle', 1, 1)`);
   mkdirSync(join(dir, 'repo', 'web'), { recursive: true });
+  mkdirSync(join(dir, 'records', 'qa'), { recursive: true });
+  mkdirSync(join(dir, 'uploads'), { recursive: true });
+  writeFileSync(join(dir, 'records', 'qa', 'shot.png'), 'png');
+  writeFileSync(join(dir, 'uploads', 'a.txt'), 'text');
 }
 
 test('each approval action refuses a missing target, else asks on an approval card, and runs its action on the approve click', async () => {
@@ -98,6 +103,7 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command', bound: [] },
     // the Lead chat, replying now, is never deleted: assertDeletableChats refuses it before the card
     { tool: 'chat', action: 'delete', missing: { chatIds: [CHAT, LEAD_CHAT] }, args: { chatIds: [CHAT] }, approve: 'Delete chat', bound: [{ kind: 'chat', id: CHAT }] },
+    { tool: 'files', action: 'delete', missing: { paths: ['qa/gone.png'] }, args: { paths: ['qa/shot.png'] }, approve: 'Delete file', bound: [{ kind: 'file', id: 'qa/shot.png' }] },
   ];
   // The removals run last, as the slice and its milestone must still be there for the others.
   for (const { tool, action, missing, args, approve, bound } of [...cases.slice(2), ...cases.slice(0, 2).reverse()]) {
@@ -119,6 +125,7 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { name: 'pipeline.resolve', input: { of: 'failure', sliceId: SLICE, settle: 'accept' } },
     { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'go' } },
     { name: 'chat.end', input: { how: 'delete', sessionIds: [CHAT] } },
+    { name: 'files.delete', input: { paths: ['qa/shot.png'] } },
   ]);
   expect(p.cards().find((card) => card.title.includes('Notes'))?.title).toBe('Permanently delete chat "Notes" and all it holds?');
   // A restore is of the product's data, through the preview's own backups.
@@ -128,6 +135,20 @@ test('each approval action refuses a missing target, else asks on an approval ca
   ]);
   expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
+});
+
+test('a files delete card names every file and the attachments it will detach, and refuses a path that is no project file', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  p.conn.db.exec(`INSERT INTO record_attachments (milestone_id, path, note, created_at) VALUES ('${MILESTONE}', 'qa/shot.png', '', 1)`);
+  await expect(p.tools.files?.({ action: 'delete', paths: ['../x'] }, LEAD)).rejects.toThrow('../x is not a project file');
+  await p.tools.files?.({ action: 'delete', paths: ['qa/shot.png', 'uploads/a.txt', 'qa/shot.png'] }, LEAD);
+  const [card] = p.cards();
+  expect(card?.title).toBe('Permanently delete 2 files (qa/shot.png, uploads/a.txt)? 1 milestone or slice attachment will be detached.');
+  expect(card?.approval.bindings).toEqual([{ kind: 'file', id: 'qa/shot.png' }, { kind: 'file', id: 'uploads/a.txt' }]);
+  expect(card).not.toHaveProperty('binding');
+  p.answer({ [card?.title ?? '']: 'Delete files' });
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- files delete: deleted 2 files, detached 1 attachment');
 });
 
 test('a card bound to several targets keeps them all on its approval and shows none as one, and settle binds a gate or failure\'s slice or a retried milestone', async () => {

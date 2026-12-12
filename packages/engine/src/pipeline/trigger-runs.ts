@@ -7,6 +7,7 @@ import { costSourceOf, type SqlConnection } from '@relay-v3/storage';
 import { open } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { keptIn } from './kept-records';
 import { type Artifact, type PlaybookCard } from './playbook-runner';
 import { parkedStepName, stepStatusOf, type PlaybookStepStatus } from './playbook-steps';
 
@@ -77,17 +78,12 @@ const DISPATCHES = `SELECT sd.run_id AS runId, sd.step_name AS stepName, sd.step
   FROM step_dispatches sd WHERE sd.run_id IN (SELECT value FROM json_each(?)) ORDER BY sd.run_id, sd.created_at, sd.attempt`;
 const CARDS = `SELECT item_key AS itemKey, payload_json AS payloadJson FROM items
   WHERE session_id IN (SELECT value FROM json_each(?1)) AND item_key IN (SELECT value FROM json_each(?2))`;
-/** A record a playbook step's output names, as `PlaybookRunner` writes it into the step's summary. */
-const KEPT = /^Kept (report|design|screenshot) "([^"]+)": (\S+)$/gm;
 
 /** A run's status as a trigger shows it: open is running, whatever its state says, unless it is parked at its gate; null for an ended state no playbook writes. */
 export function runStatusOf(state: string, endedAt: number | null): TriggerRunStatus | null {
   if (endedAt === null) return state === 'awaiting_gate' ? 'awaiting_gate' : 'running';
   return ENDED.has(state) ? state as TriggerRunStatus : null;
 }
-
-const keptIn = (summary: string | null): Artifact[] =>
-  [...(summary ?? '').matchAll(KEPT)].map(([, type, title, path]) => ({ type: type as Artifact['type'], title: title!, path: path! }));
 
 function costOf(dispatches: readonly DispatchRow[]): { costUsd: number; costSource: CostSource } {
   const count = (source: string): number => dispatches.filter((each) => each.costSource === source).length;

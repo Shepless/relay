@@ -178,6 +178,8 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
+  'files.list': { files: [], retentionDays: 30 }, 'files.delete': { deleted: ['qa/shot.png'], detached: 0, freedBytes: 3 },
+  'files.readDoc': { path: 'docs/rules.md', title: 'Rules', summary: 'House rules', alwaysInclude: true, body: 'Be plain', bytes: 8, mtimeMs: 1 },
 };
 /** A read of an RPC that also writes: it never counts as parity for a tool that changes something. */
 const READS = new Set(['get', 'list']);
@@ -411,6 +413,25 @@ const PLAN: readonly Plan[] = [
         { op: 'reset', area: 'deployment' },
       ]);
     },
+  },
+  {
+    tool: 'files_read', calls: () => [{ action: 'list' }, { action: 'list', kind: 'report' }, { action: 'read_doc', path: 'docs/rules.md' }],
+  },
+  {
+    tool: 'files',
+    calls: (p) => {
+      mkdirSync(join(p.recordsDir, 'qa'), { recursive: true });
+      writeFileSync(join(p.recordsDir, 'qa', 'shot.png'), 'png');
+      return [
+        { action: 'save_doc', path: 'docs/rules.md', title: 'Rules', summary: 'House rules', alwaysInclude: true, body: 'Be plain' },
+        { action: 'save_doc', path: 'docs/rules.md', title: 'Rules', body: 'Changed' }, { action: 'delete', paths: ['qa/shot.png'] },
+      ];
+    },
+    // a doc saved with its summary and always-include left out keeps the doc's own (what `files.readDoc` answered)
+    proves: () => expect(reached.filter((call) => call.name === 'files.saveDoc').map((call) => call.input)).toEqual([
+      { path: 'docs/rules.md', title: 'Rules', summary: 'House rules', alwaysInclude: true, body: 'Be plain' },
+      { path: 'docs/rules.md', title: 'Rules', summary: 'House rules', alwaysInclude: true, body: 'Changed' },
+    ]),
   },
   { tool: 'project', calls: one({ action: 'remove', work: 'later', data: 'keep' }) },
   { tool: 'git_status', calls: one(), proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },

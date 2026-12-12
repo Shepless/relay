@@ -113,7 +113,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
   });
   const tools = new ToolServer(assembled.handlers);
   const session: EngineSession = new EngineSession({
-    conn, blobs, repoDir: dir, send, runner, bridge, tools: assembled, handlers: pipeline.handlers, version: '3.0.0', onClosed: () => undefined, now: () => 42,
+    conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), send, runner, bridge, tools: assembled, handlers: pipeline.handlers, version: '3.0.0', onClosed: () => undefined, now: () => 42,
   });
   made.push({
     remove: async () => {
@@ -895,6 +895,31 @@ test('artifact show_file, write_report and save_design put canonical turn_artifa
   await expect(asLead(engine, 'artifact', { action: 'write_report', title: 'Later', markdown: 'x' })).resolves.toEqual({ path: 'reports/later.md' });
   await expect(asLead(engine, 'artifact', { action: 'save_design', title: 'Later', html: 'x' })).resolves.toEqual({ path: 'designs/later.html' });
   expect(notices()).toHaveLength(6);
+});
+
+test('files_read and files list the project\'s files and write Living Docs through the owner\'s procedures, an edit by path keeping what it leaves out, and show_file opens a saved doc or upload', async () => {
+  const engine = await leadEngine(async ({ tools, token }) => {
+    for (const path of ['docs/rules.md', 'uploads/photo.png']) {
+      const outcome = await tools.call(token, 'artifact', { action: 'show_file', path });
+      if (!outcome.ok) throw new Error(outcome.error);
+    }
+  });
+  await asLead(engine, 'files', { action: 'save_doc', title: 'Rules', body: 'Be plain', summary: 'House rules', alwaysInclude: true });
+  await asLead(engine, 'files', { action: 'save_doc', path: 'docs/rules.md', title: 'Rules', body: 'Changed' });
+  expect(await asLead(engine, 'files_read', { action: 'read_doc', path: 'docs/rules.md' })).toMatchObject({ summary: 'House rules', alwaysInclude: true, body: 'Changed' });
+  // a path with no doc yet starts it with no summary, on demand
+  expect(await asLead(engine, 'files', { action: 'save_doc', path: 'docs/fresh.md', title: 'Fresh', body: 'x' })).toMatchObject({ path: 'docs/fresh.md', summary: '', alwaysInclude: false });
+  mkdirSync(join(engine.dir, 'uploads'), { recursive: true });
+  writeFileSync(join(engine.dir, 'uploads', 'photo.png'), 'png');
+  const listed = async (args: Record<string, unknown>) => ((await asLead(engine, 'files_read', { action: 'list', ...args })).files as { path: string }[]).map((file) => file.path).sort();
+  expect([await listed({}), await listed({ kind: 'upload' })]).toEqual([['docs/fresh.md', 'docs/rules.md', 'uploads/photo.png'], ['uploads/photo.png']]);
+  await expect(asLead(engine, 'files', { action: 'save_doc', path: 'reports/x.md', title: 'X', body: 'y' })).rejects.toThrow('not a Living Doc');
+  await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'docs/nope.md' })).rejects.toThrow('no saved record at docs/nope.md');
+
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Show the rules' });
+  const shown = engine.conn.prepare(`SELECT json_extract(payload_json, '$.text') AS text FROM items WHERE session_id = ? AND kind = 'notice'
+    AND json_extract(payload_json, '$.noticeKind') = 'turn_artifact' ORDER BY ordinal`).all(engine.lead).map((row) => JSON.parse(String(row.text)) as object);
+  expect(shown).toEqual([{ type: 'file', path: 'docs/rules.md' }, { type: 'file', path: 'uploads/photo.png' }]);
 });
 
 test('artifact visual_qa keeps each capture under records/qa and shows it on the turn\'s card, opens qa/*.png with show_file (never through ".."), and works outside a turn', async () => {
