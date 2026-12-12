@@ -1,5 +1,5 @@
 import { isImageRecordPath, recordUrlOf } from '@relay-v3/contract';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFileDrop, useFilePicker } from '../components/attachments';
 import { AttachFilesDialog, DeleteFilesDialog } from '../components/FileAttachDialog';
 import {
@@ -20,7 +20,7 @@ import { PageHeader, Toolbar } from '../components/relay/Shell';
 import { StatusBadge, MILESTONE_STATUS_TONE } from '../components/relay/Status';
 import { Tabs } from '../components/relay/Tabs';
 import { Page, Sheet } from '../components/relay/Templates';
-import { useDraft, useRemote } from '../components/SettingsPanel';
+import { useDraft, useRemote, type Remote } from '../components/SettingsPanel';
 import { ago } from '../components/WorkBoard';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
@@ -224,24 +224,55 @@ interface UploadStatus {
   readonly failed: boolean;
 }
 
-/** Uploads picked or dropped files one after another into the project, and says how far along it is and what failed; `onDone` once all are through. */
+/** Uploads picked or dropped files sequentially into the project, queueing overlapping batches; `onDone` once done if any succeeded. */
 function useUploads(projectId: string, onDone: () => void) {
   const [status, setStatus] = useState<UploadStatus | null>(null);
-  const send = async (picked: File[]) => {
-    if (picked.length === 0) return;
-    const failures: string[] = [];
-    for (const [index, file] of picked.entries()) {
-      setStatus({ text: `Uploading ${file.name} (${index + 1} of ${picked.length})…`, failed: false });
-      try {
-        await uploadFile(projectId, file);
-      } catch (error) {
-        failures.push(`${file.name}: ${messageOf(error)}`);
+  const queue = useRef<File[]>([]);
+  const running = useRef(false);
+  const live = useRef(true);
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      queue.current.length = 0;
+    };
+  }, []);
+
+  const drain = async () => {
+    if (running.current) return;
+    running.current = true;
+    try {
+      let total = 0;
+      let uploaded = 0;
+      const failures: string[] = [];
+      while (live.current && queue.current.length > 0) {
+        const file = queue.current.shift();
+        if (file === undefined) break;
+        total += 1;
+        setStatus({ text: `Uploading ${file.name} (${total} of ${total + queue.current.length})…`, failed: false });
+        try {
+          await uploadFile(projectId, file);
+          uploaded += 1;
+        } catch (error) {
+          failures.push(`${file.name}: ${messageOf(error)}`);
+        }
       }
+      if (!live.current) return;
+      setStatus(failures.length === 0 ? null : { text: `${failures.length} of ${total} couldn't be uploaded. ${failures.join(' ')}`, failed: true });
+      if (uploaded > 0) doneRef.current();
+    } finally {
+      running.current = false;
     }
-    setStatus(failures.length === 0 ? null : { text: `${failures.length} of ${picked.length} couldn't be uploaded. ${failures.join(' ')}`, failed: true });
-    onDone();
   };
-  return { status, send: (picked: File[]) => void send(picked) };
+
+  const send = (picked: File[]) => {
+    if (picked.length === 0) return;
+    queue.current.push(...picked);
+    void drain();
+  };
+  return { status, send };
 }
 
 interface FilesBodyProps {
@@ -309,7 +340,7 @@ function Groups({ groups, ...rows }: { readonly groups: readonly FileGroup[] } &
             onToggle={() => setFlipped((now) => { const next = new Set(now); if (!next.delete(group.key)) next.add(group.key); return next; })}>
             {expanded && (
               <>
-                {group.files.slice(0, paged?.count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge={group.source === 'type'} {...rows} />)}
+                {group.files.slice(0, paged?.count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge={group.source === 'type'} archived={group.source === 'archived'} {...rows} />)}
                 {paged !== null && paged.next > 0 && (
                   <Button variant="ghost" block onClick={() => setMore((now) => ({ ...now, [group.key]: (now[group.key] ?? 0) + 1 }))} icon="chevron-down">{`Show ${paged.next} more`}</Button>
                 )}
@@ -367,15 +398,19 @@ const stop = { onClick: (event: { stopPropagation: () => void }) => event.stopPr
 
 /** A file's thumbnail (a picture, read lazily) or, for any other file or a picture that will not load, its kind's glyph. */
 function Thumb({ projectId, file }: { readonly projectId: string; readonly file: ProjectFile }) {
-  const [broken, setBroken] = useState(false);
-  if (!isImageRecordPath(file.path) || broken) return <IconTile icon={iconOf(file)} />;
-  return <img src={recordUrlOf(projectId, file.path)} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} className="size-9 shrink-0 rounded-md bg-secondary object-cover" />;
+  const src = recordUrlOf(projectId, file.path);
+  const version = `${src}@${file.mtimeMs}`;
+  const [brokenFor, setBrokenFor] = useState<string | null>(null);
+  if (!isImageRecordPath(file.path) || brokenFor === version) return <IconTile icon={iconOf(file)} />;
+  return <img src={src} alt="" loading="lazy" decoding="async" onError={() => setBrokenFor(version)} className="size-9 shrink-0 rounded-md bg-secondary object-cover" />;
 }
 
 interface FileRowProps extends RowActions {
   readonly entry: GroupedFile;
   /** Say it when a file nothing is attached to sits outside a group that already says so. */
   readonly unlinkedBadge: boolean;
+  /** Whether the row sits in an archived milestone group, so `+N` describes archived milestones. */
+  readonly archived?: boolean;
 }
 
 /** What made a file or holds it: its trigger or playbook, else the first milestone it is attached to, else Visual QA. */
@@ -395,15 +430,18 @@ function rowFacts(file: ProjectFile): { readonly detail: string; readonly cue: s
   return { detail: [KIND_LABEL[file.kind], sourceOf(file), size].filter((part) => part !== null).join(' · '), cue: ago(file.mtimeMs) };
 }
 
+const extraTitle = (extra: number, archived: boolean): string =>
+  `Also attached to ${extra} more ${archived ? 'archived' : 'active'} ${extra === 1 ? 'milestone' : 'milestones'}`;
+
 /** The row's title line: a report's or design's title, else its file name, then what is worth saying about it. */
-function FileTitle({ entry, unlinkedBadge }: { readonly entry: GroupedFile; readonly unlinkedBadge: boolean }) {
+function FileTitle({ entry, unlinkedBadge, archived = false }: { readonly entry: GroupedFile; readonly unlinkedBadge: boolean; readonly archived?: boolean }) {
   const { file, extra } = entry;
   const titled = file.kind === 'report' || file.kind === 'design';
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       {titled ? <Text truncate className="label">{file.title}</Text> : <Text variant="code" truncate>{file.name}</Text>}
       {file.kind === 'doc' && (file.alwaysInclude ? <Badge className="bg-primary/12 text-primary"><Icon name="pin" size={12} />Always include</Badge> : <Badge variant="outline">Indexed</Badge>)}
-      {extra > 0 && <Badge variant="outline" title={`Also attached to ${extra} more active ${extra === 1 ? 'milestone' : 'milestones'}`}>{`+${extra}`}</Badge>}
+      {extra > 0 && <Badge variant="outline" title={extraTitle(extra, archived)}>{`+${extra}`}</Badge>}
       {unlinkedBadge && file.kind !== 'doc' && file.attachments.length === 0 && <Badge variant="outline">Unlinked</Badge>}
     </span>
   );
@@ -434,7 +472,7 @@ function FileActions({ file, phone, onAttach, onDelete }: FileActionsProps) {
   );
 }
 
-function FileRow({ entry, unlinkedBadge, projectId, phone, selecting, picked, onOpen, onToggle, onAttach, onDelete }: FileRowProps) {
+function FileRow({ entry, unlinkedBadge, archived = false, projectId, phone, selecting, picked, onOpen, onToggle, onAttach, onDelete }: FileRowProps) {
   const { file } = entry;
   const { detail, cue } = rowFacts(file);
   return (
@@ -442,7 +480,7 @@ function FileRow({ entry, unlinkedBadge, projectId, phone, selecting, picked, on
       {selecting && <span {...stop}><Checkbox checked={picked.has(file.path)} onCheckedChange={() => onToggle(file.path)}><span className="sr-only">{`Select ${file.name}`}</span></Checkbox></span>}
       <Thumb projectId={projectId} file={file} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <FileTitle entry={entry} unlinkedBadge={unlinkedBadge} />
+        <FileTitle entry={entry} unlinkedBadge={unlinkedBadge} archived={archived} />
         <span className="small truncate text-muted-foreground">{detail}</span>
         {phone && <span className="caption text-muted-foreground">{cue}</span>}
       </div>
@@ -496,8 +534,21 @@ interface RuleSet {
   readonly value: { readonly content: string; readonly importedFromV2At?: number | null | undefined } | null;
   readonly busy: boolean;
   readonly error: string | null;
-  /** Writes the rules; resolves to whether they went through. */
-  readonly write: (content: string) => Promise<boolean>;
+  /** Writes the rules; resolves to null on success, or an error message on failure. */
+  readonly write: (content: string) => Promise<string | null>;
+}
+
+async function writeRules<T>(remote: Remote<T>, commit: () => Promise<T>): Promise<string | null> {
+  let failure: string | null = null;
+  const ok = await remote.run(async () => {
+    try {
+      return await commit();
+    } catch (error) {
+      failure = `Not saved: ${messageOf(error)}`;
+      throw error;
+    }
+  });
+  return ok ? null : (failure ?? 'Not saved');
 }
 
 /** The two rule sets every prompt carries: the host's, then the project's; each opens in its own sheet to edit. */
@@ -507,8 +558,8 @@ function HouseRules({ projectId }: { readonly projectId: string }) {
   const project = useRemote(() => socket.call('roadmap.rules', { op: 'get' }, projectId));
   const [editing, setEditing] = useState<RuleSet['id'] | null>(null);
   const sets: readonly RuleSet[] = [
-    { id: 'global', title: 'Global engineering standards', scope: 'Every project', description: "Followed by every project's agents, on top of each project's own rules.", value: global.value, busy: global.busy, error: global.error, write: (content) => global.run(() => socket.call('global.rules', { op: 'set', content })) },
-    { id: 'project', title: 'Project house rules', scope: 'This project', description: "This project's own rules for its agents.", value: project.value, busy: project.busy, error: project.error, write: (content) => project.run(() => socket.call('roadmap.rules', { op: 'set', content }, projectId)) },
+    { id: 'global', title: 'Global engineering standards', scope: 'Every project', description: "Followed by every project's agents, on top of each project's own rules.", value: global.value, busy: global.busy, error: global.error, write: (content) => writeRules(global, () => socket.call('global.rules', { op: 'set', content })) },
+    { id: 'project', title: 'Project house rules', scope: 'This project', description: "This project's own rules for its agents.", value: project.value, busy: project.busy, error: project.error, write: (content) => writeRules(project, () => socket.call('roadmap.rules', { op: 'set', content }, projectId)) },
   ];
   const editor = sets.find((each) => each.id === editing);
   return (
@@ -544,8 +595,18 @@ function RulesRow({ set, onEdit }: { readonly set: RuleSet; readonly onEdit: () 
 function RulesSheet({ set, onClose }: { readonly set: RuleSet; readonly onClose: () => void }) {
   const phone = useMediaQuery(BELOW_MD);
   const [content, setContent] = useDraft(set.value?.content ?? '');
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
   const save = async () => {
-    if (await set.write(content)) onClose();
+    setSaveError(null);
+    const error = await set.write(content);
+    if (!live.current) return;
+    if (error === null) onClose();
+    else setSaveError(error);
   };
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="form" title={set.title} badges={<Badge variant="outline">{set.scope}</Badge>}
@@ -555,7 +616,7 @@ function RulesSheet({ set, onClose }: { readonly set: RuleSet; readonly onClose:
           ? <Textarea code aria-label={set.title} rows={phone ? 16 : 18} className="field-sizing-fixed resize-y" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
           : set.error === null && <Skeleton className="h-40 w-full" />}
         <ImportedNote at={set.value?.importedFromV2At ?? null} />
-        {set.error !== null && <Said alert>{set.error}</Said>}
+        {saveError !== null && <Said alert>{saveError}</Said>}
       </div>
     </Sheet>
   );

@@ -59,7 +59,7 @@ const LISTING: Listing = {
     file('docs/arch.md', { summary: 'Locked runtime roles', alwaysInclude: true, mtimeMs: NOW - 3 * DAY }),
     file('reports/spec.md', { title: 'Design spec', attachments: [attach('m71', 71), attach(M72, 72)], mtimeMs: NOW - 2 * DAY }),
     file('reports/smoke.md', { title: 'Smoke 12-12', origin: triggerOrigin, mtimeMs: NOW - 4 * DAY }),
-    file('designs/old.html', { title: 'Old design', attachments: [attach('m60', 60, { milestoneArchived: true, milestoneStatus: 'shipped' })], mtimeMs: NOW - 9 * DAY }),
+    file('designs/old.html', { title: 'Old design', attachments: [attach('m59', 59, { milestoneArchived: true, milestoneStatus: 'shipped' }), attach('m60', 60, { milestoneArchived: true, milestoneStatus: 'shipped' })], mtimeMs: NOW - 9 * DAY }),
     file('qa/shot.png', { origin: { kind: 'visual_qa' }, mtimeMs: NOW - 1 * DAY }),
     file('uploads/notes.pdf', { mtimeMs: NOW - 5 * DAY }),
   ],
@@ -170,6 +170,7 @@ test('Work groups files by the work they belong to: docs, active milestones (onc
     ['Unlinked / Scratch', 'shot.png', 'notes.pdf'],
   ]);
   expect(row('Design spec').textContent).toContain('+1');
+  expect(row('Design spec').querySelector('[title]')?.getAttribute('title')).toBe('Also attached to 1 more active milestone');
   expect(row('arch.md').textContent).toContain('Always include');
   expect(row('arch.md').textContent).toContain('Locked runtime roles');
   expect(row('shot.png').textContent).toContain('Visual QA');
@@ -177,6 +178,7 @@ test('Work groups files by the work they belong to: docs, active milestones (onc
 
   click('M60 · Milestone 60'); // an archived milestone's files open on request
   expect(layout()[3]).toEqual(['M60 · Milestone 60', 'Old design']);
+  expect(row('Old design').querySelector('[title]')?.getAttribute('title')).toBe('Also attached to 1 more archived milestone');
   click('Open milestone');
   expect(window.location.hash).toBe(`#/p/p-a/work?milestone=${M72}`);
 });
@@ -206,8 +208,8 @@ test('Type and Recent lay the same files out flat; Kind narrows with live counts
   expect(document.body.textContent).toContain('No files match.');
 });
 
-test('a picture lists as a lazy 36px thumbnail that falls back to its glyph; any other file has a glyph', async () => {
-  await filesScreen();
+test('a picture lists as a lazy 36px thumbnail that falls back to its glyph and retries when updated; any other file has a glyph', async () => {
+  const screen = await filesScreen();
   const thumb = row('shot.png').querySelector('img');
   expect(thumb?.getAttribute('src')).toBe('/api/file/p-a@records/qa/shot.png');
   expect(thumb?.getAttribute('loading')).toBe('lazy');
@@ -215,6 +217,19 @@ test('a picture lists as a lazy 36px thumbnail that falls back to its glyph; any
   expect(row('notes.pdf').querySelector('img')).toBeNull();
   act(() => void thumb?.dispatchEvent(new Event('error')));
   expect(row('shot.png').querySelector('img')).toBeNull();
+
+  // An in-place update with a newer mtimeMs clears the broken fallback and retries the image.
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+  await act(async () => {
+    Object.defineProperty(input, 'files', { value: [new File(['x'], 'refresh.txt')], configurable: true });
+    input?.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await settle();
+  await screen.answer('files.list', {
+    ...LISTING,
+    files: LISTING.files.map((each) => (each.path === 'qa/shot.png' ? { ...each, mtimeMs: NOW } : each)),
+  });
+  expect(row('shot.png').querySelector('img')?.getAttribute('src')).toBe('/api/file/p-a@records/qa/shot.png');
 });
 
 test('a file opens in the viewer, a design only inside the sandboxed frame', async () => {
@@ -244,7 +259,7 @@ test('a failed read says why and Retry reads again; no files says so', async () 
   expect(document.body.textContent).toContain('No files yet');
 });
 
-test('Upload sends each picked file over the upload routes, then reads the list again; a failure is said', async () => {
+test('Upload queues overlapping batches sequentially, reloads only when at least one file succeeds, and reports failures', async () => {
   const screen = await filesScreen();
   const input = document.querySelector<HTMLInputElement>('input[type="file"]');
   const pick = (files: File[]) => act(async () => {
@@ -256,10 +271,39 @@ test('Upload sends each picked file over the upload routes, then reads the list 
   expect(uploads).toEqual(['POST /api/uploads/init', 'PUT /api/uploads/u1/chunk', 'POST /api/uploads/u1/complete']);
   expect(screen.calls('files.list')).toHaveLength(2);
 
+  // All-failed batch reports the failure without triggering a wasted files.list reload.
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: false, status: 413, statusText: 'Too Large', text: () => Promise.resolve('too big') })));
   await pick([new File(['x'], 'big.bin')]);
   await settle();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("1 of 1 couldn't be uploaded. big.bin: The upload failed: too big");
+  expect(screen.calls('files.list')).toHaveLength(2);
+
+  // Overlapping batches serialize rather than running concurrently or clearing status mid-upload.
+  const gates: (() => void)[] = [];
+  const started: string[] = [];
+  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+    if (url.endsWith('/init')) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string };
+      started.push(body.name ?? '');
+      return new Promise((resolve) => {
+        gates.push(() => resolve({ ok: true, status: 200, headers: new Headers(), json: () => Promise.resolve({ uploadId: `u${started.length}` }) }));
+      });
+    }
+    return Promise.resolve({ ok: true, status: 200, headers: new Headers(), json: () => Promise.resolve({ path: 'uploads/ok.txt' }) });
+  }));
+  await pick([new File(['a'], 'first.txt')]);
+  await pick([new File(['b'], 'second.txt')]);
+  expect(started).toEqual(['first.txt']);
+  expect(document.querySelector('[role="status"]')?.textContent).toContain('Uploading first.txt');
+  await act(async () => gates.shift()?.());
+  await settle();
+  expect(started).toEqual(['first.txt', 'second.txt']);
+  expect(document.querySelector('[role="status"]')?.textContent).toContain('Uploading second.txt (2 of 2)');
+  expect(screen.calls('files.list')).toHaveLength(2);
+  await act(async () => gates.shift()?.());
+  await settle();
+  expect(document.querySelector('[role="status"]')).toBeNull();
+  expect(screen.calls('files.list')).toHaveLength(3);
 });
 
 test('Select picks files for bulk Attach to… (one note, every file) and Delete, which warns how many attachments it detaches', async () => {
@@ -338,6 +382,11 @@ test('House rules are two rows, the host’s and the project’s, each edited in
   await screen.fail('roadmap.rules', 'disk full');
   expect(dialog().textContent).toContain('Not saved: disk full'); // a refusal keeps the text and the sheet
   expect(document.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Rules');
+
+  // Cancelling and reopening clears the stale save error.
+  clickIn('Cancel');
+  click('Edit Project house rules');
+  expect(dialog().textContent).not.toContain('Not saved');
 });
 
 test('a phone stacks each file’s time under it, folds its actions into a menu and filters from a sheet', async () => {

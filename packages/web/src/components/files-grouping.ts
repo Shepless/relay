@@ -12,7 +12,7 @@ const UNLINKED_PAGE = 10;
 /** Recent shows this many rows before `Load N older`. */
 export const RECENT_PAGE = 50;
 
-/** A file in a group; `extra` is how many more active milestones it is attached to (the `+N` pill). */
+/** A file in a group; `extra` is how many more active (or, in an archived group, archived) milestones it is attached to (the `+N` pill). */
 export interface GroupedFile {
   readonly file: ProjectFile;
   readonly extra: number;
