@@ -68,6 +68,28 @@ test('project files are sent as their type, by range without being read whole, a
     .toEqual([200, 'text/markdown; charset=utf-8', '10', 'bytes', `attachment; filename="notes.md"; filename*=UTF-8''notes.md`, '']);
 });
 
+test('a file is sent with a weak ETag, Last-Modified and a private cache lifetime, and a matching If-None-Match gets a bodiless 304 that is still sandboxed', async () => {
+  const { root } = project();
+  const base = await serve({ '/api/file/*': fileRoute(() => root, {}) });
+  const url = `${base}/api/file/p-a/src/app/app.ts`;
+
+  const first = await fetch(url);
+  const etag = first.headers.get('etag') as string;
+  expect([etag.startsWith('W/"'), first.headers.get('cache-control'), first.headers.get('last-modified')?.endsWith('GMT')]).toEqual([true, 'private, max-age=60', true]);
+
+  const same = await fetch(url, { headers: { 'if-none-match': `"other", ${etag}` } });
+  expect([same.status, same.headers.get('etag'), same.headers.get('content-security-policy'), same.headers.get('x-content-type-options'), await same.text()]).toEqual([304, etag, 'sandbox', 'nosniff', '']);
+  expect((await fetch(url, { headers: { 'if-none-match': 'W/"stale"' } })).status).toBe(200);
+
+  // a changed file has another tag, so a stale one is answered whole
+  writeFileSync(join(root, 'src/app/app.ts'), '0123456789abc');
+  utimesSync(join(root, 'src/app/app.ts'), 5_000, 5_000);
+  const changed = await fetch(url, { headers: { 'if-none-match': etag } });
+  expect([changed.status, changed.headers.get('etag') === etag]).toEqual([200, false]);
+  // a range answer carries the tag too
+  expect((await fetch(url, { headers: { range: 'bytes=0-1' } })).headers.get('etag')).toBe(changed.headers.get('etag'));
+});
+
 test('an upload arrives in chunks, refuses a chunk past its size, lands under its own name in the project, and is served from there', async () => {
   const home = scratch();
   const uploadsOf = (id: string) => (id === 'p-a' || id === 'p-b' ? join(home, 'projects', id, 'uploads') : null);
@@ -123,6 +145,7 @@ test('saved reports and designs are served from the project\'s records folder, d
   const listed = (await (await fetch(`${base}/api/file/p-a@records/reports`)).json()) as { entries: { name: string; mtimeMs: number }[] };
   const when = Object.fromEntries(listed.entries.map((entry) => [entry.name, entry.mtimeMs]));
   expect([when['old.md'], when['new.md']]).toEqual([1_000_000, 2_000_000]);
+  expect(listed.entries.find((entry) => entry.name === 'old.md')).toMatchObject({ size: 5 });
 
   expect((await fetch(`${base}/api/file/p-a@records/..%2Fproject.db`)).status).toBe(403);
   expect((await fetch(`${base}/api/file/p-a@records/reports/db.md`)).status).toBe(403);

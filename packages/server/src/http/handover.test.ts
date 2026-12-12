@@ -50,12 +50,13 @@ async function importBundle(base: string, bundle: Uint8Array<ArrayBuffer>): Prom
   return { importId, status };
 }
 
-test('a handed-over project arrives on another host with its project.db (its WAL commits too), blobs and records whole', async () => {
+test('a handed-over project arrives on another host with its project.db (its WAL commits too), blobs, records and uploads whole', async () => {
   const from = host();
   const state = join(from.home, 'projects', 'p-a');
-  for (const dir of ['blobs/ab', 'records/milestones']) mkdirSync(join(state, dir), { recursive: true });
+  for (const dir of ['blobs/ab', 'records/milestones', 'uploads']) mkdirSync(join(state, dir), { recursive: true });
   writeFileSync(join(state, 'blobs/ab/abcdef'), 'blob');
   writeFileSync(join(state, 'records/milestones/M1.md'), '# M1');
+  writeFileSync(join(state, 'uploads/shot.png'), 'png');
   // as an engine leaves it when it dies: the last commit is still only in project.db-wal
   const engineDb = new DatabaseSync(join(state, 'project.db'));
   engineDb.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE work (what TEXT); INSERT INTO work VALUES ('latest');");

@@ -1,4 +1,4 @@
-// Project handover: a hibernated project's whole state (`project.db`, `blobs/`, `records/`) leaves as one gzipped
+// Project handover: a hibernated project's whole state (`project.db`, `blobs/`, `records/`, `uploads/`) leaves as one gzipped
 // tar with a `handover.json` naming it, and arrives in chunks on another host, where it is checked, unpacked and
 // registered. The system `tar` does the packing, as it did in v2; an import's progress lives on disk, not in memory.
 import { openDatabase } from '@relay-v3/storage';
@@ -17,7 +17,7 @@ const run = promisify(execFile);
 
 const DATABASE = 'project.db';
 /** The folders a bundle may hold besides the database; anything under them is project state. */
-const FOLDERS = ['blobs', 'records'];
+const FOLDERS = ['blobs', 'records', 'uploads'];
 const MANIFEST = 'handover.json';
 /** What an import folder holds: its progress, and the bundle while it arrives. */
 const STATE = 'state.json';

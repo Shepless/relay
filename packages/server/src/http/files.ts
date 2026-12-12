@@ -34,12 +34,25 @@ export function fileRoute(rootOf: ProjectRoot, folders: ProjectFolders) {
       return json(res, 200, q ? { matches: await search(realRoot, path, q.toLowerCase()) } : { entries: await list(path) });
     }
     if (!found.isFile()) throw new HttpError(404, 'Not a file');
+    const validators = {
+      etag: `W/"${found.size.toString(16)}-${Math.floor(found.mtimeMs).toString(16)}"`,
+      'last-modified': new Date(found.mtimeMs).toUTCString(),
+      'cache-control': 'private, max-age=60',
+    };
+    if (matches(req.headers['if-none-match'], validators.etag)) {
+      return void res.writeHead(304, { ...validators, ...SAFE_HEADERS }).end();
+    }
     serveRange(res, path, found.size, req.headers.range, req.method === 'HEAD', {
+      ...validators,
       'content-type': mimeOf(path),
       ...(query.get('download') === '1' ? { 'content-disposition': attachment(path) } : {}),
     });
   };
 }
+
+/** Whether an `If-None-Match` header names this tag (weakly, as a cache revalidates), or is `*`. */
+const matches = (header: string | undefined, etag: string): boolean =>
+  header !== undefined && header.split(',').some((tag) => tag.trim() === '*' || tag.trim().replace(/^W\//, '') === etag.replace(/^W\//, ''));
 
 /** The folder a path's first part names: the project's own (`<projectId>`) or one of its `folders` (`<projectId>@<folder>`). */
 function rootNamed(first: string, rootOf: ProjectRoot, folders: ProjectFolders): string {
@@ -76,16 +89,19 @@ async function resolveInside(root: string, parts: readonly string[]): Promise<{ 
 /** Whether one asked-for path part could lead anywhere but one step down. */
 const climbs = (part: string): boolean => part === '..' || part === '.' || /[/\\\0]/.test(part);
 
-type Entry = { name: string; isDir: boolean; mtimeMs: number };
+type Entry = { name: string; isDir: boolean; mtimeMs: number; size: number };
 
-/** One folder's entries, folders first, each with when it last changed (so reports and designs can show newest first); skipped folders are left out. */
+/** One folder's entries, folders first, each with its byte size and when it last changed (so reports and designs can show newest first); skipped folders are left out. */
 async function list(path: string): Promise<Entry[]> {
   const names: { name: string; isDir: boolean }[] = [];
   for await (const entry of await opendir(path)) {
     if (!SKIPPED.has(entry.name)) names.push({ name: entry.name, isDir: entry.isDirectory() });
   }
   // the link itself, as the entry is: a link to nowhere is still listed
-  const entries = await Promise.all(names.map(async (entry) => ({ ...entry, mtimeMs: (await lstat(join(path, entry.name))).mtimeMs })));
+  const entries = await Promise.all(names.map(async (entry) => {
+    const { mtimeMs, size } = await lstat(join(path, entry.name));
+    return { ...entry, mtimeMs, size };
+  }));
   return entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
 }
 
@@ -129,12 +145,15 @@ function attachment(path: string): string {
   return `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encoded}`;
 }
 
+/** Sent with every file answer, a 304 included: a project file never runs as the app (`sandbox`) nor is read as another type. */
+const SAFE_HEADERS = { 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff' };
+
 /**
  * The whole file, or the one `bytes=` range asked for (206); a range past the end is 416. A project file is never let
  * run as the app (`sandbox`: an HTML or SVG file gets an origin of its own) nor read as another type than it is sent as.
  */
 function serveRange(res: RouteContext['res'], path: string, size: number, range: string | undefined, headOnly: boolean, kind: Record<string, string>): void {
-  const headers = { 'accept-ranges': 'bytes', 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff', ...kind };
+  const headers = { 'accept-ranges': 'bytes', ...SAFE_HEADERS, ...kind };
   const asked = range === undefined ? null : parseRange(range, size);
   if (asked === 'invalid') {
     res.writeHead(416, { 'content-range': `bytes */${size}` }).end();
