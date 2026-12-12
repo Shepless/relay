@@ -20,6 +20,8 @@ const DECISION = '00000000-0000-4000-8000-0000000000d1';
 const CHAT = '00000000-0000-4000-8000-0000000000c1';
 const LEAD: ToolCaller = { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null };
 const now = (): number => 42;
+/** A playbook with one human gate, as its run keeps it. */
+const PLAYBOOK = JSON.stringify({ title: 'Plan Feature', steps: [{ step_name: 'human_gate', step_type: 'gate', enabled: true }] });
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -152,7 +154,7 @@ test('workflow settle_gate asks the owner only about a playbook parked at its ga
   const RUN = '00000000-0000-4000-8000-0000000000e1';
   const RUNNING = '00000000-0000-4000-8000-0000000000e2';
   const insert = p.conn.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
-    VALUES (?, 'Pick', '{"title":"Plan Feature"}', ?, 'wf', 'plan', 'thinking', 1, 1)`);
+    VALUES (?, 'Pick', '${PLAYBOOK}', ?, 'wf', 'plan', 'thinking', 1, 1)`);
   insert.run(RUN, 'awaiting_gate');
   insert.run(RUNNING, 'active');
   const settle = (args: Record<string, unknown>) => p.tools.workflow?.({ action: 'settle_gate', ...args }, LEAD);
@@ -172,14 +174,14 @@ test('workflow settle_gate asks the owner only about a playbook parked at its ga
 
   p.answer({ [p.cards()[0]!.title]: 'Approve & continue' });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('- workflow settle_gate: approved');
-  expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: true, note: 'Use option B' } }]);
+  expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: true, note: 'Use option B', expectedGate: { gateStep: 'human_gate', revision: 0 } } }]);
 });
 
 test('workflow settle_gate revise asks the owner to send the step before the gate back, needs a note and no approval, and its click forwards revise', async () => {
   const p = project();
   const RUN = '00000000-0000-4000-8000-0000000000e1';
   p.conn.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
-    VALUES (?, 'Pick', '{"title":"Plan Feature"}', 'awaiting_gate', 'wf', 'plan', 'thinking', 1, 1)`).run(RUN);
+    VALUES (?, 'Pick', '${PLAYBOOK}', 'awaiting_gate', 'wf', 'plan', 'thinking', 1, 1)`).run(RUN);
   const settle = (args: Record<string, unknown>) => p.tools.workflow?.({ action: 'settle_gate', runId: RUN, ...args }, LEAD);
 
   await expect(settle({ approve: true, revise: true, note: 'Redo' })).rejects.toThrow('give approve false');
@@ -192,7 +194,7 @@ test('workflow settle_gate revise asks the owner to send the step before the gat
   ]);
   p.answer({ [p.cards()[0]!.title]: 'Redo step' });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('- workflow settle_gate: sent back to redo');
-  expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: false, revise: true, note: 'Cover rollbacks' } }]);
+  expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: false, revise: true, note: 'Cover rollbacks', expectedGate: { gateStep: 'human_gate', revision: 0 } } }]);
 });
 
 test('a release card keeps the milestone\'s open release it saw, and a workflow removal card the id of the exact workflow row it was put up for', async () => {
@@ -342,6 +344,19 @@ test('a card put up before an engine restart runs once when approved after it, h
   expect([once, again]).toEqual(['The owner approved, and Relay ran:\n- command_run: `echo ran >> ran.txt` exited 0', '']);
   expect((await executeApproval(restarted.places, LEAD_CHAT)).note).toBe('');
   expect(readFileSync(join(first.dir, 'repo', 'ran.txt'), 'utf8')).toBe('ran\n');
+});
+
+test('an approved command_run does not inherit NODE_ENV from the server, so npm ci keeps devDependencies', async () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  try {
+    const p = project();
+    seed(p.conn, p.dir);
+    const { card } = (await p.tools.command_run?.({ command: 'echo "[${NODE_ENV-unset}]"', summary: 'Show env' }, LEAD)) as { card: string };
+    p.answer({ [card]: 'Run command' });
+    expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('exited 0:\n[unset]');
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 test('an approved command_run tells its command and exit code, then its output, naming stdout and stderr only when both wrote', async () => {

@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
+import { parkedGate, type ParkedGate } from '../pipeline/parked-gate';
 import { ReleaseStore } from '../release/store';
 import { assertDeletableChats } from '../views/chat-writes';
 import { projectHandlers } from '../views/project-handlers';
@@ -55,10 +56,12 @@ interface PendingApproval {
   readonly releaseId?: string | null;
   /** `workflow` `remove`: the id of the exact workflow row (global or this project's override) the card was put up for. */
   readonly targetWorkflowId?: string;
+  /** `workflow` `settle_gate`: the gate and revision the run was parked at when the card went up; the answer only applies there. */
+  readonly gate?: ParkedGate;
 }
 
 /** What an approval action words its card with, and the domain targets it binds the card to. */
-interface CardSpec extends Pick<PendingApproval, 'bindings' | 'releaseId' | 'targetWorkflowId'> {
+interface CardSpec extends Pick<PendingApproval, 'bindings' | 'releaseId' | 'targetWorkflowId' | 'gate'> {
   readonly title: string;
   readonly approveLabel: string;
 }
@@ -67,8 +70,8 @@ interface CardSpec extends Pick<PendingApproval, 'bindings' | 'releaseId' | 'tar
 interface ApprovalAction {
   /** Checks the target is there and words the card; throws to refuse before the owner is asked. */
   card(args: Args): Promise<CardSpec> | CardSpec;
-  /** Runs the approved action for chat `sessionId`; answers a short summary of what it did. */
-  run(args: Args, sessionId: string): Promise<string>;
+  /** Runs the approved action for chat `sessionId`; answers a short summary of what it did. `gate` is the one the card was put up at, when it has one. */
+  run(args: Args, sessionId: string, gate?: ParkedGate): Promise<string>;
   /** Whether this call is one the owner need not approve, so it runs at once instead of putting a card up. */
   runsAtOnce?(args: Args): boolean;
 }
@@ -183,16 +186,18 @@ function playbookGateCard(conn: SqlConnection, args: Args): CardSpec {
   if (typeof args.approve !== 'boolean') throw new Error('approve must be true or false');
   if (typeof args.note === 'string' && args.note.length > GATE_NOTE_MAX_CHARS) throw new Error(`note must be at most ${GATE_NOTE_MAX_CHARS} characters`);
   const run = conn.prepare(WAITING_PLAYBOOK).get(runId) as { title: string } | undefined;
-  if (!run) throw new Error(`Run ${runId} is not a playbook waiting at a gate`);
+  const parked = parkedGate(conn, runId);
+  if (!run || !parked) throw new Error(`Run ${runId} is not a playbook waiting at a gate`);
+  const gate = { gateStep: parked.gateStep, revision: parked.revision };
   const bindings = [{ kind: 'playbook', id: runId }] as const;
   if (args.revise === true) {
     if (args.approve) throw new Error('revise sends the step back: give approve false');
     if (typeof args.note !== 'string' || !args.note.trim()) throw new Error('revise needs a note saying what to change');
-    return { title: `Send playbook "${run.title}" back to redo the step before its gate, with your feedback?`, approveLabel: 'Redo step', bindings };
+    return { title: `Send playbook "${run.title}" back to redo the step before its gate, with your feedback?`, approveLabel: 'Redo step', bindings, gate };
   }
   return args.approve
-    ? { title: `Approve playbook "${run.title}" at its gate, and carry on?`, approveLabel: 'Approve & continue', bindings }
-    : { title: `Stop playbook "${run.title}" at its gate?`, approveLabel: 'Stop playbook', bindings };
+    ? { title: `Approve playbook "${run.title}" at its gate, and carry on?`, approveLabel: 'Approve & continue', bindings, gate }
+    : { title: `Stop playbook "${run.title}" at its gate?`, approveLabel: 'Stop playbook', bindings, gate };
 }
 
 /** A `slice_run` `settle` card: one slice held on a failure or waiting at a gate, or a milestone to try again. */
@@ -273,7 +278,10 @@ interface CommandResult {
 /** Runs `command` in a shell in `cwd`, keeping the end of each output; it is stopped after COMMAND_LIMIT_MS. */
 function runCommandLine(command: string, cwd: string): Promise<CommandResult> {
   return new Promise((done, fail) => {
-    const child = spawn('sh', ['-c', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'], signal: AbortSignal.timeout(COMMAND_LIMIT_MS) });
+    // The server container runs with NODE_ENV=production, which would make `npm ci` skip devDependencies.
+    const env = { ...process.env };
+    delete env.NODE_ENV;
+    const child = spawn('sh', ['-c', command], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], signal: AbortSignal.timeout(COMMAND_LIMIT_MS) });
     const kept = { stdout: '', stderr: '' };
     const take = (stream: keyof typeof kept) => (chunk: Buffer): void => void (kept[stream] = (kept[stream] + chunk.toString()).slice(-OUTPUT_TAIL));
     child.stdout.on('data', take('stdout'));
@@ -417,11 +425,12 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     },
     'workflow.settle_gate': {
       card: (args) => playbookGateCard(conn, args),
-      run: async (args) => {
+      run: async (args, _sessionId, gate) => {
         const approve = args.approve === true;
         const revise = args.revise === true;
         await pipeline['pipeline.resolve']({
           of: 'playbookGate', runId: text(args, 'runId') as RunId, approve, ...(revise ? { revise } : {}), ...(typeof args.note === 'string' ? { note: args.note } : {}),
+          ...(gate ? { expectedGate: gate } : {}),
         });
         return revise ? 'sent back to redo' : approve ? 'approved' : 'stopped';
       },
@@ -524,7 +533,7 @@ export async function executeApproval(places: ApprovalPlaces, sessionId: string,
     const approved = claim(payloads, id, now(), only);
     if (!approved) continue;
     const action = Object.hasOwn(known, keyOf(approved)) ? known[keyOf(approved)] : undefined;
-    const outcome = action ? await runApproved(action, approved.args, sessionId) : RETIRED;
+    const outcome = action ? await runApproved(action, approved, sessionId) : RETIRED;
     const latest = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
     payloads.write(id, JSON.stringify({ ...latest, answer: `${approved.approveLabel} — ${outcome}` }));
     notes.push(`${labelOf(approved)}: ${outcome}`);
@@ -548,9 +557,9 @@ function claim(payloads: ItemPayloads, id: number, at: number, only?: ReadonlySe
 }
 
 /** What running an approved action did, or why it failed. */
-async function runApproved(action: ApprovalAction, args: Args, sessionId: string): Promise<string> {
+async function runApproved(action: ApprovalAction, { args, gate }: PendingApproval, sessionId: string): Promise<string> {
   try {
-    return await action.run(args, sessionId);
+    return await action.run(args, sessionId, gate);
   } catch (error) {
     return `failed: ${error instanceof Error ? error.message : String(error)}`;
   }

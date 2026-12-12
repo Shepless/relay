@@ -204,7 +204,7 @@ export class PipelineCoordinator {
       'pipeline.resolve': async (input) => {
         if (input.of === 'playbookGate') {
           if (!options.playbooks) throw new Error('This engine runs no playbooks');
-          await options.playbooks.resolveGate(input.runId, input.approve, input.note, input.revise);
+          await options.playbooks.resolveGate(input.runId, input.approve, input.note, input.revise, 'owner', input.expectedGate);
         } else if (input.of === 'gate') { this.runner.resolveGate(input.sliceId, input.approve, input.note); this.drive(input.sliceId); }
         else if (input.settle === 'retry') this.retry(input.sliceId);
         else if (input.settle === 'accept') this.accept(input.sliceId);

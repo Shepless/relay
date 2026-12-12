@@ -138,6 +138,37 @@ test('a playbook gate card stays open while its run is parked at the gate, and s
   }
 });
 
+test('a playbook gate card is bound to the gate and revision it was put up at: moving on to the next gate or sending a step back settles it', async () => {
+  const { conn, cards } = project();
+  const pipeline = JSON.stringify({ steps: ['gate_1', 'gate_2'].map((step_name) => ({ step_name, step_type: 'gate', enabled: true })) });
+  conn.db.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
+    VALUES ('run', 'Pick', ?, 'awaiting_gate', 'wf', 'pb', 'thinking', 1, 1)`).run(pipeline);
+  const dispatch = (step: string, attempt: number, outcome: string): string =>
+    `INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, created_at, updated_at) VALUES ('${step}-${attempt}', 'run', '${step}', 'gate', ${attempt}, 'ended', '${outcome}', 1, 1)`;
+  const gateCard = (gateStep: string, revision: number): number => card(conn, chat(conn), {
+    tool: 'workflow', action: 'settle_gate', bindings: [{ kind: 'playbook', id: 'run' }], gate: { gateStep, revision },
+  });
+  const states = (...ids: number[]) => ids.map((id) => payload(conn, id).answer ?? 'open');
+
+  const first = gateCard('gate_1', 0);
+  cards.reconcileAll();
+  await tick();
+  expect(states(first)).toEqual(['open']);
+
+  change(conn, 'runs', 'run', dispatch('gate_1', 1, 'succeeded')); // approved: now parked at gate_2
+  const second = gateCard('gate_2', 0);
+  cards.reconcileAll();
+  await tick();
+  expect(states(first, second)).toEqual(['Gate already resolved', 'open']);
+
+  // sent back from gate_2: gate_1 (approved for the output now redone) and gate_2 both run again, so both are at revision 1
+  change(conn, 'runs', 'run', "UPDATE step_dispatches SET outcome = 'revised' WHERE run_id = 'run'");
+  const third = gateCard('gate_1', 1);
+  cards.reconcileAll();
+  await tick();
+  expect(states(second, third)).toEqual(['Gate already resolved', 'open']);
+});
+
 test('a legacy standalone-agent card still open when the engine starts is settled as retired, never run, and its chat stops waiting', async () => {
   const { conn, cards } = project();
   const sessionId = chat(conn);

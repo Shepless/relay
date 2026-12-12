@@ -454,6 +454,27 @@ test('a gate settles once: a second or concurrent answer, a note over its bound 
   await expect(runner.resolveGate(runId, true)).rejects.toThrow('is no open playbook run');
 });
 
+test('an answer meant for another gate or revision is refused and leaves the run parked, while one for the gate it waits at settles it', async () => {
+  const h = harness([playbook([step('think', 'agent', { output: 'none' }), gate('gate_1'), gate('gate_2')])], { think: [{ say: 'One.' }, { say: 'Two.' }] });
+  const runner = h.start();
+  const { runId } = runner.run({ slug: 'pb', objective: 'Sign', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(parked(h.conn, runId));
+  const at = (gateStep: string, revision: number) => runner.resolveGate(runId, true, undefined, false, 'owner', { gateStep, revision });
+
+  await expect(at('gate_2', 0)).rejects.toThrow('no longer waiting at gate_2 (revision 0)');
+  await expect(at('gate_1', 1)).rejects.toThrow('no longer waiting at gate_1 (revision 1)');
+  expect(runRow(h.conn, runId)).toEqual({ state: 'awaiting_gate', kind: 'thinking' });
+
+  await at('gate_1', 0);
+  await waitUntil(() => cardOf(h.conn, runId).card.steps[2]?.status === 'waiting');
+  await expect(at('gate_1', 0)).rejects.toThrow('no longer waiting at gate_1 (revision 0)'); // the card for gate_1 cannot settle gate_2
+
+  await runner.resolveGate(runId, false, 'Redo', true, 'owner', { gateStep: 'gate_2', revision: 0 });
+  await waitUntil(() => cardOf(h.conn, runId).card.steps[1]?.status === 'waiting'); // the step is redone, then gate_1 is reached again
+  await expect(at('gate_2', 0)).rejects.toThrow('no longer waiting at gate_2 (revision 0)'); // nor revision 0 settle revision 1
+  await expect(at('gate_1', 1)).resolves.toBeUndefined();
+});
+
 test('revise sends the step before the gate back: refused with an approval, a blank note or no step before the gate, and a refusal leaves the run parked', async () => {
   const h = harness([playbook([step('think', 'agent', { output: 'none' }), gate('sign_off')]), playbook([gate('first_gate')], { id: 'wf-bare', slug: 'bare' })], { think: [{ say: 'Done.' }] });
   const runner = h.start();

@@ -26,6 +26,7 @@ import type { ResourceBudget } from './containment';
 import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, routeOf, runCheck, turnUsage } from './adapters';
 import { keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
+import { DONE_STEPS, gateRevisions, parkedGate, type ParkedGate } from './parked-gate';
 import { toEnd, type StepResult } from './runner';
 import { RuntimeStore } from './runtime';
 import { stepIdentity } from './step-prompts';
@@ -144,15 +145,11 @@ const OPEN_RUNS = `SELECT id FROM runs WHERE ended_at IS NULL AND state <> 'awai
 const PARK_RUN = "UPDATE runs SET state = 'awaiting_gate', updated_at = ? WHERE id = ? AND ended_at IS NULL AND state <> 'awaiting_gate'";
 const UNPARK_RUN = "UPDATE runs SET state = 'active', updated_at = ? WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate'";
 const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHERE id = ?3 AND ended_at IS NULL';
-/** What each succeeded step of the run left, in the order it ran. */
-const DONE_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WHERE run_id = ? AND outcome = 'succeeded' ORDER BY rowid";
 /** What owner revisions left, in order: a step's output they sent back, and the gate dispatch holding their note. */
 const REVISED_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WHERE run_id = ? AND outcome = 'revised' ORDER BY rowid";
 /** Sends back every step from the redone one through the gate (`?3`, a JSON array of names), so an approved gate between them runs again too. */
 const REVISE_STEPS = `UPDATE step_dispatches SET outcome = 'revised', updated_at = ?1
   WHERE run_id = ?2 AND step_name IN (SELECT value FROM json_each(?3)) AND outcome = 'succeeded' RETURNING id`;
-/** How often the owner already sent a gate's step back: each re-park at that gate notifies under its own event id. */
-const GATE_REVISIONS = "SELECT COUNT(*) AS n FROM step_dispatches WHERE run_id = ? AND step_name = ? AND outcome = 'revised'";
 const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const CARD = 'SELECT payload_json AS payload FROM items WHERE session_id = ? AND item_key = ?';
 
@@ -427,7 +424,7 @@ export class PlaybookRunner {
     if (!parked || sessionId === null || !isId('session', sessionId)) return;
     if (run.playbook.initiatedBy === 'lead') this.options.onMail(sessionId);
     // Notifications dedupe by event id, so a gate parked at again after a revise needs its own; the first visit keeps the plain one.
-    const { n } = this.conn.prepare(GATE_REVISIONS).get(run.runId, step.step_name) as { n: number };
+    const n = gateRevisions(this.conn, run.runId, step.step_name);
     this.options.onNotify?.({
       event: 'questions', eventId: `playbook-gate:${run.runId}:${step.step_name}${n > 0 ? `:r${n}` : ''}`, sessionId, title: run.playbook.title, body: `Waiting for your approval at ${step.step_name}`,
     });
@@ -436,9 +433,12 @@ export class PlaybookRunner {
   /**
    * The owner's answer to the gate run `runId` waits at: approved, its `note` is handed to the steps after the gate and they carry
    * on; revised, the step before the gate runs again handed its earlier output and the `note`, and the run parks here once more;
-   * else the run stops, as `stop` does it. Refused unless the run is parked at a gate, so a second answer finds nothing to settle.
+   * else the run stops, as `stop` does it. Refused unless the run is parked at a gate, so a second answer finds nothing to settle;
+   * given the gate and revision an answer was meant for (`expected`), also refused when the run is parked at another, so a card
+   * for an earlier gate or revision never settles a later one.
    */
-  async resolveGate(runId: string, approve: boolean, note?: string, revise = false, actor: StopActor = 'owner'): Promise<void> {
+  async resolveGate(runId: string, approve: boolean, note?: string, revise = false, actor: StopActor = 'owner', expected?: ParkedGate): Promise<void> {
+    this.assertParkedAt(runId, expected);
     if (note !== undefined && note.length > GATE_NOTE_MAX_CHARS) throw new Error(`note must be at most ${GATE_NOTE_MAX_CHARS} characters`);
     const trimmed = note?.trim() ?? '';
     if (revise) {
@@ -472,6 +472,15 @@ export class PlaybookRunner {
     this.drive(runId);
   }
 
+  /** Throws unless run `runId` is parked at exactly `expected`, the gate and revision an owner's answer was meant for; any gate when none is given. */
+  private assertParkedAt(runId: string, expected: ParkedGate | undefined): void {
+    if (!expected) return;
+    const parked = parkedGate(this.conn, runId);
+    if (parked === null || parked.gateStep !== expected.gateStep || parked.revision !== expected.revision) {
+      throw new Error(`Run ${runId} is no longer waiting at ${expected.gateStep} (revision ${expected.revision})`);
+    }
+  }
+
   /** Unparks the run and sends the step before its gate back: inside the caller's transaction, so a crash leaves it parked or fully sent back. */
   private reviseStep(runId: string, note: string): void {
     const { run, gate } = this.waitingGate(runId);
@@ -501,10 +510,9 @@ export class PlaybookRunner {
   private waitingGate(runId: string): { run: Run; gate: WorkflowStep } {
     const run = this.load(runId);
     if (!run || run.endedAt !== null) throw new Error(`Run ${runId} is no open playbook run`);
-    const doneNames = new Set((this.conn.prepare(DONE_STEPS).all(runId) as unknown as Handed[]).map((each) => each.step));
-    const gate = enabledSteps(run.playbook).find((each) => !doneNames.has(each.step_name));
-    if (run.state !== 'awaiting_gate' || gate?.step_type !== 'gate') throw new Error(`Run ${runId} is not waiting at a gate`);
-    return { run, gate };
+    const parked = parkedGate(this.conn, runId);
+    if (!parked) throw new Error(`Run ${runId} is not waiting at a gate`);
+    return { run, gate: parked.step };
   }
 
   /** Removes the run's copy once the run is over (completed, failed or stopped); an open run, drained or paused, keeps it. */

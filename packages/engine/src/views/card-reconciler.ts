@@ -6,6 +6,7 @@ import { CARD_BINDING_KINDS, type CardBinding } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
+import { parkedGate } from '../pipeline/parked-gate';
 
 type CardBindingKind = CardBinding['kind'];
 
@@ -35,6 +36,7 @@ interface Approval {
   readonly bindings?: unknown;
   readonly releaseId?: unknown;
   readonly targetWorkflowId?: unknown;
+  readonly gate?: { readonly gateStep?: unknown; readonly revision?: unknown };
 }
 
 /** An open approval card bound to targets of one kind, as its reconciler is given it. */
@@ -152,11 +154,18 @@ function workflow(card: OpenCard, { targets }: Places): string | null {
 
 const PLAYBOOK = 'SELECT state, ended_at AS endedAt FROM runs WHERE id = ?';
 
-/** A playbook gate card stands only while its run is still parked at the gate; any other change of the run settled it. */
-function playbook({ ids }: OpenCard, { conn }: Places): string | null {
-  const run = conn.prepare(PLAYBOOK).get(ids[0] ?? '') as { state: string; endedAt: number | null } | undefined;
+/** A playbook gate card stands only while its run is still parked at the gate (and revision) it was put up for; any other change of the run settled it. */
+function playbook({ ids, approval }: OpenCard, { conn }: Places): string | null {
+  const runId = ids[0] ?? '';
+  const run = conn.prepare(PLAYBOOK).get(runId) as { state: string; endedAt: number | null } | undefined;
   if (!run) return 'Playbook removed';
-  if (run.endedAt === null) return run.state === 'awaiting_gate' ? null : 'Gate already resolved';
+  if (run.endedAt === null) {
+    if (run.state !== 'awaiting_gate') return 'Gate already resolved';
+    const { gate } = approval;
+    if (!gate) return null; // a card put up before its gate was kept on it stands while the run is parked at any
+    const parked = parkedGate(conn, runId);
+    return parked !== null && parked.gateStep === gate.gateStep && parked.revision === gate.revision ? null : 'Gate already resolved';
+  }
   return run.state === 'stopped' ? 'Playbook stopped' : 'Playbook ended';
 }
 
