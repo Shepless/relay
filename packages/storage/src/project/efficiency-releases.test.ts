@@ -27,8 +27,8 @@ const planOf = (db: DatabaseSync, sql: string, args: readonly (string | number |
 
 // A small project: milestone m1 with a migrated v2 release and a v3 release that cost real money.
 //   v3 release `rel-new` (released at 5000): slices a, b, c.
-//     a: queued 100, completed 400 (300 ms); build ok first try (reported $1), review approves ($0.5 estimated).
-//     b: queued 100, completed 900 (800 ms); build ok ($2 mixed: $1.5 reported + $0.5 estimated), review changes_needed, repair, re-review.
+//     a: queued 100, active 150, completed 400 (250 ms; the 50 ms queue wait is not delivery time); build ok first try (reported $1), review approves ($0.5 estimated).
+//     b: queued 100, active 300, completed 900 (600 ms); build ok ($2 mixed: $1.5 reported + $0.5 estimated), review changes_needed, repair, re-review.
 //     c: no events, no dispatches at all.
 //   v2 release `rel-v2` (released at 1000): slice v with no events and a dispatch carrying no cost source.
 function smallProject(): DatabaseSync {
@@ -91,7 +91,7 @@ test('release rollups: the newest first, a v2 release reads unmeasured (null), a
   const costed = rollups[1];
   expect(costed).toMatchObject({
     releaseId: 'rel-new', version: '1.1.0', sliceCount: 3, costedSliceCount: 2, measuredSliceCount: 2, costSource: 'mixed',
-    avgDeliveryMs: 550, medianDeliveryMs: 550, // deliveries 300 and 800: the median is the mean of the middle two
+    avgDeliveryMs: 425, medianDeliveryMs: 425, // deliveries 250 and 600: the median is the mean of the middle two
   });
   expect(costed?.reportedCostUsd).toBeCloseTo(2.8);
   expect(costed?.estimatedCostUsd).toBeCloseTo(1.3);
@@ -104,12 +104,12 @@ test('release rollups: the newest first, a v2 release reads unmeasured (null), a
   expect(costed?.firstPassRate).toBeCloseTo(3 / 4);
 });
 
-test('release rollups: a middle slice is the median of an odd count, and limit is clamped to 1..50', () => {
+test('release rollups: a middle slice is the median of an odd count (a slice with no active event falls back to its queueing), and limit is clamped to 1..50', () => {
   const db = smallProject();
   db.exec(`INSERT INTO slices (id, milestone_id, title, position, state, release_id, created_at, updated_at) VALUES ('d', 'm1', 'D', 5, 'released', 'rel-new', 1, 1);
     INSERT INTO pipeline_events (slice_id, kind, from_state, to_state, at) VALUES ('d', 'queued', 'planned', 'queued', 1000), ('d', 'released', 'completed', 'released', 1400);`);
   const [, costed] = readReleaseRollups(plainConnection(db), 3);
-  expect(costed).toMatchObject({ measuredSliceCount: 3, medianDeliveryMs: 400, avgDeliveryMs: 500 }); // 300, 400, 800
+  expect(costed).toMatchObject({ measuredSliceCount: 3, medianDeliveryMs: 400, avgDeliveryMs: 417 }); // 250, 400 (queued 1000, no active event), 600
   expect(readReleaseRollups(plainConnection(db), 1).map((r) => r.releaseId)).toEqual(['rel-open']);
   expect(readReleaseRollups(plainConnection(db), 0)).toHaveLength(1);
   expect(readReleaseRollups(plainConnection(migratedProjectDb()))).toEqual([]);
@@ -121,10 +121,10 @@ test('release slices: one row per slice in plan order, costs null when uncosted,
   expect(release).toMatchObject({ releaseId: 'rel-new', version: '1.1.0', title: 'v3 release', totalSlices: 3, truncated: false });
   const [a, b, c] = release.slices;
   expect(a).toMatchObject({
-    sliceId: 'a', workflowSlug: 'feature', state: 'released', hold: null, deliveryMs: 300, activeMs: 1500, costUsd: 1.5,
+    sliceId: 'a', workflowSlug: 'feature', state: 'released', hold: null, deliveryMs: 250, activeMs: 1500, costUsd: 1.5,
     costSource: 'mixed', dispatches: 3, repairs: 0, firstPass: true, finalVerdict: 'approve',
   });
-  expect(b).toMatchObject({ sliceId: 'b', deliveryMs: 800, costSource: 'mixed', dispatches: 5, repairs: 1, firstPass: false, finalVerdict: 'approve' });
+  expect(b).toMatchObject({ sliceId: 'b', deliveryMs: 600, costSource: 'mixed', dispatches: 5, repairs: 1, firstPass: false, finalVerdict: 'approve' });
   expect(b?.costUsd).toBeCloseTo(2.6);
   expect(c).toMatchObject({ sliceId: 'c', deliveryMs: null, costUsd: null, costSource: 'unknown', dispatches: 0, firstPass: null, finalVerdict: null });
 
@@ -187,9 +187,9 @@ test('slice waterfall: the newest run by default, run-wide totals, check phases 
     sliceId: 'w', title: 'Waterfall', state: 'active', hold: { code: 'waiting_owner', reason: 'Owner must decide', since: 2300 }, releaseId: null, runId: 'r2', truncated: true,
     runs: [{ runId: 'r2', workflowSlug: 'feature' }, { runId: 'r1', state: 'failed', endedAt: null }],
   });
-  // Queued 50 -> complete 2000. Queue: 50 -> 100, and the retry 800 -> 1000. Hold: 200 -> 700 and the gate (no next event, so uncounted).
+  // First active 100 -> complete 2000 (the 50 ms before it is queue wait, not delivery). Queue: 50 -> 100, and the retry 800 -> 1000. Hold: 200 -> 700 and the gate (no next event, so uncounted).
   expect(water.summary).toMatchObject({
-    deliveryMs: 1950, queueWaitMs: 250, holdWaitMs: 500, llmActiveMs: 800, checkDurationMs: 25 * 100 + 300, checkLeaseWaitMs: 250,
+    deliveryMs: 1900, queueWaitMs: 250, holdWaitMs: 500, llmActiveMs: 800, checkDurationMs: 25 * 100 + 300, checkLeaseWaitMs: 250,
     costUsd: 1.2, reportedCostUsd: 1.2, estimatedCostUsd: 0, costSource: 'reported',
     inputTokens: 100, outputTokens: 50, cacheReadTokens: 300, cacheWriteTokens: 100, thoughtTokens: 10,
   });

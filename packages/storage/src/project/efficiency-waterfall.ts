@@ -36,7 +36,7 @@ const RUN_TOTALS = [
 
 /**
  * The slice, the run to show (the one asked for if it is this slice's, else its newest), and the time its audit
- * events say it took: delivery (first queued to first completed or released) and the waits between events. A wait
+ * events say it took: delivery (first active, else first queued, to first completed or released) and the waits between events. A wait
  * is the gap to the next event, so a slice still waiting has none counted yet. NULL when no event measures it.
  */
 const SELECT_HEADER = `SELECT s.id AS sliceId, s.title, s.slice_kind AS sliceKind, s.state, ${holdColumns('s')}, s.release_id AS releaseId,

@@ -45,12 +45,14 @@ export function costSourceOf(reportedDispatches: number, estimatedDispatches: nu
 }
 
 /**
- * Milliseconds from a slice's first queueing to its first completion (else its first release), read from its audit
- * events through `pipeline_events_slice`. NULL when either was never recorded, as for a migrated v2 slice: never 0.
+ * Milliseconds from a slice's first start of work (first `active`, else its first queueing for a slice recorded
+ * without one) to its first completion (else its first release), read from its audit events through
+ * `pipeline_events_slice`. Time spent queued behind dependencies is not delivery time; the waterfall reports it as
+ * `queueWaitMs`. NULL when either end was never recorded, as for a migrated v2 slice: never 0.
  */
 export const deliveryMs = (slice: string): string => `(SELECT
     coalesce(min(CASE WHEN e.to_state = 'completed' THEN e.at END), min(CASE WHEN e.to_state = 'released' THEN e.at END))
-      - min(CASE WHEN e.to_state = 'queued' THEN e.at END)
+      - coalesce(min(CASE WHEN e.to_state = 'active' THEN e.at END), min(CASE WHEN e.to_state = 'queued' THEN e.at END))
   FROM pipeline_events AS e WHERE e.slice_id = ${slice})`;
 
 /** One slice's dispatches, summed over `runs AS r` and `step_dispatches AS d` left-joined to it. */
@@ -146,7 +148,7 @@ interface ReleaseRollup extends ReleaseHeaderRow {
   readonly sliceCount: number;
   /** Slices with at least one costed dispatch; a migrated v2 slice has none. */
   readonly costedSliceCount: number;
-  /** Slices whose delivery time is known (queued and completed or released events exist). */
+  /** Slices whose delivery time is known (a start and a completed or released event exist). */
   readonly measuredSliceCount: number;
   readonly totalCostUsd: number | null;
   readonly costPerSliceUsd: number | null;
