@@ -54,6 +54,7 @@ test('project.db migrates once, idempotently, into 29 strict tables and one FTS5
     { version: 22, name: 'record_attachments' },
     { version: 23, name: 'project_integrations' },
     { version: 24, name: 'playbook_recent_index' },
+    { version: 25, name: 'unified_files_and_retention' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -685,6 +686,48 @@ test('024 carries a 023 project over: the finished Playbooks are read newest fir
   const finished = "SELECT id FROM runs INDEXED BY runs_playbook_recent WHERE ended_at IS NOT NULL AND slice_id IS NULL AND workflow_kind = 'thinking' ORDER BY created_at DESC, id DESC LIMIT 4";
   expectIndexedRead(db, finished, 'runs_playbook_recent');
   expect(db.prepare(finished).all()).toEqual([{ id: 'p2' }, { id: 'p1' }]); // the open Playbook and every slice run stay out
+  db.close();
+});
+
+test('025 carries a 024 project over: attachments keep their rows, all 5 file kinds are accepted, and files are found and detached by path through an index', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 24));
+  seedProject(db);
+  db.exec(`INSERT INTO record_attachments (id, milestone_id, path, note, created_at) VALUES (7, 'm1', 'designs/home.html', 'Mobile', 5);
+    INSERT INTO record_attachments (id, slice_id, path, note, created_at) VALUES (9, 's1', 'qa/home.png', '', 6)`);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 24);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('SELECT id, milestone_id, slice_id, path, note, created_at FROM record_attachments ORDER BY id').all()).toEqual([
+    { id: 7, milestone_id: 'm1', slice_id: null, path: 'designs/home.html', note: 'Mobile', created_at: 5 },
+    { id: 9, milestone_id: null, slice_id: 's1', path: 'qa/home.png', note: '', created_at: 6 },
+  ]);
+  const actions = db.prepare("SELECT \"table\", on_delete FROM pragma_foreign_key_list('record_attachments') ORDER BY \"table\"").all();
+  expect(actions).toEqual([{ table: 'milestones', on_delete: 'CASCADE' }, { table: 'slices', on_delete: 'CASCADE' }]);
+  const tableSql = (db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'record_attachments'").get() as { sql: string }).sql;
+  expect(tableSql).toMatch(/STRICT/);
+
+  // Each of the 5 kinds is one visible file directly in its folder; an upload's `.relay-media` sidecar, hidden, nested, backslashed and over-long paths are not.
+  const insert = (path: string): void => {
+    db.prepare("INSERT INTO record_attachments (slice_id, path, created_at) VALUES ('s2', ?, 1)").run(path);
+  };
+  for (const path of ['docs/guide.md', 'designs/a.html', 'reports/a.md', 'qa/a.png', 'uploads/photo.jpeg', 'uploads/notes.txt']) expect(() => insert(path), path).not.toThrow();
+  for (const path of ['uploads/photo.png.relay-media', 'uploads/.hidden', 'docs/.hidden.md', 'uploads/a/b.png', 'docs/a/b.md', 'uploads\\x.png', 'docs/x.txt', 'uploads/', `uploads/${'x'.repeat(213)}`, 'records/x.md']) {
+    expect(() => insert(path), path).toThrow(/CHECK/);
+  }
+  expect(() => insert(`uploads/${'x'.repeat(212)}`)).not.toThrow(); // 220 chars exactly
+
+  // By-path lookups, ordered listing and detaching seek `record_attachments_path`; the owner reads keep their own indexes.
+  db.exec("INSERT INTO record_attachments (slice_id, path, created_at) VALUES ('s1', 'docs/guide.md', 1); ANALYZE");
+  expectIndexedRead(db, 'SELECT milestone_id, slice_id, path, note FROM record_attachments ORDER BY path, id', 'record_attachments_path');
+  expectIndexedRead(db, "DELETE FROM record_attachments WHERE path = 'docs/guide.md'", 'record_attachments_path');
+  expectIndexedRead(db, "SELECT path FROM record_attachments WHERE slice_id = 's2'", 'record_attachments_slice');
+  expectIndexedRead(db, "SELECT path FROM record_attachments WHERE milestone_id = 'm1'", 'record_attachments_milestone');
+
+  // Retention: 30 days by default for the existing row too; Off is NULL; a day is the least.
+  expect(db.prepare('SELECT file_retention_days AS days FROM project_settings').get()).toEqual({ days: 30 });
+  db.exec('UPDATE project_settings SET file_retention_days = NULL');
+  db.exec('UPDATE project_settings SET file_retention_days = 1');
+  for (const days of ['0', '-5']) expect(() => db.exec(`UPDATE project_settings SET file_retention_days = ${days}`), days).toThrow(/CHECK/);
   db.close();
 });
 

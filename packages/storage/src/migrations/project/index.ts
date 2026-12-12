@@ -23,6 +23,7 @@ import rebaseRepairs from './021_rebase_repairs';
 import recordAttachments from './022_record_attachments';
 import projectIntegrations from './023_project_integrations';
 import playbookRecentIndex from './024_playbook_recent_index';
+import unifiedFilesAndRetention from './025_unified_files_and_retention';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -50,4 +51,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 22, name: 'record_attachments', sql: recordAttachments },
   { version: 23, name: 'project_integrations', sql: projectIntegrations },
   { version: 24, name: 'playbook_recent_index', sql: playbookRecentIndex },
+  { version: 25, name: 'unified_files_and_retention', sql: unifiedFilesAndRetention },
 ];
