@@ -1,6 +1,6 @@
 // Test-only: never imported by a program.
 import type { EngineToServer, RpcHandlerMap, RpcInput, RpcName, RpcOutput } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,19 +40,17 @@ export function testEngine(
   const sent: EngineToServer[] = [];
   let closed = false;
   const recordsDir = join(dir, 'records');
-  const exporter = new RoadmapExporter(conn, recordsDir, (error) => { throw error; });
   const send = (message: EngineToServer): void => {
     if (message.type === goneBy) throw new Error('Channel closed');
     sent.push(message);
   };
   const knowledge = { dir: join(dir, 'knowledge'), repoDir: dir };
   const session = new EngineSession({
-    conn, exporter, blobs, knowledge, recordsDir, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}), ...(wakes ? { wakes } : {}),
+    conn, blobs, knowledge, recordsDir, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}), ...(wakes ? { wakes } : {}),
     version: '3.0.0', onClosed: () => (closed = true), now: () => 42,
   });
   const remove = async (): Promise<void> => {
     await session.drain().catch(() => undefined); // a `goneBy` session's drain throws once its channel has closed
-    await exporter.flush().catch(() => undefined); // a test that closed the database itself left its export unwritten
     if (conn.db.isOpen) conn.db.close();
     if (existingDir === undefined) rmSync(dir, { recursive: true, force: true });
   };

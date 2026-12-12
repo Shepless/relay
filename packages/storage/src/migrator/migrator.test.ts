@@ -173,7 +173,6 @@ describe('v2 → v3 migrator core', () => {
     ]);
     expect(report.retiredTables).toHaveLength(12);
     expect(report.projects).toEqual([expect.objectContaining({ id: 'p1', v2SchemaVersion: 78, notCarried: ['git_actions'] })]);
-    expect(readdirSync(join(root, 'v3', 'projects', 'p1', 'records', 'slices'))).toHaveLength(3);
     global.close();
     project.close();
   });

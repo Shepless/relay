@@ -1,5 +1,5 @@
 import type { EngineToServer, RpcName, RunId, TriggerId } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,7 +49,7 @@ function engine() {
     every: () => ((ticking = true), () => void (ticking = false)),
   });
   const session = new EngineSession({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), exporter: new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; }),
+    conn, blobs: new BlobStore(join(dir, 'blobs')),
     send: (message) => sent.push(message), triggers, version: '3.0.0', onClosed: () => undefined, now: () => T0, summaryDebounceMs: 0,
   });
   cleanups.push(async () => {

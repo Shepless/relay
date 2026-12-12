@@ -2,7 +2,7 @@ import {
   DEFAULT_VERSION, EMPTY_CAPABILITIES, publishedSchema, RPC_CATALOG, TOOL_REGISTRY, validatePlan, validateToolArgs, viewPatch, viewSub, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
   type Subscription, type Workflow,
 } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, RoadmapExporter, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -113,15 +113,12 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
     worktrees: { remove: () => Promise.resolve() },
   });
   const tools = new ToolServer(assembled.handlers);
-  const exporter = new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; });
   const session: EngineSession = new EngineSession({
     conn, blobs, knowledge, send, runner, bridge, tools: assembled, handlers: pipeline.handlers, version: '3.0.0', onClosed: () => undefined, now: () => 42,
-    exporter,
   });
   made.push({
     remove: async () => {
       await session.drain().catch(() => undefined); // a test may have drained or closed the database already
-      await exporter.flush().catch(() => undefined); // a failed drain may leave an export in flight
       if (conn.db.isOpen) conn.db.close();
       rmSync(dir, { recursive: true, force: true });
     },

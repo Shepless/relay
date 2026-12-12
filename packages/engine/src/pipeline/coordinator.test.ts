@@ -1,5 +1,5 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RunId, type DeploymentTarget, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,12 +42,11 @@ const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, re
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
-/** Crashed engines: never drained, so cleanup waits for any export they still have in flight and closes their database. */
-const crashed: { exporter: RoadmapExporter; conn: ReturnType<typeof openProjectDatabase> }[] = [];
+/** Crashed engines: never drained, so cleanup closes their database. */
+const crashed: ReturnType<typeof openProjectDatabase>[] = [];
 afterEach(async () => {
   for (const session of sessions.splice(0)) await session.drain();
-  for (const { exporter, conn } of crashed.splice(0)) {
-    await exporter.flush();
+  for (const conn of crashed.splice(0)) {
     if (conn.db.isOpen) conn.db.close();
   }
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -181,11 +180,10 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
   const pipeline = new PipelineCoordinator({ conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), ...wired });
   await pipeline.recover();
   const sent: EngineToServer[] = [];
-  const exporter = new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; });
   const session: EngineSession = new EngineSession({
     conn, blobs, send: (message) => sent.push(message), handlers: pipeline.handlers, pipeline,
     onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
-    exporter, version: '3.0.0', onClosed: () => undefined,
+    version: '3.0.0', onClosed: () => undefined,
   });
   sessions.push(session);
   /** The host's catalog and claude subscription (`used` percent full until an hour from now), as the server pushes them. */
@@ -204,7 +202,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
   /** The engine dies where it stands: its step never answers, and it is never drained. */
   const crash = (): void => {
     sessions.splice(sessions.indexOf(session), 1);
-    crashed.push({ exporter, conn });
+    crashed.push(conn);
   };
   return { conn, blobs, session, pipeline, sent, calls, published, mailed, connect, view, crash, repo: wired.repo, heard: wired.heard };
 }

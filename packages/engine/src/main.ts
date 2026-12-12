@@ -3,7 +3,7 @@
 // engine's ToolServer and every Lead tool on loopback), builds and releases its slices live through one `PipelineCoordinator`, and exits once the session has drained, ended every runner, closed the
 // database and stopped listening.
 import type { EngineToServer } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BtwRunner } from './acp/btw-runner';
@@ -154,7 +154,6 @@ const session: EngineSession = new EngineSession({
   // Knowledge packs are kept in the project folder and checked against the repository.
   knowledge,
   recordsDir,
-  exporter: new RoadmapExporter(conn, recordsDir, fail('exporting the records')),
   send,
   bridge,
   tools: lead,

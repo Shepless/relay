@@ -108,15 +108,8 @@ export interface Snapshots {
   config: Snapshot<'snapshot.config'>['config'] | null;
 }
 
-/** The Markdown export the drain flushes: `RoadmapExporter`. */
-interface Exporter {
-  readonly noteChange: Parameters<ProjectConnection['onChange']>[0];
-  flush(): Promise<void>;
-}
-
 export interface EngineSessionOptions {
   readonly conn: ProjectConnection;
-  readonly exporter: Exporter;
   /** The project's `blobs/`: chat payloads too large to keep inline in `items`. */
   readonly blobs: BlobStore;
   readonly send: (message: EngineToServer) => void;
@@ -191,7 +184,7 @@ export class EngineSession {
   private readonly calls = new Set<Promise<void>>();
   /** Aborted when the drain starts: stops long calls (a run of the project check) so the drain need not wait them out. */
   private readonly stopCalls = new AbortController();
-  private readonly stopExport: () => void;
+  private readonly stopChanges: () => void;
   private summaryTimer: NodeJS.Timeout | undefined;
   /** The `sync.*` messages the debounce sends when it fires. */
   private readonly unsynced = new Set<'sync.summary' | 'sync.triggers'>();
@@ -237,8 +230,7 @@ export class EngineSession {
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
     };
-    this.stopExport = conn.onChange((change) => {
-      options.exporter.noteChange(change);
+    this.stopChanges = conn.onChange((change) => {
       if (change.table === 'slices' || change.table === 'releases') this.scheduleSync('sync.summary');
       if (!triggers) return;
       if (change.table === 'workflow_triggers') this.scheduleSync('sync.triggers');
@@ -361,7 +353,7 @@ export class EngineSession {
    * called even when a step fails (a closed IPC channel, a failed flush); `lifecycle.drained` is sent only on success.
    */
   private async close(): Promise<void> {
-    const { conn, exporter, send, triggers } = this.options;
+    const { conn, send, triggers } = this.options;
     this.options.wakes?.close();
     triggers?.close(); // no schedule or event starts a run while the drain ends the rest
     clearTimeout(this.summaryTimer);
@@ -379,7 +371,6 @@ export class EngineSession {
         await this.options.pipeline?.close();
         await Promise.allSettled(this.calls);
         this.hub.flush();
-        await exporter.flush();
         conn.maintain();
         send({ type: 'sync.summary', summary: this.summary() });
         if (triggers) send(this.triggersSync(triggers));
@@ -387,7 +378,7 @@ export class EngineSession {
         this.hub.close();
         this.streams.close();
         this.cards.close();
-        this.stopExport();
+        this.stopChanges();
         conn.db.close();
       }
       send({ type: 'lifecycle.drained' });

@@ -12,7 +12,6 @@ export { costSourceOf, readReleaseRollups, readReleaseSlices } from './project/e
 export { readSliceWaterfall } from './project/efficiency-waterfall';
 export { kindOfStored, readEffectiveAttachments } from './roadmap/attachments';
 export { RevisionConflict, RoadmapStore } from './roadmap/store';
-export { RoadmapExporter } from './roadmap/export';
 export { BlobStore } from './blobs/store';
 export { backfillToolCallSummaries, ItemPayloads, toolCallOutput } from './blobs/payloads';
 export { backfillBlobSearch, searchChatItems, upsertItemSearch } from './blobs/search';

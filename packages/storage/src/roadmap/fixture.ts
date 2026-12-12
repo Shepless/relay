@@ -17,7 +17,7 @@ export function roadmapDb(): DatabaseSync {
  * Writes the roadmap at its benchmark size into a migrated `db`: 10 milestones (`m01`..`m10`) and 300 slices
  * (`s001`..`s300`, spread evenly, each at revision 1) with one task and one acceptance check apiece.
  */
-export function seedRoadmap(db: DatabaseSync): void {
+function seedRoadmap(db: DatabaseSync): void {
   db.exec(`
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10)
     INSERT INTO milestones (id, title, position, created_at, updated_at) SELECT printf('m%02d', i), 'Milestone ' || i, i, 1, 1 FROM n;

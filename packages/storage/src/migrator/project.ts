@@ -9,7 +9,6 @@ import { indexInlineMessages, markBlobSearchIndexed, upsertItemSearch, type Sear
 import { BlobStore } from '../blobs/store';
 import type { SqlConnection } from '../migrations/runner';
 import { openProjectDatabase } from '../project/database';
-import { RoadmapExporter } from '../roadmap/export';
 import {
   closeUnclosedEvents, EMPTY_TABLES, healDanglingSpecPaths, healMailSenders, reportRetiredRows, reportUnknownRunners, reportUnmatchedTurns,
   SHADOW_TABLES,
@@ -31,9 +30,9 @@ const SETTLED_TABLES = new Set([...READ_TABLES, ...SETUP_TABLES, ...EMPTY_TABLES
  * Migrates the v2 store at `v2Store` into the v3 project folder `dir` (created fresh), with the v2 knowledge folder
  * (the first of `knowledgeSources` that exists) as its `knowledge/` packs; returns what it holds now.
  */
-export async function migrateProject(
+export function migrateProject(
   projectId: string, v2Store: string, knowledgeSources: readonly string[], dir: string, now: () => number, report: MigrationReport,
-): Promise<ProjectReport> {
+): ProjectReport {
   mkdirSync(dir, { recursive: true });
   const conn = openProjectDatabase(join(dir, 'project.db'), now);
   try {
@@ -65,7 +64,6 @@ export async function migrateProject(
     conn.db.exec('DETACH DATABASE v2');
     conn.db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)');
     assertIntegrity(conn.db, `project ${projectId}`);
-    await exportRecords(conn, join(dir, 'records'), report);
     const knowledgePacks = migrateKnowledge(knowledgeSources, join(dir, 'knowledge'), report);
     const counts = { ...countRows(conn.db), blobs: blobs.list().length, knowledgePacks };
     const sizes = { v2Bytes: statSync(v2Store).size, dbBytes: statSync(join(dir, 'project.db')).size, blobBytes: blobBytes(conn.db) };
@@ -111,21 +109,6 @@ function uncarriedTables(db: DatabaseSync, tables: ReadonlySet<string>): string[
     .filter((table) => !SETTLED_TABLES.has(table))
     .filter((table) => db.prepare(`SELECT EXISTS (SELECT 1 FROM v2."${table}") AS held`).get()?.['held'] === 1)
     .sort();
-}
-
-/**
- * Writes every migrated milestone and slice to `records/` through the roadmap's own exporter. Noting a change schedules
- * the exporter's own export on the next `setImmediate`; it is let run first (those run in order), so the final flush
- * waits for it, retries what it could not write and rejects if that fails, and nothing is left scheduled to run
- * against the database once it is closed.
- */
-async function exportRecords(conn: SqlConnection, recordsDir: string, report: MigrationReport): Promise<void> {
-  const exporter = new RoadmapExporter(conn, recordsDir, (error) => report.anomalies.push(`records export: ${String(error)}`));
-  for (const table of ['milestones', 'slices']) {
-    for (const row of conn.prepare(`SELECT id FROM ${table} ORDER BY id`).all()) exporter.noteChange({ table, entityId: String(row['id']) });
-  }
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  await exporter.flush();
 }
 
 /** The bytes held in blobs/, each stored payload counted once however many items share it. */

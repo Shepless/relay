@@ -27,7 +27,7 @@ export async function migrateV2ToV3(v2Home: string, v3Home: string, now: () => n
     for (const project of projects) {
       const store = v2ProjectStore(v2Home, project.id);
       if (!existsSync(store)) report.anomalies.push(`project ${project.id} has no v2 store: only its global entry is migrated`);
-      else report.projects.push(await migrateProject(project.id, store, knowledgeSources(v2Home, project), join(v3Home, 'projects', project.id), now, report));
+      else report.projects.push(migrateProject(project.id, store, knowledgeSources(v2Home, project), join(v3Home, 'projects', project.id), now, report));
     }
   } catch (error) {
     rmSync(v3Home, { recursive: true, force: true });
