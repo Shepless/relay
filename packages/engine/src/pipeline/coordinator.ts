@@ -1,5 +1,5 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
-import type { RpcHandlerMap, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
+import type { ReviewVerdict, RpcHandlerMap, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
 import type { Worktrees } from '../git/worktrees';
@@ -8,6 +8,7 @@ import type { ReleaseRow } from '../release/store';
 import { preflight } from '../routing/router';
 import type { Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
+import { approves } from './dual-review';
 import { writeMove, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import type { PlaybookRunner } from './playbook-runner';
@@ -477,7 +478,8 @@ export class PipelineCoordinator {
     // A review its runners could not run gave no findings: there is nothing to repair, so the review itself runs again.
     if (step.step_type === 'review') {
       const last = this.conn.prepare(LAST_VERDICT).get(rt.runId, step.step_name) as { verdict: string | null } | undefined;
-      if (!last?.verdict) return null;
+      // Only a blocking ruling has findings to repair: an approval kept while its peer crashed must not start one.
+      if (!last?.verdict || approves(last.verdict as ReviewVerdict)) return null;
     }
     return repairStep(rt.workflow)?.step_name ?? null;
   }

@@ -138,10 +138,10 @@ function triedOf(step: WorkflowStep, result: StepResult, end: DispatchEnd): Trie
 }
 
 interface Opened { readonly id: DispatchId; readonly attempt: number }
-/** What a dual review's lanes share: the approvals kept from an earlier round, each lane's current dispatch, and the routes whose runners crashed. */
 /** One dual-review round in flight: `round` tags every lane's dispatches, a crashed lane's fallback included, so a restart interrupts the round whole. */
-interface DualLanes { readonly round: string; readonly kept: readonly StepSlotConfig[]; readonly current: DispatchId[]; readonly crashed: StepSlotConfig[] }
-interface LaneEnd { readonly id: DispatchId; readonly attempt: number; readonly result: StepResult; readonly recorded: boolean }
+interface DualLanes { readonly round: string; readonly kept: readonly StepSlotConfig[]; readonly current: DispatchId[]; readonly crashed: StepSlotConfig[]; running: number }
+/** `deferred`: the round's last lane to end, left open so it finishes in the same transaction that settles the round. */
+interface LaneEnd { readonly id: DispatchId; readonly attempt: number; readonly result: StepResult; readonly recorded: boolean; readonly deferred?: true }
 
 /** Runs workflows over slices. Holds nothing a restart needs: only the abort handles of dispatches in flight. */
 export class WorkflowRunner {
@@ -342,7 +342,7 @@ export class WorkflowRunner {
       this.clearRetry(rt, at);
       return lanes;
     });
-    const shared: DualLanes = { round, kept, current: opened.map(({ id }) => id), crashed: [] };
+    const shared: DualLanes = { round, kept, current: opened.map(({ id }) => id), crashed: [], running: opened.length };
     this.busy.add(rt.sliceId);
     try {
       // Each lane runs to its first await before the next starts, so a lane sees the route its peer was just given.
@@ -355,7 +355,11 @@ export class WorkflowRunner {
         });
         return false;
       }
-      this.conn.transaction(() => this.settleDual(rt.sliceId, step, ends, shared.crashed));
+      // The last lane finishes with the settle: a restart never finds a round whose lanes all ended but that never ruled.
+      this.conn.transaction(() => {
+        const finished = ends.map((end) => (end.deferred ? { ...end, recorded: this.store.finishDispatch(end.id, toEnd(end.result), this.now()) } : end));
+        this.settleDual(rt.sliceId, step, finished, shared.crashed);
+      });
       return true;
     } finally {
       for (const id of shared.current) this.interrupting.delete(id);
@@ -375,6 +379,8 @@ export class WorkflowRunner {
       const crashed = result.outcome === 'failed' && result.verdict === undefined && result.route !== undefined && isRunnerAbort(result.failureKind);
       const taken = [...priorFailed, ...shared.crashed, ...shared.kept, ...this.peerRoutes(lane, shared.current), ...(result.route ? [result.route] : [])];
       if (!crashed || !hasFallbackSlot(step.models, taken)) {
+        shared.running -= 1;
+        if (shared.running === 0) return { id: open.id, attempt: open.attempt, result, recorded: false, deferred: true };
         const recorded = this.conn.transaction(() => this.store.finishDispatch(open.id, toEnd(result), this.now()));
         return { id: open.id, attempt: open.attempt, result, recorded };
       }

@@ -15,7 +15,7 @@ import { rpc } from '../views/fixture';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
-import type { StepAdapter } from './runner';
+import type { StepAdapter, StepAdapters } from './runner';
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
 const ids = { s1: '00000000-0000-4000-8000-000000000001', s2: '00000000-0000-4000-8000-000000000002', s3: '00000000-0000-4000-8000-000000000003' } as const;
@@ -38,7 +38,10 @@ const CODEX = [{ runner: 'codex', model: 'gpt-5' }];
 const replanning = workflow('docs', { id: 'wf-replanning', slug: 'replanning', usesWorktree: false, onFailure: 'repair_then_replan' }, { build: { models: CODEX }, repair: { models: CODEX } });
 /** Bug fix built in place and reviewed by codex's gpt-5: `models` are the review's slots (a run keeps the ones it started on). */
 const reviewing = (models: { runner: string; model: string }[] = CODEX): Workflow => workflow('bugfix', { id: 'wf-reviewing', slug: 'reviewing', usesWorktree: false }, { review: { models } });
-const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, reviewing(), workflow('architecture'), workflow('research'), workflow('release')];
+const OPUS = { runner: 'claude', model: 'opus' } as const;
+/** Bug fix built in place and reviewed by codex's gpt-5 and claude's opus at once. */
+const dualReviewing: Workflow = workflow('bugfix', { id: 'wf-dual', slug: 'dual-reviewing', usesWorktree: false }, { review: { models: [...CODEX, OPUS], parallelReviewers: 2 } });
+const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, reviewing(), dualReviewing, workflow('architecture'), workflow('research'), workflow('release')];
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
@@ -160,7 +163,7 @@ function live(conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, di
  * memory (or, given `deployment`, on the live adapters): an `EngineSession` given the coordinator's procedures, its
  * snapshots, carry-ons and drain.
  */
-async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0] = {}, deployment?: DeploymentTarget, events?: string[]) {
+async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0] = {}, deployment?: DeploymentTarget, events?: string[], steps: Partial<StepAdapters> = {}) {
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
   const blobs = new BlobStore(join(dir, 'blobs'));
   const { adapters, calls } = scriptedAdapters(script);
@@ -168,7 +171,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
   const snapshots = (): EngineSession['snapshots'] => session.snapshots;
   const worktrees = new Worktrees(conn, { repoDir: dir, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
   const wired = deployment ? live(conn, blobs, dir, deployment, snapshots, events) : {
-    worktrees, steps: adapters, repo: dir, heard: [] as unknown[], settled: () => Promise.resolve(),
+    worktrees, steps: { ...adapters, ...steps }, repo: dir, heard: [] as unknown[], settled: () => Promise.resolve(),
     mergeQueue: new MergeQueue({ conn, worktrees, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) }),
     release: {
       notes: () => Promise.resolve({ notes: 'Engine ships', version: '1.0.0' }),
@@ -403,6 +406,35 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => state(e, 's1') === 'completed');
 
     expect(e.calls.slice(held)).toEqual(['review', 'merge']);
+  });
+
+  test('retrying a dual review whose one reviewer approved and whose other crashed with no fallback reviews again, never repairing', async () => {
+    const calls: string[] = [];
+    let codexRuns = 0;
+    // Routes as the live adapter does (the first slot its peer does not hold): codex crashes once, opus approves.
+    const review: StepAdapter = {
+      async run(context) {
+        const route = context.step.models.find((slot) => ![...context.failedRoutes, ...(context.reserved ?? [])].some((other) => other.model === slot.model));
+        if (!route) return { outcome: 'failed', summary: 'No model can run the review' };
+        context.routed(route);
+        calls.push(route.model);
+        await Promise.resolve();
+        if (route.model === 'gpt-5' && codexRuns++ === 0) return { outcome: 'failed', route, summary: 'The reviewer gave no verdict', failureKind: 'runner_error' };
+        return { outcome: 'succeeded', route, verdict: 'approve', summary: 'Reads well.', findings: [] };
+      },
+    };
+    const e = await engine(project({ s1: 'dual-reviewing' }), {}, undefined, undefined, { review });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'review', hold: { detail: { attempts: 1, lastError: expect.not.stringContaining('opus') } } });
+    const held = e.calls.length;
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed');
+
+    expect(calls).toEqual(['gpt-5', 'opus', 'gpt-5']);
+    expect(e.calls.slice(held)).toEqual(['merge']);
   });
 
   test("retrying a review whose repairs ran out repairs its findings at once, spending the first of a fresh review-lane window", async () => {

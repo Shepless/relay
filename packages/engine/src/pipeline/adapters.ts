@@ -22,7 +22,7 @@ import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishRequest } from '../release/publish';
 import type { ReleaseAdapters } from '../release/runner';
 import { ReleaseStore } from '../release/store';
-import { routeStep, type Availability } from '../routing/router';
+import { routeStep, sameRoute, type Availability } from '../routing/router';
 import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
@@ -154,7 +154,9 @@ export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: A
   // A dual re-review runs only its dissenters: a standing approver's free slot must not hide that they cannot run.
   const kept = step.step_type === 'review' && step.parallelReviewers === DUAL_REVIEWERS
     ? keptApprovers(new RuntimeStore(conn).standingApprovers(rt.runId, step.step_name), step.models) : [];
-  const routed = routeStep({ workflowSlug: rt.workflow.slug, step, tried: tried.map((t) => t.route), excluded: [...failed, ...kept] }, availability);
+  // Kept approvers are taken off the slots rather than excluded, so an exhausted hold names only the routes that failed.
+  const routable = kept.length > 0 ? { ...step, models: step.models.filter((slot) => !kept.some((route) => sameRoute(route, slot))) } : step;
+  const routed = routeStep({ workflowSlug: rt.workflow.slug, step: routable, tried: tried.map((t) => t.route), excluded: failed }, availability);
   return routed.kind === 'hold' ? routed.hold : null;
 }
 
