@@ -112,12 +112,17 @@ export function contextInsideCheckout(checkout: string, context: string = '.'): 
 
 const WORKTREE_LIST_MS = 10_000;
 
+/** The folder Relay creates a project's git worktrees in. */
+export type WorktreesRoot = (projectId: string) => string;
+
 /**
- * `folder` as one of the project's git worktrees: its own checkout or any folder `git worktree list` of that checkout
- * registers. The registered checkout comes from `global.db`, never the caller, and both sides are compared as real paths,
- * so a sibling folder, a climb or a symlink to somewhere unregistered is refused with 403. Answers the symlink-free path.
+ * `folder` as one of the project's vetted worktrees: its own checkout, or a folder `git worktree list` of that checkout
+ * registers that also lies strictly inside the project's managed worktrees root. Git's list alone is not trusted, as a
+ * project's own `.git/worktrees/*` entries can register any folder (`/` included). The registered checkout comes from
+ * `global.db`, never the caller, and every side is compared as a real path, so a sibling folder, a climb or a symlink to
+ * somewhere else is refused with 403. Answers the symlink-free path.
  */
-export async function worktreeOf(projectPath: ProjectPath, projectId: string, folder: string, run: RunCommand): Promise<string> {
+export async function worktreeOf(projectPath: ProjectPath, worktreesRoot: WorktreesRoot, projectId: string, folder: string, run: RunCommand): Promise<string> {
   const checkout = checkoutOf(projectPath, projectId);
   if (!isAbsolute(folder)) throw new Refusal(400, 'A worktree folder must be an absolute path');
   const refuse = (): never => {
@@ -125,6 +130,9 @@ export async function worktreeOf(projectPath: ProjectPath, projectId: string, fo
   };
   const real = realOf(folder);
   if (real === null || statSync(real, { throwIfNoEntry: false })?.isDirectory() !== true) return refuse();
+  if (real === realCheckout(checkout)) return real;
+  const managed = realOf(worktreesRoot(projectId));
+  if (managed === null || real === managed || !within(managed, real)) return refuse();
   const listed = await run('git', ['-C', checkout, 'worktree', 'list', '--porcelain'], WORKTREE_LIST_MS);
   if (listed.code !== 0) return refuse();
   const registered = listed.output.split('\n').flatMap((line) => (line.startsWith('worktree ') ? [realOf(line.slice('worktree '.length))] : []));

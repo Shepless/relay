@@ -76,44 +76,56 @@ describe('realpath containment', () => {
 });
 
 describe('worktreeOf', () => {
-  /** A checkout with a registered worktree, plus a sibling, a nested folder and symlinks to each, behind a scripted `git worktree list`. */
+  /** A checkout, a managed worktrees root with a genuine worktree, and folders outside it, behind a scripted `git worktree list` that a forged `.git/worktrees/*` entry can extend. */
   function layout() {
     const root = scratch();
-    const [checkout, worktree, sibling] = ['main', 'wt', 'sibling'].map((name) => join(root, name)) as [string, string, string];
-    for (const dir of [checkout, worktree, sibling, join(worktree, 'sub')]) mkdirSync(dir, { recursive: true });
+    const [checkout, managedRoot, outside] = ['main', 'managed', 'outside'].map((name) => join(root, name)) as [string, string, string];
+    const worktree = join(managedRoot, 'wt');
+    for (const dir of [checkout, worktree, outside, join(worktree, 'sub')]) mkdirSync(dir, { recursive: true });
     symlinkSync(worktree, join(root, 'wt-link'));
-    symlinkSync(sibling, join(worktree, 'out-link'));
+    symlinkSync(outside, join(worktree, 'out-link'));
     const asked: string[] = [];
+    const registered = [worktree];
     const run: RunCommand = async (cmd, args) => {
       asked.push([cmd, ...args].join(' '));
-      return { code: 0, output: `worktree ${checkout}\nHEAD abc\nbranch refs/heads/main\n\nworktree ${worktree}\nHEAD def\ndetached\n` };
+      return { code: 0, output: [checkout, ...registered].map((path) => `worktree ${path}\nHEAD abc\ndetached\n`).join('\n') };
     };
-    return { root, checkout, worktree, sibling, run, asked };
+    return { root, checkout, managedRoot, worktree, outside, registered, run, asked, worktreesRoot: () => managedRoot };
   }
   const projectOf = (checkout: string) => (id: string) => (id === 'p-a' ? checkout : null);
 
-  test("accepts the checkout and its registered worktrees, asking git about the project's registered checkout", async () => {
-    const { root, checkout, worktree, run, asked } = layout();
-    const of = (folder: string) => worktreeOf(projectOf(checkout), 'p-a', folder, run);
+  test("accepts the checkout and a registered worktree inside the managed root, asking git about the project's registered checkout", async () => {
+    const { root, checkout, worktree, run, asked, worktreesRoot } = layout();
+    const of = (folder: string) => worktreeOf(projectOf(checkout), worktreesRoot, 'p-a', folder, run);
 
-    expect(await of(worktree)).toBe(worktree);
     expect(await of(checkout)).toBe(checkout);
+    expect(await of(worktree)).toBe(worktree);
     expect(await of(join(root, 'wt-link'))).toBe(worktree);
     expect(asked[0]).toBe(`git -C ${checkout} worktree list --porcelain`);
   });
 
-  test('refuses with 403 a sibling, a nested folder, a traversal, a symlink out and a missing folder', async () => {
-    const { root, checkout, worktree, sibling, run } = layout();
-    for (const folder of [sibling, join(worktree, 'sub'), join(worktree, '..', 'sibling'), join(worktree, 'out-link'), join(root, 'missing')]) {
-      await expect(worktreeOf(projectOf(checkout), 'p-a', folder, run), folder).rejects.toMatchObject({ status: 403 });
+  test('refuses with 403 a folder a forged .git/worktrees entry registers outside the managed root, `/` included', async () => {
+    const { root, checkout, outside, registered, run, worktreesRoot } = layout();
+    registered.push('/', outside, root);
+    for (const folder of ['/', outside, root]) {
+      await expect(worktreeOf(projectOf(checkout), worktreesRoot, 'p-a', folder, run), folder).rejects.toMatchObject({ status: 403 });
     }
   });
 
+  test('refuses with 403 the managed root itself, an unregistered or nested folder, a traversal, a symlink out and a missing folder', async () => {
+    const { root, checkout, managedRoot, worktree, outside, run, worktreesRoot } = layout();
+    const absent = () => join(root, 'no-managed-root');
+    for (const folder of [managedRoot, join(managedRoot, 'unlisted'), join(worktree, 'sub'), join(worktree, '..', '..', 'outside'), join(worktree, 'out-link'), join(root, 'missing'), outside]) {
+      await expect(worktreeOf(projectOf(checkout), worktreesRoot, 'p-a', folder, run), folder).rejects.toMatchObject({ status: 403 });
+    }
+    await expect(worktreeOf(projectOf(checkout), absent, 'p-a', worktree, run)).rejects.toMatchObject({ status: 403 });
+  });
+
   test('refuses a relative folder, a project git cannot list, and an unknown project', async () => {
-    const { checkout, worktree, run } = layout();
+    const { checkout, worktree, run, worktreesRoot } = layout();
     const failing: RunCommand = async () => ({ code: 128, output: 'fatal: not a git repository' });
-    await expect(worktreeOf(projectOf(checkout), 'p-a', 'wt', run)).rejects.toMatchObject({ status: 400 });
-    await expect(worktreeOf(projectOf(checkout), 'p-a', worktree, failing)).rejects.toMatchObject({ status: 403 });
-    await expect(worktreeOf(projectOf(checkout), 'p-x', worktree, run)).rejects.toMatchObject({ status: 404 });
+    await expect(worktreeOf(projectOf(checkout), worktreesRoot, 'p-a', 'wt', run)).rejects.toMatchObject({ status: 400 });
+    await expect(worktreeOf(projectOf(checkout), worktreesRoot, 'p-a', worktree, failing)).rejects.toMatchObject({ status: 403 });
+    await expect(worktreeOf(projectOf(checkout), worktreesRoot, 'p-x', worktree, run)).rejects.toMatchObject({ status: 404 });
   });
 });

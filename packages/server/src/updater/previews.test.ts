@@ -19,7 +19,7 @@ test("preview exec runs only in a container Docker labels as the calling project
     }
     return { code: 0, output: `ran in ${args[1]}` };
   });
-  const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', host: '127.0.0.1' });
+  const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', worktreesRoot: () => '/relay/worktrees', host: '127.0.0.1' });
 
   expect(await previews.exec('p-a', 'aaaaaaaaaaaa', 'ls')).toEqual({ exitCode: 0, output: 'ran in aaaaaaaaaaaa' });
   await expect(previews.exec('p-a', 'bbbbbbbbbbbb', 'ls')).rejects.toMatchObject({ status: 403 });
@@ -41,7 +41,7 @@ test("a preview recipe that reaches outside its checkout is refused before Compo
     if (args.includes('up')) seen.started = JSON.parse(readFileSync(args[args.indexOf('-f') + 1] ?? '', 'utf8')) as typeof seen.started;
     return '';
   });
-  const previews = new Previews({ run: docker.run, projectPath: () => checkout, host: '127.0.0.1' });
+  const previews = new Previews({ run: docker.run, projectPath: () => checkout, worktreesRoot: () => '/relay/worktrees', host: '127.0.0.1' });
 
   await expect(previews.start('p-a', { composeFile: 'compose.yml' })).rejects.toMatchObject({ status: 403, message: expect.stringContaining('/var/run/docker.sock') });
   expect(docker.calls.some((call) => call.includes(' up '))).toBe(false);
@@ -77,7 +77,7 @@ test('a primary service is validated and labelled on every container, and its pu
     () => ({ services: { web: { image: 'nginx' }, api: { image: 'api' } } }),
     () => [row('web', 3000, { primary }), row('api', 8080, { primary })],
   );
-  const previews = new Previews({ run: docker.run, projectPath: () => checkout, host: 'h' });
+  const previews = new Previews({ run: docker.run, projectPath: () => checkout, worktreesRoot: () => '/relay/worktrees', host: 'h' });
 
   await expect(previews.start('p-a', { composeFile: 'compose.yml', primaryService: 'toString' })).rejects.toMatchObject({ status: 400 });
   await expect(previews.start('p-a', { composeFile: 'compose.yml', primaryService: 'a b' })).rejects.toMatchObject({ status: 400 });
@@ -96,7 +96,7 @@ test('a rebuild forces every container to be recreated; a plain start does not',
   const checkout = scratch();
   writeFileSync(join(checkout, 'compose.yml'), 'services: {}\n');
   const { docker } = composeDocker(() => ({ services: { web: { image: 'nginx' } } }));
-  const previews = new Previews({ run: docker.run, projectPath: () => checkout, host: 'h' });
+  const previews = new Previews({ run: docker.run, projectPath: () => checkout, worktreesRoot: () => '/relay/worktrees', host: 'h' });
   const ups = () => docker.calls.filter((call) => call.includes(' up ')).map((call) => call.replace(/ -f \S+/, ''));
 
   await previews.start('p-a', { composeFile: 'compose.yml' });
@@ -108,7 +108,7 @@ test('a rebuild forces every container to be recreated; a plain start does not',
 
 test('restart-service restarts one service, only when Docker labels it as this project\'s preview', async () => {
   const { docker } = composeDocker(() => ({}), () => [row('web', 3000), row('db', 5432, { project: 'p-b' }), JSON.stringify({ id: 'x', state: 'running', status: 'Up', ports: '', service: 'relay' })]);
-  const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', host: 'h' });
+  const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', worktreesRoot: () => '/relay/worktrees', host: 'h' });
 
   expect((await previews.restartService('p-a', 'web')).state).toBe('running');
   expect(docker.calls.filter((call) => call.includes(' restart '))).toEqual(['docker compose -p relay-preview-p-a restart web']);
@@ -120,17 +120,20 @@ test('restart-service restarts one service, only when Docker labels it as this p
   expect(docker.calls.filter((call) => call.includes(' restart '))).toHaveLength(1);
 });
 
-test('a worktree runs its own recipe, vetted against the worktree and not the main checkout', async () => {
+test('a managed worktree runs its own recipe, vetted against the worktree; a forged registration outside the managed root is refused', async () => {
   const root = scratch();
   const checkout = join(root, 'main');
-  const worktree = join(root, 'wt');
-  for (const dir of [join(checkout, 'site'), join(worktree, 'site')]) mkdirSync(dir, { recursive: true });
-  writeFileSync(join(worktree, 'compose.yml'), 'services: {}\n');
+  const managedRoot = join(root, 'managed');
+  const worktree = join(managedRoot, 'wt');
+  const forged = join(root, 'forged');
+  for (const dir of [join(checkout, 'site'), join(worktree, 'site'), forged]) mkdirSync(dir, { recursive: true });
+  for (const dir of [worktree, forged]) writeFileSync(join(dir, 'compose.yml'), 'services: {}\n');
   const bind = (source: string) => ({ services: { web: { image: 'nginx', volumes: [{ type: 'bind', source, target: '/site' }] } } });
   let recipe: object = bind(join(checkout, 'site'));
   const { docker, seen } = composeDocker(() => recipe);
-  const run: typeof docker.run = (cmd, args, ms) => (cmd === 'git' ? Promise.resolve({ code: 0, output: `worktree ${checkout}\n\nworktree ${worktree}\n` }) : docker.run(cmd, args, ms));
-  const previews = new Previews({ run, projectPath: () => checkout, host: 'h' });
+  const run: typeof docker.run = (cmd, args, ms) =>
+    cmd === 'git' ? Promise.resolve({ code: 0, output: `worktree ${checkout}\n\nworktree ${worktree}\n\nworktree ${forged}\n\nworktree /\n` }) : docker.run(cmd, args, ms);
+  const previews = new Previews({ run, projectPath: () => checkout, worktreesRoot: () => managedRoot, host: 'h' });
 
   await expect(previews.start('p-a', { composeFile: 'compose.yml', folder: worktree })).rejects.toMatchObject({ status: 403, message: expect.stringContaining('mounts') });
   expect(seen.up).toBeUndefined();
@@ -138,5 +141,10 @@ test('a worktree runs its own recipe, vetted against the worktree and not the ma
   recipe = bind(join(worktree, 'site'));
   await previews.start('p-a', { composeFile: 'compose.yml', folder: worktree });
   expect(seen.up?.services['web']).toBeDefined();
-  await expect(previews.start('p-a', { composeFile: 'compose.yml', folder: join(root, 'other') })).rejects.toMatchObject({ status: 403 });
+
+  delete seen.up;
+  for (const folder of [forged, '/', join(root, 'other')]) {
+    await expect(previews.start('p-a', { composeFile: 'compose.yml', folder }), folder).rejects.toMatchObject({ status: 403, message: expect.stringContaining('not a worktree') });
+  }
+  expect(seen.up).toBeUndefined();
 });

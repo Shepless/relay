@@ -32,7 +32,7 @@ const updater = new Updater({
   latestVersion: (registry, digest, auth, scheme) => registryVersion(fetch, registry, config.image, digest, auth, scheme),
 });
 // preview recipes are the agent's writing: Compose runs them without this sidecar's token or settings to interpolate
-const previews = new Previews({ run: commandRunner({ PATH: process.env['PATH'], HOME: process.env['HOME'] }), projectPath, host: config.previewHost });
+const previews = new Previews({ run: commandRunner({ PATH: process.env['PATH'], HOME: process.env['HOME'] }), projectPath, worktreesRoot: (id) => join(config.relayHome, 'projects', id, 'worktrees'), host: config.previewHost });
 // release builds run the project's own Dockerfile: the Docker CLI gets what it needs to reach the daemon, not this sidecar's token
 const dockerEnv = Object.fromEntries(['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONFIG'].flatMap((key) => (process.env[key] === undefined ? [] : [[key, process.env[key]]])));
 const releases = new ReleaseJobs({ run: commandRunner(dockerEnv), spawn: commandSpawner(dockerEnv), projectPath });

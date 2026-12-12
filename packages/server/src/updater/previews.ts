@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { must, type RunCommand } from './commands';
 import { recipeFaults, type ResolvedRecipe } from './recipe';
-import { checkoutOf, insideCheckout, Refusal, worktreeOf, type ProjectPath } from './workspace';
+import { checkoutOf, insideCheckout, Refusal, worktreeOf, type ProjectPath, type WorktreesRoot } from './workspace';
 
 type RunState = 'stopped' | 'starting' | 'running' | 'failed';
 
@@ -29,6 +29,8 @@ interface Preview {
 export interface PreviewDeps {
   readonly run: RunCommand;
   readonly projectPath: ProjectPath;
+  /** Where Relay creates a project's worktrees; a folder outside it is never a worktree, whatever git lists. */
+  readonly worktreesRoot: WorktreesRoot;
   /** The host the previews' published ports answer on, as the Relay server reaches them. */
   readonly host: string;
 }
@@ -112,7 +114,7 @@ export class Previews {
     const folder = optional<string>(request.folder, 'string', 'folder');
     const rebuild = optional<boolean>(request.rebuild, 'boolean', 'rebuild') === true;
     if (primary !== undefined && !SERVICE.test(primary)) throw new Refusal(400, 'Malformed service name');
-    const checkout = folder === undefined ? checkoutOf(this.deps.projectPath, projectId) : await worktreeOf(this.deps.projectPath, projectId, folder, this.deps.run);
+    const checkout = folder === undefined ? checkoutOf(this.deps.projectPath, projectId) : await worktreeOf(this.deps.projectPath, this.deps.worktreesRoot, projectId, folder, this.deps.run);
     const compose = insideCheckout(checkout, request.composeFile);
     const name = composeName(projectId);
     const resolved = JSON.parse(await must(this.deps.run, 'docker', ['compose', '-p', name, '-f', compose, 'config', '--format', 'json'], CMD_MS)) as ResolvedRecipe;
