@@ -14,7 +14,7 @@ const LOAD_TIMEOUT_MS = 60_000;
 const MAX_TEXT_CHARS = 32_000;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
-export const INSPECT_VIEWPORTS = {
+const INSPECT_VIEWPORTS = {
   desktop: VIEWPORTS.desktop,
   tablet: { width: 768, height: 1024, mobile: false },
   mobile: VIEWPORTS.mobile,
@@ -45,7 +45,7 @@ export interface PreviewScreenshot extends PageProblems {
 }
 
 /** One callout over the page, in the page's CSS pixels from the viewport's top-left. */
-export interface Callout {
+interface Callout {
   readonly n: number;
   readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 }
