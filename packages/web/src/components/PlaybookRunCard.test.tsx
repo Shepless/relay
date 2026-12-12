@@ -65,7 +65,7 @@ function mount(): (items: readonly ChatItem[], playbook?: PlaybookActions | null
   roots.push(root);
   const recordUrl = (path: string) => `/api/file/p-a@records/${path}`;
   return async (items, playbook = null) => {
-    act(() => root.render(<ChatFeed turns={new Map()} items={items} running={false} openNeeds={null} actions={actions} artifactActions={{ recordUrl, resolveProposal: () => Promise.resolve() }} playbook={playbook} />));
+    act(() => root.render(<ChatFeed turns={new Map()} items={items} running={false} openNeeds={null} actions={actions} artifactActions={{ recordUrl }} playbook={playbook} />));
     await settle();
   };
 }

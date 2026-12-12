@@ -1,16 +1,14 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { baseName, type TurnArtifact } from './chat-exchanges';
 import { FileCard } from './FileCard';
 import { cardHead, InlineCard } from './InlineCard';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 
-/** What a turn card's records and proposals do, given by the screen that knows the project. */
+/** What a turn card's records do, given by the screen that knows the project. */
 export interface ArtifactActions {
   /** The file route's URL for a report or design kept in the project's records folder, by its path there. */
   readonly recordUrl: (path: string) => string;
-  /** The owner's answer to a knowledge proposal (`knowledge.resolveProposal`). */
-  readonly resolveProposal: (id: string, accept: boolean) => Promise<unknown>;
 }
 
 interface TurnArtifactsCardProps {
@@ -23,17 +21,13 @@ interface TurnArtifactsCardProps {
   readonly openFile: (path: string, line: number | null) => void;
   /** Opens a kept report, design or screenshot in the viewer; null where records cannot be opened. */
   readonly openRecord: ((path: string) => void) | null;
-  readonly resolveProposal: ArtifactActions['resolveProposal'] | null;
-  /** How the owner answered each proposal here, by its id: a hint until its notice's server state says so. */
-  readonly answered: Readonly<Record<string, string>>;
-  readonly onAnswered: (id: string, outcome: string) => void;
 }
 
 /**
  * One turn's files, reports, designs and proposals as one card: a lone file is its own File card (type, size, Open);
  * several are `Files`, and a turn that kept anything is `Saved & shared`, one row each.
  */
-export function TurnArtifactsCard({ artifacts, ids, fileUrl, openFile, openRecord, resolveProposal, answered, onAnswered }: TurnArtifactsCardProps) {
+export function TurnArtifactsCard({ artifacts, ids, fileUrl, openFile, openRecord }: TurnArtifactsCardProps) {
   const [lone] = artifacts;
   if (artifacts.length === 1 && lone?.type === 'file') return <FileCard shown={lone.line === null ? lone.path : `${lone.path}:${lone.line}`} fileUrl={fileUrl} />;
   const onlyFiles = artifacts.every((artifact) => artifact.type === 'file');
@@ -47,7 +41,7 @@ export function TurnArtifactsCard({ artifacts, ids, fileUrl, openFile, openRecor
               <OpenRow icon={<Icon name="file-code" />} title={`${baseName(artifact.path)}${artifact.line === null ? '' : `:${artifact.line}`}`} detail={folderOf(artifact.path)} onOpen={() => openFile(artifact.path, artifact.line)} />
             )}
             {isRecord(artifact) && <RecordRow artifact={artifact} openRecord={openRecord} />}
-            {artifact.type === 'proposal' && <ProposalRow proposal={artifact} resolve={resolveProposal} answered={artifact.answered ?? answered[artifact.id]} onAnswered={onAnswered} />}
+            {artifact.type === 'proposal' && <ProposalRow proposal={artifact} />}
           </li>
         ))}
       </ul>
@@ -110,55 +104,17 @@ export function RecordRow({ artifact, openRecord }: { readonly artifact: RecordA
 
 type ProposalArtifact = Extract<TurnArtifact, { type: 'proposal' }>;
 
-/** A knowledge proposal: what it says and where it goes, with Accept and Dismiss until the owner answers it. */
-function ProposalRow({ proposal, resolve, answered, onAnswered }: {
-  readonly proposal: ProposalArtifact;
-  readonly resolve: ArtifactActions['resolveProposal'] | null;
-  readonly answered: string | undefined;
-  readonly onAnswered: (id: string, outcome: string) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const answer = (accept: boolean) => {
-    if (resolve === null) return;
-    setBusy(true);
-    setError(null);
-    resolve(proposal.id, accept).then(
-      () => onAnswered(proposal.id, accept ? 'Accepted' : 'Dismissed'),
-      (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)),
-    ).finally(() => setBusy(false));
-  };
+/** A historical knowledge proposal, read-only: what it said and where it went, and how it was answered when it was. */
+function ProposalRow({ proposal }: { readonly proposal: ProposalArtifact }) {
+  const { answered } = proposal;
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <div className={`${ROW} flex-wrap`}>
-        <Icon name="lightbulb" />
-        <RowText title={proposal.summary || proposal.file} detail={`${proposal.pack}/${proposal.file}`} />
-        {answered !== undefined ? (
-          <span className="caption flex shrink-0 items-center gap-1 text-muted-foreground">
-            <Icon name={answered === 'Accepted' ? 'check' : 'x'} size={14} /> {answered}
-          </span>
-        ) : (
-          resolve !== null && (
-            <span className="flex shrink-0 items-center gap-1.5">
-              {busy && (
-                <span role="img" aria-label="Answering" className="inline-flex">
-                  <Icon name="loader-circle" className="text-muted-foreground motion-safe:animate-spin" />
-                </span>
-              )}
-              <Button variant="primary" size="sm" className="cursor-pointer max-md:h-11" disabled={busy} onClick={() => answer(true)}>
-                Accept
-              </Button>
-              <Button size="sm" className="cursor-pointer max-md:h-11" disabled={busy} onClick={() => answer(false)}>
-                Dismiss
-              </Button>
-            </span>
-          )
-        )}
-      </div>
-      {error !== null && (
-        <p role="alert" className="caption px-2 text-destructive">
-          {error}
-        </p>
+    <div className={`${ROW} flex-wrap`}>
+      <Icon name="lightbulb" />
+      <RowText title={proposal.summary || proposal.file} detail={`${proposal.pack}/${proposal.file}`} />
+      {answered !== null && (
+        <span className="caption flex shrink-0 items-center gap-1 text-muted-foreground">
+          <Icon name={answered === 'Accepted' ? 'check' : 'x'} size={14} /> {answered}
+        </span>
       )}
     </div>
   );

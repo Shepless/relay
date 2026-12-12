@@ -92,38 +92,25 @@ const type = (selector: string, text: string) =>
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 
-const PACKS = {
-  packs: [
-    { pack: 'arch', title: 'Architecture', standing: 'fresh', files: ['pack.md', 'notes.md'] },
-    { pack: 'ui', title: 'UI kit', standing: 'stale', files: ['pack.md'] },
-    { pack: 'new', title: 'New pack', standing: 'unverified', files: ['pack.md', 'notes.md'] },
-    { pack: 'old', title: 'Old pack', standing: 'orphaned', files: ['pack.md'] },
-  ],
-};
-const PROPOSALS = { proposals: [{ id: 'k1', pack: 'db', summary: 'Database rules', at: 1_796_637_600_000 }, { id: 'k2', pack: 'arch', summary: 'Spam', at: 1_796_637_600_000 }] };
-const DONE = { ok: true };
-
 test('the tab lives in the URL: Files by default (and for an unknown tab), a click pushes the tab, a link opens it', async () => {
-  const screen = renderDocuments();
+  renderDocuments();
   await settle();
-  expect(tabs()).toEqual(['Files*', 'Knowledge packs', 'House rules']);
-  expect(screen.calls('knowledge.list')).toEqual([]);
+  expect(tabs()).toEqual(['Files*', 'House rules']);
 
-  openTab('Knowledge packs');
-  expect(window.location.hash).toBe('#/p/p-a/documents?tab=packs');
-  expect(tabs()).toEqual(['Files', 'Knowledge packs*', 'House rules']);
-  expect(screen.calls('knowledge.list')).toHaveLength(1);
+  openTab('House rules');
+  expect(window.location.hash).toBe('#/p/p-a/documents?tab=rules');
+  expect(tabs()).toEqual(['Files', 'House rules*']);
 
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
   renderDocuments('#/p/p-a/documents?tab=rules');
   await settle();
-  expect(tabs()).toEqual(['Files', 'Knowledge packs', 'House rules*']);
+  expect(tabs()).toEqual(['Files', 'House rules*']);
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
-  renderDocuments('#/p/p-a/documents?tab=nope');
+  renderDocuments('#/p/p-a/documents?tab=packs'); // a retired tab (and any unknown one) opens Files
   await settle();
-  expect(tabs()[0]).toBe('Files*');
+  expect(tabs()).toEqual(['Files*', 'House rules']);
 });
 
 test('Files lists reports, designs and screenshots newest first, narrows by name and kind, and opens each in the viewer', async () => {
@@ -167,51 +154,6 @@ test('Files lists reports, designs and screenshots newest first, narrows by name
   expect(document.querySelector('[role="dialog"] img')?.getAttribute('src')).toBe('/api/file/p-a@records/qa/home.png');
 });
 
-test('Knowledge packs show their standing and render the chosen pack file as Markdown', async () => {
-  const screen = renderDocuments('#/p/p-a/documents?tab=packs');
-  await screen.answer('knowledge.proposals', { proposals: [] });
-  await screen.answer('knowledge.list', PACKS);
-  expect(document.querySelector('[aria-label="Pending proposals"]')).toBeNull(); // nothing waits: no banner
-  const badge = (title: string) => Array.from(row(title).querySelectorAll<HTMLElement>('span')).find((each) => /^(Fresh|Stale|Unverified|Orphaned)$/.test(each.textContent ?? ''));
-  expect([badge('Architecture')?.textContent, badge('UI kit')?.textContent]).toEqual(['Fresh', 'Stale']);
-  expect([badge('Architecture')?.dataset.tone, badge('UI kit')?.dataset.tone]).toEqual(['completed', 'needs_user']);
-  // A pack with content but no commit is calmly unverified, one whose verified commit is gone is orphaned: neither is missing.
-  expect(badge('New pack')?.textContent).toBe('Unverified');
-  expect(badge('New pack')?.dataset.tone).toBeUndefined();
-  expect(badge('Old pack')?.textContent).toBe('Orphaned');
-  expect(badge('Old pack')?.dataset.tone).toBe('needs_user');
-  expect(screen.calls('knowledge.read')).toEqual([{ pack: 'arch', file: 'pack.md' }]);
-  click('notes.md');
-  expect(screen.calls('knowledge.read').at(-1)).toEqual({ pack: 'arch', file: 'notes.md' });
-  await screen.answer('knowledge.read', { pack: 'arch', text: '# Layers\n\nOne **direction**', links: [] });
-  expect(Array.from(document.querySelectorAll('h1')).map((each) => each.textContent)).toContain('Layers');
-  expect(document.querySelector('strong')?.textContent).toBe('direction');
-});
-
-test('the proposals banner accepts (reading the packs again) or dismisses, and goes once none wait', async () => {
-  const screen = renderDocuments('#/p/p-a/documents?tab=packs');
-  await screen.answer('knowledge.list', PACKS);
-  await screen.answer('knowledge.proposals', PROPOSALS);
-  expect(document.querySelector('[aria-label="Pending proposals"]')?.textContent).toContain('Database rules');
-
-  click('Accept');
-  expect(screen.calls('knowledge.resolveProposal')).toEqual([{ id: 'k1', accept: true }]);
-  await screen.answer('knowledge.resolveProposal', DONE);
-  expect(screen.calls('knowledge.list')).toHaveLength(2);
-  await screen.answer('knowledge.proposals', { proposals: [PROPOSALS.proposals[1]] });
-  expect(button('Accept').disabled).toBe(true); // still busy until every reload is shown: never resolved twice
-  await screen.answer('knowledge.list', { packs: [...PACKS.packs, { pack: 'db', title: 'Database', standing: 'fresh', files: ['pack.md'] }] });
-  expect(button('Accept').disabled).toBe(false);
-  expect(row('Database').textContent).toContain('Fresh'); // the accepted proposal's pack is listed
-
-  click('Dismiss');
-  expect(screen.calls('knowledge.resolveProposal').at(-1)).toEqual({ id: 'k2', accept: false });
-  await screen.answer('knowledge.resolveProposal', DONE);
-  await screen.answer('knowledge.proposals', { proposals: [] });
-  expect(screen.calls('knowledge.list')).toHaveLength(2);
-  expect(document.querySelector('[aria-label="Pending proposals"]')).toBeNull();
-});
-
 test('House rules load, save only once changed, and say when the project was imported from v2', async () => {
   const importedFromV2At = 1_796_637_600_000;
   const screen = renderDocuments('#/p/p-a/documents?tab=rules');
@@ -230,24 +172,12 @@ test('House rules load, save only once changed, and say when the project was imp
   expect(document.body.textContent).not.toContain('Imported from v2');
 });
 
-test('a phone shortens the tabs, stacks each file under its name, opens a pack as a page Back returns from, and saves rules from the footer', async () => {
+test('a phone stacks each file under its name and saves rules from the footer', async () => {
   phone(true);
   const screen = renderDocuments();
   await settle();
-  expect(tabs()).toEqual(['Files*', 'Packs', 'House rules']);
+  expect(tabs()).toEqual(['Files*', 'House rules']);
   expect(row('home.png').textContent).toMatch(/^home\.pngScreenshot · \d+[a-z]+ ago$/);
-
-  openTab('Packs');
-  await screen.answer('knowledge.proposals', PROPOSALS);
-  await screen.answer('knowledge.list', PACKS);
-  expect(document.querySelector('[aria-label="Pending proposals"]')?.textContent).toContain('Database rules');
-  act(() => row('UI kit').click());
-  expect(window.location.hash).toBe('#/p/p-a/documents?tab=packs&pack=ui');
-  expect(screen.calls('knowledge.read')).toEqual([{ pack: 'ui', file: 'pack.md' }]);
-  expect(button('Back to Packs')).toBeDefined();
-  click('Back to Packs');
-  expect(window.location.hash).toBe('#/p/p-a/documents?tab=packs');
-  expect(row('UI kit')).toBeDefined();
 
   openTab('House rules');
   await screen.answer('roadmap.rules', { content: 'Be kind', importedFromV2At: null });

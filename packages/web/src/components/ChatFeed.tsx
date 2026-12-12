@@ -144,7 +144,6 @@ interface FeedContext {
   readonly openAttachment: (path: string) => void;
   /** Opens a kept report or design in the viewer; null without `artifactActions`. */
   readonly openRecord: ((path: string) => void) | null;
-  readonly resolveProposal: ArtifactActions['resolveProposal'] | null;
   readonly roadmap: RoadmapOpens | null;
   readonly playbook: PlaybookActions | null;
   readonly abTest: AbTestActions | null;
@@ -164,16 +163,15 @@ interface FeedAccess {
   /** What the feed's cards do; null in a read-only feed. */
   readonly writes: ChatActions | null;
   readonly turnActions: TurnActions | null;
-  readonly resolveProposal: ArtifactActions['resolveProposal'] | null;
   readonly playbook: PlaybookActions | null;
   readonly abTest: AbTestActions | null;
 }
 
 /** What a feed lets the owner do: nothing beyond reading in a read-only one. */
 function feedAccess(props: ChatFeedProps): FeedAccess {
-  if (props.readOnly === true) return { readOnly: true, writes: null, turnActions: null, resolveProposal: null, playbook: null, abTest: null };
-  const { actions, turnActions = null, artifactActions, playbook = null, abTest = null } = props;
-  return { readOnly: false, writes: actions, turnActions, resolveProposal: artifactActions?.resolveProposal ?? null, playbook, abTest };
+  if (props.readOnly === true) return { readOnly: true, writes: null, turnActions: null, playbook: null, abTest: null };
+  const { actions, turnActions = null, playbook = null, abTest = null } = props;
+  return { readOnly: false, writes: actions, turnActions, playbook, abTest };
 }
 
 /**
@@ -187,7 +185,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const paging = useFeedPaging(history, items, list);
   // a feed moved back from the newest end (a search jump) shows none of the newest exchange's live state or offers
   const { atLive } = paging;
-  const { readOnly, writes, turnActions, resolveProposal, playbook, abTest } = feedAccess(props);
+  const { readOnly, writes, turnActions, playbook, abTest } = feedAccess(props);
   const reads = props.actions;
   const actions = useMemo<ChatActions>(() => writes ?? { ...reads, ...UNOFFERED }, [writes, reads]);
   const [resolved, setResolved] = useState<Resolved>({});
@@ -204,8 +202,8 @@ export function ChatFeed(props: ChatFeedProps) {
   const recordUrl = props.artifactActions?.recordUrl;
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
   const context = useMemo<FeedContext>(
-    () => ({ openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap, playbook, abTest, releases: readOnly ? null : releaseActions }),
-    [openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap, playbook, abTest, releaseActions],
+    () => ({ openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, roadmap, playbook, abTest, releases: readOnly ? null : releaseActions }),
+    [openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, roadmap, playbook, abTest, releaseActions],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
@@ -713,9 +711,6 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
             fileUrl={context.actions.fileUrl}
             openFile={context.files.openFile}
             openRecord={context.openRecord}
-            resolveProposal={context.resolveProposal}
-            answered={context.resolved}
-            onAnswered={context.onResolve}
           />
         </CardFrame>
       );

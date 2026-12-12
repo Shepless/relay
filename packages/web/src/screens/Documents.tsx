@@ -1,31 +1,26 @@
 import type { RecordKind, RpcOutput } from '@relay-v3/contract';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChatMarkdown } from '../components/ChatMarkdown';
+import { useMemo, useState, type ReactNode } from 'react';
 import { listRecords, OpenedRecord, RECORD_KIND_STYLE, type RecordFile } from '../components/records';
 import { Badge } from '../components/relay/Badge';
 import { Button } from '../components/relay/Button';
-import { Banner, Callout, Pills, Skeleton } from '../components/relay/Extras';
+import { Pills, Skeleton } from '../components/relay/Extras';
 import { Input, Textarea } from '../components/relay/Form';
-import { Icon } from '../components/relay/Icon';
-import { Row, Text } from '../components/relay/Layout';
-import { DrillPage, MobileBody, MobileFooter } from '../components/relay/Mobile';
+import { Text } from '../components/relay/Layout';
+import { MobileBody, MobileFooter } from '../components/relay/Mobile';
 import { EmptyState, Panel, PanelRow, StatusRow } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader, Toolbar } from '../components/relay/Shell';
-import { StatusBadge, type StatusTone } from '../components/relay/Status';
 import { Tabs } from '../components/relay/Tabs';
-import { MasterDetail, Page, Rail, RailItem } from '../components/relay/Templates';
+import { Page } from '../components/relay/Templates';
 import { useDraft, useRemote, type Remote } from '../components/SettingsPanel';
 import { ago } from '../components/WorkBoard';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
-import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 const TABS = [
   { value: 'files', label: 'Files', short: 'Files' },
-  { value: 'packs', label: 'Knowledge packs', short: 'Packs' },
   { value: 'rules', label: 'House rules', short: 'House rules' },
 ] as const;
 type Tab = (typeof TABS)[number]['value'];
@@ -33,14 +28,13 @@ type Tab = (typeof TABS)[number]['value'];
 const isTab = (value: string | null): value is Tab => TABS.some((tab) => tab.value === value);
 
 /**
- * Documents (`#/p/<id>/documents?tab=files|packs|rules`): the reports, designs and Visual QA screenshots agents kept,
- * the project's knowledge packs with the proposals waiting on the owner, and its house rules. The tab lives in the
- * URL, so Back, Forward and bookmarks restore it. A design only ever runs inside the file viewer's sandboxed frame.
+ * Documents (`#/p/<id>/documents?tab=files|rules`): the reports, designs and Visual QA screenshots agents kept, and
+ * the project's house rules. The tab lives in the URL, so Back, Forward and bookmarks restore it (a retired
+ * `?tab=packs` link opens Files). A design only ever runs inside the file viewer's sandboxed frame.
  */
 export function Documents({ projectId }: { readonly projectId: string }) {
   const requested = useLocation().params.get('tab');
   const tab = isTab(requested) ? requested : 'files';
-  if (tab === 'packs') return <KnowledgePacks key={projectId} projectId={projectId} />;
   if (tab === 'rules') return <HouseRules key={projectId} projectId={projectId} />;
   return <Files key={projectId} projectId={projectId} />;
 }
@@ -52,7 +46,7 @@ interface DocumentsHeaderProps {
   readonly actions?: ReactNode;
 }
 
-/** The title and the three tabs: in the top bar on a desktop, the tabs sharing a row under it on a phone. */
+/** The title and the two tabs: in the top bar on a desktop, the tabs sharing a row under it on a phone. */
 function DocumentsHeader({ projectId, tab, actions }: DocumentsHeaderProps) {
   const phone = useMediaQuery(BELOW_MD);
   const tabs = (
@@ -90,209 +84,6 @@ function Loads<T>({ state, what, children }: { readonly state: Remote<T>; readon
         </div>
       )}
     </Page>
-  );
-}
-
-type Pack = RpcOutput<'knowledge.list'>['packs'][number];
-type Proposal = RpcOutput<'knowledge.proposals'>['proposals'][number];
-
-/** The packs, with a banner above them while proposals wait on the owner. */
-function KnowledgePacks({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const phone = useMediaQuery(BELOW_MD);
-  const requested = useLocation().params.get('pack');
-  const readPacks = () => socket.call('knowledge.list', {}, projectId).then((out) => out.packs);
-  const readProposals = () => socket.call('knowledge.proposals', {}, projectId).then((out) => out.proposals);
-  const packs = useRemote(readPacks);
-  const proposals = useRemote(readProposals);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const live = useRef(true);
-  useEffect(() => {
-    live.current = true;
-    return () => {
-      live.current = false;
-    };
-  }, []);
-
-  /** Resolves a proposal; its buttons stay disabled until the list without it is shown, so it is never resolved twice. */
-  const resolve = async (id: string, accept: boolean) => {
-    setBusy(id);
-    setError(null);
-    try {
-      await socket.call('knowledge.resolveProposal', { id, accept }, projectId);
-      await Promise.all([proposals.run(readProposals, 'Could not read'), accept && packs.run(readPacks, 'Could not read')]); // an accepted proposal may add a pack or a file
-    } catch (failure) {
-      if (live.current) setError(messageOf(failure));
-    } finally {
-      if (live.current) setBusy(null);
-    }
-  };
-
-  // On a phone an opened pack is a page of its own, under its own header
-  const opened = phone ? packs.value?.find((each) => each.pack === requested) : undefined;
-  if (opened !== undefined) return <PackPage projectId={projectId} pack={opened} />;
-  const waiting = proposals.value ?? [];
-  const notices = (proposals.error !== null || waiting.length > 0 || error !== null) && (
-    <Proposals proposals={waiting} readError={proposals.error} busy={busy} error={error} phone={phone} onResolve={(id, accept) => void resolve(id, accept)} />
-  );
-  return (
-    <>
-      <DocumentsHeader projectId={projectId} tab="packs" />
-      <Loads state={packs} what="packs">{(list) => <Packs projectId={projectId} packs={list} requested={requested} phone={phone} notices={notices} />}</Loads>
-    </>
-  );
-}
-
-/** A pack's standing, in the one colour it has everywhere: a pack with content but no commit is calmly unverified, not missing. */
-const STANDING: Readonly<Record<Pack['standing'], { readonly tone: StatusTone | null; readonly label: string }>> = {
-  fresh: { tone: 'completed', label: 'Fresh' },
-  stale: { tone: 'needs_user', label: 'Stale' },
-  unverified: { tone: null, label: 'Unverified' },
-  orphaned: { tone: 'needs_user', label: 'Orphaned' },
-};
-
-function Standing({ value }: { readonly value: Pack['standing'] }) {
-  const { tone, label } = STANDING[value];
-  return tone === null ? <Badge>{label}</Badge> : <StatusBadge tone={tone} icon={false}>{label}</StatusBadge>;
-}
-
-const filesText = (pack: Pack): string => `${pack.files.length} ${pack.files.length === 1 ? 'file' : 'files'}`;
-
-interface PacksProps {
-  readonly projectId: string;
-  readonly packs: readonly Pack[];
-  readonly requested: string | null;
-  readonly phone: boolean;
-  /** The proposals waiting on the owner (and any read or resolve error); absent when none. */
-  readonly notices: ReactNode;
-}
-
-/** The pack list; on a desktop beside the chosen pack's files and the chosen file, rendered; on a phone a list that opens each pack. */
-function Packs({ projectId, packs, requested, phone, notices }: PacksProps) {
-  const open = (pack: string) => navigate(projectHref(projectId, 'documents', { tab: 'packs', pack }), { replace: !phone });
-  if (packs.length === 0) return <Page>{notices}<EmptyState size="panel" icon="book-open" description="This project has no knowledge packs yet." /></Page>;
-  if (phone) {
-    return (
-      <Page>
-        {notices}
-        <Panel>
-          {packs.map((each) => <StatusRow key={each.pack} layout="stacked" icon="book-open" title={each.title} badge={<Standing value={each.standing} />} meta={filesText(each)} onClick={() => open(each.pack)} />)}
-        </Panel>
-      </Page>
-    );
-  }
-  const pack = packs.find((each) => each.pack === requested) ?? packs[0];
-  if (pack === undefined) return null;
-  const rail = (
-    <Rail label="Packs" count={packs.length}>
-      {packs.map((each) => (
-        <RailItem key={each.pack} selected={each.pack === pack.pack} onClick={() => open(each.pack)}>
-          <Icon name="book-open" className="mt-0.5 text-muted-foreground" />
-          <span className="flex min-w-0 flex-1 flex-col">
-            <Row justify="between">
-              <Text variant="label" truncate>{each.title}</Text>
-              <Standing value={each.standing} />
-            </Row>
-            <Text variant="small" muted truncate>{filesText(each)}</Text>
-          </span>
-        </RailItem>
-      ))}
-    </Rail>
-  );
-  return <PackReader key={pack.pack} projectId={projectId} pack={pack} rail={rail} notices={notices} />;
-}
-
-/** The chosen file within a pack: the pack's first until one is picked. */
-function useChosenFile(pack: Pack): readonly [string | undefined, (file: string) => void] {
-  const [picked, setPicked] = useState<string | null>(null);
-  return [picked !== null && pack.files.includes(picked) ? picked : pack.files[0], setPicked];
-}
-
-/** The pack's files to pick from, as buttons. */
-function PackFiles({ pack, file, onPick }: { readonly pack: Pack; readonly file: string | undefined; readonly onPick: (file: string) => void }) {
-  return (
-    <div role="toolbar" aria-label="Files" className="flex min-w-0 flex-wrap items-center gap-2">
-      <Text variant="small" muted>Files</Text>
-      {pack.files.map((each) => (
-        <Button key={each} size="sm" variant="ghost" icon="file-text" aria-pressed={each === file} className={cn('font-mono', each === file && 'bg-secondary text-foreground')} onClick={() => onPick(each)}>
-          {each}
-        </Button>
-      ))}
-    </div>
-  );
-}
-
-/** A desktop's pack: its name, standing and files in the detail header, its chosen file below, the rail and proposals around it. */
-function PackReader({ projectId, pack, rail, notices }: { readonly projectId: string; readonly pack: Pack; readonly rail: ReactNode; readonly notices: ReactNode }) {
-  const [file, pick] = useChosenFile(pack);
-  return (
-    <MasterDetail
-      rail={rail}
-      toolbar={notices}
-      detailHeader={
-        <>
-          <Row gap={3}>
-            <Text as="h2" variant="title" truncate>{pack.title}</Text>
-            <Standing value={pack.standing} />
-          </Row>
-          <PackFiles pack={pack} file={file} onPick={pick} />
-        </>
-      }
-    >
-      <PackFile key={`${pack.pack}/${file ?? ''}`} projectId={projectId} pack={pack.pack} file={file} />
-    </MasterDetail>
-  );
-}
-
-/** A phone's pack: a page under a back bar that returns to the list, never a sheet. */
-function PackPage({ projectId, pack }: { readonly projectId: string; readonly pack: Pack }) {
-  const [file, pick] = useChosenFile(pack);
-  return (
-    <DrillPage title={pack.title} backLabel="Packs" backTo={projectHref(projectId, 'documents', { tab: 'packs' })} meta={<Standing value={pack.standing} />}>
-      <PackFiles pack={pack} file={file} onPick={pick} />
-      <PackFile key={`${pack.pack}/${file ?? ''}`} projectId={projectId} pack={pack.pack} file={file} />
-    </DrillPage>
-  );
-}
-
-function PackFile({ projectId, pack, file }: { readonly projectId: string; readonly pack: string; readonly file: string | undefined }) {
-  const socket = useTransport();
-  const read = useRemote(() => socket.call('knowledge.read', { pack, ...(file === undefined ? {} : { file }) }, projectId).then((out) => out.text));
-  if (read.value !== null) return <ChatMarkdown text={read.value} streaming={false} renderCard={() => null} />;
-  if (read.error !== null) return <Said alert>{read.error}</Said>;
-  return <div role="status" aria-label="Reading the file" className="flex flex-col gap-2"><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-full" /></div>;
-}
-
-interface ProposalsProps {
-  readonly proposals: readonly Proposal[];
-  readonly readError: string | null;
-  readonly busy: string | null;
-  readonly error: string | null;
-  readonly phone: boolean;
-  readonly onResolve: (id: string, accept: boolean) => void;
-}
-
-/** The owner's pending proposals: one banner row each above the packs on a desktop, a stacked callout each on a phone. */
-function Proposals({ proposals, readError, busy, error, phone, onResolve }: ProposalsProps) {
-  return (
-    <section aria-label="Pending proposals" className="flex shrink-0 flex-col gap-2 md:max-h-33 md:gap-0 md:overflow-y-auto">
-      {readError !== null && <Said alert>{readError}</Said>}
-      {error !== null && <Said alert>{error}</Said>}
-      {proposals.map((proposal) => {
-        const accept = <Button variant="primary" size={phone ? 'touch' : 'sm'} disabled={busy !== null} onClick={() => onResolve(proposal.id, true)}>Accept</Button>;
-        const dismiss = <Button size={phone ? 'touch' : 'sm'} disabled={busy !== null} onClick={() => onResolve(proposal.id, false)}>Dismiss</Button>;
-        const actions = <>{accept}{dismiss}</>;
-        return phone ? (
-          <Callout key={proposal.id} stacked tone="neutral" icon="lightbulb" title={`Pending proposal · ${proposal.pack}`} description={proposal.summary} actions={actions} />
-        ) : (
-          <Banner key={proposal.id} actions={actions}>
-            <span title={new Date(proposal.at).toLocaleString()}>Pending proposal · {proposal.pack}: {proposal.summary}</span>
-          </Banner>
-        );
-      })}
-    </section>
   );
 }
 

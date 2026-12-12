@@ -121,8 +121,7 @@ test('one file shown is its own File card; several in a turn are one "Files" car
   expect(dialog()?.querySelector('[aria-current="true"]')?.textContent).toBe('42line 42');
 });
 
-test('a turn that shows a file, keeps a report, a design and a screenshot, and proposes knowledge draws one card of five rows, each opening or answering', async () => {
-  const resolveProposal = vi.fn<ArtifactActions['resolveProposal']>(() => Promise.resolve());
+test('a turn that shows a file, keeps a report, a design and a screenshot, and proposes knowledge draws one card of five rows, each opening (a proposal is read-only)', async () => {
   const recordUrl = (path: string) => `/api/file/p-a@records/${path}`;
   await render(
     [
@@ -132,7 +131,7 @@ test('a turn that shows a file, keeps a report, a design and a screenshot, and p
       artifact(4, { type: 'screenshot', title: 'Home QA', path: 'qa/home.png' }),
       artifact(5, { type: 'proposal', id: 'prop-1', pack: 'v3-architecture', file: 'notes.md', summary: 'Records live beside the roadmap' }),
     ],
-    { recordUrl, resolveProposal },
+    { recordUrl },
   );
   expect(cards()).toHaveLength(1);
   const card = cards()[0] as HTMLElement;
@@ -140,7 +139,7 @@ test('a turn that shows a file, keeps a report, a design and a screenshot, and p
   expect(card.textContent?.match(/Saved & shared/g)).toHaveLength(1);
   const opens = ['app.ts:3', 'Audit', 'Home page', 'Home QA'].map((title) => button(title, card) as HTMLElement);
   // every control shows it is clickable, and every row's text truncates rather than widening the card at 360 px
-  expect([...opens, button('Accept', card), button('Dismiss', card)].every((each) => each?.className.includes('cursor-pointer'))).toBe(true);
+  expect(opens.every((each) => each?.className.includes('cursor-pointer'))).toBe(true);
   expect(Array.from(card.querySelectorAll('li')).every((row) => row.className.includes('min-w-0') && row.querySelector('.truncate') !== null)).toBe(true);
   expect(card.textContent?.match(/Saved report/g)).toHaveLength(1);
   expect(card.textContent?.match(/Visual QA screenshot/g)).toHaveLength(1);
@@ -167,35 +166,22 @@ test('a turn that shows a file, keeps a report, a design and a screenshot, and p
   expect(document.querySelector('[role="dialog"] img[src="/api/file/p-a@records/qa/home.png"]')).not.toBeNull();
   closeDialog();
 
-  await act(async () => button('Accept', card)?.click());
-  await settle();
-  expect(resolveProposal).toHaveBeenCalledWith('prop-1', true);
+  // the proposal row names what it said and where it went, with nothing to answer
+  expect(card.textContent).toContain('Records live beside the roadmap');
+  expect(card.textContent).toContain('v3-architecture/notes.md');
   expect(button('Accept', card)).toBeUndefined();
-  expect(card.textContent).toContain('Accepted');
+  expect(button('Dismiss', card)).toBeUndefined();
 });
 
-test('a proposal answered before (its notice\'s server state) shows the answer, not buttons, when the chat is opened again', async () => {
-  const resolveProposal = vi.fn<ArtifactActions['resolveProposal']>(() => Promise.resolve());
+test('a historical proposal is read-only: pending offers no buttons and an answered one shows its answer', async () => {
   const shown = { type: 'proposal', id: 'prop-3', pack: 'notes', file: 'notes.md', summary: 'Use tokens' };
-  await render([artifact(1, shown, 'pending')], { recordUrl: (path) => path, resolveProposal });
-  expect(button('Accept')).toBeDefined();
-  clear();
-
-  await render([artifact(1, shown, 'dismissed')], { recordUrl: (path) => path, resolveProposal });
+  await render([artifact(1, shown, 'pending')], { recordUrl: (path) => path });
   expect(button('Accept')).toBeUndefined();
   expect(button('Dismiss')).toBeUndefined();
-  expect(document.body.textContent).toContain('Dismissed');
-});
-
-test('a proposal the owner cannot answer here offers no buttons, and a failed answer is said on its row', async () => {
-  const proposal = artifact(1, { type: 'proposal', id: 'prop-2', pack: 'notes', file: 'notes.md', summary: 'Use tokens' });
-  await render([proposal]);
-  expect(button('Accept')).toBeUndefined();
+  expect(document.body.textContent).not.toMatch(/Accepted|Dismissed/);
   clear();
 
-  await render([proposal], { recordUrl: (path) => path, resolveProposal: () => Promise.reject(new Error('No pending knowledge proposal "prop-2"')) });
-  await act(async () => button('Dismiss')?.click());
-  await settle();
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('No pending knowledge proposal');
-  expect(button('Dismiss')).toBeDefined(); // still open to answer
+  await render([artifact(1, shown, 'dismissed')], { recordUrl: (path) => path });
+  expect(button('Dismiss')).toBeUndefined();
+  expect(document.body.textContent).toContain('Dismissed');
 });

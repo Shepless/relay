@@ -96,7 +96,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
 
   const ready = stream.caughtUp || stream.ended !== null;
   const actions = useChatActions(socket, projectId, opened, picked.update);
-  const artifactActions = useArtifactActions(socket, projectId);
+  const artifactActions = useArtifactActions(projectId);
   const releases = useReleaseActions(socket, projectId);
   const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
   const queue = useQueueActions(socket, projectId, opened, fail, clearError);
@@ -600,14 +600,13 @@ function useShownRun() {
   return { shown, open: setShown, close };
 }
 
-/** A turn card's reports and designs, opened from the project's records folder, and its proposals answered. */
-function useArtifactActions(socket: RelaySocket, projectId: string): ArtifactActions {
+/** A turn card's reports and designs, opened from the project's records folder. */
+function useArtifactActions(projectId: string): ArtifactActions {
   return useMemo<ArtifactActions>(
     () => ({
       recordUrl: (path) => recordUrlOf(projectId, path),
-      resolveProposal: (id, accept) => socket.call('knowledge.resolveProposal', { id, accept }, projectId),
     }),
-    [socket, projectId],
+    [projectId],
   );
 }
 
