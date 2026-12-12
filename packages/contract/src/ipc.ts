@@ -105,6 +105,7 @@ const HOST_RPCS = [
   'global.rules',
   'integrations.connections',
   'preview.configure',
+  'preview.detect',
 ] as const satisfies readonly RpcName[];
 type HostRpc = (typeof HOST_RPCS)[number];
 

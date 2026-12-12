@@ -26,6 +26,7 @@ export function previewServices(manager: PreviewManager, repeat: Repeat): Projec
         if (startNew) await manager.control(projectId, { action: 'restart' });
         return OK;
       },
+      'preview.detect': (projectId) => manager.detect(projectId),
     },
     views: {
       preview: async (projectId) => ({ name: 'preview', value: await manager.status(projectId) }),

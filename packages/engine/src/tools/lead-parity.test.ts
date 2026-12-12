@@ -357,7 +357,7 @@ const PLAN: readonly Plan[] = [
       { action: 'configure', config: { kind: 'console', name: 'job', command: 'node', args: ['job.js'] }, startNew: true },
     ],
   },
-  { tool: 'preview_read', calls: () => [{ action: 'status' }, { action: 'logs', lines: 5 }, { action: 'logs', service: 'web' }] },
+  { tool: 'preview_read', calls: () => [{ action: 'status' }, { action: 'logs', lines: 5 }, { action: 'logs', service: 'web' }, { action: 'detect' }] },
   {
     tool: 'ai_tools',
     calls: () => [{}, { include: ['presets', 'registry', 'settings'] }],

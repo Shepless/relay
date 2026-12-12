@@ -122,7 +122,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   // Step dispatches of slices, playbooks, A/B tests and releases
   worker_read: look(LEAD, ['pipeline.runs']),
   // The running product: only `exec` is a worker's
-  preview_read: look(ANY, ['preview.status', 'preview.logs']),
+  preview_read: look(ANY, ['preview.status', 'preview.logs', 'preview.detect']),
   preview: destroy(ANY, ['preview.control', 'preview.configure'], OUTSIDE,
     Object.fromEntries(['start', 'restart', 'rebuild', 'stop', 'refresh', 'pin', 'unpin', 'restart_service', 'stdin', 'clear_logs', 'configure'].map((action) => [action, { audiences: CHAT }]))),
   recipe: change(LEAD, ['preview.configure'], SAME),

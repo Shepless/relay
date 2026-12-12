@@ -334,6 +334,7 @@ const ACTION_SETS = {
       status: { does: 'Whether the running product (the preview) runs, where, and its services.', takes: ['includeTargets', 'service'] },
       logs: { does: 'The product\'s log lines.', takes: ['service', 'lines'] },
       snapshot: { does: 'A snapshot of one of its pages.', takes: ['path'] },
+      detect: { does: 'Scan the project\'s manifests for what it runs (frameworks, services, Compose files, workers) and the preview config that would run it; nothing is saved.' },
     },
   },
   preview: {
@@ -573,7 +574,7 @@ export const TOOL_SCHEMAS = {
     limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),
   }),
   // The running product
-  preview_read: actionTool('Read preview', 'Look at the running product: its status, its log, or a snapshot of a page.', ACTION_SETS.preview_read),
+  preview_read: actionTool('Read preview', 'Look at the running product: its status, its log, a snapshot of a page, or what its repository suggests it runs.', ACTION_SETS.preview_read),
   preview: actionTool('Preview', 'Start, stop, restart, rebuild, refresh or pin the running product, set what it runs, or restart, write to or run a command in one of its services.', ACTION_SETS.preview),
   recipe: actionTool('Recipe', 'Save how the product is run or built.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools

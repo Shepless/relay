@@ -1,4 +1,4 @@
-import { previewAdapterKind, previewCapabilities, previewConfig, previewSurface } from '../preview-config';
+import { previewAdapterKind, previewCapabilities, previewConfig, previewSurface, STACK_ICON_KEYS } from '../preview-config';
 import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
 import { count, done, limit, name, none, procedure, timestamp } from './common';
 
@@ -22,6 +22,21 @@ const service = object({
   /** The service the page is shown from. */
   entry: optional(boolean()),
   detail: optional(nullable(string())),
+});
+
+/** One service, process, Compose file or command the repository scan found, drawn with the brand icon of its stack. */
+const detectedItem = object({
+  id: name,
+  name,
+  framework: string(),
+  stackIcon: oneOf(STACK_ICON_KEYS),
+  /** Relative to the checkout; empty for its root. */
+  cwd: string(),
+  command: string(),
+  /** `'auto'` when the host hands the service `$PORT`; null when it has none. */
+  port: nullable(string()),
+  role: oneOf(['http_entry', 'process', 'compose', 'console']),
+  detail: string(),
 });
 
 /** The running product preview: its state, surface, services, logs and saved configuration. */
@@ -73,4 +88,15 @@ export const PREVIEW_PROCEDURES = {
   ),
   /** Saves what the preview runs, and with `startNew` starts it afresh with that. */
   'preview.configure': procedure(object({ config: previewConfig, startNew: boolean() }), done),
+  /** Reads the checkout's manifests for what it runs and the `PreviewConfig` that would run it; null when nothing is recognised. */
+  'preview.detect': procedure(
+    none,
+    object({
+      /** The manifest the first item was found in, e.g. `package.json`; `none` when nothing was recognised. */
+      source: string(),
+      detectedAt: timestamp,
+      items: array(detectedItem),
+      suggested: nullable(previewConfig),
+    }),
+  ),
 } as const;

@@ -6,6 +6,7 @@ import type { EngineToServer, PreviewAdapter, PreviewAdapterKind, PreviewConfig,
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { json, type RouteContext } from '../http/router';
+import { detectProjectStack } from './detect';
 import { PreviewError } from './errors';
 import { externalAvailable } from './external';
 import { forward } from './proxy';
@@ -215,6 +216,11 @@ export class PreviewManager {
       shown.adapter.stop(projectId).catch((error: unknown) => console.error(`relay-server: the old preview of ${projectId} could not be cleared:`, error));
     }
     this.save(projectId, { config });
+  }
+
+  /** What the project's checkout runs and the config that would run it, read from its manifests; nothing is saved. */
+  detect(projectId: string): Promise<RpcOutput<'preview.detect'>> {
+    return detectProjectStack(this.folderOf(projectId), this.options.now);
   }
 
   /** Stops every unpinned preview nobody has visited for the idle window; resolves with the projects it stopped. */

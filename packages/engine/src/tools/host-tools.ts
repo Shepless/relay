@@ -155,6 +155,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       },
       logs: (args) => bridge.preview('logs', args),
       snapshot: (args) => bridge.preview('snapshot', args),
+      detect: () => bridge.host('preview.detect', {}),
     },
     preview: {
       start: run('start'),
