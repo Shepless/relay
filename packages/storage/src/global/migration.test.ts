@@ -39,6 +39,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 18, name: 'lean_workflows_retire_agents' },
     { version: 19, name: 'retire_midnight_and_highlight' },
     { version: 20, name: 'preview_config' },
+    { version: 21, name: 'parallel_reviewers' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -414,6 +415,7 @@ test('018 keeps owner-written agent instructions as step briefs, backfills built
   // the agents table is history: untouched
   expect(db.prepare('SELECT name, role, instructions, custom, updated_at FROM agents ORDER BY name').all()).toEqual(before);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
   for (const { workflow } of storeAt(db, { now: 1 }).workflows.list()) expect(workflowProblems(workflow)).toEqual([]);
 });
 
@@ -440,7 +442,7 @@ test('020 backfills each saved recipe into the config the contract reads it as, 
     db.prepare('INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES (?, ?, ?, 1, 1, ?, 1)').run(id, id, `/w/${id}`, id);
     db.prepare('INSERT INTO previews (project_id, recipe) VALUES (?, ?)').run(id, recipe);
   }
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 20))).toBe(1);
 
   const rows = db.prepare('SELECT project_id AS id, recipe, config_json AS configJson FROM previews ORDER BY project_id').all() as { id: string; recipe: string | null; configJson: string | null }[];
   expect(rows.map(({ id, recipe, configJson }) => [id, recipe, configJson === null ? null : JSON.parse(configJson)])).toEqual([

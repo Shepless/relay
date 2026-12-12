@@ -145,6 +145,7 @@ const workflowStep = obj({
   idle_timeout_ms: int('How long in milliseconds the step may go quiet (omit when none).', 1), token_or_cost_cap: num('The step\'s spending cap, above 0.'),
   brief: text(`A model step's playbook: instructions its task carries, at most ${STEP_BRIEF_MAX_CHARS} characters (omit when none).`),
   output: choice(STEP_OUTPUT_KINDS, 'What a model step leaves behind (omit for what its type implies): "verdict" on a review step only.'),
+  parallelReviewers: int('A review step only: 2 runs its top two models at once and merges their verdicts; 1 (default) runs one.', 1, 2),
 });
 const workflow: JsonSchema = { description: 'The whole workflow saved, every step included.', ...obj({
   slug: text('The workflow\'s key: an existing slug changes it.'), title: text('The workflow\'s display name.'),

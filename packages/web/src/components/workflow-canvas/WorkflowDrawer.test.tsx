@@ -195,6 +195,19 @@ test('Output saves what a model step leaves; a review is locked to its verdict, 
   expect([labels(), fold('Step brief'), fold('Limits') !== undefined]).toEqual([['Step name', 'Enabled'], undefined, true]);
 });
 
+test('a review step toggles Parallel reviewers between 1 (left out of the save) and 2; no other step offers it', () => {
+  const review: WorkflowDefinition = { ...FEATURE, steps: [{ ...step('review', [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5' }]), step_type: 'review', role: 'reviewer' }] };
+  const drawer = renderDrawer({ kind: 'step', step: 'review', label: 'Review' }, PROVIDERS, review);
+  const parallel = () => Array.from(sheet()?.querySelectorAll<HTMLLabelElement>('label') ?? []).find((label) => label.textContent === 'Parallel reviewers (1 / 2)');
+  click(sheet()?.querySelector(`#${CSS.escape(parallel()?.htmlFor ?? '')}`));
+  expect(drawer.drafts.at(-1)?.steps[0]?.parallelReviewers).toBe(2);
+  click(sheet()?.querySelector(`#${CSS.escape(parallel()?.htmlFor ?? '')}`));
+  expect(drawer.drafts.at(-1)?.steps[0]).not.toHaveProperty('parallelReviewers');
+  reset();
+  renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  expect(parallel()).toBeUndefined();
+});
+
 test('Output offers only what the workflow can run: a Thinking one without a worktree no code, and a Repair is locked to code', () => {
   Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
   const offered = (workflow: WorkflowDefinition, name: string) => {

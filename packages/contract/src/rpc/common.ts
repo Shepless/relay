@@ -14,7 +14,7 @@ import {
   type WorkflowDefinition,
   type WorkflowStep,
 } from '../pipeline';
-import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, string, type Schema } from '../schema';
+import { anyOf, array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, string, type Schema } from '../schema';
 import { ATTACHMENT_NOTE_MAX_CHARS, isRecordPath } from '../records';
 import { HOLD_CODES, type HoldCode, type SliceHold } from '../slice-status';
 
@@ -112,6 +112,7 @@ const workflowStep: Schema<WorkflowStep> = object({
   token_or_cost_cap: optional(number({ min: 0 })),
   brief: optional(string()),
   output: optional(oneOf(STEP_OUTPUT_KINDS)),
+  parallelReviewers: optional(anyOf(literal(1), literal(2))),
 });
 
 const workflowFields = {

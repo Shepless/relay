@@ -1,7 +1,7 @@
 // What a re-review is shown beyond the first: the run's earlier judged reviews and the repair made since, so a reviewer
 // verifies what was found instead of hunting the whole diff afresh. A review that never ruled (`verdict IS NULL`: a runner
 // abort) is not a round, so a retry after one is still a full first review. Every query seeks one run's rows by index.
-import type { ReviewVerdict } from '@relay-v3/contract';
+import type { ReviewVerdict, StepSlotConfig } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 
 /** A review that ruled, and the commit it was shown (the latest build or repair head before it). */
@@ -31,7 +31,7 @@ export interface ReviewScope {
 
 /** The run's judged reviews, oldest first (`step_dispatches_run_created` seeks the run and serves the order). */
 export const PRIOR_REVIEWS = `SELECT rowid, verdict, summary, findings_json AS findings FROM step_dispatches
-  WHERE run_id = ? AND step_type = 'review' AND verdict IS NOT NULL ORDER BY created_at, rowid`;
+  WHERE run_id = ?1 AND step_type = 'review' AND verdict IS NOT NULL AND (?2 IS NULL OR (runner_kind = ?2 AND model_id = ?3)) ORDER BY created_at, rowid`;
 /** The commit the build or repair left before dispatch `?2` (by rowid): what a review of it was shown. */
 export const REVIEWED_COMMIT_BEFORE = `SELECT head_commit AS commitId FROM step_dispatches
   WHERE run_id = ?1 AND head_commit IS NOT NULL AND rowid < ?2 ORDER BY created_at DESC, rowid DESC LIMIT 1`;
@@ -41,9 +41,12 @@ export const SCOPE_WARNINGS_SINCE = `SELECT e.data_json AS data FROM pipeline_ev
 
 interface PriorRow { rowid: number; verdict: ReviewVerdict; summary: string | null; findings: string | null }
 
-/** The round the next review of `runId` is, the latest judged review before it, and the files repairs strayed into since. */
-export function loadReviewHistory(conn: SqlConnection, runId: string): { round: number; previous: PriorReview | null; scopeWarnedFiles: readonly string[] } {
-  const prior = conn.prepare(PRIOR_REVIEWS).all(runId) as unknown as PriorRow[];
+/**
+ * The round the next review of `runId` is, the latest judged review before it, and the files repairs strayed into since.
+ * A dual review passes the reviewer's `route`: each reviewer verifies its own earlier findings, not its peer's.
+ */
+export function loadReviewHistory(conn: SqlConnection, runId: string, route?: StepSlotConfig): { round: number; previous: PriorReview | null; scopeWarnedFiles: readonly string[] } {
+  const prior = conn.prepare(PRIOR_REVIEWS).all(runId, route?.runner ?? null, route?.model ?? null) as unknown as PriorRow[];
   const last = prior.at(-1);
   if (!last) return { round: 1, previous: null, scopeWarnedFiles: [] };
   const reviewed = conn.prepare(REVIEWED_COMMIT_BEFORE).get(runId, last.rowid) as { commitId: string } | undefined;

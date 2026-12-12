@@ -53,7 +53,7 @@ test('a re-review section names what to verify, what changed since and the rules
     .toContain('they could not be listed; inspect the last review directly.');
 });
 
-test.each([[PRIOR_REVIEWS, ['r1']], [REVIEWED_COMMIT_BEFORE, ['r1', 5]], [SCOPE_WARNINGS_SINCE, ['r1', 5]]])('%s seeks by index: no table scan, no sort', (sql, params) => {
+test.each([[PRIOR_REVIEWS, ['r1', 'claude', 'opus']], [REVIEWED_COMMIT_BEFORE, ['r1', 5]], [SCOPE_WARNINGS_SINCE, ['r1', 5]]])('%s seeks by index: no table scan, no sort', (sql, params) => {
   const conn = history([]);
   const plan = (conn.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((row) => row.detail);
   expect(plan.filter((detail) => /\bSCAN\b|TEMP B-TREE/.test(detail))).toEqual([]);

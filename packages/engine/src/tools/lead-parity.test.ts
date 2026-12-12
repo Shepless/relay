@@ -156,7 +156,7 @@ const RESEARCH: Workflow = {
 const CUSTOM = {
   slug: 'custom', title: 'Custom', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only',
   steps: DEFAULT_WORKFLOW_TEMPLATES.docs.steps.map(({ step_name, step_type, adapter, enabled, models, max_retries, timeout_ms }) =>
-    ({ step_name, step_type, ...(adapter === null ? {} : { adapter }), enabled, models, max_retries, timeout_ms })),
+    ({ step_name, step_type, ...(adapter === null ? {} : { adapter }), enabled, models, max_retries, timeout_ms, ...(step_type === 'review' ? { parallelReviewers: 2 } : {}) })),
 };
 const STATUS = {
   state: 'running', url: 'http://localhost:5173', pinned: false, adapter: 'web-compose', target: null, services: [{ name: 'web', state: 'running' }],

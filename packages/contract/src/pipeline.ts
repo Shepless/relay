@@ -27,6 +27,8 @@ type StepType = (typeof STEP_TYPES)[number];
  * What a model step leaves behind, so its task says how to hand it in: nothing beyond its reply, a written report, a
  * mock-up, a review verdict, proposed slices, or committed code. Only a review step gives a verdict.
  */
+/** How many reviewers a review step may run concurrently. */
+export type ParallelReviewers = 1 | 2;
 export const STEP_OUTPUT_KINDS = ['none', 'report', 'design', 'verdict', 'slices', 'code'] as const;
 export type StepOutputKind = (typeof STEP_OUTPUT_KINDS)[number];
 /** The longest playbook brief a step may carry. */
@@ -94,6 +96,8 @@ export interface WorkflowStep {
   readonly brief?: string;
   /** What a model step leaves behind. Absent: what its step type and worktree imply. */
   readonly output?: StepOutputKind;
+  /** A review step only: how many of its top slots review at once, in owner order. Absent: 1. */
+  readonly parallelReviewers?: ParallelReviewers;
 }
 
 /** The steps of `workflow` a run executes: those not disabled. */
@@ -247,7 +251,7 @@ type StepProblemCode =
   | 'step_name_missing' | 'step_name_reserved' | 'step_type_unknown'
   | 'adapter_forbidden' | 'adapter_missing' | 'models_forbidden' | 'brief_forbidden' | 'output_forbidden'
   | 'models_repeat' | 'brief_blank' | 'output_unknown' | 'output_review_verdict' | 'output_verdict_only_review'
-  | 'output_repair_code' | 'output_code_worktree' | 'output_release_report'
+  | 'output_repair_code' | 'parallel_reviewers_invalid' | 'output_code_worktree' | 'output_release_report'
   | 'max_retries_invalid' | 'timeout_invalid' | 'idle_timeout_invalid' | 'cap_invalid';
 
 type WholeProblemCode =
@@ -296,6 +300,13 @@ function outputProblem(output: StepOutputKind, step: WorkflowStep): WorkflowProb
     : stepProblem(step, 'output_release_report', 'a release step only outputs a report or none');
 }
 
+/** Parallel reviewers: 1 or 2, and only on a review step. */
+function parallelProblems(step: WorkflowStep): WorkflowProblem[] {
+  const { parallelReviewers } = step;
+  const valid = parallelReviewers === undefined || (step.step_type === 'review' && (parallelReviewers === 1 || parallelReviewers === 2));
+  return valid ? [] : [stepProblem(step, 'parallel_reviewers_invalid', 'parallelReviewers is 1 or 2, on a review step only')];
+}
+
 /** A model step's brief and output: a brief is non-blank and bounded; an output is one its workflow and step type allow. */
 function playbookProblems(step: WorkflowStep, { kind, usesWorktree }: WorkflowDefinition): WorkflowProblem[] {
   const { brief, output } = step;
@@ -313,13 +324,14 @@ function playbookProblems(step: WorkflowStep, { kind, usesWorktree }: WorkflowDe
 /** Model steps may list models and carry a playbook; adapter steps name an adapter and nothing else. */
 function routeProblems(step: WorkflowStep, workflow: WorkflowDefinition): WorkflowProblem[] {
   if (isModelStepType(step.step_type)) {
-    return [...(step.adapter === null ? [] : [stepProblem(step, 'adapter_forbidden', 'must not name an adapter')]), ...slotProblems(step), ...playbookProblems(step, workflow)];
+    return [...(step.adapter === null ? [] : [stepProblem(step, 'adapter_forbidden', 'must not name an adapter')]), ...slotProblems(step), ...playbookProblems(step, workflow), ...parallelProblems(step)];
   }
   return [
     ...(isBlank(step.adapter) ? [stepProblem(step, 'adapter_missing', 'needs an adapter')] : []),
     ...(step.models.length === 0 ? [] : [stepProblem(step, 'models_forbidden', 'must not list models')]),
     ...(step.brief === undefined ? [] : [stepProblem(step, 'brief_forbidden', 'must not have a brief')]),
     ...(step.output === undefined ? [] : [stepProblem(step, 'output_forbidden', 'must not name an output')]),
+    ...parallelProblems(step),
   ];
 }
 

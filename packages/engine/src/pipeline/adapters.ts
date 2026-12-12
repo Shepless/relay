@@ -11,6 +11,7 @@ import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/sessio
 import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
+import { DUAL_REVIEWERS } from './dual-review';
 import { loadReviewHistory, rereviewSection, type ReviewScope } from './review-scope';
 import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
@@ -414,17 +415,18 @@ function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext
   const availability = availabilityOf(snapshots(), now());
   if (!availability) return failed('The host has not said yet which models it can run');
   const { step } = context;
-  const routed = routeStep({ workflowSlug: source.workflowSlug, step, tried: context.triedRoutes, excluded: context.failedRoutes }, availability);
+  const routed = routeStep({ workflowSlug: source.workflowSlug, step, tried: context.triedRoutes, excluded: [...context.failedRoutes, ...(context.reserved ?? [])] }, availability);
   // The coordinator holds the slice before dispatching a step no slot can run (`routeHold`): this is only a guard.
   if (routed.kind === 'hold') return failed(`No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`);
   const launch = runnerLaunch(routed.route.runner, availability.subscriptions);
   if (typeof launch === 'string') return failed(launch, routed.route, abortKind(context, 'runner_error'));
+  // Stamped as soon as it is chosen: a dual review's other reviewer reads it to pick a different model.
+  context.routed(routed.route);
   return { source, route: routed.route, launch };
 }
 
 /** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a worktree build step is contained by `budget`. */
 async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed, budget?: ResourceBudget, conflicted?: readonly string[]): Promise<StepResult> {
-  context.routed(route);
   const place = await workplace(deps, context, source);
   const agent = stepIdentity(context.step);
   const sessionId = randomUUID();
@@ -438,7 +440,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   context.signal.addEventListener('abort', stop, { once: true });
   try {
     const builds = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
-    const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined);
+    const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined, route);
     const ask = conflicted ? resolveTask(conflicted) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed);
     const task = await buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build', ask);
     const end = await acp.prompt(await promptOf(deps, { sessionId, instructions: agent.instructions, task }), 'step');
@@ -632,12 +634,12 @@ function resolveTask(conflicted: readonly string[]): string {
  * review is shown. Every other step (and a conflict resolution) asks git nothing.
  */
 async function buildScope(
-  { conn }: LiveDeps, { step, runId }: StepContext, build: Worktree | undefined, writable: Worktree | undefined, conflicted: boolean,
+  { conn }: LiveDeps, { step, runId }: StepContext, build: Worktree | undefined, writable: Worktree | undefined, conflicted: boolean, route: StepSlotConfig,
 ): Promise<{ buildFiles: readonly string[]; reviewed: ReviewScope | undefined }> {
   if (conflicted || !build || (step.step_type !== 'repair' && step.step_type !== 'review')) return { buildFiles: [], reviewed: undefined };
   const committed = await committedFiles(build);
   if (step.step_type === 'repair') return { buildFiles: writable ? committed ?? [] : [], reviewed: undefined };
-  const { round, previous, scopeWarnedFiles } = loadReviewHistory(conn, runId);
+  const { round, previous, scopeWarnedFiles } = loadReviewHistory(conn, runId, step.parallelReviewers === DUAL_REVIEWERS ? route : undefined);
   const repairFiles = previous?.reviewedCommit ? await changedPaths(build.path, previous.reviewedCommit, 'HEAD').catch(() => undefined) : undefined;
   const rereview = previous ? { round, previous, repairFiles, scopeWarnedFiles } : undefined;
   return { buildFiles: [], reviewed: { baseCommit: build.baseCommit, changedFiles: committed, rereview } };

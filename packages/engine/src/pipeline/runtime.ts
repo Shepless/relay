@@ -4,6 +4,7 @@
 import { isId, type DispatchId, type HoldCode, type StoredDispatchCostSource, type LifecycleState, type ReviewVerdict, type SliceHold, type StepFailureKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { approves } from './dual-review';
 import { REBASE_REPAIR, RESOLVE_CONFLICT, type RepairLane } from './policy';
 
 /**
@@ -164,6 +165,12 @@ const FINISH_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?
 const END_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = ?, last_error = ?, updated_at = ?, ended_at = ?
   WHERE id IN (SELECT value FROM json_each(?)) AND ended_at IS NULL`;
 
+/** The latest judged review per route of a run's review step (`step_dispatches_run_created` seeks the run), newest verdict first among equals. */
+const LATEST_REVIEW_PER_ROUTE = `SELECT d.runner_kind AS runner, d.model_id AS model, d.effort, d.speed, d.verdict FROM step_dispatches AS d
+  WHERE d.run_id = ?1 AND d.step_name = ?2 AND d.verdict IS NOT NULL AND d.rowid = (
+    SELECT max(e.rowid) FROM step_dispatches AS e WHERE e.run_id = d.run_id AND e.step_name = d.step_name AND e.verdict IS NOT NULL
+      AND e.runner_kind IS d.runner_kind AND e.model_id IS d.model_id)`;
+
 const MARK_REPAIR = 'UPDATE step_dispatches SET required_repair = 1 WHERE id = ?';
 
 const HEARTBEAT = 'UPDATE step_dispatches SET last_heartbeat_at = ? WHERE id = ? AND ended_at IS NULL';
@@ -259,6 +266,9 @@ export function rollUpTurns(conn: SqlConnection, dispatchId: string): void {
     t.costUsd, t.costSource, t.activeMs, t.waitMs, t.telemetryQuality, dispatchId);
   conn.changed('step_dispatches', dispatchId);
 }
+
+interface RouteRow { runner: StepSlotConfig['runner']; model: string; effort: StepSlotConfig['effort'] | null; speed: StepSlotConfig['speed'] | null }
+const slotOfRow = (row: RouteRow): StepSlotConfig => ({ runner: row.runner, model: row.model, ...(row.effort ? { effort: row.effort } : {}), ...(row.speed ? { speed: row.speed } : {}) });
 
 const routeCols = (r: StepSlotConfig | null) => [r?.runner ?? null, r?.model ?? null, r?.effort ?? null, r?.speed ?? null] as const;
 
@@ -403,8 +413,14 @@ export class RuntimeStore {
 
   /** The route stamped on dispatch `id`, or null when it was never routed (or ended without one). */
   stampedRoute(id: string): StepSlotConfig | null {
-    const row = this.conn.prepare(STAMPED_ROUTE).get(id) as { runner: StepSlotConfig['runner']; model: string; effort: StepSlotConfig['effort'] | null; speed: StepSlotConfig['speed'] | null } | undefined;
-    return row ? { runner: row.runner, model: row.model, ...(row.effort ? { effort: row.effort } : {}), ...(row.speed ? { speed: row.speed } : {}) } : null;
+    const row = this.conn.prepare(STAMPED_ROUTE).get(id) as RouteRow | undefined;
+    return row ? slotOfRow(row) : null;
+  }
+
+  /** The routes whose latest judged review of the run's `stepName` approved: a dual review does not ask them again. */
+  standingApprovers(runId: string, stepName: string): StepSlotConfig[] {
+    const rows = this.conn.prepare(LATEST_REVIEW_PER_ROUTE).all(runId, stepName) as unknown as (RouteRow & { verdict: ReviewVerdict })[];
+    return rows.filter((row) => approves(row.verdict)).map(slotOfRow);
   }
 
   /** The deadlines of each of `ids`, keyed by dispatch id, in one query. */

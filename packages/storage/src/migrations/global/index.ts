@@ -19,6 +19,7 @@ import retireCoordWorkers from './017_retire_coord_workers';
 import leanWorkflowsRetireAgents from './018_lean_workflows_retire_agents';
 import retireMidnightAndHighlight from './019_retire_midnight_and_highlight';
 import previewConfig from './020_preview_config';
+import parallelReviewers from './021_parallel_reviewers';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -42,4 +43,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 18, name: 'lean_workflows_retire_agents', sql: leanWorkflowsRetireAgents },
   { version: 19, name: 'retire_midnight_and_highlight', sql: retireMidnightAndHighlight },
   { version: 20, name: 'preview_config', sql: previewConfig },
+  { version: 21, name: 'parallel_reviewers', sql: parallelReviewers },
 ];

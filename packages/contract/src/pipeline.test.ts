@@ -71,6 +71,14 @@ test('a step is refused when routed the wrong way, with bad models or with bad l
   ]);
 });
 
+test('parallelReviewers is 1 or 2 and sits on a review step alone', () => {
+  const withStep = (name: string, change: object) => ({ ...feature, steps: feature.steps.map((each) => (each.step_name === name ? { ...each, ...change } : each)) });
+  expect(workflowProblems(withStep('review', { parallelReviewers: 2 }))).toEqual([]);
+  expect(workflowProblems(withStep('review', { parallelReviewers: 3 }))).toEqual(['review: parallelReviewers is 1 or 2, on a review step only']);
+  expect(workflowProblems(withStep('build', { parallelReviewers: 2 }))).toEqual(['build: parallelReviewers is 1 or 2, on a review step only']);
+  expect(workflowProblems(withStep('test', { parallelReviewers: 2 }))).toEqual(['test: parallelReviewers is 1 or 2, on a review step only']);
+});
+
 test('a playbook brief and output sit only on model steps: a bounded brief, a known output, and a verdict on a review step alone', () => {
   const investigate = step(research, 'investigate');
   const review = step(feature, 'review');

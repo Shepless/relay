@@ -14,6 +14,7 @@ import { liveAdapters } from './adapters';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { holdOf, writeMove } from './fsm';
 import { onFailure } from './policy';
+import type { StepAdapter } from './runner';
 import { RuntimeStore } from './runtime';
 import { sweepStaleDispatches } from './watchdog';
 
@@ -305,6 +306,107 @@ describe('live delivery steps', () => {
     } finally {
       cleanup();
     }
+  });
+});
+
+describe('dual parallel review', () => {
+  const A = { runner: 'codex', model: 'gpt-5' } as const;
+  const B = { runner: 'agy', model: 'gemini-3-pro' } as const;
+  const C = { runner: 'claude', model: 'opus' } as const;
+  type Route = { runner: string; model: string };
+  type Answer = 'crash' | { verdict: 'approve' | 'changes_needed' | 'needs_decision'; findings?: string[] };
+
+  /** A reviewer adapter that routes like the live one: the first slot not failed or held by a peer, scripted per model. */
+  function reviewers(script: Record<string, Answer[]>) {
+    const ran: { model: string; reserved: readonly Route[] }[] = [];
+    let running = 0;
+    let peak = 0;
+    const { adapters, calls } = scriptedAdapters();
+    const review: StepAdapter = {
+      async run(context) {
+        const taken = [...context.failedRoutes, ...(context.reserved ?? [])];
+        const route = context.step.models.find((slot) => !taken.some((other) => other.model === slot.model));
+        if (!route) return { outcome: 'failed', summary: 'No model can run the review' };
+        context.routed(route);
+        calls.push('review');
+        ran.push({ model: route.model, reserved: context.reserved ?? [] });
+        peak = Math.max(peak, ++running);
+        await Promise.resolve();
+        running--;
+        const answer = script[route.model]?.shift() ?? { verdict: 'approve' };
+        if (answer === 'crash') return { outcome: 'failed', route, summary: 'The reviewer gave no verdict', failureKind: 'runner_error' };
+        return { outcome: 'succeeded', route, verdict: answer.verdict, summary: `${route.model}: ${answer.verdict}`, findings: answer.findings ?? [] };
+      },
+    };
+    return { adapters: { ...adapters, review }, calls, ran, peak: () => peak };
+  }
+  const dual = (): Workflow => workflow('feature', {}, { review: { models: [A, B, C], parallelReviewers: 2 } });
+
+  test('the top two slots review at once and both approving merges directly, small notes kept on the record', async () => {
+    const conn = testProject();
+    const { adapters, calls, ran, peak } = reviewers({ 'gpt-5': [{ verdict: 'approve', findings: ['[small] a.ts:1 rename'] }] });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', dual());
+
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'review', 'merge']);
+    expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro']);
+    expect(peak()).toBe(2);
+    expect(conn.prepare("SELECT verdict, findings_json AS findings FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
+      .toEqual([{ verdict: 'approve', findings: '["[small] a.ts:1 rename"]' }, { verdict: 'approve', findings: '[]' }]);
+  });
+
+  test('both reviewers\' must findings reach one repair, then only the dissenter reviews again', async () => {
+    const conn = testProject();
+    const { adapters, calls, ran } = reviewers({
+      'gpt-5': [{ verdict: 'changes_needed', findings: ['[must] a.ts:1 crash'] }],
+      'gemini-3-pro': [{ verdict: 'approve' }],
+    });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', dual());
+
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'review', 'repair', 'test', 'review', 'merge']);
+    // Round 2: the approver is held back, so the one lane left is the dissenter's.
+    expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'gpt-5']);
+    expect(ran[2]?.reserved).toEqual([B]);
+  });
+
+  test('two blocking reviewers merge into one failure carrying every must finding; needs_decision outranks both', async () => {
+    const conn = testProject();
+    const { adapters } = reviewers({
+      'gpt-5': [{ verdict: 'changes_needed', findings: ['[must] a.ts:1 crash', '[small] a.ts:2 nit'] }],
+      'gemini-3-pro': [{ verdict: 'changes_needed', findings: ['[must] b.ts:3 leak', '[must] a.ts:1 crash'] }],
+    });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', dual());
+    await runner.advance('s1');
+    await runner.advance('s1');
+    await runner.advance('s1');
+
+    expect(conn.prepare("SELECT last_error AS error, findings_json AS findings FROM step_dispatches WHERE step_name = 'review' AND verdict = 'changes_needed' ORDER BY rowid LIMIT 1").get())
+      .toMatchObject({ findings: '["[must] a.ts:1 crash","[must] b.ts:3 leak"]' });
+    expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'repair'").get()).toEqual({ n: 0 });
+    await runner.advance('s1');
+    expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'repair'").get()).toEqual({ n: 1 });
+  });
+
+  test('a crashing reviewer switches to the next slot inside its lane while its peer keeps running', async () => {
+    const conn = testProject();
+    const { adapters, calls, ran } = reviewers({ 'gpt-5': ['crash'] });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', dual());
+
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'review', 'review', 'merge']);
+    expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'opus']);
+    expect(conn.prepare("SELECT outcome, model_id AS model FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
+      .toEqual([{ outcome: 'failed', model: 'gpt-5' }, { outcome: 'succeeded', model: 'gemini-3-pro' }, { outcome: 'succeeded', model: 'opus' }]);
+    expect(JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json))).toContainEqual({ step: 'review', route: A, executionFailed: true });
   });
 });
 

@@ -59,6 +59,14 @@ function withBrief(step: WorkflowStep, brief: string | undefined): WorkflowStep 
   return next;
 }
 
+/** A review step with two parallel reviewers, or back to one (the default, which a save leaves out). */
+function withParallelReviewers(step: WorkflowStep, two: boolean): WorkflowStep {
+  const next: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...step };
+  if (two) next.parallelReviewers = 2;
+  else delete next.parallelReviewers;
+  return next;
+}
+
 /** The drawer's title: each entity names itself once, so its body never repeats it. */
 function titleOf(workflow: WorkflowDefinition, entity: WorkflowEntity, providers: readonly Provider[]): string {
   switch (entity.kind) {
@@ -144,6 +152,9 @@ function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRen
               onChange={(models) => edit({ models })}
             />
           </Section>
+          {step.step_type === 'review' && (
+            <ParallelReviewersRow two={step.parallelReviewers === 2} onChange={(two) => onChange(editStep(workflow, step.step_name, (each) => withParallelReviewers(each, two)))} />
+          )}
         </>
       )}
       <Collapsible className="flex flex-col gap-2">
@@ -361,6 +372,20 @@ function Field({ label, min, value, parse, onCommit }: FieldProps) {
         id={id} type="number" min={min} step={1} inputMode="numeric" value={text} className="h-8"
         onChange={(event) => change(event.currentTarget)} onBlur={(event) => blur(event.currentTarget)}
       />
+    </div>
+  );
+}
+
+/** A review step's second reviewer: on runs the top two models at once, in the order listed, and merges their verdicts. */
+function ParallelReviewersRow({ two, onChange }: { readonly two: boolean; readonly onChange: (two: boolean) => void }) {
+  const id = useId();
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor={id} className="text-sm">Parallel reviewers (1 / 2)</label>
+        <Switch id={id} checked={two} onCheckedChange={onChange} />
+      </div>
+      <p className="text-xs text-muted-foreground">{two ? 'The top two models review at once; any blocking finding is repaired together.' : 'One model reviews; the next only steps in if it fails.'}</p>
     </div>
   );
 }
