@@ -127,12 +127,12 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
     expect(dialog()?.querySelector(selector)?.getAttribute('src')).toBe(fileUrl(path)); // streamed from the file route
     act(() => root.unmount());
   }
-  // a page is read as text into a themed srcDoc, never loaded from the file route, whose bare `sandbox` CSP blocks its scripts
+  // a page is read as text into a srcDoc, never loaded from the file route, whose bare `sandbox` CSP blocks its scripts
   const page = open('html', 'page.html');
   await settle();
   const frame = dialog()?.querySelector('iframe[sandbox="allow-scripts"]');
   expect(frame?.hasAttribute('src')).toBe(false);
-  expect(frame?.getAttribute('srcdoc')).toMatch(/^<html data-tint="original" data-theme="original"><head><style data-relay-theme>.*<\/style><\/head><body><script>run\(\)<\/script>/);
+  expect(frame?.getAttribute('srcdoc')).toBe(FILES['/api/file/p-a/page.html']?.body); // someone else's document, rendered as written
   act(() => page.unmount());
 
   const binary = open('binary', 'data.bin');
@@ -176,13 +176,13 @@ test('a saved page opens under the project-agnostic preview toolbar: the sandbox
   const page = open('html', 'designs/page.html');
   await settle();
   const frame = () => dialog()?.querySelector<HTMLIFrameElement>('iframe[sandbox="allow-scripts"]');
-  expect(frame()?.className).toContain('w-full'); // opens at desktop width
+  expect(frame()?.style.maxWidth).toBe(''); // opens at desktop width
   expect(frame()?.getAttribute('srcdoc')).toContain('--background:#0b0b0c;');
   expect(dialog()?.querySelector('[aria-label="Tint"]')).toBeNull();
   expect(Array.from(dialog()?.querySelectorAll('[role="radiogroup"]') ?? []).map((group) => group.getAttribute('aria-label'))).toEqual(['View', 'Width']);
 
-  await act(async () => button('Mobile 390px')?.click());
-  expect(frame()?.className).toContain('w-[390px]');
+  await act(async () => button('Mobile')?.click());
+  expect(frame()?.style.maxWidth).toBe('390px');
   // inside the frame the page's own root carries the host's tint, so Relay's tokens outrank the mock-up's bare `:root` fallbacks
   const inside = framed(frame());
   expect([inside.documentElement.lang, inside.documentElement.dataset['tint'], inside.documentElement.dataset['theme']]).toEqual(['en', 'carbon', 'carbon']);

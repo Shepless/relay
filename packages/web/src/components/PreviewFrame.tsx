@@ -3,10 +3,7 @@ import type { ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import type { IconName } from './relay/Icon';
 import { EmptyState } from './relay/Panel';
-
-/** The viewport the product is shown at: Desktop fills the canvas, Tablet and Mobile are the common device widths. */
-export const FRAME_MODES = { desktop: { label: 'Desktop', width: null }, tablet: { label: 'Tablet', width: 768 }, mobile: { label: 'Mobile', width: 390 } } as const;
-export type FrameMode = keyof typeof FRAME_MODES;
+import { VIEWPORT_WIDTHS, type ViewportMode } from './relay/ViewportSwitch';
 
 type RunState = 'stopped' | 'starting' | 'running' | 'failed';
 
@@ -54,7 +51,7 @@ interface PreviewFrameProps {
   readonly adapter: PreviewAdapterKind;
   readonly state: RunState;
   readonly url: string | null;
-  readonly mode: FrameMode;
+  readonly mode: ViewportMode;
   /** Changes when the page shown is a new one (another target, a refresh), so the frame loads it again. */
   readonly frameKey: string;
   /** Why the last control call failed, above the canvas. */
@@ -63,7 +60,7 @@ interface PreviewFrameProps {
 
 /** The preview canvas: the running product at the chosen width in one framed panel, or what stands in its place until it runs. */
 export function PreviewFrame({ adapter, state, url, mode, frameKey, error }: PreviewFrameProps) {
-  const width = FRAME_MODES[mode].width;
+  const width = VIEWPORT_WIDTHS[mode];
   return (
     <div className="flex h-full min-w-0 flex-col">
       {error !== null && <p role="alert" className="small shrink-0 border-b border-border bg-destructive/12 px-4 py-2 text-destructive">{error}</p>}

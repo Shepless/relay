@@ -6,14 +6,14 @@ import { CodeBlock } from './CodeBlock';
 import { Button } from './relay/Button';
 import { Icon, type IconName } from './relay/Icon';
 import { Panel } from './relay/Panel';
+import { VIEWPORT_WIDTHS, ViewportSwitch, type ViewportMode } from './relay/ViewportSwitch';
 
 type View = 'preview' | 'code';
-type Device = 'desktop' | 'mobile';
 
-/** What a page preview shows: the page or its code, at desktop or phone (390 px) width. */
+/** What a page preview shows: the page or its code, at desktop, tablet (768 px) or phone (390 px) width. */
 interface PreviewOptions {
   readonly view: View;
-  readonly device: Device;
+  readonly device: ViewportMode;
 }
 
 /** The app's own tint (the default when `<html>` carries none or an unknown one). */
@@ -24,7 +24,7 @@ export const openPreview = (): PreviewOptions => ({ view: 'preview', device: 'de
 
 /**
  * A page Lead wrote, live in the chat: run in an `<iframe sandbox="allow-scripts">`, so its scripts run with an opaque
- * origin and can reach neither Relay nor its cookies. Preview or its code, at desktop or phone width, or
+ * origin and can reach neither Relay nor its cookies. Preview or its code, at desktop, tablet or phone width, or
  * expanded to a full-screen modal with its own toolbar in the header, opening on the preview as the card shows it.
  */
 export function InlineHtmlPreview({ html }: { readonly html: string }) {
@@ -60,19 +60,14 @@ export function InlineHtmlPreview({ html }: { readonly html: string }) {
 
 /**
  * The one responsive preview toolbar, free of anything project-specific: Preview | Code and, on the preview,
- * Desktop | Mobile (390 px). The caller lays it out (a card bar, a modal header) and shows the page with `HtmlFrame`.
+ * Desktop | Tablet | Mobile. The caller lays it out (a card bar, a modal header) and shows the page with `HtmlFrame`.
  */
 export function PreviewToolbar({ value, onChange }: { readonly value: PreviewOptions; readonly onChange: (value: PreviewOptions) => void }) {
   return (
     <>
       <Segmented label="View" value={value.view} onChange={(view) => onChange({ ...value, view })} options={[['preview', 'eye', 'Preview'], ['code', 'code', 'Code']]} />
       {value.view === 'preview' && (
-        <Segmented
-          label="Width"
-          value={value.device}
-          onChange={(device) => onChange({ ...value, device })}
-          options={[['desktop', 'monitor', 'Desktop'], ['mobile', 'smartphone', 'Mobile 390px']]}
-        />
+        <ViewportSwitch value={value.device} onValueChange={(device) => onChange({ ...value, device })} />
       )}
     </>
   );
@@ -148,30 +143,50 @@ function themedPage(html: string, tokens: ThemeTokens): string {
   return page.slice(0, at) + style + page.slice(at);
 }
 
+/** `auto` themes Relay's own pages only, `relay` always, `none` never. */
+type FrameTheme = 'auto' | 'relay' | 'none';
+
+const ROOT_TAG_TINTED = /<html\b[^>]*\sdata-tint\b/i;
+
 /**
- * A page in the app's theme (inherited passively from the host's tokens, never chosen per preview), run from `srcDoc` in an `<iframe sandbox="allow-scripts">`:
- * its scripts run with an opaque origin, never under the file route's own `sandbox` CSP (which would block them). The
- * frame itself is resized, so the page's own media queries answer to the width shown.
+ * Whether `html` takes Relay's dark tokens. `auto` themes fragments (Lead's chat snippets are written for Relay) and documents
+ * that opt in with `data-tint` (a Relay mock-up); any other full `<html>` document is someone else's design and renders as written.
+ */
+function shouldApplyRelayTheme(html: string, theme: FrameTheme): boolean {
+  if (theme !== 'auto') return theme === 'relay';
+  return !HTML_TAG.test(html) || ROOT_TAG_TINTED.test(html);
+}
+
+/**
+ * A page run from `srcDoc` in an `<iframe sandbox="allow-scripts">`: its scripts run with an opaque origin, never under the
+ * file route's own `sandbox` CSP (which would block them). Relay's theme (inherited passively from the host's tokens) goes
+ * on per `shouldApplyRelayTheme`; an untouched page sits on the browser's own document canvas. The frame itself is resized,
+ * so the page's own media queries answer to the width shown.
  */
 export function HtmlFrame({
   html,
   device,
   title,
   className,
+  theme = 'auto',
 }: {
   readonly html: string;
-  readonly device: Device;
+  readonly device: ViewportMode;
   readonly title: string;
   readonly className: string;
+  readonly theme?: FrameTheme;
 }) {
-  const page = useMemo(() => themedPage(html, readThemeTokens()), [html]);
+  const themed = shouldApplyRelayTheme(html, theme);
+  const page = useMemo(() => (themed ? themedPage(html, readThemeTokens()) : html), [html, themed]);
+  const width = VIEWPORT_WIDTHS[device];
   return (
-    <div className={cn('flex justify-center bg-background', className)}>
+    <div className={cn('flex justify-center', themed ? 'bg-background' : 'bg-muted', className)}>
       <iframe
         title={title}
         sandbox="allow-scripts"
         srcDoc={page}
-        className={cn('h-full border-0 bg-background', device === 'mobile' ? 'w-[390px] max-w-full border-x' : 'w-full')}
+        style={width === null ? undefined : { maxWidth: width }}
+        className={cn('h-full w-full border-0', themed && 'bg-background', width !== null && 'border-x')}
       />
     </div>
   );

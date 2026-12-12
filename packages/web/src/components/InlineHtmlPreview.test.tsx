@@ -5,7 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
 import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
-import { InlineHtmlPreview } from './InlineHtmlPreview';
+import { HtmlFrame, InlineHtmlPreview } from './InlineHtmlPreview';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -83,7 +83,7 @@ test('an interactive page runs as written in Relay theme tokens, scripts allowed
 
   // A page with a head gets the theme just before its close, so the page's own styles stay in charge; a doctype stays first,
   // and the page's root carries the tint in place of its own.
-  const headed = '<!DOCTYPE html><html lang="en" data-theme="light"><head><title>t</title></head><body>x</body></html>';
+  const headed = '<!DOCTYPE html><html lang="en" data-tint="carbon" data-theme="light"><head><title>t</title></head><body>x</body></html>';
   const bare = '<!doctype html><p>x</p>';
   const again = mount();
   act(() => again.render(<><InlineHtmlPreview html={headed} /><InlineHtmlPreview html={bare} /></>));
@@ -105,8 +105,10 @@ test('Expand opens a full-viewport modal with its own Preview/Code and Desktop/M
 
   expect(inModal('header').contains(inDialog('Mobile') ?? null)).toBe(true); // one header: title, toggles, Close
   click(inDialog('Mobile'));
-  expect(inModal('iframe').className).toContain('w-[390px]');
-  expect(document.querySelector('iframe')?.className).not.toContain('w-[390px]'); // the card keeps its own width
+  expect(inModal('iframe').style.maxWidth).toBe('390px');
+  expect(document.querySelector('iframe')?.style.maxWidth).toBe(''); // the card keeps its own width
+  click(inDialog('Tablet'));
+  expect(inModal('iframe').style.maxWidth).toBe('768px');
   click(inDialog('Code'));
   expect(dialog()?.querySelector('iframe')).toBeNull();
   expect(inModal('pre code').textContent).toBe(PAGE);
@@ -117,5 +119,26 @@ test('Expand opens a full-viewport modal with its own Preview/Code and Desktop/M
   expect(inModal('iframe')).toBeTruthy(); // each Expand opens on the preview
   click(inDialog('Close'));
   expect(dialog()).toBeNull();
+  act(() => root.unmount());
+});
+
+test('a standalone non-Relay document renders untouched on a neutral canvas, while fragments, data-tint mock-ups and an explicit theme still take Relay tokens', () => {
+  const standalone = '<!DOCTYPE html><html lang="en"><head><style>body{background:#fff;color:#111}</style></head><body><h1>Shop</h1></body></html>';
+  const mockup = '<!doctype html><html lang="en" data-tint="original"><head></head><body>m</body></html>';
+  const root = mount();
+  const render = (html: string, theme?: 'auto' | 'relay' | 'none') => {
+    act(() => root.render(<HtmlFrame html={html} device="desktop" title="t" className="h-80" {...(theme === undefined ? {} : { theme })} />));
+    const frame = document.querySelector('iframe');
+    return [frame?.getAttribute('srcdoc'), frame?.parentElement?.className, frame?.className] as const;
+  };
+  const [untouched, canvas, frameClass] = render(standalone);
+  expect(untouched).toBe(standalone);
+  expect([canvas, frameClass].map((each) => each?.includes('bg-background'))).toEqual([false, false]);
+  expect(render(standalone, 'none')[0]).toBe(standalone);
+  expect(render(standalone, 'relay')[0]).toContain('<style data-relay-theme>');
+  expect(render(mockup)[0]).toContain('<style data-relay-theme>');
+  expect(render(PAGE)[0]).toContain('<style data-relay-theme>');
+  expect(render(PAGE, 'none')[0]).toBe(PAGE);
+  expect(render(PAGE)[1]).toContain('bg-background');
   act(() => root.unmount());
 });

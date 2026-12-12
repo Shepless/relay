@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { STACK_ICON_KEYS } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import { BrandIcon } from './BrandIcon';
-import { BRANDS, brandOfProvider, modelBrandOf, type BrandName } from './brands';
+import { BRANDS, brandOfProvider, modelBrandOf, STACK_BRANDS, type BrandName } from './brands';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -32,6 +33,25 @@ test('BrandIcon draws every real mark with its test hook, decorative unless labe
 
   const tiles = mount(<><BrandIcon name="claude" size={14} tile /><BrandIcon name="relay" size={20} tile label="Relay" /></>);
   expect(all(tiles, '[data-brand-tile]').map((tile) => [tile.className.includes('size-[22px]'), tile.className.includes('size-9'), tile.querySelector('[role="img"]')?.getAttribute('aria-label')])).toEqual([[true, false, 'Claude'], [false, true, 'Relay']]);
+});
+
+test('every stack mark is one valid filled path inside the 24-unit grid, Docker keeps its integration whale, and the 7 existing marks keep their hooks', () => {
+  const names = [...Object.keys(BRANDS), ...STACK_ICON_KEYS.filter((key) => key !== 'docker')] as BrandName[];
+  expect(names).toHaveLength(45);
+  expect(Object.keys(STACK_BRANDS).sort()).toEqual(STACK_ICON_KEYS.filter((key) => key !== 'docker').sort());
+  const host = mount(<>{STACK_ICON_KEYS.map((name) => <BrandIcon key={name} name={name} />)}</>);
+  expect(all(host, 'svg')).toHaveLength(STACK_ICON_KEYS.length);
+  expect(host.querySelectorAll('[data-integration-logo="docker"] rect')).toHaveLength(8);
+  for (const [name, { colour, d }] of Object.entries(STACK_BRANDS)) {
+    const path = host.querySelector(`svg[data-stack-logo="${name}"] path`);
+    expect([path?.getAttribute('d'), path?.getAttribute('fill')]).toEqual([d, colour]);
+    expect(d).toMatch(/^M[\d\s.ZMLC-]+Z$/);
+    const coords = d.match(/\d+(\.\d+)?/g)?.map(Number) ?? [];
+    expect(coords.length).toBeGreaterThan(6);
+    expect(coords.every((n) => n >= 0 && n <= 24)).toBe(true);
+  }
+  const labelled = mount(<BrandIcon name="tailwind" tile />);
+  expect(labelled.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Tailwind CSS');
 });
 
 test('every Antigravity mark is the transparent multi-colour swoosh with its own gradient and clip ids, so one unmounting never blanks another', () => {

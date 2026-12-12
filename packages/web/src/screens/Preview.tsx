@@ -1,17 +1,17 @@
 import type { PreviewTarget, RpcInput } from '@relay-v3/contract';
 import { useCallback, useState } from 'react';
 import { PreviewDrawer } from '../components/PreviewDrawer';
-import { CanvasNotice, FRAME_MODES, PreviewFrame, type FrameMode } from '../components/PreviewFrame';
+import { CanvasNotice, PreviewFrame } from '../components/PreviewFrame';
 import { Badge } from '../components/relay/Badge';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
-import { Icon, type IconName } from '../components/relay/Icon';
+import { Icon } from '../components/relay/Icon';
 import { ActionMenu } from '../components/relay/Menu';
 import { MobileFooter } from '../components/relay/Mobile';
-import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { Select } from '../components/relay/Form';
 import { PageHeader, Toolbar } from '../components/relay/Shell';
 import { StatusBadge, type StatusTone } from '../components/relay/Status';
 import { CanvasPage, Sheet } from '../components/relay/Templates';
+import { ViewportSwitch, type ViewportMode } from '../components/relay/ViewportSwitch';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { Button as LinkButton } from '../ui/button';
@@ -30,8 +30,6 @@ type RunState = ViewValue<'preview'>['state'];
 type Status = ViewValue<'preview'>;
 /** The Select's value for the project's own checkout; a branch/worktree is keyed by its folder. */
 const OWN_CHECKOUT = 'own-checkout';
-const FRAME_ICONS: Record<FrameMode, IconName> = { desktop: 'monitor', tablet: 'tablet', mobile: 'smartphone' };
-const FRAME_KEYS = Object.keys(FRAME_MODES) as FrameMode[];
 
 /** Control actions after which the page shown is a fresh one, so the frame loads it again. */
 const RELOADS: ReadonlySet<Control['action']> = new Set(['refresh', 'restart']);
@@ -81,7 +79,7 @@ function ProjectPreview({ projectId, onRetry }: { readonly projectId: string; re
   const phone = useMediaQuery(BELOW_MD);
   const view = useView({ name: 'preview', projectId });
   const status = useLastReady(view);
-  const [mode, setMode] = useState<FrameMode>('desktop');
+  const [mode, setMode] = useState<ViewportMode>('desktop');
   const { control, busy, stopping, reloads, error } = usePreviewControl(projectId);
   // The sheet follows this project's log: it mounts only while open, and the screen is keyed on the project.
   const [logsOpen, setLogsOpen] = useState(false);
@@ -119,20 +117,11 @@ function PreviewHeader({ status, phone, busy, stopping, control, onLogs }: Tools
 }
 
 /** The desktop's canvas tools in the 44px toolbar: surface, viewport, reload, open, logs. */
-function PreviewToolbar({ mode, onMode, onLogs, ...tools }: Tools & { readonly mode: FrameMode; readonly onMode: (mode: FrameMode) => void; readonly onLogs: () => void }) {
+function PreviewToolbar({ mode, onMode, onLogs, ...tools }: Tools & { readonly mode: ViewportMode; readonly onMode: (mode: ViewportMode) => void; readonly onLogs: () => void }) {
   return (
     <Toolbar result={<Button variant="ghost" size="sm" icon="scroll-text" onClick={onLogs}>Logs</Button>}>
       <TargetPicker {...tools} />
-      <SegmentedControl
-        size="sm"
-        aria-label="Frame"
-        value={mode}
-        items={FRAME_KEYS.map((each) => ({ value: each, label: <><Icon name={FRAME_ICONS[each]} size={14} /><span className="sr-only">{FRAME_MODES[each].label}</span></> }))}
-        onValueChange={(next) => {
-          const chosen = FRAME_KEYS.find((each) => each === next);
-          if (chosen !== undefined) onMode(chosen);
-        }}
-      />
+      <ViewportSwitch value={mode} onValueChange={onMode} />
       <ReloadButton {...tools} />
       <OpenLink url={tools.status.url} touch={false} />
     </Toolbar>

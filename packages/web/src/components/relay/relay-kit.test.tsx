@@ -18,6 +18,7 @@ import { ActionMenu, Menu } from './Menu';
 import { DrillPage, MobileBody, MobileFooter, PickerTitle, PickRow } from './Mobile';
 import { Card, EmptyState, IconTile, Panel, PanelRow, SettingRow, StatusRow, StepTrack } from './Panel';
 import { SegmentedControl } from './SegmentedControl';
+import { VIEWPORT_WIDTHS, ViewportSwitch } from './ViewportSwitch';
 import { NavRail, PageHeader, TabBar, Toolbar, TopBar } from './Shell';
 import {
   MILESTONE_STATUS_TONE, SLICE_STATUS_TONE, SliceStatusBadge, SliceStatusDot, SliceStatusIcon, STEP_STATUS_TONE, StatusBadge, StatusDot, StatusIcon,
@@ -61,14 +62,26 @@ const glyphOf = (scope: ParentNode) => one(scope, 'svg').getAttribute('class')?.
 
 const TONES: StatusTone[] = ['planned', 'queued', 'held', 'archived', 'building', 'retrying', 'review', 'needs_user', 'failed', 'completed', 'released'];
 
-test('the 98 icons exclude the removed Github, and each Icon size is also a size class so a button never resizes it', () => {
-  expect(Object.keys(ICONS)).toHaveLength(98);
+test('the 106 icons exclude the removed Github, and each Icon size is also a size class so a button never resizes it', () => {
+  expect(Object.keys(ICONS)).toHaveLength(106);
   expect(Object.keys(ICONS)).not.toContain('github');
   const host = mount(<>{([12, 14, 16, 18, 20] as const).map((size) => <Icon key={size} name="plus" size={size} />)}</>);
   expect(all(host, 'svg').map((svg) => [svg.getAttribute('width'), /size-(\[18px\]|[\d.]+)/.exec(svg.getAttribute('class') ?? '')?.[0]])).toEqual([
     ['12', 'size-3'], ['14', 'size-3.5'], ['16', 'size-4'], ['18', 'size-[18px]'], ['20', 'size-5'],
   ]);
   expect(cn('md:w-3/4 md:max-w-md', 'md:w-sheet-lg md:max-w-sheet-lg')).toBe('md:w-sheet-lg md:max-w-sheet-lg'); // the named widths override what a primitive sets
+});
+
+test('ViewportSwitch offers Desktop, Tablet and Mobile by name, lights the chosen one and reports a new mode, at the widths the frames use', () => {
+  expect(VIEWPORT_WIDTHS).toEqual({ desktop: null, tablet: 768, mobile: 390 });
+  const changed = vi.fn();
+  const host = mount(<ViewportSwitch value="tablet" onValueChange={changed} />);
+  expect(host.querySelector('[aria-label="Width"]')?.getAttribute('data-slot')).toBe('toggle-group');
+  const modes = all(host, '[role="radio"]');
+  expect(modes.map((mode) => [mode.textContent, mode.getAttribute('data-state')])).toEqual([['Desktop', 'off'], ['Tablet', 'on'], ['Mobile', 'off']]);
+  click(modes[2]);
+  click(modes[1]); // the lit one again is no change
+  expect(changed.mock.calls).toEqual([['mobile']]);
 });
 
 test('all 11 status tones have their own glyph, and slice status wrappers follow sliceStatusOf', () => {

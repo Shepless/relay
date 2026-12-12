@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { RelayLogo } from '../../ui/relay-logo';
-import { AGY_GLOWS, AGY_PATH, BRANDS, DOCKER_BLOCKS, DOCKER_WHALE, GITHUB_PATH, type BrandName } from './brands';
+import { AGY_GLOWS, AGY_PATH, brandLabel, DOCKER_BLOCKS, DOCKER_WHALE, GITHUB_PATH, isStackBrand, STACK_BRANDS, type BrandName } from './brands';
 
 const RAYS = Array.from({ length: 12 }, (_, index) => (index * 360) / 12);
 const HEX_ARMS = [0, 60, 120, 180, 240, 300];
@@ -34,7 +34,7 @@ function AntigravityMark() {
 }
 
 /** Each mark on a 24-unit grid. The brand colours are the artwork's own, so they are literal; the ACP plug and GitHub take the text colour. */
-const MARKS: Readonly<Record<Exclude<BrandName, 'relay'>, ReactNode>> = {
+const MARKS: Readonly<Record<'claude' | 'agy' | 'codex' | 'acp' | 'docker' | 'github', ReactNode>> = {
   claude: (
     <g stroke="#d97757" strokeWidth="2.4" strokeLinecap="round">
       {RAYS.map((angle, index) => (
@@ -88,6 +88,14 @@ const a11y = (label: string | undefined) => (label === undefined ? { 'aria-hidde
 function Glyph({ name, size, label, className }: { readonly name: BrandName; readonly size: keyof typeof SIZE_CLASS; readonly label: string | undefined; readonly className: string | undefined }) {
   const classes = cn('shrink-0', SIZE_CLASS[size], name === 'acp' && 'text-muted-foreground', className);
   if (name === 'relay') return <RelayLogo className={classes} {...(label === undefined ? {} : { label })} />;
+  if (isStackBrand(name)) {
+    const { colour, d } = STACK_BRANDS[name];
+    return (
+      <svg viewBox="0 0 24 24" {...a11y(label)} data-stack-logo={name} className={classes}>
+        <path fill={colour} d={d} />
+      </svg>
+    );
+  }
   return (
     <svg viewBox="0 0 24 24" {...a11y(label)} {...{ [KIND_ATTRIBUTE[name]]: name }} className={classes}>
       {MARKS[name]}
@@ -100,7 +108,7 @@ export function BrandIcon({ name, size = 16, tile = false, label, className }: B
   if (!tile) return <Glyph name={name} size={size} label={label} className={className} />;
   return (
     <span data-brand-tile={name} className={cn('grid shrink-0 place-items-center bg-secondary text-foreground shadow-[inset_0_0_0_1px_var(--border)]', size <= 16 ? 'size-[22px] rounded-sm' : 'size-9 rounded-md', className)}>
-      <Glyph name={name} size={size} label={label ?? BRANDS[name]} className={undefined} />
+      <Glyph name={name} size={size} label={label ?? brandLabel(name)} className={undefined} />
     </span>
   );
 }
