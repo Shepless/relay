@@ -236,7 +236,7 @@ function watchEngine(projectId: string, child: ChildProcess): void {
 /**
  * A preview runs on the adapter its config's kind names: in Compose by the `relay-updater` sidecar, as plain local web
  * processes or a console program (which also run any of the project's branches/worktrees), or as an external page shown
- * as is. Pages are served on `<project>.preview.<RELAY_PREVIEW_DOMAIN>` or at `/preview/<project>/`.
+ * as is. Pages (and their WebSockets) are served on `preview-<project>.<RELAY_PREVIEW_DOMAIN>` or at `/preview/<project>/`.
  */
 const webProcesses = new WebProcessAdapter();
 const consoles = new ConsoleAdapter();
@@ -379,7 +379,7 @@ const routes = router(
 );
 
 const server = createServer(guardedHandler({ db: conn.db, auth, version: env.version, bootId, serve: previews.serve(routes) }));
-const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)));
+const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)), previews.upgrades);
 server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
 server.listen(port, () => process.stdout.write(`relay-server listening on ${port}\n`));
 bootRecover(conn, store, supervisor);

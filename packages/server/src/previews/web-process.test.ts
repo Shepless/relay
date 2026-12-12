@@ -43,14 +43,14 @@ test('a web-process preview runs the chosen worktree by its own child process, s
     surface: 'web',
     capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities,
     config: legacyRecipeToConfig(APP),
-    url: 'https://p-a.preview.example.test/',
+    url: 'https://preview-p-a.example.test/',
     pinned: false,
     services: [{ name: 'web', state: 'running', entry: true }],
     adapter: 'web-process',
     target: feat,
     targets: [main, feat, fix],
   });
-  const first = await visit(url, '/', 'p-a.preview.example.test');
+  const first = await visit(url, '/', 'preview-p-a.example.test');
   expect(first).toMatch(new RegExp(`^cwd ${feat.path} pid \\d+$`));
   expect(await manager.answer('p-a', { type: 'preview.command', callId: 1, command: { tool: 'logs', input: { lines: 1 } } })).toMatchObject({
     answer: { output: { lines: [expect.stringMatching(/^\[web\] listening on \d+$/)] } },
@@ -58,13 +58,13 @@ test('a web-process preview runs the chosen worktree by its own child process, s
 
   // a refresh restarts the same worktree as a new process
   await manager.control('p-a', { action: 'refresh' });
-  const refreshed = await visit(url, '/', 'p-a.preview.example.test');
+  const refreshed = await visit(url, '/', 'preview-p-a.example.test');
   expect(refreshed).toMatch(new RegExp(`^cwd ${feat.path} pid \\d+$`));
   expect(refreshed).not.toBe(first);
 
   // a restart keeps the adapter and switches to the worktree it names
   await manager.control('p-a', { action: 'restart', target: fix });
-  expect(await visit(url, '/', 'p-a.preview.example.test')).toMatch(`cwd ${fix.path} pid`);
+  expect(await visit(url, '/', 'preview-p-a.example.test')).toMatch(`cwd ${fix.path} pid`);
   expect(await manager.status('p-a')).toMatchObject({ adapter: 'web-process', target: fix });
   // a folder outside the project's worktrees, or arguments for a preview that is no console, are refused before the preview is touched
   await expect(manager.control('p-a', { action: 'restart', target: { branch: null, path: '/etc' } })).rejects.toMatchObject({ code: 'notFound' });
@@ -76,7 +76,7 @@ test('a web-process preview runs the chosen worktree by its own child process, s
 
   await manager.control('p-a', { action: 'stop' });
   expect(await manager.status('p-a')).toMatchObject({ state: 'stopped', url: null, services: [], adapter: 'web-process' });
-  expect(await visit(url, '/', 'p-a.preview.example.test')).toContain('not running');
+  expect(await visit(url, '/', 'preview-p-a.example.test')).toContain('not running');
   // every Web/Compose call went to p-b's preview: the web-process preview never reached the sidecar
   expect(sidecar.calls.every((call) => call.path.startsWith('/previews/p-b'))).toBe(true);
   expect(await manager.status('p-b')).toMatchObject({ state: 'running', adapter: 'web-compose', target: null });
@@ -93,7 +93,7 @@ test('a preview moved back to Web/Compose starts on its own checkout and leaves 
   saveRecipe(manager, 'p-a', 'docker-compose.yml');
   await manager.control('p-a', { action: 'start' });
   expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-compose', target: null });
-  expect(await visit(url, '/', 'p-a.preview.example.test')).toMatch(/^A \//);
+  expect(await visit(url, '/', 'preview-p-a.example.test')).toMatch(/^A \//);
   // a later plain start keeps Web/Compose on the own checkout
   await manager.control('p-a', { action: 'restart' });
   expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-compose', target: null });
@@ -112,7 +112,7 @@ test('a process that exits of itself is failed with its last output; one stopped
   await manager.control('p-a', { action: 'start', target: feat });
 
   // the direct child crashing is seen as a failure
-  await visit(url, '/crash', 'p-a.preview.example.test');
+  await visit(url, '/crash', 'preview-p-a.example.test');
   await expect.poll(async () => (await manager.status('p-a')).state).toBe('failed');
   expect(store.previews.get('p-a')).toMatchObject({ state: 'failed' });
 
@@ -139,7 +139,7 @@ test('a service runs in its own folder under the checkout and with its own envir
   const service = (extra: object) => ({ name: 'web', command: APP.replace("'cwd '", "'env ' + process.env.GREETING + ' cwd '"), ...extra });
   manager.configure('p-a', { kind: 'web-process', services: [service({ cwd: 'app', env: { GREETING: 'hi' } })] });
   await manager.control('p-a', { action: 'start', target: feat });
-  expect(await visit(url, '/', 'p-a.preview.example.test')).toMatch(new RegExp(`^env hi cwd ${join(feat.path, 'app')} pid`));
+  expect(await visit(url, '/', 'preview-p-a.example.test')).toMatch(new RegExp(`^env hi cwd ${join(feat.path, 'app')} pid`));
 
   manager.configure('p-a', { kind: 'web-process', services: [service({ cwd: '../elsewhere' })] });
   await expect(manager.control('p-a', { action: 'start', target: feat })).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('outside the project') });

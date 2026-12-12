@@ -1,0 +1,243 @@
+// The opt-in Proxy Dev Bridge: a script the preview proxy serves at `/__relay_dev_bridge.js` and adds to the preview's
+// HTML pages, which reports the page's route, console errors, failed requests and element picks to Relay's own page
+// (the iframe's parent) with `postMessage`. Only a preview whose config has `devBridge: true` gets it.
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
+
+export const BRIDGE_PATH = '/__relay_dev_bridge.js';
+/** The largest HTML page the proxy buffers to add the script to; a larger one is passed through untouched. */
+export const MAX_BRIDGE_HTML_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The script. Plain ES5 in one IIFE, as it runs in whatever browser shows the preview. It talks only to its parent
+ * window's origin (never `'*'`) and acts only on messages from that origin's window. The parent origin is the
+ * browser's own `ancestorOrigins` where it has them, else the one the proxy wrote on the script tag.
+ */
+export const BRIDGE_SCRIPT = `(function () {
+  'use strict';
+  if (window.__relayDevBridgeLoaded || window.parent === window) return;
+  var tag = document.currentScript;
+  var ancestors = window.location.ancestorOrigins;
+  var parentOrigin = (ancestors && ancestors.length ? ancestors[0] : tag && tag.getAttribute('data-relay-origin')) || '';
+  if (!/^https?:\\/\\/[^\\/]+$/.test(parentOrigin)) return;
+  window.__relayDevBridgeLoaded = true;
+
+  var MAX_TEXT = 500;
+  var MAX_PER_SECOND = 50;
+  var sent = 0;
+  var windowStart = 0;
+  var rafPending = false;
+
+  function send(message) {
+    message.__relayDevBridge = 1;
+    window.parent.postMessage(message, parentOrigin);
+  }
+  function viewport() { return { width: window.innerWidth, height: window.innerHeight }; }
+  function route() { return location.pathname + location.search + location.hash; }
+  function clip(text) { return String(text).slice(0, MAX_TEXT); }
+  function throttled() {
+    var now = Date.now();
+    if (now - windowStart >= 1000) { windowStart = now; sent = 0; }
+    return ++sent > MAX_PER_SECOND;
+  }
+  function describe(value) {
+    if (value instanceof Error) return value.message;
+    if (typeof value === 'string') return value;
+    try { return JSON.stringify(value); } catch (e) { return String(value); }
+  }
+
+  function sendRoute(type) {
+    send({ type: type, route: route(), title: document.title, scrollY: window.scrollY, viewport: viewport() });
+  }
+
+  ['error', 'warn'].forEach(function (level) {
+    var original = console[level];
+    console[level] = function () {
+      var args = Array.prototype.slice.call(arguments);
+      if (!throttled()) send({ type: 'console', level: level, message: clip(args.map(describe).join(' ')), at: Date.now() });
+      return original.apply(console, args);
+    };
+  });
+
+  window.addEventListener('error', function (event) {
+    if (throttled()) return;
+    send({ type: 'error', message: clip(event.message), stack: event.error && event.error.stack ? clip(event.error.stack) : undefined, at: Date.now() });
+  });
+  window.addEventListener('unhandledrejection', function (event) {
+    if (throttled()) return;
+    var reason = event.reason;
+    send({ type: 'error', message: clip(describe(reason)), stack: reason && reason.stack ? clip(reason.stack) : undefined, at: Date.now() });
+  });
+
+  function reportRequest(method, url, status, startedAt) {
+    if (status > 0 && status < 400) return;
+    if (throttled()) return;
+    send({ type: 'network', method: method, url: clip(url), status: status, durationMs: Date.now() - startedAt, at: Date.now() });
+  }
+  if (typeof window.fetch === 'function') {
+    var realFetch = window.fetch;
+    window.fetch = function (input, init) {
+      var startedAt = Date.now();
+      var method = (init && init.method) || (input && input.method) || 'GET';
+      var url = typeof input === 'string' ? input : (input && input.url) || String(input);
+      return realFetch.apply(this, arguments).then(
+        function (response) { reportRequest(method, url, response.status, startedAt); return response; },
+        function (error) { reportRequest(method, url, 0, startedAt); throw error; }
+      );
+    };
+  }
+  if (window.XMLHttpRequest) {
+    var realOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      var startedAt = Date.now();
+      this.addEventListener('loadend', function () { reportRequest(method, String(url), this.status, startedAt); });
+      return realOpen.apply(this, arguments);
+    };
+  }
+
+  ['pushState', 'replaceState'].forEach(function (name) {
+    var original = history[name];
+    history[name] = function () {
+      var result = original.apply(this, arguments);
+      sendRoute('route');
+      return result;
+    };
+  });
+  window.addEventListener('popstate', function () { sendRoute('route'); });
+  window.addEventListener('hashchange', function () { sendRoute('route'); });
+
+  window.addEventListener('scroll', function () {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(function () { rafPending = false; send({ type: 'scroll', scrollY: window.scrollY }); });
+  }, { passive: true });
+
+  window.addEventListener('load', function () {
+    setTimeout(function () {
+      var timing = performance.getEntriesByType('navigation')[0];
+      if (timing) send({ type: 'perf', domContentLoadedMs: Math.round(timing.domContentLoadedEventEnd), loadMs: Math.round(timing.loadEventEnd) });
+    }, 0);
+  });
+
+  var box = null;
+  function selectorOf(element) {
+    var parts = [];
+    for (var node = element; node && node.nodeType === 1 && parts.length < 6; node = node.parentElement) {
+      if (node.id) { parts.unshift('#' + (window.CSS && CSS.escape ? CSS.escape(node.id) : node.id)); break; }
+      var name = node.tagName.toLowerCase();
+      var index = 1;
+      for (var sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) if (sibling.tagName === node.tagName) index++;
+      parts.unshift(name + ':nth-of-type(' + index + ')');
+    }
+    return parts.join(' > ');
+  }
+  function highlight(element) {
+    if (!box) {
+      box = document.createElement('div');
+      box.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #8b7cf6;background:rgba(139,124,246,.15);border-radius:2px';
+      document.documentElement.appendChild(box);
+    }
+    var rect = element.getBoundingClientRect();
+    box.style.left = rect.left + 'px';
+    box.style.top = rect.top + 'px';
+    box.style.width = rect.width + 'px';
+    box.style.height = rect.height + 'px';
+  }
+  function onHover(event) { highlight(event.target); }
+  function onPick(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    var rect = event.target.getBoundingClientRect();
+    send({
+      type: 'pick', selector: selectorOf(event.target), text: clip((event.target.textContent || '').trim()),
+      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, route: route(), viewport: viewport(), scrollY: window.scrollY
+    });
+  }
+  function setPicker(enabled) {
+    var toggle = enabled ? 'addEventListener' : 'removeEventListener';
+    document[toggle]('mouseover', onHover, true);
+    document[toggle]('click', onPick, true);
+    if (!enabled && box) { box.remove(); box = null; }
+  }
+
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (event.origin !== parentOrigin || event.source !== window.parent || !data || data.__relayDevBridge !== 1) return;
+    if (data.type === 'picker') setPicker(data.enabled === true);
+  });
+
+  sendRoute('ready');
+})();
+`;
+
+/** The parent page's origin as the browser tells the proxy (`Referer`, sent once the iframe is first loaded), or null. */
+export function parentOriginOf(referer: string | undefined): string | null {
+  if (referer === undefined) return null;
+  try {
+    const { protocol, origin } = new URL(referer);
+    return protocol === 'http:' || protocol === 'https:' ? origin : null;
+  } catch {
+    return null;
+  }
+}
+
+const escapeAttr = (text: string): string => text.replace(/[&"<>]/g, (char) => `&#${char.charCodeAt(0)};`);
+
+/** `html` with the bridge script added before `</head>`, else before `</body>`, else at its end. */
+export function injectBridge(html: string, parentOrigin: string | null): string {
+  const origin = parentOrigin === null ? '' : ` data-relay-origin="${escapeAttr(parentOrigin)}"`;
+  const script = `<script src="${BRIDGE_PATH}"${origin} defer></script>`;
+  const at = [/<\/head\s*>/i, /<\/body\s*>/i].map((close) => close.exec(html)?.index).find((index) => index !== undefined);
+  return at === undefined ? html + script : html.slice(0, at) + script + html.slice(at);
+}
+
+/** The body of an upstream answer with its `content-encoding` undone; null for an encoding the proxy does not know or a body too large once decoded. */
+export function decodeBody(body: Buffer, encoding: string | undefined): Buffer | null {
+  const options = { maxOutputLength: MAX_BRIDGE_HTML_BYTES };
+  try {
+    switch ((encoding ?? 'identity').trim().toLowerCase()) {
+      case 'identity':
+        return body;
+      case 'gzip':
+        return gunzipSync(body, options);
+      case 'br':
+        return brotliDecompressSync(body, options);
+      case 'deflate':
+        return inflateSync(body, options);
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** Directives whose sources must allow the bridge script, which the proxy serves from the page's own origin. */
+const SCRIPT_DIRECTIVES = new Set(['script-src', 'script-src-elem']);
+
+/**
+ * A preview's `Content-Security-Policy` header as Relay's iframe can show it: `frame-ancestors` is dropped (the page is
+ * only reachable behind Relay's own sign-in, and a preview's own host is never Relay's), and, with the bridge on,
+ * `'self'` is let into its script sources. A header of several comma-joined policies is read policy by policy; the
+ * result is empty when nothing is left of it.
+ */
+export function relaxCsp(header: string, devBridge: boolean): string {
+  return header
+    .split(',')
+    .map((policy) => relaxPolicy(policy, devBridge))
+    .filter((policy) => policy !== '')
+    .join(', ');
+}
+
+function relaxPolicy(policy: string, devBridge: boolean): string {
+  return policy
+    .split(';')
+    .map((directive) => directive.trim())
+    .filter((directive) => directive !== '' && !/^frame-ancestors(\s|$)/i.test(directive))
+    .map((directive) => {
+      const [name = '', ...sources] = directive.split(/\s+/);
+      if (!devBridge || !SCRIPT_DIRECTIVES.has(name.toLowerCase()) || sources.some((source) => source === "'self'" || source === '*')) return directive;
+      // `'none'` only counts alone: beside another source it is ignored
+      return sources.includes("'none'") ? `${name} 'self'` : `${directive} 'self'`;
+    })
+    .join('; ');
+}

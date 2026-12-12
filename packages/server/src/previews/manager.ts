@@ -5,11 +5,12 @@
 import type { EngineToServer, PreviewAdapter, PreviewAdapterKind, PreviewConfig, PreviewStart, PreviewTarget, RpcInput, RpcOutput, ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
 import { json, type RouteContext } from '../http/router';
 import { detectProjectStack } from './detect';
 import { PreviewError } from './errors';
 import { externalAvailable } from './external';
-import { forward } from './proxy';
+import { forward, forwardUpgrade, refuseUpgrade } from './proxy';
 
 type Status = RpcOutput<'preview.status'>;
 type AdapterStatus = Awaited<ReturnType<PreviewAdapter['status']>>;
@@ -20,6 +21,14 @@ type Control = RpcInput<'preview.control'>;
 type StartOptions = Omit<Extract<Control, { action: 'start' }>, 'action'>;
 /** How a start comes about: as asked, as a restart of what runs (stopped first), or a rebuild from scratch (also stopped first). */
 type StartMode = 'start' | 'restart' | 'rebuild';
+
+/** The previews' share of a WebSocket upgrade: which upgrades are for a preview, and the proxying of those. */
+export interface PreviewUpgrade {
+  /** Whether the request is for a preview: its host is a preview's, or its path is under `/preview/<project>/`. */
+  match(req: IncomingMessage): boolean;
+  /** Proxies a matched upgrade to its preview; one that is not running is refused. The caller has signed the request in. */
+  handle(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void>;
+}
 
 /** An adapter the proxy can reach: where the project's running preview answers, or null when it is not running. */
 interface ServedAdapter extends PreviewAdapter {
@@ -47,7 +56,7 @@ interface PreviewManagerOptions {
   readonly adapters: readonly ServedAdapter[];
   /** The branches/worktrees of a project's folder, its own checkout first. */
   readonly targets: (folder: string) => Promise<PreviewTarget[]>;
-  /** The host's domain: previews are served on `<project>.preview.<domain>`. Null serves them only at `/preview/<project>/`. */
+  /** The host's domain: previews are served on `preview-<project>.<domain>`, one label under it so a wildcard certificate covers them. Null serves them only at `/preview/<project>/`. */
   readonly domain: string | null;
   /** How long a preview may go unvisited before it is stopped, unless pinned. */
   readonly idleMs: number;
@@ -58,7 +67,8 @@ interface PreviewManagerOptions {
 
 /** A preview's activity is written at most this often (or twice per idle window), so a busy page does not write `global.db` per request. */
 const TOUCH_EVERY_MS = 60_000;
-/** A project ID usable as one DNS label; any other is served only at its path. */
+/** A preview's host is `preview-<project>` under the domain; the whole label must be a DNS label (at most 63 characters), or the preview is served only at its path. */
+const HOST_PREFIX = 'preview-';
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PATH_PREFIX = '/preview/';
 /** The adapter kind a config runs on; with none saved yet, a plain local `web-process`, so such a project never asks the sidecar. */
@@ -85,7 +95,7 @@ export class PreviewManager {
   private checking: Promise<void> | null = null;
 
   constructor(private readonly options: PreviewManagerOptions) {
-    this.hostSuffix = options.domain === null ? null : `.preview.${options.domain.toLowerCase()}`;
+    this.hostSuffix = options.domain === null ? null : `.${options.domain.toLowerCase()}`;
     this.touchEveryMs = Math.min(TOUCH_EVERY_MS, options.idleMs / 2);
     for (const adapter of options.adapters) {
       if (this.adapters.has(adapter.kind)) throw new Error(`Two preview adapters are registered as ${adapter.kind}`);
@@ -286,7 +296,7 @@ export class PreviewManager {
     }
   }
 
-  /** The server's request handler with previews in front: a `<project>.preview.<domain>` host is proxied, any other goes to `next`. */
+  /** The server's request handler with previews in front: a `preview-<project>.<domain>` host is proxied, any other goes to `next`. */
   serve(next: (req: IncomingMessage, res: ServerResponse) => Promise<void>) {
     return (req: IncomingMessage, res: ServerResponse): Promise<void> => {
       const projectId = this.projectOfHost(req.headers.host);
@@ -299,6 +309,19 @@ export class PreviewManager {
     const url = ctx.req.url ?? '/';
     const rest = url.indexOf('/', PATH_PREFIX.length);
     return this.proxy(ctx.id, ctx.req, ctx.res, rest === -1 ? '/' : url.slice(rest));
+  };
+
+  /** Upgrades for previews: matched before the server's own `/ws`, since an app behind a preview host has its own sockets. */
+  readonly upgrades: PreviewUpgrade = {
+    match: (req) => this.upgradeOf(req) !== null,
+    handle: async (req, socket, head) => {
+      const route = this.upgradeOf(req);
+      if (route === null) return refuseUpgrade(socket, 404);
+      const reached = await this.reach(route.projectId);
+      if ('status' in reached) return refuseUpgrade(socket, reached.status);
+      if (socket.destroyed) return;
+      forwardUpgrade(req, socket, head, reached.upstream, route.path);
+    },
   };
 
   private async run(projectId: string, command: Command['command']): Promise<Answer> {
@@ -457,17 +480,25 @@ export class PreviewManager {
 
   /** Proxies to a started preview; one with no row (no such project) or not started is refused without asking the sidecar. */
   private async proxy(projectId: string, req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    const reached = await this.reach(projectId);
+    if ('status' in reached) return json(res, reached.status, { error: reached.error });
+    await forward(req, res, reached.upstream, path, { devBridge: reached.devBridge });
+  }
+
+  /** Where a started preview answers, and whether it opted into the Dev Bridge, counting this as a visit; else why it cannot be reached. */
+  private async reach(projectId: string): Promise<{ upstream: string; devBridge: boolean } | { status: number; error: string }> {
     const row = this.options.store.previews.get(projectId);
-    if (!row || !isActive(row.state)) return json(res, 503, { error: 'This preview is not running' });
+    if (!row || !isActive(row.state)) return { status: 503, error: 'This preview is not running' };
     let upstream: string | null;
     try {
       upstream = await this.adapterOf(projectId).upstream(projectId);
       if (upstream !== null) this.touch(projectId, row.lastActiveAt);
     } catch (error) {
-      return json(res, 502, { error: `The preview could not be reached: ${error instanceof Error ? error.message : String(error)}` });
+      return { status: 502, error: `The preview could not be reached: ${error instanceof Error ? error.message : String(error)}` };
     }
-    if (upstream === null) return json(res, 503, { error: 'This preview is not running' });
-    await forward(req, res, upstream, path);
+    if (upstream === null) return { status: 503, error: 'This preview is not running' };
+    const { config } = row;
+    return { upstream, devBridge: (config?.kind === 'web-process' || config?.kind === 'web-compose') && config.devBridge === true };
   }
 
   /** Marks the preview visited: always in memory, in `global.db` once its last write is `touchEveryMs` old. */
@@ -482,12 +513,28 @@ export class PreviewManager {
     const name = host.toLowerCase().replace(/:\d+$/, '');
     if (!name.endsWith(this.hostSuffix)) return null;
     const label = name.slice(0, -this.hostSuffix.length);
-    return DNS_LABEL.test(label) ? label : null;
+    const projectId = label.slice(HOST_PREFIX.length);
+    return label.startsWith(HOST_PREFIX) && projectId !== '' && DNS_LABEL.test(label) ? projectId : null;
   }
 
-  /** The preview's own origin when its project ID is a DNS label and a domain is set, else its path on this server. */
+  /** The project and path an upgrade is for: its preview host's, else the one named in a `/preview/<project>/…` path. */
+  private upgradeOf(req: IncomingMessage): { projectId: string; path: string } | null {
+    const url = req.url ?? '/';
+    const projectId = this.projectOfHost(req.headers.host);
+    if (projectId !== null) return { projectId, path: url };
+    if (!url.startsWith(PATH_PREFIX)) return null;
+    const rest = url.indexOf('/', PATH_PREFIX.length);
+    try {
+      const named = rest === -1 ? '' : decodeURIComponent(url.slice(PATH_PREFIX.length, rest));
+      return named === '' ? null : { projectId: named, path: url.slice(rest) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** The preview's own origin when its project ID makes a DNS label under the domain, else its path on this server. */
   private urlOf(projectId: string): string {
-    if (this.hostSuffix !== null && DNS_LABEL.test(projectId)) return `https://${projectId}${this.hostSuffix}/`;
+    if (this.hostSuffix !== null && DNS_LABEL.test(HOST_PREFIX + projectId)) return `https://${HOST_PREFIX}${projectId}${this.hostSuffix}/`;
     return `${PATH_PREFIX}${encodeURIComponent(projectId)}/`;
   }
 

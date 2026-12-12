@@ -13,7 +13,7 @@ test('an unvisited preview stops after the idle window, a visited or pinned one 
 
   clock.now += IDLE_MS - 1;
   expect(await manager.stopIdle()).toEqual([]);
-  await visit(url, '/', 'p-a.preview.example.test');
+  await visit(url, '/', 'preview-p-a.example.test');
 
   clock.now += IDLE_MS - 1;
   expect(await manager.stopIdle()).toEqual([]);

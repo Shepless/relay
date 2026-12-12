@@ -268,7 +268,7 @@ test('a target belongs to the adapter that ran it, and a failed preview with ser
   manager.configure('p-a', { kind: 'web-process', services: [{ name: 'web', command: APP, entry: true }, { name: 'worker', command: SILENT }] });
   await manager.control('p-a', { action: 'start', target: feat });
   const worker = (await manager.status('p-a')).services.find((service) => service.name === 'worker')?.pid ?? 0;
-  await visit(url, '/crash', 'p-a.preview.example.test');
+  await visit(url, '/crash', 'preview-p-a.example.test');
   await expect.poll(async () => (await manager.status('p-a')).state).toBe('failed');
   saveRecipe(manager, 'p-a', 'docker-compose.yml');
   expect(await manager.status('p-a')).toMatchObject({ state: 'failed', adapter: 'web-process' });

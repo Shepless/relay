@@ -4,6 +4,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { isLoopback, type AuthProvider } from './auth/provider';
 import { json } from './http/router';
+import type { PreviewUpgrade } from './previews/manager';
+import { refuseUpgrade } from './previews/proxy';
 
 export { bearerProvider, localProvider, type AuthProvider } from './auth/provider';
 export { cloudflareAccessProvider } from './auth/cloudflare';
@@ -69,8 +71,6 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
   };
 }
 
-const REASONS: Readonly<Record<number, string>> = { 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 503: 'Service Unavailable' };
-
 /**
  * Whether a browser's upgrade comes from a page this server served. Browsers let any page open a WebSocket to any
  * host, sending its own `Origin`, so one whose host is not the request's own `Host` is another site's page reaching in.
@@ -86,23 +86,28 @@ function sameOrigin(req: IncomingMessage): boolean {
   }
 }
 
-/** The `/ws` upgrade, behind the same sign-in as every request and from this server's own pages; any other upgrade path is refused. */
-export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage, socket: Duplex, head: Buffer) => void) {
+/**
+ * An upgrade is let through behind the same sign-in as every request, and only from this server's own pages. One for a
+ * preview (`previews`) is proxied to it; any other is the `/ws` socket, and any other path is refused.
+ */
+export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage, socket: Duplex, head: Buffer) => void, previews?: PreviewUpgrade) {
   return async (req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
     // Node has removed its own listeners by now: a reset while this is refused or signed in must not end the server
     socket.on('error', () => socket.destroy());
-    const refuse = (status: number): void => void socket.end(`HTTP/1.1 ${status} ${REASONS[status]}\r\nConnection: close\r\n\r\n`);
+    const refuse = (status: number): void => refuseUpgrade(socket, status);
     let path: string;
     try {
       path = new URL(req.url ?? '/', 'http://relay').pathname;
     } catch {
       return refuse(400);
     }
-    if (path !== '/ws') return refuse(404);
+    const preview = previews?.match(req) === true;
+    if (!preview && path !== '/ws') return refuse(404);
     if (!sameOrigin(req)) return refuse(403);
     const admitted = await admit(auth, req);
     if (socket.destroyed) return;
     if (!admitted.ok) return refuse(admitted.status);
-    accept(req, socket, head);
+    if (!preview) return accept(req, socket, head);
+    await previews?.handle(req, socket, head).catch(() => refuse(502));
   };
 }
