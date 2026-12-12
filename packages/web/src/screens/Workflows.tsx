@@ -1,4 +1,4 @@
-import { replaceSlotModel, workflowProblems, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { replaceSlotModel, workflowProblemDetails, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useProviders } from '../components/lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
@@ -268,7 +268,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
     <UndoToast key={undo.seq} text={undo.text} onUndo={() => (put(undo.workflow), setUndo(null))} onExpire={expireUndo} className={className} />
   );
   const fix = (each: Fix) => ('edit' in each ? put(applyWorkflowEdit(workflow, each.edit)) : select(stepSelection(stepTitle, each.openStep)));
-  const problems = formatWorkflowProblems(workflow, workflowProblems(workflow));
+  const problems = formatWorkflowProblems(workflow, workflowProblemDetails(workflow));
   const change = (input: RpcInput<'global.workflows.change'>, then?: () => void) => run(() => socket.call('global.workflows.change', input), then);
   // Every call names the project in This Project scope, and never in Global.
   const target = projectId === undefined ? {} : { projectId };

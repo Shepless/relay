@@ -240,146 +240,191 @@ export function replaceSlotModel(slots: readonly StepSlotConfig[], from: Pick<St
   }));
 }
 
-function slotProblems(models: readonly StepSlotConfig[]): string[] {
-  const problems = models.flatMap((slot, index) => [
-    ...(isValidRunnerId(slot.runner) ? [] : [`model ${index}: invalid runner ${slot.runner}`]),
-    ...(slot.model.trim() === '' ? [`model ${index}: needs a model`] : []),
-    ...(slot.effort === undefined || includes(EFFORTS, slot.effort) ? [] : [`model ${index}: unknown effort ${slot.effort}`]),
-    ...(slot.speed === undefined || includes(SPEEDS, slot.speed) ? [] : [`model ${index}: unknown speed ${slot.speed}`]),
+/** The names the engine gives its own recovery steps (`resolve_conflict`, `rebase_repair`, `replan`); a workflow step must never use one. */
+export const RESERVED_STEP_NAMES = ['resolve_conflict', 'rebase_repair', 'replan'] as const;
+
+type StepProblemCode =
+  | 'step_name_missing' | 'step_name_reserved' | 'step_type_unknown'
+  | 'adapter_forbidden' | 'adapter_missing' | 'models_forbidden' | 'brief_forbidden' | 'output_forbidden'
+  | 'models_repeat' | 'brief_blank' | 'output_unknown' | 'output_review_verdict' | 'output_verdict_only_review'
+  | 'output_repair_code' | 'output_code_worktree' | 'output_release_report'
+  | 'max_retries_invalid' | 'timeout_invalid' | 'idle_timeout_invalid' | 'cap_invalid';
+
+type WholeProblemCode =
+  | 'no_enabled_step' | 'duplicate_step_names' | 'multiple_repair_steps'
+  | 'delivery_needs_worktree' | 'delivery_needs_merge' | 'merge_not_last' | 'delivery_release_step'
+  | 'non_delivery_repair_step' | 'non_delivery_repair_policy'
+  | 'thinking_merges_or_publishes' | 'thinking_release_gate'
+  | 'release_review_step' | 'release_human_gate' | 'release_worktree' | 'release_merges' | 'release_publish_count' | 'release_gate_order'
+  | 'slug_invalid' | 'title_missing' | 'kind_unknown' | 'on_failure_unknown';
+
+/**
+ * One thing wrong with a workflow. `message` is the plain sentence (step problems are prefixed `name: `); callers that
+ * act on a problem switch on `code` and read the typed fields rather than parsing `message`.
+ */
+export type WorkflowProblem =
+  | { readonly code: WholeProblemCode; readonly message: string }
+  | { readonly code: 'repair_required'; readonly policy: FailurePolicy; readonly message: string }
+  | { readonly code: StepProblemCode; readonly step: string; readonly message: string }
+  | { readonly code: 'brief_too_long'; readonly step: string; readonly max: number; readonly message: string }
+  | { readonly code: 'model_needed'; readonly step: string; readonly index: number; readonly message: string }
+  | { readonly code: 'model_invalid'; readonly step: string; readonly index: number; readonly detail: string; readonly message: string };
+
+const problem = (code: WholeProblemCode, message: string): WorkflowProblem => ({ code, message });
+const stepProblem = (step: WorkflowStep, code: StepProblemCode, text: string): WorkflowProblem => ({ code, step: step.step_name, message: `${step.step_name || 'step'}: ${text}` });
+
+function slotProblems(step: WorkflowStep): WorkflowProblem[] {
+  const invalid = (index: number, detail: string): WorkflowProblem =>
+    ({ code: 'model_invalid', step: step.step_name, index, detail, message: `${step.step_name || 'step'}: model ${index}: ${detail}` });
+  const problems = step.models.flatMap((slot, index) => [
+    ...(isValidRunnerId(slot.runner) ? [] : [invalid(index, `invalid runner ${slot.runner}`)]),
+    ...(slot.model.trim() === '' ? [{ code: 'model_needed', step: step.step_name, index, message: `${step.step_name || 'step'}: model ${index}: needs a model` } satisfies WorkflowProblem] : []),
+    ...(slot.effort === undefined || includes(EFFORTS, slot.effort) ? [] : [invalid(index, `unknown effort ${slot.effort}`)]),
+    ...(slot.speed === undefined || includes(SPEEDS, slot.speed) ? [] : [invalid(index, `unknown speed ${slot.speed}`)]),
   ]);
-  if (withoutRepeatedSlots(models).length !== models.length) problems.push('models must not repeat');
+  if (withoutRepeatedSlots(step.models).length !== step.models.length) problems.push(stepProblem(step, 'models_repeat', 'models must not repeat'));
   return problems;
 }
 
 /** Why `output` is not one of the step's allowed outputs, most specific reason first. */
-function outputProblem(output: StepOutputKind, { step_type }: WorkflowStep): string {
-  if (step_type === 'review') return 'a review step\'s output is its verdict';
-  if (output === 'verdict') return 'only a review step gives a verdict';
-  if (step_type === 'repair') return 'a repair step only outputs code';
-  return output === 'code' ? 'code output requires a worktree' : 'a release step only outputs a report or none';
+function outputProblem(output: StepOutputKind, step: WorkflowStep): WorkflowProblem {
+  if (step.step_type === 'review') return stepProblem(step, 'output_review_verdict', 'a review step\'s output is its verdict');
+  if (output === 'verdict') return stepProblem(step, 'output_verdict_only_review', 'only a review step gives a verdict');
+  if (step.step_type === 'repair') return stepProblem(step, 'output_repair_code', 'a repair step only outputs code');
+  return output === 'code'
+    ? stepProblem(step, 'output_code_worktree', 'code output requires a worktree')
+    : stepProblem(step, 'output_release_report', 'a release step only outputs a report or none');
 }
 
 /** A model step's brief and output: a brief is non-blank and bounded; an output is one its workflow and step type allow. */
-function playbookProblems(step: WorkflowStep, { kind, usesWorktree }: WorkflowDefinition): string[] {
+function playbookProblems(step: WorkflowStep, { kind, usesWorktree }: WorkflowDefinition): WorkflowProblem[] {
   const { brief, output } = step;
-  const problems: string[] = [];
-  if (brief !== undefined && brief.trim() === '') problems.push('brief must not be blank (omit it for none)');
-  if (brief !== undefined && brief.length > STEP_BRIEF_MAX_CHARS) problems.push(`brief must be at most ${STEP_BRIEF_MAX_CHARS} characters`);
+  const problems: WorkflowProblem[] = [];
+  if (brief !== undefined && brief.trim() === '') problems.push(stepProblem(step, 'brief_blank', 'brief must not be blank (omit it for none)'));
+  if (brief !== undefined && brief.length > STEP_BRIEF_MAX_CHARS) {
+    problems.push({ code: 'brief_too_long', step: step.step_name, max: STEP_BRIEF_MAX_CHARS, message: `${step.step_name || 'step'}: brief must be at most ${STEP_BRIEF_MAX_CHARS} characters` });
+  }
   if (output === undefined) return problems;
-  if (!includes(STEP_OUTPUT_KINDS, output)) problems.push(`unknown output ${output}`);
+  if (!includes(STEP_OUTPUT_KINDS, output)) problems.push(stepProblem(step, 'output_unknown', `unknown output ${output}`));
   else if (!allowedStepOutputs(kind, step.step_type, usesWorktree).includes(output)) problems.push(outputProblem(output, step));
   return problems;
 }
 
 /** Model steps may list models and carry a playbook; adapter steps name an adapter and nothing else. */
-function routeProblems(step: WorkflowStep, workflow: WorkflowDefinition): string[] {
+function routeProblems(step: WorkflowStep, workflow: WorkflowDefinition): WorkflowProblem[] {
   if (isModelStepType(step.step_type)) {
-    return [...(step.adapter === null ? [] : ['must not name an adapter']), ...slotProblems(step.models), ...playbookProblems(step, workflow)];
+    return [...(step.adapter === null ? [] : [stepProblem(step, 'adapter_forbidden', 'must not name an adapter')]), ...slotProblems(step), ...playbookProblems(step, workflow)];
   }
   return [
-    ...(isBlank(step.adapter) ? ['needs an adapter'] : []),
-    ...(step.models.length === 0 ? [] : ['must not list models']),
-    ...(step.brief === undefined ? [] : ['must not have a brief']),
-    ...(step.output === undefined ? [] : ['must not name an output']),
+    ...(isBlank(step.adapter) ? [stepProblem(step, 'adapter_missing', 'needs an adapter')] : []),
+    ...(step.models.length === 0 ? [] : [stepProblem(step, 'models_forbidden', 'must not list models')]),
+    ...(step.brief === undefined ? [] : [stepProblem(step, 'brief_forbidden', 'must not have a brief')]),
+    ...(step.output === undefined ? [] : [stepProblem(step, 'output_forbidden', 'must not name an output')]),
   ];
 }
 
-function limitProblems(step: WorkflowStep): string[] {
-  const problems: string[] = [];
-  if (!Number.isInteger(step.max_retries) || step.max_retries < 0) problems.push('max_retries must be a whole number of 0 or more');
-  if (!isPositiveInteger(step.timeout_ms)) problems.push('timeout_ms must be a whole number above 0');
-  if (step.idle_timeout_ms !== null && !isPositiveInteger(step.idle_timeout_ms)) problems.push('idle_timeout_ms must be null or a whole number above 0');
+function limitProblems(step: WorkflowStep): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = [];
+  if (!Number.isInteger(step.max_retries) || step.max_retries < 0) problems.push(stepProblem(step, 'max_retries_invalid', 'max_retries must be a whole number of 0 or more'));
+  if (!isPositiveInteger(step.timeout_ms)) problems.push(stepProblem(step, 'timeout_invalid', 'timeout_ms must be a whole number above 0'));
+  if (step.idle_timeout_ms !== null && !isPositiveInteger(step.idle_timeout_ms)) problems.push(stepProblem(step, 'idle_timeout_invalid', 'idle_timeout_ms must be null or a whole number above 0'));
   if (step.token_or_cost_cap !== undefined && !(Number.isFinite(step.token_or_cost_cap) && step.token_or_cost_cap > 0)) {
-    problems.push('token_or_cost_cap must be a finite number above 0');
+    problems.push(stepProblem(step, 'cap_invalid', 'token_or_cost_cap must be a finite number above 0'));
   }
   return problems;
 }
 
-/** What is wrong with one step, as plain messages prefixed by its name; empty when it is valid. */
-function stepProblems(step: WorkflowStep, workflow: WorkflowDefinition): string[] {
-  const typeKnown = includes(STEP_TYPES, step.step_type);
-  const problems = [
-    ...(step.step_name.trim() === '' ? ['needs a step_name'] : []),
-    ...(typeKnown ? routeProblems(step, workflow) : [`unknown step_type ${step.step_type}`]),
+/** What is wrong with one step; empty when it is valid. */
+function stepProblems(step: WorkflowStep, workflow: WorkflowDefinition): WorkflowProblem[] {
+  return [
+    ...(step.step_name.trim() === '' ? [stepProblem(step, 'step_name_missing', 'needs a step_name')] : []),
+    ...(includes(RESERVED_STEP_NAMES, step.step_name) ? [stepProblem(step, 'step_name_reserved', 'step name is reserved for Relay\'s own recovery steps')] : []),
+    ...(includes(STEP_TYPES, step.step_type) ? routeProblems(step, workflow) : [stepProblem(step, 'step_type_unknown', `unknown step_type ${step.step_type}`)]),
     ...limitProblems(step),
   ];
-  return problems.map((problem) => `${step.step_name || 'step'}: ${problem}`);
 }
 
 const isAdapter = (step: WorkflowStep, adapter: string): boolean => step.adapter === adapter;
 
 /** The slug, title, kind and policy are each one of what the contract allows. */
-function fieldProblems(workflow: WorkflowDefinition): string[] {
-  const problems: string[] = [];
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(workflow.slug)) problems.push(`slug ${JSON.stringify(workflow.slug)} must be lowercase letters, digits, _ or -`);
-  if (workflow.title.trim() === '') problems.push('needs a title');
-  if (!includes(WORKFLOW_KINDS, workflow.kind)) problems.push(`unknown kind ${workflow.kind}`);
-  if (!includes(FAILURE_POLICIES, workflow.onFailure)) problems.push(`unknown onFailure ${workflow.onFailure}`);
+function fieldProblems(workflow: WorkflowDefinition): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = [];
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(workflow.slug)) problems.push(problem('slug_invalid', `slug ${JSON.stringify(workflow.slug)} must be lowercase letters, digits, _ or -`));
+  if (workflow.title.trim() === '') problems.push(problem('title_missing', 'needs a title'));
+  if (!includes(WORKFLOW_KINDS, workflow.kind)) problems.push(problem('kind_unknown', `unknown kind ${workflow.kind}`));
+  if (!includes(FAILURE_POLICIES, workflow.onFailure)) problems.push(problem('on_failure_unknown', `unknown onFailure ${workflow.onFailure}`));
   return problems;
 }
 
 /** Step counts and names, and what the `onFailure` policy needs, whatever the kind. */
-function shapeProblems(workflow: WorkflowDefinition): string[] {
+function shapeProblems(workflow: WorkflowDefinition): WorkflowProblem[] {
   const { steps } = workflow;
-  const problems: string[] = [];
-  if (!steps.some((step) => step.enabled)) problems.push('a workflow needs at least one enabled step');
-  if (new Set(steps.map((step) => step.step_name)).size !== steps.length) problems.push('step names must be unique');
-  if (steps.filter((step) => step.step_type === 'repair').length > 1) problems.push('a workflow has at most one repair step');
+  const problems: WorkflowProblem[] = [];
+  if (!steps.some((step) => step.enabled)) problems.push(problem('no_enabled_step', 'a workflow needs at least one enabled step'));
+  if (new Set(steps.map((step) => step.step_name)).size !== steps.length) problems.push(problem('duplicate_step_names', 'step names must be unique'));
+  if (steps.filter((step) => step.step_type === 'repair').length > 1) problems.push(problem('multiple_repair_steps', 'a workflow has at most one repair step'));
   const repairs = workflow.onFailure === 'repair_only' || workflow.onFailure === 'repair_then_replan';
-  if (repairs && !steps.some((step) => step.enabled && step.step_type === 'repair')) problems.push(`onFailure ${workflow.onFailure} needs an enabled repair step`);
+  if (repairs && !steps.some((step) => step.enabled && step.step_type === 'repair')) {
+    problems.push({ code: 'repair_required', policy: workflow.onFailure, message: `onFailure ${workflow.onFailure} needs an enabled repair step` });
+  }
   return problems;
 }
 
-function deliveryProblems({ steps, usesWorktree }: WorkflowDefinition): string[] {
-  const problems: string[] = [];
-  if (!usesWorktree) problems.push('a delivery workflow builds in a worktree');
+function deliveryProblems({ steps, usesWorktree }: WorkflowDefinition): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = [];
+  if (!usesWorktree) problems.push(problem('delivery_needs_worktree', 'a delivery workflow builds in a worktree'));
   const last = steps.at(-1);
-  if (!workflowMerges({ steps })) problems.push('a delivery workflow needs an enabled merge step');
-  else if (last?.step_type !== 'merge' || steps.filter((step) => step.step_type === 'merge').length > 1) problems.push('the merge step must be the last step');
-  if (steps.some((step) => isAdapter(step, 'release-publish') || isAdapter(step, 'release-gate'))) problems.push('a delivery workflow must not publish or gate a release');
+  if (!workflowMerges({ steps })) problems.push(problem('delivery_needs_merge', 'a delivery workflow needs an enabled merge step'));
+  else if (last?.step_type !== 'merge' || steps.filter((step) => step.step_type === 'merge').length > 1) problems.push(problem('merge_not_last', 'the merge step must be the last step'));
+  if (steps.some((step) => isAdapter(step, 'release-publish') || isAdapter(step, 'release-gate'))) problems.push(problem('delivery_release_step', 'a delivery workflow must not publish or gate a release'));
   return problems;
 }
 
 /** A thinking or release workflow never changes code, so it has no repair step and only ever pauses for the owner. */
-function nonDeliveryProblems({ steps, onFailure }: WorkflowDefinition): string[] {
+function nonDeliveryProblems({ steps, onFailure }: WorkflowDefinition): WorkflowProblem[] {
   return [
-    ...(steps.some((step) => step.step_type === 'repair') ? ['only a delivery workflow may have a repair step'] : []),
-    ...(onFailure === 'pause_owner' ? [] : ['only a delivery workflow may repair or replan']),
+    ...(steps.some((step) => step.step_type === 'repair') ? [problem('non_delivery_repair_step', 'only a delivery workflow may have a repair step')] : []),
+    ...(onFailure === 'pause_owner' ? [] : [problem('non_delivery_repair_policy', 'only a delivery workflow may repair or replan')]),
   ];
 }
 
-function thinkingProblems(workflow: WorkflowDefinition): string[] {
+function thinkingProblems(workflow: WorkflowDefinition): WorkflowProblem[] {
   const { steps } = workflow;
   return [
-    ...(steps.some((step) => step.step_type === 'merge' || isAdapter(step, 'release-publish')) ? ['a thinking workflow never merges or publishes'] : []),
-    ...(steps.some((step) => isAdapter(step, 'release-gate')) ? ['a thinking workflow cannot use a release gate'] : []),
+    ...(steps.some((step) => step.step_type === 'merge' || isAdapter(step, 'release-publish')) ? [problem('thinking_merges_or_publishes', 'a thinking workflow never merges or publishes')] : []),
+    ...(steps.some((step) => isAdapter(step, 'release-gate')) ? [problem('thinking_release_gate', 'a thinking workflow cannot use a release gate')] : []),
     ...nonDeliveryProblems(workflow),
   ];
 }
 
-function releaseProblems(workflow: WorkflowDefinition): string[] {
+function releaseProblems(workflow: WorkflowDefinition): WorkflowProblem[] {
   const { steps, usesWorktree } = workflow;
-  const problems: string[] = nonDeliveryProblems(workflow);
-  if (steps.some((step) => step.step_type === 'review')) problems.push('a release workflow cannot run a review step');
-  if (steps.some((step) => isAdapter(step, 'owner-gate'))) problems.push('a release workflow uses a release gate, not a human gate');
-  if (usesWorktree) problems.push('a release workflow runs on the main checkout, not a worktree');
-  if (steps.some((step) => step.step_type === 'merge')) problems.push('a release workflow never merges');
+  const problems = nonDeliveryProblems(workflow);
+  if (steps.some((step) => step.step_type === 'review')) problems.push(problem('release_review_step', 'a release workflow cannot run a review step'));
+  if (steps.some((step) => isAdapter(step, 'owner-gate'))) problems.push(problem('release_human_gate', 'a release workflow uses a release gate, not a human gate'));
+  if (usesWorktree) problems.push(problem('release_worktree', 'a release workflow runs on the main checkout, not a worktree'));
+  if (steps.some((step) => step.step_type === 'merge')) problems.push(problem('release_merges', 'a release workflow never merges'));
   const publishes = steps.flatMap((step, index) => (step.enabled && step.step_type === 'command' && isAdapter(step, 'release-publish') ? [index] : []));
   const publishAt = publishes[0];
-  if (publishes.length !== 1 || publishAt === undefined) return [...problems, 'a release workflow needs exactly one enabled release-publish command step'];
+  if (publishes.length !== 1 || publishAt === undefined) return [...problems, problem('release_publish_count', 'a release workflow needs exactly one enabled release-publish command step')];
   const gateAt = steps.findIndex((step) => step.enabled && step.step_type === 'gate' && isAdapter(step, 'release-gate'));
-  if (gateAt === -1 || gateAt > publishAt) problems.push('an enabled release-gate step must come before the publish step');
+  if (gateAt === -1 || gateAt > publishAt) problems.push(problem('release_gate_order', 'an enabled release-gate step must come before the publish step'));
   return problems;
 }
 
-const KIND_PROBLEMS: Readonly<Record<WorkflowKind, (workflow: WorkflowDefinition) => string[]>> = {
+const KIND_PROBLEMS: Readonly<Record<WorkflowKind, (workflow: WorkflowDefinition) => WorkflowProblem[]>> = {
   delivery: deliveryProblems,
   thinking: thinkingProblems,
   release: releaseProblems,
 };
 
-/** What is wrong with a workflow, as plain messages; empty when it is valid. */
-export function workflowProblems(workflow: WorkflowDefinition): string[] {
+/** What is wrong with a workflow, typed so a caller dispatches on `code`; empty when it is valid. */
+export function workflowProblemDetails(workflow: WorkflowDefinition): WorkflowProblem[] {
   const byKind = Object.hasOwn(KIND_PROBLEMS, workflow.kind) ? KIND_PROBLEMS[workflow.kind](workflow) : [];
   return [...workflow.steps.flatMap((step) => stepProblems(step, workflow)), ...fieldProblems(workflow), ...shapeProblems(workflow), ...byKind];
+}
+
+/** What is wrong with a workflow, as plain messages; empty when it is valid. */
+export function workflowProblems(workflow: WorkflowDefinition): string[] {
+  return workflowProblemDetails(workflow).map((found) => found.message);
 }

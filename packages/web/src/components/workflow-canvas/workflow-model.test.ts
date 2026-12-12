@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, FAILURE_POLICIES, isModelStepType, workflowProblems, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, FAILURE_POLICIES, isModelStepType, workflowProblemDetails, workflowProblems, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import {
   applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, moveWorkflowStep, removeWorkflowStep, renameWorkflowStep, reorderStepModels, slugify, stepNameProblem, stepPalette, PALETTE_TITLE,
@@ -68,28 +68,32 @@ test('raw problems read as plain English, and each quick-fix edit clears the pro
     { ...DEFAULT_WORKFLOW_TEMPLATES.release, steps: DEFAULT_WORKFLOW_TEMPLATES.release.steps.filter((each) => each.step_type !== 'gate' && each.step_name !== 'publish') },
   ];
   for (const workflow of broken) {
-    const problems = workflowProblems(workflow);
+    const problems = workflowProblemDetails(workflow);
     const notices = formatWorkflowProblems(workflow, problems);
     notices.forEach((notice, index) => {
-      expect(notice.text).not.toBe(problems[index]);
+      const message = problems[index]!.message;
+      expect(notice.text).not.toBe(message);
       expect(notice.text).toMatch(/^[A-Z"].*[.]$/);
       for (const fix of notice.fixes) {
-        if ('edit' in fix) expect(workflowProblems(applyWorkflowEdit(workflow, fix.edit)), `${fix.label} for ${problems[index]}`).not.toContain(problems[index]);
+        if ('edit' in fix) expect(workflowProblems(applyWorkflowEdit(workflow, fix.edit)), `${fix.label} for ${message}`).not.toContain(message);
       }
     });
   }
-  const [noEnabled] = formatWorkflowProblems(broken[0] as WorkflowDefinition, ['a workflow needs at least one enabled step']);
+  const [noEnabled] = formatWorkflowProblems(broken[0] as WorkflowDefinition, workflowProblemDetails(broken[0] as WorkflowDefinition).filter((found) => found.code === 'no_enabled_step'));
   expect(noEnabled?.fixes.map((fix) => fix.label)).toEqual(['Enable Build']);
-  const replan = formatWorkflowProblems(broken[1] as WorkflowDefinition, workflowProblems(broken[1] as WorkflowDefinition));
+  const replan = formatWorkflowProblems(broken[1] as WorkflowDefinition, workflowProblemDetails(broken[1] as WorkflowDefinition));
   expect(replan.map((notice) => [notice.text, notice.fixes.map((fix) => fix.label)])).toEqual([
     ['Repair → Replan requires an enabled Repair step.', ['+ Add Repair step', 'Pause for owner instead']],
     ['Delivery workflows must end with an enabled Merge step.', ['+ Add Merge step']],
   ]);
   const field = { ...FEATURE, steps: FEATURE.steps.map((each) => (each.step_name === 'human_gate' ? { ...each, max_retries: -1 } : each)) };
-  expect(formatWorkflowProblems(field, workflowProblems(field))).toEqual([
+  expect(formatWorkflowProblems(field, workflowProblemDetails(field))).toEqual([
     { text: 'Step "Human gate": Max retries must be a whole number, 0 or more.', fixes: [{ label: 'Open step', openStep: 'human_gate' }] },
   ]);
-  expect(formatWorkflowProblems(FEATURE, ['something new went wrong'])).toEqual([{ text: 'Something new went wrong.', fixes: [] }]);
+  const reserved = { ...FEATURE, steps: FEATURE.steps.map((each) => (each.step_name === 'human_gate' ? { ...each, step_name: 'replan' } : each)) };
+  expect(formatWorkflowProblems(reserved, workflowProblemDetails(reserved))).toEqual([
+    { text: 'Step "Replan": This name is reserved for Relay’s own recovery steps.', fixes: [{ label: 'Open step', openStep: 'replan' }] },
+  ]);
 });
 
 test('the Release gate fix enables or moves the workflow\'s own gate before the enabled Publish, adding one only when it has none', () => {
@@ -106,7 +110,7 @@ test('the Release gate fix enables or moves the workflow\'s own gate before the 
   ];
   for (const [steps, label, order] of cases) {
     const workflow = { ...release, steps };
-    const [notice] = formatWorkflowProblems(workflow, ['an enabled release-gate step must come before the publish step']);
+    const [notice] = formatWorkflowProblems(workflow, workflowProblemDetails(workflow).filter((found) => found.code === 'release_gate_order'));
     const fix = notice?.fixes[0];
     expect(fix?.label).toBe(label);
     const fixed = applyWorkflowEdit(workflow, (fix as { edit: Parameters<typeof applyWorkflowEdit>[1] }).edit);
@@ -162,15 +166,17 @@ test('each problem the contract adds for a kind’s limits reads in plain Englis
   const release = DEFAULT_WORKFLOW_TEMPLATES.release;
   const repair = insertWorkflowStep(FEATURE, 'repair').steps.find((each) => each.step_type === 'repair') as WorkflowStep;
   const cases: readonly [WorkflowDefinition, string, string[]][] = [
-    [{ ...research, onFailure: 'repair_only' }, 'only a delivery workflow may repair or replan', ['Pause for owner instead']],
-    [{ ...research, steps: [...research.steps, { ...repair, step_name: 'repair' }] }, 'only a delivery workflow may have a repair step', ['Remove Repair']],
-    [{ ...research, steps: [...research.steps, { ...release.steps[2]! }] }, 'a thinking workflow cannot use a release gate', ['Remove Release gate']],
-    [{ ...release, steps: [...release.steps, step(FEATURE, 'review')] }, 'a release workflow cannot run a review step', ['Remove Review']],
-    [{ ...release, steps: [...release.steps, step(FEATURE, 'human_gate')] }, 'a release workflow uses a release gate, not a human gate', ['Remove Human gate']],
+    [{ ...research, onFailure: 'repair_only' }, 'non_delivery_repair_policy', ['Pause for owner instead']],
+    [{ ...research, steps: [...research.steps, { ...repair, step_name: 'repair' }] }, 'non_delivery_repair_step', ['Remove Repair']],
+    [{ ...research, steps: [...research.steps, { ...release.steps[2]! }] }, 'thinking_release_gate', ['Remove Release gate']],
+    [{ ...release, steps: [...release.steps, step(FEATURE, 'review')] }, 'release_review_step', ['Remove Review']],
+    [{ ...release, steps: [...release.steps, step(FEATURE, 'human_gate')] }, 'release_human_gate', ['Remove Human gate']],
   ];
-  for (const [workflow, problem, labels] of cases) {
-    expect(workflowProblems(workflow)).toContain(problem);
-    const [notice] = formatWorkflowProblems(workflow, [problem]);
+  for (const [workflow, code, labels] of cases) {
+    const found = workflowProblemDetails(workflow).filter((each) => each.code === code);
+    expect(found).toHaveLength(1);
+    const problem = found[0]!.message;
+    const [notice] = formatWorkflowProblems(workflow, found);
     expect(notice?.text).toMatch(/^[A-Z].*[.]$/);
     expect(notice?.text).not.toBe(problem);
     expect(notice?.fixes.map((fix) => fix.label)).toEqual(labels);
@@ -178,11 +184,11 @@ test('each problem the contract adds for a kind’s limits reads in plain Englis
     expect(workflowProblems(fixed)).not.toContain(problem);
   }
   // a kind that cannot repair is never offered a Repair step to satisfy its policy
-  const [policy] = formatWorkflowProblems({ ...research, onFailure: 'repair_only' }, ['onFailure repair_only needs an enabled repair step']);
+  const policyWorkflow = { ...research, onFailure: 'repair_only' as const, steps: research.steps };
+  const [policy] = formatWorkflowProblems(policyWorkflow, workflowProblemDetails(policyWorkflow).filter((found) => found.code === 'repair_required'));
   expect(policy?.fixes.map((fix) => fix.label)).toEqual(['Pause for owner instead']);
   const output = { ...FEATURE, steps: FEATURE.steps.map((each) => (each.step_name === 'build' ? { ...each, output: 'verdict' as const } : each)) };
-  const problems = workflowProblems(output);
-  expect(formatWorkflowProblems(output, problems)).toEqual([
+  expect(formatWorkflowProblems(output, workflowProblemDetails(output))).toEqual([
     { text: 'Step "Build": Only a Review step gives a verdict.', fixes: [{ label: 'Open step', openStep: 'build' }] },
   ]);
 });
@@ -212,5 +218,5 @@ test('moveWorkflowStep swaps a step with its spine neighbour, passes over Repair
 
 test('the quick fix that adds an AI step says so once, and the palette card is the AI step', () => {
   const empty: WorkflowDefinition = { ...DEFAULT_WORKFLOW_TEMPLATES.research, steps: [] };
-  expect(formatWorkflowProblems(empty, workflowProblems(empty)).flatMap((notice) => notice.fixes.map((fix) => fix.label))).toEqual(['+ Add AI step']);
+  expect(formatWorkflowProblems(empty, workflowProblemDetails(empty)).flatMap((notice) => notice.fixes.map((fix) => fix.label))).toEqual(['+ Add AI step']);
 });

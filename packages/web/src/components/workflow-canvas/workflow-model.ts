@@ -1,4 +1,4 @@
-import type { WorkflowDefinition, WorkflowStep } from '@relay-v3/contract';
+import { RESERVED_STEP_NAMES, type WorkflowDefinition, type WorkflowProblem, type WorkflowStep } from '@relay-v3/contract';
 
 /**
  * The Workflows canvas's pure model: where every node of a workflow sits, what its problems say in plain English
@@ -7,6 +7,7 @@ import type { WorkflowDefinition, WorkflowStep } from '@relay-v3/contract';
  */
 
 type FailurePolicy = WorkflowDefinition['onFailure'];
+type StepProblem = Extract<WorkflowProblem, { readonly step: string }>;
 
 // ── Layout ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -240,16 +241,13 @@ export function removeWorkflowStep(workflow: WorkflowDefinition, stepName: strin
 const mapStep = (workflow: WorkflowDefinition, stepName: string, edit: (step: WorkflowStep) => WorkflowStep): WorkflowDefinition =>
   ({ ...workflow, steps: workflow.steps.map((step) => (step.step_name === stepName ? edit(step) : step)) });
 
-/** Names the engine gives its own recovery steps (`pipeline/policy.ts`); a step of the owner's must never collide with them. */
-const RESERVED_STEP_NAMES: ReadonlySet<string> = new Set(['resolve_conflict', 'rebase_repair', 'replan']);
-
 /** Why `text` cannot name step `from` (it is saved as its slug), or null when it can: blank, reserved or another step's name. */
 export function stepNameProblem(workflow: WorkflowDefinition, from: string, text: string): string | null {
   if (text.trim() === '') return 'Give this step a name';
   const name = stepSlug(text);
   if (name === '') return 'Use at least one letter or digit';
   if (name === from) return null;
-  if (RESERVED_STEP_NAMES.has(name)) return `“${name}” is reserved for Relay’s own recovery steps`;
+  if ((RESERVED_STEP_NAMES as readonly string[]).includes(name)) return `“${name}” is reserved for Relay’s own recovery steps`;
   return workflow.steps.some((step) => step.step_name === name) ? `Another step is already named “${name}”` : null;
 }
 
@@ -371,85 +369,93 @@ const removeFixes = (workflow: WorkflowDefinition, test: (step: WorkflowStep) =>
   workflow.steps.filter(test).map((step) => ({ label: `Remove ${stepTitle(step.step_name)}`, edit: { type: 'remove', step: step.step_name } }));
 const plain = (text: string): WorkflowNotice => ({ text, fixes: [] });
 
-/** Each whole-workflow problem string `workflowProblems()` writes, as a notice for this draft. */
-const WORKFLOW_NOTICES: Readonly<Record<string, (workflow: WorkflowDefinition) => WorkflowNotice>> = {
-  'a workflow needs at least one enabled step': (workflow) => ({ text: 'This workflow needs at least one active step before saving.', fixes: [enableOrAdd(workflow, () => true, 'agent')] }),
-  'a delivery workflow needs an enabled merge step': (workflow) => ({ text: 'Delivery workflows must end with an enabled Merge step.', fixes: [enableOrAdd(workflow, ofType('merge'), 'merge', workflow.steps.length)] }),
-  'the merge step must be the last step': (workflow) => ({
-    text: 'Merge must be the last step of a Delivery workflow.',
-    fixes: workflow.steps.filter(ofType('merge')).slice(0, 1).map((step) => ({ label: 'Move Merge to the end', edit: { type: 'move-to-end', step: step.step_name } })),
-  }),
-  'only a delivery workflow may repair or replan': () => ({ text: 'Only Delivery workflows can repair or replan a failure.', fixes: [PAUSE_FIX] }),
-  'only a delivery workflow may have a repair step': (workflow) => ({ text: 'Only Delivery workflows can have a Repair step.', fixes: removeFixes(workflow, ofType('repair')) }),
-  'a thinking workflow cannot use a release gate': (workflow) => ({ text: 'Thinking workflows can’t use a Release gate.', fixes: removeFixes(workflow, isReleaseGate) }),
-  'a release workflow cannot run a review step': (workflow) => ({ text: 'Release workflows can’t run a Review step.', fixes: removeFixes(workflow, ofType('review')) }),
-  'a release workflow uses a release gate, not a human gate': (workflow) => ({ text: 'Release workflows use a Release gate, not a Human gate.', fixes: removeFixes(workflow, isOwnerGate) }),
-  'a release workflow needs exactly one enabled release-publish command step': (workflow) => ({
-    text: 'Release workflows need exactly one enabled Publish step.',
-    fixes: workflow.steps.some((step) => step.enabled && isPublish(step)) ? [] : [enableOrAdd(workflow, isPublish, 'publish', workflow.steps.length)],
-  }),
-  'an enabled release-gate step must come before the publish step': (workflow) => ({ text: 'An enabled Release gate must come before Publish.', fixes: [releaseGateFix(workflow)] }),
-  'step names must be unique': () => plain('Every step needs its own name.'),
-  'a workflow has at most one repair step': () => plain('A workflow can have only one Repair step.'),
-  'needs a title': () => plain('This workflow needs a title.'),
-  'a delivery workflow builds in a worktree': () => plain('Delivery workflows build in a worktree.'),
-  'a delivery workflow must not publish or gate a release': () => plain('Delivery workflows can’t publish or gate a release.'),
-  'a thinking workflow never merges or publishes': () => plain('Thinking workflows never merge or publish.'),
-  'a release workflow runs on the main checkout, not a worktree': () => plain('Release workflows run on the main checkout, not a worktree.'),
-  'a release workflow never merges': () => plain('Release workflows never merge.'),
+type FixedStepCode = Exclude<StepProblem['code'], 'brief_too_long' | 'model_needed' | 'model_invalid'>;
+
+/** Each step problem that carries no extra fields, in plain words. */
+const STEP_WORDS: { readonly [C in FixedStepCode]: string } = {
+  max_retries_invalid: 'Max retries must be a whole number, 0 or more',
+  timeout_invalid: 'Time limit must be a whole number of milliseconds above 0',
+  idle_timeout_invalid: 'Idle limit must be empty or a whole number of milliseconds above 0',
+  cap_invalid: 'Cap must be a number above 0',
+  step_name_missing: 'Give this step a name',
+  step_name_reserved: 'This name is reserved for Relay’s own recovery steps',
+  step_type_unknown: 'This step’s type isn’t one Relay knows',
+  adapter_missing: 'Choose what this step runs',
+  adapter_forbidden: 'A model step runs models, not an adapter',
+  models_forbidden: 'This step runs an adapter, not models',
+  brief_forbidden: 'Only model steps take a brief',
+  output_forbidden: 'Only model steps have an output',
+  brief_blank: 'The brief can’t be blank',
+  output_unknown: 'This output isn’t one Relay knows',
+  output_review_verdict: 'A Review step’s output is its verdict',
+  output_verdict_only_review: 'Only a Review step gives a verdict',
+  output_repair_code: 'A Repair step only outputs code',
+  output_code_worktree: 'Code output needs a worktree, which this workflow doesn’t build in',
+  output_release_report: 'A Release step’s output is a report or none',
+  models_repeat: 'The same model is listed twice',
 };
 
-/** `onFailure X needs an enabled repair step`, as a notice with the fixes that clear it: only Delivery may add a Repair step. */
-function repairNotice(workflow: WorkflowDefinition, policy: FailurePolicy): WorkflowNotice {
+/** One step's problem in plain words, read from the problem's typed fields. */
+function stepWords(problem: StepProblem): string {
+  switch (problem.code) {
+    case 'brief_too_long': return `The brief must be at most ${problem.max.toLocaleString('en-US')} characters`;
+    case 'model_needed': return `Model ${problem.index + 1} needs a model`;
+    case 'model_invalid': return `Model ${problem.index + 1}: ${problem.detail}`;
+    default: return STEP_WORDS[problem.code];
+  }
+}
+
+function stepNotice(problem: StepProblem): WorkflowNotice {
+  const text = `Step "${stepTitle(problem.step)}": ${sentence(stepWords(problem))}`;
+  return { text, fixes: problem.step === '' ? [] : [{ label: 'Open step', openStep: problem.step }] };
+}
+
+type WholeProblem = Exclude<WorkflowProblem, StepProblem>;
+type FixedWholeCode = Exclude<WholeProblem['code'], 'repair_required'>;
+const fromMessage = (_: WorkflowDefinition, problem: WholeProblem): WorkflowNotice => plain(sentence(problem.message));
+
+/** Each whole-workflow problem but `repair_required` as a notice for this draft, with the quick fixes that clear it. */
+const WHOLE_NOTICES: { readonly [C in FixedWholeCode]: (workflow: WorkflowDefinition, problem: WholeProblem) => WorkflowNotice } = {
+  no_enabled_step: (workflow) => ({ text: 'This workflow needs at least one active step before saving.', fixes: [enableOrAdd(workflow, () => true, 'agent')] }),
+  delivery_needs_merge: (workflow) => ({ text: 'Delivery workflows must end with an enabled Merge step.', fixes: [enableOrAdd(workflow, ofType('merge'), 'merge', workflow.steps.length)] }),
+  merge_not_last: (workflow) => {
+    const merge = workflow.steps.find(ofType('merge'));
+    return { text: 'Merge must be the last step of a Delivery workflow.', fixes: merge === undefined ? [] : [{ label: 'Move Merge to the end', edit: { type: 'move-to-end', step: merge.step_name } }] };
+  },
+  non_delivery_repair_policy: () => ({ text: 'Only Delivery workflows can repair or replan a failure.', fixes: [PAUSE_FIX] }),
+  non_delivery_repair_step: (workflow) => ({ text: 'Only Delivery workflows can have a Repair step.', fixes: removeFixes(workflow, ofType('repair')) }),
+  thinking_release_gate: (workflow) => ({ text: 'Thinking workflows can’t use a Release gate.', fixes: removeFixes(workflow, isReleaseGate) }),
+  release_review_step: (workflow) => ({ text: 'Release workflows can’t run a Review step.', fixes: removeFixes(workflow, ofType('review')) }),
+  release_human_gate: (workflow) => ({ text: 'Release workflows use a Release gate, not a Human gate.', fixes: removeFixes(workflow, isOwnerGate) }),
+  release_publish_count: (workflow) => {
+    const published = workflow.steps.some((step) => step.enabled && isPublish(step));
+    return { text: 'Release workflows need exactly one enabled Publish step.', fixes: published ? [] : [enableOrAdd(workflow, isPublish, 'publish', workflow.steps.length)] };
+  },
+  release_gate_order: (workflow) => ({ text: 'An enabled Release gate must come before Publish.', fixes: [releaseGateFix(workflow)] }),
+  duplicate_step_names: () => plain('Every step needs its own name.'),
+  multiple_repair_steps: () => plain('A workflow can have only one Repair step.'),
+  title_missing: () => plain('This workflow needs a title.'),
+  delivery_needs_worktree: () => plain('Delivery workflows build in a worktree.'),
+  delivery_release_step: () => plain('Delivery workflows can’t publish or gate a release.'),
+  thinking_merges_or_publishes: () => plain('Thinking workflows never merge or publish.'),
+  release_worktree: () => plain('Release workflows run on the main checkout, not a worktree.'),
+  release_merges: () => plain('Release workflows never merge.'),
+  slug_invalid: fromMessage,
+  kind_unknown: fromMessage,
+  on_failure_unknown: fromMessage,
+};
+
+/** One typed problem as a notice for this draft, with the quick fixes that clear it. */
+function noticeOf(workflow: WorkflowDefinition, problem: WorkflowProblem): WorkflowNotice {
+  if ('step' in problem) return stepNotice(problem);
+  if (problem.code !== 'repair_required') return WHOLE_NOTICES[problem.code](workflow, problem);
   return {
-    text: `${POLICY_TITLE[policy]} requires an enabled Repair step.`,
+    text: `${POLICY_TITLE[problem.policy]} requires an enabled Repair step.`,
     fixes: workflow.kind === 'delivery' ? [enableOrAdd(workflow, ofType('repair'), 'repair'), PAUSE_FIX] : [PAUSE_FIX],
   };
 }
 
-/** One step's field problem (the part after `name: `) in plain words. */
-const STEP_FIELDS: readonly (readonly [RegExp, (...groups: string[]) => string])[] = [
-  [/^max_retries /, () => 'Max retries must be a whole number, 0 or more'],
-  [/^timeout_ms /, () => 'Time limit must be a whole number of milliseconds above 0'],
-  [/^idle_timeout_ms /, () => 'Idle limit must be empty or a whole number of milliseconds above 0'],
-  [/^token_or_cost_cap /, () => 'Cap must be a number above 0'],
-  [/^needs a step_name$/, () => 'Give this step a name'],
-  [/^needs an adapter$/, () => 'Choose what this step runs'],
-  [/^must not name an adapter$/, () => 'A model step runs models, not an adapter'],
-  [/^must not list models$/, () => 'This step runs an adapter, not models'],
-  [/^must not have a brief$/, () => 'Only model steps take a brief'],
-  [/^must not name an output$/, () => 'Only model steps have an output'],
-  [/^brief must not be blank/, () => 'The brief can’t be blank'],
-  [/^brief must be at most (\d+) characters$/, (max) => `The brief must be at most ${Number(max).toLocaleString('en-US')} characters`],
-  [/^unknown output /, () => 'This output isn’t one Relay knows'],
-  [/^a review step's output is its verdict$/, () => 'A Review step’s output is its verdict'],
-  [/^only a review step gives a verdict$/, () => 'Only a Review step gives a verdict'],
-  [/^a repair step only outputs code$/, () => 'A Repair step only outputs code'],
-  [/^code output requires a worktree$/, () => 'Code output needs a worktree, which this workflow doesn’t build in'],
-  [/^a release step only outputs a report or none$/, () => 'A Release step’s output is a report or none'],
-  [/^models must not repeat$/, () => 'The same model is listed twice'],
-  [/^model (\d+): needs a model$/, (index) => `Model ${Number(index) + 1} needs a model`],
-  [/^model (\d+): (.*)$/, (index, rest) => `Model ${Number(index) + 1}: ${rest}`],
-];
-
-function stepNotice(stepName: string, problem: string): WorkflowNotice {
-  const match = STEP_FIELDS.map(([pattern, say]) => [pattern.exec(problem), say] as const).find(([found]) => found !== null);
-  const words = match === undefined ? problem : match[1](...(match[0] as RegExpExecArray).slice(1));
-  return { text: `Step "${stepTitle(stepName)}": ${sentence(words)}`, fixes: [{ label: 'Open step', openStep: stepName }] };
-}
-
-/** One raw problem as a notice: a whole-workflow one, a step's (by its `name: ` prefix), else in sentence case. */
-function noticeOf(workflow: WorkflowDefinition, problem: string): WorkflowNotice {
-  const whole = WORKFLOW_NOTICES[problem];
-  if (whole !== undefined) return whole(workflow);
-  const repair = /^onFailure (\w+) needs an enabled repair step$/.exec(problem)?.[1];
-  if (repair !== undefined && Object.hasOwn(POLICY_TITLE, repair)) return repairNotice(workflow, repair as FailurePolicy);
-  const step = workflow.steps.filter((each) => problem.startsWith(`${each.step_name}: `)).sort((a, b) => b.step_name.length - a.step_name.length)[0];
-  if (step !== undefined) return stepNotice(step.step_name, problem.slice(step.step_name.length + 2));
-  return plain(sentence(problem));
-}
-
-/** `workflowProblems(workflow)`'s raw strings as plain-English notices, each with the quick fixes that clear it. */
-export function formatWorkflowProblems(workflow: WorkflowDefinition, problems: readonly string[]): readonly WorkflowNotice[] {
+/** `workflowProblemDetails(workflow)` as plain-English notices, each with the quick fixes that clear it. */
+export function formatWorkflowProblems(workflow: WorkflowDefinition, problems: readonly WorkflowProblem[]): readonly WorkflowNotice[] {
   return problems.map((problem) => noticeOf(workflow, problem));
 }

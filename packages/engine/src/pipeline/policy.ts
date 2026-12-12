@@ -1,6 +1,6 @@
 // What happens after a step fails: the workflow's `onFailure` policy as one pure decision, so every runner path and
 // every test reads the same rule.
-import { RUNNER_ABORT_KINDS, type DispatchId, type ReviewVerdict, type StepFailureKind, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { RESERVED_STEP_NAMES, RUNNER_ABORT_KINDS, type DispatchId, type ReviewVerdict, type StepFailureKind, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { holdOf, type HoldDetail, type UnifiedHold } from './fsm';
 
 /** What the runner does next about a failed step. */
@@ -24,14 +24,14 @@ export type FailureAction =
  */
 export type FailureKind = StepFailureKind;
 
-/** The current step the one replan runs as, so a restart mid-replan replans again rather than losing it. */
-export const REPLAN = 'replan';
 /** The step name a merge-conflict resolution runs under: the Coder's repair, on the slice's rebased build. */
-export const RESOLVE_CONFLICT = 'resolve_conflict';
+export const RESOLVE_CONFLICT = RESERVED_STEP_NAMES[0];
 /** Conflict resolutions a slice gets per owner retry. */
 const CONFLICT_RESOLUTIONS = 1;
 /** The step name a post-rebase repair runs under: the Coder's repair, on the rebased build whose tests failed. */
-export const REBASE_REPAIR = 'rebase_repair';
+export const REBASE_REPAIR = RESERVED_STEP_NAMES[1];
+/** The current step the one replan runs as, so a restart mid-replan replans again rather than losing it. */
+export const REPLAN = RESERVED_STEP_NAMES[2];
 /** Post-rebase repairs a slice gets per owner retry. */
 const MAX_REBASE_REPAIRS = 2;
 

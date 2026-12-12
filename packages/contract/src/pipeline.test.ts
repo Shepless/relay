@@ -4,11 +4,13 @@ import {
   BUILT_IN_WORKFLOW_SLUGS,
   DEFAULT_WORKFLOW_TEMPLATES,
   isModelStepType,
+  RESERVED_STEP_NAMES,
   REVIEW_VERDICTS,
   SLICE_KINDS,
   type ReviewVerdict,
   withoutRepeatedSlots,
   workflowMerges,
+  workflowProblemDetails,
   workflowProblems,
   type WorkflowDefinition,
   type WorkflowStep,
@@ -141,4 +143,18 @@ test('a release never repairs, reviews or asks a human gate, and a model step th
     'only a delivery workflow may have a repair step', 'only a delivery workflow may repair or replan',
     'a release workflow cannot run a review step', 'a release workflow uses a release gate, not a human gate',
   ]);
+});
+
+test('a step may never take one of the engine\'s reserved recovery names, and problems carry typed codes alongside their messages', () => {
+  expect([...RESERVED_STEP_NAMES]).toEqual(['resolve_conflict', 'rebase_repair', 'replan']);
+  for (const name of RESERVED_STEP_NAMES) {
+    const workflow = { ...research, steps: research.steps.map((s, i) => (i === 0 ? { ...s, step_name: name } : s)) };
+    expect(workflowProblemDetails(workflow)).toEqual([{ code: 'step_name_reserved', step: name, message: `${name}: step name is reserved for Relay's own recovery steps` }]);
+  }
+  const slotted = { ...research, steps: [{ ...step(research, 'investigate'), models: [{ runner: 'claude', model: ' ' }], brief: 'x'.repeat(4001) }] };
+  expect(workflowProblemDetails(slotted).map((found) => ({ ...found, message: undefined }))).toEqual([
+    { code: 'model_needed', step: 'investigate', index: 0 },
+    { code: 'brief_too_long', step: 'investigate', max: 4000 },
+  ]);
+  expect(workflowProblemDetails({ ...research, onFailure: 'repair_only' }).find((found) => found.code === 'repair_required')).toMatchObject({ policy: 'repair_only' });
 });
