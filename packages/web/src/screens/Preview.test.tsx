@@ -157,17 +157,20 @@ test('desktop Running Web: header link and service pills, 44px toolbar, framed p
   screen.show(web('running', { adapter: 'web-compose' }), 2);
   expect(menu('Rebuild').textContent).toBe('Rebuild');
   press(find('[role="menu"]'), 'Escape');
+  // without a preview domain Relay serves the page at a same-origin path: still linked and openable
+  screen.show(web('running', { url: '/preview/a/' }), 3);
+  expect([find('header a[href="/preview/a/"]').textContent, find('main a[aria-label="Open in new tab"]').getAttribute('href')]).toEqual(['/preview/a/', '/preview/a/']);
 
   // Starting shows the checklist and subtitle, Failed the destructive callout, Stopped a Start button.
-  screen.show(web('starting', { steps: [{ label: 'Install', state: 'done', durationMs: 1200 }, { label: 'Build', state: 'running' }] }), 3);
+  screen.show(web('starting', { steps: [{ label: 'Install', state: 'done', durationMs: 1200 }, { label: 'Build', state: 'running' }] }), 4);
   expect([document.querySelector('iframe'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('Starting preview')]);
   expect(textOf('[aria-label="Start steps"]')).toEqual(expect.stringContaining('Install1.2s'));
   expect(textOf('main [role="status"]')).toContain('main · web-process');
-  screen.show(web('failed', { services: [{ name: 'api', state: 'failed', exitCode: 1, detail: 'Error: EADDRINUSE' }] }), 4);
+  screen.show(web('failed', { services: [{ name: 'api', state: 'failed', exitCode: 1, detail: 'Error: EADDRINUSE' }] }), 5);
   expect(textOf('main section')).toEqual(expect.stringContaining('api exited with code 1'));
   expect(find('main section pre').textContent).toBe('Error: EADDRINUSE');
   expect(header.contains(control('Restart'))).toBe(true);
-  screen.show(web('stopped'), 5);
+  screen.show(web('stopped'), 6);
   expect(textOf('main [role="status"], main .title')).toContain('The preview is stopped');
   expect(control('Open in new tab').hasAttribute('disabled')).toBe(true);
   expect(find('header').textContent).toContain('No address yet');
@@ -308,6 +311,8 @@ test('phone Console: tap-range selection docks the send bar over stdin, lines pa
   expect(find('[role="log"] > div[aria-selected="true"]').textContent).toBe('4line 4');
   expect(all('[role="log"] > div[aria-selected="true"]')).toHaveLength(3);
   expect(find('[aria-label="Send selection to Lead"]').className).not.toContain('absolute');
+  output(screen, ['line 2004', 'line 2005', 'line 2006'], 2); // the selected 4–6 slide out of the kept 2000
+  expect(control('Send to Lead').hasAttribute('disabled')).toBe(true);
   expect(document.querySelector('input[aria-label="Standard input"]')).toBeNull();
   click(control('Clear selection'));
   expect(document.querySelector('input[aria-label="Standard input"]')).not.toBeNull();
@@ -332,10 +337,12 @@ test('External: a sandboxed frame, or a hand-off card with its integration, URL,
   expect([document.querySelector('iframe'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('cannot be reached')]);
   screen.show(external('iframe', { url: 'javascript:alert(1)' }), 4);
   expect([document.querySelector('iframe'), document.querySelector('main a[href^="javascript"]')]).toEqual([null, null]);
+  screen.show(external('handoff', { url: null }), 5); // running with no address: the hand-off card, not the starting checklist
+  expect(textOf('main [role="status"]')).not.toContain('Starting preview');
   act(() => screen.root.unmount());
 });
 
-test('the Dev Bridge counts only messages from the frame itself at the preview origin: route and errors reach the toolbar and Logs', () => {
+test('the Dev Bridge counts only messages from the frame itself at the preview origin: route and errors reach the toolbar and Logs', async () => {
   const screen = renderPreview();
   screen.show(web('running', { url: 'http://p-a.preview.test/' }), 1);
   const frame = find('iframe') as HTMLIFrameElement;
@@ -354,6 +361,9 @@ test('the Dev Bridge counts only messages from the frame itself at the preview o
   expect(control('Logs, 2 console errors').textContent).toContain('2');
   // a refresh is a new page: the route and count start again
   click(control('Reload'));
+  await screen.answer('preview.control', { ok: true });
+  expect(find('main .h-11.border-b').textContent).not.toContain('/billing');
+  expect(control('Logs').textContent).toBe('Logs');
   act(() => screen.root.unmount());
 });
 

@@ -119,8 +119,9 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
   const [reported, setReported] = useState<Bridge>({ key: pageKey, route: null, errors: 0 });
   const bridge = reported.key === pageKey ? reported : { key: pageKey, route: null, errors: 0 };
   useDevBridge(frame, status.surface === 'web' && status.state === 'running' ? status.url : null, {
-    onRoute: (route) => setReported({ ...bridge, route }),
-    onError: () => setReported({ ...bridge, errors: bridge.errors + 1 }),
+    // functional updates: several bridge messages can land before the next render
+    onRoute: (route) => setReported((prev) => (prev.key === pageKey ? { ...prev, route } : { key: pageKey, route, errors: 0 })),
+    onError: () => setReported((prev) => (prev.key === pageKey ? { ...prev, errors: prev.errors + 1 } : { key: pageKey, route: null, errors: 1 })),
   });
   const tools: Tools = { status, phone, busy, stopping, control, onLogs: () => setLogsOpen(true), errors: bridge.errors };
   const firstRun = isFirstRun(status);
@@ -173,8 +174,9 @@ function Canvas(props: CanvasProps) {
 
 /** The page of a starting or running preview: the checklist until it has an address, then the framed page or the embedded one. */
 function RunningCanvas({ status, mode, frame, frameKey }: CanvasProps) {
-  if (status.state === 'starting' || status.url === null) return <Starting status={status} />;
-  if (status.surface === 'web') return <WebCanvas url={status.url} mode={mode} frameKey={frameKey} frame={frame} />;
+  if (status.state === 'starting') return <Starting status={status} />;
+  if (status.surface === 'web') return status.url === null ? <Starting status={status} /> : <WebCanvas url={status.url} mode={mode} frameKey={frameKey} frame={frame} />;
+  // an external preview may run with no address: its handoff card says so, it is not still starting
   const config = status.config?.kind === 'external' ? status.config : null;
   return <EmbedCanvas url={status.url} mode={config?.embedMode ?? 'iframe'} available={status.externalAvailable !== false} integrationKey={config?.integrationKey} frameKey={frameKey} />;
 }
@@ -196,6 +198,9 @@ function Unready({ message, onRetry }: { readonly message: string | null; readon
     </>
   );
 }
+
+/** An address the owner can open: an http(s) URL, or the same-origin `/preview/<id>/` path Relay serves without a preview domain. */
+const openableUrl = (url: string | null): string | null => (url !== null && url.startsWith('/') && !url.startsWith('//') ? url : httpUrl(url));
 
 const hostOf = (url: string): string => {
   try {
@@ -234,7 +239,7 @@ function ConsoleSummary({ status }: { readonly status: Status }) {
 
 /** The page's address as a link, and the services (or the adapter) behind it. */
 function WebSummary({ status }: { readonly status: Status }) {
-  const url = httpUrl(status.url);
+  const url = openableUrl(status.url);
   return (
     <>
       {url === null ? (
@@ -341,7 +346,7 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
       {status.capabilities.worktrees ? <TargetPicker {...tools} /> : null}
       {status.surface === 'web' ? <ViewportSwitch value={mode} onValueChange={onMode} /> : null}
       <ReloadButton {...tools} />
-      <OpenLink url={httpUrl(status.url)} touch={false} />
+      <OpenLink url={openableUrl(status.url)} touch={false} />
       {route === null ? null : <span className="code caption min-w-0 truncate text-muted-foreground" title="Page route">{route}</span>}
     </Toolbar>
   );
@@ -368,7 +373,7 @@ function phoneItems({ status, busy, stopping, control, onLogs }: Tools): readonl
     : { id: 'start', label: status.state === 'failed' ? 'Restart' : 'Start', icon: status.state === 'failed' ? 'rotate-ccw' : 'play', disabled: busy || status.config === null, onSelect: () => control({ action: status.state === 'failed' ? 'restart' : 'start' }) };
   if (isFirstRun(status)) return [toggle];
   if (status.surface === 'console') return [toggle, { id: 'clear', label: 'Clear', icon: 'trash-2', disabled: busy, onSelect: () => control({ action: 'clearLogs' }) }, { id: 'logs', label: 'Logs', icon: 'scroll-text', onSelect: onLogs }];
-  const url = httpUrl(status.url);
+  const url = openableUrl(status.url);
   return [
     toggle,
     { id: 'reload', label: 'Reload', icon: 'refresh-cw', disabled: busy || status.state !== 'running', onSelect: () => control({ action: 'refresh' }) },
@@ -381,8 +386,8 @@ function MoreActions(tools: Tools) {
   const { status, busy, phone, control } = tools;
   const items: MenuItem[] = [
     ...(phone ? phoneItems(tools) : []),
-    // a finished one-shot run can be run again, so Restart needs only a saved config
-    { id: 'restart', label: status.surface === 'console' ? 'Re-run' : 'Restart', icon: 'rotate-ccw', disabled: busy || status.config === null, onSelect: () => control({ action: 'restart' }) },
+    // a finished one-shot run can be run again, so Restart needs only a saved config; a phone's failed toggle already restarts
+    ...(phone && status.state === 'failed' ? [] : [{ id: 'restart', label: status.surface === 'console' ? 'Re-run' : 'Restart', icon: 'rotate-ccw', disabled: busy || status.config === null, onSelect: () => control({ action: 'restart' }) } satisfies MenuItem]),
     ...(status.adapter === 'web-compose' ? [{ id: 'rebuild', label: 'Rebuild', icon: 'wrench' as const, disabled: busy, onSelect: () => control({ action: 'rebuild' }) }] : []),
     { id: 'pin', label: 'Keep running', icon: 'pin', disabled: busy || status.config === null, ...(status.pinned ? { trailing: <Icon name="check" size={14} className="text-primary" /> } : {}), onSelect: () => control({ action: 'pin', pinned: !status.pinned }) },
   ];

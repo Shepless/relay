@@ -45,7 +45,8 @@ function HandoffCard({ url, integrationKey, title, description }: HandoffCardPro
   const [copied, setCopied] = useState(false);
   const copy = () => {
     if (url === null) return;
-    void navigator.clipboard.writeText(url).then(() => setCopied(true));
+    // a denied or missing clipboard leaves the URL on screen to copy by hand
+    void navigator.clipboard.writeText(url).then(() => setCopied(true)).catch(() => undefined);
   };
   return (
     <div role="status" className="grid h-full place-items-center p-4">

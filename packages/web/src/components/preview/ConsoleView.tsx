@@ -68,7 +68,7 @@ export function ConsoleView({ projectId, phone, canWrite, context }: ConsoleView
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element !== null && stuck.current && selection === null) element.scrollTop = element.scrollHeight;
-  }, [log.lines.length, selection]);
+  }, [log.lines, selection]);
   const onScroll = () => {
     const element = scroller.current;
     if (element !== null) stuck.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
@@ -133,6 +133,15 @@ interface SendBarProps {
   readonly onSelect: (selection: Selection | null) => void;
 }
 
+/** The selected lines without colour codes, or null once any of them has slid out of the kept window. */
+function linesOf(log: SendBarProps['log'], selection: Selection): string[] | null {
+  const start = selection.from - log.offset - 1;
+  const end = selection.to - log.offset;
+  // a negative bound would slice from the tail and send unrelated lines under this range
+  if (start < 0 || end > log.lines.length) return null;
+  return log.lines.slice(start, end).map((text) => stripAnsi(text));
+}
+
 /** The selected range, tagged and noted, sent to Lead as a `preview.annotate`: a floating pill on a desktop, docked on a phone. */
 function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }: SendBarProps) {
   const socket = useTransport();
@@ -143,14 +152,14 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
   const current = useRef(selection);
   current.current = selection;
   const count = selection.to - selection.from + 1;
-  const lines = log.lines.slice(selection.from - log.offset - 1, selection.to - log.offset).map((text) => stripAnsi(text));
-  const problem = count > ANNOTATE_LIMITS.consoleLines ? `Select at most ${ANNOTATE_LIMITS.consoleLines} lines` : lines.length !== count ? 'Part of the selection has scrolled out of the log' : null;
+  const lines = linesOf(log, selection);
+  const problem = count > ANNOTATE_LIMITS.consoleLines ? `Select at most ${ANNOTATE_LIMITS.consoleLines} lines` : lines === null ? 'Part of the selection has scrolled out of the log' : null;
   const send = (event: FormEvent) => {
     event.preventDefault();
     if (sending || problem !== null) return;
     setSending(true);
     setError(null);
-    const input: Annotate = { kind: 'console', fromLine: selection.from, toLine: selection.to, lines, tag, note: note.trim(), command: context.command, target: context.target, exitCode: context.exitCode };
+    const input: Annotate = { kind: 'console', fromLine: selection.from, toLine: selection.to, lines: lines ?? [], tag, note: note.trim(), command: context.command, target: context.target, exitCode: context.exitCode };
     socket
       .call('preview.annotate', input, projectId)
       // a slow answer must not clear a selection made since
