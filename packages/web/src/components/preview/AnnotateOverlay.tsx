@@ -122,23 +122,23 @@ export function AnnotateOverlay({ session, error }: OverlayProps) {
   };
   const live = draft === null ? null : boxOf(draft);
   return (
-    <div ref={annotation.surface} data-annotate-surface className="absolute inset-0 z-10 overflow-hidden">
+    <div ref={annotation.surface} data-annotate-surface className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
       {tool === 'box' && !annotation.full ? (
-        <div data-annotate-capture className="absolute inset-0 cursor-crosshair touch-none" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDraft(null)} />
+        <div data-annotate-capture className="pointer-events-auto absolute inset-0 cursor-crosshair touch-none" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDraft(null)} />
       ) : null}
       {annotation.pins.map((pin) => (
         <PinMark key={pin.n} pin={pin} phone={phone} selected={annotation.selected === pin.n} onSelect={() => annotation.select(pin.n)} />
       ))}
       {live === null ? null : <div className="pointer-events-none absolute rounded-sm border-2 border-dashed border-primary bg-primary/10" style={{ left: live.x, top: live.y, width: live.width, height: live.height }} />}
       {phone ? null : (
-        <div role="toolbar" aria-label="Annotate mode" className="absolute top-3 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-primary/45 bg-card py-1 pr-1 pl-2 shadow-lg">
+        <div role="toolbar" aria-label="Annotate mode" className="pointer-events-auto absolute top-3 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-primary/45 bg-card py-1 pr-1 pl-2 shadow-lg">
           <ToolSwitch tool={annotation.tool} connected={connected} onChange={annotation.setTool} size="sm" />
           <BridgeDot connected={connected} />
           <BridgeLine session={session} />
           <IconButton icon="x" label="Exit annotate" size="sm" onClick={onExit} />
         </div>
       )}
-      {error === null ? null : <p role="alert" className="small absolute bottom-3 left-3 z-10 rounded-md border border-destructive/45 bg-card px-3 py-2 text-destructive shadow-lg">{error}</p>}
+      {error === null ? null : <p role="alert" className="small pointer-events-auto absolute bottom-3 left-3 z-10 rounded-md border border-destructive/45 bg-card px-3 py-2 text-destructive shadow-lg">{error}</p>}
     </div>
   );
 }

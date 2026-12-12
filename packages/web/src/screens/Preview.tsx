@@ -94,6 +94,7 @@ interface Tools {
 interface Bridge {
   readonly key: string;
   readonly route: string | null;
+  readonly scrollY: number;
   readonly errors: number;
   /** The newest of those errors, with what each said. */
   readonly entries: readonly BrowserEntry[];
@@ -108,7 +109,7 @@ const KEEP_ENTRIES = 200;
 /** The most errors of each kind an annotation carries. */
 const KEEP_ANNOTATED = 10;
 
-const freshBridge = (key: string): Bridge => ({ key, route: null, errors: 0, entries: [], consoleErrors: [], networkErrors: [] });
+const freshBridge = (key: string): Bridge => ({ key, route: null, scrollY: 0, errors: 0, entries: [], consoleErrors: [], networkErrors: [] });
 
 /** What the Dev Bridge reports for the page shown, which starts again with each new page (`pageKey`), and how to ask it for picks. */
 function useBridgeReport(frame: RefObject<HTMLIFrameElement | null>, status: Status, pageKey: string, onPick: (pick: BridgePick) => void): Bridge & { readonly setPicker: (enabled: boolean) => void } {
@@ -116,6 +117,7 @@ function useBridgeReport(frame: RefObject<HTMLIFrameElement | null>, status: Sta
   const { setPicker } = useDevBridge(frame, status.surface === 'web' && status.state === 'running' ? status.url : null, {
     // functional updates: several bridge messages can land before the next render
     onRoute: (route) => setReported((prev) => ({ ...(prev.key === pageKey ? prev : freshBridge(pageKey)), route })),
+    onScroll: (scrollY) => setReported((prev) => ({ ...(prev.key === pageKey ? prev : freshBridge(pageKey)), scrollY })),
     onError: (text, source) =>
       setReported((prev) => {
         const now = prev.key === pageKey ? prev : freshBridge(pageKey);
@@ -139,7 +141,7 @@ function useAnnotateSession(projectId: string, status: Status, pageKey: string, 
     setChosen(pageKey);
   };
   const session: AnnotateSession | null = annotating
-    ? { projectId, annotation, phone, connected: bridge.route !== null, route: bridge.route, consoleErrors: bridge.consoleErrors, networkErrors: bridge.networkErrors, target: status.target?.branch ?? null, setPicker: bridge.setPicker, onExit }
+    ? { projectId, annotation, phone, connected: bridge.route !== null, route: bridge.route, scrollY: bridge.scrollY, consoleErrors: bridge.consoleErrors, networkErrors: bridge.networkErrors, target: status.target?.branch ?? null, setPicker: bridge.setPicker, onExit }
     : null;
   return { session, canAnnotate, annotating, onAnnotate };
 }
@@ -351,12 +353,8 @@ function PhoneHeader(tools: Tools) {
       actions={
         <ButtonGroup className="gap-1">
           {console ? <IconButton icon="rotate-ccw" label="Re-run" size="touch" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} /> : null}
-          {!console && !isFirstRun(status) ? (
-            <>
-              <IconButton icon="pen-line" label="Annotate" size="touch" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Annotate' : 'Annotate (preview not running)'} onClick={onAnnotate} />
-              <LogsButton phone errors={errors} onClick={onLogs} />
-            </>
-          ) : null}
+          {status.surface === 'web' ? <IconButton icon="pen-line" label="Annotate" size="touch" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Annotate' : 'Annotate (preview not running)'} onClick={onAnnotate} /> : null}
+          {!console && !isFirstRun(status) ? <LogsButton phone errors={errors} onClick={onLogs} /> : null}
           <IconButton icon="ellipsis" label="Preview controls" size="touch" onClick={onControls} />
         </ButtonGroup>
       }

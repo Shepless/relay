@@ -61,7 +61,11 @@ function renderPreview(phone: boolean) {
     const callId = calls(name).at(-1)?.callId;
     await act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId, answer: { name, output: { sessionId: '3f0a1c52-7b1e-4c1d-9a55-0d2f6e8b1a10', screenshotPath: null, messageSent: true } } })));
   };
-  return { show, calls, answer };
+  const fail = async (name: string, message: string) => {
+    const callId = calls(name).at(-1)?.callId;
+    await act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId, error: { code: 'failed', message } })));
+  };
+  return { show, calls, answer, fail };
 }
 
 const el = (selector: string): HTMLElement => {
@@ -102,11 +106,13 @@ test('desktop: Pick element via the Dev Bridge and Draw box fill the tray; categ
   const screen = renderPreview(false);
   screen.show('running');
   const post = vi.spyOn((el('iframe') as HTMLIFrameElement).contentWindow as Window, 'postMessage');
-  bridge({ type: 'route', route: '/billing' });
+  bridge({ type: 'route', route: '/billing', scrollY: 0 });
+  bridge({ type: 'scroll', scrollY: 240.6 });
   bridge({ type: 'console', level: 'error', message: 'TypeError: amount' });
   bridge({ type: 'network', method: 'POST', url: '/api/pay', status: 500 });
   click(control('Annotate'));
   expect(el('aside[aria-label="Annotations"]').className).toContain('w-80');
+  expect(el('[data-annotate-surface]').className).toContain('pointer-events-none'); // the framed page still gets the picker's hover and click
   expect(el('[role="toolbar"][aria-label="Annotate mode"]').textContent).toContain('/billing');
   expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'picker', enabled: true }, ORIGIN); // Pick is the tool on entry
 
@@ -131,6 +137,7 @@ test('desktop: Pick element via the Dev Bridge and Draw box fill the tray; categ
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({
     kind: 'web',
     route: '/billing',
+    scrollY: 241,
     target: null,
     pins: [{ n: 1, mode: 'box', category: 'performance', note: 'plans grid is cramped', selector: null, rect: { x: 10, y: 20, width: 120, height: 80 } }],
     consoleErrors: ['TypeError: amount'],
@@ -158,8 +165,19 @@ test('without a Dev Bridge only Draw box works; Annotate is off unless the previ
   expect(el('[role="toolbar"][aria-label="Annotate mode"]').textContent).toContain('Dev Bridge off');
   drag([0, 0], [50, 40]);
   click(control('Send to Lead Chat'));
-  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', route: '/', consoleErrors: [], networkErrors: [], pins: [{ n: 1, mode: 'box' }] });
-  await screen.answer('preview.annotate');
+  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', route: '/', scrollY: 0, consoleErrors: [], networkErrors: [], pins: [{ n: 1, mode: 'box' }] });
+  await screen.fail('preview.annotate', 'Lead is busy');
+  expect(el('[role="alert"]').textContent).toBe('Lead is busy');
+
+  click(control('Exit annotate')); // a failed send does not follow the owner into the next session
+  click(control('Annotate'));
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  drag([0, 0], [50, 40]);
+  click(control('Send to Lead Chat'));
+  click(control('Exit annotate'));
+  click(control('Annotate'));
+  await screen.answer('preview.annotate'); // the answer for the session already left does not close this one
+  expect(document.querySelector('aside[aria-label="Annotations"]')).not.toBeNull();
 });
 
 test('phone: Annotate takes the screen with one 48px bar; a dropped box opens the undimmed pin sheet; Pins, Escape and Send work', async () => {

@@ -28,6 +28,8 @@ export interface DevBridgeHandlers {
   readonly onError: (text: string, source: FailureSource) => void;
   /** The owner clicked an element while the picker was on. */
   readonly onPick?: (pick: BridgePick) => void;
+  /** How far the page is scrolled, as a whole non-negative pixel count, so a screenshot lines up with viewport-relative pins. */
+  readonly onScroll?: (scrollY: number) => void;
 }
 
 const str = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
@@ -57,8 +59,15 @@ function requestFailure(data: Record<string, unknown>): string | null {
   return `${str(data['method']) ?? 'GET'} ${str(data['url']) ?? 'request'} ${status === 0 ? 'failed' : status}`;
 }
 
+/** `ready`, `route`, `scroll` and `pick` messages all carry the page's scroll. */
+function reportScroll(handlers: DevBridgeHandlers, message: Record<string, unknown>): void {
+  const scrollY = num(message['scrollY']);
+  if (scrollY !== null) handlers.onScroll?.(Math.max(0, Math.round(scrollY)));
+}
+
 /** Hands one verified bridge message to the handler it is for. */
 function route(handlers: DevBridgeHandlers, message: Record<string, unknown>): void {
+  reportScroll(handlers, message);
   if ((message['type'] === 'ready' || message['type'] === 'route') && typeof message['route'] === 'string') return handlers.onRoute(message['route']);
   if (message['type'] === 'pick') {
     const pick = pickOf(message);

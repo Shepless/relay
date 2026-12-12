@@ -1,5 +1,5 @@
 import { ANNOTATE_LIMITS, type RpcInput } from '@relay-v3/contract';
-import { useCallback, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import type { BridgePick } from './useDevBridge';
@@ -87,6 +87,8 @@ export interface AnnotateSession {
   /** The page's Dev Bridge has spoken, so it can pick elements and report errors. */
   readonly connected: boolean;
   readonly route: string | null;
+  /** How far the page is scrolled, so the screenshot shows what the viewport-relative pins were drawn over. */
+  readonly scrollY: number;
   readonly consoleErrors: readonly string[];
   readonly networkErrors: readonly string[];
   readonly target: string | null;
@@ -108,25 +110,42 @@ export function useSendAnnotation(session: AnnotateSession | null): Sender {
   const socket = useTransport();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // each session (and each send) gets its own generation: an answer for a session the owner already left is ignored
+  const generation = useRef(0);
+  const open = session !== null;
+  useEffect(() => {
+    generation.current += 1;
+    setSending(false);
+    setError(null);
+  }, [open]);
   const send = () => {
     if (session === null || sending || session.annotation.pins.length === 0) return;
     const page = session.annotation.surface.current?.getBoundingClientRect();
     const input: WebAnnotation = {
       kind: 'web',
       route: session.route ?? '/',
+      scrollY: session.scrollY,
       viewport: { width: clampSize(page?.width ?? 0), height: clampSize(page?.height ?? 0) },
       target: session.target,
       pins: [...session.annotation.pins],
       consoleErrors: [...session.consoleErrors],
       networkErrors: [...session.networkErrors],
     };
+    const mine = ++generation.current;
+    const current = () => generation.current === mine;
     setSending(true);
     setError(null);
     socket
       .call('preview.annotate', input, session.projectId)
-      .then(() => session.onExit())
-      .catch((failure: unknown) => setError(messageOf(failure)))
-      .finally(() => setSending(false));
+      .then(() => {
+        if (current()) session.onExit();
+      })
+      .catch((failure: unknown) => {
+        if (current()) setError(messageOf(failure));
+      })
+      .finally(() => {
+        if (current()) setSending(false);
+      });
   };
   return { sending, error, send };
 }
