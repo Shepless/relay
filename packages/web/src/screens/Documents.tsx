@@ -1,7 +1,9 @@
-import { isImageRecordPath, recordUrlOf } from '@relay-v3/contract';
+import { recordUrlOf } from '@relay-v3/contract';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFileDrop, useFilePicker } from '../components/attachments';
+import { DocEditorSheet } from '../components/DocEditorSheet';
 import { AttachFilesDialog, DeleteFilesDialog } from '../components/FileAttachDialog';
+import { FileThumb } from '../components/FileThumb';
 import {
   filterProjectFiles, formatBytes, groupFilesByType, groupFilesByWork, kindCounts, KIND_LABEL, KIND_PLURAL, listRecent, RECENT_PAGE,
   type FileGroup, type GroupedFile, type GroupMode, type KindFilter, type ProjectFile,
@@ -11,7 +13,7 @@ import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
 import { Pills, Skeleton } from '../components/relay/Extras';
 import { Checkbox, Input, Textarea } from '../components/relay/Form';
-import { Icon, type IconName } from '../components/relay/Icon';
+import { Icon } from '../components/relay/Icon';
 import { Text } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
 import { EmptyState, IconTile, Panel, PanelRow } from '../components/relay/Panel';
@@ -53,7 +55,7 @@ export function Documents({ projectId }: { readonly projectId: string }) {
 interface DocumentsHeaderProps {
   readonly projectId: string;
   readonly tab: Tab;
-  /** The page's own action: Upload on Files. */
+  /** The page's own actions: New doc and Upload on Files. */
   readonly actions?: ReactNode;
 }
 
@@ -95,17 +97,6 @@ const MODES: readonly { readonly value: GroupMode; readonly label: string }[] = 
   { value: 'recent', label: 'Recent' },
 ];
 
-const ARCHIVE = /\.(?:zip|tgz|tar|gz|7z)$/i;
-function iconOf(file: ProjectFile): IconName {
-  switch (file.kind) {
-    case 'doc': return 'file-text';
-    case 'report': return 'clipboard-list';
-    case 'design': return 'palette';
-    case 'screenshot': return 'image';
-    case 'upload': return ARCHIVE.test(file.name) ? 'file-archive' : 'paperclip';
-  }
-}
-
 /** What the screen is filtered and laid out by. */
 interface View {
   readonly query: string;
@@ -144,6 +135,7 @@ function Files({ projectId }: { readonly projectId: string }) {
   const [opened, setOpened] = useState<{ readonly path: string; readonly attempt: number } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [asking, setAsking] = useState<{ readonly what: 'attach' | 'delete'; readonly paths: readonly string[] } | null>(null);
+  const [editing, setEditing] = useState<{ readonly path: string | null } | null>(null);
   const upload = useUploads(projectId, reload);
   const drop = useFileDrop(upload.send);
   const chooser = useFilePicker(upload.send);
@@ -155,12 +147,17 @@ function Files({ projectId }: { readonly projectId: string }) {
   const chosen = useMemo(() => all.filter((file) => picked.has(file.path)), [all, picked]);
   const view: View = { query, kind, mode, selecting, counts, onQuery: setQuery, onKind: setKind, onMode: setMode, onSelecting: (on) => { setSelecting(on); setPicked(new Set()); } };
   const toggle = (path: string) => setPicked((now) => { const next = new Set(now); if (!next.delete(path)) next.add(path); return next; });
-  const open = (path: string) => { setFailed(null); setOpened((last) => ({ path, attempt: (last?.attempt ?? 0) + 1 })); };
+  const open = (path: string) => {
+    setFailed(null);
+    // a Living Doc is read and written in the editor; any other file opens in the viewer
+    if (all.some((file) => file.path === path && file.kind === 'doc')) setEditing({ path });
+    else setOpened((last) => ({ path, attempt: (last?.attempt ?? 0) + 1 }));
+  };
   const notices = [upload.status, failed === null ? null : { text: failed, failed: true }, files === null || list.error === null ? null : { text: list.error, failed: true }];
 
   return (
     <>
-      <DocumentsHeader projectId={projectId} tab="files" actions={<UploadAction phone={phone} onClick={chooser.open} />} />
+      <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} />} />
       {chooser.element}
       <Page toolbar={phone ? undefined : <FilesToolbar view={view} />}>
         <div {...drop.handlers} className={cn('flex flex-col gap-4 rounded-lg border border-transparent md:gap-6', drop.highlight)}>
@@ -173,14 +170,39 @@ function Files({ projectId }: { readonly projectId: string }) {
       </Page>
       {phone && <FilterSheet open={filtering} onOpenChange={setFiltering} view={view} />}
       {opened !== null && <OpenedRecord key={opened.attempt} record={{ path: opened.path, url: recordUrlOf(projectId, opened.path) }} onClose={() => setOpened(null)} onFail={setFailed} />}
+      <EditedDoc projectId={projectId} editing={editing} files={all} onClose={() => setEditing(null)} onChanged={reload} />
       {asking !== null && <FileDialogs projectId={projectId} asking={asking} files={all} onClose={() => setAsking(null)} onAttached={reload} onDeleted={() => { setPicked(new Set()); reload(); }} />}
     </>
   );
 }
 
-const UploadAction = ({ phone, onClick }: { readonly phone: boolean; readonly onClick: () => void }) => (phone
-  ? <IconButton icon="upload" label="Upload" size="touch" onClick={onClick} />
-  : <Button icon="upload" onClick={onClick}>Upload</Button>);
+interface EditedDocProps {
+  readonly projectId: string;
+  /** The Living Doc being edited (`path` null: a new one); null: none is. */
+  readonly editing: { readonly path: string | null } | null;
+  readonly files: readonly ProjectFile[];
+  readonly onClose: () => void;
+  readonly onChanged: () => void;
+}
+
+/** The editor for a new doc or an existing one; a doc that has left the list (deleted) has nothing to edit. */
+function EditedDoc({ editing, files, ...rest }: EditedDocProps) {
+  if (editing === null) return null;
+  const file = editing.path === null ? null : files.find((each) => each.path === editing.path);
+  if (file === undefined) return null;
+  return <DocEditorSheet key={editing.path ?? 'new'} file={file} {...rest} />;
+}
+
+interface HeaderActionsProps {
+  readonly phone: boolean;
+  readonly onNewDoc: () => void;
+  readonly onUpload: () => void;
+}
+
+/** The page's actions: start a Living Doc, upload files. */
+const HeaderActions = ({ phone, onNewDoc, onUpload }: HeaderActionsProps) => (phone
+  ? <><IconButton icon="plus" label="New doc" size="touch" onClick={onNewDoc} /><IconButton icon="upload" label="Upload" size="touch" onClick={onUpload} /></>
+  : <><Button variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button><Button icon="upload" onClick={onUpload}>Upload</Button></>);
 
 /** A desktop's filters, in the page's toolbar. */
 const FilesToolbar = ({ view }: { readonly view: View }) => (
@@ -396,15 +418,6 @@ function RecentList({ files, ...rows }: { readonly files: readonly GroupedFile[]
 
 const stop = { onClick: (event: { stopPropagation: () => void }) => event.stopPropagation() };
 
-/** A file's thumbnail (a picture, read lazily) or, for any other file or a picture that will not load, its kind's glyph. */
-function Thumb({ projectId, file }: { readonly projectId: string; readonly file: ProjectFile }) {
-  const src = recordUrlOf(projectId, file.path);
-  const version = `${src}@${file.mtimeMs}`;
-  const [brokenFor, setBrokenFor] = useState<string | null>(null);
-  if (!isImageRecordPath(file.path) || brokenFor === version) return <IconTile icon={iconOf(file)} />;
-  return <img src={src} alt="" loading="lazy" decoding="async" onError={() => setBrokenFor(version)} className="size-9 shrink-0 rounded-md bg-secondary object-cover" />;
-}
-
 interface FileRowProps extends RowActions {
   readonly entry: GroupedFile;
   /** Say it when a file nothing is attached to sits outside a group that already says so. */
@@ -478,7 +491,7 @@ function FileRow({ entry, unlinkedBadge, archived = false, projectId, phone, sel
   return (
     <PanelRow touch={phone} onClick={() => (selecting ? onToggle(file.path) : onOpen(file.path))}>
       {selecting && <span {...stop}><Checkbox checked={picked.has(file.path)} onCheckedChange={() => onToggle(file.path)}><span className="sr-only">{`Select ${file.name}`}</span></Checkbox></span>}
-      <Thumb projectId={projectId} file={file} />
+      <FileThumb projectId={projectId} file={file} />
       <div className="flex min-w-0 flex-1 flex-col">
         <FileTitle entry={entry} unlinkedBadge={unlinkedBadge} archived={archived} />
         <span className="small truncate text-muted-foreground">{detail}</span>

@@ -309,16 +309,13 @@ test('Overview shows the outcome, the facts strip, tickable tasks and the rest o
 });
 
 test('Overview lists the designs and specs between the outcome and the facts: own ones detachable, the milestone\'s marked and read-only', async () => {
-  // the records folder holds only the inherited report, so the slice's own screenshot reads as missing
-  vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(url === '/api/file/p1@records/reports/'
-    ? { ok: true, status: 200, json: () => Promise.resolve({ entries: [{ name: 'm60-architect.md', isDir: false, mtimeMs: 1 }] }) }
-    : { ok: false, status: 404 })));
   const screen = await open();
   await screen.show(detail({ attachments: [
     { path: 'qa/slide-over-390.png', kind: 'screenshot', note: '', source: 'slice' },
     { path: 'reports/m60-architect.md', kind: 'report', note: '§2.5', source: 'milestone' },
   ] }));
-  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  // the project holds only the inherited report, so the slice's own screenshot reads as missing
+  await screen.answer('files.list', { retentionDays: null, files: [{ path: 'reports/m60-architect.md', kind: 'report', name: 'm60-architect.md', title: 'M60 architect', summary: null, alwaysInclude: false, bytes: 1, mtimeMs: 1, attachments: [], origin: null }] });
   const section = document.querySelector('section[aria-labelledby]') as HTMLElement;
   expect(section.previousElementSibling?.getAttribute('aria-label')).toBe('Outcome');
   expect(section.nextElementSibling?.className).toContain('grid-cols-2'); // the facts strip

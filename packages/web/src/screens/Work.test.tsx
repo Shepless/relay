@@ -465,18 +465,23 @@ test('at 390px the Board is lane pills, and Build ready is the sticky footer', a
   }
 });
 
-/** The records folder as `/api/file` serves it: one design and one report listed, the report readable in the viewer. */
+/** `/api/file` serving the one report the viewer opens. */
 function stubRecords() {
-  const listing = (name: string) => ({ ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), json: () => Promise.resolve({ entries: [{ name, isDir: false, mtimeMs: 1 }] }) });
   const routes: Record<string, () => object> = {
-    '/api/file/p1@records/designs/': () => listing('milestone-chips.html'),
-    '/api/file/p1@records/reports/': () => listing('architect.md'),
     '/api/file/p1@records/reports/architect.md': () => ({
       ok: true, status: 200, headers: new Headers({ 'content-type': 'text/markdown; charset=utf-8', 'content-length': '16' }), text: () => Promise.resolve('# Architect plan'),
     }),
   };
   vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(routes[url]?.() ?? { ok: false, status: 404, headers: new Headers() })));
 }
+/** `files.list` as the attach picker reads it: one design and one report. */
+const FILES = {
+  retentionDays: null,
+  files: [
+    { path: 'designs/milestone-chips.html', kind: 'design', name: 'milestone-chips.html', title: 'Milestone chips', summary: null, alwaysInclude: false, bytes: 1, mtimeMs: 2, attachments: [], origin: null },
+    { path: 'reports/architect.md', kind: 'report', name: 'architect.md', title: 'Architect', summary: null, alwaysInclude: false, bytes: 1, mtimeMs: 1, attachments: [], origin: null },
+  ],
+};
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
 test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone header shows its attached records as chips: open one, attach another with a note, detach', async (_where, phone) => {
@@ -501,8 +506,8 @@ test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone hea
     expect(dialog()).toBeNull();
 
     await click(button('Attach'));
-    await settle();
-    await click(dialog()?.querySelector('ul[aria-label="Saved records"] button:not([disabled])') as HTMLElement); // the design; the report is already attached
+    await screen.answer('files.list', FILES);
+    await click(dialog()?.querySelector('ul[aria-label="Project files"] button:not([disabled])') as HTMLElement); // the design; the report is already attached
     await type(byLabel<HTMLInputElement>('Note'), 'Concept 3C');
     await click(button('Attach', dialog() as HTMLElement));
     expect(screen.calls('roadmap.attach')).toEqual([{ target: 'milestone', milestoneId: M1, path: 'designs/milestone-chips.html', note: 'Concept 3C' }]);

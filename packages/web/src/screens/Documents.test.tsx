@@ -249,6 +249,21 @@ test('a file opens in the viewer, a design only inside the sandboxed frame', asy
   expect(dialog().querySelector('[aria-label="Open raw"]')).toBeNull(); // never launched outside the sandbox
 });
 
+test('New doc opens a blank editor, and a Living Doc row opens its doc in the editor rather than the viewer', async () => {
+  const screen = await filesScreen();
+  click('New doc');
+  expect(dialog().textContent).toContain('New doc');
+  expect(screen.calls('files.readDoc')).toEqual([]);
+  clickIn('Cancel');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  act(() => row('arch.md').click());
+  expect(screen.calls('files.readDoc')).toEqual([{ path: 'docs/arch.md' }]);
+  await screen.answer('files.readDoc', { path: 'docs/arch.md', title: 'Architecture', summary: 'Locked runtime roles', alwaysInclude: true, body: '# Roles', bytes: 7, mtimeMs: NOW });
+  expect((dialog().querySelector('input[aria-label="Title"]') as HTMLInputElement).value).toBe('Architecture');
+  expect(document.querySelector('iframe')).toBeNull();
+});
+
 test('a failed read says why and Retry reads again; no files says so', async () => {
   const screen = renderDocuments();
   await screen.fail('files.list', 'The engine did not answer');

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { SliceAttachment, SliceId } from '@relay-v3/contract';
+import type { RpcOutput, SliceAttachment, SliceId } from '@relay-v3/contract';
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -13,20 +13,32 @@ import { AttachmentChips } from './RecordAttachments';
 type Sent = { readonly type: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
 
 const SLICE = '11111111-1111-4111-8111-111111111111' as SliceId;
-const listing = (entries: readonly object[]) => ({ status: 200, type: 'application/json', body: JSON.stringify({ entries }) });
-/** The records folder as `/api/file` serves it: designs and reports listed, no `qa/` yet, one report readable. */
-let routes: Record<string, { status: number; type: string; body: string }> = {};
-const ROUTES = {
-  '/api/file/p1@records/designs/': listing([{ name: 'drawer-chips.html', isDir: false, mtimeMs: Date.UTC(2026, 11, 9) }, { name: 'm60-attachments.html', isDir: false, mtimeMs: 2 }]),
-  '/api/file/p1@records/reports/': listing([{ name: 'm60-architect.md', isDir: false, mtimeMs: 1 }]),
-  '/api/file/p1@records/reports/m60-architect.md': { status: 200, type: 'text/markdown; charset=utf-8', body: '# Architect plan' },
+/** What `/api/file` serves: one readable report. */
+const ROUTES: Record<string, { type: string; body: string }> = {
+  '/api/file/p1@records/reports/m60-architect.md': { type: 'text/markdown; charset=utf-8', body: '# Architect plan' },
+};
+
+type Listing = RpcOutput<'files.list'>;
+const listed = (path: string, mtimeMs: number, title: string, summary: string | null = null): Listing['files'][number] => {
+  const kind = ({ docs: 'doc', reports: 'report', designs: 'design', qa: 'screenshot', uploads: 'upload' } as const)[path.slice(0, path.indexOf('/')) as 'docs'];
+  return { path, kind, name: path.slice(path.indexOf('/') + 1), title, summary, alwaysInclude: false, bytes: 1, mtimeMs, attachments: [], origin: null };
+};
+/** Files of all five kinds; `qa/slide-over-390.png` is not among them, so an attachment to it is missing. */
+const LISTING: Listing = {
+  retentionDays: null,
+  files: [
+    listed('designs/drawer-chips.html', Date.UTC(2026, 11, 9), 'Drawer chips'),
+    listed('uploads/shot.png', 4, 'Shot'),
+    listed('docs/arch.md', 3, 'Architecture', 'Locked roles'),
+    listed('designs/m60-attachments.html', 2, 'M60 attachments'),
+    listed('reports/m60-architect.md', 1, 'M60 architect'),
+  ],
 };
 
 beforeEach(() => {
-  routes = { ...ROUTES };
   vi.stubGlobal('fetch', vi.fn((url: string) => {
-    const file = routes[url];
-    if (file === undefined || file.status !== 200) return Promise.resolve({ ok: false, status: file?.status ?? 404, headers: new Headers() });
+    const file = ROUTES[url];
+    if (file === undefined) return Promise.resolve({ ok: false, status: 404, headers: new Headers() });
     const headers = new Headers({ 'content-type': file.type, 'content-length': String(file.body.length) });
     return Promise.resolve({ ok: true, status: 200, headers, text: () => Promise.resolve(file.body), json: () => Promise.resolve(JSON.parse(file.body) as unknown) });
   }));
@@ -69,7 +81,7 @@ async function render(props: Partial<ComponentProps<typeof AttachmentChips>> = {
   return {
     onError,
     calls: (name: string) => named(name).map((message) => message.call?.input),
-    answer: (name: string) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output: { ok: true } } }),
+    answer: (name: string, output: object = { ok: true }) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
   };
 }
@@ -86,7 +98,7 @@ const type = (label: string, text: string) => act(() => {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 });
 const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[data-attachment]'), (row) => row.textContent);
-const options = () => Array.from(document.querySelectorAll<HTMLButtonElement>('ul[aria-label="Saved records"] button'), (each) => [each.textContent, each.disabled]);
+const options = () => Array.from(document.querySelectorAll<HTMLButtonElement>('ul[aria-label="Project files"] button'), (each) => [each.textContent, each.disabled]);
 const openPicker = async () => {
   await click('Attach');
   await settle();
@@ -94,6 +106,7 @@ const openPicker = async () => {
 
 test('the section lists own records with detach, inherited ones marked with their milestone and read-only, and a vanished file as missing', async () => {
   const screen = await render({ attachments: [own('designs/drawer-chips.html', 'Concept 3C'), own('qa/slide-over-390.png'), inheritedOf('reports/m60-architect.md', '§2.5')] });
+  await screen.answer('files.list', LISTING);
   expect(rows()).toEqual([
     'Drawer chipsDesign · Concept 3C',
     'Slide over 390No longer on disk · Screenshot',
@@ -111,6 +124,7 @@ test('the section lists own records with detach, inherited ones marked with thei
 
 test('a record opens in the viewer, and one that cannot be read is reported', async () => {
   const screen = await render({ attachments: [inheritedOf('reports/m60-architect.md'), own('qa/slide-over-390.png')] });
+  await screen.answer('files.list', LISTING);
   await click('M60 architect');
   await settle();
   await settle();
@@ -122,34 +136,39 @@ test('a record opens in the viewer, and one that cannot be read is reported', as
 });
 
 test('with nothing attached the section says where to attach, and reads no listing until the picker opens', async () => {
-  await render();
+  const screen = await render();
   expect(document.querySelector('section p')?.textContent).toBe('No designs or specs yet. Attach one here, or on milestone M60 to share it with every slice.');
-  expect(fetch).not.toHaveBeenCalled();
+  expect(screen.calls('files.list')).toEqual([]);
 });
 
 test('the picker filters by name, greys out attached records, and attaches the chosen one with its note', async () => {
   const screen = await render({ attachments: [own('designs/drawer-chips.html'), inheritedOf('reports/m60-architect.md')] });
   await openPicker();
+  expect(screen.calls('files.list')).toEqual([{}, {}]); // read for the chips' missing marks, and again as the picker opens
+  await screen.answer('files.list', LISTING);
   expect(document.querySelector('[role="dialog"]')?.className).toContain('w-[min(340px,calc(100vw-2rem))]');
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Attach to M60 · 06');
-  const added = `M60 attachments${new Date(2).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
-  expect(options()).toEqual([['Drawer chipsAttached', true], [added, false], ['M60 architectOn M60', true]]);
+  const dayOf = (at: number) => new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const added = `M60 attachments${dayOf(2)}`;
+  expect(options()).toEqual([['Drawer chipsAttached', true], [`Shot${dayOf(4)}`, false], [`Architecture${dayOf(3)}`, false], [added, false], ['M60 architectOn M60', true]]);
+  // every kind is offered, a picture with its own thumbnail and the rest with their kind's glyph
+  expect(Array.from(document.querySelectorAll('ul[aria-label="Project files"] img'), (img) => img.getAttribute('src'))).toEqual(['/api/file/p1@uploads/shot.png']);
 
   expect(document.querySelector('[aria-label="Record kind"]')).toBeNull();
-  await type('Filter records', 'attach');
+  await type('Filter files', 'attach');
   expect(options().map(([text]) => text)).toEqual([added]);
-  await type('Filter records', 'nothing');
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('No records match.');
-  await type('Filter records', '');
+  await type('Filter files', 'nothing');
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('No files match.');
+  await type('Filter files', '');
 
   expect(button('Attach').disabled).toBe(false); // the trigger; the picker's own Attach waits for a choice
   const attach = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((each) => each.textContent === 'Attach') as HTMLButtonElement;
   expect(attach().disabled).toBe(true);
-  await act(() => (document.querySelector('ul[aria-label="Saved records"] button:not([disabled])') as HTMLButtonElement).click());
+  await act(() => (document.querySelector('ul[aria-label="Project files"] li:nth-child(3) button') as HTMLButtonElement).click());
   await type('Note', '  Concept B  ');
   expect(document.querySelector('input[aria-label="Note"]')?.getAttribute('maxlength')).toBe('120');
   await act(() => attach().click());
-  expect(screen.calls('roadmap.attach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'designs/m60-attachments.html', note: 'Concept B' }]);
+  expect(screen.calls('roadmap.attach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'docs/arch.md', note: 'Concept B' }]);
 
   await screen.fail('roadmap.attach', 'record not found');
   expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('record not found');
@@ -158,18 +177,16 @@ test('the picker filters by name, greys out attached records, and attaches the c
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
-test('the picker shows loading, then a failed listing with Retry, then the records once read', async () => {
-  routes['/api/file/p1@records/reports/'] = { status: 500, type: '', body: '' };
-  await render();
+test('the picker shows loading, then a failed listing with Retry, then the files once read', async () => {
+  const screen = await render();
   act(() => button('Attach').click()); // a synchronous act: the listing is still unread while loading shows
-  expect(document.querySelector('[role="dialog"] [aria-busy="true"]')?.textContent).toBe('Loading saved records…');
-  await settle();
-  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe("Couldn't list saved records.Retry");
+  expect(document.querySelector('[role="dialog"] [aria-busy="true"]')?.textContent).toBe('Loading project files…');
+  await screen.fail('files.list', 'The files could not be listed');
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe("Couldn't list project files.Retry");
 
-  routes = {};
   await click('Retry');
-  await settle();
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('No saved designs, reports or screenshots yet.');
+  await screen.answer('files.list', { files: [], retentionDays: null });
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('No project files yet.');
 });
 
 test('header chips are compact: note beside the title, detach only on own ones, hidden until hover or focus on a pointer screen', async () => {

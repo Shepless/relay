@@ -5,7 +5,9 @@ import { cn } from '../ui/cn';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Skeleton } from './relay/Extras';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
-import { listRecords, OpenedRecord, RECORD_KIND_STYLE, type RecordFile } from './records';
+import { OpenedRecord, RECORD_KIND_STYLE } from './records';
+import { FileThumb } from './FileThumb';
+import type { ProjectFile } from './files-grouping';
 import { messageOf } from '../transport/error';
 import { Badge } from './relay/Badge';
 import { Button, IconButton } from './relay/Button';
@@ -13,7 +15,7 @@ import { Input } from './relay/Form';
 import { Icon } from './relay/Icon';
 
 /**
- * The kept records (designs, reports, Visual QA screenshots) a slice or milestone is built from: a rich list in a
+ * The project files (Living Docs, designs, reports, Visual QA screenshots, uploads) a slice or milestone is built from: a rich list in a
  * slice's Overview (`section`), or calm compact chips in a milestone's header (`header`), each opening in the viewer,
  * each own one detachable, and an Attach picker over the project's records.
  */
@@ -40,19 +42,20 @@ interface AttachmentChipsProps {
 }
 
 /**
- * The project's records, read once `wanted` (there are attachments to check) or on the first `reload` (the picker
+ * The project's files of every kind (`files.list`), read once `wanted` (there are attachments to check) or on the first `reload` (the picker
  * opened), and again on each `reload`; null until read, or when the read failed.
  */
 function useRecordList(projectId: string, wanted: boolean) {
-  const [state, setState] = useState<{ readonly records: readonly RecordFile[] | null; readonly error: string | null }>({ records: null, error: null });
+  const socket = useTransport();
+  const [state, setState] = useState<{ readonly records: readonly ProjectFile[] | null; readonly error: string | null }>({ records: null, error: null });
   const [attempt, setAttempt] = useState(0);
   const read = wanted || attempt > 0;
   useEffect(() => {
     if (!read) return undefined;
     let live = true;
-    listRecords(projectId).then((records) => live && setState({ records, error: null }), (error: unknown) => live && setState({ records: null, error: messageOf(error) }));
+    socket.call('files.list', {}, projectId).then(({ files }) => live && setState({ records: files, error: null }), (error: unknown) => live && setState({ records: null, error: messageOf(error) }));
     return () => void (live = false);
-  }, [projectId, read, attempt]);
+  }, [socket, projectId, read, attempt]);
   const reload = useCallback(() => {
     setState((now) => (now.error === null ? now : { records: null, error: null })); // a retry shows loading again; a fresh list replaces the last in place
     setAttempt((now) => now + 1);
@@ -191,7 +194,7 @@ interface AttachRecordPopoverProps {
   readonly milestoneLabel: string | undefined;
 }
 
-/** `+ Attach`: pick one kept record (filtered by name), add an optional note, and attach it. */
+/** `+ Attach`: pick one project file (filtered by name), add an optional note, and attach it. */
 function AttachRecordPopover({ projectId, target, attachments, list, targetLabel, milestoneLabel }: AttachRecordPopoverProps) {
   const socket = useTransport();
   const [open, setOpen] = useState(false);
@@ -208,7 +211,8 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
   };
   const taken = new Map(attachments.map((each) => [each.path, inherited(each) ? `On ${milestoneLabel ?? 'milestone'}` : 'Attached']));
   const needle = query.trim().toLowerCase();
-  const shown = (list.records ?? []).filter((record) => needle === '' || recordTitleOf(record.path).toLowerCase().includes(needle) || record.path.toLowerCase().includes(needle));
+  const shown = [...(list.records ?? [])].sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path))
+    .filter((record) => needle === '' || record.title.toLowerCase().includes(needle) || record.path.toLowerCase().includes(needle));
   const attach = () => {
     if (chosen === null) return;
     const trimmed = note.trim();
@@ -224,14 +228,14 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
       <PopoverTrigger asChild>
         <Button size="sm" variant="ghost" icon="plus">Attach</Button>
       </PopoverTrigger>
-      <PopoverContent align="end" aria-label="Attach a saved record" className="flex w-[min(340px,calc(100vw-2rem))] flex-col gap-2 p-0">
+      <PopoverContent align="end" aria-label="Attach a project file" className="flex w-[min(340px,calc(100vw-2rem))] flex-col gap-2 p-0">
         <div className="flex items-center gap-2 border-b border-border px-3 py-2 font-medium">
-          <span className="min-w-0 flex-1 truncate">{targetLabel === undefined ? 'Attach a record' : `Attach to ${targetLabel}`}</span>
+          <span className="min-w-0 flex-1 truncate">{targetLabel === undefined ? 'Attach a file' : `Attach to ${targetLabel}`}</span>
           <IconButton icon="x" size="sm" label="Close picker" onClick={() => setOpen(false)} />
         </div>
         <div className="flex flex-col gap-2 px-3">
-          <Input icon="search" aria-label="Filter records" placeholder="Filter by name" value={query} onChange={(event) => setQuery(event.target.value)} />
-          <Listing list={list} shown={shown} taken={taken} chosen={chosen} onChoose={setChosen} />
+          <Input icon="search" aria-label="Filter files" placeholder="Filter by name" value={query} onChange={(event) => setQuery(event.target.value)} />
+          <Listing projectId={projectId} list={list} shown={shown} taken={taken} chosen={chosen} onChoose={setChosen} />
           {ready && (
             <div className="flex flex-col gap-1">
               <Input aria-label="Note" placeholder="Optional note, e.g. Concept 3C" maxLength={NOTE_MAX} value={note} onChange={(event) => setNote(event.target.value)} />
@@ -250,20 +254,21 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
 }
 
 interface ListingProps {
+  readonly projectId: string;
   readonly list: RecordList;
-  readonly shown: readonly RecordFile[];
+  readonly shown: readonly ProjectFile[];
   /** Records already attached, with why each cannot be picked. */
   readonly taken: ReadonlyMap<string, string>;
   readonly chosen: string | null;
   readonly onChoose: (path: string) => void;
 }
 
-/** The records to pick from, or why there are none: still loading, none kept, none matching, or a failed listing to retry. */
-function Listing({ list, shown, taken, chosen, onChoose }: ListingProps) {
+/** The files to pick from, or why there are none: still loading, none kept, none matching, or a failed listing to retry. */
+function Listing({ projectId, list, shown, taken, chosen, onChoose }: ListingProps) {
   if (list.error !== null) {
     return (
       <div role="alert" className="flex items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/12 p-2 text-destructive">
-        <span className="inline-flex items-center gap-1.5"><Icon name="triangle-alert" size={14} />Couldn't list saved records.</span>
+        <span className="inline-flex items-center gap-1.5"><Icon name="triangle-alert" size={14} />Couldn't list project files.</span>
         <Button size="sm" variant="outline" onClick={list.reload}>Retry</Button>
       </div>
     );
@@ -272,14 +277,14 @@ function Listing({ list, shown, taken, chosen, onChoose }: ListingProps) {
     return (
       <div aria-busy="true" className="flex flex-col gap-1.5">
         <Skeleton className="h-6" /><Skeleton className="h-6 w-4/5" /><Skeleton className="h-6 w-11/12" />
-        <span className="caption text-muted-foreground">Loading saved records…</span>
+        <span className="caption text-muted-foreground">Loading project files…</span>
       </div>
     );
   }
-  if (list.records.length === 0) return <p className="p-1 text-muted-foreground">No saved designs, reports or screenshots yet.</p>;
-  if (shown.length === 0) return <p className="p-1 text-muted-foreground">No records match.</p>;
+  if (list.records.length === 0) return <p className="p-1 text-muted-foreground">No project files yet.</p>;
+  if (shown.length === 0) return <p className="p-1 text-muted-foreground">No files match.</p>;
   return (
-    <ul aria-label="Saved records" className="-mx-1 flex max-h-52 flex-col overflow-y-auto">
+    <ul aria-label="Project files" className="-mx-1 flex max-h-52 flex-col overflow-y-auto">
       {shown.map((record) => {
         const why = taken.get(record.path);
         const picked = record.path === chosen;
@@ -287,8 +292,8 @@ function Listing({ list, shown, taken, chosen, onChoose }: ListingProps) {
           <li key={record.path}>
             <Button type="button" variant="ghost" aria-pressed={picked} disabled={why !== undefined} title={why === undefined ? record.path : `${why}: ${record.path}`} onClick={() => onChoose(record.path)}
               className={cn('h-auto w-full justify-start gap-2 px-2 py-1.5 text-xs font-normal', picked && 'bg-primary/12 shadow-[inset_0_0_0_1px] shadow-primary/45')}>
-              {RECORD_KIND_STYLE[record.kind].icon}
-              <span className="min-w-0 flex-1 truncate text-left">{recordTitleOf(record.path)}</span>
+              <FileThumb projectId={projectId} file={record} compact />
+              <span className="min-w-0 flex-1 truncate text-left">{record.title}</span>
               {picked ? <Icon name="check" size={14} className="text-primary" /> : <span className="caption text-muted-foreground">{why ?? day(record.mtimeMs)}</span>}
             </Button>
           </li>
