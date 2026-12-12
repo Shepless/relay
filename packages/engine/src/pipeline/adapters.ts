@@ -14,7 +14,7 @@ import { changedPaths, revParse, runGit } from '../git/git';
 import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
-import type { AgentPrompt, PromptAssembler } from '../knowledge/deliver';
+import type { AgentPrompt, PromptAssembler } from '../files/prompt';
 import { ensureVersionFree, nextReleaseVersion } from '../release/version';
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishRequest } from '../release/publish';
@@ -49,7 +49,7 @@ export interface LiveDeps {
   readonly now: () => number;
   /** The project's `records/` folder: the attached records a step's prompt names are resolved under it; without it, none are named. */
   readonly recordsDir?: string;
-  /** Makes each model step's prompt from the rules and the packs for its role and the slice's lanes; without it, the step gets only its agent's instructions. */
+  /** Makes each model step's prompt from the rules and the Living Docs; without it, the step gets only its agent's instructions. */
   readonly assemble?: PromptAssembler;
   /** Global concurrency leases (`agent`/`test`) kept over IPC so active work never idles the engine. */
   readonly leases?: LeaseClient;
@@ -84,7 +84,7 @@ const RUN_WORKFLOW = 'SELECT workflow_slug AS slug FROM runs WHERE id = ?';
 
 /** What a model step runs from: its run's workflow and whether it builds in a worktree, and its slice's plan. */
 const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, r.workflow_kind AS workflowKind, json_extract(r.pipeline_json, '$.usesWorktree') AS usesWorktree,
-    s.id AS sliceId, s.title, s.spec_markdown AS plan, s.lanes_json AS lanes
+    s.id AS sliceId, s.title, s.spec_markdown AS plan
   FROM runs AS r JOIN slices AS s ON s.id = r.slice_id WHERE r.id = ?`;
 /** The route the run's latest successful build or repair ran on: a review must be another family. */
 const BUILT_ON = `SELECT runner_kind AS runner, model_id AS model FROM step_dispatches
@@ -328,7 +328,7 @@ function checkStep(deps: LiveDeps): StepAdapter {
 
 interface StepSource {
   readonly workflowSlug: string; readonly workflowKind: string; readonly usesWorktree: number | null;
-  readonly sliceId: string; readonly title: string; readonly plan: string; readonly lanes: string;
+  readonly sliceId: string; readonly title: string; readonly plan: string;
 }
 
 /** Model steps: routed over step slots, run in one ACP turn; reviews pass on their recorded `verdict` tool call. */
@@ -456,7 +456,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     const scope = await buildScope(context, place.build, builds, conflicted !== undefined);
     const ask = conflicted ? resolveTask(conflicted) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed);
     const task = await buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build', ask);
-    const end = await acp.prompt(await promptOf(deps, { sessionId, instructions: agent.instructions, lanes: JSON.parse(source.lanes) as string[], task }), 'step');
+    const end = await acp.prompt(await promptOf(deps, { sessionId, instructions: agent.instructions, task }), 'step');
     const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
     const ran = { route, usage, ...(fallback ? { fallback: true as const } : {}) };
     if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
@@ -479,7 +479,7 @@ export function turnUsage(conn: SqlConnection, dispatchId: string, model: string
   };
 }
 
-/** The step's prompt, made with the rules and the packs for its role and lanes when it can be; else its agent's instructions, then its task. */
+/** The step's prompt, made with the rules and the Living Docs when it can be; else its agent's instructions, then its task. */
 export const promptOf = ({ assemble }: Pick<LiveDeps, 'assemble'>, input: AgentPrompt): Promise<string> | string =>
   (assemble ? assemble(input) : [input.instructions.trim(), input.task].filter(Boolean).join('\n\n'));
 

@@ -12,7 +12,7 @@ import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
 import { addCompacted, compactPrompt, markSwitched, payloadOf, withHandOver } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
-import type { PromptAssembler } from '../knowledge/deliver';
+import type { PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { settleQuestions } from '../tools/lead-tools';
 import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
@@ -73,15 +73,13 @@ const HALTED = 'This chat was stopped before it could be compacted';
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 export const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
 /**
- * `prompt` as chat `sessionId` is sent it: a fresh thread (`fresh`) is first told its role, assembled with the rules and packs when it can be. Lead gets Relay's own
- * instructions; a legacy chat of another agent name (kept in an existing `project.db`) gets only its role, so its rules and packs still frame it.
+ * `prompt` as chat `sessionId` is sent it: a fresh thread (`fresh`) is first told its role, assembled with the rules and docs when it can be. Lead gets Relay's own
+ * instructions; a legacy chat of another agent name (kept in an existing `project.db`) gets only its role, so its rules and docs still frame it.
  */
 function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boolean, { assemble }: ChatRunnerOptions): Promise<string> | string {
   if (!fresh) return prompt;
-  const lead = isLead(chat);
-  const role = lead ? 'lead' : chat.agent.toLowerCase();
-  const instructions = lead ? LEAD_INSTRUCTIONS : '';
-  return assemble ? assemble({ sessionId, role, instructions, lanes: [], task: prompt }) : [instructions, prompt].filter(Boolean).join('\n\n');
+  const instructions = isLead(chat) ? LEAD_INSTRUCTIONS : '';
+  return assemble ? assemble({ sessionId, instructions, task: prompt }) : [instructions, prompt].filter(Boolean).join('\n\n');
 }
 
 /** The route `chat` runs on, exactly as the owner picked it, or why it cannot run. */

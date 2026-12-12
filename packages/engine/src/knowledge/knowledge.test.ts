@@ -7,7 +7,7 @@ import { V2_FOUNDATION_DESCRIPTION, V2_PACKS, writeV2Home, writeV2Packs } from '
 import { afterEach, expect, test } from 'vitest';
 import { commit, tempRepo } from '../git/fixture';
 import { testProject, workflow } from '../pipeline/fixture';
-import { assemblePrompt, checkPacks, KnowledgeProposals, loadPacks, matchPacks, planRefresh } from '../index';
+import { checkPacks, KnowledgeProposals, loadPacks, matchPacks, planRefresh } from '../index';
 import type { KnowledgePack } from './packs';
 
 const cleanups: (() => void)[] = [];
@@ -25,11 +25,11 @@ function repoWithPacks(packs: Record<string, { head: string[]; body: string; ext
   return repo;
 }
 
-test('packs are matched only by their frontmatter (everyone, roles, paths against lanes), given alphabetically within the token cap, and the prompt head is cache-stable', () => {
+test('packs are matched only by their frontmatter (everyone, roles, paths against lanes), alphabetically', () => {
   const repo = repoWithPacks({
     zeta: { head: ['title: Engine', 'paths:', '  - relay-v3/packages/engine/src/**'], body: 'Engine notes.', extra: { 'b.md': 'Second.', 'a.md': 'First.' } },
     alpha: { head: ['title: Storage', 'paths: [relay-v3/packages/storage/src/**]'], body: 'Storage notes.' },
-    big: { head: ['title: Huge', 'roles: [coder]'], body: 'x'.repeat(40_000) },
+    big: { head: ['title: Huge', 'roles: [coder]'], body: 'Big notes.' },
     house: { head: ['title: House', 'everyone: true'], body: 'House notes.' },
     web: { head: ['title: Web', 'paths: [relay-v3/packages/web/**]'], body: 'Web notes.' },
     broken: { head: ['paths: [src/**]'], body: 'No title.' },
@@ -43,19 +43,6 @@ test('packs are matched only by their frontmatter (everyone, roles, paths agains
   // Roles ignore case and surrounding space; a pack whose frontmatter names neither the role nor a lane is never given.
   const byRole = matchPacks(packs, { lanes: ['relay-v3/packages/storage/src/index.ts'], role: ' Coder ' });
   expect(byRole.map((pack) => pack.name)).toEqual(['alpha', 'big', 'house']);
-
-  const prompt = (task: string) => assemblePrompt({ role: 'You are the Coder.', globalRules: 'G', projectRules: 'P', packs, matched, task });
-  const first = prompt('Build slice one');
-  expect(first.included).toEqual(['alpha', 'house', 'zeta']);
-  expect(first.overBudget).toEqual(['big']);
-  const order = ['You are the Coder.', 'Rules for every project', 'Rules for this project', 'Knowledge: alpha', 'Knowledge: house',
-    'Knowledge: zeta', '- big: Huge\n- web: Web', '# Task'].map((part) => first.text.indexOf(part));
-  expect(order).toEqual([...order].sort((a, b) => a - b));
-  expect(order).not.toContain(-1);
-
-  const second = prompt('Build slice two');
-  const head = (text: string) => text.slice(0, text.indexOf('# Task'));
-  expect(head(second.text)).toBe(head(first.text));
 });
 
 test('check finds stale packs from git alone, and refresh runs only when asked, on the research investigate models', async () => {
@@ -178,7 +165,7 @@ test('v2 knowledge areas migrated by migrateV2ToV3 load as valid v3 packs, scope
   ]);
 });
 
-test('the shipped v3 house rules are lean, and the three v3 packs are valid, fit the pack budget and meet only their lanes', () => {
+test('the shipped v3 house rules are lean, and the three v3 packs are valid and meet only their lanes', () => {
   const knowledge = join(dirname(fileURLToPath(import.meta.url)), '../../../../knowledge');
   const ruleTokens = Math.ceil(readFileSync(join(knowledge, 'rules.md'), 'utf8').length / 4);
   expect(ruleTokens).toBeGreaterThanOrEqual(800);
@@ -187,8 +174,6 @@ test('the shipped v3 house rules are lean, and the three v3 packs are valid, fit
   const { packs, invalid } = loadPacks(knowledge);
   expect(invalid).toEqual([]);
   expect(packs.map((pack) => pack.name)).toEqual(['v3-architecture', 'v3-frontend', 'v3-storage']);
-  const all = assemblePrompt({ role: 'R', globalRules: 'G', projectRules: 'P', packs, matched: packs, task: 'T' });
-  expect(all.overBudget).toEqual([]);
 
   const names = (lane: string) => matchPacks(packs, { lanes: [lane], role: 'coder' }).map((pack) => pack.name);
   expect(names('packages/storage/src/**')).toEqual(['v3-architecture', 'v3-storage']);

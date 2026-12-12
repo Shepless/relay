@@ -8,7 +8,7 @@ import { ChatRunner, ToolServer, WakeScheduler } from '../index';
 import { PipelineCoordinator } from '../pipeline/coordinator';
 import { scriptedAdapters, sliceRow, testProject, workflow } from '../pipeline/fixture';
 import { subscription } from '../routing/fixture';
-import { promptAssembler } from '../knowledge/deliver';
+import { promptAssembler } from '../files/prompt';
 import { ChatQueue } from '../views/chat-queue';
 import { wakeDelivery } from '../views/chat-writes';
 import { rpc, testEngine } from '../views/fixture';
@@ -193,7 +193,7 @@ function heldRunner(options: { steering?: boolean; holdInit?: boolean } = {}) {
 
 /**
  * The primary Lead chat as `main.ts` wires it: its runner tells the scheduler when it goes idle, the scheduler queues the
- * notes as Relay's own message and runs it, and a fresh Lead thread's first prompt is assembled with the rules and packs.
+ * notes as Relay's own message and runs it, and a fresh Lead thread's first prompt is assembled with the rules and docs.
  */
 async function wiredLead(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus') {
   let scheduler: WakeScheduler | null = null;
@@ -207,15 +207,15 @@ async function wiredLead(spawn: AcpSessionOptions['spawn'], model: string | null
     chatRunner = new ChatRunner({
       conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => null,
       tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      assemble: promptAssembler(conn, { knowledgeDir: join(dir, 'knowledge'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
+      assemble: promptAssembler(conn, { recordsDir: join(dir, 'records'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
       onIdle: (sessionId) => scheduler?.notify(sessionId),
     });
     scheduler = new WakeScheduler(conn, { busy: (sessionId) => chatRunner.busy(sessionId), deliver: wakeDelivery(conn, chatQueue, chatRunner) }, blobs);
     return chatRunner;
   }, undefined, dir);
   made.push({ remove: async () => { await engine.remove(); rmSync(dir, { recursive: true, force: true }); } });
-  mkdirSync(join(dir, 'knowledge', 'house'), { recursive: true });
-  writeFileSync(join(dir, 'knowledge', 'house', 'pack.md'), '---\ntitle: House\neveryone: true\n---\nHouse notes.\n');
+  mkdirSync(join(dir, 'records', 'docs'), { recursive: true });
+  writeFileSync(join(dir, 'records', 'docs', 'house.md'), '---\ntitle: House\nsummary: House guide.\nalwaysInclude: true\n---\n\nHouse notes.\n');
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
   /** A worker's report kept for Lead, its wake queued, as `coord-tools` keeps mail and calls `onMail`. */
@@ -231,13 +231,13 @@ test('a worker\'s report wakes an idle Lead once, waits for a busy Lead\'s turn 
   const live = heldRunner();
   const { engine, lead, report, unread, notify } = await wiredLead(live.spawn);
 
-  // Idle: woken at once, by one turn, its fresh thread given the rules and packs, the notes kept as Relay's own message.
+  // Idle: woken at once, by one turn, its fresh thread given the rules and docs, the notes kept as Relay's own message.
   report('Task t1 "Build" completed.');
   await settle(() => live.prompts.length === 1);
   await settle();
   expect(live.prompts).toHaveLength(1);
   expect(live.prompts[0]).toMatch(/# Rules for every project\n\n- Be plain\.[\s\S]*- v3 only\.[\s\S]*House notes\.[\s\S]*1 new message[\s\S]*Task t1 "Build" completed\./);
-  expect(engine.conn.prepare('SELECT pack_name AS pack FROM knowledge_deliveries WHERE session_id = ?').all(lead)).toEqual([{ pack: 'house' }]);
+  expect(engine.conn.prepare('SELECT pack_name AS pack FROM knowledge_deliveries WHERE session_id = ?').all(lead)).toEqual([{ pack: 'docs/house.md' }]);
   // Relay's own message and turn: never one Retry or Edit may replace.
   expect(engine.conn.prepare(`SELECT json_extract(i.payload_json, '$.source') AS said, t.source AS turn FROM items AS i JOIN turns AS t ON t.id = i.turn_id
     WHERE i.kind = 'user_message'`).all()).toEqual([{ said: 'system', turn: 'system' }]);

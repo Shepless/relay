@@ -16,7 +16,7 @@ import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/sessio
 import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
-import type { PromptAssembler } from '../knowledge/deliver';
+import type { PromptAssembler } from '../files/prompt';
 import { preflight } from '../routing/router';
 import { keepRecord } from '../tools/records';
 import { ChatReads } from '../views/chat-reads';
@@ -606,7 +606,7 @@ export class PlaybookRunner {
       signal.addEventListener('abort', kill, { once: true });
       try {
         const task = this.task(run, step, prior);
-        const end = await acp.prompt(await promptOf(this.options, { sessionId, instructions: agent.instructions, lanes: [], task }), 'step');
+        const end = await acp.prompt(await promptOf(this.options, { sessionId, instructions: agent.instructions, task }), 'step');
         const usage = turnUsage(conn, dispatchId, route.model, end.usage);
         if (end.state === 'failed') return { result: { outcome: 'failed', route, usage, summary: end.stopReason ?? 'The runner failed' }, artifacts: [] };
         const said = lastWords(new ChatReads(conn, (hash) => blobs.read(hash)), sessionId);

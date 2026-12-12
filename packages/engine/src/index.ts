@@ -40,7 +40,6 @@ export { serveLoopback } from './tools/http';
 export { verdictTool } from './tools/verdict';
 export { loadPacks } from './knowledge/packs';
 export { matchPacks } from './knowledge/match';
-export { assemblePrompt } from './knowledge/prompt';
 export { checkPacks, planRefresh } from './knowledge/upkeep';
 export { KnowledgeProposals } from './knowledge/proposals';
 export { readEfficiency } from './efficiency/rollups';

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { DISPATCH, dispatchProject, mockRunner } from '../acp/fixture';
 import type { Worktrees } from '../git/worktrees';
-import { promptAssembler } from '../knowledge/deliver';
+import { promptAssembler } from '../files/prompt';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
 import type { LeaseClient } from '../views/session';
@@ -29,7 +29,7 @@ const review: WorkflowStep = { ...(workflow('feature').steps.find((step) => step
 function reviewRun(): SqlConnection {
   const conn = dispatchProject('review');
   conn.db.exec(`UPDATE runs SET workflow_slug = 'feature', workflow_kind = 'delivery';
-    UPDATE slices SET spec_markdown = 'Build the thing.', lanes_json = '["relay-v3/packages/engine/src/**"]';`);
+    UPDATE slices SET spec_markdown = 'Build the thing.';`);
   return conn;
 }
 
@@ -50,21 +50,20 @@ test('a review is routed away from the family of the run\'s latest build, a repa
   expect(routeOf(conn, 'r1', 'feature', review, [], availability)).toMatchObject({ kind: 'dispatch', route: GEMINI });
 });
 
-test('a review step is prompted with its core mechanics, its brief, the rules and the packs for the slice\'s lanes with no host agent consulted, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
+test('a review step is prompted with its core mechanics, its brief, the rules and the Living Docs with no host agent consulted, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(join(dir, 'knowledge', 'engine'), { recursive: true });
-  writeFileSync(join(dir, 'knowledge', 'engine', 'pack.md'), '---\ntitle: Engine\npaths: [relay-v3/packages/engine/src/**]\n---\nEngine notes.\n');
-  mkdirSync(join(dir, 'knowledge', 'style'));
-  writeFileSync(join(dir, 'knowledge', 'style', 'pack.md'), '---\ntitle: Style\npaths: [docs/**]\n---\nStyle notes.\n');
+  mkdirSync(join(dir, 'records', 'docs'), { recursive: true });
+  writeFileSync(join(dir, 'records', 'docs', 'engine.md'), '---\ntitle: Engine\nsummary: Engine guide.\nalwaysInclude: true\n---\n\nEngine notes.\n');
+  writeFileSync(join(dir, 'records', 'docs', 'style.md'), '---\ntitle: Style\nsummary: Style guide.\nalwaysInclude: false\n---\n\nStyle details.\n');
   const prompts: string[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
-    assemble: promptAssembler(conn, { knowledgeDir: join(dir, 'knowledge'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
+    assemble: promptAssembler(conn, { recordsDir: join(dir, 'records'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
     spawn: () => {
       const runner = mockRunner(7, {
         notification: () => undefined,
@@ -89,10 +88,11 @@ test('a review step is prompted with its core mechanics, its brief, the rules an
   expect(result).toMatchObject({ outcome: 'failed', summary: 'The reviewer gave no verdict. Its last words: Two problems found.' });
   expect(prompts).toHaveLength(1);
   expect(prompts[0]).toMatch(/independent, adversarial reviewer[\s\S]*- Be plain\.[\s\S]*- v3 only\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*This step's brief:\nCheck the plan's acceptance\.[\s\S]*relay `verdict` tool/);
-  expect(prompts[0]).not.toContain('Style notes.');
-  // The packs given are recorded against the step's own session.
+  expect(prompts[0]).toContain('- docs/style.md — Style guide.');
+  expect(prompts[0]).not.toContain('Style details.');
+  // The docs given whole are recorded against the step's own session.
   expect(conn.prepare('SELECT s.agent_name AS agent, k.pack_name AS pack FROM knowledge_deliveries AS k JOIN sessions AS s ON s.id = k.session_id ORDER BY pack').all())
-    .toEqual([{ agent: 'review', pack: 'engine' }]);
+    .toEqual([{ agent: 'review', pack: 'docs/engine.md' }]);
 });
 
 test('a review step\'s prompt names the slice\'s attached records, one missing from disk marked and the step still run', async () => {

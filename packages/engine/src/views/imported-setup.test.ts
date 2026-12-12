@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { commit, sh, tempRepo } from '../git/fixture';
 import { plainConnection } from '../pipeline/fixture';
-import { assemblePrompt, loadPacks, matchPacks } from '../index';
 import { assembleLeadTools } from '../tools/lead-tools';
 import { composeTools } from '../tools/actions';
 import { HostBridge } from '../tools/preview';
@@ -81,7 +80,7 @@ function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testE
   }).handlers);
 }
 
-test('Lead\'s tools give the imported rules and packs, and a worker prompt is assembled from them after the imported rules, in spec order', async () => {
+test('Lead\'s tools give the imported rules and packs', async () => {
   const { v3, repo } = imported();
   const engine = testEngine({}, undefined, undefined, undefined, join(v3, 'projects', 'p1'));
   cleanups.push(engine.remove);
@@ -95,16 +94,6 @@ test('Lead\'s tools give the imported rules and packs, and a worker prompt is as
   const app = await call<{ content: string }>('project', { action: 'house_rules', scope: 'app' });
   const project = await call<{ content: string }>('project', { action: 'house_rules', scope: 'project' });
   expect([app.content, project.content]).toEqual([APP_RULES, PROJECT_RULES]);
-
-  const { packs } = loadPacks(join(engine.dir, 'knowledge'));
-  const prompt = assemblePrompt({
-    role: 'You are the Coder.', globalRules: app.content, projectRules: project.content, packs,
-    matched: matchPacks(packs, { lanes: ['relay-v3/packages/engine/src/**'], role: 'coder' }), task: 'Build the slice.',
-  });
-  expect(prompt.included).toEqual(['engine-notes', 'v3-architecture']);
-  const order = ['You are the Coder.', '- Be plain.', '- v3 lives only in relay-v3/.', '## Knowledge: engine-notes', '## Knowledge: v3-architecture', '# Task']
-    .map((part) => prompt.text.indexOf(part));
-  expect(order.every((at, index) => at >= 0 && (index === 0 || at > (order[index - 1] ?? -1)))).toBe(true);
 });
 
 /** The imported project's engine, with no local registry configured unless a test sets one. */

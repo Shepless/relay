@@ -17,7 +17,7 @@ import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths } from '../git/git';
 import type { Worktree, Worktrees } from '../git/worktrees';
-import type { PromptAssembler } from '../knowledge/deliver';
+import type { PromptAssembler } from '../files/prompt';
 import { routeStep } from '../routing/router';
 import { effortProblem } from '../tools/host-tools';
 import type { HostBridge } from '../tools/preview';
@@ -77,7 +77,7 @@ interface Driven {
 /** A completed or released slice as a trial replays it. */
 interface SliceSource {
   readonly sliceId: SliceId; readonly code: string | null; readonly title: string; readonly state: string; readonly milestoneId: string;
-  readonly landedFrom: string | null; readonly landedTo: string | null; readonly plan: string; readonly lanes: string;
+  readonly landedFrom: string | null; readonly landedTo: string | null; readonly plan: string;
 }
 
 /** One trial's replay, set up: its slice, the challenger's launch, and the throwaway worktree it runs in. */
@@ -125,7 +125,7 @@ const OPEN = new Set<AbTestTrial['status']>(['pending', 'running']);
 const CODE = `(SELECT m.code FROM milestones AS m WHERE m.id = s.milestone_id) || '/' || printf('%02d', (SELECT count(*) FROM slices AS o
     WHERE o.milestone_id = s.milestone_id AND (o.position < s.position OR (o.position = s.position AND o.id <= s.id))))`;
 const SLICE = `SELECT s.id AS sliceId, ${CODE} AS code, s.title, s.state, s.milestone_id AS milestoneId, s.landed_from AS landedFrom,
-    s.landed_to AS landedTo, s.spec_markdown AS plan, s.lanes_json AS lanes FROM slices AS s WHERE s.id = ?`;
+    s.landed_to AS landedTo, s.spec_markdown AS plan FROM slices AS s WHERE s.id = ?`;
 /** A dispatch of the slice's latest run that stands as the Control of step `?2` (a review must have given a verdict). */
 const HAS_CONTROL = `EXISTS (SELECT 1 FROM step_dispatches AS d WHERE d.run_id = (SELECT r.id FROM runs AS r WHERE r.slice_id = s.id ORDER BY r.created_at DESC LIMIT 1)
     AND d.step_name = ?2 AND d.outcome IN ('succeeded', 'failed') AND (?2 = 'build' OR d.verdict IS NOT NULL))`;
@@ -561,7 +561,7 @@ export class AbTestRunner {
     const kill = (): void => acp.kill();
     signal.addEventListener('abort', kill, { once: true });
     try {
-      const prompt = await promptOf(this.options, { sessionId, instructions: agent.instructions, lanes: JSON.parse(slice.lanes) as string[], task });
+      const prompt = await promptOf(this.options, { sessionId, instructions: agent.instructions, task });
       const end = await acp.prompt(prompt, 'step');
       const usage = turnUsage(conn, dispatchId, route.model, end.usage);
       if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route), usage };

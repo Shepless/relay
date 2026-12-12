@@ -7,10 +7,11 @@ import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BtwRunner } from './acp/btw-runner';
+import { migrateKnowledgePacksToDocs } from './files/migrate';
+import { promptAssembler } from './files/prompt';
 import { currentBranch } from './git/git';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
 import { ProjectIntegrationsStore } from './integrations/registry';
-import { promptAssembler } from './knowledge/deliver';
 import { AbTestRunner } from './pipeline/abtest-runner';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
@@ -32,9 +33,12 @@ const fail = (what: string) => (error: unknown): void => {
 const { projectDir, repoDir } = parseEngineArgs(process.argv.slice(2));
 const lock = await acquireProjectLock(projectDir);
 process.once('exit', () => lock.release());
+// Knowledge packs become Living Docs before anything reads either; a failure leaves `knowledge/` in place to try again next start.
+await migrateKnowledgePacksToDocs(projectDir).catch(fail('migrating knowledge packs to Living Docs'));
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
 const blobs = new BlobStore(join(projectDir, 'blobs'));
 const knowledge = { dir: join(projectDir, 'knowledge'), repoDir };
+const recordsDir = join(projectDir, 'records');
 // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
 const send = (message: EngineToServer): void => {
   if (process.connected) process.send?.(message);
@@ -45,9 +49,9 @@ const bridge = new HostBridge(send);
 // it is made below from those very tools.
 const settings = settingsHandlers(conn, repoDir);
 // Every agent's first prompt (a step's, a worker's, a fresh Lead thread's) is made one way: its role, the host's rules and
-// this project's, and the knowledge packs for its role and lanes, each pack given recorded against its session.
+// this project's, and the always-included Living Docs, each doc given recorded against its session.
 const assemble = promptAssembler(conn, {
-  knowledgeDir: knowledge.dir,
+  recordsDir,
   globalRules: async () => (await bridge.host('global.rules', { op: 'get' })).content,
   projectRules: async () => (await settings['roadmap.rules']({ op: 'get' })).content,
 });
@@ -92,7 +96,6 @@ const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs
   lease: leasedBy(leases, 'test'),
 });
 const integrations = new ProjectIntegrationsStore(conn);
-const recordsDir = join(projectDir, 'records');
 // Playbooks: thinking workflows run once on an objective from a chat, their steps' reports kept beside the roadmap's records.
 const playbooks = new PlaybookRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases,
