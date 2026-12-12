@@ -124,6 +124,12 @@ export function onFailure(failure: Failure): FailureAction {
   const again = unrun(failure) ?? faultHold(failure) ?? retry(failure);
   if (again) return again;
   if (workflow.onFailure === 'pause_owner' || !REPAIRABLE.has(step.step_type)) return exhausted(failure);
+  return repairOrReplan(failure);
+}
+
+/** A repairable failure: repair while its lane has attempts left, else the one replan if the work may be wiped, else hold. */
+function repairOrReplan(failure: Failure): FailureAction {
+  const { workflow, step } = failure;
   const repair = repairStep(workflow);
   const lane = laneOf(step, failure.repairLane);
   const used = lane === 'review' ? failure.reviewRepairs : failure.checkRepairs;
