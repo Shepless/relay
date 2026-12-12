@@ -414,7 +414,7 @@ test('status and update read and pull Relay\'s image with the update connection\
   const h = host();
   const creds = { registry: 'docker.io', auth: { username: 'me', password: 'token' } };
   h.updateAuth.mockReturnValue(creds);
-  h.updater.status.mockResolvedValue({ image: 'relay:latest', latestDigest: null, latestVersion: '3.13.0', updateAvailable: true, busy: false } as never);
+  h.updater.status.mockResolvedValue({ image: 'relay:latest', latestDigest: 'sha256:0123456789abcdef0123', latestVersion: '3.13.0', updateAvailable: true, busy: false } as never);
   expect((await h.rpc['global.server.status']({})).updateAvailable).toBe('3.13.0');
   await h.rpc['global.server.act']({ action: 'update' });
   expect([h.updater.status.mock.calls, h.updater.apply.mock.calls]).toEqual([[[creds], [creds, { fresh: true }]], [[creds]]]);
@@ -468,7 +468,7 @@ test('integrations.connections answers its listing on every op, from the window 
 
 test('an older or equal release on :latest, or no fresh status at all, is never offered or applied; a newer one, or no readable version, defers to the sidecar', async () => {
   const h = host();
-  const status = (latestVersion: string | null) => ({ image: 'relay:latest', latestDigest: 'sha256:0123456789abcdef0123', latestVersion, updateAvailable: true, busy: false }) as never;
+  const status = (latestVersion: string | null, updateAvailable = true, latestDigest: string | null = 'sha256:0123456789abcdef0123') => ({ image: 'relay:latest', latestDigest, latestVersion, updateAvailable, busy: false }) as never;
   for (const [latest, offered] of [['v2.9.0', null], ['3.0.0', null], ['v3.1.0', 'v3.1.0'], [null, 'sha256:0123456789ab']] as const) {
     h.updater.status.mockResolvedValue(status(latest));
     expect((await h.rpc['global.server.status']({})).updateAvailable).toBe(offered);
@@ -477,8 +477,11 @@ test('an older or equal release on :latest, or no fresh status at all, is never 
   h.updater.status.mockResolvedValue(null);
   await expect(h.rpc['global.server.act']({ action: 'update' })).rejects.toMatchObject({ code: 'failed' });
   expect(h.updater.status).toHaveBeenLastCalledWith(undefined, { fresh: true });
-  for (const stale of ['v2.9.0', '3.0.0']) {
-    h.updater.status.mockResolvedValue(status(stale));
+  // a registry that is down still answers 200, with no digest and nothing available
+  h.updater.status.mockResolvedValue(status(null, false, null));
+  await expect(h.rpc['global.server.act']({ action: 'update' })).rejects.toMatchObject({ code: 'failed' });
+  for (const stale of [status('v2.9.0'), status('3.0.0'), status(null, false), status('v3.1.0', false)]) {
+    h.updater.status.mockResolvedValue(stale);
     await expect(h.rpc['global.server.act']({ action: 'update' })).rejects.toMatchObject({ code: 'conflict' });
   }
   expect([h.updater.apply, h.announce].map((called) => called.mock.calls.length)).toEqual([0, 0]);
@@ -489,7 +492,7 @@ test('an older or equal release on :latest, or no fresh status at all, is never 
 
 test('a failed update or restart announces nothing to the tabs', async () => {
   const h = host();
-  h.updater.status.mockResolvedValue({ image: 'relay:latest', latestDigest: null, latestVersion: '3.13.0', updateAvailable: true, busy: false } as never);
+  h.updater.status.mockResolvedValue({ image: 'relay:latest', latestDigest: 'sha256:0123456789abcdef0123', latestVersion: '3.13.0', updateAvailable: true, busy: false } as never);
   h.updater.apply.mockRejectedValueOnce(new Error('sidecar down'));
   h.restart.mockRejectedValueOnce(new Error('sidecar down'));
 

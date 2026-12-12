@@ -21,6 +21,7 @@ import { SecretBox, loadIntegrationKey } from './control/secret-box';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
 import { TriggerWake } from './control/trigger-wake';
+import { updateStatusWatch } from './control/update-status-watch';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
 import { projectDataDir } from './http/layout';
@@ -327,13 +328,14 @@ const refreshUpdateStatus = (): void => {
   hostView.changed();
   serverView.changed();
 };
-conn.onChange(({ table, entityId }) => {
+const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
+conn.onChange((change) => {
+  const { table, entityId } = change;
   // a preview's row is keyed by its project
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
   if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
-  // the update connection, or the connection it names, changed: a status read with the old credentials is stale
-  if (table === 'settings' || table === 'integration_connections') refreshUpdateStatus();
+  watchUpdateStatus(change);
   const view = viewOfTable(table);
   if (view) mux.changed(view);
 });

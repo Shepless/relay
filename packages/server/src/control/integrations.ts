@@ -187,7 +187,8 @@ export class IntegrationsService {
   /** The secret `blob` seals, or null when this host's key cannot open it (the connection is then marked `needs_secret`). */
   private open(row: SecretRow, blob: Uint8Array): string | null {
     const secret = this.box.open(row.id, blob, row.keyVersion);
-    if (secret === null) this.store.integrations.recordTest(row.id, { status: 'needs_secret', error: UNREADABLE });
+    // already marked: rewriting the row would announce a change that re-reads it (and so spin) for nothing new
+    if (secret === null && this.store.integrations.get(row.id)?.status !== 'needs_secret') this.store.integrations.recordTest(row.id, { status: 'needs_secret', error: UNREADABLE });
     return secret;
   }
 

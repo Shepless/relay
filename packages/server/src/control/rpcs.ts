@@ -232,9 +232,10 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
         const source = plane.updateAuth();
         // fresh: a cached answer may predate a newly pushed (or rolled-back) image
         const status = await updater.status(source, { fresh: true });
-        if (status === null) throw new CodedError('failed', 'relay-updater could not say what the registry holds, so nothing was applied: try again shortly.');
+        // an unreachable registry still answers 200 with a null digest: nothing is known to apply
+        if (status === null || status.latestDigest === null) throw new CodedError('failed', 'relay-updater could not say what the registry holds, so nothing was applied: try again shortly.');
         // `:latest` can hold an older or equal release (a rollback or a re-tag): never apply it as an "update"
-        if (!isNewerVersion(status.latestVersion, plane.version, true)) throw new CodedError('conflict', `The registry's ${status.latestVersion} is not newer than the running ${plane.version}.`);
+        if (!status.updateAvailable || !isNewerVersion(status.latestVersion, plane.version, status.updateAvailable)) throw new CodedError('conflict', `The registry's ${status.latestVersion} is not newer than the running ${plane.version}.`);
         const next = targetOf(status) || plane.version;
         await updater.apply(source);
         announce('updating', next);

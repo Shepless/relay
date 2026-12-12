@@ -80,6 +80,10 @@ test('release credentials resolve only for the host the connection was saved for
   const elsewhere = new IntegrationsService(store, new SecretBox(randomBytes(32)), hubFetch);
   expect(() => elsewhere.resolveRegistryAuth('conn-1', 'docker.io')).toThrow(/Re-enter the access token/);
   expect(store.integrations.get('conn-1')?.status).toBe('needs_secret');
+  // already marked: reading it again writes nothing, so no change is announced that would re-trigger the read
+  const record = vi.spyOn(store.integrations, 'recordTest');
+  expect(() => elsewhere.resolveUpdateAuth('conn-1')).toThrow(/Re-enter the access token/);
+  expect(record).not.toHaveBeenCalled();
   expect(new IntegrationsService(store, new SecretBox(key)).resolveRegistryAuth('conn-1', 'docker.io').password).toBe(SECRET);
 
   integrations.remove('conn-1');
