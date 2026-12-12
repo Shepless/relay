@@ -322,7 +322,8 @@ async function waitReady(run: Run, targets: readonly Service[]): Promise<void> {
     );
     const settled = targets.every((service) => service.exit !== undefined || service.readyMs !== undefined);
     if (settled || targets.some((service) => crashedIn(run, service)) || Date.now() >= deadline) return;
-    await Promise.race([...targets.map((service) => service.exited), sleep(PROBE_MS)]);
+    // Only still-running services: an exited one's promise is already settled and would spin this loop.
+    await Promise.race([...targets.filter((service) => service.exit === undefined).map((service) => service.exited), sleep(PROBE_MS)]);
   }
 }
 

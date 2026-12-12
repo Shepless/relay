@@ -152,7 +152,15 @@ export class PreviewManager {
   private async restartService(projectId: string, service: string): Promise<void> {
     const adapter = this.adapterOf(projectId);
     if (adapter.restartService === undefined) throw new PreviewError('invalid', 'A preview restarts as a whole, not one service at a time');
-    this.record(projectId, await adapter.restartService(projectId, service));
+    let restarted: AdapterStatus;
+    try {
+      restarted = await adapter.restartService(projectId, service);
+    } catch (error) {
+      // A refusal leaves the preview as it was; a service that crashed on restart is recorded so tabs learn of it now.
+      if (!(error instanceof PreviewError) || error.code === 'failed') this.save(projectId, { state: 'failed' }, reasonOf(error));
+      throw error;
+    }
+    this.record(projectId, restarted);
   }
 
   private writeStdin(projectId: string, data: string): Promise<void> {
@@ -279,8 +287,9 @@ export class PreviewManager {
   private async start(projectId: string, options: StartOptions, mode: StartMode = 'start'): Promise<void> {
     const config = this.startable(projectId, options);
     const { adapter, target } = await this.chosen(projectId, options, config);
-    const previous = this.shown.get(projectId)?.adapter;
-    if (mode !== 'start' || (previous !== undefined && previous !== adapter)) await this.stop(projectId, previous ?? adapter);
+    const previous = this.shown.get(projectId);
+    // A stopped preview on another adapter has nothing left to stop (and its adapter may no longer be reachable).
+    if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter);
     const before = this.beforeStart(projectId);
     const number = ++this.startCount;
     this.shown.set(projectId, { adapter, target, live: true });
@@ -442,7 +451,7 @@ export class PreviewManager {
   }
 
   private record(projectId: string, status: AdapterStatus): void {
-    this.save(projectId, { state: status.state, url: status.url ?? null });
+    this.save(projectId, { state: status.state, url: status.url ?? null }, failureOf(status));
   }
 
   /** The project's preview row; a project that does not exist is refused. */
