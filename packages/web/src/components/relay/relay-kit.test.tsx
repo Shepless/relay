@@ -487,6 +487,9 @@ test('Callout shows its action row only when it has something to put there, and 
   expect(full.querySelector('section')?.className).toContain('border-border');
   const stacked = mount(<Callout icon="hand" title="Decide" badges={<Badge>Gate</Badge>} actions={<Button>Approve</Button>} stacked />);
   expect(one(stacked, 'section > div:last-child').className).toContain('[&>button]:flex-1');
+  const failed = mount(<Callout tone="destructive" icon="hand" title="Failed" actions={<Button>Restart</Button>}><pre>tail</pre></Callout>);
+  expect(failed.querySelector('section')?.className).toContain('border-destructive/35');
+  expect([one(failed, 'pre').textContent, all(failed, 'section > div').length]).toEqual(['tail', 3]); // header, body, actions
 
   const grid = mount(<StatGrid cols={3} framed>{false}<Stat label="Cost" value="$4" sub="today" /><Stat label="Runs" value={9} meter={<Progress value={9} />} size="lg" />{null}</StatGrid>);
   expect(all(grid, '.bg-card')).toHaveLength(2);

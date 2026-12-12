@@ -107,9 +107,14 @@ export function Banner({ icon = 'lightbulb', children, actions }: BannerProps) {
   );
 }
 
+type CalloutTone = 'attention' | 'neutral' | 'destructive';
+
+const CALLOUT_BORDER: Readonly<Record<CalloutTone, string>> = { attention: 'border-warning/35', neutral: 'border-border', destructive: 'border-destructive/35' };
+const CALLOUT_TILE: Readonly<Record<CalloutTone, string>> = { attention: 'bg-warning/12 text-warning', neutral: 'bg-secondary text-primary', destructive: 'bg-destructive/12 text-destructive' };
+
 interface CalloutProps {
-  /** attention: amber border and tile, for something waiting on the owner. */
-  readonly tone?: 'attention' | 'neutral';
+  /** attention: amber border and tile, for something waiting on the owner. destructive: red, for something that failed. */
+  readonly tone?: CalloutTone;
   readonly icon: IconName;
   readonly title: ReactNode;
   readonly description?: ReactNode;
@@ -121,13 +126,15 @@ interface CalloutProps {
   readonly aside?: ReactNode;
   /** Touch layout. */
   readonly stacked?: boolean;
+  /** Structured body between the header and the actions, e.g. a log tail. */
+  readonly children?: ReactNode;
 }
 
 /** The action row under a Callout, or nothing when it would be empty. */
 function CalloutActions({ actions, aside, stacked }: Pick<CalloutProps, 'actions' | 'aside' | 'stacked'>) {
   if (!(stacked ? actions : actions || aside)) return null;
   return (
-    <div className={cn('flex items-center gap-2 px-4', stacked ? 'pb-4 [&>button]:flex-1' : 'border-t border-border py-2.5')}>
+    <div className={cn('flex flex-wrap items-center gap-2 px-4', stacked ? 'pb-4 [&>button]:flex-1' : 'border-t border-border py-2.5')}>
       {actions}
       {stacked ? null : <span className="flex-1" />}
       {stacked ? null : aside}
@@ -136,12 +143,11 @@ function CalloutActions({ actions, aside, stacked }: Pick<CalloutProps, 'actions
 }
 
 /** A decision card: what happened, then the one or two things the owner can do about it. */
-export function Callout({ tone = 'attention', icon, title, description, badges, actions, aside, stacked = false }: CalloutProps) {
-  const attention = tone === 'attention';
+export function Callout({ tone = 'attention', icon, title, description, badges, actions, aside, stacked = false, children }: CalloutProps) {
   return (
-    <section className={cn('shrink-0 overflow-hidden rounded-lg border bg-card', attention ? 'border-warning/35' : 'border-border')}>
+    <section className={cn('shrink-0 overflow-hidden rounded-lg border bg-card', CALLOUT_BORDER[tone])}>
       <div className={cn('flex items-start gap-3 px-4', stacked ? 'py-3.5' : 'py-3')}>
-        <span className={cn('grid size-7 shrink-0 place-items-center rounded-md', attention ? 'bg-warning/12 text-warning' : 'bg-secondary text-primary')}>
+        <span className={cn('grid size-7 shrink-0 place-items-center rounded-md', CALLOUT_TILE[tone])}>
           <Icon name={icon} size={14} />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -151,6 +157,7 @@ export function Callout({ tone = 'attention', icon, title, description, badges, 
         </div>
         {!stacked && badges ? <div className="flex shrink-0 items-center gap-2">{badges}</div> : null}
       </div>
+      {children ? <div className="px-4 pb-3">{children}</div> : null}
       <CalloutActions actions={actions} aside={aside} stacked={stacked} />
     </section>
   );

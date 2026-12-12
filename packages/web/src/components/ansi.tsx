@@ -63,7 +63,7 @@ const BARE_SGR = /(?<!\x1b)\[([0-9;]*)m/g;
  * Terminal text as styled runs: SGR colour and bold kept, every other escape sequence dropped. With `bareSgr`, an SGR
  * missing its ESC is read as one too.
  */
-function parseAnsi(text: string, bareSgr = false): Segment[] {
+export function parseAnsi(text: string, bareSgr = false): Segment[] {
   const crlf = text.replace(/\r\n/g, '\n');
   const source = bareSgr ? crlf.replace(BARE_SGR, '\x1b[$1m') : crlf;
   const segments: Segment[] = [];

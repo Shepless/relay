@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { ADAPTER_CAPABILITIES } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, type PreviewConfig } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
@@ -83,8 +83,16 @@ function find(selector: string, within: ParentNode = document): HTMLElement {
   if (element === null) throw new Error(`nothing matches ${selector}`);
   return element;
 }
+const all = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector));
 const textOf = (selector: string) => find(selector).textContent;
 const click = (element: HTMLElement) => act(() => element.click());
+/** Types into a controlled input the way a browser does. */
+const type = (element: HTMLElement, value: string) =>
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(element, value);
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+const clickLine = (line: number, shiftKey = false) => act(() => void find(`[role="log"] > div:nth-of-type(${line})`).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey })));
 const press = (element: HTMLElement, key: string) => act(() => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
 
 afterEach(() => {
@@ -100,65 +108,258 @@ const menu = (item: string) => {
   return found;
 };
 
-test('Preview is a canvas page: run state, address, adapter and Start/Stop in the top bar, canvas tools in the toolbar, the product framed at Desktop, Tablet or Mobile width', () => {
+const SESSION = '3f0a1c52-7b1e-4c1d-9a55-0d2f6e8b1a10';
+const WEB_CONFIG: PreviewConfig = { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }] };
+const CONSOLE_CONFIG: PreviewConfig = { kind: 'console', name: 'worker', command: 'npm run worker', args: ['--queue=emails'] };
+const web = (state: string, extra: object = {}) => status(state, { config: WEB_CONFIG, ...extra });
+const consoleStatus = (state: string, extra: object = {}) =>
+  status(state, { surface: 'console', adapter: 'console', capabilities: ADAPTER_CAPABILITIES.console.capabilities, config: CONSOLE_CONFIG, url: null, services: [{ name: 'worker', state, pid: 48213 }], ...extra });
+const DETECTION = {
+  source: 'package.json',
+  detectedAt: 1,
+  items: [{ id: 'web', name: 'acme-web', framework: 'Vite', stackIcon: 'vite', cwd: 'apps/web', command: 'npm run dev', port: 'auto', role: 'http_entry', detail: '' }],
+  suggested: WEB_CONFIG,
+};
+
+test('desktop Running Web: header link and service pills, 44px toolbar, framed page, Rebuild only for Compose, and the other states stand in for the frame', () => {
   const screen = renderPreview();
   expect(textOf('[role="status"]')).toContain('Reading the preview');
-  // A preview that cannot be read says why, not "reading" for ever, and reads it afresh on Try again.
+  // A preview that cannot be read says why, and reads it afresh on Try again.
   screen.say({ type: 'sub.error', subId: screen.subOf('preview'), error: { code: 'failed', message: 'The project engine stopped' } });
   expect(textOf('main [role="alert"]')).toContain('The project engine stopped');
   const failedSub = screen.subOf('preview');
   click(control('Try again'));
   expect(screen.subOf('preview')).not.toBe(failedSub);
-  screen.show(status('running'), 1);
 
-  const header = find('header').textContent;
-  expect([header.includes('Preview'), header.includes('Running'), header.includes('p-a.preview.test'), header.includes('web-process'), header.includes('Stop')]).toEqual([true, true, true, true, true]);
-  expect(find('header h1').textContent).toBe('Preview');
+  screen.show(web('running', { services: [{ name: 'api', state: 'running' }, { name: 'web', state: 'failed', exitCode: 1 }] }), 1);
+  const header = find('header');
+  expect(header.textContent).toEqual(expect.stringContaining('Running'));
+  expect(header.textContent).toEqual(expect.stringContaining('api'));
+  expect(header.textContent).toEqual(expect.stringContaining('web · exit 1'));
+  expect(find('header a[href="http://p-a.preview.test/"]').textContent).toBe('p-a.preview.test');
+  expect(header.contains(control('Stop'))).toBe(true);
   const toolbar = find('main .h-11.border-b');
   for (const label of ['Branch or worktree', 'Desktop', 'Tablet', 'Mobile', 'Reload', 'Open in new tab', 'Logs']) expect(toolbar.contains(control(label))).toBe(true);
-  expect(toolbar.textContent).not.toMatch(/Stop|Start|Restart|Keep running/); // the toolbar holds canvas tools only
-  expect(control('Open in new tab').getAttribute('href')).toBe('http://p-a.preview.test/');
+  expect(toolbar.textContent).not.toMatch(/Stop|Start|Restart|Keep running/);
   expect(find('iframe').getAttribute('src')).toBe('http://p-a.preview.test/');
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(find('iframe').getAttribute('sandbox')).not.toContain('allow-top-navigation');
 
-  // The frame narrows to the device width but never sets one, so it shrinks with a 390 px screen.
+  // The frame narrows to the device width but never sets one.
   click(control('Mobile'));
   const frame = find('[data-frame]');
-  expect(frame.dataset['frame']).toBe('mobile');
-  expect(frame.style.maxWidth).toBe('390px');
-  expect(frame.style.width).toBe('');
+  expect([frame.dataset['frame'], frame.style.maxWidth, frame.style.width]).toEqual(['mobile', '390px', '']);
   click(control('Tablet'));
   expect(frame.style.maxWidth).toBe('768px');
 
-  // Stopped, starting and failed show the page-size empty state in place of the frame.
-  for (const [rev, state, title] of [[2, 'stopped', 'The preview is stopped'], [3, 'starting', 'Starting the preview…'], [4, 'failed', 'The preview failed']] as const) {
-    screen.show(status(state), rev);
-    expect([document.querySelector('iframe'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining(title)]);
-  }
-  screen.show(status('stopped'), 5);
+  press(control('More preview actions'), 'Enter');
+  expect(Array.from(document.querySelectorAll('[role="menuitem"]'), (each) => each.textContent)).toEqual(['Restart', 'Keep running']);
+  press(find('[role="menu"]'), 'Escape');
+  screen.show(web('running', { adapter: 'web-compose' }), 2);
+  expect(menu('Rebuild').textContent).toBe('Rebuild');
+  press(find('[role="menu"]'), 'Escape');
+
+  // Starting shows the checklist and subtitle, Failed the destructive callout, Stopped a Start button.
+  screen.show(web('starting', { steps: [{ label: 'Install', state: 'done', durationMs: 1200 }, { label: 'Build', state: 'running' }] }), 3);
+  expect([document.querySelector('iframe'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('Starting preview')]);
+  expect(textOf('[aria-label="Start steps"]')).toEqual(expect.stringContaining('Install1.2s'));
+  expect(textOf('main [role="status"]')).toContain('main · web-process');
+  screen.show(web('failed', { services: [{ name: 'api', state: 'failed', exitCode: 1, detail: 'Error: EADDRINUSE' }] }), 4);
+  expect(textOf('main section')).toEqual(expect.stringContaining('api exited with code 1'));
+  expect(find('main section pre').textContent).toBe('Error: EADDRINUSE');
+  expect(header.contains(control('Restart'))).toBe(true);
+  screen.show(web('stopped'), 5);
+  expect(textOf('main [role="status"], main .title')).toContain('The preview is stopped');
   expect(control('Open in new tab').hasAttribute('disabled')).toBe(true);
   expect(find('header').textContent).toContain('No address yet');
   act(() => screen.root.unmount());
 });
 
-test('on a phone the status strip, reload and open sit under the top bar, the target and Stop in the sticky footer, and Logs in the top bar', () => {
+test('phone: one top bar with an accessible state dot, a full-bleed frame, no strip or footer, and Start on the stopped state', () => {
   const screen = renderPreview(true);
-  screen.show(status('running'), 1);
-  const strip = find('main .h-11.border-b');
-  expect([strip.textContent, strip.contains(control('Reload')), strip.contains(control('Open in new tab'))]).toEqual([expect.stringMatching(/^Runningp-a\.preview\.test/), true, true]);
-  expect(strip.textContent).not.toContain('web-process'); // the strip keeps to state and address
-  const footer = find('main .border-t.bg-background');
-  expect([footer.contains(control('Branch or worktree')), footer.contains(control('Stop'))]).toEqual([true, true]);
-  expect(find('header').contains(control('Preview logs'))).toBe(true);
-  expect(() => control('Tablet')).toThrow(); // the canvas already is a phone's width
-  click(control('Preview logs'));
+  screen.show(web('running'), 1);
+  expect(find('header h1').textContent).toBe('Preview');
+  expect(find('header [role="img"]').getAttribute('aria-label')).toBe('Running');
+  expect([document.querySelector('main .h-11.border-b'), document.querySelector('main .border-t.bg-background')]).toEqual([null, null]);
+  expect(find('header').contains(control('Logs'))).toBe(true);
+  expect(find('[data-frame]').className.split(' ').filter((each) => /border|rounded/.test(each) && !each.startsWith('md:'))).toEqual([]);
+  expect(() => control('Tablet')).toThrow();
+  expect(menu('Reload').textContent).toBe('Reload');
+  press(find('[role="menu"]'), 'Escape');
+  click(control('Logs'));
   expect(find('[role="dialog"]').textContent).toContain('Preview logs');
+  click(control('Close'));
+
+  screen.show(web('stopped'), 2);
+  expect(find('header [role="img"]').getAttribute('aria-label')).toBe('Stopped');
+  click(find('main button'));
+  expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'start' });
+  act(() => screen.root.unmount());
+});
+
+test.each([[false], [true]])('first run (phone: %s): detects the stack, then Auto-detect saves it, Ask Lead goes to chat, Configure manually opens settings', async (phone) => {
+  const screen = renderPreview(phone);
+  screen.show(status('stopped'), 1);
+  expect(find('header').textContent).toContain(phone ? '' : 'Not configured');
+  if (!phone) expect(find('header').textContent).toContain('Set up how Relay runs this project');
+  if (!phone) expect(find('header button[disabled]').textContent).toBe('Start');
+  expect(document.querySelector('main .h-11.border-b')).toBeNull();
+  // a failed detection can be tried again
+  await act(async () => screen.say({ type: 'rpc.error', callId: screen.calls('preview.detect').at(-1)?.callId, error: { code: 'failed', message: 'scan failed' } }));
+  expect(textOf('[aria-label="Detected stack"] [role="alert"]')).toContain('scan failed');
+  click(control('Retry'));
+  expect(screen.calls('preview.detect')).toHaveLength(2);
+  await screen.answer('preview.detect', DETECTION);
+  const card = find('[aria-label="Detected stack"]');
+  expect(card.textContent).toEqual(expect.stringContaining('from package.json'));
+  expect(card.textContent).toEqual(expect.stringContaining('acme-web · Vite'));
+  expect(card.textContent).toEqual(expect.stringContaining('apps/web · npm run dev · :auto'));
+  expect(card.textContent).toContain('HTTP entry');
+  expect(card.querySelector('[data-brand-tile="vite"]')).not.toBeNull();
+
+  click(control('Auto-detect'));
+  expect(screen.calls('preview.configure').at(-1)?.call?.input).toEqual({ config: WEB_CONFIG, startNew: true });
+  click(control('Ask Lead to configure'));
+  expect(screen.calls('chat.open').at(-1)?.call?.input).toEqual({ kind: 'lead' });
+  await screen.answer('chat.open', { sessionId: SESSION });
+  expect(screen.calls('chat.send').at(-1)?.call?.input).toEqual({ kind: 'message', sessionId: SESSION, text: expect.stringContaining('acme-web') });
+  expect(screen.calls('preview.annotate')).toHaveLength(0);
+  await screen.answer('chat.send', { ok: true });
+  expect(textOf('main [role="status"]')).toContain('Sent to Lead');
+  click(control('Configure manually'));
+  expect(window.location.hash).toBe('#/p/p-a/settings?tab=integrations');
+  act(() => screen.root.unmount());
+});
+
+test('Failed: the callout names the failure with its log tail, Ask Lead to fix goes to Lead chat, Restart and Open logs act', async () => {
+  const screen = renderPreview(true);
+  screen.show(web('failed', { lastExitCode: 2, lastError: 'boom' }), 1);
+  expect(textOf('main section')).toEqual(expect.stringContaining('Preview exited with code 2'));
+  click(control('Ask Lead to fix'));
+  await screen.answer('chat.open', { sessionId: SESSION });
+  expect(screen.calls('chat.send').at(-1)?.call?.input).toEqual({ kind: 'message', sessionId: SESSION, text: expect.stringContaining('boom') });
+  click(control('Restart'));
+  expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'restart' });
+  click(control('Open logs'));
+  expect(find('[role="dialog"]').textContent).toContain('Preview logs');
+  act(() => screen.root.unmount());
+});
+
+/** Streams `lines` into the console's log. */
+const output = (screen: ReturnType<typeof renderPreview>, lines: readonly string[], seq = 1) => {
+  screen.say({ type: 'stream.delta', subId: screen.subOf('previewLog'), seq, stream: { name: 'previewLog', chunk: { lines } } });
+  screen.flush();
+};
+
+test('desktop Console: ANSI lines, Shift-click range to a floating send bar, annotate and stdin payloads, header facts, Clear', async () => {
+  const screen = renderPreview();
+  screen.show(consoleStatus('running'), 1);
+  expect(find('header').textContent).toEqual(expect.stringContaining('worker'));
+  expect(find('header').textContent).toEqual(expect.stringContaining('pid 48213'));
+  const toolbar = find('main .h-11.border-b');
+  expect(toolbar.textContent).toContain('npm run worker --queue=emails');
+  for (const label of ['Re-run', 'Clear', 'Logs']) expect(toolbar.contains(control(label))).toBe(true);
+  expect(document.querySelector('iframe')).toBeNull();
+  output(screen, ['boot', '\x1b[31mfailed\x1b[0m job 7', 'retrying']);
+  expect(find('[role="log"] > div:nth-of-type(2) .text-destructive').textContent).toBe('failed');
+  expect(find('[role="log"]').textContent).not.toContain('\x1b');
+
+  clickLine(2);
+  clickLine(3, true);
+  expect(find('[role="log"] > div[aria-selected="true"]').textContent).toContain('failed');
+  expect(find('[aria-label="Send selection to Lead"]').className).toContain('absolute');
+  expect(find('[aria-label="Send selection to Lead"]').className).toContain('bottom-16');
+  type(find('[aria-label="Note for Lead"]'), 'why?');
+  click(control('Send to Lead'));
+  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toEqual({ kind: 'console', fromLine: 2, toLine: 3, lines: ['failed job 7', 'retrying'], tag: 'bug', note: 'why?', command: 'npm run worker --queue=emails', target: null, exitCode: null });
+  clickLine(1); // a newer selection survives the older call's answer
+  await screen.answer('preview.annotate', { sessionId: SESSION, screenshotPath: null, messageSent: true });
+  expect(find('[role="log"] > div[aria-selected="true"]').textContent).toContain('boot');
+  click(control('Clear selection'));
+  expect(document.querySelector('[aria-label="Send selection to Lead"]')).toBeNull();
+
+  const stdin = find('input[aria-label="Standard input"]');
+  expect(stdin.getAttribute('maxlength')).toBe('4095');
+  type(stdin, 'yes');
+  click(control('Send'));
+  expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'stdin', data: 'yes\n' });
+  await screen.answer('preview.control', { ok: true });
+
+  click(control('Clear'));
+  expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'clearLogs' });
+  await screen.answer('preview.control', { ok: true });
+  expect(textOf('[role="log"]')).toBe('No output yet.');
+
+  // A finished exit-0 run stays readable, with no way to write to it.
+  screen.show(consoleStatus('stopped', { lastExitCode: 0 }), 2);
+  expect(document.querySelector('[role="log"]')).not.toBeNull();
+  expect(document.querySelector('input[aria-label="Standard input"]')).toBeNull();
+  act(() => screen.root.unmount());
+});
+
+test('phone Console: tap-range selection docks the send bar over stdin, lines past the window keep their numbers', () => {
+  const screen = renderPreview(true);
+  screen.show(consoleStatus('running'), 1);
+  expect(find('header h1').textContent).toBe('Console');
+  expect(find('header').contains(control('Re-run'))).toBe(true);
+  output(screen, Array.from({ length: 2003 }, (_, index) => `line ${index + 1}`));
+  expect(find('[role="log"] > div:first-of-type').textContent).toBe('4line 4'); // 2000 kept, the first 3 slid out
+  clickLine(1);
+  clickLine(3);
+  expect(find('[role="log"] > div[aria-selected="true"]').textContent).toBe('4line 4');
+  expect(all('[role="log"] > div[aria-selected="true"]')).toHaveLength(3);
+  expect(find('[aria-label="Send selection to Lead"]').className).not.toContain('absolute');
+  expect(document.querySelector('input[aria-label="Standard input"]')).toBeNull();
+  click(control('Clear selection'));
+  expect(document.querySelector('input[aria-label="Standard input"]')).not.toBeNull();
+  act(() => screen.root.unmount());
+});
+
+test('External: a sandboxed frame, or a hand-off card with its integration, URL, copy and link; a non-http address is never framed', async () => {
+  const screen = renderPreview();
+  const external = (embedMode: string, extra: object = {}) =>
+    status('running', { surface: 'embed', adapter: 'external', capabilities: ADAPTER_CAPABILITIES.external.capabilities, url: 'https://figma.example/file', config: { kind: 'external', integrationKey: 'figma', embedMode }, externalAvailable: true, ...extra });
+  screen.show(external('iframe'), 1);
+  expect(find('iframe').getAttribute('sandbox')).not.toContain('allow-top-navigation');
+  expect(document.querySelector('[aria-label="Width"]')).toBeNull();
+  screen.show(external('handoff'), 2);
+  expect([document.querySelector('iframe'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('figma')]);
+  expect(find('main [role="status"] a[href="https://figma.example/file"]').textContent).toContain('Open in new tab');
+  const written: string[] = [];
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text: string) => (written.push(text), Promise.resolve()) } });
+  await act(async () => control('Copy').click());
+  expect([written, control('Copied').textContent]).toEqual([['https://figma.example/file'], 'Copied']);
+  screen.show(external('iframe', { externalAvailable: false }), 3);
+  expect([document.querySelector('iframe'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('cannot be reached')]);
+  screen.show(external('iframe', { url: 'javascript:alert(1)' }), 4);
+  expect([document.querySelector('iframe'), document.querySelector('main a[href^="javascript"]')]).toEqual([null, null]);
+  act(() => screen.root.unmount());
+});
+
+test('the Dev Bridge counts only messages from the frame itself at the preview origin: route and errors reach the toolbar and Logs', () => {
+  const screen = renderPreview();
+  screen.show(web('running', { url: 'http://p-a.preview.test/' }), 1);
+  const frame = find('iframe') as HTMLIFrameElement;
+  const post = (data: object, origin = 'http://p-a.preview.test', source: MessageEventSource | null = frame.contentWindow) =>
+    act(() => void window.dispatchEvent(new MessageEvent('message', { data: { __relayDevBridge: 1, ...data }, origin, source })));
+  post({ type: 'route', route: '/evil' }, 'http://other.test');
+  post({ type: 'route', route: '/evil' }, 'null');
+  post({ type: 'route', route: '/evil' }, 'http://p-a.preview.test', window);
+  post({ type: 'console', level: 'warn', message: 'meh' });
+  expect(find('main .h-11.border-b').textContent).not.toContain('/evil');
+  post({ type: 'route', route: '/billing' });
+  post({ type: 'console', level: 'error', message: 'bad' });
+  post({ type: 'network', status: 500 });
+  post({ type: 'network', status: 200 });
+  expect(find('main .h-11.border-b').textContent).toContain('/billing');
+  expect(control('Logs, 2 console errors').textContent).toContain('2');
+  // a refresh is a new page: the route and count start again
+  click(control('Reload'));
   act(() => screen.root.unmount());
 });
 
 test('target switching, Keep running, start/stop/restart/reload call preview.control; the sheet streams previewLog', async () => {
   const screen = renderPreview();
-  screen.show(status('stopped'), 1);
+  screen.show(web('stopped'), 1);
   const controls = () => screen.calls('preview.control').map((message) => message.call?.input);
 
   // The own checkout is listed once, by its branch; a stopped preview starts on the picked branch, a running one restarts.
@@ -172,7 +373,7 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
   pick();
   expect(controls().at(-1)).toEqual({ action: 'start', target: FEATURE });
   await screen.answer('preview.control', { ok: true });
-  screen.show(status('running', { target: FEATURE }), 2);
+  screen.show(web('running', { target: FEATURE }), 2);
   expect(control('Branch or worktree').textContent).toContain('feature/login');
   pick();
   expect(controls().at(-1)).toEqual({ action: 'restart', target: null });
@@ -189,24 +390,23 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
     // The same address after a refresh is a new page: the frame loads it again.
     if (action !== 'stop') expect(find('iframe')).not.toBe(shown);
   }
-  screen.show(status('stopped', { target: FEATURE }), 3);
+  screen.show(web('stopped', { target: FEATURE }), 3);
   click(control('Start'));
   expect(controls().at(-1)).toEqual({ action: 'start' });
   // A launch that hangs can still be stopped while it starts.
-  screen.show(status('starting', { target: FEATURE }), 4);
+  screen.show(web('starting', { target: FEATURE }), 4);
   expect(control('Stop').hasAttribute('disabled')).toBe(false);
   await act(async () => screen.say({ type: 'rpc.error', callId: screen.calls('preview.control').at(-1)?.callId, error: { code: 'failed', message: 'port in use' } }));
-  expect(textOf('[role="alert"]')).toBe('port in use');
+  expect(textOf('main [role="alert"]')).toBe('port in use');
 
   // The log is followed only while the sheet shows it.
   expect(screen.sent.some((message) => message.type === 'stream.sub')).toBe(false);
   click(control('Logs'));
   expect(screen.sent.find((message) => message.type === 'stream.sub')?.stream).toEqual({ name: 'previewLog', projectId: 'p-a' });
   const subId = screen.subOf('previewLog');
-  screen.say({ type: 'stream.delta', subId, seq: 1, stream: { name: 'previewLog', chunk: { lines: ['listening on 5173'] } } });
-  screen.say({ type: 'stream.delta', subId, seq: 2, stream: { name: 'previewLog', chunk: { lines: ['GET / 200'] } } });
-  screen.flush();
-  expect(textOf('[role="log"]')).toBe('listening on 5173\nGET / 200');
+  output(screen, ['listening on 5173'], 1);
+  output(screen, ['GET / 200'], 2);
+  expect(textOf('[role="dialog"] [role="log"]')).toBe('listening on 5173\nGET / 200');
 
   click(control('Close'));
   expect(screen.sent.at(-1)).toEqual({ type: 'stream.unsub', subId });

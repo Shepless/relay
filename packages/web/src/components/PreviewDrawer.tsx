@@ -1,37 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { useTransport } from '../transport/react';
 import { Button } from './relay/Button';
+import { usePreviewLog } from './preview/usePreviewLog';
 
 /** The most log lines kept on screen: a long-running preview's log grows without end, what is shown does not. */
 const KEEP_LINES = 1000;
-
-interface LogState {
-  readonly lines: readonly string[];
-  /** Why the stream ended (by the server or the connection), until `retry`. */
-  readonly ended: string | null;
-}
-
-/** The preview's log lines as they come, from its scoped `previewLog` stream, once a frame; followed only while shown. */
-function usePreviewLog(projectId: string): LogState & { readonly retry: () => void } {
-  const socket = useTransport();
-  const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<LogState>({ lines: [], ended: null });
-  useEffect(() => {
-    setState({ lines: [], ended: null });
-    return socket.subscribeStream(
-      { name: 'previewLog', projectId },
-      {
-        onChunks: (chunks) => {
-          const incoming = chunks.flatMap((chunk) => (chunk.stream.name === 'previewLog' ? chunk.stream.chunk.lines : []));
-          if (incoming.length > 0) setState((now) => ({ ...now, lines: [...now.lines, ...incoming].slice(-KEEP_LINES) }));
-        },
-        onEnd: (message) => setState((now) => ({ ...now, ended: message })),
-      },
-    );
-  }, [socket, projectId, attempt]);
-  const retry = useCallback(() => setAttempt((count) => count + 1), []);
-  return { ...state, retry };
-}
 
 /** The body of the Preview's Sheet: the preview's live log. */
 export function PreviewDrawer({ projectId }: { readonly projectId: string }) {
@@ -43,7 +14,7 @@ export function PreviewDrawer({ projectId }: { readonly projectId: string }) {
 }
 
 function PreviewLog({ projectId }: { readonly projectId: string }) {
-  const log = usePreviewLog(projectId);
+  const log = usePreviewLog(projectId, KEEP_LINES);
   return (
     <section aria-label="Logs" className="flex min-w-0 flex-col gap-2">
       <pre role="log" aria-live="polite" className="code max-h-[50vh] min-h-24 overflow-auto rounded-md border border-border bg-card p-3 whitespace-pre-wrap break-all">
