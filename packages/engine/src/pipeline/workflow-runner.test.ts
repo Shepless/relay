@@ -10,10 +10,12 @@ import { sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { Worktrees } from '../git/worktrees';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
+import { verdictTool } from '../tools/verdict';
 import { liveAdapters, stepTask } from './adapters';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { holdOf, writeMove } from './fsm';
 import { onFailure } from './policy';
+import { loadReviewHistory } from './review-scope';
 import type { StepAdapter, StepContext } from './runner';
 import { RuntimeStore } from './runtime';
 import { sweepStaleDispatches } from './watchdog';
@@ -422,6 +424,179 @@ describe('dual parallel review', () => {
     expect(conn.prepare("SELECT outcome, model_id AS model FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
       .toEqual([{ outcome: 'failed', model: 'gpt-5' }, { outcome: 'succeeded', model: 'gemini-3-pro' }, { outcome: 'succeeded', model: 'opus' }]);
     expect(JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json))).toContainEqual({ step: 'review', route: A, executionFailed: true });
+  });
+
+  test('an early-finishing lane closes immediately so the watchdog cannot reap it while its slower peer runs past idle_timeout_ms', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters();
+    let releasePeer!: () => void;
+    let peerContext!: StepContext;
+    let started = 0;
+    const review: StepAdapter = {
+      async run(context) {
+        const lane = started++;
+        const route = lane === 0 ? A : B;
+        context.routed(route);
+        calls.push('review');
+        if (lane === 0) return { outcome: 'succeeded', route, verdict: 'approve', summary: 'fast ok', usage: { inputTokens: 100, outputTokens: 20, costUsd: 0.01 } };
+        peerContext = context;
+        await new Promise<void>((resolve) => { releasePeer = resolve; });
+        return { outcome: 'succeeded', route, verdict: 'approve', summary: 'slow ok', usage: { inputTokens: 200, outputTokens: 40, costUsd: 0.02 } };
+      },
+    };
+    const runner = testRunner(conn, { ...adapters, review }, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', dual());
+    await runner.advance('s1'); // build
+    await runner.advance('s1'); // test
+    const reviewing = runner.advance('s1');
+    // Flush microtasks so lane 0 finishes and closes its dispatch while lane 1 is still running.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'review' AND ended_at IS NOT NULL").get()).toEqual({ n: 1 });
+    // Advance past the 10 min default idle timeout; lane 1 heartbeats, lane 0 is already closed and must not be reaped.
+    clock.add(8 * 60_000);
+    peerContext.heartbeat();
+    clock.add(4 * 60_000);
+    expect(sweepStaleDispatches(conn, clock.now())).toEqual([]);
+    releasePeer();
+    await reviewing;
+
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'review', 'merge']);
+    expect(conn.prepare("SELECT outcome, verdict, input_tokens AS tokens FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
+      .toEqual([{ outcome: 'succeeded', verdict: 'approve', tokens: 100 }, { outcome: 'succeeded', verdict: 'approve', tokens: 200 }]);
+  });
+
+  test('concurrent verdictTool check rulings merge deterministically (AND of met) regardless of completion order', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const server = new ToolServer({ verdict: verdictTool(conn, clock.now) });
+    const { adapters } = scriptedAdapters();
+    let resolveFast!: () => void;
+    let started = 0;
+    const review: StepAdapter = {
+      async run(context) {
+        const lane = started++;
+        const route = lane === 0 ? A : B;
+        context.routed(route);
+        const token = server.grant({ role: 'worker', sessionId: `sess-${lane}`, dispatchId: context.dispatchId });
+        if (lane === 0) {
+          // Reviewer A finishes first with needs_decision and rules c1 unmet.
+          await server.call(token, 'verdict', { verdict: 'needs_decision', summary: 'Need API choice', checks: [{ checkId: 'c1', met: false, reason: 'Missing guard' }] });
+          resolveFast();
+          return { outcome: 'succeeded', route, verdict: 'needs_decision', summary: 'Need API choice', findings: ['Acceptance check c1 is not met: Missing guard'] };
+        }
+        // Reviewer B finishes second with approve and rules c1 met; must not overwrite Reviewer A's met=0.
+        await new Promise<void>((resolve) => { resolveFast = resolve; });
+        await server.call(token, 'verdict', { verdict: 'approve', summary: 'Looks fine', checks: [{ checkId: 'c1', met: true, reason: 'Ok to me' }] });
+        return { outcome: 'succeeded', route, verdict: 'approve', summary: 'Looks fine', findings: [] };
+      },
+    };
+    const runner = testRunner(conn, { ...adapters, review }, clock);
+    addSlice(conn, 's1');
+    conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES ('s1', 'c1', 1, 'Guard present', 'review')").run();
+    runner.start('s1', dual());
+
+    expect(await runner.run('s1')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 's1').hold?.code).toBe('needs_decision');
+    expect(conn.prepare("SELECT met, ruled_reason AS reason FROM acceptance_checks WHERE slice_id = 's1' AND check_key = 'c1'").get())
+      .toEqual({ met: 0, reason: 'Missing guard' });
+  });
+
+  test('interrupting a dual review marks every lane interrupted so resume starts cleanly as round 1', async () => {
+    const conn = testProject();
+    const { adapters } = scriptedAdapters();
+    let lane1Id = '';
+    let started = 0;
+    const review: StepAdapter = {
+      async run(context) {
+        const lane = started++;
+        const route = lane === 0 ? A : B;
+        context.routed(route);
+        if (lane === 0) return { outcome: 'succeeded', route, verdict: 'changes_needed', summary: 'Fix A', findings: ['[must] a.ts:1 bug'] };
+        lane1Id = context.dispatchId;
+        return new Promise(() => undefined);
+      },
+    };
+    const runner = testRunner(conn, { ...adapters, review });
+    addSlice(conn, 's1');
+    runner.start('s1', dual());
+    await runner.advance('s1');
+    await runner.advance('s1');
+    const reviewing = runner.advance('s1');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'review' AND ended_at IS NOT NULL").get()).toEqual({ n: 1 });
+    runner.interrupt(lane1Id, 'Stopped by owner');
+    expect(await reviewing).toEqual({ status: 'waiting', until: null });
+
+    const runId = String(runtimeRow(conn, 's1').run_id);
+    expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
+      .toEqual([{ outcome: 'interrupted' }, { outcome: 'interrupted' }]);
+    expect(new RuntimeStore(conn).standingApprovers(runId, 'review')).toEqual([]);
+    expect(loadReviewHistory(conn, runId, A)).toEqual({ round: 1, previous: null, scopeWarnedFiles: [] });
+  });
+
+  test('standingApprovers distinguishes effort on identical runner/model slots', async () => {
+    const conn = testProject();
+    const high = { runner: 'claude', model: 'opus', effort: 'high' } as const;
+    const low = { runner: 'claude', model: 'opus', effort: 'low' } as const;
+    const seen: (string | undefined)[] = [];
+    const { adapters, calls } = scriptedAdapters();
+    const review: StepAdapter = {
+      async run(context) {
+        const taken = [...context.failedRoutes, ...(context.reserved ?? [])];
+        const route = context.step.models.find((slot) => !taken.some((other) => other.runner === slot.runner && other.model === slot.model && other.effort === slot.effort));
+        if (!route) return { outcome: 'failed', summary: 'No slot' };
+        context.routed(route);
+        calls.push('review');
+        seen.push(route.effort);
+        await Promise.resolve();
+        if (route.effort === 'low' && seen.filter((e) => e === 'low').length === 1) {
+          return { outcome: 'succeeded', route, verdict: 'changes_needed', summary: 'fix', findings: ['[must] x.ts:1 bug'] };
+        }
+        return { outcome: 'succeeded', route, verdict: 'approve', summary: 'ok', findings: [] };
+      },
+    };
+    const runner = testRunner(conn, { ...adapters, review });
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature', {}, { review: { models: [high, low], parallelReviewers: 2 } }));
+
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(seen).toEqual(['high', 'low', 'low']);
+    expect(calls).toEqual(['build', 'test', 'review', 'review', 'repair', 'test', 'review', 'merge']);
+  });
+
+  test('clamps parallel lanes to configured models and stops fallback retries when no unused slot remains', async () => {
+    // 1 configured model with parallelReviewers: 2 opens only 1 lane (no dead second dispatch).
+    const conn1 = testProject();
+    const single = reviewers({ 'gpt-5': [{ verdict: 'approve' }] });
+    const runner1 = testRunner(conn1, single.adapters);
+    addSlice(conn1, 's1');
+    runner1.start('s1', workflow('feature', {}, { review: { models: [A], parallelReviewers: 2 } }));
+    expect(await runner1.run('s1')).toEqual({ status: 'done' });
+    expect(conn1.prepare("SELECT outcome, model_id AS model FROM step_dispatches WHERE step_name = 'review'").all())
+      .toEqual([{ outcome: 'succeeded', model: 'gpt-5' }]);
+
+    // Round 2: B is a standing approver; dissenter A crashes on the only remaining slot -> no extra dead dispatch and immediate review_switch (0 ms backoff).
+    const conn2 = testProject();
+    const clock = testClock();
+    const twoSlots = reviewers({
+      'gpt-5': [{ verdict: 'changes_needed', findings: ['[must] a.ts:1 bug'] }, 'crash'],
+      'gemini-3-pro': [{ verdict: 'approve' }],
+    });
+    const runner2 = testRunner(conn2, twoSlots.adapters, clock);
+    addSlice(conn2, 's1');
+    runner2.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelReviewers: 2 } }));
+    for (let i = 0; i < 6; i++) await runner2.advance('s1'); // build, test, dual review R1, repair, test, dual review R2 (A crashes)
+
+    expect(conn2.prepare("SELECT outcome, model_id AS model, failure_kind AS kind FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all()).toEqual([
+      { outcome: 'succeeded', model: 'gpt-5', kind: null },
+      { outcome: 'succeeded', model: 'gemini-3-pro', kind: null },
+      { outcome: 'failed', model: 'gpt-5', kind: 'runner_error' },
+    ]);
+    expect(runtimeRow(conn2, 's1')).toMatchObject({ retry_count: 0, next_retry_at: clock.now() });
+    expect(conn2.prepare("SELECT count(*) AS n FROM pipeline_events WHERE kind = 'review_switch'").get()).toEqual({ n: 1 });
   });
 });
 

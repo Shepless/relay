@@ -4,11 +4,18 @@ import { dispatchProject } from '../acp/fixture';
 import { loadReviewHistory, PRIOR_REVIEWS, REVIEWED_COMMIT_BEFORE, rereviewSection, SCOPE_WARNINGS_SINCE } from './review-scope';
 
 /** Run `r1` of slice `s1`, with its running review `d1` (no verdict yet) and the dispatches `rows` ended before it, in order. */
-function history(rows: { id: string; type: 'agent' | 'repair' | 'review'; verdict?: string; findings?: string[]; commit?: string }[]): SqlConnection {
+function history(rows: {
+  id: string; type: 'agent' | 'repair' | 'review'; verdict?: string; outcome?: string;
+  runner?: string; model?: string; effort?: string; speed?: string; findings?: string[]; commit?: string;
+}[]): SqlConnection {
   const conn = dispatchProject('review');
-  const insert = conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, outcome, verdict, summary, findings_json, head_commit, created_at, updated_at)
-    VALUES (?, 'r1', ?, ?, 'ended', 'succeeded', ?, ?, ?, ?, ?, ?)`);
-  rows.forEach((row, at) => insert.run(row.id, row.id, row.type, row.verdict ?? null, row.verdict ? `${row.id} said ${row.verdict}` : null, row.findings ? JSON.stringify(row.findings) : null, row.commit ?? null, at + 2, at + 2));
+  const insert = conn.prepare(`INSERT INTO step_dispatches
+    (id, run_id, step_name, step_type, state, outcome, runner_kind, model_id, effort, speed, verdict, summary, findings_json, head_commit, created_at, updated_at)
+    VALUES (?, 'r1', ?, ?, 'ended', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  rows.forEach((row, at) => insert.run(
+    row.id, row.id, row.type, row.outcome ?? 'succeeded', row.runner ?? null, row.model ?? null, row.effort ?? null, row.speed ?? null,
+    row.verdict ?? null, row.verdict ? `${row.id} said ${row.verdict}` : null, row.findings ? JSON.stringify(row.findings) : null, row.commit ?? null, at + 2, at + 2,
+  ));
   return conn;
 }
 
@@ -53,7 +60,23 @@ test('a re-review section names what to verify, what changed since and the rules
     .toContain('they could not be listed; inspect the last review directly.');
 });
 
-test.each([[PRIOR_REVIEWS, ['r1', 'claude', 'opus']], [REVIEWED_COMMIT_BEFORE, ['r1', 5]], [SCOPE_WARNINGS_SINCE, ['r1', 5]]])('%s seeks by index: no table scan, no sort', (sql, params) => {
+test('interrupted reviews with a verdict are ignored, and per-route history distinguishes effort and speed', () => {
+  const conn = history([
+    { id: 'b1', type: 'agent', commit: 'aaa111' },
+    { id: 'v1', type: 'review', outcome: 'interrupted', runner: 'claude', model: 'opus', effort: 'high', verdict: 'changes_needed', findings: ['[must] interrupted'] },
+    { id: 'v2', type: 'review', runner: 'claude', model: 'opus', effort: 'high', verdict: 'changes_needed', findings: ['[must] high only'] },
+  ]);
+  expect(loadReviewHistory(conn, 'r1', { runner: 'claude', model: 'opus', effort: 'high' })).toEqual({
+    round: 2,
+    previous: { round: 1, verdict: 'changes_needed', summary: 'v2 said changes_needed', findings: ['[must] high only'], reviewedCommit: 'aaa111' },
+    scopeWarnedFiles: [],
+  });
+  // Same runner/model with different effort or speed does not collide with the high-effort slot.
+  expect(loadReviewHistory(conn, 'r1', { runner: 'claude', model: 'opus', effort: 'low' })).toEqual({ round: 1, previous: null, scopeWarnedFiles: [] });
+  expect(loadReviewHistory(conn, 'r1', { runner: 'claude', model: 'opus', effort: 'high', speed: 'fast' })).toEqual({ round: 1, previous: null, scopeWarnedFiles: [] });
+});
+
+test.each([[PRIOR_REVIEWS, ['r1', 'claude', 'opus', null, null]], [REVIEWED_COMMIT_BEFORE, ['r1', 5]], [SCOPE_WARNINGS_SINCE, ['r1', 5]]])('%s seeks by index: no table scan, no sort', (sql, params) => {
   const conn = history([]);
   const plan = (conn.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((row) => row.detail);
   expect(plan.filter((detail) => /\bSCAN\b|TEMP B-TREE/.test(detail))).toEqual([]);

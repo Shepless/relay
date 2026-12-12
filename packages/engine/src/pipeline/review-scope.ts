@@ -31,7 +31,9 @@ export interface ReviewScope {
 
 /** The run's judged reviews, oldest first (`step_dispatches_run_created` seeks the run and serves the order). */
 export const PRIOR_REVIEWS = `SELECT rowid, verdict, summary, findings_json AS findings FROM step_dispatches
-  WHERE run_id = ?1 AND step_type = 'review' AND verdict IS NOT NULL AND (?2 IS NULL OR (runner_kind = ?2 AND model_id = ?3)) ORDER BY created_at, rowid`;
+  WHERE run_id = ?1 AND step_type = 'review' AND verdict IS NOT NULL AND outcome IS NOT 'interrupted'
+    AND (?2 IS NULL OR (runner_kind = ?2 AND model_id = ?3 AND effort IS ?4 AND speed IS ?5))
+  ORDER BY created_at, rowid`;
 /** The commit the build or repair left before dispatch `?2` (by rowid): what a review of it was shown. */
 export const REVIEWED_COMMIT_BEFORE = `SELECT head_commit AS commitId FROM step_dispatches
   WHERE run_id = ?1 AND head_commit IS NOT NULL AND rowid < ?2 ORDER BY created_at DESC, rowid DESC LIMIT 1`;
@@ -46,7 +48,9 @@ interface PriorRow { rowid: number; verdict: ReviewVerdict; summary: string | nu
  * A dual review passes the reviewer's `route`: each reviewer verifies its own earlier findings, not its peer's.
  */
 export function loadReviewHistory(conn: SqlConnection, runId: string, route?: StepSlotConfig): { round: number; previous: PriorReview | null; scopeWarnedFiles: readonly string[] } {
-  const prior = conn.prepare(PRIOR_REVIEWS).all(runId, route?.runner ?? null, route?.model ?? null) as unknown as PriorRow[];
+  const prior = conn.prepare(PRIOR_REVIEWS).all(
+    runId, route?.runner ?? null, route?.model ?? null, route?.effort ?? null, route?.speed ?? null,
+  ) as unknown as PriorRow[];
   const last = prior.at(-1);
   if (!last) return { round: 1, previous: null, scopeWarnedFiles: [] };
   const reviewed = conn.prepare(REVIEWED_COMMIT_BEFORE).get(runId, last.rowid) as { commitId: string } | undefined;

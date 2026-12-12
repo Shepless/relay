@@ -4,17 +4,27 @@
 // for the owner); anything else is refused, as is an approval that contradicts a `must` finding or a check ruled not met. Everything is written in one transaction: a ruling on a check the slice does not have refuses the whole verdict, and a review of a run with no slice rules none.
 import { REVIEW_VERDICTS, type ReviewVerdict } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import type { CheckRuling } from '../pipeline/dual-review';
 import type { ToolCaller, ToolHandler } from './server';
 
 interface Finding { readonly text: string; readonly file?: string; readonly line?: number; readonly severity?: string }
-interface Ruling { readonly checkId: string; readonly met: boolean; readonly reason?: string }
 
 /** Whether a dispatch is a review step's, through its primary key. */
 const IS_REVIEW = "SELECT 1 AS yes FROM step_dispatches WHERE id = ? AND step_type = 'review'";
-const SET_VERDICT = `UPDATE step_dispatches SET verdict = ?, summary = ?, findings_json = ?, updated_at = ?
-  WHERE id = ? AND step_type = 'review' AND ended_at IS NULL`;
+const SET_VERDICT = `UPDATE step_dispatches SET verdict = ?1, summary = ?2, findings_json = ?3,
+    config_json = CASE
+      WHEN ?4 IS NOT NULL THEN json_set(coalesce(config_json, '{}'), '$.checkRulings', json(?4))
+      WHEN config_json IS NOT NULL THEN json_remove(config_json, '$.checkRulings')
+      ELSE NULL
+    END,
+    updated_at = ?5
+  WHERE id = ?6 AND step_type = 'review' AND ended_at IS NULL
+  RETURNING coalesce(json_extract(config_json, '$.parallel'), 0) AS parallel`;
 /** Whether the dispatch's run builds a slice: a run Lead coordinates itself has none, so there is no check to rule. */
 const HAS_SLICE = 'SELECT r.slice_id IS NOT NULL AS yes FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?';
+/** Validates a check key exists on the dispatch's slice without mutating it (parallel reviewers merge rulings in `settleDual`). */
+const FIND_CHECK = `SELECT id FROM acceptance_checks
+  WHERE check_key = ?1 AND slice_id = (SELECT r.slice_id FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?2)`;
 /** A check of the dispatch's slice, ruled met or not by the dispatch's review step, by its key (`acceptance_checks` unique on slice and key). */
 const RULE_CHECK = `UPDATE acceptance_checks SET met = ?1, ruled_reason = ?2, ruled_at = ?3,
     ruled_by = (SELECT step_name FROM step_dispatches WHERE id = ?4)
@@ -29,15 +39,31 @@ function isVerdict(value: unknown): value is ReviewVerdict {
 const findingLine = ({ text, file, line: at, severity }: Finding): string =>
   [severity ? `[${severity}]` : '', file ? `${file}${at === undefined ? '' : `:${at}`}` : '', text].filter(Boolean).join(' ');
 /** A check ruled not met is a finding too, so the repair sees why. */
-const unmet = ({ checkId, met, reason }: Ruling): string[] => (met ? [] : [`Acceptance check ${checkId} is not met${reason ? `: ${reason}` : ''}`]);
+const unmet = ({ checkId, met, reason }: CheckRuling): string[] => (met ? [] : [`Acceptance check ${checkId} is not met${reason ? `: ${reason}` : ''}`]);
 
 /** Why an approval is refused: it names a blocking finding or an unmet check, so `changes_needed` is the verdict that fits. Null when the verdict is consistent. */
-function contradiction(verdict: ReviewVerdict, findings: readonly Finding[], rulings: readonly Ruling[]): string | null {
+function contradiction(verdict: ReviewVerdict, findings: readonly Finding[], rulings: readonly CheckRuling[]): string | null {
   if (verdict !== 'approve' && verdict !== 'approve_with_fixes') return null;
   const unmetCheck = rulings.find((ruling) => !ruling.met);
   if (unmetCheck) return `Cannot give "${verdict}" while acceptance check ${unmetCheck.checkId} is ruled not met; use "changes_needed" or "needs_decision".`;
   if (findings.some((finding) => finding.severity === 'must')) return `Cannot give "${verdict}" with a "must" finding; use "changes_needed", or mark non-blocking polish "small".`;
   return null;
+}
+
+/** Applies check rulings immediately for a single review; for a parallel lane, validates keys so `settleDual` applies their deterministic merge. */
+function recordChecks(conn: SqlConnection, dispatchId: string, parallel: boolean, rulings: readonly CheckRuling[], at: number): void {
+  if (parallel) {
+    const find = conn.prepare(FIND_CHECK);
+    for (const { checkId } of rulings) if (!find.get(checkId, dispatchId)) throw new Error(`This slice has no acceptance check ${checkId}`);
+    return;
+  }
+  const rule = conn.prepare(RULE_CHECK);
+  for (const { checkId, met, reason } of rulings) {
+    const ruled = rule.get(met ? 1 : 0, reason ?? null, at, dispatchId, checkId) as { id: number; sliceId: string } | undefined;
+    if (!ruled) throw new Error(`This slice has no acceptance check ${checkId}`);
+    conn.changed('acceptance_checks', ruled.id);
+    conn.changed('slices', ruled.sliceId); // the plan view reads a slice's checks through it
+  }
 }
 
 /** The handler, recording the verdict on the caller's running review dispatch: shown only to a review step's session. */
@@ -47,25 +73,21 @@ export function verdictTool(conn: SqlConnection, now: () => number = Date.now): 
     const { verdict } = args;
     if (!isVerdict(verdict)) throw new Error(`verdict must be one of ${REVIEW_VERDICTS.join(', ')}`);
     const summary = typeof args.summary === 'string' ? args.summary : null;
-    const rulings = (args.checks ?? []) as readonly Ruling[];
+    const rulings = (args.checks ?? []) as readonly CheckRuling[];
     const raw = (args.findings ?? []) as readonly Finding[];
     const refused = contradiction(verdict, raw, rulings);
     if (refused) throw new Error(refused);
     const findings = [...raw.map(findingLine), ...rulings.flatMap(unmet)];
     const { dispatchId } = caller;
     const written = dispatchId !== null && conn.transaction(() => {
-      const changed = Number(conn.prepare(SET_VERDICT).run(verdict, summary, findings.length > 0 ? JSON.stringify(findings) : null, now(), dispatchId).changes) > 0;
-      if (!changed) return false;
-      const rule = conn.prepare(RULE_CHECK);
       const at = now();
+      const row = conn.prepare(SET_VERDICT).get(
+        verdict, summary, findings.length > 0 ? JSON.stringify(findings) : null, rulings.length > 0 ? JSON.stringify(rulings) : null, at, dispatchId,
+      ) as { parallel: number } | undefined;
+      if (!row) return false;
       // Without a slice there are no checks: an unmet ruling still reaches the findings above, and nothing else is written.
       const sliceRulings = (conn.prepare(HAS_SLICE).get(dispatchId) as { yes: number } | undefined)?.yes === 1 ? rulings : [];
-      for (const { checkId, met, reason } of sliceRulings) {
-        const ruled = rule.get(met ? 1 : 0, reason ?? null, at, dispatchId, checkId) as { id: number; sliceId: string } | undefined;
-        if (!ruled) throw new Error(`This slice has no acceptance check ${checkId}`);
-        conn.changed('acceptance_checks', ruled.id);
-        conn.changed('slices', ruled.sliceId); // the plan view reads a slice's checks through it
-      }
+      recordChecks(conn, dispatchId, row.parallel === 1, sliceRulings, at);
       conn.changed('step_dispatches', dispatchId);
       return true;
     });

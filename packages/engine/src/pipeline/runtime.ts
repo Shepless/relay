@@ -4,7 +4,7 @@
 import { isId, type DispatchId, type HoldCode, type StoredDispatchCostSource, type LifecycleState, type ReviewVerdict, type SliceHold, type StepFailureKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { approves } from './dual-review';
+import { approves, type CheckRuling } from './dual-review';
 import { REBASE_REPAIR, RESOLVE_CONFLICT, type RepairLane } from './policy';
 
 /**
@@ -165,11 +165,25 @@ const FINISH_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?
 const END_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = ?, last_error = ?, updated_at = ?, ended_at = ?
   WHERE id IN (SELECT value FROM json_each(?)) AND ended_at IS NULL`;
 
+/** Marks every dispatch of an interrupted dual-review round as `interrupted`, even a lane that finished before its peer was stopped. */
+const INTERRUPT_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = 'interrupted', last_error = ?, updated_at = ?, ended_at = coalesce(ended_at, ?)
+  WHERE id IN (SELECT value FROM json_each(?))`;
+
+/** Writes a dual review's merged verdict, findings and summary onto the primary dispatch (whose telemetry was already recorded when its lane ended). */
+const WRITE_MERGED_RULING = `UPDATE step_dispatches SET verdict = ?, findings_json = ?, summary = ?, updated_at = ?, ended_at = max(coalesce(ended_at, ?), ?)
+  WHERE id = ?`;
+
+const CHECK_RULINGS = `SELECT id, json_extract(config_json, '$.checkRulings') AS rulings FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
+
+const APPLY_CHECK_RULING = `UPDATE acceptance_checks SET met = ?, ruled_reason = ?, ruled_at = ?, ruled_by = ?
+  WHERE slice_id = ? AND check_key = ? RETURNING id`;
+
 /** The latest judged review per route of a run's review step (`step_dispatches_run_created` seeks the run), newest verdict first among equals. */
 const LATEST_REVIEW_PER_ROUTE = `SELECT d.runner_kind AS runner, d.model_id AS model, d.effort, d.speed, d.verdict FROM step_dispatches AS d
-  WHERE d.run_id = ?1 AND d.step_name = ?2 AND d.verdict IS NOT NULL AND d.rowid = (
-    SELECT max(e.rowid) FROM step_dispatches AS e WHERE e.run_id = d.run_id AND e.step_name = d.step_name AND e.verdict IS NOT NULL
-      AND e.runner_kind IS d.runner_kind AND e.model_id IS d.model_id)`;
+  WHERE d.run_id = ?1 AND d.step_name = ?2 AND d.verdict IS NOT NULL AND d.outcome IS NOT 'interrupted' AND d.rowid = (
+    SELECT max(e.rowid) FROM step_dispatches AS e WHERE e.run_id = d.run_id AND e.step_name = d.step_name
+      AND e.verdict IS NOT NULL AND e.outcome IS NOT 'interrupted'
+      AND e.runner_kind IS d.runner_kind AND e.model_id IS d.model_id AND e.effort IS d.effort AND e.speed IS d.speed)`;
 
 const MARK_REPAIR = 'UPDATE step_dispatches SET required_repair = 1 WHERE id = ?';
 
@@ -338,11 +352,13 @@ export class RuntimeStore {
   }
 
   /** Opens the next attempt of `step` in the run; returns its id and attempt number. */
-  openDispatch(runId: string, step: WorkflowStep, at: number): { id: DispatchId; attempt: number } {
+  openDispatch(runId: string, step: WorkflowStep, at: number, parallel = false): { id: DispatchId; attempt: number } {
     const id = randomUUID();
     if (!isId('dispatch', id)) throw new Error(`randomUUID gave a non-canonical id ${id}`);
     const { n: attempt } = this.conn.prepare(NEXT_ATTEMPT).get(runId, step.step_name) as { n: number };
-    const deadlines: DispatchDeadlines = { timeoutMs: step.timeout_ms, idleTimeoutMs: step.idle_timeout_ms };
+    const deadlines: DispatchDeadlines & { parallel?: true } = {
+      timeoutMs: step.timeout_ms, idleTimeoutMs: step.idle_timeout_ms, ...(parallel ? { parallel: true as const } : {}),
+    };
     this.conn.prepare(INSERT_DISPATCH).run(
       id, step.step_name, step.step_type, step.role ?? null, attempt, JSON.stringify(deadlines), at, at, runId,
     );
@@ -369,6 +385,39 @@ export class RuntimeStore {
   endDispatches(ids: readonly string[], outcome: 'interrupted' | 'timed_out', error: string, at: number): number {
     if (ids.length === 0) return 0;
     return Number(this.conn.prepare(END_DISPATCHES).run(outcome, error, at, at, JSON.stringify(ids)).changes);
+  }
+
+  /** Marks every dispatch in `ids` as `interrupted` without erasing an earlier lane's `ended_at` or telemetry. */
+  interruptDispatches(ids: readonly string[], error: string, at: number): void {
+    if (ids.length === 0) return;
+    this.conn.prepare(INTERRUPT_DISPATCHES).run(error, at, at, JSON.stringify(ids));
+  }
+
+  /** Writes a dual review's merged ruling onto its primary dispatch without touching its already-rolled-up telemetry. */
+  writeMergedRuling(id: string, verdict: ReviewVerdict, findings: readonly string[], summary: string | null, at: number): void {
+    this.conn.prepare(WRITE_MERGED_RULING).run(verdict, JSON.stringify(findings), summary, at, at, at, id);
+    this.conn.changed('step_dispatches', id);
+  }
+
+  /** The per-dispatch acceptance-check rulings recorded by `verdictTool`, in the caller's `ids` order. */
+  checkRulings(ids: readonly string[]): CheckRuling[][] {
+    if (ids.length === 0) return [];
+    const rows = this.conn.prepare(CHECK_RULINGS).all(JSON.stringify(ids)) as { id: string; rulings: string | null }[];
+    const byId = new Map(rows.map((row) => [row.id, row.rulings ? JSON.parse(row.rulings) as CheckRuling[] : []]));
+    return ids.map((id) => byId.get(id) ?? []);
+  }
+
+  /** Writes merged acceptance-check rulings for a settled dual review (inside the caller's transaction). */
+  applyCheckRulings(sliceId: string, stepName: string, rulings: readonly CheckRuling[], at: number): void {
+    const stmt = this.conn.prepare(APPLY_CHECK_RULING);
+    let updated = false;
+    for (const { checkId, met, reason } of rulings) {
+      const ruled = stmt.get(met ? 1 : 0, reason ?? null, at, stepName, sliceId, checkId) as { id: number } | undefined;
+      if (!ruled) continue;
+      this.conn.changed('acceptance_checks', ruled.id);
+      updated = true;
+    }
+    if (updated) this.conn.changed('slices', sliceId);
   }
 
   markRequiredRepair(dispatchId: string): void {

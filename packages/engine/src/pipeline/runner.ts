@@ -2,7 +2,7 @@
 // adapter, every move committed with its runtime in one `BEGIN IMMEDIATE` so a restart resumes where it stopped.
 import type { DispatchId, ReviewVerdict, StepSlotConfig, Workflow, WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { approves, DUAL_REVIEWERS, keptApprovers, mergeRulings } from './dual-review';
+import { approves, DUAL_REVIEWERS, hasFallbackSlot, keptApprovers, mergeCheckRulings, mergeRulings } from './dual-review';
 import { holdOf, writeMove, type HoldDetail, type UnifiedHold } from './fsm';
 import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
@@ -139,7 +139,7 @@ function triedOf(step: WorkflowStep, result: StepResult, end: DispatchEnd): Trie
 interface Opened { readonly id: DispatchId; readonly attempt: number }
 /** What a dual review's lanes share: the approvals kept from an earlier round, each lane's current dispatch, and the routes whose runners crashed. */
 interface DualLanes { readonly kept: readonly StepSlotConfig[]; readonly current: DispatchId[]; readonly crashed: StepSlotConfig[] }
-interface LaneEnd { readonly id: DispatchId; readonly attempt: number; readonly result: StepResult }
+interface LaneEnd { readonly id: DispatchId; readonly attempt: number; readonly result: StepResult; readonly recorded: boolean }
 
 /** Runs workflows over slices. Holds nothing a restart needs: only the abort handles of dispatches in flight. */
 export class WorkflowRunner {
@@ -308,8 +308,8 @@ export class WorkflowRunner {
   }
 
   /** Opens a dispatch of `step` and records the move, inside the caller's transaction. */
-  private openStep(rt: SliceRuntime, step: WorkflowStep, at: number): Opened {
-    const opened = this.store.openDispatch(rt.runId, step, at);
+  private openStep(rt: SliceRuntime, step: WorkflowStep, at: number, parallel = false): Opened {
+    const opened = this.store.openDispatch(rt.runId, step, at, parallel);
     writeMove(this.conn, { sliceId: rt.sliceId, event: 'dispatch', runId: rt.runId, dispatchId: opened.id, at, data: { step: step.step_name, attempt: opened.attempt } });
     return opened;
   }
@@ -319,16 +319,23 @@ export class WorkflowRunner {
     if (rt.nextRetryAt !== null) this.store.saveCounters(rt.sliceId, { ...rt, nextRetryAt: null }, at);
   }
 
+  /** Routes currently stamped on sibling lanes in a dual review. */
+  private peerRoutes(lane: number, current: readonly DispatchId[]): StepSlotConfig[] {
+    return current.flatMap((id, each) => (each === lane ? [] : this.store.stampedRoute(id) ?? []));
+  }
+
   /**
    * A dual review: the top two reviewer slots rule at once, in owner order, and their verdicts settle as one on the first
    * dispatch that carries the merged ruling. A reviewer whose runner crashes is replaced by the next slot inside its own
    * lane, so its peer is never cancelled. From round 2 only the reviewers that did not approve run again.
    */
   private async dispatchDual(rt: SliceRuntime, step: WorkflowStep): Promise<boolean> {
-    const kept = keptApprovers(this.store.standingApprovers(rt.runId, step.step_name));
+    const target = Math.min(DUAL_REVIEWERS, step.models.length);
+    const kept = keptApprovers(this.store.standingApprovers(rt.runId, step.step_name), target);
+    const laneCount = Math.max(1, target - kept.length);
     const at = this.now();
     const opened = this.conn.transaction(() => {
-      const lanes = Array.from({ length: DUAL_REVIEWERS - kept.length }, () => this.openStep(rt, step, at));
+      const lanes = Array.from({ length: laneCount }, () => this.openStep(rt, step, at, true));
       this.clearRetry(rt, at);
       return lanes;
     });
@@ -340,7 +347,7 @@ export class WorkflowRunner {
       const interrupted = ends.find((end) => this.interrupting.has(end.id));
       if (interrupted) {
         this.conn.transaction(() => {
-          this.store.endDispatches(ends.map(({ id }) => id), 'interrupted', this.interrupting.get(interrupted.id) ?? 'interrupted', this.now());
+          this.store.interruptDispatches(ends.map(({ id }) => id), this.interrupting.get(interrupted.id) ?? 'interrupted', this.now());
           for (const { id } of ends) this.conn.changed('step_dispatches', id);
         });
         return false;
@@ -353,38 +360,49 @@ export class WorkflowRunner {
     }
   }
 
-  /** One reviewer's lane: its dispatch, then the next slot's whenever its runner crashes without a verdict. */
+  /** One reviewer's lane: its dispatch, then the next slot's whenever its runner crashes without a verdict. Finishes each dispatch immediately so the watchdog cannot reap an early finisher while waiting on its peer. */
   private async runLane(rt: SliceRuntime, step: WorkflowStep, lane: number, first: Opened, shared: DualLanes): Promise<LaneEnd> {
+    const priorFailed = rt.triedRoutes.filter((t) => t.step === step.step_name && t.executionFailed).map((t) => t.route);
     let open = first;
     for (;;) {
       shared.current[lane] = open.id;
-      const peers = shared.current.flatMap((id, each) => (each === lane ? [] : this.store.stampedRoute(id) ?? []));
+      const peers = this.peerRoutes(lane, shared.current);
       const result = await this.execute(rt, step, open.id, open.attempt, { reserved: [...shared.kept, ...peers], failed: shared.crashed });
+      if (this.interrupting.has(open.id)) return { id: open.id, attempt: open.attempt, result, recorded: false };
       const crashed = result.outcome === 'failed' && result.verdict === undefined && result.route !== undefined && isRunnerAbort(result.failureKind);
-      if (!crashed || this.interrupting.has(open.id) || shared.crashed.length >= step.models.length) return { id: open.id, attempt: open.attempt, result };
+      const taken = [...priorFailed, ...shared.crashed, ...shared.kept, ...this.peerRoutes(lane, shared.current), ...(result.route ? [result.route] : [])];
+      if (!crashed || !hasFallbackSlot(step.models, taken)) {
+        const recorded = this.conn.transaction(() => this.store.finishDispatch(open.id, toEnd(result), this.now()));
+        return { id: open.id, attempt: open.attempt, result, recorded };
+      }
       shared.crashed.push(result.route);
       const ended = open;
       open = this.conn.transaction(() => {
         this.store.finishDispatch(ended.id, toEnd(result), this.now());
-        return this.openStep(rt, step, this.now());
+        return this.openStep(rt, step, this.now(), true);
       });
     }
   }
 
-  /** Records every lane's own end, then settles the merged ruling on the dispatch that carries it (inside a transaction). */
+  /** Writes the merged ruling and check rulings onto primary, then settles it without re-finishing its already-ended dispatch (inside a transaction). */
   private settleDual(sliceId: string, step: WorkflowStep, ends: readonly LaneEnd[], crashed: readonly StepSlotConfig[]): void {
     const rt = this.load(sliceId);
-    const ruled = ends.filter(({ result }) => result.outcome === 'succeeded' && result.verdict !== undefined);
+    const ruled = ends.filter(({ recorded, result }) => recorded && result.outcome === 'succeeded' && result.verdict !== undefined);
     const merged = ruled.length > 0 ? mergeRulings(ruled.map(({ result }) => ({ verdict: result.verdict as ReviewVerdict, findings: result.findings ?? [], summary: result.summary }))) : null;
     const primary = (merged ? ruled[merged.primary] : undefined) ?? ends[0];
     if (!primary) throw new Error(`Dual review of ${step.step_name} ran no reviewer`);
     const at = this.now();
-    for (const end of ends) if (end !== primary) this.store.finishDispatch(end.id, toEnd(end.result), at);
     const result: StepResult = merged
       ? { ...primary.result, verdict: merged.verdict, findings: merged.findings, ...(merged.summary === undefined ? {} : { summary: merged.summary }) }
       : primary.result;
+    if (merged) {
+      this.store.writeMergedRuling(primary.id, merged.verdict, merged.findings, result.summary ?? null, at);
+      const checks = mergeCheckRulings(this.store.checkRulings(ruled.map(({ id }) => id)));
+      if (checks.length > 0) this.store.applyCheckRulings(rt.sliceId, step.step_name, checks, at);
+    }
     const crashedRoutes = crashed.map((route): TriedRoute => ({ step: step.step_name, route, executionFailed: true }));
-    this.settle({ ...rt, triedRoutes: [...rt.triedRoutes, ...crashedRoutes] }, step, primary.id, primary.attempt, result);
+    const peerTried = ends.filter((end) => end !== primary).flatMap((end) => triedOf(step, end.result, toEnd(end.result)) ?? []);
+    this.settle({ ...rt, triedRoutes: [...rt.triedRoutes, ...crashedRoutes, ...peerTried] }, step, primary.id, primary.attempt, result, primary.recorded);
   }
 
   private async execute(rt: SliceRuntime, step: WorkflowStep, dispatchId: DispatchId, attempt: number, lane?: { reserved: readonly StepSlotConfig[]; failed: readonly StepSlotConfig[] }): Promise<StepResult> {
@@ -420,10 +438,10 @@ export class WorkflowRunner {
   }
 
   /** Records the dispatch and moves the slice on, retries, repairs, replans or holds it. Inside a transaction. */
-  private settle(rt: SliceRuntime, step: WorkflowStep, dispatchId: DispatchId, attempt: number, result: StepResult): void {
+  private settle(rt: SliceRuntime, step: WorkflowStep, dispatchId: DispatchId, attempt: number, result: StepResult, alreadyRecorded?: boolean): void {
     const at = this.now();
     const end = toEnd(result);
-    const recorded = this.store.finishDispatch(dispatchId, end, at);
+    const recorded = alreadyRecorded ?? this.store.finishDispatch(dispatchId, end, at);
     const tried = triedOf(step, result, end);
     const triedRoutes = tried ? [...rt.triedRoutes, tried] : rt.triedRoutes;
     if (recorded) this.audit(rt, step, dispatchId, result, at);
