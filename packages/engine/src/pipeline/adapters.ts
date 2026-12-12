@@ -152,13 +152,22 @@ export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: A
   const tried = rt.triedRoutes.filter((t) => t.step === step.step_name);
   const failed = tried.filter((t) => t.executionFailed).map((t) => t.route);
   // A dual re-review runs only its dissenters: a standing approver's free slot must not hide that they cannot run.
-  const kept = step.step_type === 'review' && step.parallelReviewers === DUAL_REVIEWERS
-    ? keptApprovers(new RuntimeStore(conn).standingApprovers(rt.runId, step.step_name), step.models) : [];
-  // Kept approvers are taken off the slots rather than excluded, so an exhausted hold names only the routes that failed.
-  const routable = kept.length > 0 ? { ...step, models: step.models.filter((slot) => !kept.some((route) => sameRoute(route, slot))) } : step;
-  const routed = routeStep({ workflowSlug: rt.workflow.slug, step: routable, tried: tried.map((t) => t.route), excluded: failed }, availability);
-  return routed.kind === 'hold' ? routed.hold : null;
+  const dual = step.step_type === 'review' && step.parallelReviewers === DUAL_REVIEWERS;
+  const kept = dual ? keptApprovers(new RuntimeStore(conn).standingApprovers(rt.runId, step.step_name), step.models) : [];
+  // As many lanes as `WorkflowRunner.dispatchDual` opens: each needs its own slot, or the round fails on the lane left without one.
+  const lanes = dual ? Math.max(1, Math.min(DUAL_REVIEWERS, step.models.length) - kept.length) : 1;
+  // Kept approvers and routes given to earlier lanes are taken off the slots rather than excluded, so an exhausted hold names only the routes that failed.
+  let routable = withoutSlots(step, kept);
+  for (let lane = 0; lane < lanes; lane += 1) {
+    const routed = routeStep({ workflowSlug: rt.workflow.slug, step: routable, tried: tried.map((t) => t.route), excluded: failed }, availability);
+    if (routed.kind === 'hold') return routed.hold;
+    routable = withoutSlots(routable, [routed.route]);
+  }
+  return null;
 }
+
+const withoutSlots = (step: WorkflowStep, routes: readonly StepSlotConfig[]): WorkflowStep =>
+  (routes.length === 0 ? step : { ...step, models: step.models.filter((slot) => !routes.some((route) => sameRoute(route, slot))) });
 
 /** Assembles the live adapters over `deps`. */
 export function liveAdapters(deps: LiveDeps): LiveAdapters {

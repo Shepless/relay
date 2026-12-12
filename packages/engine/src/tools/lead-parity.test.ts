@@ -152,10 +152,10 @@ const RESEARCH: Workflow = {
   id: 'research', ...DEFAULT_WORKFLOW_TEMPLATES.research,
   steps: DEFAULT_WORKFLOW_TEMPLATES.research.steps.map((step) => (step.step_name === 'investigate' ? { ...step, models: [SLOT] } : step)),
 };
-/** A whole workflow as Lead writes it: a step's adapter and idle limit left out when none, which `workflow` `save` sends as null. */
+/** A whole workflow as Lead writes it: a step's adapter and idle limit left out when none, which `workflow` `save` sends as null; its review runs two reviewers at once. */
 const CUSTOM = {
   slug: 'custom', title: 'Custom', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only',
-  steps: DEFAULT_WORKFLOW_TEMPLATES.docs.steps.map(({ step_name, step_type, adapter, enabled, models, max_retries, timeout_ms }) =>
+  steps: DEFAULT_WORKFLOW_TEMPLATES.bugfix.steps.map(({ step_name, step_type, adapter, enabled, models, max_retries, timeout_ms }) =>
     ({ step_name, step_type, ...(adapter === null ? {} : { adapter }), enabled, models, max_retries, timeout_ms, ...(step_type === 'review' ? { parallelReviewers: 2 } : {}) })),
 };
 const STATUS = {

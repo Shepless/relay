@@ -41,7 +41,10 @@ const reviewing = (models: { runner: string; model: string }[] = CODEX): Workflo
 const OPUS = { runner: 'claude', model: 'opus' } as const;
 /** Bug fix built in place and reviewed by codex's gpt-5 and claude's opus at once. */
 const dualReviewing: Workflow = workflow('bugfix', { id: 'wf-dual', slug: 'dual-reviewing', usesWorktree: false }, { review: { models: [...CODEX, OPUS], parallelReviewers: 2 } });
-const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, reviewing(), dualReviewing, workflow('architecture'), workflow('research'), workflow('release')];
+/** Bug fix built in place on codex and reviewed by claude's opus and codex's gpt-5 at once: with claude full, only one reviewer can run. */
+const dualOnCodex: Workflow = workflow('bugfix', { id: 'wf-dual-codex', slug: 'dual-on-codex', usesWorktree: false },
+  { build: { models: CODEX }, repair: { models: CODEX }, review: { models: [OPUS, ...CODEX], parallelReviewers: 2 } });
+const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, reviewing(), dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release')];
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
@@ -557,6 +560,19 @@ describe('Work mutations run live through relay-engine', () => {
 
     const { sliceId } = await rpc(e, 'pipeline.revert', { sliceId: ids.s1 as never });
     expect(e.conn.prepare('SELECT milestone_id AS home FROM slices WHERE id = ?').get(sliceId)).toEqual({ home: live });
+  });
+
+  test('a dual review only one of whose two slots can run now waits on quota without being dispatched, and goes on once the quota has room', async () => {
+    const e = await engine(project({ s1: 'dual-on-codex' }));
+    await e.connect(100);
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'active', step: 'review', hold: { code: 'quota' } });
+    expect(e.calls).toEqual(['build', 'test']);
+
+    await e.connect(0);
+    await until(() => state(e, 's1') === 'completed');
+    expect(e.calls.slice(2)).toEqual(['review', 'review', 'merge']);
   });
 
   test('slices waiting on usage go on by themselves once the quota has room again', async () => {
