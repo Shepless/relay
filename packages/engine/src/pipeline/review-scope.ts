@@ -43,14 +43,16 @@ export const SCOPE_WARNINGS_SINCE = `SELECT e.data_json AS data FROM pipeline_ev
 
 interface PriorRow { rowid: number; verdict: ReviewVerdict; summary: string | null; findings: string | null }
 
+/** `PRIOR_REVIEWS`' route binds (`?2`..`?5`): all null for a single review, which counts every reviewer's rounds. */
+const routeBinds = (route: StepSlotConfig | undefined): (string | null)[] =>
+  route ? [route.runner, route.model, route.effort ?? null, route.speed ?? null] : [null, null, null, null];
+
 /**
  * The round the next review of `runId` is, the latest judged review before it, and the files repairs strayed into since.
  * A dual review passes the reviewer's `route`: each reviewer verifies its own earlier findings, not its peer's.
  */
 export function loadReviewHistory(conn: SqlConnection, runId: string, route?: StepSlotConfig): { round: number; previous: PriorReview | null; scopeWarnedFiles: readonly string[] } {
-  const prior = conn.prepare(PRIOR_REVIEWS).all(
-    runId, route?.runner ?? null, route?.model ?? null, route?.effort ?? null, route?.speed ?? null,
-  ) as unknown as PriorRow[];
+  const prior = conn.prepare(PRIOR_REVIEWS).all(runId, ...routeBinds(route)) as unknown as PriorRow[];
   const last = prior.at(-1);
   if (!last) return { round: 1, previous: null, scopeWarnedFiles: [] };
   const reviewed = conn.prepare(REVIEWED_COMMIT_BEFORE).get(runId, last.rowid) as { commitId: string } | undefined;
