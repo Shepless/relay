@@ -44,6 +44,9 @@ const subscription = (id: string, efforts: string[]) => ({
 const SUBSCRIPTIONS = [subscription('claude', ['low', 'medium', 'high', 'xhigh', 'max']), subscription('agy', ['low', 'high'])];
 
 const RUN = '00000000-0000-4000-8000-0000000000e1';
+/** What `recipe run` makes of the run command `npm run dev`, and a console config as `preview configure` carries it. */
+const DEV = { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }], devBridge: false } as const;
+const CONSOLE = { kind: 'console', name: 'job', command: 'node', args: ['job.js'] } as const;
 
 /** The host tools on a fresh project, behind the ToolServer as Lead calls them, with a server that answers every call it is sent. */
 function lead() {
@@ -87,19 +90,19 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
   expect(bridge).toBeInstanceOf(HostBridge);
 
   const logs = bridge.preview('logs', { lines: 2 });
-  const saved = bridge.host('preview.saveRecipe', { recipe: 'npm run dev', startNew: false });
+  const saved = bridge.host('preview.configure', { config: DEV, startNew: false });
   const status = bridge.host('global.server.status', {});
   const exec = bridge.preview('exec', { service: 'web', command: 'ls' });
-  const refused = bridge.host('preview.saveRecipe', { recipe: 'npm run dev', startNew: true });
+  const refused = bridge.host('preview.configure', { config: DEV, startNew: true });
   expect(sent.map((m) => [m.type, 'callId' in m ? m.callId : null])).toEqual([
     ['preview.command', 1], ['host.call', 2], ['host.call', 3], ['preview.command', 4], ['host.call', 5],
   ]);
 
   bridge.receive({ type: 'host.error', callId: 5, error: { code: 'failed', message: 'no recipe saved' } });
-  bridge.receive({ type: 'host.answer', callId: 2, answer: { name: 'preview.saveRecipe', output: { ok: true } } });
+  bridge.receive({ type: 'host.answer', callId: 2, answer: { name: 'preview.configure', output: { ok: true } } });
   bridge.receive({ type: 'preview.error', callId: 4, error: { code: 'failed', message: 'no such service' } });
   bridge.receive({ type: 'preview.answer', callId: 1, answer: { tool: 'logs', output: { lines: ['up'] } } });
-  bridge.receive({ type: 'host.answer', callId: 99, answer: { name: 'preview.saveRecipe', output: { ok: true } } });
+  bridge.receive({ type: 'host.answer', callId: 99, answer: { name: 'preview.configure', output: { ok: true } } });
   expect(await saved).toEqual({ ok: true });
   expect(await logs).toEqual({ lines: ['up'] });
   await expect(exec).rejects.toThrow('no such service');
@@ -124,8 +127,15 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['preview', { action: 'pin' }, [{ tool: 'control', input: { action: 'pin', pinned: true } }]],
     ['preview', { action: 'unpin' }, [{ tool: 'control', input: { action: 'pin', pinned: false } }]],
     ['preview', { action: 'restart_service', service: 'db' }, [{ tool: 'control', input: { action: 'restartService', service: 'db' } }]],
+    ['preview', { action: 'restart', args: ['-v'] }, [{ tool: 'control', input: { action: 'restart', args: ['-v'] } }]],
+    ['preview', { action: 'rebuild', target: 'slice/7' }, [
+      { tool: 'status', input: {} }, { tool: 'control', input: { action: 'rebuild', target: { branch: 'slice/7', path: '/worktrees/7' } } },
+    ]],
+    ['preview', { action: 'stdin', data: 'yes\n' }, [{ tool: 'control', input: { action: 'stdin', data: 'yes\n' } }]],
+    ['preview', { action: 'clear_logs' }, [{ tool: 'control', input: { action: 'clearLogs' } }]],
+    ['preview', { action: 'configure', config: CONSOLE, startNew: true }, [{ name: 'preview.configure', input: { config: CONSOLE, startNew: true } }]],
     ['recipe', { action: 'run', start: 'npm run dev', url: 'http://localhost:5173', prove: true }, [
-      { name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: true } },
+      { name: 'preview.configure', input: { config: DEV, startNew: true } },
     ]],
     ['recipe', { action: 'build', install: ['npm ci'], test: 'npm test' }, []],
     ['project', { action: 'set_setting', setting: 'lead_model', value: 'opus' }, []],

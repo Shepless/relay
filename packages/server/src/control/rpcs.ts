@@ -338,7 +338,7 @@ type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
 type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
 type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
 /** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
-type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'preview.saveRecipe'>;
+type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'preview.configure'>;
 
 /** What answering an engine's `host.call` reaches: the host's own handlers and the server-served preview procedures. */
 export interface HostRoutes {
@@ -369,8 +369,8 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
   switch (call.name) {
     case 'host.release.job':
       return { name: call.name, output: await observedReleaseJob(routes, projectId, call.input) };
-    case 'preview.saveRecipe':
-      return { name: call.name, output: await savedRecipe(routes, projectId, call.input) };
+    case 'preview.configure':
+      return { name: call.name, output: await configuredPreview(routes, projectId, call.input) };
     case 'global.projects.remove':
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.workflows.list':
@@ -386,10 +386,10 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
   }
 }
 
-/** Saves a run recipe through the server-served `preview.saveRecipe`, refused when this server does not serve previews. */
-function savedRecipe(routes: HostRoutes, projectId: string, input: RpcInput<'preview.saveRecipe'>): Promise<RpcOutput<'preview.saveRecipe'>> {
-  const served = routes.project.rpcs['preview.saveRecipe'];
-  if (!served) throw new CodedError('notFound', 'Saving a run recipe is not served by this server');
+/** Saves what the preview runs through the server-served `preview.configure`, refused when this server does not serve previews. */
+function configuredPreview(routes: HostRoutes, projectId: string, input: RpcInput<'preview.configure'>): Promise<RpcOutput<'preview.configure'>> {
+  const served = routes.project.rpcs['preview.configure'];
+  if (!served) throw new CodedError('notFound', 'Configuring the preview is not served by this server');
   return served(projectId, input);
 }
 

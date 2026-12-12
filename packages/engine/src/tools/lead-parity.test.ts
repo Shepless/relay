@@ -121,8 +121,6 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
 const FIELD_GAPS: Readonly<Record<string, string>> = {
   'pipeline.retry#target=land': 'Retrying a run\'s landing on main.',
   'pipeline.retry#target=land.runId': 'Retrying a run\'s landing on main.',
-  'preview.control#action=start.adapter': 'preview start uses the adapter last used; the window can pick another.',
-  'preview.control#action=restart.adapter': 'preview restart uses the adapter last used; the window can pick another.',
   'release.decide#note': 'milestone release\'s go card carries no note for the release.',
   'release.settings#op=get': 'Reading the project\'s release settings (release_by_itself, merge_pull_requests).',
   'global.subscriptions.registry#refresh': 'ai_tools reads the cached presets and registry; the window can refetch them.',
@@ -353,8 +351,10 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'preview',
     calls: () => [
-      ...acts('start', { target: 'main' }), ...acts('restart', { target: 'main' }), ...acts('refresh', {}), ...acts('stop', {}), ...acts('pin', {}),
-      { action: 'restart_service', service: 'web' },
+      ...acts('start', { target: 'main', args: ['--fast'] }), ...acts('restart', { target: 'main', args: ['--fast'] }), ...acts('rebuild', { target: 'main' }),
+      ...acts('refresh', {}), ...acts('stop', {}), ...acts('pin', {}), { action: 'restart_service', service: 'web' },
+      { action: 'stdin', data: 'y\n' }, { action: 'clear_logs' },
+      { action: 'configure', config: { kind: 'console', name: 'job', command: 'node', args: ['job.js'] }, startNew: true },
     ],
   },
   { tool: 'preview_read', calls: () => [{ action: 'status' }, { action: 'logs', lines: 5 }, { action: 'logs', service: 'web' }] },

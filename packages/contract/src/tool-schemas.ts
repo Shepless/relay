@@ -151,12 +151,34 @@ const workflow: JsonSchema = { description: 'The whole workflow saved, every ste
   kind: choice(WORKFLOW_KINDS, 'What the workflow is for.'), usesWorktree: bool('Whether it builds in its own git worktree.'),
   onFailure: choice(FAILURE_POLICIES, 'What happens when a step fails for good.'), steps: { ...list(workflowStep, 'Every step, in order.'), minItems: 1 },
 }) };
+const envMap: JsonSchema = { type: 'object', description: 'Environment variables it is started with, each a string (default none).' };
+const previewService = obj({ name: text('The service\'s name, unique in the preview.'), command: text('The shell command that serves it on $PORT.') }, {
+  cwd: str('The folder it runs in, relative to the checkout (default its root).'),
+  port: { type: ['string', 'integer'], description: '"auto" (default: given as $PORT) or the port number it listens on.' },
+  env: envMap, entry: bool('Whether the page is shown from this service (at most one; default the first).'),
+});
+/** What the preview runs, one alternative per kind of preview. */
+const previewConfig: JsonSchema = {
+  type: 'object', description: 'What the preview runs: "web-process" (shell commands that serve a page), "web-compose" (a Docker Compose file), "console" (a command whose output is read) or "external" (an integration\'s page).',
+  oneOf: [
+    obj({ kind: choice(['web-process'], 'Shell commands that serve a page.'), services: { ...list(previewService, 'Its services, one to eight.'), minItems: 1, maxItems: 8 } }, { devBridge: bool('Whether the page loads the Relay annotation bridge (default false).') }),
+    obj({ kind: choice(['web-compose'], 'A Docker Compose file.'), composeFile: text('The Compose file inside the checkout, e.g. "docker-compose.yml".') }, {
+      primaryService: text('The service the page is shown from (default "web", else the first that publishes a port).'), devBridge: bool('Whether the page loads the Relay annotation bridge (default false).'),
+    }),
+    obj({ kind: choice(['console'], 'A command whose output is read.'), name: text('What the console is called.'), command: text('The command run.') }, {
+      args: texts('Its arguments (default none).'), cwd: str('The folder it runs in, relative to the checkout.'), env: envMap,
+    }),
+    obj({ kind: choice(['external'], 'An integration\'s own page.'), integrationKey: text('The integration that serves it.') }, {
+      connectionId: strOrNull('The connection it uses.'), url: str('The http:// or https:// address of the page.'), embedMode: choice(['iframe', 'handoff'], 'Whether it is framed in the window (default) or opened on its own.'),
+    }),
+  ],
+};
 /** How a subscription's tool is started: run without a shell, and refused shell syntax all the same. */
 const launch: JsonSchema = { description: 'How its tool is started ("add" and "edit"): a custom ACP tool, or a binary already installed.', ...obj({
   command: text('The command run, without a shell.'),
 }, {
   args: texts('Its arguments (default none).'),
-  env: { type: 'object', description: 'Environment variables it is started with, each a string (default none).' },
+  env: envMap,
 }) };
 
 /** The project's own settings, then the host's: the names `project` `set_setting` takes. */
@@ -316,14 +338,20 @@ const ACTION_SETS = {
   },
   preview: {
     fields: {
-      target: str('The branch or folder to start or restart; none keeps the current one.'), service: text('The service.'), command: text('The command.'),
+      target: str('The branch or folder to start, restart or rebuild; none keeps the current one.'), service: text('The service.'), command: text('The command.'),
+      args: texts('Arguments to run a console preview\'s command with, this once.'), data: text('The text to write to a console preview\'s input.'),
+      config: previewConfig, startNew: bool('Start the product afresh with it now.'),
     },
     actions: {
-      start: { does: 'Start the product.', takes: ['target'] }, restart: { does: 'Restart the product.', takes: ['target'] },
+      start: { does: 'Start the product.', takes: ['target', 'args'] }, restart: { does: 'Restart the product.', takes: ['target', 'args'] },
+      rebuild: { does: 'Rebuild the product from scratch and start it.', takes: ['target'] },
       stop: { does: 'Stop the product.' }, refresh: { does: 'Bring the running product up to date.' },
       pin: { does: 'Keep it running however long it is idle.' }, unpin: { does: 'Let it stop when idle.' },
       restart_service: { does: 'Restart one service.', needs: ['service'] },
       exec: { does: 'Run a command in a service.', needs: ['service', 'command'] },
+      stdin: { does: 'Write text to a console preview\'s input.', needs: ['data'] },
+      clear_logs: { does: 'Empty the logs shown.' },
+      configure: { does: 'Save what the preview runs.', needs: ['config'], takes: ['startNew'] },
     },
   },
   recipe: {
@@ -546,7 +574,7 @@ export const TOOL_SCHEMAS = {
   }),
   // The running product
   preview_read: actionTool('Read preview', 'Look at the running product: its status, its log, or a snapshot of a page.', ACTION_SETS.preview_read),
-  preview: actionTool('Preview', 'Start, stop, restart, refresh or pin the running product, or restart or run a command in one of its services.', ACTION_SETS.preview),
+  preview: actionTool('Preview', 'Start, stop, restart, rebuild, refresh or pin the running product, set what it runs, or restart, write to or run a command in one of its services.', ACTION_SETS.preview),
   recipe: actionTool('Recipe', 'Save how the product is run or built.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
   project: actionTool('Project', 'The project\'s settings, set-up items and house rules, and asking the owner to remove it.', ACTION_SETS.project),

@@ -1,4 +1,4 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { legacyRecipeToConfig, previewConfig, type PreviewConfig, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
 import { flag, writeOne } from './write';
 
@@ -10,11 +10,51 @@ interface Preview {
   readonly url: string | null;
   /** "Keep running": idle auto-stop leaves a pinned preview alone. */
   readonly pinned: boolean;
-  readonly recipe: string | null;
+  /** What the preview runs; null until one is saved. */
+  readonly config: PreviewConfig | null;
   readonly lastActiveAt: number | null;
 }
 
-type PreviewRow = Omit<Preview, 'pinned'> & { pinned: number };
+interface PreviewRow {
+  readonly projectId: string;
+  readonly state: PreviewState;
+  readonly url: string | null;
+  readonly pinned: number;
+  readonly recipe: string | null;
+  readonly configJson: string | null;
+  readonly lastActiveAt: number | null;
+}
+
+/**
+ * The config a row holds: its saved JSON, else (none saved, or the JSON no longer fits the contract, as after a
+ * rollback or a hand edit) the one its legacy recipe text means; null when it has neither.
+ */
+function configOf({ configJson, recipe }: Pick<PreviewRow, 'configJson' | 'recipe'>): PreviewConfig | null {
+  if (configJson !== null) {
+    try {
+      const parsed = previewConfig.safeParse(JSON.parse(configJson));
+      if (parsed.ok) return parsed.value;
+    } catch {
+      // unreadable JSON falls back to the recipe below
+    }
+  }
+  return recipe !== null && recipe.trim() !== '' ? legacyRecipeToConfig(recipe) : null;
+}
+
+/** The short command-like summary of `config` kept in the legacy `recipe` column, for a rolled-back release to run. */
+function recipeSummary(config: PreviewConfig | null): string | null {
+  if (config === null) return null;
+  switch (config.kind) {
+    case 'web-process':
+      return (config.services.find((service) => service.entry === true) ?? config.services[0])?.command ?? null;
+    case 'web-compose':
+      return config.composeFile;
+    case 'console':
+      return [config.command, ...(config.args ?? [])].join(' ');
+    case 'external':
+      return config.url ?? config.integrationKey;
+  }
+}
 
 /** The `previews` table: each project's product preview, as `PreviewManager` last left it. */
 export class Previews {
@@ -22,10 +62,10 @@ export class Previews {
 
   get(projectId: string): Preview | undefined {
     const row = this.conn
-      .prepare(`SELECT project_id AS projectId, state, url, pinned, recipe, last_active_at AS lastActiveAt
+      .prepare(`SELECT project_id AS projectId, state, url, pinned, recipe, config_json AS configJson, last_active_at AS lastActiveAt
         FROM previews WHERE project_id = ?`)
       .get(projectId) as PreviewRow | undefined;
-    return row && { ...row, pinned: row.pinned === 1 };
+    return row && { projectId: row.projectId, state: row.state, url: row.url, pinned: row.pinned === 1, config: configOf(row), lastActiveAt: row.lastActiveAt };
   }
 
   /** Writes the project's whole preview row, creating it on first use. */
@@ -34,14 +74,15 @@ export class Previews {
       this.conn,
       'previews',
       preview.projectId,
-      `INSERT INTO previews (project_id, state, url, pinned, recipe, last_active_at) VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO previews (project_id, state, url, pinned, recipe, config_json, last_active_at) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (project_id) DO UPDATE SET state = excluded.state, url = excluded.url, pinned = excluded.pinned,
-          recipe = excluded.recipe, last_active_at = excluded.last_active_at`,
+          recipe = excluded.recipe, config_json = excluded.config_json, last_active_at = excluded.last_active_at`,
       preview.projectId,
       preview.state,
       preview.url,
       flag(preview.pinned),
-      preview.recipe,
+      recipeSummary(preview.config),
+      preview.config === null ? null : JSON.stringify(preview.config),
       preview.lastActiveAt,
     );
   }

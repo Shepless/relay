@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { workflowProblems } from '@relay-v3/contract';
+import { legacyRecipeToConfig, workflowProblems } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import { GLOBAL_MIGRATIONS, migrate, openGlobalStore } from '../index';
 import { migratedGlobalDb, plainConnection, storeAt } from './fixture';
@@ -38,6 +38,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 17, name: 'retire_coord_workers' },
     { version: 18, name: 'lean_workflows_retire_agents' },
     { version: 19, name: 'retire_midnight_and_highlight' },
+    { version: 20, name: 'preview_config' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -419,13 +420,42 @@ test('018 keeps owner-written agent instructions as step briefs, backfills built
 test('019 sends a retired theme back to original, keeps the three that stay, and drops the highlight column', () => {
   const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 18));
   db.exec("UPDATE settings SET theme = 'midnight', highlight = 'teal'");
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 19))).toBe(1);
   expect(db.prepare('SELECT theme FROM settings').get()).toEqual({ theme: 'original' });
   expect(db.prepare("SELECT name FROM pragma_table_info('settings') WHERE name = 'highlight'").all()).toEqual([]);
 
   const kept = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 18));
   kept.exec("UPDATE settings SET theme = 'graphite'");
-  migrate(plainConnection(kept), GLOBAL_MIGRATIONS);
+  migrate(plainConnection(kept), GLOBAL_MIGRATIONS.slice(0, 19));
   expect(kept.prepare('SELECT theme FROM settings').get()).toEqual({ theme: 'graphite' });
   expect(kept.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('020 backfills each saved recipe into the config the contract reads it as, leaves none and blank recipes without one, and keeps the plan indexed', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 19));
+  const recipes: [string, string | null][] = [
+    ['dev', 'npm run dev'], ['stack', 'docker compose up'], ['file', 'compose.yaml'], ['dash', 'docker-compose up -d'], ['none', null], ['blank', ''], ['spaces', '   '],
+  ];
+  for (const [id, recipe] of recipes) {
+    db.prepare('INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES (?, ?, ?, 1, 1, ?, 1)').run(id, id, `/w/${id}`, id);
+    db.prepare('INSERT INTO previews (project_id, recipe) VALUES (?, ?)').run(id, recipe);
+  }
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+
+  const rows = db.prepare('SELECT project_id AS id, recipe, config_json AS configJson FROM previews ORDER BY project_id').all() as { id: string; recipe: string | null; configJson: string | null }[];
+  expect(rows.map(({ id, recipe, configJson }) => [id, recipe, configJson === null ? null : JSON.parse(configJson)])).toEqual([
+    ['blank', '', null],
+    ['dash', 'docker-compose up -d', { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: false }],
+    ['dev', 'npm run dev', { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }], devBridge: false }],
+    ['file', 'compose.yaml', { kind: 'web-compose', composeFile: 'compose.yaml', devBridge: false }],
+    ['none', null, null],
+    ['spaces', '   ', null],
+    ['stack', 'docker compose up', { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: false }],
+  ]);
+  // what SQL wrote is what the contract's own reading of the recipe gives
+  for (const { id, recipe, configJson } of rows) if (configJson !== null) expect(JSON.parse(configJson), id).toEqual(legacyRecipeToConfig(recipe ?? ''));
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const plan = db.prepare("EXPLAIN QUERY PLAN SELECT project_id, config_json FROM previews WHERE project_id = 'dev'").all() as { detail: string }[];
+  expect(plan.map(({ detail }) => detail)).toEqual([expect.stringMatching(/^SEARCH previews USING (INDEX sqlite_autoindex_previews_1|PRIMARY KEY)/)]);
 });

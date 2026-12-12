@@ -1,7 +1,7 @@
 // The v3.0 Web/Compose preview adapter. The server never touches Docker: every Compose and `preview` `exec` operation is
 // asked of the `relay-updater` sidecar (the only holder of the Docker socket) over its token-authenticated HTTP API,
 // and every container it reports is checked to be this project's own preview container before it is shown or used.
-import type { PreviewAdapter, PreviewStart, RpcOutput } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, type PreviewAdapter, type PreviewStart, type RpcOutput } from '@relay-v3/contract';
 import { PreviewError } from './errors';
 import { snapshotPage } from './snapshot';
 
@@ -45,8 +45,8 @@ export interface SidecarOptions {
  */
 export class WebComposeAdapter implements PreviewAdapter {
   readonly kind = 'web-compose';
-  /** The sidecar builds only the project's own checkout, never another branch or worktree. */
-  readonly worktrees = false;
+  readonly surface = ADAPTER_CAPABILITIES['web-compose'].surface;
+  readonly capabilities: PreviewAdapter['capabilities'] = ADAPTER_CAPABILITIES['web-compose'].capabilities;
   private readonly upstreams = new Map<string, string>();
 
   private readonly baseUrl: string;
@@ -62,8 +62,10 @@ export class WebComposeAdapter implements PreviewAdapter {
     return this.upstreams.get(projectId) ?? null;
   }
 
-  async start(projectId: string, { recipe }: PreviewStart): Promise<Status> {
-    return this.shown(projectId, await this.call('POST', projectId, '/start', { recipe }));
+  /** Asks the sidecar to start the config's Compose file, which it alone reads and vets inside the project's checkout. */
+  async start(projectId: string, { config }: PreviewStart): Promise<Status> {
+    if (config.kind !== 'web-compose') throw new PreviewError('invalid', `A web-compose preview cannot run a ${config.kind} config`);
+    return this.shown(projectId, await this.call('POST', projectId, '/start', { recipe: config.composeFile }));
   }
 
   async stop(projectId: string): Promise<Status> {

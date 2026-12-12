@@ -502,15 +502,15 @@ test('a failed update or restart announces nothing to the tabs', async () => {
   expect(h.announce).not.toHaveBeenCalled();
 });
 
-test("an engine's host calls reach only its own project: a recipe is saved for it, another project's workflows are refused", async () => {
+test("an engine's host calls reach only its own project: its preview is configured, another project's workflows are refused", async () => {
   const h = host();
   const engines = fakeEngines([]);
   const handlers = {
     ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc,
     ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32)))),
   };
-  const saveRecipe = vi.fn(async () => ({ ok: true as const }));
-  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations };
+  const configure = vi.fn(async () => ({ ok: true as const }));
+  const routes = { handlers, project: { rpcs: { 'preview.configure': configure }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations };
   let callId = 0;
   // each call is checked by the IPC contract first, as the engine's bridge checks it before the server routes it
   const answerOf = async (call: unknown) => {
@@ -523,9 +523,10 @@ test("an engine's host calls reach only its own project: a recipe is saved for i
   expect(await answerOf({ name: 'global.workflows.list', input: { projectId: 'p-a' } })).toMatchObject({ type: 'host.answer', answer: { name: 'global.workflows.list' } });
   expect(await answerOf({ name: 'global.server.status', input: {} })).toMatchObject({ type: 'host.answer', answer: { output: { version: '3.0.0' } } });
 
-  await answerOf({ name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: true } });
-  // a recipe names no project: it is always the calling engine's own product's
-  expect(saveRecipe).toHaveBeenCalledWith('p-a', { recipe: 'npm run dev', startNew: true });
+  const config = { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev' }] };
+  await answerOf({ name: 'preview.configure', input: { config, startNew: true } });
+  // a config names no project: it is always the calling engine's own product's
+  expect(configure).toHaveBeenCalledWith('p-a', { config, startNew: true });
 
   // the host's house rules live in Relay's home, reached by the same global.rules the owner's screens call
   await answerOf({ name: 'global.rules', input: { op: 'set', content: '# Rules' } });

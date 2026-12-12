@@ -1,49 +1,76 @@
-import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { done, limit, name, none, procedure } from './common';
+import { previewAdapterKind, previewCapabilities, previewConfig, previewSurface } from '../preview-config';
+import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
+import { count, done, limit, name, none, procedure, timestamp } from './common';
 
 const runState = oneOf(['stopped', 'starting', 'running', 'failed']);
-/** The kinds of preview adapter the server registers: one per kind of product, so a new kind adds an adapter, not a branch. */
-const adapterKind = oneOf(['web-compose', 'web-process']);
 /** A branch checked out in one of the project's worktree folders; `branch` is null for a detached checkout. */
 const target = object({ branch: nullable(name), path: name });
-/**
- * Starting may name the adapter and the branch/worktree to run (null: the project's own checkout); omitted, the ones
- * last used, or the own checkout when moving to another adapter.
- */
-const startOptions = { adapter: optional(adapterKind), target: optional(nullable(target)) };
+/** Starting may name the branch/worktree to run (null: the project's own checkout); omitted, the one last used. */
+const startOptions = { target: optional(nullable(target)) };
+const int = number({ integer: true });
+/** The most text one `stdin` write carries. */
+const STDIN_MAX_CHARS = 4_096;
+const stdinText = branded(`text of at most ${STDIN_MAX_CHARS} characters`, (value: string): value is string => value.length <= STDIN_MAX_CHARS);
 
-/** The running product preview: its state, services, logs, recipe. */
+/** One service of the running preview, with what its adapter knows of it. */
+const service = object({
+  name,
+  state: runState,
+  port: optional(nullable(count)),
+  pid: optional(nullable(count)),
+  exitCode: optional(nullable(int)),
+  /** The service the page is shown from. */
+  entry: optional(boolean()),
+  detail: optional(nullable(string())),
+});
+
+/** The running product preview: its state, surface, services, logs and saved configuration. */
 export const PREVIEW_PROCEDURES = {
   'preview.status': procedure(
     none,
     object({
       state: runState,
+      /** How the preview is shown, and what its adapter can do. */
+      surface: previewSurface,
+      capabilities: previewCapabilities,
+      /** What the preview runs; null while none is saved (a project not set up yet). */
+      config: nullable(previewConfig),
       url: nullable(name),
       pinned: boolean(),
-      services: array(object({ name, state: runState })),
+      services: array(service),
       /** The adapter the preview runs (or will start) with. */
-      adapter: adapterKind,
+      adapter: previewAdapterKind,
       /** The branch/worktree shown; null when it is the project's own checkout. */
       target: nullable(target),
       /** Every branch/worktree the preview can be started on. */
       targets: array(target),
-      /** The run recipe saved for the preview; null while none is. */
-      recipe: optional(nullable(name)),
+      startedAt: optional(nullable(timestamp)),
+      lastExitCode: optional(nullable(int)),
+      lastError: optional(nullable(string())),
+      /** The steps of a start under way (install, build, boot), as an adapter reports them. */
+      steps: optional(array(object({ label: string(), state: oneOf(['done', 'running', 'failed']), durationMs: optional(nullable(count)) }))),
+      /** Whether an external preview's provider can be reached. */
+      externalAvailable: optional(boolean()),
     }),
   ),
   'preview.logs': procedure(object({ service: optional(name), lines: optional(limit) }), object({ lines: array(string()) })),
   'preview.control': procedure(
     discriminated(
       'action',
-      object({ action: literal('start'), ...startOptions }),
+      // `args` run a console preview's command with these arguments, this once
+      object({ action: literal('start'), ...startOptions, args: optional(array(string())) }),
       object({ action: literal('stop') }),
-      object({ action: literal('restart'), ...startOptions }),
+      object({ action: literal('restart'), ...startOptions, args: optional(array(string())) }),
+      object({ action: literal('rebuild'), ...startOptions }),
       object({ action: literal('refresh') }),
       object({ action: literal('restartService'), service: name }),
       /** "Keep running": a pinned preview is never stopped for being idle. */
       object({ action: literal('pin'), pinned: boolean() }),
+      object({ action: literal('stdin'), data: stdinText }),
+      object({ action: literal('clearLogs') }),
     ),
     done,
   ),
-  'preview.saveRecipe': procedure(object({ recipe: name, startNew: boolean() }), done),
+  /** Saves what the preview runs, and with `startNew` starts it afresh with that. */
+  'preview.configure': procedure(object({ config: previewConfig, startNew: boolean() }), done),
 } as const;

@@ -21,8 +21,8 @@ export function previewServices(manager: PreviewManager, repeat: Repeat): Projec
         await manager.control(projectId, input);
         return OK;
       },
-      'preview.saveRecipe': async (projectId, { recipe, startNew }) => {
-        manager.saveRecipe(projectId, recipe);
+      'preview.configure': async (projectId, { config, startNew }) => {
+        manager.configure(projectId, config);
         if (startNew) await manager.control(projectId, { action: 'restart' });
         return OK;
       },

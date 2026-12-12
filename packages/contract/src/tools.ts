@@ -123,9 +123,9 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   worker_read: look(LEAD, ['pipeline.runs']),
   // The running product: only `exec` is a worker's
   preview_read: look(ANY, ['preview.status', 'preview.logs']),
-  preview: destroy(ANY, ['preview.control'], OUTSIDE,
-    Object.fromEntries(['start', 'restart', 'stop', 'refresh', 'pin', 'unpin', 'restart_service'].map((action) => [action, { audiences: CHAT }]))),
-  recipe: change(LEAD, ['preview.saveRecipe'], SAME),
+  preview: destroy(ANY, ['preview.control', 'preview.configure'], OUTSIDE,
+    Object.fromEntries(['start', 'restart', 'rebuild', 'stop', 'refresh', 'pin', 'unpin', 'restart_service', 'stdin', 'clear_logs', 'configure'].map((action) => [action, { audiences: CHAT }]))),
+  recipe: change(LEAD, ['preview.configure'], SAME),
   // Settings, set-up and the host's AI tools
   project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'files.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
   ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get']),

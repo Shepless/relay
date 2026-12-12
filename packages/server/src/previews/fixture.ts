@@ -4,7 +4,7 @@ import { createServer, request, type IncomingMessage, type Server } from 'node:h
 import type { AddressInfo } from 'node:net';
 import { controlStore } from '../control/fixture';
 import { json, router } from '../http/router';
-import type { PreviewTarget } from '@relay-v3/contract';
+import { legacyRecipeToConfig, type PreviewTarget } from '@relay-v3/contract';
 import { PreviewManager, WebComposeAdapter, WebProcessAdapter } from '../index';
 
 export const TOKEN = 'updater-secret';
@@ -87,6 +87,9 @@ function webApp(name: string, opened: Server[]): Promise<string> {
   );
 }
 
+/** Saves the config a run `recipe` means as the project's preview config. */
+export const saveRecipe = (manager: PreviewManager, projectId: string, recipe: string): void => manager.configure(projectId, legacyRecipeToConfig(recipe));
+
 /**
  * Projects `p-a` and `p-b` with saved recipes and web apps `A` and `B`, a manager on `example.test`, served at `url`.
  * Web/Compose (the sidecar) is the default adapter; `worktrees` holds each project folder's branches/worktrees.
@@ -109,8 +112,8 @@ export async function previewHost(onUnhealthy?: (projectId: string, detail: stri
     now: () => clock.now,
     ...(onUnhealthy ? { onUnhealthy } : {}),
   });
-  manager.saveRecipe('p-a', 'docker-compose.yml');
-  manager.saveRecipe('p-b', 'docker-compose.yml');
+  saveRecipe(manager, 'p-a', 'docker-compose.yml');
+  saveRecipe(manager, 'p-b', 'docker-compose.yml');
   const routes = router({ '/preview/:id/*': manager.pathRoute }, (_req, res) => json(res, 404, { error: 'Not found' }));
   const url = await listen(createServer(manager.serve(routes)), opened);
   const close = async () => {

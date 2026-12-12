@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ADAPTER_CAPABILITIES } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
@@ -25,6 +26,9 @@ const status = (state: string, extra: object = {}) => ({
   url: state === 'running' ? 'http://p-a.preview.test/' : null,
   pinned: false,
   services: [],
+  surface: 'web',
+  capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities,
+  config: null,
   adapter: 'web-process',
   target: null,
   targets: [OWN, FEATURE],

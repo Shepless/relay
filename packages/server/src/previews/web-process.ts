@@ -1,9 +1,10 @@
 // The local web-process preview adapter: a plain, non-Docker web app run straight from the project's folder (or a
-// branch's worktree). Its run recipe is the shell command that serves it on `$PORT`. It is tracked strictly by the
+// branch's worktree). Its config's entry service is the shell command that serves it on `$PORT`. It is tracked strictly by the
 // direct child process the server spawned and an HTTP health probe of the port it was given: no `lsof`, no port scan.
-import type { PreviewAdapter, PreviewStart } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, type PreviewAdapter, type PreviewConfig, type PreviewStart } from '@relay-v3/contract';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { PreviewError } from './errors';
 import { snapshotPage } from './snapshot';
 
@@ -43,7 +44,8 @@ interface Run {
 
 export class WebProcessAdapter implements PreviewAdapter {
   readonly kind = 'web-process';
-  readonly worktrees = true;
+  readonly surface = ADAPTER_CAPABILITIES['web-process'].surface;
+  readonly capabilities: PreviewAdapter['capabilities'] = ADAPTER_CAPABILITIES['web-process'].capabilities;
   private readonly processes = new Map<string, Run>();
   /** Each project's last queued launch or stop: they run one at a time per project, never overlapping. */
   private readonly lanes = new Map<string, Promise<void>>();
@@ -55,7 +57,7 @@ export class WebProcessAdapter implements PreviewAdapter {
   }
 
   /**
-   * Runs `recipe` in `folder` on a free loopback port, replacing any process the project had, and resolves once the
+   * Runs the config's entry service in `folder` on a free loopback port, replacing any process the project had, and resolves once the
    * port answers, the process exits, or `START_MS` passes. A process stopped or replaced while it starts is no failure.
    */
   async start(projectId: string, request: PreviewStart): Promise<Status> {
@@ -139,16 +141,37 @@ export class WebProcessAdapter implements PreviewAdapter {
   }
 }
 
-/** Spawns `recipe` in `folder` as its own process group, on a free loopback port given as `$PORT`. */
+type WebProcessConfig = Extract<PreviewConfig, { kind: 'web-process' }>;
+type Service = WebProcessConfig['services'][number];
+
+/** The service the page is shown from: the one marked entry, else the first. */
+function entryOf(config: PreviewConfig): Service {
+  if (config.kind !== 'web-process') throw new PreviewError('invalid', `A web-process preview cannot run a ${config.kind} config`);
+  const entry = config.services.find((service) => service.entry === true) ?? config.services[0];
+  if (entry === undefined) throw new PreviewError('invalid', 'The preview has no service to run');
+  return entry;
+}
+
+/** `cwd` (relative to `folder`, default its root) as an absolute folder, refused when it leaves `folder`. */
+function folderOf(folder: string, cwd: string | undefined): string {
+  const inside = resolve(folder, cwd ?? '.');
+  const way = relative(folder, inside);
+  if (way === '..' || way.startsWith(`..${sep}`) || isAbsolute(way)) throw new PreviewError('invalid', `The service's folder ${cwd ?? ''} is outside the project`);
+  return inside;
+}
+
+/** Spawns the entry service in its folder as its own process group, on a loopback port given as `$PORT`: a free one unless it names one. */
 async function launch(request: PreviewStart): Promise<Run> {
-  const port = await freePort();
-  const child = spawn(request.recipe, {
-    cwd: request.folder,
+  const service = entryOf(request.config);
+  const cwd = folderOf(request.folder, service.cwd);
+  const port = typeof service.port === 'number' ? service.port : await freePort();
+  const child = spawn(service.command, {
+    cwd,
     shell: true,
     // its own process group, so stopping it stops what the shell started too
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...productEnv(), PORT: String(port), HOST: '127.0.0.1' },
+    env: { ...productEnv(), ...service.env, PORT: String(port), HOST: '127.0.0.1' },
   });
   const run: Run = { child, request, upstream: `http://127.0.0.1:${port}`, logs: [], exited: exitOf(child), exit: undefined, stopping: false };
   void run.exited.then((exit) => (run.exit = exit));
@@ -177,7 +200,7 @@ function freePort(): Promise<number> {
 function exitOf(child: ChildProcess): Promise<Exit> {
   return new Promise((resolve) => {
     child.once('exit', (code, signal) => resolve({ code, reason: code === null ? `was ended by ${signal ?? 'a signal'}` : `exited with ${code}` }));
-    // a recipe whose folder is missing never spawns: it is reported as exited, with why
+    // a service whose folder is missing never spawns: it is reported as exited, with why
     child.on('error', (error) => resolve({ code: null, reason: `could not be started (${error.message})` }));
   });
 }

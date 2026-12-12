@@ -20,9 +20,11 @@ test('the global store reads back what it writes in every table (subscriptions i
     expect(store.projects.setSummary('p1', summary)).toBe(true);
     expect(store.projects.get('p1')).toEqual({ id: 'p1', name: 'Alpha', path: '/w/alpha', position: 1, createdAt: 1_000, summary });
 
-    store.previews.save({ projectId: 'p1', state: 'running', url: 'https://p1.preview', pinned: false, recipe: 'npm start', lastActiveAt: 500 });
-    store.previews.save({ projectId: 'p2', state: 'running', url: null, pinned: true, recipe: null, lastActiveAt: 100 });
-    expect(store.previews.get('p2')?.pinned).toBe(true);
+    const config = { kind: 'web-process', services: [{ name: 'web', command: 'npm start', port: 'auto', entry: true }], devBridge: false } as const;
+    store.previews.save({ projectId: 'p1', state: 'running', url: 'https://p1.preview', pinned: false, config, lastActiveAt: 500 });
+    store.previews.save({ projectId: 'p2', state: 'running', url: null, pinned: true, config: null, lastActiveAt: 100 });
+    expect(store.previews.get('p1')).toEqual({ projectId: 'p1', state: 'running', url: 'https://p1.preview', pinned: false, config, lastActiveAt: 500 });
+    expect(store.previews.get('p2')).toMatchObject({ pinned: true, config: null });
     expect(store.previews.idle(600)).toEqual(['p1']);
 
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k1', auth: 'a1' });
@@ -74,4 +76,33 @@ test('the global store reads back what it writes in every table (subscriptions i
   expect(() => db.prepare('INSERT INTO settings (id) VALUES (2)').run()).toThrow(/CHECK/);
   expect(() => db.prepare('INSERT INTO settings (id) VALUES (1)').run()).toThrow(/UNIQUE/);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('a preview row keeps its legacy recipe as a summary of its config, and reads a config that no longer fits as the recipe says', () => {
+  const db = migratedGlobalDb();
+  const store = storeAt(db, { now: 1 });
+  store.projects.add({ id: 'p1', name: 'Alpha', path: '/w/alpha', position: 1 });
+  const summary = (): unknown => db.prepare('SELECT recipe FROM previews WHERE project_id = ?').get('p1');
+  const save = (config: Parameters<typeof store.previews.save>[0]['config']) => store.previews.save({ projectId: 'p1', state: 'stopped', url: null, pinned: false, config, lastActiveAt: null });
+
+  const saved: [Parameters<typeof save>[0], string][] = [
+    [{ kind: 'web-process', services: [{ name: 'api', command: 'node api.js' }, { name: 'web', command: 'vite', entry: true }] }, 'vite'],
+    [{ kind: 'web-compose', composeFile: 'deploy/compose.yml' }, 'deploy/compose.yml'],
+    [{ kind: 'console', name: 'job', command: 'node', args: ['job.js', '-v'] }, 'node job.js -v'],
+    [{ kind: 'external', integrationKey: 'figma', url: 'https://example.com/a' }, 'https://example.com/a'],
+  ];
+  for (const [config, expected] of saved) {
+    save(config);
+    expect([summary(), store.previews.get('p1')?.config]).toEqual([{ recipe: expected }, config]);
+  }
+
+  // a config the contract refuses (or unreadable JSON) is read as the recipe beside it means, else as none
+  db.prepare("UPDATE previews SET config_json = '{\"kind\":\"web-process\",\"services\":[]}', recipe = 'npm run dev' WHERE project_id = 'p1'").run();
+  expect(store.previews.get('p1')?.config).toEqual({ kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }], devBridge: false });
+  db.prepare("UPDATE previews SET config_json = 'not json', recipe = 'docker compose up' WHERE project_id = 'p1'").run();
+  expect(store.previews.get('p1')?.config).toEqual({ kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: false });
+  db.prepare("UPDATE previews SET config_json = 'not json', recipe = NULL WHERE project_id = 'p1'").run();
+  expect(store.previews.get('p1')?.config).toBeNull();
+  save(null);
+  expect(summary()).toEqual({ recipe: null });
 });

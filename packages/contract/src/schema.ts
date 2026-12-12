@@ -123,6 +123,29 @@ export function branded<B extends string>(name: string, guard: (value: string) =
   return make((input, path) => (typeof input === 'string' && guard(input) ? pass(input) : fail(path, `expected ${name}`)));
 }
 
+/** A value that fits one of `options`, the first that does; none fitting reports why each did not. */
+export function anyOf<const O extends readonly [Schema<unknown>, ...Schema<unknown>[]]>(...options: O): Schema<Infer<O[number]>> {
+  return make((input, path) => {
+    const reasons: string[] = [];
+    for (const option of options) {
+      const result = option.check(input, path);
+      if (result.ok) return result as SchemaResult<Infer<O[number]>>;
+      reasons.push(...result.issues.map((issue) => issue.message));
+    }
+    return fail(path, reasons.join(' or '));
+  });
+}
+
+/** `inner` that also holds a rule over the whole value its parts cannot state alone: `problem` answers why not, or null when it holds. */
+export function refine<T>(inner: Schema<T>, problem: (value: T) => string | null): Schema<T> {
+  return make((input, path) => {
+    const result = inner.check(input, path);
+    if (!result.ok) return result;
+    const why = problem(result.value);
+    return why === null ? result : fail(path, why);
+  });
+}
+
 export function array<T>(item: Schema<T>): Schema<readonly T[]> {
   return make((input, path) => {
     if (!Array.isArray(input)) return fail(path, `expected array, got ${describe(input)}`);

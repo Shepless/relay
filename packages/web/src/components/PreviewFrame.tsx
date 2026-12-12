@@ -12,11 +12,13 @@ type RunState = 'stopped' | 'starting' | 'running' | 'failed';
 
 /**
  * How each kind of preview is shown, given its URL. Keyed by every adapter kind, so a new kind does not compile until
- * it says how it renders; both web kinds show the page.
+ * it says how it renders; the web kinds and an external page show the page, a console has no page to frame.
  */
 const RENDERERS: Record<PreviewAdapterKind, (url: string) => ReactNode> = {
   'web-compose': (url) => <PageFrame url={url} />,
   'web-process': (url) => <PageFrame url={url} />,
+  external: (url) => <PageFrame url={url} />,
+  console: () => null,
 };
 
 function PageFrame({ url }: { readonly url: string }) {

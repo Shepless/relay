@@ -1,7 +1,7 @@
 // Lead's tools whose data the host owns: the preview and running product, its run and build
 // recipes, its settings (the project's own in `project.db`, the host's over the bridge), and the host's AI tools and
 // workflows. Reads of what the host last pushed come from the snapshots at once; everything else goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
-import { launchConfigProblems, RPC_CATALOG, type LaunchConfig, type RpcHandlerMap } from '@relay-v3/contract';
+import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type RpcHandlerMap } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
@@ -137,10 +137,12 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     return event === undefined ? null : ({ notifyEvents: { [event]: onOff(value) } } as SettingsChanges);
   };
 
-  /** Starts or restarts the product, on `target` (a branch or folder it can show) when given. */
-  const run = (action: 'start' | 'restart'): ToolHandler => async (args) => {
+  /** Starts, restarts or rebuilds the product, on `target` (a branch or folder it can show) when given, a start or restart with its `args`. */
+  const run = (action: 'start' | 'restart' | 'rebuild'): ToolHandler => async (args) => {
     const target = optionalString(args, 'target');
-    return bridge.preview('control', { action, ...(target === undefined ? {} : { target: targetOf(await status(), target) }) });
+    return bridge.preview('control', {
+      action, ...(target === undefined ? {} : { target: targetOf(await status(), target) }), ...(action === 'rebuild' || args.args === undefined ? {} : { args: args.args }),
+    });
   };
 
   return {
@@ -157,21 +159,25 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     preview: {
       start: run('start'),
       restart: run('restart'),
+      rebuild: run('rebuild'),
       stop: () => bridge.preview('control', { action: 'stop' }),
       refresh: () => bridge.preview('control', { action: 'refresh' }),
       pin: () => bridge.preview('control', { action: 'pin', pinned: true }),
       unpin: () => bridge.preview('control', { action: 'pin', pinned: false }),
       restart_service: (args) => bridge.preview('control', { action: 'restartService', service: text(args, 'service') }),
       exec: (args) => bridge.preview('exec', args),
+      stdin: (args) => bridge.preview('control', { action: 'stdin', data: text(args, 'data') }),
+      clear_logs: () => bridge.preview('control', { action: 'clearLogs' }),
+      configure: (args) => bridge.host('preview.configure', { config: args.config as HostInput<'preview.configure'>['config'], startNew: args.startNew === true }),
     },
     recipe: {
-      /** Keeps the whole run recipe in the project's records and gives the host the command the preview starts with. */
+      /** Keeps the whole run recipe in the project's records and gives the host the config its start command means. */
       run: async (args) => {
         const { prove, ...given } = args as { prove?: boolean } & Record<string, unknown>;
         if (Object.keys(given).length === 0) throw new Error('say what changes: start, stop, url, content, backup or restore');
         const next = { ...recipe(RECIPE.run), ...given };
         if (typeof next.start !== 'string' || next.start.trim() === '') throw new Error('Relay does not know how to run this project yet, so give its start command');
-        await bridge.host('preview.saveRecipe', { recipe: next.start, startNew: prove === true });
+        await bridge.host('preview.configure', { config: legacyRecipeToConfig(next.start), startNew: prove === true });
         keepRecipe(RECIPE.run, 'Run recipe', next);
         return { saved: Object.keys(given), started: prove === true };
       },

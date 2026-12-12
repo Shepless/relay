@@ -1,8 +1,9 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { previewHost, visit } from './fixture';
+import { ADAPTER_CAPABILITIES, legacyRecipeToConfig } from '@relay-v3/contract';
+import { previewHost, saveRecipe, visit } from './fixture';
 
 let host: Awaited<ReturnType<typeof previewHost>>;
 let folders: string[] = [];
@@ -31,21 +32,23 @@ test('a web-process preview runs the chosen worktree by its own child process, s
   const feat = { branch: 'feat', path: folder() };
   const fix = { branch: 'fix', path: folder() };
   worktrees.set('/projects/a', [main, feat, fix]);
-  manager.saveRecipe('p-a', APP);
+  saveRecipe(manager, 'p-a', APP);
 
   // p-b keeps the default Web/Compose adapter
   await manager.control('p-b', { action: 'start' });
 
-  await manager.control('p-a', { action: 'start', adapter: 'web-process', target: feat });
+  await manager.control('p-a', { action: 'start', target: feat });
   expect(await manager.status('p-a')).toEqual({
     state: 'running',
+    surface: 'web',
+    capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities,
+    config: legacyRecipeToConfig(APP),
     url: 'https://p-a.preview.example.test/',
     pinned: false,
     services: [{ name: 'web', state: 'running' }],
     adapter: 'web-process',
     target: feat,
     targets: [main, feat, fix],
-    recipe: APP,
   });
   const first = await visit(url, '/', 'p-a.preview.example.test');
   expect(first).toMatch(new RegExp(`^cwd ${feat.path} pid \\d+$`));
@@ -63,9 +66,9 @@ test('a web-process preview runs the chosen worktree by its own child process, s
   await manager.control('p-a', { action: 'restart', target: fix });
   expect(await visit(url, '/', 'p-a.preview.example.test')).toMatch(`cwd ${fix.path} pid`);
   expect(await manager.status('p-a')).toMatchObject({ adapter: 'web-process', target: fix });
-  // a folder outside the project's worktrees, or a worktree Web/Compose cannot run, is refused before the preview is touched
+  // a folder outside the project's worktrees, or arguments for a preview that is no console, are refused before the preview is touched
   await expect(manager.control('p-a', { action: 'restart', target: { branch: null, path: '/etc' } })).rejects.toMatchObject({ code: 'notFound' });
-  await expect(manager.control('p-a', { action: 'restart', adapter: 'web-compose', target: feat })).rejects.toMatchObject({ code: 'invalid' });
+  await expect(manager.control('p-a', { action: 'restart', args: ['-v'] })).rejects.toMatchObject({ code: 'invalid' });
   expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-process', target: fix });
 
   await manager.control('p-a', { action: 'pin', pinned: true });
@@ -84,11 +87,14 @@ test('a preview moved back to Web/Compose starts on its own checkout and leaves 
   const { manager, worktrees, url } = host;
   const feat = { branch: 'feat', path: folder() };
   worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
-  manager.saveRecipe('p-a', APP);
-  await manager.control('p-a', { action: 'start', adapter: 'web-process', target: feat });
+  saveRecipe(manager, 'p-a', APP);
+  await manager.control('p-a', { action: 'start', target: feat });
 
-  await manager.control('p-a', { action: 'start', adapter: 'web-compose' });
+  // a Compose config moves it there, on the own checkout (the sidecar runs no other worktree), and stops the local process
+  saveRecipe(manager, 'p-a', 'docker-compose.yml');
+  await manager.control('p-a', { action: 'start' });
   expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-compose', target: null });
+  await expect(manager.control('p-a', { action: 'restart', target: feat })).rejects.toMatchObject({ code: 'invalid' });
   expect(await visit(url, '/', 'p-a.preview.example.test')).toMatch(/^A \//);
   // a later plain start keeps Web/Compose on the own checkout
   await manager.control('p-a', { action: 'restart' });
@@ -100,8 +106,8 @@ test('a process that exits of itself is failed with its last output; one stopped
   const { manager, store, worktrees, url } = host;
   const feat = { branch: 'feat', path: folder() };
   worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
-  manager.saveRecipe('p-a', APP);
-  await manager.control('p-a', { action: 'start', adapter: 'web-process', target: feat });
+  saveRecipe(manager, 'p-a', APP);
+  await manager.control('p-a', { action: 'start', target: feat });
 
   // the direct child crashing is seen as a failure
   await visit(url, '/crash', 'p-a.preview.example.test');
@@ -109,16 +115,31 @@ test('a process that exits of itself is failed with its last output; one stopped
   expect(store.previews.get('p-a')).toMatchObject({ state: 'failed' });
 
   // a recipe that exits at once fails its start, with its last line even when it has no newline after it
-  manager.saveRecipe('p-a', 'printf "no such app"; exit 4');
+  saveRecipe(manager, 'p-a', 'printf "no such app"; exit 4');
   await expect(manager.control('p-a', { action: 'start' })).rejects.toMatchObject({ code: 'failed', message: expect.stringMatching(/exited with 4: no such app$/) });
   expect(store.previews.get('p-a')).toMatchObject({ state: 'failed' });
 
   // stopped while it waits to answer: the start ends quietly and the preview is stopped, not failed
-  manager.saveRecipe('p-a', SILENT);
+  saveRecipe(manager, 'p-a', SILENT);
   const starting = manager.control('p-a', { action: 'start' });
   await expect.poll(() => store.previews.get('p-a')?.state).toBe('starting');
   await manager.control('p-a', { action: 'stop' });
   await expect(starting).resolves.toBeUndefined();
   expect(await manager.status('p-a')).toMatchObject({ state: 'stopped' });
   expect(store.previews.get('p-a')).toMatchObject({ state: 'stopped' });
+});
+
+test('a service runs in its own folder under the checkout and with its own environment; a folder that leaves it is refused', async () => {
+  host = await previewHost();
+  const { manager, worktrees, url } = host;
+  const feat = { branch: 'feat', path: folder() };
+  mkdirSync(join(feat.path, 'app'));
+  worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
+  const service = (extra: object) => ({ name: 'web', command: APP.replace("'cwd '", "'env ' + process.env.GREETING + ' cwd '"), ...extra });
+  manager.configure('p-a', { kind: 'web-process', services: [service({ cwd: 'app', env: { GREETING: 'hi' } })] });
+  await manager.control('p-a', { action: 'start', target: feat });
+  expect(await visit(url, '/', 'p-a.preview.example.test')).toMatch(new RegExp(`^env hi cwd ${join(feat.path, 'app')} pid`));
+
+  manager.configure('p-a', { kind: 'web-process', services: [service({ cwd: '../elsewhere' })] });
+  await expect(manager.control('p-a', { action: 'restart', target: feat })).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('outside the project') });
 });

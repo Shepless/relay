@@ -246,7 +246,7 @@ const HOST_CALLS = {
   'global.server.status': {},
   'global.rules': { op: 'set', content: '# Rules' },
   'integrations.connections': { op: 'test', id: 'c1', image: 'acme/app' },
-  'preview.saveRecipe': { recipe: 'npm run dev', startNew: false },
+  'preview.configure': { config: { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev' }] }, startNew: false },
 };
 
 test('an engine may call only the allowed host procedures over host.call; running the host and other projects stay the owner\'s', () => {

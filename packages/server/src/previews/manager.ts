@@ -2,7 +2,7 @@
 // (and so of the sidecar). It runs any number of projects' previews at once, each on its own origin, with the adapter
 // and branch/worktree each was started with, stops the idle ones unless pinned, and answers the engines' forwarded
 // `preview_*` tool calls.
-import type { EngineToServer, PreviewAdapter, PreviewAdapterKind, PreviewTarget, RpcInput, RpcOutput, ServerToEngine } from '@relay-v3/contract';
+import type { EngineToServer, PreviewAdapter, PreviewAdapterKind, PreviewConfig, PreviewTarget, RpcInput, RpcOutput, ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { json, type RouteContext } from '../http/router';
@@ -15,25 +15,23 @@ type Reply = Extract<ServerToEngine, { type: 'preview.answer' | 'preview.error' 
 type Answer = Extract<Reply, { type: 'preview.answer' }>['answer'];
 type Control = RpcInput<'preview.control'>;
 type StartOptions = Omit<Extract<Control, { action: 'start' }>, 'action'>;
+/** How a start comes about: as asked, as a restart of what runs (stopped first), or a rebuild from scratch (also stopped first). */
+type StartMode = 'start' | 'restart' | 'rebuild';
 
 /** An adapter the proxy can reach: where the project's running preview answers, or null when it is not running. */
 interface ServedAdapter extends PreviewAdapter {
   upstream(projectId: string): Promise<string | null>;
 }
 
-/**
- * What a project's preview was last started with: the adapter that runs it, its branch/worktree (null: its own
- * checkout) and the recipe it ran, so a recipe saved since picks its adapter afresh.
- */
+/** What a project's preview was last started with: the adapter that runs it and its branch/worktree (null: its own checkout). */
 interface Shown {
   readonly adapter: ServedAdapter;
   readonly target: PreviewTarget | null;
-  readonly recipe: string;
 }
 
 interface PreviewManagerOptions {
   readonly store: GlobalStore;
-  /** One adapter per kind: `web-compose` and `web-process`, picked by a project's run recipe until another is asked for. */
+  /** One adapter per kind, picked by the kind of the project's saved config. */
   readonly adapters: readonly ServedAdapter[];
   /** The branches/worktrees of a project's folder, its own checkout first. */
   readonly targets: (folder: string) => Promise<PreviewTarget[]>;
@@ -51,15 +49,8 @@ const TOUCH_EVERY_MS = 60_000;
 /** A project ID usable as one DNS label; any other is served only at its path. */
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PATH_PREFIX = '/preview/';
-/** A run recipe that brings its product up with Docker Compose: a `docker compose` command or a Compose file. */
-const COMPOSE_RECIPE = /\bdocker[- ]compose\b|(?:^|[\s/])compose\.ya?ml\b/i;
-
-/**
- * The adapter a recipe runs on: Compose recipes in `web-compose` (the sidecar), anything else (or no recipe yet) as a
- * plain local `web-process`, so a project with no Compose preview never asks the sidecar.
- */
-const adapterForRecipe = (recipe: string | null): PreviewAdapterKind =>
-  recipe !== null && COMPOSE_RECIPE.test(recipe) ? 'web-compose' : 'web-process';
+/** The adapter kind a config runs on; with none saved yet, a plain local `web-process`, so such a project never asks the sidecar. */
+const kindOf = (config: PreviewConfig | null): PreviewAdapterKind => config?.kind ?? 'web-process';
 
 export class PreviewManager {
   private readonly hostSuffix: string | null;
@@ -88,8 +79,8 @@ export class PreviewManager {
   }
 
   /**
-   * The preview's state from its adapter, with its public URL, pin, adapter and branch/worktree, and the targets it
-   * can be started on, and the run recipe saved for it; a state the adapter changed is recorded. While a start is
+   * The preview's state from its adapter, with its surface and capabilities, public URL, pin, adapter and
+   * branch/worktree, the targets it can be started on and the config saved for it; a state the adapter changed is recorded. While a start is
    * under way the preview is `starting` whatever the adapter says, and a read that a start, stop or refresh overtook is
    * made again rather than recorded.
    */
@@ -99,35 +90,55 @@ export class PreviewManager {
     const adapter = this.adapterOf(projectId);
     const [status, targets] = await Promise.all([adapter.status(projectId), this.options.targets(this.folderOf(projectId))]);
     if ((this.stateWrites.get(projectId) ?? 0) !== writes) return this.status(projectId);
-    const { state, pinned, recipe } = this.settle(projectId, status);
+    const { state, pinned, config } = this.settle(projectId, status);
     return {
       ...status,
       state,
+      surface: adapter.surface,
+      capabilities: adapter.capabilities,
+      config,
       url: isActive(state) ? this.urlOf(projectId) : null,
       pinned,
       adapter: adapter.kind,
       target: this.shown.get(projectId)?.target ?? null,
       targets,
-      recipe,
     };
   }
 
   /** The preview's state now (`starting` while a start is under way, else what the adapter read), recorded when it changed. */
-  private settle(projectId: string, read: Pick<Status, 'state' | 'services'>): { state: Status['state']; pinned: boolean; recipe: string | null } {
+  private settle(projectId: string, read: Pick<Status, 'state' | 'services'>): { state: Status['state']; pinned: boolean; config: PreviewConfig | null } {
     const row = this.options.store.previews.get(projectId);
     const state = this.starting.has(projectId) ? 'starting' : read.state;
     if ((row?.state ?? 'stopped') !== state) this.save(projectId, { state }, failureOf(read.services));
-    return { state, pinned: row?.pinned ?? false, recipe: row?.recipe ?? null };
+    return { state, pinned: row?.pinned ?? false, config: row?.config ?? null };
   }
 
   async control(projectId: string, input: Control): Promise<void> {
     this.row(projectId);
-    if (input.action === 'start') await this.start(projectId, input);
-    else if (input.action === 'stop') await this.stop(projectId);
-    else if (input.action === 'restart') await this.start(projectId, input, true);
-    else if (input.action === 'refresh') this.record(projectId, await this.adapterOf(projectId).refresh(projectId));
-    else if (input.action === 'pin') this.save(projectId, { pinned: input.pinned });
-    else throw new PreviewError('invalid', 'A preview restarts as a whole, not one service at a time');
+    switch (input.action) {
+      case 'start':
+      case 'restart':
+      case 'rebuild':
+        return this.start(projectId, input, input.action);
+      case 'stop':
+        return this.stop(projectId);
+      case 'refresh':
+        return this.record(projectId, await this.adapterOf(projectId).refresh(projectId));
+      case 'pin':
+        return this.save(projectId, { pinned: input.pinned });
+      case 'restartService': {
+        const adapter = this.adapterOf(projectId);
+        if (adapter.restartService === undefined) throw new PreviewError('invalid', 'A preview restarts as a whole, not one service at a time');
+        return this.record(projectId, await adapter.restartService(projectId, input.service));
+      }
+      case 'stdin': {
+        const adapter = this.adapterOf(projectId);
+        if (adapter.writeStdin === undefined) throw new PreviewError('invalid', `A ${adapter.kind} preview takes no input`);
+        return adapter.writeStdin(projectId, input.data);
+      }
+      case 'clearLogs':
+        return this.adapterOf(projectId).clearLogs?.(projectId);
+    }
   }
 
   /** The latest lines of the preview's logs, from the adapter it runs with. */
@@ -136,10 +147,11 @@ export class PreviewManager {
     return this.adapterOf(projectId).logs(projectId, query);
   }
 
-  /** Saves the run recipe the preview starts with. */
-  saveRecipe(projectId: string, recipe: string): void {
+  /** Saves what the preview runs, refused when no adapter of that kind is registered here. */
+  configure(projectId: string, config: PreviewConfig): void {
     this.row(projectId);
-    this.save(projectId, { recipe });
+    this.adapterOfKind(config.kind);
+    this.save(projectId, { config });
   }
 
   /** Stops every unpinned preview nobody has visited for the idle window; resolves with the projects it stopped. */
@@ -240,22 +252,24 @@ export class PreviewManager {
   }
 
   /**
-   * Starts with the adapter and target asked for, else those last used (a preview moving to another adapter starts on
-   * its own checkout). Everything is checked before the running preview is touched; it is stopped first when restarted
-   * or moved to another adapter.
+   * Starts what the saved config runs, on the target asked for, else the one last used (a preview moving to another
+   * adapter starts on its own checkout). Everything is checked before the running preview is touched; it is stopped
+   * first when restarted, rebuilt or moved to another adapter.
    */
-  private async start(projectId: string, options: StartOptions, restart = false): Promise<void> {
-    const recipe = this.row(projectId)?.recipe;
-    if (!recipe) throw new PreviewError('invalid', 'No run recipe is saved for this project');
-    const { adapter, target } = await this.chosen(projectId, options, recipe);
+  private async start(projectId: string, options: StartOptions, mode: StartMode = 'start'): Promise<void> {
+    const config = this.startable(projectId, options);
+    const { adapter, target } = await this.chosen(projectId, options, config);
     const previous = this.shown.get(projectId)?.adapter;
-    if (restart || (previous !== undefined && previous !== adapter)) await this.stop(projectId, previous ?? adapter);
-    this.shown.set(projectId, { adapter, target, recipe });
+    if (mode !== 'start' || (previous !== undefined && previous !== adapter)) await this.stop(projectId, previous ?? adapter);
+    this.shown.set(projectId, { adapter, target });
     this.starting.add(projectId);
     this.save(projectId, { state: 'starting', lastActiveAt: this.options.now() });
     let started: Pick<Status, 'state'>;
     try {
-      started = await adapter.start(projectId, { recipe, folder: target?.path ?? this.folderOf(projectId), target });
+      started = await adapter.start(projectId, {
+        config, folder: target?.path ?? this.folderOf(projectId), target,
+        ...(options.args === undefined ? {} : { args: options.args }), ...(mode === 'rebuild' ? { rebuild: true } : {}),
+      });
     } catch (error) {
       this.starting.delete(projectId);
       this.save(projectId, { state: 'failed' }, reasonOf(error));
@@ -265,18 +279,22 @@ export class PreviewManager {
     this.record(projectId, started);
   }
 
-  /**
-   * The adapter and target a start asks for, else those last used while the recipe is the one they ran, else the
-   * adapter `recipe` runs on; refused when that adapter cannot run that target.
-   */
-  private async chosen(projectId: string, options: StartOptions, recipe: string): Promise<Omit<Shown, 'recipe'>> {
+  /** The config a start runs, refused when none is saved or `options` ask for what its kind does not take. */
+  private startable(projectId: string, options: StartOptions): PreviewConfig {
+    const config = this.row(projectId)?.config;
+    if (!config) throw new PreviewError('invalid', 'Nothing is configured to run for this project');
+    if (options.args !== undefined && config.kind !== 'console') throw new PreviewError('invalid', 'Only a console preview runs with arguments');
+    return config;
+  }
+
+  /** The adapter `config` runs on and the target a start asks for, else the one last used there; refused when that adapter cannot run that target. */
+  private async chosen(projectId: string, options: StartOptions, config: PreviewConfig): Promise<Shown> {
     const previous = this.shown.get(projectId);
-    const carried = previous?.recipe === recipe ? previous.adapter : this.adapterOfKind(adapterForRecipe(recipe));
-    const adapter = options.adapter === undefined ? carried : this.adapterOfKind(options.adapter);
+    const adapter = this.adapterOfKind(config.kind);
     const moving = previous !== undefined && previous.adapter !== adapter;
     const target = options.target === undefined ? (moving ? null : (previous?.target ?? null)) : await this.targetOf(projectId, options.target);
-    if (target !== null && !adapter.worktrees) {
-      throw new PreviewError('invalid', `A ${adapter.kind} preview runs the project's own checkout; start another branch or worktree with another adapter`);
+    if (target !== null && !adapter.capabilities.worktrees) {
+      throw new PreviewError('invalid', `A ${adapter.kind} preview runs the project's own checkout, not another branch or worktree`);
     }
     return { adapter, target };
   }
@@ -288,15 +306,14 @@ export class PreviewManager {
   }
 
   /**
-   * The adapter the preview was last started with while it runs or its recipe is unchanged, else the one its saved
-   * recipe runs on, so a recipe saved after a stop is never sent to the adapter of the one before.
+   * The adapter the preview was last started with while it runs, else the one its saved config runs on, so a config
+   * saved after a stop is never sent to the adapter of the one before.
    */
   private adapterOf(projectId: string): ServedAdapter {
     const shown = this.shown.get(projectId);
     const row = this.options.store.previews.get(projectId);
-    const recipe = row?.recipe ?? null;
-    if (shown && (shown.recipe === recipe || isActive(row?.state ?? 'stopped'))) return shown.adapter;
-    return this.adapterOfKind(adapterForRecipe(recipe));
+    if (shown && isActive(row?.state ?? 'stopped')) return shown.adapter;
+    return this.adapterOfKind(kindOf(row?.config ?? null));
   }
 
   private adapterOfKind(kind: PreviewAdapterKind): ServedAdapter {
@@ -369,10 +386,10 @@ export class PreviewManager {
   /** Writes the change to the preview's row; `failure` is why, when the change turns a starting or running preview `failed`. */
   private save(
     projectId: string,
-    change: { state?: Status['state']; pinned?: boolean; recipe?: string; lastActiveAt?: number },
+    change: { state?: Status['state']; pinned?: boolean; config?: PreviewConfig; lastActiveAt?: number },
     failure = 'The preview failed',
   ): void {
-    const fresh = { state: 'stopped', pinned: false, recipe: null, lastActiveAt: null } as const;
+    const fresh = { state: 'stopped', pinned: false, config: null, lastActiveAt: null } as const;
     const before = this.options.store.previews.get(projectId);
     const next = { ...fresh, ...before, ...change };
     const running = isActive(next.state);

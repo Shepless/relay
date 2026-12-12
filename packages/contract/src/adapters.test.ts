@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import type { PreviewAdapter, RunnerDialect } from './index';
+import { ADAPTER_CAPABILITIES, legacyRecipeToConfig, type PreviewAdapter, type RunnerDialect } from './index';
 
 const SRC = import.meta.dirname;
 
@@ -39,7 +39,8 @@ const running = { state: 'running', services: [{ name: 'web', state: 'running' }
 
 const mockPreview = {
   kind: 'web-process',
-  worktrees: true,
+  surface: ADAPTER_CAPABILITIES['web-process'].surface,
+  capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities,
   start: async () => running,
   stop: async () => stopped,
   status: async () => running,
@@ -55,7 +56,7 @@ test('mock RunnerDialect and PreviewAdapter implementations satisfy the contract
   expect(partialDialect.normalizeUsage({ input_tokens: 5, output_tokens: 3 })).toMatchObject({ cacheReadTokens: null, quality: 'partial' });
 
   const adapter: PreviewAdapter = mockPreview;
-  await expect(adapter.start('p', { recipe: 'npm run dev', folder: '/w/p', target: null })).resolves.toMatchObject({ state: 'running' });
+  await expect(adapter.start('p', { config: legacyRecipeToConfig('npm run dev'), folder: '/w/p', target: null })).resolves.toMatchObject({ state: 'running' });
   await expect(adapter.exec('p', { service: 'web', command: 'ls' })).resolves.toEqual({ exitCode: 0, output: 'p: ls' });
 
   // the contracts are complete: an adapter without one of their members is a compile error

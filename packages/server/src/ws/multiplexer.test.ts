@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcOutput, type ServerLifecycle, type ServerToEngine, type SessionId, type ViewPatch } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcOutput, type ServerLifecycle, type ServerToEngine, type SessionId, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import { PreviewManager } from '../previews/manager';
@@ -165,7 +165,7 @@ function previewHost() {
   const shown = async (projectId: string) => ({ state: states.get(projectId) ?? ('stopped' as const), services: [] });
   const adapter = {
     kind: 'web-process' as const,
-    worktrees: true,
+    ...ADAPTER_CAPABILITIES['web-process'],
     start: async (projectId: string) => {
       await new Promise<void>((launched) => launches.push(launched));
       states.set(projectId, 'running');
@@ -197,6 +197,7 @@ function previewHost() {
   return { ...served, logs, feature, ticks, tick, release };
 }
 
+const DEV = { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev' }] };
 const answerOf = (got: Record<string, unknown>[], callId: number) => got.find((message) => message['callId'] === callId);
 
 test('the preview view is served by the server with every engine cold, and re-sent as its state, target and pin change', async () => {
@@ -206,7 +207,7 @@ test('the preview view is served by the server with every engine cold, and re-se
   await settle();
   expect(a.got).toEqual([{ type: 'view.patch', subId: 'pv', rev: 0, view: { name: 'preview', value: expect.objectContaining({ state: 'stopped', pinned: false, target: null }) } }]);
 
-  a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: false } } });
+  a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.configure', input: { config: DEV, startNew: false } } });
   a.say({ type: 'rpc.call', callId: 2, projectId: 'p-a', call: { name: 'preview.control', input: { action: 'pin', pinned: true } } });
   await settle();
   a.say({ type: 'rpc.call', callId: 3, projectId: 'p-a', call: { name: 'preview.control', input: { action: 'start', target: feature } } });
@@ -242,14 +243,14 @@ test('preview calls are answered by the server, and the previewLog stream sends 
   a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.logs', input: {} } });
   a.say({ type: 'rpc.call', callId: 2, projectId: 'p-a', call: { name: 'preview.status', input: {} } });
   a.say({ type: 'rpc.call', callId: 4, projectId: 'nope', call: { name: 'preview.status', input: {} } });
-  a.say({ type: 'rpc.call', callId: 5, projectId: 'p-a', call: { name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: false } } });
+  a.say({ type: 'rpc.call', callId: 5, projectId: 'p-a', call: { name: 'preview.configure', input: { config: DEV, startNew: false } } });
   a.say({ type: 'stream.sub', subId: 'log', stream: { name: 'previewLog', projectId: 'p-a' } });
   await settle();
 
   expect(answerOf(a.got, 1)).toEqual({ type: 'rpc.answer', callId: 1, answer: { name: 'preview.logs', output: { lines: ['one', 'two'] } } });
   expect(answerOf(a.got, 2)).toMatchObject({ type: 'rpc.answer', answer: { name: 'preview.status', output: { state: 'stopped' } } });
   expect(answerOf(a.got, 4)).toMatchObject({ type: 'rpc.error', error: { code: 'notFound' } });
-  expect(answerOf(a.got, 5)).toEqual({ type: 'rpc.answer', callId: 5, answer: { name: 'preview.saveRecipe', output: { ok: true } } });
+  expect(answerOf(a.got, 5)).toEqual({ type: 'rpc.answer', callId: 5, answer: { name: 'preview.configure', output: { ok: true } } });
   expect(sent).toEqual([]);
   expect(holds.held).toBe(0);
 

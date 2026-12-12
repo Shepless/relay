@@ -1,5 +1,5 @@
 import {
-  DEFAULT_VERSION, EMPTY_CAPABILITIES, publishedSchema, RPC_CATALOG, TOOL_REGISTRY, validatePlan, validateToolArgs, viewPatch, viewSub, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
+  ADAPTER_CAPABILITIES, DEFAULT_VERSION, EMPTY_CAPABILITIES, publishedSchema, RPC_CATALOG, TOOL_REGISTRY, validatePlan, validateToolArgs, viewPatch, viewSub, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
   type Subscription, type Workflow,
 } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
@@ -656,7 +656,10 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
     return outcome;
   };
   const failed = { code: 'failed', message: 'no' };
-  const status = { state: 'running', url: null, pinned: false, services: [], adapter: 'web-process', target: null, targets: [] };
+  const status = {
+  state: 'running', surface: 'web', capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities, config: null, url: null, pinned: false, services: [],
+  adapter: 'web-process', target: null, targets: [],
+};
   const setCores = () => asLead(engine, 'project', { action: 'set_setting', setting: 'governorReservedCores', value: '1' });
   expect(await reply('host.call', setCores,
     (callId) => ({ type: 'host.answer', callId, answer: { name: 'global.settings.set', output: { ok: true } } }))).toEqual({ set: 'governorReservedCores' });

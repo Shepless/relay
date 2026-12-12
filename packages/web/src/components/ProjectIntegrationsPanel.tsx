@@ -1,7 +1,7 @@
 // Project settings → Integrations: one panel per Area (Deployment, Preview, Work, Events), each naming the integration
 // that serves it. Every choice is drawn from `INTEGRATION_CATALOG` and the host's connections, so a new integration or
 // connection shows up here with no change to this screen.
-import { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type IntegrationConnection, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, legacyRecipeToConfig, type IntegrationConnection, type PreviewConfig, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { Ban } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { navigate, settingsHref } from '../layouts/nav';
@@ -380,6 +380,17 @@ function AreaPanel({ area, integrationKey }: { readonly area: Area; readonly int
   );
 }
 
+/**
+ * The run recipe `config` reads as, for the configs a recipe can state (none saved yet, one service, a Compose file),
+ * so saving it back means the same config; null for any other, which only Lead sets and this field must not flatten.
+ */
+function recipeOf(config: PreviewConfig | null): string | null {
+  if (config === null) return '';
+  if (config.kind === 'web-compose') return `docker compose -f ${config.composeFile} up`;
+  if (config.kind === 'web-process' && config.services.length === 1) return config.services[0]?.command ?? '';
+  return null;
+}
+
 /** The preview's provider, where it runs, and its run recipe as last saved (from the live `preview` view). */
 function PreviewArea({ projectId, integrationKey }: { readonly projectId: string; readonly integrationKey: string }) {
   const socket = useTransport();
@@ -387,7 +398,7 @@ function PreviewArea({ projectId, integrationKey }: { readonly projectId: string
   const preview = useLastReady(view);
   // what this screen saved, until the view's recipe moves on from the one it was saved over
   const [kept, setKept] = useState<{ readonly base: string | null | undefined; readonly value: string } | null>(null);
-  const live = preview?.recipe;
+  const live = preview === null ? undefined : recipeOf(preview.config);
   const saved = kept !== null && kept.base === live ? kept.value : (live ?? '');
   const [recipe, setRecipe] = useDraft(saved);
   const [startNew, setStartNew] = useState(false);
@@ -395,7 +406,7 @@ function PreviewArea({ projectId, integrationKey }: { readonly projectId: string
   const save = () => {
     const next = recipe.trim();
     setState({ busy: true, error: null });
-    socket.call('preview.saveRecipe', { recipe: next, startNew }, projectId).then(
+    socket.call('preview.configure', { config: legacyRecipeToConfig(next), startNew }, projectId).then(
       () => (setKept({ base: live, value: next }), setState({ busy: false, error: null })),
       (failure: unknown) => setState({ busy: false, error: `Not saved: ${messageOf(failure)}` }),
     );
@@ -409,14 +420,16 @@ function PreviewArea({ projectId, integrationKey }: { readonly projectId: string
       )}
       <SettingRow
         label="Run recipe"
-        control={preview === null && view.status !== 'error' ? <Pending /> : (
+        control={preview === null && view.status !== 'error' ? <Pending /> : live === null ? (
+          <small className="caption text-muted-foreground">Set by Lead as a {preview?.config?.kind} preview</small>
+        ) : (
           <div className="flex w-full items-center gap-2 md:w-auto">
             <Input code aria-label="Run recipe" placeholder="docker compose up" className="min-w-0 flex-1 md:w-64 md:flex-none" value={recipe} onChange={(event) => setRecipe(event.currentTarget.value)} />
             <Button size="sm" variant="primary" loading={state.busy} disabled={!filled(recipe) || recipe.trim() === saved} onClick={save}>Save</Button>
           </div>
         )}
       />
-      <SettingRow label="Restart preview on save" control={<Switch aria-label="Restart preview on save" checked={startNew} onCheckedChange={setStartNew} />} />
+      {live !== null && <SettingRow label="Restart preview on save" control={<Switch aria-label="Restart preview on save" checked={startNew} onCheckedChange={setStartNew} />} />}
       <ErrorRow text={state.error} />
     </Panel>
   );

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, serverToClient, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
+import { ADAPTER_CAPABILITIES, clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, serverToClient, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
@@ -158,7 +158,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   { name: 'git.changes', input: { of: 'stash', stash: 'stash@{0}' }, output: { files: [{ path: 'a.ts', status: 'added', additions: 3, deletions: 0 }], patch: null }, bad: { of: 'stash', stash: '' }, badPath: '$.stash' },
   {
     name: 'preview.control',
-    input: { action: 'start', adapter: 'web-process', target: { branch: 'feat', path: '/w/p-feat' } },
+    input: { action: 'start', target: { branch: 'feat', path: '/w/p-feat' }, args: ['--fast'] },
     output: { ok: true },
     bad: { action: 'pin' },
     badPath: '$.pinned',
@@ -534,21 +534,51 @@ test('settings carry no model tier, effort or background knowledge upkeep', () =
   }
 });
 
-test('a preview reports its adapter, shown branch/worktree and targets, and starts, restarts and pins by them', () => {
+test('a preview reports its surface, capabilities, saved config and services, and starts, restarts, rebuilds, writes and pins as asked', () => {
   const feat = { branch: 'feat', path: '/w/p-feat' };
   const look = { branch: null, path: '/w/p-look' };
-  const status = { state: 'running', url: '/preview/p/', pinned: false, services: [{ name: 'web', state: 'running' }], adapter: 'web-process', target: feat, targets: [{ branch: 'main', path: '/w/p' }, feat, look] };
+  const config = { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }], devBridge: false } as const;
+  const status = {
+    state: 'running', surface: 'web', capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities, config, url: '/preview/p/', pinned: false,
+    services: [{ name: 'web', state: 'running', port: 4173, pid: 9, exitCode: null, entry: true }],
+    adapter: 'web-process', target: feat, targets: [{ branch: 'main', path: '/w/p' }, feat, look],
+    startedAt: 5, lastExitCode: null, lastError: null, steps: [{ label: 'install', state: 'done', durationMs: 12 }], externalAvailable: false,
+  };
   const output = RPC_CATALOG['preview.status'].output;
   expect(output.parse(status)).toEqual(status);
-  expect(output.parse({ ...status, adapter: 'web-compose', target: null })).toMatchObject({ target: null });
-  expect(output.parse({ ...status, recipe: 'npm run dev' })).toMatchObject({ recipe: 'npm run dev' });
-  expect(output.parse({ ...status, recipe: null })).toMatchObject({ recipe: null });
+  expect(output.parse({ ...status, adapter: 'console', surface: 'console', config: null, target: null })).toMatchObject({ config: null, target: null });
   expect(output.safeParse({ ...status, adapter: 'android' })).toMatchObject({ ok: false, issues: [{ path: '$.adapter' }] });
+  expect(output.safeParse({ ...status, recipe: 'npm run dev' })).toMatchObject({ ok: false, issues: [{ path: '$.recipe' }] });
   const control = RPC_CATALOG['preview.control'].input;
-  for (const input of [{ action: 'restart', adapter: 'web-compose', target: null }, { action: 'restart', target: look }, { action: 'pin', pinned: true }] as const) {
-    expect(control.parse(input)).toEqual(input);
-  }
+  for (const input of [
+    { action: 'restart', target: null, args: ['-v'] }, { action: 'restart', target: look }, { action: 'rebuild', target: feat }, { action: 'pin', pinned: true },
+    { action: 'stdin', data: 'yes\n' }, { action: 'clearLogs' },
+  ] as const) expect(control.parse(input)).toEqual(input);
   expect(control.safeParse({ action: 'restart', target: { path: '/w/p' } })).toMatchObject({ ok: false, issues: [{ path: '$.target.branch' }] });
+  expect(control.safeParse({ action: 'start', adapter: 'web-process' })).toMatchObject({ ok: false, issues: [{ path: '$.adapter' }] });
+  expect(control.safeParse({ action: 'stdin', data: 'x'.repeat(4_097) })).toMatchObject({ ok: false, issues: [{ path: '$.data' }] });
+});
+
+test('preview.configure takes one of the four kinds of config, each held to its own rules', () => {
+  const configure = RPC_CATALOG['preview.configure'].input;
+  const service = (name: string, extra: object = {}) => ({ name, command: 'npm start', ...extra });
+  for (const config of [
+    { kind: 'web-process', services: [service('web', { port: 3000, cwd: 'app', env: { A: '1' }, entry: true }), service('api', { port: 'auto' })], devBridge: true },
+    { kind: 'web-compose', composeFile: 'compose.yaml', primaryService: 'web' },
+    { kind: 'console', name: 'worker', command: 'node', args: ['job.js'], cwd: '.', env: {} },
+    { kind: 'external', integrationKey: 'figma', connectionId: null, url: 'https://example.com/x', embedMode: 'handoff' },
+  ] as const) expect(configure.parse({ config, startNew: true })).toEqual({ config, startNew: true });
+  const bad = (config: object, path: string) => expect(configure.safeParse({ config, startNew: false }), path).toMatchObject({ ok: false, issues: [{ path }] });
+  bad({ kind: 'web-process', services: [] }, '$.config.services');
+  bad({ kind: 'web-process', services: Array.from({ length: 9 }, (_, index) => service(`s${index}`)) }, '$.config.services');
+  bad({ kind: 'web-process', services: [service('web'), service('web')] }, '$.config.services');
+  bad({ kind: 'web-process', services: [service('a', { entry: true }), service('b', { entry: true })] }, '$.config.services');
+  bad({ kind: 'web-process', services: [service('a', { port: 80 }), service('b', { port: 80 })] }, '$.config.services');
+  bad({ kind: 'web-process', services: [service('bad name')] }, '$.config.services[0].name');
+  bad({ kind: 'web-process', services: [service('a', { port: 70_000 })] }, '$.config.services[0].port');
+  bad({ kind: 'external', integrationKey: 'figma', url: 'ftp://example.com' }, '$.config.url');
+  bad({ kind: 'android' }, '$.config.kind');
+  expect(configure.safeParse({ startNew: false })).toMatchObject({ ok: false, issues: [{ path: '$.config' }] });
 });
 
 test('a chat keeps drafts, unread state, scoped history and moves with effort, and compacts, searches, retries and edits turns', () => {

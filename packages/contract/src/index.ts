@@ -21,7 +21,11 @@ export { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, LEAD_PARITY_EXCEPTIONS, m
 export { publishedSchema, validateToolArgs, type JsonSchema } from './tool-schemas';
 export { clientWatching, engineToServer, serverToClient, serverToEngine, type EngineToServer, type ReleaseJobOutput, type ServerLifecycle, type ServerToClient, type ServerToEngine } from './ipc';
 export type { AcpConfigValue, RunnerDialect } from './dialect';
-export type { PreviewAdapter, PreviewAdapterKind, PreviewStart, PreviewTarget } from './preview';
+export type { PreviewAdapter, PreviewStart, PreviewTarget } from './preview';
+export {
+  ADAPTER_CAPABILITIES, legacyRecipeToConfig, previewConfig, STACK_ICON_KEYS,
+  type PreviewAdapterKind, type PreviewConfig,
+} from './preview-config';
 export { readPlan, validatePlan } from './plan-parser';
 export { COST_SOURCES, estimateCost, MODEL_PRICING, resolveModelRates, type CostSource, type StoredDispatchCostSource, type StoredTurnCostSource } from './pricing';
 export { CHART_TYPES, chartSpec, parseChartSpec, type ChartSpec } from './chart';

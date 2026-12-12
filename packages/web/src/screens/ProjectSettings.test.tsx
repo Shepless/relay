@@ -87,7 +87,11 @@ const connection = (id: string, label: string, status = 'connected') => ({
   id, integrationKey: 'docker-registry', label, config: { registry: 'docker.io', username: 'me' }, hasSecret: true, secretHint: '••••a1b2',
   status, lastTestedAt: null, lastError: null, createdAt: 0, updatedAt: 0,
 });
-const PREVIEW = { state: 'stopped', url: 'http://10.99.0.10:4173', pinned: false, services: [], adapter: 'web-compose', target: null, targets: [], recipe: 'docker compose up' };
+const COMPOSE = { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: false };
+const PREVIEW = {
+  state: 'stopped', url: 'http://10.99.0.10:4173', pinned: false, services: [], adapter: 'web-compose', target: null, targets: [], config: COMPOSE,
+  surface: 'web', capabilities: { worktrees: false, multiService: true, stdin: false, httpProxy: true, exec: true, browserInspect: true },
+};
 const HOST = { version: '3.21.0', updateAvailable: null };
 const deployWith = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="Deploy with"]') as HTMLElement;
 const options = () => Array.from(document.querySelectorAll('[role="option"]'));
@@ -181,7 +185,7 @@ test('Checks accepts the detected command in one click, then runs the saved chec
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'pnpm run check' }, { op: 'run' }]);
 });
 
-test('Integrations offers every deployment from the catalog and the connections in one Select, saves a connection binding, each release switch at once and the preview recipe', async () => {
+test('Integrations offers every deployment from the catalog and the connections in one Select, saves a connection binding, each release switch at once and the preview recipe as a config', async () => {
   const screen = await openIntegrations(TAG);
   await screen.answer('release.settings', { settings: { byItself: false, pullRequests: false } });
   await screen.answer('release.pullRequests', { canOpen: false, reason: 'No GitHub remote', open: [] });
@@ -219,12 +223,22 @@ test('Integrations offers every deployment from the catalog and the connections 
     .toEqual(['Events provider: Relay Internal Events, built-in', 'Preview provider: Local Docker Compose, built-in']);
 
   await screen.show('preview', PREVIEW);
-  expect(field('Run recipe').value).toBe('docker compose up'); // the saved recipe, read live
+  expect(field('Run recipe').value).toBe('docker compose -f docker-compose.yml up'); // the saved config, read live as its recipe
   expect(button('Save', region('Preview') as HTMLElement).disabled).toBe(true);
   type('Run recipe', 'npm run dev');
   click('Restart preview on save');
   click('Save', region('Preview') as HTMLElement);
-  expect(screen.calls('preview.saveRecipe')).toEqual([{ recipe: 'npm run dev', startNew: true }]);
+  expect(screen.calls('preview.configure')).toEqual([
+    { config: { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }], devBridge: false }, startNew: true },
+  ]);
+
+});
+
+test('the Preview panel shows a config no recipe can state, and does not make it editable', async () => {
+  const screen = await openIntegrations(TAG);
+  await screen.show('preview', { ...PREVIEW, adapter: 'console', surface: 'console', config: { kind: 'console', name: 'job', command: 'node', args: ['job.js'] } });
+  const panel = region('Preview') as HTMLElement;
+  expect([panel.querySelector('input[aria-label="Run recipe"]'), panel.textContent]).toEqual([null, expect.stringContaining('Set by Lead as a console preview')]);
 });
 
 test('Deployment keeps typed build paths across providers, saves a local registry binding trimmed without blank paths, and resets to detected', async () => {
