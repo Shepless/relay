@@ -33,9 +33,9 @@ import { workerReadTool } from './worker-read';
 const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide',
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
   'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
-  'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete'] as const;
+  'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
-type FilesProcedure = 'files.list' | 'files.readDoc' | 'files.saveDoc';
+type FilesProcedure = 'files.list' | 'files.readDoc' | 'files.saveDoc' | 'files.cleanup' | 'files.settings';
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
 type Update = Readonly<Record<string, unknown>> & { readonly sessionUpdate: string };
 
@@ -215,7 +215,7 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
 }
 
 /**
- * Reading the project's files and writing its Living Docs, through the owner's own procedures. A doc saved by its path with a summary or
+ * Reading the project's files (and what a clean-up would delete) and writing its Living Docs, through the owner's own procedures. A doc saved by its path with a summary or
  * `alwaysInclude` left out keeps the doc's own, so an edit of its body never clears them (a path with no doc yet starts them empty).
  */
 function filesTools(procedures: Pick<Procedures, FilesProcedure>): ToolParts {
@@ -223,6 +223,10 @@ function filesTools(procedures: Pick<Procedures, FilesProcedure>): ToolParts {
     files_read: {
       list: (args) => procedures['files.list'](input('files.list', args)),
       read_doc: (args) => procedures['files.readDoc'](input('files.readDoc', args)),
+      cleanup_preview: async () => {
+        const [preview, { retentionDays }] = await Promise.all([procedures['files.cleanup']({ op: 'preview' }), procedures['files.settings']({ op: 'get' })]);
+        return { ...preview, retentionDays };
+      },
     },
     files: {
       save_doc: async (args) => {

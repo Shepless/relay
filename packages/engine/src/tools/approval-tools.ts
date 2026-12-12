@@ -7,6 +7,7 @@ import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '
 import { spawn } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { checkedBuckets, type CleanupBucket } from '../files/cleanup';
 import { checkedPaths } from '../files/store';
 import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
 import { parkedGate, type ParkedGate } from '../pipeline/parked-gate';
@@ -20,7 +21,7 @@ import type { ToolParts } from './actions';
 import type { ToolCaller, ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
-type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end' | 'files.delete'>;
+type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end' | 'files.delete' | 'files.cleanup'>;
 
 interface ApprovalPlaces {
   readonly conn: SqlConnection;
@@ -130,6 +131,13 @@ function chatIdsOf(args: Args): SessionId[] {
     return value;
   });
 }
+
+/** What each clean-up bucket is called to the owner. */
+const BUCKET_NAMES: Readonly<Record<CleanupBucket, string>> = {
+  unlinkedScreenshots: 'unlinked screenshots', unlinkedUploads14d: 'unlinked uploads over 14 days old',
+  unlinkedReportsDesigns: 'unlinked reports and designs', archivedMilestoneFiles: 'files of archived milestones',
+};
+const megabytes = (bytes: number): string => `${(bytes / 1_048_576).toFixed(1)} MB`;
 
 function names(args: Args, key: string): string[] {
   const value = args[key];
@@ -455,6 +463,24 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       run: async (args) => {
         const { deleted, detached } = await pipeline['files.delete']({ paths: checkedPaths(names(args, 'paths')) });
         return `deleted ${deleted.length} file${deleted.length === 1 ? '' : 's'}${detached === 0 ? '' : `, detached ${detached} attachment${detached === 1 ? '' : 's'}`}`;
+      },
+    },
+    // the buckets are judged afresh as the card goes up and again when the owner clicks: the card only names how much is in them now
+    'files.cleanup': {
+      card: async (args) => {
+        const buckets = checkedBuckets(names(args, 'buckets'));
+        const { buckets: held } = await pipeline['files.cleanup']({ op: 'preview' });
+        const files = buckets.reduce((sum, bucket) => sum + held[bucket].count, 0);
+        const bytes = buckets.reduce((sum, bucket) => sum + held[bucket].bytes, 0);
+        if (files === 0) throw new Error(`Nothing is in ${buckets.join(', ')} now, so there is nothing to clean up`);
+        return {
+          title: `Permanently delete ${files} file${files === 1 ? '' : 's'} (${megabytes(bytes)}) from ${buckets.map((bucket) => BUCKET_NAMES[bucket]).join(', ')}? Their milestone and slice attachments are detached.`,
+          approveLabel: files === 1 ? 'Delete file' : 'Delete files',
+        };
+      },
+      run: async (args) => {
+        const { deleted, freedBytes } = await pipeline['files.cleanup']({ op: 'run', buckets: checkedBuckets(names(args, 'buckets')) });
+        return `deleted ${deleted ?? 0} file${deleted === 1 ? '' : 's'}, freed ${megabytes(freedBytes ?? 0)}`;
       },
     },
     // the host's connection, in global.db: checked over the bridge as the card goes up, and removed by the owner's click

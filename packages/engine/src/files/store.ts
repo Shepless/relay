@@ -184,8 +184,12 @@ export async function listProjectFiles(conn: SqlConnection, recordsDir: string, 
   const files = scanned
     .map((file): ProjectFile => ({ ...file, attachments: attachments.get(file.path) ?? [], origin: made.get(file.path) ?? (file.kind === 'screenshot' ? { kind: 'visual_qa' } : null) }))
     .sort((a, b) => b.mtimeMs - a.mtimeMs || (a.path < b.path ? -1 : 1));
-  const { days } = conn.prepare(RETENTION).get() as { days: number | null };
-  return { files, retentionDays: days };
+  return { files, retentionDays: retentionDaysOf(conn) };
+}
+
+/** The auto-clean window in days (null: off). */
+export function retentionDaysOf(conn: SqlConnection): number | null {
+  return (conn.prepare(RETENTION).get() as { days: number | null }).days;
 }
 
 /** `paths` as `files.delete` takes them: 1 to `FILES_DELETE_MAX` distinct project files, or the reason not. */

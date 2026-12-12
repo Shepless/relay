@@ -179,6 +179,13 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
   'files.list': { files: [], retentionDays: 30 }, 'files.delete': { deleted: ['qa/shot.png'], detached: 0, freedBytes: 3 },
+  'files.cleanup': {
+    buckets: {
+      unlinkedScreenshots: { count: 2, bytes: 3 }, unlinkedUploads14d: { count: 0, bytes: 0 }, unlinkedReportsDesigns: { count: 0, bytes: 0 }, archivedMilestoneFiles: { count: 0, bytes: 0 },
+    },
+    retentionDays: 30, deleted: 2, freedBytes: 3,
+  },
+  'files.settings': { retentionDays: 30 },
   'files.readDoc': { path: 'docs/rules.md', title: 'Rules', summary: 'House rules', alwaysInclude: true, body: 'Be plain', bytes: 8, mtimeMs: 1 },
 };
 /** A read of an RPC that also writes: it never counts as parity for a tool that changes something. */
@@ -341,7 +348,7 @@ const PLAN: readonly Plan[] = [
     calls: () => Object.entries({
       notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'carbon', 'notifyEvents.failures': 'off',
       leadDefault: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2',
-      updateConnectionId: 'c1',
+      updateConnectionId: 'c1', file_retention_days: '14',
     }).map(([setting, value]) => ({ action: 'set_setting', setting, value })),
   },
   {
@@ -415,7 +422,9 @@ const PLAN: readonly Plan[] = [
     },
   },
   {
-    tool: 'files_read', calls: () => [{ action: 'list' }, { action: 'list', kind: 'report' }, { action: 'read_doc', path: 'docs/rules.md' }],
+    tool: 'files_read', calls: () => [{ action: 'list' }, { action: 'list', kind: 'report' }, { action: 'read_doc', path: 'docs/rules.md' }, { action: 'cleanup_preview' }],
+    // the preview carries the auto-clean window `files.settings` answered
+    proves: (answers) => expect(answers.at(-1)).toMatchObject({ buckets: { unlinkedScreenshots: { count: 2, bytes: 3 } }, retentionDays: 30 }),
   },
   {
     tool: 'files',
@@ -425,6 +434,7 @@ const PLAN: readonly Plan[] = [
       return [
         { action: 'save_doc', path: 'docs/rules.md', title: 'Rules', summary: 'House rules', alwaysInclude: true, body: 'Be plain' },
         { action: 'save_doc', path: 'docs/rules.md', title: 'Rules', body: 'Changed' }, { action: 'delete', paths: ['qa/shot.png'] },
+        { action: 'cleanup', buckets: ['unlinkedScreenshots'] },
       ];
     },
     // a doc saved with its summary and always-include left out keeps the doc's own (what `files.readDoc` answered)

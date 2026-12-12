@@ -315,6 +315,26 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     bad: { paths: ['../secret'] },
     badPath: '$.paths[0]',
   },
+  {
+    name: 'files.cleanup',
+    input: { op: 'run', buckets: ['unlinkedScreenshots', 'archivedMilestoneFiles'] },
+    output: {
+      buckets: {
+        unlinkedScreenshots: { count: 0, bytes: 0 }, unlinkedUploads14d: { count: 2, bytes: 4096 },
+        unlinkedReportsDesigns: { count: 0, bytes: 0 }, archivedMilestoneFiles: { count: 0, bytes: 0 },
+      },
+      retentionDays: null, deleted: 5, freedBytes: 2048,
+    },
+    bad: { op: 'run', buckets: ['docs'] },
+    badPath: '$.buckets[0]',
+  },
+  {
+    name: 'files.settings',
+    input: { op: 'set', retentionDays: null },
+    output: { retentionDays: 30 },
+    bad: { op: 'set', retentionDays: '30' },
+    badPath: '$.retentionDays',
+  },
 ];
 
 test('schemas round-trip valid payloads and reject malformed ones in all twelve namespaces, with no runtime dependency', () => {

@@ -5,6 +5,7 @@ import { backfillBlobSearch, backfillToolCallSummaries, type BlobStore, type ope
 import { randomUUID } from 'node:crypto';
 import type { LeaseGrant, Leased, ResourceBudget } from '../pipeline/containment';
 import { CardReconciler } from './card-reconciler';
+import { AutoCleanupScheduler } from '../files/cleanup';
 import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns, type SideQuestions } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
@@ -183,6 +184,8 @@ export class EngineSession {
   /** Aborted when the drain starts: stops long calls (a run of the project check) so the drain need not wait them out. */
   private readonly stopCalls = new AbortController();
   private readonly stopChanges: () => void;
+  /** Cleans up old unlinked screenshots and uploads while this engine is awake; absent without `recordsDir`. */
+  private readonly autoCleanup: AutoCleanupScheduler | undefined;
   private summaryTimer: NodeJS.Timeout | undefined;
   /** The `sync.*` messages the debounce sends when it fires. */
   private readonly unsynced = new Set<'sync.summary' | 'sync.triggers'>();
@@ -213,6 +216,11 @@ export class EngineSession {
       targets: () => ({ workflows: this.snapshots.workflows?.workflows ?? null }),
     });
     this.cards.reconcileAll(); // what changed while the engine was cold: a restart mid-approval
+    const onDeleted = (paths: readonly string[]): void => paths.forEach((path) => this.cards.note('file', path));
+    if (options.recordsDir) {
+      this.autoCleanup = new AutoCleanupScheduler({ conn, recordsDir: options.recordsDir, now: this.now, onDeleted });
+      this.autoCleanup.start();
+    }
     this.handlers = {
       'roadmap.get': ({ archived = 'active' }) => Promise.resolve(roadmapPlan(conn, archived, () => this.hub.value({ name: 'plan' }))),
       'pipeline.baseline': () => Promise.resolve(this.hub.value({ name: 'baseline' })),
@@ -224,7 +232,7 @@ export class EngineSession {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
       }),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
-      ...(options.recordsDir ? filesHandlers({ conn, recordsDir: options.recordsDir, now: this.now, onDeleted: (paths) => paths.forEach((path) => this.cards.note('file', path)) }) : {}),
+      ...(options.recordsDir ? filesHandlers({ conn, recordsDir: options.recordsDir, now: this.now, onDeleted }) : {}),
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
     };
@@ -349,6 +357,7 @@ export class EngineSession {
     const { conn, send, triggers } = this.options;
     this.options.wakes?.close();
     triggers?.close(); // no schedule or event starts a run while the drain ends the rest
+    const cleaning = this.autoCleanup?.close(); // its timers stop now; a sweep under way is awaited below, before the database closes
     clearTimeout(this.summaryTimer);
     this.summaryTimer = undefined;
     this.unsynced.clear();
@@ -363,6 +372,7 @@ export class EngineSession {
         await this.options.tools?.drain();
         await this.options.pipeline?.close();
         await Promise.allSettled(this.calls);
+        await cleaning;
         this.hub.flush();
         conn.maintain();
         send({ type: 'sync.summary', summary: this.summary() });

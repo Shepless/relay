@@ -1,11 +1,12 @@
 // The project's settings procedures (house rules, the project check, the deployment binding and release settings, pull
-// requests, probed through `git/github`) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
+// requests, probed through `git/github`, and the files' auto-clean window) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
 // every read is one primary-key lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
 import type { DeploymentTarget, RpcHandlerMap, RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { probeGitHub, refused, runCommand, type RunCommand } from '../git/github';
+import { retentionDaysOf } from '../files/store';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import type { Leased } from '../pipeline/containment';
 import { detectCheckCommand } from '../pipeline/detect-check';
@@ -33,7 +34,7 @@ const SET_RELEASE = `UPDATE project_settings SET release_by_itself = coalesce(?,
 const BASELINE = 'SELECT outcome, created_at AS checkedAt FROM baselines ORDER BY id DESC LIMIT 1';
 
 type SettingsProcedures = Pick<RpcHandlerMap,
-  'roadmap.rules' | 'pipeline.tests' | 'integrations.bindings' | 'release.settings' | 'release.pullRequests'>;
+  'roadmap.rules' | 'pipeline.tests' | 'integrations.bindings' | 'release.settings' | 'release.pullRequests' | 'files.settings'>;
 
 /**
  * The settings procedures. `repoDir`: the project's repository, where its own rules file, a release's Dockerfile and
@@ -101,6 +102,14 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       return { settings: releaseSettings() };
     },
     'release.pullRequests': () => pullRequests(),
+    'files.settings': (input) => {
+      if (input.op === 'set') {
+        const { retentionDays } = input;
+        if (retentionDays !== null && retentionDays < 1) throw new Error('The auto-clean window is a whole number of days of at least 1, or off');
+        conn.transaction(() => (conn.prepare('UPDATE project_settings SET file_retention_days = ? WHERE id = 1').run(retentionDays), conn.changed('project_settings', 1)));
+      }
+      return Promise.resolve({ retentionDays: retentionDaysOf(conn) });
+    },
   };
 }
 

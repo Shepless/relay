@@ -1,11 +1,12 @@
-// The `files.*` procedures: the project's files listed, Living Docs read and written, files deleted. Each goes through
+// The `files.*` procedures: the project's files listed, Living Docs read and written, files deleted or cleaned up. Each goes through
 // the engine's one file store; this file only shapes its answers to the contract and tells the caller what was deleted.
 import type { RpcHandlerMap } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import { previewCleanup, runCleanup } from '../files/cleanup';
 import { readLivingDoc, saveLivingDoc } from '../files/docs';
 import { deleteProjectFiles, listProjectFiles } from '../files/store';
 
-type FilesHandlers = Pick<RpcHandlerMap, 'files.list' | 'files.readDoc' | 'files.saveDoc' | 'files.delete'>;
+type FilesHandlers = Pick<RpcHandlerMap, 'files.list' | 'files.readDoc' | 'files.saveDoc' | 'files.delete' | 'files.cleanup'>;
 
 interface FilesPlaces {
   readonly conn: SqlConnection;
@@ -31,6 +32,12 @@ export function filesHandlers({ conn, recordsDir, now, onDeleted }: FilesPlaces)
       const deleted = await deleteProjectFiles(conn, recordsDir, paths, now);
       onDeleted(paths);
       return deleted;
+    },
+    'files.cleanup': async (input) => {
+      if (input.op === 'preview') return previewCleanup(conn, recordsDir, now);
+      const { deleted, freedBytes, buckets, retentionDays } = await runCleanup(conn, recordsDir, input.buckets, now);
+      onDeleted(deleted);
+      return { buckets, retentionDays, deleted: deleted.length, freedBytes };
     },
   };
 }

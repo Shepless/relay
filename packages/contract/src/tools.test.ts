@@ -10,7 +10,7 @@ const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'files_read'
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'chat delete', 'command_run', 'files delete', 'integration remove', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
+  'chat delete', 'command_run', 'files cleanup', 'files delete', 'integration remove', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
   'slice remove', 'slice_run settle', 'workflow remove', 'workflow settle_gate',
 ];
 
@@ -101,12 +101,20 @@ test('every tool names its fields, and a tool whose fields are all optional take
 test('files_read lists by kind and reads a doc by path; files saves a doc from a title and body and deletes 1 to 200 paths, only on the owner\'s click', () => {
   expect(issues('files_read', { action: 'list', kind: 'screenshot' })).toBeNull();
   expect(issues('files_read', { action: 'list', kind: 'pack' })).toEqual(['kind: expected one of doc, report, design, screenshot, upload, got "pack"']);
-  expect(issues('files_read', { action: 'read_doc' })).toEqual(expect.arrayContaining(['arguments: expected exactly one of action "list" | action "read_doc" with path, got none']));
+  expect(issues('files_read', { action: 'read_doc' })).toEqual(expect.arrayContaining(['arguments: expected exactly one of action "list" | action "read_doc" with path | action "cleanup_preview", got none']));
   expect(issues('files', { action: 'save_doc', title: 'House rules', body: '# Rules', alwaysInclude: true, path: 'docs/house-rules.md' })).toBeNull();
   expect(issues('files', { action: 'save_doc', body: '# Rules' })).not.toBeNull();
   expect(issues('files', { action: 'delete', paths: ['qa/a.png'] })).toBeNull();
   expect(issues('files', { action: 'delete', paths: [] })).toEqual(['paths: expected at least 1 items, got 0']);
   expect(issues('files', { action: 'delete', paths: Array.from({ length: 201 }, (_, i) => `qa/${i}.png`) })).toEqual(['paths: expected at most 200 items, got 201']);
+  expect(issues('files', { action: 'cleanup', buckets: ['unlinkedScreenshots', 'archivedMilestoneFiles'] })).toBeNull();
+  expect(issues('files', { action: 'cleanup', buckets: [] })).toEqual(['buckets: expected at least 1 items, got 0']);
+  expect(issues('files', { action: 'cleanup', buckets: ['docs'] })).toEqual(['buckets[0]: expected one of unlinkedScreenshots, unlinkedUploads14d, unlinkedReportsDesigns, archivedMilestoneFiles, got "docs"']);
+  expect(issues('files_read', { action: 'cleanup_preview' })).toBeNull();
+  expect(issues('project', { action: 'set_setting', setting: 'file_retention_days', value: 'off' })).toBeNull();
+  // a worker may read and write docs; the clean-up (preview and card) is Lead's
+  expect(roleSchema('files_read', { role: 'worker' }).properties?.action?.enum).toEqual(['list', 'read_doc']);
+  expect(roleSchema('files_read', { role: 'lead' }).properties?.action?.enum).toEqual(['list', 'read_doc', 'cleanup_preview']);
   expect(roleSchema('files', { role: 'worker' }).properties?.action?.enum).toEqual(['save_doc']);
   expect(authorizeTool('files', { role: 'worker' })).toMatchObject({ ok: true });
 });

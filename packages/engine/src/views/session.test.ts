@@ -102,6 +102,18 @@ test('an idle drain maintains and closes the database, and reports its summary l
   ]);
 });
 
+test('the drain stops the file auto-clean\'s timers, even when it fails part-way', async () => {
+  vi.useFakeTimers();
+  try {
+    const { session } = engine(undefined, 'lifecycle.drained');
+    const armed = vi.getTimerCount();
+    await expect(session.drain()).rejects.toThrow('Channel closed');
+    expect([armed, vi.getTimerCount()]).toEqual([2, 0]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('a drain waits for an RPC still being answered and expires pending leases, then closes even with the IPC gone', async () => {
   let answer = (): void => undefined;
   const slow = (): Promise<{ milestones: [] }> => new Promise((resolve) => (answer = () => resolve({ milestones: [] })));

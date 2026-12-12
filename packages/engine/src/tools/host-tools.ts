@@ -60,7 +60,7 @@ const HOST_SETTINGS: Readonly<Record<string, (value: string) => SettingsChanges>
   updateConnectionId: (value) => ({ updateConnectionId: orNone(value) }),
 };
 /** Every setting the project keeps in `project_settings`. */
-const PROJECT_SETTINGS = new Set(['check_command', 'release_by_itself', 'merge_pull_requests', ...Object.keys(PROJECT_COLUMNS)]);
+const PROJECT_SETTINGS = new Set(['check_command', 'release_by_itself', 'merge_pull_requests', 'file_retention_days', ...Object.keys(PROJECT_COLUMNS)]);
 const NOTIFY_EVENT = /^notifyEvents\.(\w+)$/;
 
 function text(args: Args, key: string): string {
@@ -122,6 +122,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     if (setting === 'check_command') return settings['pipeline.tests']({ op: 'set', command: text({ value }, 'value') });
     if (setting === 'release_by_itself') return settings['release.settings']({ op: 'set', changes: { byItself: onOff(value) } });
     if (setting === 'merge_pull_requests') return settings['release.settings']({ op: 'set', changes: { pullRequests: onOff(value) } });
+    if (setting === 'file_retention_days') return settings['files.settings']({ op: 'set', retentionDays: /^(off|none)$/i.test(value.trim()) ? null : wholeNumber(value, 1) });
     const read = PROJECT_COLUMNS[setting] as (typeof PROJECT_COLUMNS)[string];
     const next = read(value);
     conn.transaction(() => {

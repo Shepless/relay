@@ -69,11 +69,12 @@ const LEAD_ONLY: ActionAccess = { audiences: LEAD };
 const OWNER: ActionAccess = { approval: 'owner' };
 const LEAD_CARD: ActionAccess = { audiences: LEAD, approval: 'owner' };
 
-const look = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolAccess => ({
+const look = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = [], actions?: Readonly<Record<string, ActionAccess>>): ToolAccess => ({
   audiences,
   approval: 'auto',
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   rpc,
+  ...(actions === undefined ? {} : { actions }),
 });
 
 const changing = (
@@ -114,8 +115,8 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   // An agent's own: questions, artifacts and chats
   ask_user: change(ANY),
   artifact: change(ANY, [], OUTSIDE, { show_file: { audiences: CHAT } }),
-  files_read: look(ANY, ['files.list', 'files.readDoc']),
-  files: destroy(ANY, ['files.saveDoc', 'files.delete'], {}, { delete: LEAD_CARD }),
+  files_read: look(ANY, ['files.list', 'files.readDoc', 'files.cleanup', 'files.settings'], { cleanup_preview: LEAD_ONLY }),
+  files: destroy(ANY, ['files.saveDoc', 'files.delete', 'files.cleanup'], {}, { delete: LEAD_CARD, cleanup: LEAD_CARD }),
   chat_history: look(CHAT, ['chat.transcript', 'chat.search']),
   chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
   // Step dispatches of slices, playbooks, A/B tests and releases
@@ -128,7 +129,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   }),
   recipe: change(LEAD, ['preview.saveRecipe'], SAME),
   // Settings, set-up and the host's AI tools
-  project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
+  project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'files.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
   ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get']),
   workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.resolve', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead'], {}, { remove: OWNER, settle_gate: OWNER }),
   subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE),

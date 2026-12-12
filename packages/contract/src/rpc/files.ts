@@ -9,6 +9,14 @@ export const FILE_KINDS = ['doc', 'report', 'design', 'screenshot', 'upload'] as
 const fileKind = oneOf(FILE_KINDS);
 
 /**
+ * The groups of files a manual clean-up offers, in the order the Clean up sheet lists them. A file is in at most one,
+ * and a Living Doc or a file attached to a milestone or slice that is not archived is in none.
+ */
+export const CLEANUP_BUCKETS = ['unlinkedScreenshots', 'unlinkedUploads14d', 'unlinkedReportsDesigns', 'archivedMilestoneFiles'] as const;
+const cleanupBucket = oneOf(CLEANUP_BUCKETS);
+const bucketStat = object({ count, bytes: count });
+
+/**
  * A milestone or slice a file is attached to. `code` is the milestone's ("M72") or the slice's place in it ("M72/04"),
  * null when the milestone has none; the `milestone*` fields are the owner milestone's own, a milestone's for itself.
  */
@@ -71,5 +79,25 @@ export const FILES_PROCEDURES = {
   'files.delete': procedure(
     object({ paths: array(recordPath) }),
     object({ deleted: array(recordPath), detached: count, freedBytes: count }),
+  ),
+  /**
+   * `preview`: what each bucket holds now. `run`: deletes every file in the chosen buckets (judged afresh, never by an
+   * earlier preview) and answers the buckets as they stand after, with how many files went and the bytes they freed.
+   */
+  'files.cleanup': procedure(
+    discriminated('op', object({ op: literal('preview') }), object({ op: literal('run'), buckets: array(cleanupBucket) })),
+    object({
+      buckets: object({
+        unlinkedScreenshots: bucketStat, unlinkedUploads14d: bucketStat, unlinkedReportsDesigns: bucketStat, archivedMilestoneFiles: bucketStat,
+      }),
+      retentionDays: nullable(count),
+      deleted: optional(count),
+      freedBytes: optional(count),
+    }),
+  ),
+  /** The auto-clean window in days (null: off); `set` takes null or a whole number of at least 1. */
+  'files.settings': procedure(
+    discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), retentionDays: nullable(count) })),
+    object({ retentionDays: nullable(count) }),
   ),
 } as const;

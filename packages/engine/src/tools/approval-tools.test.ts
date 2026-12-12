@@ -53,6 +53,13 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
     pipeline: {
       'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'),
       'files.delete': (input: { paths: readonly string[] }) => (pipelineCalls.push({ name: 'files.delete', input }), Promise.resolve({ deleted: input.paths, detached: 1, freedBytes: 0 })),
+      'files.cleanup': (input: { op: 'preview' | 'run' }) => (pipelineCalls.push({ name: 'files.cleanup', input }), Promise.resolve({
+        buckets: {
+          unlinkedScreenshots: { count: 3, bytes: 3_145_728 }, unlinkedUploads14d: { count: 0, bytes: 0 },
+          unlinkedReportsDesigns: { count: 1, bytes: 1_048_576 }, archivedMilestoneFiles: { count: 0, bytes: 0 },
+        },
+        retentionDays: 30, ...(input.op === 'run' ? { deleted: 4, freedBytes: 4_194_304 } : {}),
+      })),
     },
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${++segment}`, 'question', update), true),
   };
@@ -151,6 +158,19 @@ test('a files delete card names every file and the attachments it will detach, a
   expect(card).not.toHaveProperty('binding');
   p.answer({ [card?.title ?? '']: 'Delete files' });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- files delete: deleted 2 files, detached 1 attachment');
+});
+
+test('a files cleanup card counts what the chosen buckets hold now, refuses empty ones, and on the owner\'s click runs exactly those buckets', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  await expect(p.tools.files?.({ action: 'cleanup', buckets: ['unlinkedUploads14d'] }, LEAD)).rejects.toThrow('Nothing is in unlinkedUploads14d now');
+  await expect(p.tools.files?.({ action: 'cleanup', buckets: ['everything'] }, LEAD)).rejects.toThrow('everything is not a bucket');
+  await p.tools.files?.({ action: 'cleanup', buckets: ['unlinkedScreenshots', 'unlinkedReportsDesigns', 'unlinkedUploads14d'] }, LEAD);
+  const [card] = p.cards();
+  expect(card?.title).toBe('Permanently delete 4 files (4.0 MB) from unlinked screenshots, unlinked reports and designs, unlinked uploads over 14 days old? Their milestone and slice attachments are detached.');
+  p.answer({ [card?.title ?? '']: 'Delete files' });
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- files cleanup: deleted 4 files, freed 4.0 MB');
+  expect(p.pipelineCalls.at(-1)).toEqual({ name: 'files.cleanup', input: { op: 'run', buckets: ['unlinkedScreenshots', 'unlinkedReportsDesigns', 'unlinkedUploads14d'] } });
 });
 
 test('a card bound to several targets keeps them all on its approval and shows none as one, and settle binds a gate or failure\'s slice or a retried milestone', async () => {

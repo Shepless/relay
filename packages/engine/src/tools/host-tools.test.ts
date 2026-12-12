@@ -158,6 +158,13 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   ];
   for (const [tool, args, expected] of routes) expect({ tool, args, sent: (await call(tool, args)).sent }).toEqual({ tool, args, sent: expected });
 
+  // the auto-clean window is a whole number of days or off, kept in project.db
+  for (const [value, days] of [['14', 14], [' Off ', null]] as const) {
+    expect((await call('project', { action: 'set_setting', setting: 'file_retention_days', value })).value).toEqual({ set: 'file_retention_days', value: { retentionDays: days } });
+    expect(conn.prepare('SELECT file_retention_days AS days FROM project_settings').get()).toEqual({ days });
+  }
+  await expect(call('project', { action: 'set_setting', setting: 'file_retention_days', value: '0' })).rejects.toThrow('not a whole number of at least 1');
+
   expect(await call('preview_read', { action: 'status', includeTargets: false, service: 'db' })).toEqual({
     value: { state: 'running', url: STATUS.url, pinned: false, adapter: 'web-compose', target: null, services: [{ name: 'db', state: 'running' }] },
     sent: [{ tool: 'status', input: {} }],

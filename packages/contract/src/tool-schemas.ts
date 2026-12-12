@@ -9,7 +9,7 @@ import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
-import { FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
+import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
 import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
 
 type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
@@ -161,7 +161,7 @@ const launch: JsonSchema = { description: 'How its tool is started ("add" and "e
 
 /** The project's own settings, then the host's: the names `project` `set_setting` takes. */
 const PROJECT_SETTINGS = [
-  'check_command', 'release_by_itself', 'merge_pull_requests', 'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days',
+  'check_command', 'release_by_itself', 'merge_pull_requests', 'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days', 'file_retention_days',
   'inline_payload_max_bytes', 'theme', 'notify', 'spillWatermarkPercent', 'leadDefault', 'governorReservedCores',
   'governorTestSlots', 'governorCoresPerTest', 'updateConnectionId', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
   'notifyEvents.releaseReady', 'notifyEvents.milestoneReleased', 'notifyEvents.sliceCompleted', 'notifyEvents.updateAvailable',
@@ -347,7 +347,7 @@ const ACTION_SETS = {
     fields: {
       setting: choice(PROJECT_SETTINGS, 'The setting changed.'),
       value: str('The new value, as text ("set_setting": on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON for leadDefault, '
-        + 'a registry connection id or "none" for updateConnectionId), '
+        + 'a registry connection id or "none" for updateConnectionId, a whole number of days or "off" for file_retention_days), '
         + 'or the fix\'s value or the note ("setup").'),
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: str('The set-up item acted on.'),
       scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'), content: str('The rules\' whole new text.'), note: str('One rule added as the last line.'),
@@ -473,6 +473,7 @@ const ACTION_SETS = {
     actions: {
       list: { does: 'The project\'s files of every kind, with what each is attached to (milestones, slices) and what made it (a trigger, a playbook, Visual QA), and the auto-clean window.', takes: ['kind'] },
       read_doc: { does: 'One Living Doc whole: its title, summary, whether it is always included, and its body.', needs: ['path'] },
+      cleanup_preview: { does: 'What a clean-up would delete now: each bucket\'s file count and bytes, and the auto-clean window in days (null: off). Living Docs and files attached to a milestone or slice that is not archived are never in a bucket.' },
     },
   },
   files: {
@@ -483,10 +484,12 @@ const ACTION_SETS = {
       alwaysInclude: bool('Whether every agent\'s first prompt carries it whole ("save_doc"). Left out: an existing doc keeps its own, a new one is on demand.'),
       body: str('The doc\'s Markdown ("save_doc"; at most 512 KB).'),
       paths: { ...texts('The project files deleted ("delete"): "docs/x.md", "qa/x.png", "uploads/x"...'), minItems: 1, maxItems: FILES_DELETE_MAX },
+      buckets: { ...list(choice(CLEANUP_BUCKETS, 'One bucket of files.'), 'The buckets cleaned up ("cleanup"), as files_read cleanup_preview names them.'), minItems: 1, maxItems: CLEANUP_BUCKETS.length },
     },
     actions: {
       save_doc: { does: 'Write a Living Doc: change one by path, or add one from its title. Plain Markdown in records/docs/.', needs: ['title', 'body'], takes: ['path', 'summary', 'alwaysInclude'] },
       delete: { does: 'Ask the owner to delete project files permanently; they are detached from every milestone and slice they were attached to.', needs: ['paths'] },
+      cleanup: { does: 'Ask the owner to delete every file in the chosen buckets (see files_read cleanup_preview): the owner\'s card shows how many files and how much space, and nothing is deleted without their click.', needs: ['buckets'] },
     },
   },
   git_tidy: {
@@ -538,8 +541,8 @@ export const TOOL_SCHEMAS = {
     before: int('Only messages before this ordinal: the `more.before` of the page read last, or just past a match\'s ordinal. Not with query.'),
   }),
   chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, rename, archive or unarchive chats, or ask to delete them.', ACTION_SETS.chat),
-  files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, or read one Living Doc.', ACTION_SETS.files_read),
-  files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), or ask the owner to delete project files.', ACTION_SETS.files),
+  files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
+  files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), ask the owner to delete project files, or to clean up whole buckets of unlinked or archived ones.', ACTION_SETS.files),
   // Step dispatches of slices, playbooks, A/B tests and releases
   worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a slice, playbook, A/B test or release step, or a past worker\'s (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
     limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),
