@@ -14,6 +14,8 @@ export { globalHandlers } from './control/rpcs';
 export type { ActiveEngines } from './control/engines';
 export { EngineSupervisor } from './supervisor/supervisor';
 export { PreviewManager } from './previews/manager';
+export { ConsoleAdapter } from './previews/console';
+export { ExternalAdapter } from './previews/external';
 export { WebComposeAdapter } from './previews/web-compose';
 export { WebProcessAdapter } from './previews/web-process';
 export type { EngineChild } from './supervisor/ipc-bridge';

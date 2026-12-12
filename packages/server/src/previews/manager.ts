@@ -2,14 +2,16 @@
 // (and so of the sidecar). It runs any number of projects' previews at once, each on its own origin, with the adapter
 // and branch/worktree each was started with, stops the idle ones unless pinned, and answers the engines' forwarded
 // `preview_*` tool calls.
-import type { EngineToServer, PreviewAdapter, PreviewAdapterKind, PreviewConfig, PreviewTarget, RpcInput, RpcOutput, ServerToEngine } from '@relay-v3/contract';
+import type { EngineToServer, PreviewAdapter, PreviewAdapterKind, PreviewConfig, PreviewStart, PreviewTarget, RpcInput, RpcOutput, ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { json, type RouteContext } from '../http/router';
 import { PreviewError } from './errors';
+import { externalAvailable } from './external';
 import { forward } from './proxy';
 
 type Status = RpcOutput<'preview.status'>;
+type AdapterStatus = Awaited<ReturnType<PreviewAdapter['status']>>;
 type Command = Extract<EngineToServer, { type: 'preview.command' }>;
 type Reply = Extract<ServerToEngine, { type: 'preview.answer' | 'preview.error' }>;
 type Answer = Extract<Reply, { type: 'preview.answer' }>['answer'];
@@ -27,6 +29,15 @@ interface ServedAdapter extends PreviewAdapter {
 interface Shown {
   readonly adapter: ServedAdapter;
   readonly target: PreviewTarget | null;
+  /** Whether that start may have left something running: false once it is stopped or its start failed. */
+  readonly live: boolean;
+}
+
+/** A preview as it stood before a start began, to put back when the start is refused. */
+interface Before {
+  readonly shown: Shown | undefined;
+  readonly state: Status['state'];
+  readonly url: string | null;
 }
 
 interface PreviewManagerOptions {
@@ -60,8 +71,9 @@ export class PreviewManager {
   /** Each preview's latest visit, kept in memory between the throttled writes of `last_active_at`. */
   private readonly visited = new Map<string, number>();
   private readonly touchEveryMs: number;
-  /** Projects whose adapter start is under way: their preview is `starting` until the adapter answers. */
-  private readonly starting = new Set<string>();
+  /** Projects whose adapter start is under way, each with the number of that start: their preview is `starting` until the adapter answers. */
+  private readonly starting = new Map<string, number>();
+  private startCount = 0;
   /** How many state writes each preview has had, so a status read begun before one never records over it. */
   private readonly stateWrites = new Map<string, number>();
   /** The idle sweep under way, so sweeps never overlap. */
@@ -91,25 +103,27 @@ export class PreviewManager {
     const [status, targets] = await Promise.all([adapter.status(projectId), this.options.targets(this.folderOf(projectId))]);
     if ((this.stateWrites.get(projectId) ?? 0) !== writes) return this.status(projectId);
     const { state, pinned, config } = this.settle(projectId, status);
+    const shown = this.shown.get(projectId);
     return {
       ...status,
       state,
       surface: adapter.surface,
       capabilities: adapter.capabilities,
       config,
-      url: isActive(state) ? this.urlOf(projectId) : null,
+      url: isActive(state) ? this.addressOf(adapter, projectId, status.url) : null,
       pinned,
       adapter: adapter.kind,
-      target: this.shown.get(projectId)?.target ?? null,
+      target: shown?.adapter === adapter ? shown.target : null,
       targets,
+      externalAvailable: externalAvailable(this.options.store),
     };
   }
 
   /** The preview's state now (`starting` while a start is under way, else what the adapter read), recorded when it changed. */
-  private settle(projectId: string, read: Pick<Status, 'state' | 'services'>): { state: Status['state']; pinned: boolean; config: PreviewConfig | null } {
+  private settle(projectId: string, read: AdapterStatus): { state: Status['state']; pinned: boolean; config: PreviewConfig | null } {
     const row = this.options.store.previews.get(projectId);
     const state = this.starting.has(projectId) ? 'starting' : read.state;
-    if ((row?.state ?? 'stopped') !== state) this.save(projectId, { state }, failureOf(read.services));
+    if ((row?.state ?? 'stopped') !== state) this.save(projectId, { state, url: read.url ?? null }, failureOf(read));
     return { state, pinned: row?.pinned ?? false, config: row?.config ?? null };
   }
 
@@ -267,22 +281,60 @@ export class PreviewManager {
     const { adapter, target } = await this.chosen(projectId, options, config);
     const previous = this.shown.get(projectId)?.adapter;
     if (mode !== 'start' || (previous !== undefined && previous !== adapter)) await this.stop(projectId, previous ?? adapter);
-    this.shown.set(projectId, { adapter, target });
-    this.starting.add(projectId);
-    this.save(projectId, { state: 'starting', lastActiveAt: this.options.now() });
-    let started: Pick<Status, 'state'>;
+    const before = this.beforeStart(projectId);
+    const number = ++this.startCount;
+    this.shown.set(projectId, { adapter, target, live: true });
+    this.starting.set(projectId, number);
+    this.save(projectId, { state: 'starting', url: null, lastActiveAt: this.options.now() });
+    let started: AdapterStatus;
     try {
-      started = await adapter.start(projectId, {
-        config, folder: target?.path ?? this.folderOf(projectId), target,
-        ...(options.args === undefined ? {} : { args: options.args }), ...(mode === 'rebuild' ? { rebuild: true } : {}),
-      });
+      started = await adapter.start(projectId, this.requestOf(projectId, config, target, options, mode));
     } catch (error) {
-      this.starting.delete(projectId);
-      this.save(projectId, { state: 'failed' }, reasonOf(error));
+      if (this.ownsStart(projectId, number)) this.startFailed(projectId, error, before);
       throw error;
     }
+    if (this.ownsStart(projectId, number)) this.record(projectId, started);
+  }
+
+  /** What `config` is run with: in the target's folder (else the project's own), with the arguments and rebuild a start asked for. */
+  private requestOf(projectId: string, config: PreviewConfig, target: PreviewTarget | null, options: StartOptions, mode: StartMode): PreviewStart {
+    return {
+      config, folder: target?.path ?? this.folderOf(projectId), target,
+      ...(options.args === undefined ? {} : { args: options.args }), ...(mode === 'rebuild' ? { rebuild: true } : {}),
+    };
+  }
+
+  /** What a refused start puts back: the preview as it stands now, once anything the start replaces is stopped. */
+  private beforeStart(projectId: string): Before {
+    const row = this.options.store.previews.get(projectId);
+    return { shown: this.shown.get(projectId), state: row?.state ?? 'stopped', url: row?.url ?? null };
+  }
+
+  /**
+   * Ends the start `number` under way and answers whether it still owns the preview's state: a stop or a newer start
+   * that overtook it has taken it over, and the older start then records nothing.
+   */
+  private ownsStart(projectId: string, number: number): boolean {
+    if (this.starting.get(projectId) !== number) return false;
     this.starting.delete(projectId);
-    this.record(projectId, started);
+    return true;
+  }
+
+  /**
+   * Records a start that threw. One the adapter refused (an invalid config, a missing worktree, a busy preview) ran
+   * nothing, so the preview goes back to `before` untouched and nobody is told it is unhealthy; only a start that ran
+   * and failed is recorded `failed`.
+   */
+  private startFailed(projectId: string, error: unknown, before: Before): void {
+    if (error instanceof PreviewError && error.code !== 'failed') {
+      if (before.shown) this.shown.set(projectId, before.shown);
+      else this.shown.delete(projectId);
+      this.save(projectId, { state: before.state, url: before.url });
+      return;
+    }
+    const shown = this.shown.get(projectId);
+    if (shown) this.shown.set(projectId, { ...shown, live: false });
+    this.save(projectId, { state: 'failed' }, reasonOf(error));
   }
 
   /** The config a start runs, refused when none is saved or `options` ask for what its kind does not take. */
@@ -294,7 +346,7 @@ export class PreviewManager {
   }
 
   /** The adapter `config` runs on and the target a start asks for, else the one last used there; refused when that adapter cannot run that target. */
-  private async chosen(projectId: string, options: StartOptions, config: PreviewConfig): Promise<Shown> {
+  private async chosen(projectId: string, options: StartOptions, config: PreviewConfig): Promise<Pick<Shown, 'adapter' | 'target'>> {
     const previous = this.shown.get(projectId);
     const adapter = this.adapterOfKind(config.kind);
     const moving = previous !== undefined && previous.adapter !== adapter;
@@ -307,18 +359,23 @@ export class PreviewManager {
 
   /** Stops the preview on `adapter`, by default the one it runs on. */
   private async stop(projectId: string, adapter = this.adapterOf(projectId)): Promise<void> {
+    const shown = this.shown.get(projectId);
+    // a start under way is stopped with it: its own outcome is no longer recorded
+    this.starting.delete(projectId);
     this.record(projectId, await adapter.stop(projectId));
+    if (shown && this.shown.get(projectId) === shown) this.shown.set(projectId, { ...shown, live: false });
     this.visited.delete(projectId);
   }
 
   /**
-   * The adapter the preview was last started with while it runs, else the one its saved config runs on, so a config
-   * saved after a stop is never sent to the adapter of the one before.
+   * The adapter the preview was last started with while it may have something running (also once part of it failed:
+   * the rest still runs), else the one its saved config runs on, so a config saved after a stop is never sent to the
+   * adapter of the one before.
    */
   private adapterOf(projectId: string): ServedAdapter {
     const shown = this.shown.get(projectId);
     const row = this.options.store.previews.get(projectId);
-    if (shown && isActive(row?.state ?? 'stopped')) return shown.adapter;
+    if (shown?.live && (row?.state ?? 'stopped') !== 'stopped') return shown.adapter;
     return this.adapterOfKind(kindOf(row?.config ?? null));
   }
 
@@ -379,8 +436,13 @@ export class PreviewManager {
     return `${PATH_PREFIX}${encodeURIComponent(projectId)}/`;
   }
 
-  private record(projectId: string, status: Pick<Status, 'state'>): void {
-    this.save(projectId, { state: status.state });
+  /** Where the preview is shown: its own origin when the adapter's page is proxied, else the address the adapter reports (if any). */
+  private addressOf(adapter: PreviewAdapter | undefined, projectId: string, reported: string | null | undefined): string | null {
+    return adapter?.capabilities.httpProxy === false ? (reported ?? null) : this.urlOf(projectId);
+  }
+
+  private record(projectId: string, status: AdapterStatus): void {
+    this.save(projectId, { state: status.state, url: status.url ?? null });
   }
 
   /** The project's preview row; a project that does not exist is refused. */
@@ -389,10 +451,20 @@ export class PreviewManager {
     return this.options.store.previews.get(projectId);
   }
 
+  private countWrite(projectId: string): void {
+    this.stateWrites.set(projectId, (this.stateWrites.get(projectId) ?? 0) + 1);
+  }
+
+  /** The address recorded for a preview: none unless it runs, else that of the adapter it was started with (or its config's). */
+  private rowUrl(projectId: string, next: { state: Status['state']; config: PreviewConfig | null }, reported: string | null | undefined): string | null {
+    if (!isActive(next.state)) return null;
+    return this.addressOf(this.shown.get(projectId)?.adapter ?? this.adapters.get(kindOf(next.config)), projectId, reported);
+  }
+
   /** Writes the change to the preview's row; `failure` is why, when the change turns a starting or running preview `failed`. */
   private save(
     projectId: string,
-    change: { state?: Status['state']; pinned?: boolean; config?: PreviewConfig; lastActiveAt?: number },
+    change: { state?: Status['state']; pinned?: boolean; config?: PreviewConfig; lastActiveAt?: number; url?: string | null },
     failure = 'The preview failed',
   ): void {
     const fresh = { state: 'stopped', pinned: false, config: null, lastActiveAt: null } as const;
@@ -401,16 +473,18 @@ export class PreviewManager {
     const running = isActive(next.state);
     // a started preview always has an activity time, or idle auto-stop could never match it
     const lastActiveAt = next.lastActiveAt ?? (running ? this.options.now() : null);
-    if (change.state !== undefined) this.stateWrites.set(projectId, (this.stateWrites.get(projectId) ?? 0) + 1);
-    this.options.store.previews.save({ ...next, projectId, lastActiveAt, url: running ? this.urlOf(projectId) : null });
+    if (change.state !== undefined) this.countWrite(projectId);
+    const url = this.rowUrl(projectId, next, change.url === undefined ? before?.url : change.url);
+    this.options.store.previews.save({ ...next, projectId, lastActiveAt, url });
     if (change.state === 'failed' && isActive(before?.state ?? 'stopped')) this.options.onUnhealthy?.(projectId, failure);
   }
 }
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** Why a preview is failed: the services the adapter read as failed, else a plain statement. */
-const failureOf = (services: Status['services']): string => {
+/** Why a preview is failed: what the adapter said, else the services it read as failed, else a plain statement. */
+const failureOf = ({ lastError, services }: AdapterStatus): string => {
+  if (lastError) return lastError;
   const failed = services.filter((service) => service.state === 'failed').map((service) => service.name);
   return failed.length === 0 ? 'The preview failed' : `${failed.join(', ')} failed`;
 };

@@ -31,6 +31,8 @@ import { router } from './http/router';
 import { spaFallback, spaRoutes } from './http/spa';
 import { uploadRoutes } from './http/uploads';
 import { guardedHandler, guardedUpgrade } from './index';
+import { ConsoleAdapter } from './previews/console';
+import { ExternalAdapter } from './previews/external';
 import { PreviewManager } from './previews/manager';
 import { nodeProviderTools } from './providers/registry';
 import { previewServices } from './previews/served';
@@ -232,15 +234,19 @@ function watchEngine(projectId: string, child: ChildProcess): void {
 }
 
 /**
- * Previews run in Compose by the `relay-updater` sidecar when the project's preview config is a Compose file, else as a
- * plain local web process (which also runs any of the project's branches/worktrees), served on `<project>.preview.<RELAY_PREVIEW_DOMAIN>` or at `/preview/<project>/`.
+ * A preview runs on the adapter its config's kind names: in Compose by the `relay-updater` sidecar, as plain local web
+ * processes or a console program (which also run any of the project's branches/worktrees), or as an external page shown
+ * as is. Pages are served on `<project>.preview.<RELAY_PREVIEW_DOMAIN>` or at `/preview/<project>/`.
  */
 const webProcesses = new WebProcessAdapter();
+const consoles = new ConsoleAdapter();
 const previews = new PreviewManager({
   store,
   adapters: [
     new WebComposeAdapter({ baseUrl: updaterUrl, token: updaterToken }),
     webProcesses,
+    consoles,
+    new ExternalAdapter(store),
   ],
   targets: gitWorktrees,
   domain: env.previewDomain,
@@ -384,7 +390,10 @@ const stop = async (): Promise<void> => {
   stopping = true;
   clearInterval(previewSweep);
   server.close();
-  await Promise.all([supervisor.shutdown(), webProcesses.stopAll()]);
+  // one teardown failing never keeps the others, or the database, from being closed
+  for (const result of await Promise.allSettled([supervisor.shutdown(), webProcesses.stopAll(), consoles.stopAll()])) {
+    if (result.status === 'rejected') console.error('relay-server: shutdown step failed:', result.reason);
+  }
   conn.db.close();
   process.exit(0);
 };

@@ -1,23 +1,24 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
-import { ADAPTER_CAPABILITIES, legacyRecipeToConfig } from '@relay-v3/contract';
-import { previewHost, saveRecipe, visit } from './fixture';
+import { afterEach, expect, test, vi } from 'vitest';
+import { ADAPTER_CAPABILITIES, legacyRecipeToConfig, type PreviewConfig } from '@relay-v3/contract';
+import { APP, NODE, previewHost, saveRecipe, SILENT, visit } from './fixture';
+import { freePorts } from './local-process';
+import { WebProcessAdapter } from './web-process';
 
-let host: Awaited<ReturnType<typeof previewHost>>;
+let host: Awaited<ReturnType<typeof previewHost>> | undefined;
 let folders: string[] = [];
+const adapter = new WebProcessAdapter();
+const hosted = async () => (host = await previewHost());
 afterEach(async () => {
-  await host.close();
+  vi.unstubAllEnvs();
+  await adapter.stopAll();
+  await host?.close();
+  host = undefined;
   for (const folder of folders) rmSync(folder, { recursive: true, force: true });
   folders = [];
 });
-
-const NODE = `"${process.execPath}" -e`;
-/** A plain web app (no Docker) answering with the folder it runs in and its PID, on the `$PORT` it is given; `/crash` ends it. */
-const APP = `${NODE} "console.log('listening on ' + process.env.PORT); require('http').createServer((q, s) => q.url === '/crash' ? s.end('bye', () => process.exit(3)) : s.end('cwd ' + process.cwd() + ' pid ' + process.pid)).listen(process.env.PORT, '127.0.0.1')"`;
-/** A process that never answers on its port. */
-const SILENT = `${NODE} "setInterval(() => {}, 1000)"`;
 
 const folder = (): string => {
   const made = realpathSync(mkdtempSync(join(tmpdir(), 'relay-preview-worktree-')));
@@ -26,8 +27,7 @@ const folder = (): string => {
 };
 
 test('a web-process preview runs the chosen worktree by its own child process, switches branch, pins and stops, beside a Web/Compose one', async () => {
-  host = await previewHost();
-  const { manager, sidecar, worktrees, store, url } = host;
+  const { manager, sidecar, worktrees, store, url } = await hosted();
   const main = { branch: 'main', path: '/projects/a' };
   const feat = { branch: 'feat', path: folder() };
   const fix = { branch: 'fix', path: folder() };
@@ -38,14 +38,14 @@ test('a web-process preview runs the chosen worktree by its own child process, s
   await manager.control('p-b', { action: 'start' });
 
   await manager.control('p-a', { action: 'start', target: feat });
-  expect(await manager.status('p-a')).toEqual({
+  expect(await manager.status('p-a')).toMatchObject({
     state: 'running',
     surface: 'web',
     capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities,
     config: legacyRecipeToConfig(APP),
     url: 'https://p-a.preview.example.test/',
     pinned: false,
-    services: [{ name: 'web', state: 'running' }],
+    services: [{ name: 'web', state: 'running', entry: true }],
     adapter: 'web-process',
     target: feat,
     targets: [main, feat, fix],
@@ -53,7 +53,7 @@ test('a web-process preview runs the chosen worktree by its own child process, s
   const first = await visit(url, '/', 'p-a.preview.example.test');
   expect(first).toMatch(new RegExp(`^cwd ${feat.path} pid \\d+$`));
   expect(await manager.answer('p-a', { type: 'preview.command', callId: 1, command: { tool: 'logs', input: { lines: 1 } } })).toMatchObject({
-    answer: { output: { lines: [expect.stringMatching(/^listening on \d+$/)] } },
+    answer: { output: { lines: [expect.stringMatching(/^\[web\] listening on \d+$/)] } },
   });
 
   // a refresh restarts the same worktree as a new process
@@ -83,8 +83,7 @@ test('a web-process preview runs the chosen worktree by its own child process, s
 });
 
 test('a preview moved back to Web/Compose starts on its own checkout and leaves no local process behind', async () => {
-  host = await previewHost();
-  const { manager, sidecar, worktrees, url } = host;
+  const { manager, sidecar, worktrees, url } = await hosted();
   const feat = { branch: 'feat', path: folder() };
   worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
   saveRecipe(manager, 'p-a', APP);
@@ -106,8 +105,7 @@ test('a preview moved back to Web/Compose starts on its own checkout and leaves 
 });
 
 test('a process that exits of itself is failed with its last output; one stopped while it starts is not', async () => {
-  host = await previewHost();
-  const { manager, store, worktrees, url } = host;
+  const { manager, store, worktrees, url } = await hosted();
   const feat = { branch: 'feat', path: folder() };
   worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
   saveRecipe(manager, 'p-a', APP);
@@ -134,8 +132,7 @@ test('a process that exits of itself is failed with its last output; one stopped
 });
 
 test('a service runs in its own folder under the checkout and with its own environment; a folder that leaves it is refused', async () => {
-  host = await previewHost();
-  const { manager, worktrees, url } = host;
+  const { manager, worktrees, url } = await hosted();
   const feat = { branch: 'feat', path: folder() };
   mkdirSync(join(feat.path, 'app'));
   worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
@@ -148,4 +145,131 @@ test('a service runs in its own folder under the checkout and with its own envir
   await expect(manager.control('p-a', { action: 'start', target: feat })).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('outside the project') });
   // refused before the live process is halted, so it still runs
   expect(await manager.status('p-a')).toMatchObject({ state: 'running' });
+});
+
+/** A web app answering with what the server gave it: the `HOST` and `PORT` it must listen on, a leaked `RELAY_*` and its PID. */
+const ENV_APP = `${NODE} "console.log('up ' + process.env.PORT); require('http').createServer((q, s) => s.end(JSON.stringify({ host: process.env.HOST, port: process.env.PORT, secret: process.env.RELAY_TEST_SECRET ?? null, pid: process.pid }))).listen(process.env.PORT, '127.0.0.1')"`;
+/** A process that starts a child of its own which outlives it, in the same process group, and tells its PID. */
+const SPAWNER = `${NODE} "const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); c.unref(); console.log('grandchild ' + c.pid)"`;
+
+const services = (...list: object[]): PreviewConfig => ({ kind: 'web-process', services: list as never });
+const run = (config: PreviewConfig, dir = folder()) => ({ config, folder: dir, target: null });
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const answer = async (url: string | null) => (await fetch(url ?? 'http://unreachable.invalid')).json() as Promise<{ host: string; port: string; secret: string | null; pid: number }>;
+
+test('up to eight services run side by side on their own ports, the entry is shown, and none sees the server\'s RELAY_ settings', async () => {
+  vi.stubEnv('RELAY_TEST_SECRET', 'leaked');
+  const [named = 0] = await freePorts(1, new Set());
+  const status = await adapter.start('p', run(services({ name: 'api', command: ENV_APP }, { name: 'web', command: ENV_APP, entry: true }, { name: 'queue', command: ENV_APP, port: named })));
+
+  expect(status.state).toBe('running');
+  expect(status.services?.map(({ name, state, entry }) => [name, state, entry])).toEqual([['api', 'running', false], ['web', 'running', true], ['queue', 'running', false]]);
+  const ports = status.services?.map((service) => service.port) ?? [];
+  expect(new Set(ports).size).toBe(3);
+  expect(ports[2]).toBe(named);
+  expect(status.steps?.map(({ label, state }) => [label, state])).toEqual([['Worktree ready', 'done'], ['api listening', 'done'], ['web listening', 'done'], ['queue listening', 'done']]);
+
+  // the page is the entry's, which was handed HOST and PORT and not the server's own settings
+  expect(await answer(await adapter.upstream('p'))).toMatchObject({ host: '127.0.0.1', port: String(ports[1]), secret: null });
+
+  // output: each service's own lines, and all of them merged and tagged
+  expect((await adapter.logs('p', { service: 'api' })).lines).toEqual([`up ${ports[0]}`]);
+  expect((await adapter.logs('p', {})).lines).toEqual(expect.arrayContaining([`[api] up ${ports[0]}`, `[web] up ${ports[1]}`, `[queue] up ${named}`]));
+  await expect(adapter.logs('p', { service: 'nope' })).rejects.toMatchObject({ code: 'notFound' });
+  await adapter.clearLogs('p');
+  expect((await adapter.logs('p', {})).lines).toEqual([]);
+  expect((await adapter.logs('p', { service: 'web' })).lines).toEqual([]);
+  expect(await adapter.logs('other', { service: 'web' })).toEqual({ lines: [] });
+});
+
+test('restarting a service replaces only that service, on the same port', async () => {
+  const before = await adapter.start('p', run(services({ name: 'api', command: ENV_APP }, { name: 'web', command: ENV_APP, entry: true })));
+  const [api, web] = before.services ?? [];
+
+  const after = await adapter.restartService('p', 'api');
+  const [apiAfter, webAfter] = after.services ?? [];
+  expect(apiAfter?.pid).not.toBe(api?.pid);
+  expect(apiAfter?.port).toBe(api?.port);
+  expect(webAfter?.pid).toBe(web?.pid);
+  expect(alive(api?.pid ?? 0)).toBe(false);
+  await expect(adapter.restartService('p', 'nope')).rejects.toMatchObject({ code: 'notFound' });
+});
+
+test('each service keeps its last 1,000 lines, and so do all of them merged', async () => {
+  const noisy = `${NODE} "for (let i = 1; i <= 1500; i++) console.log('line ' + i); require('http').createServer((q, s) => s.end('ok')).listen(process.env.PORT, '127.0.0.1')"`;
+  await adapter.start('p', run(services({ name: 'web', command: noisy })));
+  await expect.poll(async () => (await adapter.logs('p', {})).lines.at(-1)).toBe('[web] line 1500');
+  const own = (await adapter.logs('p', { service: 'web' })).lines;
+  expect([own.length, own[0]]).toEqual([1000, 'line 501']);
+  expect((await adapter.logs('p', {})).lines).toHaveLength(1000);
+});
+
+test('a config that cannot run is refused before the running preview is touched', async () => {
+  const dir = folder();
+  mkdirSync(join(dir, 'app'));
+  writeFileSync(join(dir, 'afile'), '');
+  symlinkSync(folder(), join(dir, 'link'));
+  const web = { name: 'web', command: ENV_APP };
+  const live = await adapter.start('p', run(services(web), dir));
+  const pid = live.services?.[0]?.pid;
+
+  const refused: [string, PreviewConfig, string][] = [
+    ['a name with a space', services({ ...web, name: 'my web' }), 'not a service name'],
+    ['two services of one name', services(web, web), 'Two services are named web'],
+    ['a blank command', services({ ...web, command: '  ' }), 'has no command'],
+    ['a port out of range', services({ ...web, port: 70_000 }), 'is not a port'],
+    ['one port twice', services({ ...web, name: 'a', port: 4100 }, { ...web, name: 'b', port: 4100 }), 'Port 4100 is already used by a — use $PORT or another port.'],
+    ['two entries', services({ ...web, name: 'a', entry: true }, { ...web, name: 'b', entry: true }), 'At most one service'],
+    ['no service', services(), '1 to 8 services'],
+    ['nine services', services(...Array.from({ length: 9 }, (_, index) => ({ ...web, name: `s${index}` }))), '1 to 8 services'],
+    ['a folder above the checkout', services({ ...web, cwd: '../elsewhere' }), 'outside the project'],
+    ['a symlink out of the checkout', services({ ...web, cwd: 'link' }), 'outside the project'],
+    ['a file as the folder', services({ ...web, cwd: 'afile' }), 'not a directory'],
+    ['a folder that is not there', services({ ...web, cwd: 'missing' }), 'cannot be used'],
+    ['another kind of config', { kind: 'console', name: 'job', command: 'true' }, 'cannot run a console config'],
+  ];
+  for (const [why, config, message] of refused) {
+    await expect(adapter.start('p', run(config, dir)), why).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining(message) });
+  }
+  const status = await adapter.status('p');
+  expect([status.state, status.services?.[0]?.pid]).toEqual(['running', pid]);
+  // a service in a folder of the checkout runs there
+  expect((await adapter.start('p', run(services({ ...web, cwd: 'app' }), dir))).state).toBe('running');
+});
+
+test('a service that exits ends the start with how and why, the others are ended, and what it printed stays readable', async () => {
+  await expect(adapter.start('p', run(services({ name: 'web', command: 'exit 5' })))).rejects.toMatchObject({ code: 'failed', message: 'The web service exited with 5' });
+
+  const failing = adapter.start('p', run(services({ name: 'web', command: ENV_APP, entry: true }, { name: 'job', command: 'echo boom >&2; exit 2' })));
+  await expect(failing).rejects.toMatchObject({ code: 'failed', message: 'The job service exited with 2: boom' });
+  const status = await adapter.status('p');
+  expect([status.state, status.lastError]).toEqual(['failed', 'The job service exited with 2: boom']);
+  expect(status.services?.map(({ name, state }) => [name, state])).toEqual([['web', 'stopped'], ['job', 'failed']]);
+  expect(alive(status.services?.[0]?.pid ?? 0)).toBe(false);
+  expect((await adapter.logs('p', {})).lines).toContain('[job] boom');
+  // a failed start is acted on only by starting again or stopping
+  await expect(adapter.restartService('p', 'web')).rejects.toMatchObject({ code: 'conflict' });
+  await expect(adapter.refresh('p')).rejects.toMatchObject({ code: 'conflict' });
+  await adapter.stop('p');
+  expect(await adapter.status('p')).toEqual({ state: 'stopped', services: [] });
+});
+
+test('stopping ends what a service started even when the service itself had exited, and leaves no process behind', async () => {
+  await adapter.start('p', run(services({ name: 'web', command: ENV_APP, entry: true }, { name: 'setup', command: SPAWNER })));
+  await expect.poll(async () => (await adapter.logs('p', { service: 'setup' })).lines[0]).toMatch(/^grandchild \d+$/);
+  const grandchild = Number((await adapter.logs('p', { service: 'setup' })).lines[0]?.split(' ')[1]);
+  const web = (await adapter.status('p')).services?.find((service) => service.name === 'web')?.pid ?? 0;
+  // the service itself is done, and what it started is not
+  await expect.poll(async () => (await adapter.status('p')).services?.[1]?.state).toBe('stopped');
+  expect([alive(grandchild), alive(web)]).toEqual([true, true]);
+
+  await adapter.stop('p');
+  expect([alive(grandchild), alive(web)]).toEqual([false, false]);
 });

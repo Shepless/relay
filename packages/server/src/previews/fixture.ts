@@ -1,11 +1,11 @@
 // Test-only: never imported by a program. A mock `relay-updater` sidecar, stand-in preview web apps, and a manager
-// wired to them (and to a real local web-process adapter) over loopback HTTP with a fake clock.
+// wired to them (and to real local web-process and console adapters) over loopback HTTP with a fake clock.
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { controlStore } from '../control/fixture';
 import { json, router } from '../http/router';
-import { legacyRecipeToConfig, type PreviewTarget } from '@relay-v3/contract';
-import { PreviewManager, WebComposeAdapter, WebProcessAdapter } from '../index';
+import { INTEGRATION_CATALOG, legacyRecipeToConfig, type PreviewTarget } from '@relay-v3/contract';
+import { ConsoleAdapter, ExternalAdapter, PreviewManager, WebComposeAdapter, WebProcessAdapter } from '../index';
 
 export const TOKEN = 'updater-secret';
 export const IDLE_MS = 30 * 60_000;
@@ -87,6 +87,18 @@ function webApp(name: string, opened: Server[]): Promise<string> {
   );
 }
 
+/** The built-in catalog has no external preview provider yet: this one gives the Docker integration a preview area. */
+export const CATALOG_WITH_PROVIDER = INTEGRATION_CATALOG.map((integration) =>
+  integration.key === 'docker-registry' ? { ...integration, areas: { ...integration.areas, preview: { label: 'Staging', adapter: 'web-compose' as const } } } : integration,
+);
+
+/** `node -e`: a command that runs the code after it, so a preview test needs no app of its own. */
+export const NODE = `"${process.execPath}" -e`;
+/** A plain web app (no Docker) answering with the folder it runs in and its PID, on the `$PORT` it is given; `/crash` ends it. */
+export const APP = `${NODE} "console.log('listening on ' + process.env.PORT); require('http').createServer((q, s) => q.url === '/crash' ? s.end('bye', () => process.exit(3)) : s.end('cwd ' + process.cwd() + ' pid ' + process.pid)).listen(process.env.PORT, '127.0.0.1')"`;
+/** A process that never answers on its port. */
+export const SILENT = `${NODE} "setInterval(() => {}, 1000)"`;
+
 /** Saves the config a run `recipe` means as the project's preview config. */
 export const saveRecipe = (manager: PreviewManager, projectId: string, recipe: string): void => manager.configure(projectId, legacyRecipeToConfig(recipe));
 
@@ -102,10 +114,11 @@ export async function previewHost(onUnhealthy?: (projectId: string, detail: stri
   sidecar.upstreams.set('p-a', await webApp('A', opened));
   sidecar.upstreams.set('p-b', await webApp('B', opened));
   const webProcess = new WebProcessAdapter();
+  const consoles = new ConsoleAdapter();
   const worktrees = new Map<string, PreviewTarget[]>();
   const manager = new PreviewManager({
     store,
-    adapters: [new WebComposeAdapter({ baseUrl: sidecar.url, token: TOKEN }), webProcess],
+    adapters: [new WebComposeAdapter({ baseUrl: sidecar.url, token: TOKEN }), webProcess, consoles, new ExternalAdapter(store)],
     targets: async (folder) => worktrees.get(folder) ?? [],
     domain: 'example.test',
     idleMs: IDLE_MS,
@@ -117,7 +130,7 @@ export async function previewHost(onUnhealthy?: (projectId: string, detail: stri
   const routes = router({ '/preview/:id/*': manager.pathRoute }, (_req, res) => json(res, 404, { error: 'Not found' }));
   const url = await listen(createServer(manager.serve(routes)), opened);
   const close = async () => {
-    await webProcess.stopAll();
+    await Promise.all([webProcess.stopAll(), consoles.stopAll()]);
     await Promise.all(opened.map((server) => new Promise((resolve) => server.close(resolve))));
   };
   return { clock, store, sidecar, worktrees, manager, url, close };

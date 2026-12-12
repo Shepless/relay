@@ -1,45 +1,67 @@
-// The local web-process preview adapter: a plain, non-Docker web app run straight from the project's folder (or a
-// branch's worktree). Its config's entry service is the shell command that serves it on `$PORT`. It is tracked strictly by the
-// direct child process the server spawned and an HTTP health probe of the port it was given: no `lsof`, no port scan.
+// The local web-process preview adapter: plain, non-Docker services (1 to 8) run straight from the project's folder (or a
+// branch's worktree), each as its own process group. The entry service is shown; each is given `$PORT`. Every service is
+// tracked strictly by the direct child the server spawned and an HTTP or TCP probe of its port: no `lsof`, no port scan.
 import { ADAPTER_CAPABILITIES, type PreviewAdapter, type PreviewConfig, type PreviewStart } from '@relay-v3/contract';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createServer } from 'node:net';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { connect } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { PreviewError } from './errors';
+import { collectLines, drainStdio, endGroup, exitOf, failureText, freePorts, Lanes, productEnv, Ring, stopEach, vettedFolder, type Exit } from './local-process';
 import { snapshotPage } from './snapshot';
 
 type Adapter = PreviewAdapter;
 type Status = Awaited<ReturnType<Adapter['status']>>;
+type RunState = Status['state'];
 type LogsQuery = Parameters<Adapter['logs']>[1];
+type WebProcessConfig = Extract<PreviewConfig, { kind: 'web-process' }>;
+type ServiceConfig = WebProcessConfig['services'][number];
 
-/** The one service a web process has. */
-const SERVICE = 'web';
-/** The most log lines kept per preview: older ones are dropped as new ones come. */
+/** The most log lines kept per service, and for all of them merged: older ones are dropped as new ones come. */
 const LOG_LINES = 1_000;
-/** How long a started process has to answer on its port before it is reported still starting. */
+const SERVICES_MAX = 8;
+const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+/** How long started services have to answer on their ports before they are reported still starting. */
 const START_MS = 60_000;
 const PROBE_MS = 100;
-/** How long a stopped process has to exit before it is killed. */
-const STOP_MS = 5_000;
 
-/** How a child ended: its exit code (null when killed by a signal or never spawned) and why, in words. */
-interface Exit {
-  readonly code: number | null;
-  readonly reason: string;
+/** What is known of a service before it runs: its config and the real folder it runs in. */
+interface Spec {
+  readonly config: ServiceConfig;
+  readonly cwd: string;
 }
 
-/** One project's process: the direct child, what it was started with, its port's address and its recent output. */
-interface Run {
+/** A service as vetted for a start: the port it names, or null when the host picks one. */
+interface Planned extends Spec {
+  readonly port: number | null;
+}
+
+/** One running service: the direct child, its port and its own recent output. */
+interface Service extends Spec {
+  readonly name: string;
+  readonly port: number;
   readonly child: ChildProcess;
-  readonly request: PreviewStart;
-  readonly upstream: string;
-  readonly logs: string[];
+  readonly startedAt: number;
+  readonly logs: Ring;
   /** Resolves once the child has exited (or failed to spawn). */
   readonly exited: Promise<Exit>;
   /** How it ended; undefined while it runs. */
   exit: Exit | undefined;
-  /** Set once it is stopped on purpose (asked to, or replaced by a newer start): its exit is then no failure. */
+  /** Set once it is ended on purpose (asked to, or replaced): its exit is then no failure. */
   stopping: boolean;
+  /** How long after it started it was first ready, undefined until then. */
+  readyMs: number | undefined;
+}
+
+/** One project's preview: its services, what it was started with and the output of all of them. */
+interface Run {
+  readonly request: PreviewStart;
+  /** The name of the service the page is shown from. */
+  readonly entry: string;
+  readonly services: Service[];
+  readonly merged: Ring;
+  readonly startedAt: number;
+  /** Set once a service failed to start and the others were ended; it stays readable until it is stopped or started again. */
+  halted: boolean;
 }
 
 export class WebProcessAdapter implements PreviewAdapter {
@@ -47,62 +69,101 @@ export class WebProcessAdapter implements PreviewAdapter {
   readonly surface = ADAPTER_CAPABILITIES['web-process'].surface;
   readonly capabilities: PreviewAdapter['capabilities'] = ADAPTER_CAPABILITIES['web-process'].capabilities;
   private readonly processes = new Map<string, Run>();
-  /** Each project's last queued launch or stop: they run one at a time per project, never overlapping. */
-  private readonly lanes = new Map<string, Promise<void>>();
+  private readonly lanes = new Lanes();
 
-  /** Where the project's running process answers, or null when it is not running. */
+  /** Where the project's entry service answers, or null when it is not running. */
   async upstream(projectId: string): Promise<string | null> {
     const run = this.processes.get(projectId);
-    return run && run.exit === undefined ? run.upstream : null;
+    const entry = run?.services.find((service) => service.name === run.entry);
+    return run && !run.halted && entry && entry.exit === undefined ? upstreamOf(entry) : null;
   }
 
   /**
-   * Runs the config's entry service in `folder` on a free loopback port, replacing any process the project had, and resolves once the
-   * port answers, the process exits, or `START_MS` passes. A process stopped or replaced while it starts is no failure.
+   * Runs the config's services in `folder`, replacing any the project had, and resolves once they are ready, one has
+   * exited, or `START_MS` passes. A config that cannot run is refused before the running preview is touched; services
+   * stopped or replaced while they start are no failure.
    */
   async start(projectId: string, request: PreviewStart): Promise<Status> {
-    // refused before the running preview is halted, so a bad config never takes down a live one
-    const service = entryOf(request.config);
-    const cwd = folderOf(request.folder, service.cwd);
-    const run = await this.serial(projectId, async () => {
+    const planned = plan(request);
+    const run = await this.lanes.run(projectId, async () => {
       await this.halt(projectId);
-      const launched = await launch(request, service, cwd);
+      const launched = await launch(planned, request);
       this.processes.set(projectId, launched);
       return launched;
     });
-    await waitHealthy(run);
-    if (run.exit !== undefined && !run.stopping) {
-      throw new PreviewError('failed', `The preview ${run.exit.reason}: ${run.logs.slice(-5).join(' / ')}`);
-    }
+    await waitReady(run, run.services);
+    const crashed = run.services.find((service) => crashedIn(run, service));
+    if (crashed) throw await abandon(run, crashed);
     return this.status(projectId);
   }
 
   async stop(projectId: string): Promise<Status> {
-    await this.serial(projectId, () => this.halt(projectId));
+    await this.lanes.run(projectId, () => this.halt(projectId));
     return { state: 'stopped', services: [] };
   }
 
-  /** Running and answering on its port, starting while it does not yet, failed once it exited of itself. */
+  /** Each service's state, and the preview's: failed when one failed, starting while one does, running once all do. */
   async status(projectId: string): Promise<Status> {
     const run = this.processes.get(projectId);
     if (!run) return { state: 'stopped', services: [] };
-    let state: Status['state'];
-    if (run.exit !== undefined) state = run.stopping || run.exit.code === 0 ? 'stopped' : 'failed';
-    else state = (await answers(run.upstream)) ? 'running' : 'starting';
-    return { state, services: [{ name: SERVICE, state }] };
+    const rows = await Promise.all(run.services.map(async (service) => ({ service, state: await stateOf(run, service) })));
+    const failed = rows.find((row) => row.state === 'failed');
+    return {
+      state: run.halted || failed ? 'failed' : overall(rows.map((row) => row.state)),
+      services: rows.map(({ service, state }) => ({
+        name: service.name,
+        state,
+        port: service.port,
+        pid: service.child.pid ?? null,
+        exitCode: service.exit?.code ?? null,
+        entry: service.name === run.entry,
+        detail: state === 'failed' ? describeFailure(service) : null,
+      })),
+      startedAt: run.startedAt,
+      steps: stepsOf(run),
+      ...(failed ? { lastError: describeFailure(failed.service) } : {}),
+    };
   }
 
-  /** A plain process cannot reload in place: it is restarted with what it was started with. */
+  /** A plain process cannot reload in place: the services are restarted with what they were started with. */
   async refresh(projectId: string): Promise<Status> {
-    const run = this.processes.get(projectId);
-    if (!run) throw new PreviewError('conflict', 'The preview is not running');
-    return this.start(projectId, run.request);
+    return this.start(projectId, this.live(projectId).request);
   }
 
+  /** Restarts one service in place, on its own port, and leaves the others as they are. */
+  async restartService(projectId: string, name: string): Promise<Status> {
+    const run = this.live(projectId);
+    const spawned = await this.lanes.run(projectId, async () => {
+      const index = run.services.findIndex((service) => service.name === name);
+      const previous = run.services[index];
+      if (previous === undefined) throw new PreviewError('notFound', `The preview has no service ${name}`);
+      if (this.processes.get(projectId) !== run || run.halted) throw new PreviewError('conflict', 'The preview changed while the service was restarting');
+      await endService(previous);
+      const next = spawnService(run, previous, previous.port, previous.logs);
+      run.services[index] = next;
+      return next;
+    });
+    await waitReady(run, [spawned]);
+    if (crashedIn(run, spawned)) {
+      await drainStdio(spawned.child);
+      throw new PreviewError('failed', describeFailure(spawned));
+    }
+    return this.status(projectId);
+  }
+
+  /** The service's lines, or the merged lines of all of them (each tagged with its service) when none is named. */
   async logs(projectId: string, query: LogsQuery): Promise<{ lines: string[] }> {
-    if (query.service !== undefined && query.service !== SERVICE) throw new PreviewError('notFound', `The preview has no service ${query.service}`);
-    const logs = this.processes.get(projectId)?.logs ?? [];
-    return { lines: logs.slice(-(query.lines ?? LOG_LINES)) };
+    const run = this.processes.get(projectId);
+    if (!run) return { lines: [] };
+    const ring = query.service === undefined ? run.merged : run.services.find((service) => service.name === query.service)?.logs;
+    if (!ring) throw new PreviewError('notFound', `The preview has no service ${query.service}`);
+    return { lines: ring.tail(query.lines ?? LOG_LINES) };
+  }
+
+  async clearLogs(projectId: string): Promise<void> {
+    const run = this.processes.get(projectId);
+    run?.merged.clear();
+    for (const service of run?.services ?? []) service.logs.clear();
   }
 
   async snapshot(projectId: string, request: { path?: string }): Promise<{ url: string; snapshot: string }> {
@@ -116,122 +177,152 @@ export class WebProcessAdapter implements PreviewAdapter {
 
   /** Stops every process this adapter started or is starting, as the server shuts down, so none outlives it. */
   async stopAll(): Promise<void> {
-    const projects = new Set([...this.processes.keys(), ...this.lanes.keys()]);
-    await Promise.all([...projects].map((projectId) => this.stop(projectId)));
+    await stopEach([...this.processes.keys(), ...this.lanes.busy()], (projectId) => this.stop(projectId));
   }
 
-  /** Ends the project's process, if any; only that same run is forgotten. Called only inside the project's lane. */
+  /** The project's preview that can still be acted on: one that is not running, or was abandoned after a failed start, cannot. */
+  private live(projectId: string): Run {
+    const run = this.processes.get(projectId);
+    if (!run) throw new PreviewError('conflict', 'The preview is not running');
+    if (run.halted) throw new PreviewError('conflict', 'The preview failed to start; start it again');
+    return run;
+  }
+
+  /** Ends the project's services, if any; only that same run is forgotten. Called only inside the project's lane. */
   private async halt(projectId: string): Promise<void> {
     const run = this.processes.get(projectId);
     if (!run) return;
-    run.stopping = true;
-    await end(run);
+    await endAll(run);
     if (this.processes.get(projectId) === run) this.processes.delete(projectId);
   }
-
-  /** Runs `work` after every launch or stop queued before it for the same project. */
-  private serial<T>(projectId: string, work: () => Promise<T>): Promise<T> {
-    const turn = (this.lanes.get(projectId) ?? Promise.resolve()).then(work);
-    const settled = turn.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.lanes.set(projectId, settled);
-    void settled.then(() => {
-      if (this.lanes.get(projectId) === settled) this.lanes.delete(projectId);
-    });
-    return turn;
-  }
 }
 
-type WebProcessConfig = Extract<PreviewConfig, { kind: 'web-process' }>;
-type Service = WebProcessConfig['services'][number];
-
-/** The service the page is shown from: the one marked entry, else the first. */
-function entryOf(config: PreviewConfig): Service {
+/** The vetted services of a start, refused when they cannot run together. Nothing is started or stopped here. */
+function plan(request: PreviewStart): { services: Planned[]; entry: string } {
+  const { config, folder } = request;
   if (config.kind !== 'web-process') throw new PreviewError('invalid', `A web-process preview cannot run a ${config.kind} config`);
-  const entry = config.services.find((service) => service.entry === true) ?? config.services[0];
-  if (entry === undefined) throw new PreviewError('invalid', 'The preview has no service to run');
-  return entry;
+  const { services } = config;
+  if (services.length < 1 || services.length > SERVICES_MAX) throw new PreviewError('invalid', `A preview runs 1 to ${SERVICES_MAX} services, not ${services.length}`);
+  const names = new Set<string>();
+  const ports = new Map<number, string>();
+  const planned = services.map((service) => {
+    if (!SERVICE_NAME.test(service.name)) throw new PreviewError('invalid', `${service.name} is not a service name (letters, digits, "_", "." or "-", at most 64 characters)`);
+    if (names.has(service.name)) throw new PreviewError('invalid', `Two services are named ${service.name}`);
+    names.add(service.name);
+    if (service.command.trim() === '') throw new PreviewError('invalid', `The ${service.name} service has no command`);
+    return { config: service, cwd: vettedFolder(folder, service.cwd), port: portOf(service, ports) };
+  });
+  const entries = services.filter((service) => service.entry === true);
+  if (entries.length > 1) throw new PreviewError('invalid', 'At most one service may be the entry');
+  return { services: planned, entry: (entries[0] ?? services[0])?.name ?? '' };
 }
 
-/** `cwd` (relative to `folder`, default its root) as an absolute folder, refused when it leaves `folder`. */
-function folderOf(folder: string, cwd: string | undefined): string {
-  const inside = resolve(folder, cwd ?? '.');
-  const way = relative(folder, inside);
-  if (way === '..' || way.startsWith(`..${sep}`) || isAbsolute(way)) throw new PreviewError('invalid', `The service's folder ${cwd ?? ''} is outside the project`);
-  return inside;
+/** The port `service` names (null: the host picks one), recorded in `taken` and refused when another service has it. */
+function portOf(service: ServiceConfig, taken: Map<number, string>): number | null {
+  const { port } = service;
+  if (typeof port !== 'number') return null;
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new PreviewError('invalid', `${port} is not a port (1 to 65535)`);
+  const other = taken.get(port);
+  if (other !== undefined) throw new PreviewError('invalid', `Port ${port} is already used by ${other} — use $PORT or another port.`);
+  taken.set(port, service.name);
+  return port;
 }
 
-/** Spawns `service` (the request's entry) in `cwd` as its own process group, on a loopback port given as `$PORT`: a free one unless it names one. */
-async function launch(request: PreviewStart, service: Service, cwd: string): Promise<Run> {
-  const port = typeof service.port === 'number' ? service.port : await freePort();
-  const child = spawn(service.command, {
+/** Spawns every planned service on its port, a free one unless it names one; any failure ends those already spawned. */
+async function launch(planned: { services: Planned[]; entry: string }, request: PreviewStart): Promise<Run> {
+  const named = new Set(planned.services.flatMap((service) => (service.port === null ? [] : [service.port])));
+  const free = await freePorts(planned.services.length - named.size, named);
+  const run: Run = { request, entry: planned.entry, services: [], merged: new Ring(LOG_LINES), startedAt: Date.now(), halted: false };
+  try {
+    for (const service of planned.services) {
+      const port = service.port ?? free.shift();
+      if (port === undefined) throw new PreviewError('failed', 'No free port was found for the preview');
+      run.services.push(spawnService(run, service, port, new Ring(LOG_LINES)));
+    }
+  } catch (error) {
+    await endAll(run);
+    throw error;
+  }
+  return run;
+}
+
+/** Spawns one service as its own process group, on loopback port `port` given as `$PORT`. */
+function spawnService(run: Run, { config, cwd }: Spec, port: number, logs: Ring): Service {
+  const child = spawn(config.command, {
     cwd,
     shell: true,
     // its own process group, so stopping it stops what the shell started too
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...productEnv(), ...service.env, PORT: String(port), HOST: '127.0.0.1' },
+    env: { ...productEnv(), ...config.env, PORT: String(port), HOST: '127.0.0.1' },
   });
-  const run: Run = { child, request, upstream: `http://127.0.0.1:${port}`, logs: [], exited: exitOf(child), exit: undefined, stopping: false };
-  void run.exited.then((exit) => (run.exit = exit));
-  collect(child, run.logs);
-  return run;
-}
-
-/** The server's environment without its own `RELAY_*` settings (tokens among them): the product never sees those. */
-function productEnv(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('RELAY_')));
-}
-
-/** A loopback port nothing listens on, as the operating system hands one out. */
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      const port = typeof address === 'object' && address !== null ? address.port : 0;
-      server.close(() => resolve(port));
-    });
+  const service: Service = { name: config.name, config, cwd, port, child, startedAt: Date.now(), logs, exited: exitOf(child), exit: undefined, stopping: false, readyMs: undefined };
+  void service.exited.then((exit) => (service.exit = exit));
+  collectLines(child, (line) => {
+    logs.push(line);
+    run.merged.push(`[${service.name}] ${line}`);
   });
+  return service;
 }
 
-function exitOf(child: ChildProcess): Promise<Exit> {
-  return new Promise((resolve) => {
-    child.once('exit', (code, signal) => resolve({ code, reason: code === null ? `was ended by ${signal ?? 'a signal'}` : `exited with ${code}` }));
-    // a service whose folder is missing never spawns: it is reported as exited, with why
-    child.on('error', (error) => resolve({ code: null, reason: `could not be started (${error.message})` }));
+const upstreamOf = (service: Service): string => `http://127.0.0.1:${service.port}`;
+
+/** Whether the service has exited of itself and that is a failure: its entry exiting at all, any other exiting non-zero. */
+const crashedIn = (run: Run, service: Service): boolean =>
+  service.exit !== undefined && !service.stopping && (service.name === run.entry || service.exit.code !== 0);
+
+/** Whether the service is up: the entry answers HTTP, one with a named port accepts connections, any other is up while it runs. */
+async function isReady(run: Run, service: Service): Promise<boolean> {
+  if (service.name === run.entry) return answers(upstreamOf(service));
+  return typeof service.config.port === 'number' ? listening(service.port) : true;
+}
+
+async function stateOf(run: Run, service: Service): Promise<RunState> {
+  if (service.exit !== undefined) return crashedIn(run, service) ? 'failed' : 'stopped';
+  if (!(await isReady(run, service))) return 'starting';
+  service.readyMs ??= Date.now() - service.startedAt;
+  return 'running';
+}
+
+const overall = (states: readonly RunState[]): RunState => {
+  if (states.every((state) => state === 'stopped')) return 'stopped';
+  return states.includes('starting') ? 'starting' : 'running';
+};
+
+/** The startup steps: the folder, then each service until it is ready. */
+function stepsOf(run: Run): NonNullable<Status['steps']> {
+  const services = run.services.map((service) => {
+    const state = service.readyMs !== undefined ? ('done' as const) : service.exit !== undefined && !service.stopping ? ('failed' as const) : ('running' as const);
+    return { label: `${service.name} ${service.readyMs === undefined ? 'starting' : 'listening'}`, state, durationMs: service.readyMs ?? null };
   });
+  return [{ label: 'Worktree ready', state: 'done' }, ...services];
 }
 
-/** Keeps the child's output lines in `logs`, at most `LOG_LINES` of them. */
-function collect(child: ChildProcess, logs: string[]): void {
-  const keep = (lines: string[]): void => {
-    logs.push(...lines);
-    if (logs.length > LOG_LINES) logs.splice(0, logs.length - LOG_LINES);
-  };
-  for (const stream of [child.stdout, child.stderr]) {
-    let partial = '';
-    stream?.setEncoding('utf8');
-    stream?.on('data', (chunk: string) => {
-      const lines = (partial + chunk).split('\n');
-      partial = lines.pop() ?? '';
-      keep(lines);
-    });
-    // a last line with no newline after it is kept too
-    stream?.on('end', () => {
-      if (partial !== '') keep([partial]);
-    });
-  }
+/** Why a service failed, in words, with its last output. */
+const describeFailure = (service: Service): string => `The ${service.name} service ${failureText(service.exit?.reason ?? 'failed', service.logs.tail())}`;
+
+/** Ends what a failed start left running, keeps the run to read, and returns the failure to report. */
+async function abandon(run: Run, crashed: Service): Promise<PreviewError> {
+  run.halted = true;
+  // its last lines are still in its pipes when it is seen to exit
+  await drainStdio(crashed.child);
+  const failure = new PreviewError('failed', describeFailure(crashed));
+  await endAll(run);
+  return failure;
 }
 
-async function waitHealthy(run: Run): Promise<void> {
+/** Resolves once every target is ready or has exited, as soon as one has crashed, or after `START_MS`. */
+async function waitReady(run: Run, targets: readonly Service[]): Promise<void> {
   const deadline = Date.now() + START_MS;
-  while (run.exit === undefined && Date.now() < deadline) {
-    if (await answers(run.upstream)) return;
-    await Promise.race([run.exited, new Promise((resolve) => setTimeout(resolve, PROBE_MS))]);
+  for (;;) {
+    await Promise.all(
+      targets.map(async (service) => {
+        if (service.exit === undefined && service.readyMs === undefined && (await isReady(run, service))) service.readyMs = Date.now() - service.startedAt;
+      }),
+    );
+    const settled = targets.every((service) => service.exit !== undefined || service.readyMs !== undefined);
+    if (settled || targets.some((service) => crashedIn(run, service)) || Date.now() >= deadline) return;
+    await Promise.race([...targets.map((service) => service.exited), sleep(PROBE_MS)]);
   }
 }
 
@@ -246,26 +337,26 @@ async function answers(upstream: string): Promise<boolean> {
   }
 }
 
-/** Ends the child's process group: asked to stop, then killed if it has not exited within `STOP_MS`. */
-async function end(run: Run): Promise<void> {
-  if (run.exit !== undefined) return;
-  signal(run.child, 'SIGTERM');
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<'late'>((resolve) => (timer = setTimeout(() => resolve('late'), STOP_MS)));
-  const outcome = await Promise.race([run.exited, late]);
-  clearTimeout(timer);
-  if (outcome === 'late') {
-    signal(run.child, 'SIGKILL');
-    await run.exited;
-  }
+/** Whether something accepts connections on loopback `port`. */
+function listening(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const socket = connect({ port, host: '127.0.0.1' });
+    const finish = (up: boolean): void => {
+      socket.destroy();
+      done(up);
+    };
+    socket.setTimeout(500, () => finish(false));
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
 }
 
-/** Signals the child's whole process group, by the direct child's PID; one already gone is left alone. */
-function signal(child: ChildProcess, name: NodeJS.Signals): void {
-  if (child.pid === undefined) return;
-  try {
-    globalThis.process.kill(-child.pid, name);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-  }
+/** Ends one service's whole process group, also when its shell has exited and left what it started running. */
+async function endService(service: Service): Promise<void> {
+  if (service.exit === undefined) service.stopping = true;
+  await endGroup(service.child, service.exited);
 }
+
+const endAll = async (run: Run): Promise<void> => {
+  await Promise.all(run.services.map(endService));
+};

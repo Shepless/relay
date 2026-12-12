@@ -11,8 +11,11 @@ type PreviewOutput<T extends string> = ToolAnswer<T>['output'];
 type PreviewStatus = RpcOutput<'preview.status'>;
 /** A branch checked out in one of the project's worktree folders. */
 export type PreviewTarget = PreviewStatus['targets'][number];
-/** What an adapter knows of its preview: its state and services. The manager adds the URL, pin, adapter and target. */
-type AdapterStatus = Pick<PreviewStatus, 'state' | 'services'>;
+/**
+ * What an adapter knows of its preview: its state, services and how it ran. The manager adds the pin, adapter and target,
+ * and the URL of a page it proxies (an adapter with no proxy reports the address it shows, if any).
+ */
+type AdapterStatus = Pick<PreviewStatus, 'state' | 'services'> & Partial<Pick<PreviewStatus, 'url' | 'startedAt' | 'lastExitCode' | 'lastError' | 'steps'>>;
 
 /** What a preview starts: the saved `config`, in `folder`, the checkout of `target` (null: the project's own checkout). */
 export interface PreviewStart {

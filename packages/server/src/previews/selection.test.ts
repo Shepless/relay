@@ -1,8 +1,24 @@
-import { afterEach, expect, test } from 'vitest';
-import { previewHost, saveRecipe } from './fixture';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test, vi } from 'vitest';
+import { controlStore } from '../control/fixture';
+import { ExternalAdapter, PreviewManager } from '../index';
+import { APP, CATALOG_WITH_PROVIDER, NODE, previewHost, saveRecipe, SILENT, visit } from './fixture';
 
 let host: Awaited<ReturnType<typeof previewHost>>;
-afterEach(() => host.close());
+let folders: string[] = [];
+afterEach(async () => {
+  await host.close();
+  for (const folder of folders) rmSync(folder, { recursive: true, force: true });
+  folders = [];
+});
+
+const folder = (): string => {
+  const made = realpathSync(mkdtempSync(join(tmpdir(), 'relay-selection-')));
+  folders.push(made);
+  return made;
+};
 
 test('a preview runs on the adapter its recipe needs, and one with no Compose preview is stopped without a sidecar 404', async () => {
   host = await previewHost();
@@ -33,8 +49,8 @@ test('a recipe saved after a run picks its adapter afresh: Compose to a local co
   // a running preview stays on its adapter until it is started again, which stops it there and moves it
   saveRecipe(manager, 'p-a', 'npm run dev');
   expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-compose' });
-  // (the fixture's folder does not exist, so the local process fails to spawn: it was asked, not the sidecar)
-  await expect(manager.control('p-a', { action: 'start' })).rejects.toThrow('spawn');
+  // (the fixture's folder does not exist, so the local adapter refuses it: it was asked, not the sidecar)
+  await expect(manager.control('p-a', { action: 'start' })).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('cannot be used') });
   expect(sidecarCalls('stop')).toBe(1);
   expect((await manager.status('p-a')).adapter).toBe('web-process');
 
@@ -54,8 +70,10 @@ test('a config needs an adapter registered for its kind, a start needs a config,
   const invalid = { code: 'invalid' };
 
   await expect(manager.control('p-c', { action: 'start' })).rejects.toMatchObject({ ...invalid, message: expect.stringContaining('Nothing is configured') });
-  expect(() => manager.configure('p-c', { kind: 'console', name: 'job', command: 'node' })).toThrow('No console preview adapter is registered');
-  expect(store.previews.get('p-c')?.config ?? null).toBeNull();
+  const bare = controlStore({ now: 1 });
+  const web = new PreviewManager({ store: bare, adapters: [], targets: async () => [], domain: null, idleMs: 1, now: () => 1 });
+  expect(() => web.configure('p-a', { kind: 'console', name: 'job', command: 'node' })).toThrow('No console preview adapter is registered');
+  expect(bare.previews.get('p-a')?.config ?? null).toBeNull();
 
   // the Compose and process adapters take no input; arguments are a console's
   await expect(manager.control('p-a', { action: 'stdin', data: 'y\n' })).rejects.toMatchObject(invalid);
@@ -67,8 +85,132 @@ test('a config needs an adapter registered for its kind, a start needs a config,
   await manager.control('p-a', { action: 'rebuild' });
   const calls = (action: string) => sidecar.calls.filter((call) => call.path === `/previews/p-a/${action}`).length;
   expect([calls('stop'), calls('start')]).toEqual([1, 2]);
+  // only the rebuild asks the sidecar to build afresh
+  expect(sidecar.calls.filter((call) => call.path === '/previews/p-a/start').map((call) => call.body['rebuild'])).toEqual([false, true]);
 
   // a Compose preview restarts one service at a time, through the sidecar
   await manager.control('p-a', { action: 'restartService', service: 'web' });
   expect(calls('restart-service')).toBe(1);
+});
+
+test('a console preview runs on its own adapter: arguments, input and cleared logs reach the program, and it is shown without a page', async () => {
+  host = await previewHost();
+  const { manager, worktrees, store } = host;
+  const feat = { branch: 'feat', path: folder() };
+  worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
+  const echo = `${NODE} "console.log('args ' + process.argv.slice(1).join('|')); process.stdin.on('data', (data) => process.stdout.write('got ' + data))"`;
+  manager.configure('p-a', { kind: 'console', name: 'job', command: echo, args: ['one'] });
+  const lines = async () => (await manager.logs('p-a', {})).lines;
+
+  await manager.control('p-a', { action: 'start', target: feat });
+  expect(await manager.status('p-a')).toMatchObject({
+    state: 'running', adapter: 'console', surface: 'console', url: null, target: feat, services: [{ name: 'job', state: 'running', pid: expect.any(Number) }],
+  });
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'running', url: null });
+  await expect.poll(lines).toEqual(['args one']);
+
+  await manager.control('p-a', { action: 'stdin', data: 'hi' });
+  await expect.poll(lines).toEqual(['args one', 'got hi']);
+  await manager.control('p-a', { action: 'clearLogs' });
+  expect(await lines()).toEqual([]);
+
+  // a restart runs it with the arguments given, on the worktree it was last on
+  await manager.control('p-a', { action: 'restart', args: ['two', 'three'] });
+  await expect.poll(lines).toEqual(['args two|three']);
+  expect(await manager.status('p-a')).toMatchObject({ target: feat });
+  await expect(manager.control('p-a', { action: 'restartService', service: 'job' })).rejects.toMatchObject({ code: 'invalid' });
+
+  // a stopped console takes no input; the console preview is no page, so nothing is proxied
+  await manager.control('p-a', { action: 'stop' });
+  await expect(manager.control('p-a', { action: 'stdin', data: 'late' })).rejects.toMatchObject({ code: 'conflict' });
+});
+
+test('an external preview is shown at its own address and is no page of the server', async () => {
+  host = await previewHost();
+  const { store } = host;
+  const external = new PreviewManager({
+    store, adapters: [new ExternalAdapter(store, CATALOG_WITH_PROVIDER)], targets: async () => [], domain: 'example.test', idleMs: 1_000, now: () => 1,
+  });
+  external.configure('p-a', { kind: 'external', integrationKey: 'docker-registry', url: 'https://staging.example.com/' });
+
+  await external.control('p-a', { action: 'start' });
+  expect(await external.status('p-a')).toMatchObject({
+    state: 'running', adapter: 'external', surface: 'embed', url: 'https://staging.example.com/', target: null, externalAvailable: false,
+  });
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'running', url: 'https://staging.example.com/' });
+  await external.control('p-a', { action: 'stop' });
+  expect(await external.status('p-a')).toMatchObject({ state: 'stopped', url: null });
+});
+
+test('a start the adapter refuses leaves the running preview, its row and its health report as they were', async () => {
+  const onUnhealthy = vi.fn();
+  host = await previewHost(onUnhealthy);
+  const { manager, store, worktrees } = host;
+  const feat = { branch: 'feat', path: folder() };
+  worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
+  saveRecipe(manager, 'p-a', APP);
+  await manager.control('p-a', { action: 'start', target: feat });
+  const row = store.previews.get('p-a');
+
+  manager.configure('p-a', { kind: 'web-process', services: [{ name: 'web', command: APP, cwd: '../elsewhere' }] });
+  await expect(manager.control('p-a', { action: 'start' })).rejects.toMatchObject({ code: 'invalid' });
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'running', url: row?.url });
+  expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-process', target: feat });
+  expect(onUnhealthy).not.toHaveBeenCalled();
+
+  // one that ran and failed is recorded failed, and reported
+  saveRecipe(manager, 'p-a', 'exit 4');
+  await expect(manager.control('p-a', { action: 'start' })).rejects.toMatchObject({ code: 'failed' });
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'failed' });
+  expect(onUnhealthy).toHaveBeenCalledTimes(1);
+});
+
+test('a start overtaken by a stop or a newer start never writes over what overtook it', async () => {
+  host = await previewHost();
+  const { manager, store, worktrees } = host;
+  const feat = { branch: 'feat', path: folder() };
+  worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
+  saveRecipe(manager, 'p-a', SILENT);
+  const first = manager.control('p-a', { action: 'start', target: feat });
+  await expect.poll(() => store.previews.get('p-a')?.state).toBe('starting');
+
+  // stopped while starting: it stays stopped, however a status read lands while the start winds down
+  await manager.control('p-a', { action: 'stop' });
+  await first;
+  expect(await manager.status('p-a')).toMatchObject({ state: 'stopped' });
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'stopped' });
+
+  // a newer start replaces an older one that is still starting
+  const older = manager.control('p-a', { action: 'start', target: feat });
+  await expect.poll(() => store.previews.get('p-a')?.state).toBe('starting');
+  saveRecipe(manager, 'p-a', APP);
+  await manager.control('p-a', { action: 'restart' });
+  await older;
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'running' });
+  expect(await manager.status('p-a')).toMatchObject({ state: 'running', target: feat });
+});
+
+test('a target belongs to the adapter that ran it, and a failed preview with services still running is stopped by the adapter that runs them', async () => {
+  host = await previewHost();
+  const { manager, store, worktrees, url } = host;
+  const feat = { branch: 'feat', path: folder() };
+  worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
+  manager.configure('p-a', { kind: 'web-process', services: [{ name: 'web', command: APP, entry: true }, { name: 'worker', command: SILENT }] });
+  await manager.control('p-a', { action: 'start', target: feat });
+  await manager.control('p-a', { action: 'stop' });
+  saveRecipe(manager, 'p-a', 'docker-compose.yml');
+  expect(await manager.status('p-a')).toMatchObject({ adapter: 'web-compose', target: null });
+
+  // the entry crashes while its worker runs on; a Compose config saved meanwhile does not hide the processes
+  manager.configure('p-a', { kind: 'web-process', services: [{ name: 'web', command: APP, entry: true }, { name: 'worker', command: SILENT }] });
+  await manager.control('p-a', { action: 'start', target: feat });
+  const worker = (await manager.status('p-a')).services.find((service) => service.name === 'worker')?.pid ?? 0;
+  await visit(url, '/crash', 'p-a.preview.example.test');
+  await expect.poll(async () => (await manager.status('p-a')).state).toBe('failed');
+  saveRecipe(manager, 'p-a', 'docker-compose.yml');
+  expect(await manager.status('p-a')).toMatchObject({ state: 'failed', adapter: 'web-process' });
+
+  await manager.control('p-a', { action: 'stop' });
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'stopped' });
+  expect(() => process.kill(worker, 0)).toThrow();
 });
