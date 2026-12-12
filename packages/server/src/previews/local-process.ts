@@ -150,19 +150,11 @@ export function failureText(reason: string, lines: readonly string[]): string {
   return last.length === 0 ? reason : `${reason}: ${last.join(' / ')}`;
 }
 
-/** Resolves once the child exited, or failed to spawn (a folder that vanished): never rejects. */
-export function exitOf(child: ChildProcess): Promise<Exit> {
-  return new Promise((done) => {
-    child.once('exit', (code, signal) => done({ code, reason: code === null ? `was ended by ${signal ?? 'a signal'}` : `exited with ${code}` }));
-    child.once('error', (error) => done({ code: null, reason: `could not be started (${error.message})` }));
-  });
-}
-
 /**
  * Resolves once the child's output pipes have closed, so its last lines are in the log; at most `DRAIN_MS` after the call,
  * because 'exit' comes before them and a grandchild may hold the pipes open for good.
  */
-export function drainStdio(child: ChildProcess, timeoutMs = DRAIN_MS): Promise<void> {
+function drainStdio(child: ChildProcess, timeoutMs = DRAIN_MS): Promise<void> {
   const open = [child.stdout, child.stderr].some((stream) => stream !== null && !stream.destroyed);
   if (!open) return Promise.resolve();
   return new Promise((done) => {
@@ -176,6 +168,20 @@ export function drainStdio(child: ChildProcess, timeoutMs = DRAIN_MS): Promise<v
     child.once('close', finish);
     child.once('error', finish);
   });
+}
+
+/**
+ * Resolves once the child exited, or failed to spawn (a folder that vanished), and its output is in: never rejects.
+ * Node emits 'exit' before the pipes have delivered their last lines, so whoever sees the exit (a status read, a failure
+ * report) would otherwise miss what a crashing child said last.
+ */
+export async function exitOf(child: ChildProcess): Promise<Exit> {
+  const exit = await new Promise<Exit>((done) => {
+    child.once('exit', (code, signal) => done({ code, reason: code === null ? `was ended by ${signal ?? 'a signal'}` : `exited with ${code}` }));
+    child.once('error', (error) => done({ code: null, reason: `could not be started (${error.message})` }));
+  });
+  await drainStdio(child);
+  return exit;
 }
 
 /** Calls `onLine` for each line the child prints, cut at `LINE_MAX`, ANSI codes kept; a last line with no newline is kept too. */

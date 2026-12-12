@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { connect } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { PreviewError } from './errors';
-import { collectLines, drainStdio, endGroup, exitOf, failureText, freePorts, Lanes, productEnv, Ring, stopEach, vettedFolder, type Exit } from './local-process';
+import { collectLines, endGroup, exitOf, failureText, freePorts, Lanes, productEnv, Ring, stopEach, vettedFolder, type Exit } from './local-process';
 import { snapshotPage } from './snapshot';
 
 type Adapter = PreviewAdapter;
@@ -144,10 +144,7 @@ export class WebProcessAdapter implements PreviewAdapter {
       return next;
     });
     await waitReady(run, [spawned]);
-    if (crashedIn(run, spawned)) {
-      await drainStdio(spawned.child);
-      throw new PreviewError('failed', describeFailure(spawned));
-    }
+    if (crashedIn(run, spawned)) throw new PreviewError('failed', describeFailure(spawned));
     return this.status(projectId);
   }
 
@@ -304,8 +301,6 @@ const describeFailure = (service: Service): string => `The ${service.name} servi
 /** Ends what a failed start left running, keeps the run to read, and returns the failure to report. */
 async function abandon(run: Run, crashed: Service): Promise<PreviewError> {
   run.halted = true;
-  // its last lines are still in its pipes when it is seen to exit
-  await drainStdio(crashed.child);
   const failure = new PreviewError('failed', describeFailure(crashed));
   await endAll(run);
   return failure;

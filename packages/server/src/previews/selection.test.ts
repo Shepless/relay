@@ -3,12 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { controlStore } from '../control/fixture';
-import { ExternalAdapter, PreviewManager } from '../index';
-import { APP, CATALOG_WITH_PROVIDER, NODE, previewHost, saveRecipe, SILENT, visit } from './fixture';
+import { ExternalAdapter, PreviewManager, WebComposeAdapter } from '../index';
+import { PreviewError } from './errors';
+import { APP, CATALOG_WITH_PROVIDER, IDLE_MS, NODE, previewHost, saveRecipe, SILENT, visit } from './fixture';
 
 let host: Awaited<ReturnType<typeof previewHost>>;
 let folders: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   await host.close();
   for (const folder of folders) rmSync(folder, { recursive: true, force: true });
   folders = [];
@@ -109,8 +111,11 @@ test('a console preview runs on its own adapter: arguments, input and cleared lo
   expect(store.previews.get('p-a')).toMatchObject({ state: 'running', url: null });
   await expect.poll(lines).toEqual(['args one']);
 
+  // typing into it is a visit, as it is never proxied: the idle sweep leaves it running
+  host.clock.now += IDLE_MS + 1;
   await manager.control('p-a', { action: 'stdin', data: 'hi' });
   await expect.poll(lines).toEqual(['args one', 'got hi']);
+  expect(await manager.stopIdle()).toEqual([]);
   await manager.control('p-a', { action: 'clearLogs' });
   expect(await lines()).toEqual([]);
 
@@ -162,6 +167,64 @@ test('a start the adapter refuses leaves the running preview, its row and its he
   saveRecipe(manager, 'p-a', 'exit 4');
   await expect(manager.control('p-a', { action: 'start' })).rejects.toMatchObject({ code: 'failed' });
   expect(store.previews.get('p-a')).toMatchObject({ state: 'failed' });
+  expect(onUnhealthy).toHaveBeenCalledTimes(1);
+
+  // the failed run is let go of once another kind is saved, so moving back reads stopped rather than that old failure
+  manager.configure('p-a', { kind: 'console', name: 'job', command: SILENT });
+  await manager.control('p-a', { action: 'start', target: feat });
+  await manager.control('p-a', { action: 'stop' });
+  saveRecipe(manager, 'p-a', APP);
+  expect(await manager.status('p-a')).toMatchObject({ state: 'stopped', adapter: 'web-process' });
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'stopped' });
+});
+
+test('a refresh that crashes is recorded failed, and a refresh or stop that a newer start overtook records nothing over it', async () => {
+  const onUnhealthy = vi.fn();
+  host = await previewHost(onUnhealthy);
+  const { manager, store } = host;
+  const refresh = vi.spyOn(WebComposeAdapter.prototype, 'refresh');
+  const stop = vi.spyOn(WebComposeAdapter.prototype, 'stop');
+  await manager.control('p-a', { action: 'start' });
+
+  // a refresh that restarted the preview and crashed leaves nothing running: recorded failed and reported, once
+  refresh.mockRejectedValueOnce(new PreviewError('failed', 'The web service exited with 1'));
+  await expect(manager.control('p-a', { action: 'refresh' })).rejects.toMatchObject({ code: 'failed' });
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'failed', url: null });
+  expect(onUnhealthy).toHaveBeenCalledWith('p-a', 'The web service exited with 1');
+  expect(onUnhealthy).toHaveBeenCalledTimes(1);
+
+  // a slow refresh answers after a stop and a new start: the new start's state stands
+  await manager.control('p-a', { action: 'start' });
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  refresh.mockImplementationOnce(async () => {
+    await gate;
+    return { state: 'failed', services: [] };
+  });
+  const refreshing = manager.control('p-a', { action: 'refresh' });
+  await manager.control('p-a', { action: 'stop' });
+  await manager.control('p-a', { action: 'start' });
+  release();
+  await refreshing;
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'running' });
+
+  // a stop whose answer comes after a new start has begun leaves that start's state alone
+  const original = stop.getMockImplementation() ?? WebComposeAdapter.prototype.stop;
+  let answer = (): void => undefined;
+  const late = new Promise<void>((resolve) => (answer = resolve));
+  stop.mockImplementationOnce(async function (this: WebComposeAdapter, projectId: string) {
+    const stopped = await original.call(this, projectId);
+    await late;
+    return stopped;
+  });
+  const stops = host.sidecar.calls.filter((call) => call.path === '/previews/p-a/stop').length;
+  const stopping = manager.control('p-a', { action: 'stop' });
+  await expect.poll(() => host.sidecar.calls.filter((call) => call.path === '/previews/p-a/stop').length).toBe(stops + 1);
+  await manager.control('p-a', { action: 'start' });
+  answer();
+  await stopping;
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'running' });
+  expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-compose' });
   expect(onUnhealthy).toHaveBeenCalledTimes(1);
 });
 

@@ -74,6 +74,8 @@ export class PreviewManager {
   /** Projects whose adapter start is under way, each with the number of that start: their preview is `starting` until the adapter answers. */
   private readonly starting = new Map<string, number>();
   private startCount = 0;
+  /** How many starts and stops each preview has had, so an action they overtook never records over them. */
+  private readonly turns = new Map<string, number>();
   /** How many state writes each preview has had, so a status read begun before one never records over it. */
   private readonly stateWrites = new Map<string, number>();
   /** The idle sweep under way, so sweeps never overlap. */
@@ -136,8 +138,10 @@ export class PreviewManager {
         return this.start(projectId, input, input.action);
       case 'stop':
         return this.stop(projectId);
-      case 'refresh':
-        return this.record(projectId, await this.adapterOf(projectId).refresh(projectId));
+      case 'refresh': {
+        const adapter = this.adapterOf(projectId);
+        return this.act(projectId, () => adapter.refresh(projectId), adapter);
+      }
       case 'pin':
         return this.save(projectId, { pinned: input.pinned });
       case 'restartService':
@@ -149,24 +153,46 @@ export class PreviewManager {
     }
   }
 
-  private async restartService(projectId: string, service: string): Promise<void> {
+  private restartService(projectId: string, service: string): Promise<void> {
     const adapter = this.adapterOf(projectId);
-    if (adapter.restartService === undefined) throw new PreviewError('invalid', 'A preview restarts as a whole, not one service at a time');
-    let restarted: AdapterStatus;
-    try {
-      restarted = await adapter.restartService(projectId, service);
-    } catch (error) {
-      // A refusal leaves the preview as it was; a service that crashed on restart is recorded so tabs learn of it now.
-      if (!(error instanceof PreviewError) || error.code === 'failed') this.save(projectId, { state: 'failed' }, reasonOf(error));
-      throw error;
-    }
-    this.record(projectId, restarted);
+    const restart = adapter.restartService?.bind(adapter);
+    if (restart === undefined) throw new PreviewError('invalid', 'A preview restarts as a whole, not one service at a time');
+    // the other services keep running when one crashes on restart
+    return this.act(projectId, () => restart(projectId, service), null);
   }
 
-  private writeStdin(projectId: string, data: string): Promise<void> {
+  /**
+   * Runs an action on the running preview and records what it left, unless a start or stop overtook it meanwhile. A
+   * refusal leaves the preview as it was; one that crashed is recorded `failed` so tabs learn of it now, and when it
+   * leaves nothing running on `halting` (a whole restart), the preview is no longer taken to run there.
+   */
+  private async act(projectId: string, work: () => Promise<AdapterStatus>, halting: ServedAdapter | null): Promise<void> {
+    const turn = this.turns.get(projectId) ?? 0;
+    const current = (): boolean => (this.turns.get(projectId) ?? 0) === turn;
+    let done: AdapterStatus;
+    try {
+      done = await work();
+    } catch (error) {
+      if (current() && (!(error instanceof PreviewError) || error.code === 'failed')) {
+        const shown = this.shown.get(projectId);
+        if (shown && shown.adapter === halting) this.shown.set(projectId, { ...shown, live: false });
+        this.save(projectId, { state: 'failed' }, reasonOf(error));
+      }
+      throw error;
+    }
+    if (current()) this.record(projectId, done);
+  }
+
+  /** Writes to the console's input: typing into it counts as a visit, as it never goes through the proxy. */
+  private async writeStdin(projectId: string, data: string): Promise<void> {
     const adapter = this.adapterOf(projectId);
     if (adapter.writeStdin === undefined) throw new PreviewError('invalid', `A ${adapter.kind} preview takes no input`);
-    return adapter.writeStdin(projectId, data);
+    await adapter.writeStdin(projectId, data);
+    this.touch(projectId, this.options.store.previews.get(projectId)?.lastActiveAt ?? null);
+  }
+
+  private nextTurn(projectId: string): void {
+    this.turns.set(projectId, (this.turns.get(projectId) ?? 0) + 1);
   }
 
   /** The latest lines of the preview's logs, from the adapter it runs with. */
@@ -175,10 +201,19 @@ export class PreviewManager {
     return this.adapterOf(projectId).logs(projectId, query);
   }
 
-  /** Saves what the preview runs, refused when no adapter of that kind is registered here. */
+  /**
+   * Saves what the preview runs, refused when no adapter of that kind is registered here. A failed or stopped start on
+   * another adapter is let go of: its adapter may still hold the failed run to read, which a later move back would
+   * otherwise read as this preview's state.
+   */
   configure(projectId: string, config: PreviewConfig): void {
     this.row(projectId);
     this.adapterOfKind(config.kind);
+    const shown = this.shown.get(projectId);
+    if (shown && !shown.live && shown.adapter.kind !== config.kind) {
+      this.shown.delete(projectId);
+      shown.adapter.stop(projectId).catch((error: unknown) => console.error(`relay-server: the old preview of ${projectId} could not be cleared:`, error));
+    }
     this.save(projectId, { config });
   }
 
@@ -291,6 +326,7 @@ export class PreviewManager {
     // A stopped preview on another adapter has nothing left to stop (and its adapter may no longer be reachable).
     if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter);
     const before = this.beforeStart(projectId);
+    this.nextTurn(projectId);
     const number = ++this.startCount;
     this.shown.set(projectId, { adapter, target, live: true });
     this.starting.set(projectId, number);
@@ -371,8 +407,12 @@ export class PreviewManager {
     const shown = this.shown.get(projectId);
     // a start under way is stopped with it: its own outcome is no longer recorded
     this.starting.delete(projectId);
-    this.record(projectId, await adapter.stop(projectId));
-    if (shown && this.shown.get(projectId) === shown) this.shown.set(projectId, { ...shown, live: false });
+    this.nextTurn(projectId);
+    const stopped = await adapter.stop(projectId);
+    // a start begun while the adapter stopped is newer than this stop, and its state is the one to keep
+    if (this.shown.get(projectId) !== shown) return;
+    this.record(projectId, stopped);
+    if (shown) this.shown.set(projectId, { ...shown, live: false });
     this.visited.delete(projectId);
   }
 
