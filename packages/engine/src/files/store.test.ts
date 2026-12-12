@@ -73,6 +73,10 @@ test('listProjectFiles lists all five kinds newest first with a doc\'s own title
 test('each file carries the milestones and slices it is attached to, and what made it: a trigger, a hand-started playbook, or Visual QA', async () => {
   const p = project();
   p.write({ 'reports/audit.md': '# Audit', 'reports/plan.md': '# Plan', 'qa/shot.png': 'png', 'qa/tinted.png': 'png', 'docs/rules.md': 'Rules' });
+  // a slice sharing S2's position is numbered after it by id, as the plan view numbers it
+  const S4 = '00000000-0000-4000-8000-000000000004';
+  new RoadmapStore(p.conn, now).addSlice({ id: S4, milestoneId: M1, title: 'Tie', position: 2 });
+  attach(p.conn, 'slice_id', S4, 'reports/audit.md');
   attach(p.conn, 'slice_id', S2, 'reports/audit.md');
   attach(p.conn, 'milestone_id', M1, 'reports/audit.md');
   attach(p.conn, 'milestone_id', M2, 'reports/audit.md');
@@ -91,6 +95,7 @@ test('each file carries the milestones and slices it is attached to, and what ma
   expect(byPath['reports/audit.md']?.attachments.map(({ target, code, title, milestoneCode, milestoneStatus, milestoneArchived }) => ({ target, code, title, milestoneCode, milestoneStatus, milestoneArchived }))).toEqual([
     { target: 'milestone', code: 'M1', title: 'Documents', milestoneCode: 'M1', milestoneStatus: 'scoped', milestoneArchived: false },
     { target: 'slice', code: 'M1/02', title: 'Tools', milestoneCode: 'M1', milestoneStatus: 'scoped', milestoneArchived: false },
+    { target: 'slice', code: 'M1/03', title: 'Tie', milestoneCode: 'M1', milestoneStatus: 'scoped', milestoneArchived: false },
     { target: 'milestone', code: 'M2', title: 'Old work', milestoneCode: 'M2', milestoneStatus: 'shipped', milestoneArchived: true },
   ]);
   expect(byPath['reports/audit.md']?.attachments[0]).toMatchObject({ id: M1, milestoneId: M1, milestonePosition: 1, note: 'Read first' });
@@ -144,6 +149,11 @@ test('deleting files detaches them from every milestone and slice in one go, rem
   // each owner moved on as a detach by hand moves it, and the views that read them were told
   expect([revision('milestones', M1), revision('slices', S2), revision('slices', S1)]).toEqual(before.map((n) => n + 1));
   expect(new Set(changed)).toEqual(new Set(['record_attachments', 'milestones', 'slices']));
+
+  // two deletions racing on one file: only the one whose unlink removed it reports it and counts its bytes
+  p.write({ 'qa/race.png': 'race' });
+  const raced = await Promise.all([1, 2].map(() => deleteProjectFiles(p.conn, p.recordsDir, ['qa/race.png'], now)));
+  expect([raced.flatMap((r) => r.deleted), raced.reduce((sum, r) => sum + r.freedBytes, 0)]).toEqual([['qa/race.png'], 4]);
 });
 
 test('a deletion that is no project file, none, too many, twice named or a folder touches nothing', async () => {

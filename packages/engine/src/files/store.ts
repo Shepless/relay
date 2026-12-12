@@ -22,11 +22,13 @@ const MEDIA_SIDECAR = '.relay-media';
 
 /**
  * Every attachment of the files `?` names (a JSON list of paths), walking `record_attachments_path`, with its owner's place
- * in the roadmap: the milestone by primary key, the slice's number among its milestone's, and the counts that make the
+ * in the roadmap: the milestone by primary key, the slice's number among its milestone's (by position then id, as the plan
+ * view numbers them, so slices sharing a position never share a code), and the counts that make the
  * milestone's status (as the plan view derives it: none started is scoped, all released is shipped).
  */
 const ATTACHMENTS = `SELECT a.path, a.note, a.slice_id AS sliceId, s.title AS sliceTitle,
-    (SELECT count(*) FROM slices AS earlier WHERE earlier.milestone_id = m.id AND earlier.position < s.position) + 1 AS sliceNumber,
+    (SELECT count(*) FROM slices AS earlier WHERE earlier.milestone_id = m.id
+      AND (earlier.position < s.position OR (earlier.position = s.position AND earlier.id < s.id))) + 1 AS sliceNumber,
     m.id AS milestoneId, m.code AS milestoneCode, m.title AS milestoneTitle, m.position AS milestonePosition, m.archived_at IS NOT NULL AS archived,
     (SELECT count(*) FROM slices WHERE milestone_id = m.id) AS total,
     (SELECT count(*) FROM slices INDEXED BY slices_milestone WHERE milestone_id = m.id AND state = 'released') AS released,
@@ -136,11 +138,14 @@ function attachmentOf(row: AttachmentRow): Attachment {
 /** Where an attachment comes in its milestone's: the milestone's own first, then each slice by its number. */
 const placeIn = (row: AttachmentRow): number => (row.sliceId === null ? 0 : row.sliceNumber);
 
-/** Each listed file's attachments, in roadmap order. */
+/** SQLite's binary text order, which the plan view's `ORDER BY m.position, m.id` uses (unlike `localeCompare`). */
+const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Each listed file's attachments, in roadmap order (milestones by position then id, as the plan view orders them). */
 function attachmentsByPath(conn: SqlConnection, paths: readonly string[]): Map<string, Attachment[]> {
   const byPath = new Map<string, Attachment[]>();
   const rows = conn.prepare(ATTACHMENTS).all(JSON.stringify(paths)) as unknown as AttachmentRow[];
-  for (const row of rows.sort((a, b) => a.milestonePosition - b.milestonePosition || placeIn(a) - placeIn(b))) {
+  for (const row of rows.sort((a, b) => a.milestonePosition - b.milestonePosition || byText(a.milestoneId, b.milestoneId) || placeIn(a) - placeIn(b))) {
     byPath.set(row.path, [...byPath.get(row.path) ?? [], attachmentOf(row)]);
   }
   return byPath;
@@ -227,17 +232,21 @@ export async function deleteProjectFiles(conn: SqlConnection, recordsDir: string
   const checked = checkedPaths(paths);
   const sizes = await sizesOf(recordsDir, checked);
   const detached = conn.transaction(() => detach(conn, checked, now()));
-  await Promise.all(checked.map(async (path) => {
+  // Whether this call's unlink removed each file: a concurrent delete that got there first owns it, so it is neither
+  // reported nor counted twice.
+  const removed = await Promise.all(checked.map(async (path) => {
     const file = projectFileLocation(recordsDir, path)?.file;
-    if (file === undefined) return;
-    await unlink(file).catch((error: unknown) => {
+    if (file === undefined) return false;
+    const unlinked = await unlink(file).then(() => true, (error: unknown) => {
       if (!noEntry(error)) throw error;
+      return false;
     });
     if (recordKindOf(path) === 'upload') await rm(`${file}${MEDIA_SIDECAR}`, { recursive: true, force: true });
+    return unlinked;
   }));
   return {
-    deleted: checked.filter((_, index) => sizes[index] !== null),
+    deleted: checked.filter((_, index) => removed[index]),
     detached,
-    freedBytes: sizes.reduce<number>((sum, size) => sum + (size ?? 0), 0),
+    freedBytes: sizes.reduce<number>((sum, size, index) => sum + (removed[index] ? size ?? 0 : 0), 0),
   };
 }
