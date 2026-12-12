@@ -76,6 +76,9 @@ test('an owner- or trigger-started playbook card opens its own exchange below Le
 test('a screenshot is a kept record: a turn_artifact notice and a playbook step both read it, and one with no title or path is dropped', () => {
   const shot = { type: 'screenshot', title: 'Home QA', path: 'qa/home.png' };
   const notice = (id: number, text: object): ChatItem => ({ kind: 'notice', id, ordinal: id, turnId: 1, at: 1, streaming: false, noticeKind: 'turn_artifact', state: null, text: JSON.stringify(text) });
+  const kept = [{ type: 'doc', title: 'Architecture', path: 'docs/arch.md' }, { type: 'upload', title: 'Notes', path: 'uploads/notes.pdf' }];
+  const [shown] = groupExchanges([asked, ...kept.map((each, at) => notice(20 + at, each))]);
+  expect(shown?.entries.flatMap((entry) => (entry.type === 'artifacts' ? [entry.artifacts] : []))).toEqual([kept]); // Living Docs and uploads are kept records too
   const [exchange] = groupExchanges([asked, notice(10, shot), notice(11, { type: 'screenshot', title: 'No path' })]);
   expect(exchange?.entries.flatMap((entry) => (entry.type === 'artifacts' ? [entry.artifacts] : []))).toEqual([[shot]]);
 

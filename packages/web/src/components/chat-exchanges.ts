@@ -42,7 +42,7 @@ type NoticeItem = Of<'notice'>;
 
 /**
  * What a turn showed or kept, as the engine's `turn_artifact` notice carries it (JSON): a file shown at its line, a
- * report, design or Visual QA screenshot kept in the records folder, or a knowledge proposal waiting for the owner.
+ * Living Doc, report, design, Visual QA screenshot or upload kept in the records folder, or a knowledge proposal waiting for the owner.
  */
 export type TurnArtifact =
   | { readonly type: 'file'; readonly path: string; readonly line: number | null }
@@ -50,9 +50,9 @@ export type TurnArtifact =
   /** `answered`: how the owner answered it, as its notice's state says (kept on the server); null while it waits. */
   | { readonly type: 'proposal'; readonly id: string; readonly pack: string; readonly file: string; readonly summary: string; readonly answered: ProposalAnswer | null };
 
-type RecordType = 'report' | 'design' | 'screenshot';
+type RecordType = 'doc' | 'report' | 'design' | 'screenshot' | 'upload';
 type RecordArtifact = Extract<TurnArtifact, { type: RecordType }>;
-const RECORD_TYPES: ReadonlySet<unknown> = new Set<RecordType>(['report', 'design', 'screenshot']);
+const RECORD_TYPES: ReadonlySet<unknown> = new Set<RecordType>(['doc', 'report', 'design', 'screenshot', 'upload']);
 type PlaybookStepStatus = 'pending' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopped';
 
 /** One step of a playbook run as its card shows it (engine `PlaybookCard.steps`). */
@@ -60,7 +60,7 @@ export interface PlaybookStep {
   readonly name: string;
   readonly type: string;
   readonly status: PlaybookStepStatus;
-  /** The reports, designs and screenshots it kept. */
+  /** The docs, reports, designs, screenshots and uploads it kept. */
   readonly artifacts: readonly RecordArtifact[];
   /** The session its latest model attempt ran in; null before one starts, for a `command` step, and on older cards. */
   readonly sessionId: SessionId | null;

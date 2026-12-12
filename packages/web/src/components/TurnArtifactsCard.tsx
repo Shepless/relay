@@ -19,7 +19,7 @@ interface TurnArtifactsCardProps {
   readonly fileUrl: (path: string) => string;
   /** Opens a project file in the viewer, at its line. */
   readonly openFile: (path: string, line: number | null) => void;
-  /** Opens a kept report, design or screenshot in the viewer; null where records cannot be opened. */
+  /** Opens a kept doc, report, design, screenshot or upload in the viewer; null where records cannot be opened. */
   readonly openRecord: ((path: string) => void) | null;
 }
 
@@ -91,12 +91,14 @@ type RecordArtifact = Exclude<TurnArtifact, { type: 'file' | 'proposal' }>;
 const isRecord = (artifact: TurnArtifact): artifact is RecordArtifact => artifact.type !== 'file' && artifact.type !== 'proposal';
 
 const RECORD_ROW: Readonly<Record<RecordArtifact['type'], { readonly icon: ReactNode; readonly detail: string }>> = {
+  doc: { icon: <Icon name="book-open" />, detail: 'Living Doc' },
+  upload: { icon: <Icon name="paperclip" />, detail: 'Uploaded file' },
   report: { icon: <Icon name="file-text" />, detail: 'Saved report' },
   design: { icon: <Icon name="globe" />, detail: 'Saved design' },
   screenshot: { icon: <Icon name="image" />, detail: 'Visual QA screenshot' },
 };
 
-/** A kept report, design or Visual QA screenshot; it opens in the viewer where records can be opened. */
+/** A kept Living Doc, report, design, Visual QA screenshot or upload; it opens in the viewer where records can be opened. */
 export function RecordRow({ artifact, openRecord }: { readonly artifact: RecordArtifact; readonly openRecord: ((path: string) => void) | null }) {
   const { icon, detail } = RECORD_ROW[artifact.type];
   return <OpenRow icon={icon} title={artifact.title} detail={detail} onOpen={openRecord === null ? null : () => openRecord(artifact.path)} />;

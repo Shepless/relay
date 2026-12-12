@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { formatBytes } from './files-grouping';
 import { fileKindOf, FileViewerModal, type FileKind, type FileMeta } from './FileViewerModal';
 import { InlineCard } from './InlineCard';
 import { Badge } from './relay/Badge';
@@ -26,18 +27,6 @@ const KIND_ICON: Readonly<Record<FileKind, ReactNode>> = {
   video: <Icon name="film" />,
   binary: <Icon name="file" />,
 };
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB'];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
 
 /** A shown path may name a line to open at, as `src/app.ts:42`. */
 function splitTarget(shown: string): { readonly path: string; readonly line: number | null } {
@@ -93,7 +82,7 @@ export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly 
   const state = useFileMeta(url);
   const [open, setOpen] = useState(false);
   const name = path.split('/').at(-1) ?? path;
-  const size = state.status === 'ready' ? formatSize(state.meta.size) : null;
+  const size = state.status === 'ready' ? formatBytes(state.meta.size) : null;
   const kind = state.status === 'ready' ? state.meta.kind : null;
   return (
     <InlineCard icon={kind === null ? <Icon name="file" /> : KIND_ICON[kind]} badge={<Badge>{kind === null ? 'File' : KIND_LABEL[kind]}</Badge>}>

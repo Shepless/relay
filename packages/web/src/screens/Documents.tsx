@@ -1,21 +1,31 @@
-import type { RecordKind, RpcOutput } from '@relay-v3/contract';
+import { isImageRecordPath, recordUrlOf, type RpcOutput } from '@relay-v3/contract';
 import { useMemo, useState, type ReactNode } from 'react';
-import { listRecords, OpenedRecord, RECORD_KIND_STYLE, type RecordFile } from '../components/records';
+import { useFileDrop, useFilePicker } from '../components/attachments';
+import { AttachFilesDialog, DeleteFilesDialog } from '../components/FileAttachDialog';
+import {
+  filterProjectFiles, formatBytes, groupFilesByType, groupFilesByWork, kindCounts, KIND_LABEL, KIND_PLURAL, listRecent, RECENT_PAGE,
+  type FileGroup, type GroupedFile, type GroupMode, type KindFilter, type ProjectFile,
+} from '../components/files-grouping';
+import { OpenedRecord } from '../components/records';
 import { Badge } from '../components/relay/Badge';
-import { Button } from '../components/relay/Button';
+import { Button, IconButton } from '../components/relay/Button';
 import { Pills, Skeleton } from '../components/relay/Extras';
-import { Input, Textarea } from '../components/relay/Form';
+import { Checkbox, Input, Textarea } from '../components/relay/Form';
+import { Icon, type IconName } from '../components/relay/Icon';
 import { Text } from '../components/relay/Layout';
-import { MobileBody, MobileFooter } from '../components/relay/Mobile';
-import { EmptyState, Panel, PanelRow, StatusRow } from '../components/relay/Panel';
+import { ActionMenu } from '../components/relay/Menu';
+import { EmptyState, IconTile, Panel, PanelRow } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader, Toolbar } from '../components/relay/Shell';
+import { StatusBadge, MILESTONE_STATUS_TONE } from '../components/relay/Status';
 import { Tabs } from '../components/relay/Tabs';
-import { Page } from '../components/relay/Templates';
-import { useDraft, useRemote, type Remote } from '../components/SettingsPanel';
+import { Page, Sheet } from '../components/relay/Templates';
+import { useDraft, useRemote } from '../components/SettingsPanel';
 import { ago } from '../components/WorkBoard';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
+import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
+import { uploadFile } from '../transport/uploads';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
@@ -28,9 +38,10 @@ type Tab = (typeof TABS)[number]['value'];
 const isTab = (value: string | null): value is Tab => TABS.some((tab) => tab.value === value);
 
 /**
- * Documents (`#/p/<id>/documents?tab=files|rules`): the reports, designs and Visual QA screenshots agents kept, and
- * the project's house rules. The tab lives in the URL, so Back, Forward and bookmarks restore it (a retired
- * `?tab=packs` link opens Files). A design only ever runs inside the file viewer's sandboxed frame.
+ * Documents (`#/p/<id>/documents?tab=files|rules`): every file the project keeps (Living Docs, reports, designs,
+ * screenshots and uploads), grouped by the work they belong to, and the house rules every agent follows. The tab lives in
+ * the URL, so Back, Forward and bookmarks restore it (a retired `?tab=packs` link opens Files). A design only ever runs
+ * inside the file viewer's sandboxed frame.
  */
 export function Documents({ projectId }: { readonly projectId: string }) {
   const requested = useLocation().params.get('tab');
@@ -42,7 +53,7 @@ export function Documents({ projectId }: { readonly projectId: string }) {
 interface DocumentsHeaderProps {
   readonly projectId: string;
   readonly tab: Tab;
-  /** The desktop page action (House rules' Save); a phone has its sticky footer instead. */
+  /** The page's own action: Upload on Files. */
   readonly actions?: ReactNode;
 }
 
@@ -57,11 +68,11 @@ function DocumentsHeader({ projectId, tab, actions }: DocumentsHeaderProps) {
       onValueChange={(next) => navigate(projectHref(projectId, 'documents', { tab: next }))}
     />
   );
-  if (phone) return <><PageHeader title="Documents" />{tabs}</>;
+  if (phone) return <><PageHeader title="Documents" actions={actions} />{tabs}</>;
   return <PageHeader title="Documents" tabs={tabs} actions={actions} />;
 }
 
-/** A line of what is happening or what went wrong with a read. */
+/** A line of what is happening or what went wrong. */
 function Said({ alert = false, children }: { readonly alert?: boolean; readonly children: ReactNode }) {
   return (
     <p role={alert ? 'alert' : 'status'} className={cn('small m-0 break-words', alert ? 'text-destructive' : 'text-muted-foreground')}>
@@ -70,162 +81,443 @@ function Said({ alert = false, children }: { readonly alert?: boolean; readonly 
   );
 }
 
-/** A read's value once it is in, with why its latest read failed; until then, that it is being read. */
-function Loads<T>({ state, what, children }: { readonly state: Remote<T>; readonly what: string; readonly children: (value: T) => ReactNode }) {
-  const failed = state.error !== null && <Said alert>{state.error}</Said>;
-  // A failed re-read keeps the last value shown, so its error is said beside it rather than hidden.
-  if (state.value !== null) return <>{failed && <div className="shrink-0 px-4 pt-3 md:px-6">{failed}</div>}{children(state.value)}</>;
-  return (
-    <Page>
-      {failed || (
-        <div role="status" aria-label={`Reading the ${what}`} className="flex flex-col gap-2">
-          <Skeleton className="h-12 w-full" />
-          <Skeleton className="h-12 w-full" />
-        </div>
-      )}
-    </Page>
-  );
-}
+type Listing = RpcOutput<'files.list'>;
 
-type KindFilter = 'all' | RecordKind;
 const KIND_FILTERS: readonly { readonly value: KindFilter; readonly label: string }[] = [
   { value: 'all', label: 'All' },
-  { value: 'report', label: 'Reports' },
-  { value: 'design', label: 'Designs' },
-  { value: 'screenshot', label: 'Screenshots' },
+  { value: 'doc', label: KIND_PLURAL.doc },
+  { value: 'report', label: KIND_PLURAL.report },
+  { value: 'design', label: KIND_PLURAL.design },
+  { value: 'screenshot', label: KIND_PLURAL.screenshot },
+  { value: 'upload', label: KIND_PLURAL.upload },
+];
+const MODES: readonly { readonly value: GroupMode; readonly label: string }[] = [
+  { value: 'work', label: 'Work' },
+  { value: 'type', label: 'Type' },
+  { value: 'recent', label: 'Recent' },
 ];
 
-/** The name a record is listed by: its path without the folder. */
-const nameOf = (record: RecordFile): string => record.path.slice(record.path.indexOf('/') + 1);
+const ARCHIVE = /\.(?:zip|tgz|tar|gz|7z)$/i;
+function iconOf(file: ProjectFile): IconName {
+  switch (file.kind) {
+    case 'doc': return 'file-text';
+    case 'report': return 'clipboard-list';
+    case 'design': return 'palette';
+    case 'screenshot': return 'image';
+    case 'upload': return ARCHIVE.test(file.name) ? 'file-archive' : 'paperclip';
+  }
+}
 
-interface FilesFilter {
+/** What the screen is filtered and laid out by. */
+interface View {
   readonly query: string;
   readonly kind: KindFilter;
+  readonly mode: GroupMode;
+  readonly selecting: boolean;
+  readonly counts: Readonly<Record<KindFilter, number>>;
   readonly onQuery: (query: string) => void;
   readonly onKind: (kind: KindFilter) => void;
+  readonly onMode: (mode: GroupMode) => void;
+  readonly onSelecting: (selecting: boolean) => void;
 }
 
-/** Search by name and the kind filter: one Toolbar on a desktop, a touch search above Pills on a phone. */
-function FileFilters({ filter, phone, shown }: { readonly filter: FilesFilter; readonly phone: boolean; readonly shown: number }) {
-  const search = <Input icon="search" size={phone ? 'touch' : 'sm'} aria-label="Search files" type="search" placeholder="Search files by name" value={filter.query} onChange={(event) => filter.onQuery(event.currentTarget.value)} className={phone ? undefined : 'w-72'} />;
-  if (phone) return <>{search}<Pills aria-label="Kind" items={KIND_FILTERS} value={filter.kind} onValueChange={(kind) => filter.onKind(kind as KindFilter)} /></>;
-  return (
-    <Toolbar result={`${shown} ${shown === 1 ? 'file' : 'files'} · newest first`}>
-      {search}
-      <SegmentedControl size="sm" aria-label="Kind" items={KIND_FILTERS} value={filter.kind} onValueChange={(kind) => filter.onKind(kind as KindFilter)} />
-    </Toolbar>
-  );
-}
+const SelectToggle = ({ view, size }: { readonly view: View; readonly size: 'sm' | 'touch' }) => (
+  <Button size={size} variant={view.selecting ? 'primary' : 'outline'} icon="square-check" aria-pressed={view.selecting} onClick={() => view.onSelecting(!view.selecting)}>Select</Button>
+);
+
+const kindPills = (view: View) => <Pills aria-label="Kind" items={KIND_FILTERS.map((each) => ({ ...each, count: view.counts[each.value] }))} value={view.kind} onValueChange={(next) => view.onKind(next as KindFilter)} />;
+const modeControl = (view: View, size: 'sm' | 'touch') => <SegmentedControl size={size} aria-label="Layout" items={MODES} value={view.mode} onValueChange={(next) => view.onMode(next as GroupMode)} />;
+const searchBox = (view: View, size: 'sm' | 'touch') => (
+  <Input icon="search" size={size} aria-label="Search files" type="search" placeholder="Search files, milestones, notes…" value={view.query} onChange={(event) => view.onQuery(event.currentTarget.value)} className={size === 'sm' ? 'w-64' : undefined} />
+);
 
 function Files({ projectId }: { readonly projectId: string }) {
-  const phone = useMediaQuery(BELOW_MD);
-  const records = useRemote(() => listRecords(projectId));
-  const [query, setQuery] = useState('');
-  const [kind, setKind] = useState<KindFilter>('all');
-  /** The record last clicked, and which click it was: clicking it again reads its type again. */
-  const [opened, setOpened] = useState<{ readonly record: RecordFile; readonly attempt: number } | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-  const open = (record: RecordFile) => {
-    setFailed(null);
-    setOpened((last) => ({ record, attempt: (last?.attempt ?? 0) + 1 }));
-  };
-  const needle = query.trim().toLowerCase();
-  const shown = useMemo(
-    () => (records.value ?? []).filter((record) => (kind === 'all' || record.kind === kind) && nameOf(record).toLowerCase().includes(needle)),
-    [records.value, kind, needle],
-  );
-  const filter: FilesFilter = { query, kind, onQuery: setQuery, onKind: setKind };
-  return (
-    <>
-      <DocumentsHeader projectId={projectId} tab="files" />
-      <Loads state={records} what="files">
-        {(list) =>
-          list.length === 0 ? (
-            <Page><EmptyState size="panel" icon="file-text" description="No reports, designs or screenshots have been kept yet." /></Page>
-          ) : (
-            <Page toolbar={phone ? undefined : <FileFilters filter={filter} phone={false} shown={shown.length} />}>
-              {phone && <FileFilters filter={filter} phone shown={shown.length} />}
-              {failed !== null && <Said alert>{failed}</Said>}
-              {shown.length === 0 ? (
-                <EmptyState size="inline" description="No files match." />
-              ) : (
-                <Panel>
-                  {shown.map((record) => <FileRow key={record.path} record={record} phone={phone} onOpen={() => open(record)} />)}
-                </Panel>
-              )}
-            </Page>
-          )
-        }
-      </Loads>
-      {opened !== null && <OpenedRecord key={opened.attempt} record={opened.record} onClose={() => setOpened(null)} onFail={setFailed} />}
-    </>
-  );
-}
-
-/** A kept file: its glyph, name, kind and how long ago it was kept; a phone stacks the kind and time under the name. */
-function FileRow({ record, phone, onOpen }: { readonly record: RecordFile; readonly phone: boolean; readonly onOpen: () => void }) {
-  const style = RECORD_KIND_STYLE[record.kind];
-  const name = <Text variant="code" truncate>{nameOf(record)}</Text>;
-  if (phone) return <StatusRow layout="stacked" icon={style.iconName} title={name} meta={`${style.label} · ${ago(record.mtimeMs)}`} onClick={onOpen} />;
-  return <StatusRow icon={style.iconName} title={name} badge={<Badge>{style.label}</Badge>} actions={<span className="caption tabular-nums text-muted-foreground">{ago(record.mtimeMs)}</span>} onClick={onOpen} />;
-}
-
-type Rules = Remote<RpcOutput<'roadmap.rules'>>;
-
-interface RulesEditorProps {
-  readonly rules: Rules;
-  readonly content: string;
-  readonly phone: boolean;
-  readonly onChange: (content: string) => void;
-}
-
-/** The rules text (a phone's fills the screen), when the project was imported from v2, and why a read or save failed. */
-function RulesEditor({ rules, content, phone, onChange }: RulesEditorProps) {
-  const importedAt = rules.value?.importedFromV2At ?? null;
-  return (
-    <>
-      {rules.value !== null ? (
-        <Textarea code aria-label="House rules" rows={phone ? undefined : 14} className={cn('field-sizing-fixed', phone ? 'min-h-80 flex-1 resize-none' : 'resize-y')} value={content} onChange={(event) => onChange(event.currentTarget.value)} />
-      ) : (
-        rules.error === null && <Skeleton className="h-40 w-full" />
-      )}
-      {importedAt !== null && <Text variant="small" muted>Imported from v2 on {new Date(importedAt).toLocaleDateString()}</Text>}
-      {rules.error !== null && <Said alert>{rules.error}</Said>}
-    </>
-  );
-}
-
-/** The project's house rules, read and saved through `roadmap.rules`; Save is the page action on a desktop, a sticky footer on a phone. */
-function HouseRules({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const phone = useMediaQuery(BELOW_MD);
-  const rules = useRemote(() => socket.call('roadmap.rules', { op: 'get' }, projectId));
-  const [content, setContent] = useDraft(rules.value?.content ?? '');
-  const save = (
-    <Button variant="primary" size={phone ? 'touch' : 'md'} disabled={rules.value === null || content === rules.value.content} loading={rules.busy} onClick={() => void rules.run(() => socket.call('roadmap.rules', { op: 'set', content }, projectId))}>
-      {rules.busy ? 'Saving…' : 'Save'}
-    </Button>
+  const read = () => socket.call('files.list', {}, projectId);
+  const list = useRemote(read);
+  const reload = () => void list.run(read, 'Could not read');
+  const [query, setQuery] = useState('');
+  const [kind, setKind] = useState<KindFilter>('all');
+  const [mode, setMode] = useState<GroupMode>('work');
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [filtering, setFiltering] = useState(false);
+  const [opened, setOpened] = useState<{ readonly path: string; readonly attempt: number } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [asking, setAsking] = useState<{ readonly what: 'attach' | 'delete'; readonly paths: readonly string[] } | null>(null);
+  const upload = useUploads(projectId, reload);
+  const drop = useFileDrop(upload.send);
+  const chooser = useFilePicker(upload.send);
+
+  const files = list.value?.files ?? null;
+  const shown = useMemo(() => filterProjectFiles(files ?? [], query, kind), [files, query, kind]);
+  const counts = useMemo(() => kindCounts(files ?? [], query), [files, query]);
+  const chosen = useMemo(() => (files ?? []).filter((file) => picked.has(file.path)), [files, picked]);
+  const view: View = { query, kind, mode, selecting, counts, onQuery: setQuery, onKind: setKind, onMode: setMode, onSelecting: (on) => { setSelecting(on); setPicked(new Set()); } };
+  const toggle = (path: string) => setPicked((now) => { const next = new Set(now); if (!next.delete(path)) next.add(path); return next; });
+  const open = (path: string) => { setFailed(null); setOpened((last) => ({ path, attempt: (last?.attempt ?? 0) + 1 })); };
+
+  const uploadAction = phone
+    ? <IconButton icon="upload" label="Upload" size="touch" onClick={chooser.open} />
+    : <Button icon="upload" onClick={chooser.open}>Upload</Button>;
+  const toolbar = phone ? undefined : (
+    <Toolbar>
+      {searchBox(view, 'sm')}
+      <div className="min-w-0 overflow-x-auto">{kindPills(view)}</div>
+      <span className="flex-1" />
+      {modeControl(view, 'sm')}
+      <SelectToggle view={view} size="sm" />
+    </Toolbar>
   );
-  const editor = <RulesEditor rules={rules} content={content} phone={phone} onChange={setContent} />;
-  if (phone) {
-    return (
-      <>
-        <DocumentsHeader projectId={projectId} tab="rules" />
-        <MobileBody>{editor}</MobileBody>
-        <MobileFooter>{save}</MobileFooter>
-      </>
-    );
-  }
   return (
     <>
-      <DocumentsHeader projectId={projectId} tab="rules" actions={save} />
-      <Page width="narrow">
-        <Panel title="House rules">
-          <PanelRow top>
-            <div className="flex min-w-0 flex-1 flex-col gap-2">{editor}</div>
+      <DocumentsHeader projectId={projectId} tab="files" actions={uploadAction} />
+      {chooser.element}
+      <Page toolbar={toolbar}>
+        <div {...drop.handlers} className={cn('flex flex-col gap-4 rounded-lg border border-transparent md:gap-6', drop.highlight)}>
+          {phone && (
+            <div className="flex flex-col gap-2">
+              {searchBox(view, 'touch')}
+              <div className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">{modeControl(view, 'touch')}</div>
+                <IconButton icon="sliders-horizontal" label="Filters" size="touch" variant="outline" onClick={() => setFiltering(true)} />
+              </div>
+            </div>
+          )}
+          {upload.status !== null && <Said alert={upload.status.failed}>{upload.status.text}</Said>}
+          {failed !== null && <Said alert>{failed}</Said>}
+          {list.error !== null && files !== null && <Said alert>{list.error}</Said>}
+          {selecting && <BulkBar chosen={chosen} onClear={() => setPicked(new Set())} onAttach={() => setAsking({ what: 'attach', paths: chosen.map((file) => file.path) })} onDelete={() => setAsking({ what: 'delete', paths: chosen.map((file) => file.path) })} />}
+          <FilesBody files={files} error={list.error} shown={shown} mode={mode} projectId={projectId} phone={phone} selecting={selecting} picked={picked} onRetry={reload}
+            onOpen={open} onToggle={toggle} onAttach={(path) => setAsking({ what: 'attach', paths: [path] })} onDelete={(path) => setAsking({ what: 'delete', paths: [path] })} />
+        </div>
+      </Page>
+      {phone && <FilterSheet open={filtering} onOpenChange={setFiltering} view={view} />}
+      {opened !== null && <OpenedRecord key={opened.attempt} record={{ path: opened.path, url: recordUrlOf(projectId, opened.path) }} onClose={() => setOpened(null)} onFail={setFailed} />}
+      {asking?.what === 'attach' && <AttachFilesDialog projectId={projectId} paths={asking.paths} onClose={() => setAsking(null)} onAttached={reload} />}
+      {asking?.what === 'delete' && (
+        <DeleteFilesDialog projectId={projectId} files={(files ?? []).filter((file) => asking.paths.includes(file.path))} onClose={() => setAsking(null)} onDeleted={() => { setPicked(new Set()); reload(); }} />
+      )}
+    </>
+  );
+}
+
+interface UploadStatus {
+  readonly text: string;
+  readonly failed: boolean;
+}
+
+/** Uploads picked or dropped files one after another into the project, and says how far along it is and what failed; `onDone` once all are through. */
+function useUploads(projectId: string, onDone: () => void) {
+  const [status, setStatus] = useState<UploadStatus | null>(null);
+  const send = async (picked: File[]) => {
+    if (picked.length === 0) return;
+    const failures: string[] = [];
+    for (const [index, file] of picked.entries()) {
+      setStatus({ text: `Uploading ${file.name} (${index + 1} of ${picked.length})…`, failed: false });
+      try {
+        await uploadFile(projectId, file);
+      } catch (error) {
+        failures.push(`${file.name}: ${messageOf(error)}`);
+      }
+    }
+    setStatus(failures.length === 0 ? null : { text: `${failures.length} of ${picked.length} couldn't be uploaded. ${failures.join(' ')}`, failed: true });
+    onDone();
+  };
+  return { status, send: (picked: File[]) => void send(picked) };
+}
+
+interface FilesBodyProps {
+  readonly files: readonly ProjectFile[] | null;
+  readonly error: string | null;
+  readonly shown: readonly ProjectFile[];
+  readonly mode: GroupMode;
+  readonly projectId: string;
+  readonly phone: boolean;
+  readonly selecting: boolean;
+  readonly picked: ReadonlySet<string>;
+  readonly onRetry: () => void;
+  readonly onOpen: (path: string) => void;
+  readonly onToggle: (path: string) => void;
+  readonly onAttach: (path: string) => void;
+  readonly onDelete: (path: string) => void;
+}
+
+/** The file list, or why there is none: still being read, failed to read, none kept yet, or none matching. */
+function FilesBody({ files, error, shown, mode, onRetry, ...rows }: FilesBodyProps) {
+  if (files === null) {
+    if (error !== null) {
+      return (
+        <Panel tone="failed">
+          <PanelRow>
+            <span role="alert" className="flex min-w-0 flex-1 flex-col">
+              <span className="label">Couldn't load files</span>
+              <span className="small break-words text-muted-foreground">{error}</span>
+            </span>
+            <Button size="sm" onClick={onRetry}>Retry</Button>
           </PanelRow>
         </Panel>
-      </Page>
+      );
+    }
+    return (
+      <div role="status" aria-label="Reading the files" className="flex flex-col gap-4">
+        {[0, 1].map((each) => <Panel key={each}><PanelRow><Skeleton className="size-7" /><div className="flex flex-1 flex-col gap-1.5"><Skeleton className="h-3 w-2/5" /><Skeleton className="h-2.5 w-3/5" /></div></PanelRow></Panel>)}
+      </div>
+    );
+  }
+  if (files.length === 0) return <EmptyState size="panel" icon="file-text" title="No files yet" description="Docs, reports, designs and screenshots from milestones, slices and Lead chats appear here." />;
+  if (shown.length === 0) return <EmptyState size="inline" description="No files match." />;
+  if (mode === 'recent') return <RecentList files={listRecent(shown)} {...rows} />;
+  return <Groups groups={mode === 'work' ? groupFilesByWork(shown) : groupFilesByType(shown)} {...rows} />;
+}
+
+type RowActions = Omit<FilesBodyProps, 'files' | 'error' | 'shown' | 'mode' | 'onRetry'>;
+
+/** Of `total` rows paged by `page`, how many show after `pages` pages were asked for, and how many the next page adds. */
+function reveal(page: number, pages: number, total: number): { readonly count: number; readonly next: number } {
+  const count = Math.min(page * pages, total);
+  return { count, next: Math.min(page, total - count) };
+}
+
+function Groups({ groups, ...rows }: { readonly groups: readonly FileGroup[] } & RowActions) {
+  const [flipped, setFlipped] = useState<ReadonlySet<string>>(new Set());
+  const [more, setMore] = useState<Readonly<Record<string, number>>>({});
+  return (
+    <>
+      {groups.map((group) => {
+        const expanded = group.collapsed === flipped.has(group.key);
+        const paged = group.page === null ? null : reveal(group.page, 1 + (more[group.key] ?? 0), group.files.length);
+        return (
+          <GroupPanel key={group.key} group={group} expanded={expanded} projectId={rows.projectId} phone={rows.phone}
+            onToggle={() => setFlipped((now) => { const next = new Set(now); if (!next.delete(group.key)) next.add(group.key); return next; })}>
+            {expanded && (
+              <>
+                {group.files.slice(0, paged?.count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge={group.source === 'type'} {...rows} />)}
+                {paged !== null && paged.next > 0 && (
+                  <Button variant="ghost" block onClick={() => setMore((now) => ({ ...now, [group.key]: (now[group.key] ?? 0) + 1 }))} icon="chevron-down">{`Show ${paged.next} more`}</Button>
+                )}
+              </>
+            )}
+          </GroupPanel>
+        );
+      })}
     </>
+  );
+}
+
+interface GroupPanelProps {
+  readonly group: FileGroup;
+  readonly expanded: boolean;
+  readonly projectId: string;
+  readonly phone: boolean;
+  readonly onToggle: () => void;
+  readonly children: ReactNode;
+}
+
+/** A group's panel: its title (which folds it), count, what it is, and for a milestone its status and a way into it. */
+function GroupPanel({ group, expanded, projectId, phone, onToggle, children }: GroupPanelProps) {
+  const { milestone } = group;
+  const status = milestone === null ? null : MILESTONE_STATUS_TONE[milestone.status];
+  const toMilestone = milestone === null ? null : () => navigate(projectHref(projectId, 'work', { milestone: milestone.id }));
+  const title = (
+    <button type="button" aria-expanded={expanded} onClick={onToggle} className="flex min-w-0 cursor-pointer items-center gap-2 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-primary">
+      <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} className="text-muted-foreground" />
+      <span className="truncate">{group.title}</span>
+    </button>
+  );
+  const actions = (
+    <>
+      {status !== null && <StatusBadge tone={status.tone}>{status.word}</StatusBadge>}
+      {!phone && group.caption !== null && <span className="caption font-normal text-muted-foreground">{group.caption}</span>}
+      {toMilestone !== null && (phone ? <IconButton icon="external-link" label={`Open milestone ${group.title}`} size="sm" onClick={toMilestone} /> : <Button size="sm" variant="ghost" onClick={toMilestone}>Open milestone</Button>)}
+    </>
+  );
+  return <Panel title={title} count={group.files.length} actions={actions}>{children}</Panel>;
+}
+
+function RecentList({ files, ...rows }: { readonly files: readonly GroupedFile[] } & RowActions) {
+  const [pages, setPages] = useState(1);
+  const { count, next } = reveal(RECENT_PAGE, pages, files.length);
+  return (
+    <Panel>
+      {files.slice(0, count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge {...rows} />)}
+      {next > 0 && <Button variant="ghost" block onClick={() => setPages((now) => now + 1)}>{`Load ${next} older`}</Button>}
+    </Panel>
+  );
+}
+
+const stop = { onClick: (event: { stopPropagation: () => void }) => event.stopPropagation() };
+
+/** A file's thumbnail (a picture, read lazily) or, for any other file or a picture that will not load, its kind's glyph. */
+function Thumb({ projectId, file }: { readonly projectId: string; readonly file: ProjectFile }) {
+  const [broken, setBroken] = useState(false);
+  if (!isImageRecordPath(file.path) || broken) return <IconTile icon={iconOf(file)} />;
+  return <img src={recordUrlOf(projectId, file.path)} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} className="size-9 shrink-0 rounded-md bg-secondary object-cover" />;
+}
+
+interface FileRowProps extends RowActions {
+  readonly entry: GroupedFile;
+  /** Say it when a file nothing is attached to sits outside a group that already says so. */
+  readonly unlinkedBadge: boolean;
+}
+
+/** A Living Doc says whether every prompt carries it; any other file says what it is and what made it or holds it. */
+function rowFacts(file: ProjectFile): { readonly detail: string; readonly cue: string } {
+  const size = formatBytes(file.bytes);
+  if (file.kind === 'doc') return { detail: file.summary ?? 'No summary', cue: `Edited ${ago(file.mtimeMs)} · ${size}` };
+  const source = file.origin?.kind === 'trigger' ? file.origin.triggerName : file.origin?.kind === 'playbook' ? file.origin.workflowTitle : file.attachments[0]?.milestoneCode ?? file.attachments[0]?.milestoneTitle ?? (file.origin?.kind === 'visual_qa' ? 'Visual QA' : null);
+  return { detail: [KIND_LABEL[file.kind], source, size].filter((part) => part !== null).join(' · '), cue: ago(file.mtimeMs) };
+}
+
+function FileRow({ entry, unlinkedBadge, projectId, phone, selecting, picked, onOpen, onToggle, onAttach, onDelete }: FileRowProps) {
+  const { file, extra } = entry;
+  const { detail, cue } = rowFacts(file);
+  const name = file.kind === 'report' || file.kind === 'design' ? <Text truncate className="label">{file.title}</Text> : <Text variant="code" truncate>{file.name}</Text>;
+  const actions = [
+    { id: 'attach', label: 'Attach to…', icon: 'paperclip', onSelect: () => onAttach(file.path) },
+    { id: 'delete', label: 'Delete', icon: 'trash-2', destructive: true, onSelect: () => onDelete(file.path) },
+  ] as const;
+  return (
+    <PanelRow touch={phone} onClick={() => (selecting ? onToggle(file.path) : onOpen(file.path))}>
+      {selecting && <span {...stop}><Checkbox checked={picked.has(file.path)} onCheckedChange={() => onToggle(file.path)}><span className="sr-only">{`Select ${file.name}`}</span></Checkbox></span>}
+      <Thumb projectId={projectId} file={file} />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-center gap-1.5">
+          {name}
+          {file.kind === 'doc' && (file.alwaysInclude ? <Badge className="bg-primary/12 text-primary"><Icon name="pin" size={12} />Always include</Badge> : <Badge variant="outline">Indexed</Badge>)}
+          {extra > 0 && <Badge variant="outline" title={`Also attached to ${extra} more active ${extra === 1 ? 'milestone' : 'milestones'}`}>{`+${extra}`}</Badge>}
+          {unlinkedBadge && file.kind !== 'doc' && file.attachments.length === 0 && <Badge variant="outline">Unlinked</Badge>}
+        </span>
+        <span className="small truncate text-muted-foreground">{detail}</span>
+        {phone && <span className="caption text-muted-foreground">{cue}</span>}
+      </div>
+      {!phone && <span className="caption shrink-0 tabular-nums text-muted-foreground">{cue}</span>}
+      {!selecting && (
+        <span {...stop} className="flex shrink-0 items-center">
+          {phone ? <ActionMenu label={`Actions for ${file.name}`} variant="ghost" size="touch" items={actions} /> : (
+            <>
+              <IconButton icon="paperclip" size="sm" label={`Attach ${file.name}`} title="Attach to…" onClick={() => onAttach(file.path)} />
+              <IconButton icon="trash-2" size="sm" label={`Delete ${file.name}`} title="Delete" className="hover:text-destructive" onClick={() => onDelete(file.path)} />
+            </>
+          )}
+        </span>
+      )}
+    </PanelRow>
+  );
+}
+
+interface BulkBarProps {
+  readonly chosen: readonly ProjectFile[];
+  readonly onClear: () => void;
+  readonly onAttach: () => void;
+  readonly onDelete: () => void;
+}
+
+function BulkBar({ chosen, onClear, onAttach, onDelete }: BulkBarProps) {
+  const none = chosen.length === 0;
+  return (
+    <section aria-label="Bulk actions" className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-4 py-1.5">
+      <Icon name="square-check" size={14} className="text-primary" />
+      <span className="label min-w-0 flex-1">
+        {`${chosen.length} selected`}
+        <span className="font-normal text-muted-foreground">{` · ${formatBytes(chosen.reduce((sum, file) => sum + file.bytes, 0))}`}</span>
+      </span>
+      <Button size="sm" variant="ghost" disabled={none} onClick={onClear}>Clear</Button>
+      <Button size="sm" icon="paperclip" disabled={none} onClick={onAttach}>Attach to…</Button>
+      <Button size="sm" variant="danger" icon="trash-2" disabled={none} onClick={onDelete}>Delete selected</Button>
+    </section>
+  );
+}
+
+/** A phone's filters: the kind and Select, which a desktop's toolbar holds. */
+function FilterSheet({ open, onOpenChange, view }: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void; readonly view: View }) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange} kind="form" title="Filter files" footer={<Button variant="primary" size="touch" block onClick={() => onOpenChange(false)}>Done</Button>}>
+      <div className="flex flex-col gap-4 p-4">
+        {kindPills(view)}
+        <SelectToggle view={view} size="touch" />
+      </div>
+    </Sheet>
+  );
+}
+
+interface RuleSet {
+  readonly id: 'global' | 'project';
+  readonly title: string;
+  readonly scope: string;
+  readonly description: string;
+  /** What the server last answered; null while it is read. */
+  readonly value: { readonly content: string; readonly importedFromV2At?: number | null | undefined } | null;
+  readonly busy: boolean;
+  readonly error: string | null;
+  /** Writes the rules; resolves to whether they went through. */
+  readonly write: (content: string) => Promise<boolean>;
+}
+
+/** The two rule sets every prompt carries: the host's, then the project's; each opens in its own sheet to edit. */
+function HouseRules({ projectId }: { readonly projectId: string }) {
+  const socket = useTransport();
+  const global = useRemote(() => socket.call('global.rules', { op: 'get' }));
+  const project = useRemote(() => socket.call('roadmap.rules', { op: 'get' }, projectId));
+  const [editing, setEditing] = useState<RuleSet['id'] | null>(null);
+  const sets: readonly RuleSet[] = [
+    { id: 'global', title: 'Global engineering standards', scope: 'Every project', description: "Followed by every project's agents, on top of each project's own rules.", value: global.value, busy: global.busy, error: global.error, write: (content) => global.run(() => socket.call('global.rules', { op: 'set', content })) },
+    { id: 'project', title: 'Project house rules', scope: 'This project', description: "This project's own rules for its agents.", value: project.value, busy: project.busy, error: project.error, write: (content) => project.run(() => socket.call('roadmap.rules', { op: 'set', content }, projectId)) },
+  ];
+  const editor = sets.find((each) => each.id === editing);
+  return (
+    <>
+      <DocumentsHeader projectId={projectId} tab="rules" />
+      <Page width="narrow">
+        <Panel title="House rules" count={sets.length} actions={<span className="caption font-normal text-muted-foreground">Always included in every prompt</span>}>
+          {sets.map((set) => <RulesRow key={set.id} set={set} onEdit={() => setEditing(set.id)} />)}
+        </Panel>
+      </Page>
+      {editor !== undefined && <RulesSheet key={editor.id} set={editor} onClose={() => setEditing(null)} />}
+    </>
+  );
+}
+
+const sizeOfText = (content: string): string => formatBytes(new TextEncoder().encode(content).length);
+
+function RulesRow({ set, onEdit }: { readonly set: RuleSet; readonly onEdit: () => void }) {
+  return (
+    <PanelRow>
+      <IconTile icon="scroll-text" />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-center gap-1.5"><Text className="label" truncate>{set.title}</Text><Badge variant="outline">{set.scope}</Badge></span>
+        {set.error !== null && set.value === null ? <Said alert>{set.error}</Said> : <span className="small truncate text-muted-foreground">{set.description}</span>}
+      </div>
+      <span className="caption shrink-0 tabular-nums text-muted-foreground">{set.value === null ? '' : sizeOfText(set.value.content)}</span>
+      <Button size="sm" disabled={set.value === null} onClick={onEdit} aria-label={`Edit ${set.title}`}>Edit</Button>
+    </PanelRow>
+  );
+}
+
+/** One rule set's text in a sheet: Save writes it and closes the sheet, a refusal says why and keeps the text. */
+function RulesSheet({ set, onClose }: { readonly set: RuleSet; readonly onClose: () => void }) {
+  const phone = useMediaQuery(BELOW_MD);
+  const [content, setContent] = useDraft(set.value?.content ?? '');
+  const importedAt = set.value?.importedFromV2At ?? null;
+  const save = async () => {
+    if (await set.write(content)) onClose();
+  };
+  return (
+    <Sheet open onOpenChange={(open) => !open && onClose()} kind="form" title={set.title} badges={<Badge variant="outline">{set.scope}</Badge>}
+      footer={(
+        <>
+          <Button size={phone ? 'touch' : 'md'} onClick={onClose}>Cancel</Button>
+          <Button variant="primary" size={phone ? 'touch' : 'md'} disabled={set.value === null || content === set.value.content} loading={set.busy} onClick={() => void save()}>{set.busy ? 'Saving…' : 'Save'}</Button>
+        </>
+      )}>
+      <div className="flex flex-col gap-2 p-4 md:px-6">
+        {set.value !== null
+          ? <Textarea code aria-label={set.title} rows={phone ? 16 : 18} className="field-sizing-fixed resize-y" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
+          : set.error === null && <Skeleton className="h-40 w-full" />}
+        {importedAt !== null && <Text variant="small" muted>Imported from v2 on {new Date(importedAt).toLocaleDateString()}</Text>}
+        {set.error !== null && <Said alert>{set.error}</Said>}
+      </div>
+    </Sheet>
   );
 }
