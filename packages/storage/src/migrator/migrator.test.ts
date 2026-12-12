@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -231,36 +231,36 @@ describe('v2 → v3 migrator core', () => {
     await expect(migrateV2ToV3(v2, join(root, 'first'), NOW)).rejects.toThrow(/not empty/);
   });
 
-  it('converts v2 knowledge areas read-only into v3 packs, their README front matter normalised and contents list dropped', async () => {
+  it('converts v2 knowledge areas read-only into Living Docs: front matter reduced to title, summary and alwaysInclude, every topic file kept', async () => {
     const root = tempRoot();
     const v2 = writeV2Home(root);
     writeV2Packs(join(v2, 'projects', 'p1', 'records', 'knowledge'), {
       ...V2_PACKS,
       native: { 'pack.md': '---\ntitle: Native\nroles: [coder]\n---\nAlready v3.\n', 'README.md': '# stale contents page\n' },
       blank: { 'README.md': '\uFEFF---\ntitle: "   "\neveryone: true\n---\n# Blank\n' },
+      'layers_': { 'README.md': '---\ntitle: Same slug\n---\n# Same\n' },
     });
     const before = snapshot(v2);
 
     const report = await migrateV2ToV3(v2, join(root, 'v3'), NOW);
 
     expect(snapshot(v2)).toEqual(before);
-    expect(report.projects[0]?.counts.knowledgePacks).toBe(6);
-    const knowledge = join(root, 'v3', 'projects', 'p1', 'knowledge');
-    const pack = (name: string): string => readFileSync(join(knowledge, name, 'pack.md'), 'utf8');
-    expect(pack('foundation-register')).toBe(`---\ntitle: Foundation register\nroles: [lead]\n---\n# Foundation register\n\n${V2_FOUNDATION_DESCRIPTION}\n`);
-    expect(pack('layers')).toBe('---\ntitle: Architecture and layer boundaries\npaths: [src/shared, webpack.config.js, docs]\neveryone: true\n---\n# Layers\n');
-    expect(pack('dated')).toBe('---\ntitle: Dated "pack"\npaths: [backend]\n---\n# Dated\n');
-    expect(pack('checked')).toBe('---\ntitle: Checked\npaths: [src]\nverified: 0114675\n---\n# Checked\n');
-    expect(pack('native')).toBe('---\ntitle: Native\nroles: [coder]\n---\nAlready v3.\n');
-    expect(pack('blank')).toBe('---\ntitle: blank\neveryone: true\n---\n# Blank\n');
-    expect(readdirSync(knowledge).sort()).toEqual(['blank', 'checked', 'dated', 'foundation-register', 'layers', 'native']);
-    expect(readdirSync(join(knowledge, 'foundation-register')).sort()).toEqual(['notes.md', 'pack.md', 'register.md']);
-    expect(readdirSync(join(knowledge, 'layers')).sort()).toEqual(['overview.md', 'pack.md']);
-    expect(readFileSync(join(knowledge, 'dated', 'a.md'), 'utf8')).toBe('---\nverified: 2026-12-02\n---\n# A\n');
-    expect(report.anomalies).toEqual(expect.arrayContaining([
-      'knowledge pack layers: include "~/shared" lies outside the project, dropped',
-      'knowledge pack layers: diagram.png not carried (only top-level .md files are)',
-    ]));
+    expect(report.projects[0]?.counts.knowledgePacks).toBe(7);
+    const project = join(root, 'v3', 'projects', 'p1');
+    const docs = join(project, 'records', 'docs');
+    const doc = (slug: string): string => readFileSync(join(docs, `${slug}.md`), 'utf8');
+    expect(existsSync(join(project, 'knowledge'))).toBe(false);
+    expect(readdirSync(docs).sort()).toEqual(['blank.md', 'checked.md', 'dated.md', 'foundation-register.md', 'layers-2.md', 'layers.md', 'native.md']);
+    expect(doc('foundation-register')).toBe(`---\ntitle: Foundation register\nsummary: ${V2_FOUNDATION_DESCRIPTION.slice(0, 160).trim()}\nalwaysInclude: false\n---\n\n`
+      + `# Foundation register\n\n${V2_FOUNDATION_DESCRIPTION}\n\n---\n\n# Notes\n\n---\n\n# Register\n`);
+    expect(doc('layers')).toBe('---\ntitle: Architecture and layer boundaries\nsummary: ""\nalwaysInclude: true\n---\n\n# Layers\n\n---\n\n# Overview\n');
+    expect(doc('layers-2')).toBe('---\ntitle: Same slug\nsummary: ""\nalwaysInclude: false\n---\n\n# Same\n');
+    // A topic file's own front matter is content, kept whole.
+    expect(doc('dated')).toBe('---\ntitle: "Dated \\"pack\\""\nsummary: ""\nalwaysInclude: false\n---\n\n# Dated\n\n---\n\n---\nverified: 2026-12-02\n---\n# A\n');
+    expect(doc('checked')).toBe('---\ntitle: Checked\nsummary: ""\nalwaysInclude: false\n---\n\n# Checked\n');
+    expect(doc('native')).toBe('---\ntitle: Native\nsummary: Already v3.\nalwaysInclude: false\n---\n\nAlready v3.\n');
+    expect(doc('blank')).toBe('---\ntitle: blank\nsummary: ""\nalwaysInclude: true\n---\n\n# Blank\n');
+    expect(report.anomalies).toContain('knowledge pack layers: diagram.png not carried (only top-level .md files are)');
   });
 
   it('reads knowledge from the project\'s .relay folder, read-only, when its records folder holds none', async () => {
@@ -277,7 +277,7 @@ describe('v2 → v3 migrator core', () => {
 
     expect(snapshot(project)).toEqual(before);
     expect(report.projects[0]?.counts.knowledgePacks).toBe(1);
-    expect(readFileSync(join(root, 'v3', 'projects', 'p1', 'knowledge', 'area', 'pack.md'), 'utf8')).toBe('---\ntitle: Area\nroles: [lead]\n---\n# Area\n');
+    expect(readFileSync(join(root, 'v3', 'projects', 'p1', 'records', 'docs', 'area.md'), 'utf8')).toBe('---\ntitle: Area\nsummary: ""\nalwaysInclude: false\n---\n\n# Area\n');
   });
 });
 

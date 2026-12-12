@@ -1,5 +1,5 @@
 // One v2 project store (`relay.db`, read-only) migrated into a fresh v3 project folder: `project.db`, `blobs/` for
-// payloads too large to keep inline, and `records/` exported from the migrated roadmap.
+// payloads too large to keep inline, and `records/docs/` Living Docs made from the v2 knowledge areas.
 import { mkdirSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
@@ -28,7 +28,7 @@ const SETTLED_TABLES = new Set([...READ_TABLES, ...SETUP_TABLES, ...EMPTY_TABLES
 
 /**
  * Migrates the v2 store at `v2Store` into the v3 project folder `dir` (created fresh), with the v2 knowledge folder
- * (the first of `knowledgeSources` that exists) as its `knowledge/` packs; returns what it holds now.
+ * (the first of `knowledgeSources` that exists) as its `records/docs/` Living Docs; returns what it holds now.
  */
 export function migrateProject(
   projectId: string, v2Store: string, knowledgeSources: readonly string[], dir: string, now: () => number, report: MigrationReport,
@@ -64,7 +64,7 @@ export function migrateProject(
     conn.db.exec('DETACH DATABASE v2');
     conn.db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)');
     assertIntegrity(conn.db, `project ${projectId}`);
-    const knowledgePacks = migrateKnowledge(knowledgeSources, join(dir, 'knowledge'), report);
+    const knowledgePacks = migrateKnowledge(knowledgeSources, join(dir, 'records', 'docs'), report);
     const counts = { ...countRows(conn.db), blobs: blobs.list().length, knowledgePacks };
     const sizes = { v2Bytes: statSync(v2Store).size, dbBytes: statSync(join(dir, 'project.db')).size, blobBytes: blobBytes(conn.db) };
     return { id: projectId, v2SchemaVersion, counts, pruned: { sessions: pruned.sessions, items: pruned.items }, sizes, notCarried };

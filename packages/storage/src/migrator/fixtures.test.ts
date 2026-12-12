@@ -58,20 +58,18 @@ function sourceCounts(store: string): Record<string, unknown> {
   }
 }
 
-/** Every file of every migrated knowledge pack under `v3Home`, as `<project>/<pack>/<file>` → its text. */
-function knowledgeFiles(v3Home: string): Record<string, string> {
+/** Every migrated Living Doc under `v3Home`, as `<project>/<slug>.md` → its text. */
+function livingDocs(v3Home: string): Record<string, string> {
   const files: Record<string, string> = {};
   for (const project of readdirSync(join(v3Home, 'projects'))) {
-    const dir = join(v3Home, 'projects', project, 'knowledge');
-    for (const pack of existsSync(dir) ? readdirSync(dir) : []) {
-      for (const file of readdirSync(join(dir, pack))) files[`${project}/${pack}/${file}`] = readFileSync(join(dir, pack, file), 'utf8');
-    }
+    const dir = join(v3Home, 'projects', project, 'records', 'docs');
+    for (const file of existsSync(dir) ? readdirSync(dir) : []) files[`${project}/${file}`] = readFileSync(join(dir, file), 'utf8');
   }
   return files;
 }
 
-/** The frontmatter keys of a `pack.md`, as v3 reads it (`title`, `paths`, `roles`, `everyone`, `verified`). */
-const packHead = (text: string): string[] => (/^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? '').split('\n').map((line) => line.split(':')[0] ?? '');
+/** The frontmatter keys of a Living Doc (`title`, `summary`, `alwaysInclude`). */
+const docHead = (text: string): string[] => (/^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? '').split('\n').map((line) => line.split(':')[0] ?? '');
 
 const pragmaRows = (path: string, pragma: string): unknown[] => {
   const db = new DatabaseSync(path, { readOnly: true });
@@ -139,21 +137,21 @@ describe.skipIf(!existsSync(MANIFEST))('v2 → v3 migration of the real Relay an
     expect(second).toEqual(first);
   });
 
-  it('migrates every Relay and TikTok knowledge area into a v3 pack, the same way each time', () => {
-    const files = knowledgeFiles(join(root, 'first'));
+  it('migrates every Relay and TikTok knowledge area into a Living Doc, the same way each time', () => {
+    const docs = livingDocs(join(root, 'first'));
     for (const record of manifest.records) {
       const areas = new Set(record.files.filter((file) => file.includes('/knowledge/')).map((file) => file.split('/')[3]));
       expect(first.projects.find((project) => project.id === record.name)?.counts.knowledgePacks).toBe(areas.size);
-      for (const area of areas) {
-        const pack = files[`${record.name}/${area}/pack.md`] ?? '';
-        expect(packHead(pack).filter((key) => !['title', 'paths', 'roles', 'everyone', 'verified'].includes(key))).toEqual([]);
-        expect(pack).toMatch(/\n(paths|roles|everyone): /);
-        expect(pack).not.toContain('<!-- Contents below');
+      const mine = Object.entries(docs).filter(([name]) => name.startsWith(`${record.name}/`));
+      expect(mine).toHaveLength(areas.size);
+      for (const [, doc] of mine) {
+        expect(docHead(doc)).toEqual(['title', 'summary', 'alwaysInclude']);
+        expect(doc).not.toContain('<!-- Contents below');
       }
     }
-    expect(files['a5b84980d27e/v3-architecture/pack.md']).toMatch(/^---\ntitle: v3-architecture\npaths: \[relay-v3\]\neveryone: true\n---\n# v3-architecture\n/);
-    expect(files['a5b84980d27e/v3-architecture/architecture.md']).toBe(readFileSync(join(FIXTURES, 'records', 'a5b84980d27e', 'knowledge', 'v3-architecture', 'architecture.md'), 'utf8'));
-    expect(knowledgeFiles(join(root, 'second'))).toEqual(files);
+    expect(docs['a5b84980d27e/v3-architecture.md']).toMatch(/^---\ntitle: v3-architecture\nsummary: .*\nalwaysInclude: true\n---\n\n# v3-architecture\n/);
+    const architecture = readFileSync(join(FIXTURES, 'records', 'a5b84980d27e', 'knowledge', 'v3-architecture', 'architecture.md'), 'utf8');
+    expect(docs['a5b84980d27e/v3-architecture.md']).toContain(architecture.trim());
+    expect(livingDocs(join(root, 'second'))).toEqual(docs);
   });
 });
-

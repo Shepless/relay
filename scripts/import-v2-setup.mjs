@@ -55,7 +55,7 @@ try {
   const repoDir = resolve(args.repo ?? process.cwd());
   const projectId = args.project ?? projectOf(v2Home, repoDir);
   const importV2Setup = await loadImporter();
-  const report = importV2Setup({ v2Home, v3Home, projectId, repoDir });
+  const report = importV2Setup({ v2Home, v3Home, projectId });
   process.stdout.write(`Imported ${projectId} from ${v2Home} into ${v3Home}\n`
     + section('Copied', report.copied) + section('Skipped', report.skipped) + section('Unmapped', report.unmapped));
 } catch (error) {

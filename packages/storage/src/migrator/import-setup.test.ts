@@ -1,5 +1,5 @@
 // The v2 → preview set-up importer, run on a synthetic v2 home whose records and `project_state` row are shaped
-// verbatim as the live v2 Relay's, against a real git repository for the packs' `verified` commits.
+// verbatim as the live v2 Relay's.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -45,18 +45,10 @@ const V3_ARCHITECTURE = '---\ntitle: v3-architecture\ndescription: "Relay v3\'s 
   + '# v3-architecture\n\nRelay v3\'s locked architecture.\nverified: 0114675\n\n<!-- Contents below are kept up to date by Relay -->\n\n## Contents\n';
 const RULES = '# Rules\n\n- Keep it small.\n';
 
-const git = (repo: string, ...args: string[]): string =>
-  spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).stdout.trim();
-
-/** A v2 home with project `p1`'s full set-up, a repository with one commit, and the v3 home to import into. */
-function setup(): { v2: string; v3: string; repo: string; head: string; records: string } {
+/** A v2 home with project `p1`'s full set-up, and the v3 home to import into. */
+function setup(): { v2: string; v3: string; records: string } {
   const root = mkdtempSync(join(tmpdir(), 'relay-import-setup-'));
   roots.push(root);
-  const repo = join(root, 'repo');
-  mkdirSync(repo);
-  git(repo, 'init', '-q');
-  git(repo, 'commit', '-q', '--allow-empty', '-m', 'first');
-  const head = git(repo, 'rev-parse', 'HEAD');
   const v2 = writeV2Home(root);
   writeFileSync(join(v2, 'rules.md'), '# House rules\n\n- Be plain.\n');
   writeFileSync(join(v2, 'vapid.json'), '{"privateKey":"secret"}');
@@ -68,14 +60,11 @@ function setup(): { v2: string; v3: string; repo: string; head: string; records:
   writeFileSync(join(records, 'run.json'), JSON.stringify(RUN, null, 2));
   writeV2Packs(join(records, 'knowledge'), {
     ...V2_PACKS, 'v3-architecture': { 'README.md': V3_ARCHITECTURE, 'architecture.md': '# Architecture\n' },
-    fresh: { 'README.md': `---\ntitle: Fresh\ninclude: [src]\nverified: ${head}\n---\n# Fresh\n` },
-    pinned: { 'README.md': `---\ntitle: Pinned\ninclude: [src]\nverified_at_commit: ${head}\n---\n# Pinned\n` },
-    topical: { 'README.md': '---\ntitle: Topical\ninclude: [src]\n---\n# Topical\n', 'a.md': '---\nverified: 2026-12-02\n---\n# A\n', 'b.md': `---\nverified: ${head}\n---\n# B\n` },
   });
   const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
   store.exec(`${PROJECT_STATE} ${BASELINES}`);
   store.close();
-  return { v2, v3: join(root, 'v3'), repo, head, records };
+  return { v2, v3: join(root, 'v3'), records };
 }
 
 const projectDb = (v3: string): DatabaseSync => new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'), { readOnly: true });
@@ -83,10 +72,10 @@ const SETUP_ROW = `SELECT house_rules, check_command, release_target, release_by
 const consentsOf = (db: DatabaseSync): Record<string, unknown> =>
   Object.fromEntries(db.prepare('SELECT key, value FROM standing_consents ORDER BY key').all().map((row) => [row['key'], row['value']]));
 
-test('imports the house rules, packs, check and recipes read-only, marking unverifiable packs stale and carrying no agents, chats or secrets', () => {
-  const { v2, v3, repo, head } = setup();
+test('imports the house rules, knowledge areas as Living Docs, check and recipes read-only, carrying no agents, chats or secrets', () => {
+  const { v2, v3 } = setup();
   const before = snapshot(v2);
-  const report = importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', repoDir: repo, now: () => 5000 });
+  const report = importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', now: () => 5000 });
 
   expect(snapshot(v2)).toEqual(before);
   expect(readFileSync(join(v3, 'rules.md'), 'utf8')).toBe('# House rules\n\n- Be plain.\n');
@@ -97,34 +86,31 @@ test('imports the house rules, packs, check and recipes read-only, marking unver
   db.close();
   expect(consents).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', 'recipe:run': JSON.stringify(RUN), 'recipe:build': JSON.stringify(BUILD) });
 
-  const knowledge = join(v3, 'projects', 'p1', 'knowledge');
-  expect(readdirSync(knowledge).sort()).toEqual(['checked', 'dated', 'foundation-register', 'fresh', 'layers', 'pinned', 'topical', 'v3-architecture']);
-  expect(readFileSync(join(knowledge, 'v3-architecture', 'pack.md'), 'utf8')).toBe('---\ntitle: v3-architecture\npaths: [relay-v3]\neveryone: true\n---\n# v3-architecture\n\nRelay v3\'s locked architecture.\nverified: 0114675\n');
-  expect(readFileSync(join(knowledge, 'fresh', 'pack.md'), 'utf8')).toContain(`verified: ${head}\n`);
-  // v2's `verified_at_commit`, or failing a README commit the first topic front matter's, carries; a date never does.
-  expect(readFileSync(join(knowledge, 'pinned', 'pack.md'), 'utf8')).toBe(`---\ntitle: Pinned\npaths: [src]\nverified: ${head}\n---\n# Pinned\n`);
-  expect(readFileSync(join(knowledge, 'topical', 'pack.md'), 'utf8')).toBe(`---\ntitle: Topical\npaths: [src]\nverified: ${head}\n---\n# Topical\n`);
-  expect(readFileSync(join(knowledge, 'dated', 'pack.md'), 'utf8')).not.toContain('verified');
-  expect(readFileSync(join(knowledge, 'checked', 'pack.md'), 'utf8')).toBe('---\ntitle: Checked\npaths: [src]\n---\n# Checked\n');
+  const docs = join(v3, 'projects', 'p1', 'records', 'docs');
+  expect(readdirSync(docs).sort()).toEqual(['checked.md', 'dated.md', 'foundation-register.md', 'layers.md', 'v3-architecture.md']);
+  expect(existsSync(join(v3, 'projects', 'p1', 'knowledge'))).toBe(false);
+  // The README's page text, then each topic file whole; `include` and `verified` are not carried, `everyone` is `alwaysInclude`.
+  expect(readFileSync(join(docs, 'v3-architecture.md'), 'utf8')).toBe(
+    '---\ntitle: v3-architecture\nsummary: "Relay v3\'s locked architecture."\nalwaysInclude: true\n---\n\n'
+    + '# v3-architecture\n\nRelay v3\'s locked architecture.\nverified: 0114675\n\n---\n\n# Architecture\n');
 
   expect(existsSync(join(v3, 'agents')) || existsSync(join(v3, 'global.db')) || existsSync(join(v3, 'vapid.json'))).toBe(false);
   expect(report.skipped).toEqual(expect.arrayContaining(['agents (standalone agents are retired)', 'vapid.json (a secret key)',
-    'push-subscriptions.json (secrets)', 'chats and runs (the preview starts its own)',
-    "knowledge pack checked: verified 0114675 is not in the repository's history, marked stale"]));
+    'push-subscriptions.json (secrets)', 'chats and runs (the preview starts its own)']));
   expect(report.unmapped).toEqual(expect.arrayContaining(['settings.json plan.buildAtOnce', 'knowledge pack layers: diagram.png not carried (only top-level .md files are)']));
-  expect(report.copied).toEqual(expect.arrayContaining(['app house rules', 'project house rules', 'project check', 'release recipe', 'run recipe', 'build recipe', 'knowledge pack v3-architecture']));
+  expect(report.copied).toEqual(expect.arrayContaining(['app house rules', 'project house rules', 'project check', 'release recipe', 'run recipe', 'build recipe', '5 Living Docs (from knowledge areas)']));
 });
 
-test('a second import replaces the first outright: no baseline falls back to the rules line, a dropped v2 file or recipe goes', () => {
-  const { v2, v3, repo, records } = setup();
-  importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', repoDir: repo, now: () => 5000 });
+test('a second import replaces the first outright: no baseline falls back to the rules line, a dropped v2 topic or recipe goes', () => {
+  const { v2, v3, records } = setup();
+  importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', now: () => 5000 });
   rmSync(join(records, 'knowledge', 'foundation-register', 'notes.md'));
   rmSync(join(records, 'run.json'));
   writeFileSync(join(records, 'rules.md'), '# Rules\n\ncheck-command: npm run check\n');
   const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
   store.exec("UPDATE baselines SET state = 'none'");
   store.close();
-  const second = importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', repoDir: repo, now: () => 9000 });
+  const second = importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', now: () => 9000 });
 
   expect(second.skipped).toContain('run recipe (v2 has none)');
   const db = projectDb(v3);
@@ -133,7 +119,9 @@ test('a second import replaces the first outright: no baseline falls back to the
   ]);
   expect(db.prepare('SELECT check_command FROM project_settings').get()).toEqual({ check_command: 'npm run check' });
   db.close();
-  expect(readdirSync(join(v3, 'projects', 'p1', 'knowledge', 'foundation-register')).sort()).toEqual(['pack.md', 'register.md']);
+  const register = readFileSync(join(v3, 'projects', 'p1', 'records', 'docs', 'foundation-register.md'), 'utf8');
+  expect(register).toContain('# Register');
+  expect(register).not.toContain('# Notes');
 });
 
 test('the import-v2-setup script imports with its overrides and prints what it copied, skipped and left unmapped', () => {
@@ -148,7 +136,7 @@ test('the import-v2-setup script imports with its overrides and prints what it c
   expect(result.status).toBe(0);
   expect(result.stdout).toMatch(/^Imported p1 from .+ into .+\nCopied \(\d+\)\n {2}- app house rules\n/);
   expect(result.stdout).toMatch(/\nSkipped \(\d+\)\n[\s\S]*\nUnmapped \(\d+\)\n {2}- settings\.json plan\.buildAtOnce\n/);
-  expect(existsSync(join(v3, 'projects', 'p1', 'knowledge', 'v3-architecture', 'pack.md'))).toBe(true);
+  expect(existsSync(join(v3, 'projects', 'p1', 'records', 'docs', 'v3-architecture.md'))).toBe(true);
 });
 
 test('the full migration carries the whole v2 set-up: house rules, check, release recipe and settings, run and build recipes', async () => {
