@@ -53,6 +53,7 @@ test('project.db migrates once, idempotently, into 29 strict tables and one FTS5
     { version: 21, name: 'rebase_repairs' },
     { version: 22, name: 'record_attachments' },
     { version: 23, name: 'project_integrations' },
+    { version: 24, name: 'playbook_recent_index' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -663,6 +664,27 @@ test('022 carries a 021 project over: an attachment belongs to one milestone or 
   db.exec("DELETE FROM slices WHERE id = 's1'; DELETE FROM releases WHERE id = 'rel1'; DELETE FROM milestones WHERE id = 'm1'");
   expect(count(db, 'record_attachments')).toBe(0);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  db.close();
+});
+
+test('024 carries a 023 project over: the finished Playbooks are read newest first by seeking their partial index, with no scan or sort', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 23));
+  seedProject(db);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 23);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  // Slice and release runs (never Playbooks) vastly outnumber the finished Playbooks the rail reads.
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_kind, ended_at, created_at, updated_at)
+      SELECT 'bulk' || i, CASE WHEN i % 2 = 0 THEN 's1' END, 'Build', '[]', 'done', CASE WHEN i % 2 = 0 THEN 'delivery' ELSE 'release' END, i, i + 10, i + 10 FROM n;
+    INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, ended_at, created_at, updated_at) VALUES
+      ('p1', 'Think', '[]', 'done', 'thinking', 1, 1, 1), ('p2', 'Think', '[]', 'done', 'thinking', 2, 2, 2),
+      ('open', 'Think', '[]', 'active', 'thinking', NULL, 3, 3);
+    ANALYZE;`);
+  const finished = "SELECT id FROM runs INDEXED BY runs_playbook_recent WHERE ended_at IS NOT NULL AND slice_id IS NULL AND workflow_kind = 'thinking' ORDER BY created_at DESC, id DESC LIMIT 4";
+  expectIndexedRead(db, finished, 'runs_playbook_recent');
+  expect(db.prepare(finished).all()).toEqual([{ id: 'p2' }, { id: 'p1' }]); // the open Playbook and every slice run stay out
   db.close();
 });
 
