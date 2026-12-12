@@ -110,11 +110,15 @@ function kindOfName(name: string): FileKind {
 
 /**
  * The file route's URL for a sent attachment: one the server stored in the project's uploads
- * (`…/projects/<id>/uploads/<name>`) by `/api/file/<id>@uploads/<name>`, any other by the project file route.
+ * (`…/projects/<id>/uploads/<name>`) by `/api/file/<id>@uploads/<name>`, one of the project's records
+ * (`…/projects/<id>/records/<kind>/<name>`, such as an annotated screenshot) by `/api/file/<id>@records/<kind>/<name>`,
+ * any other by the project file route.
  */
 export function attachmentUrl(path: string, fileUrl: (path: string) => string): string {
-  const match = /\/projects\/([^/]+)\/uploads\/([^/]+)$/.exec(path);
-  return match === null ? fileUrl(path) : `/api/file/${encodeURIComponent(match[1] ?? '')}@uploads/${encodeURIComponent(match[2] ?? '')}`;
+  const stored = /\/projects\/([^/]+)\/(uploads\/[^/]+|records\/(?:docs|designs|reports|qa)\/[^/]+)$/.exec(path);
+  if (stored === null) return fileUrl(path);
+  const [, id = '', rest = ''] = stored;
+  return `/api/file/${encodeURIComponent(id)}@${rest.split('/').map(encodeURIComponent).join('/')}`;
 }
 
 interface SentAttachmentsProps {

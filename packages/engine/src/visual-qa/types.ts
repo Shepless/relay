@@ -8,7 +8,8 @@ export const VIEWPORTS = {
 } as const;
 
 export type ViewportName = keyof typeof VIEWPORTS;
-export type Viewport = (typeof VIEWPORTS)[ViewportName];
+/** A capture size; wider than the two fixed ones so a preview can be shown at the size the owner annotated it. */
+export interface Viewport { readonly width: number; readonly height: number; readonly mobile: boolean }
 
 /** The `<html>` attribute a tint is set on. */
 export const TINT_ATTRS = ['data-tint', 'data-theme'] as const;
@@ -40,6 +41,13 @@ export interface AuditFinding {
 export interface PageErrorEntry {
   readonly kind: 'page_error' | 'console_error';
   readonly detail: string;
+}
+
+/** A request the page made that failed (HTTP status 400 or more). */
+export interface NetworkErrorEntry {
+  readonly status: number;
+  readonly url: string;
+  readonly method: string;
 }
 
 export interface VisualQaRequest {
@@ -85,6 +93,8 @@ export interface BrowserPage {
   screenshot(fullPage: boolean): Promise<Buffer>;
   /** The errors raised since the last call. */
   drainErrors(): readonly PageErrorEntry[];
+  /** The failed requests (status >= 400) since the last call, when the page watches the network. */
+  drainNetworkErrors?(): readonly NetworkErrorEntry[];
   close(): Promise<void>;
 }
 

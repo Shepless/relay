@@ -1,6 +1,6 @@
 import { previewAdapterKind, previewCapabilities, previewConfig, previewSurface, STACK_ICON_KEYS } from '../preview-config';
 import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
-import { count, done, limit, name, none, procedure, timestamp } from './common';
+import { count, done, limit, name, none, procedure, sessionId, timestamp } from './common';
 
 const runState = oneOf(['stopped', 'starting', 'running', 'failed']);
 /** A branch checked out in one of the project's worktree folders; `branch` is null for a detached checkout. */
@@ -38,6 +38,52 @@ const detectedItem = object({
   role: oneOf(['http_entry', 'process', 'compose', 'console']),
   detail: string(),
 });
+
+/** What one annotation may carry: callouts over a page, or lines of a console's output. */
+export const ANNOTATE_LIMITS = { pins: 20, consoleLines: 200 } as const;
+const MAX_PINS = ANNOTATE_LIMITS.pins;
+/** Page sizes the annotation overlay is captured at, in CSS pixels. */
+const pageSize = number({ integer: true, min: 200, max: 4_096 });
+const rectNumber = number({ min: 0, max: 100_000 });
+
+/** One numbered callout the owner drew on the page: an element or a free box, with a category and a note. */
+const pin = object({
+  n: number({ integer: true, min: 1, max: MAX_PINS }),
+  mode: oneOf(['element', 'box']),
+  category: oneOf(['layout', 'bug', 'performance', 'copy']),
+  note: string(),
+  selector: optional(nullable(string())),
+  text: optional(nullable(string())),
+  rect: object({ x: rectNumber, y: rectNumber, width: rectNumber, height: rectNumber }),
+});
+
+/** The owner's own annotation of a web page (callouts over a screenshot) or of a console preview's output (a line range), sent to Lead. */
+const annotation = discriminated(
+  'kind',
+  object({
+    kind: literal('web'),
+    route: string(),
+    viewport: object({ width: pageSize, height: pageSize }),
+    scrollY: optional(count),
+    target: optional(nullable(string())),
+    /** One to `ANNOTATE_LIMITS.pins`; the engine refuses any other count. */
+    pins: array(pin),
+    consoleErrors: optional(array(string())),
+    networkErrors: optional(array(string())),
+  }),
+  object({
+    kind: literal('console'),
+    fromLine: number({ integer: true, min: 1 }),
+    toLine: number({ integer: true, min: 1 }),
+    /** At most `ANNOTATE_LIMITS.consoleLines`; the engine refuses more. */
+    lines: array(string()),
+    tag: oneOf(['bug', 'performance', 'question', 'note']),
+    note: string(),
+    command: optional(string()),
+    target: optional(nullable(string())),
+    exitCode: optional(nullable(int)),
+  }),
+);
 
 /** The running product preview: its state, surface, services, logs and saved configuration. */
 export const PREVIEW_PROCEDURES = {
@@ -99,4 +145,6 @@ export const PREVIEW_PROCEDURES = {
       suggested: nullable(previewConfig),
     }),
   ),
+  /** Captures the owner's callouts over the page (web) or takes their console line range, and sends it to the primary Lead chat. Served by the engine. */
+  'preview.annotate': procedure(annotation, object({ sessionId, screenshotPath: nullable(name), messageSent: boolean() })),
 } as const;

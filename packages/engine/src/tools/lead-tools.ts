@@ -430,7 +430,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
       opsTools({ conn, repoDir, worktrees, host, now }),
       { worker_read: workerReadTool({ conn, blobs }), task_done: taskDoneTool(conn, now) },
-      hostTools({ conn, bridge, projectId, repoDir, snapshots, pipeline: procedures, triggers: procedures, now }),
+      hostTools({ conn, bridge, projectId, repoDir, recordsDir: places.recordsDir, snapshots, pipeline: procedures, triggers: procedures, now }),
       approvalTools(approvals),
     ),
     drain: () => testsJobs.drain(),

@@ -193,6 +193,17 @@ function reserveTurn(): { readonly turn: Promise<void>; readonly release: () => 
   return { turn, release };
 }
 
+/** Runs `work` in its turn on the engine's one browser queue, shared by Visual QA and preview inspection. */
+export async function runSerialized<T>(work: () => Promise<T>): Promise<T> {
+  const { turn, release } = reserveTurn();
+  try {
+    await turn;
+    return await work();
+  } finally {
+    release();
+  }
+}
+
 /** Audits and captures `request.target`; never throws, every failure is a typed result. */
 export async function runVisualQa(request: VisualQaRequest, driver: BrowserDriver = cdpBrowserDriver()): Promise<VisualQaResult> {
   const { turn, release } = reserveTurn();

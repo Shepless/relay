@@ -168,6 +168,7 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   { rpc: 'chat.item', reason: 'One chat\'s header in the window; Lead lists chats with chat list.' },
   { rpc: 'chat.changes', reason: 'A chat\'s own changes are kept or undone by the owner from its copy on the Work screen.' },
   { rpc: 'chat.open', reason: 'Opening, resuming or starting a chat afresh is the owner\'s, from the window.' },
+  { rpc: 'preview.annotate', reason: 'The owner\'s own visual annotations or console selection sent to Lead Chat, a window-only helper; Lead inspects the preview directly with `preview_read` `snapshot` and `screenshot`.' },
   { rpc: 'chat.queue', reason: 'The owner\'s own queued messages in the message box, a window-only helper.' },
   { rpc: 'chat.compact', reason: 'Compacting a chat\'s context is the owner\'s, from the window.' },
   { rpc: 'chat.retry', reason: 'Retrying a turn is the owner\'s, on their own message.' },

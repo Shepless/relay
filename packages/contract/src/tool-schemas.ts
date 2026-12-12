@@ -329,11 +329,13 @@ const ACTION_SETS = {
     fields: {
       includeTargets: bool('Also the branches and worktrees it can show (default true).'), service: str('Only this service.'),
       lines: int('At most this many log lines.', 1), path: str('The page\'s path, e.g. "/settings"; none takes the home page.'),
+      viewport: choice(['desktop', 'tablet', 'mobile'], 'The screen size (default desktop).'), fullPage: bool('The whole page, not just the first screen.'),
     },
     actions: {
       status: { does: 'Whether the running product (the preview) runs, where, and its services.', takes: ['includeTargets', 'service'] },
       logs: { does: 'The product\'s log lines.', takes: ['service', 'lines'] },
-      snapshot: { does: 'A snapshot of one of its pages.', takes: ['path'] },
+      snapshot: { does: 'A snapshot of one of its pages: its text, title and the errors it raised, read in a real browser (or plain HTTP when none can start).', takes: ['path', 'viewport'] },
+      screenshot: { does: 'A screenshot of one of its pages, kept in the records\' qa/ folder.', takes: ['path', 'viewport', 'fullPage'] },
       detect: { does: 'Scan the project\'s manifests for what it runs (frameworks, services, Compose files, workers) and the preview config that would run it; nothing is saved.' },
     },
   },

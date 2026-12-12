@@ -10,6 +10,7 @@ export * from './acp-options';
 export { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type DeploymentTarget, type IntegrationConnection } from './integrations';
 export { ABTEST_MAX_SLICES, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial } from './abtest';
 export { SchemaError } from './schema';
+export { ANNOTATE_LIMITS } from './rpc/preview';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 export { CARD_BINDING_KINDS, type CardBinding } from './rpc/chat';
 export { CLEANUP_BUCKETS, FILES_DELETE_MAX } from './rpc/files';

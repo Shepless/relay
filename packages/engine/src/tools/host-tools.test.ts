@@ -72,7 +72,7 @@ function lead() {
   } as never;
   const triggers = Object.fromEntries(['list', 'save', 'remove', 'toggle', 'test', 'runs', 'markRead'].map((name) =>
     [`triggers.${name}`, (input: unknown) => (procedures.push({ name: `triggers.${name}`, input }), Promise.resolve({ ok: true as const }))])) as never;
-  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', snapshots: () => snapshots, pipeline, triggers, now: () => 5 })));
+  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', recordsDir: '/records', snapshots: () => snapshots, pipeline, triggers, now: () => 5 })));
   const token = server.grant({ role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   /** Calls `tool` and answers its value, with what it sent over IPC (the preview command or host call alone). */
   const call = async (tool: string, args: Record<string, unknown>) => {
@@ -118,7 +118,6 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   const { conn, call, sent } = lead();
   const routes: [string, Record<string, unknown>, unknown[]][] = [
     ['preview_read', { action: 'logs', service: 'web', lines: 5 }, [{ tool: 'logs', input: { service: 'web', lines: 5 } }]],
-    ['preview_read', { action: 'snapshot', path: '/board' }, [{ tool: 'snapshot', input: { path: '/board' } }]],
     ['preview', { action: 'exec', service: 'web', command: 'ls' }, [{ tool: 'exec', input: { service: 'web', command: 'ls' } }]],
     ['preview', { action: 'start', target: 'slice/7' }, [
       { tool: 'status', input: {} }, { tool: 'control', input: { action: 'start', target: { branch: 'slice/7', path: '/worktrees/7' } } },

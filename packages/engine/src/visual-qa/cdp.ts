@@ -7,7 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { isExecutableFile, signalProcessGroup } from '../acp/spawn';
-import type { BrowserDriver, BrowserPage, PageErrorEntry, PageSource, Viewport } from './types';
+import type { BrowserDriver, BrowserPage, NetworkErrorEntry, PageErrorEntry, PageSource, Viewport } from './types';
 
 /** Program names a Chromium is installed under, in preference order. */
 const CHROMIUM_NAMES = ['chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome', 'chrome-headless-shell'];
@@ -165,6 +165,8 @@ export class CdpClient {
 /** Errors kept per page and characters per error, so a noisy page stays bounded. */
 const MAX_ERRORS = 50;
 const MAX_ERROR_CHARS = 500;
+/** Requests tracked at once while they await their response. */
+const MAX_REQUESTS = 500;
 /** Chromium refuses screenshots taller than this. */
 const MAX_CAPTURE_HEIGHT = 16_384;
 
@@ -173,6 +175,9 @@ class CdpPage implements BrowserPage {
   readonly #client: CdpClient;
   readonly #sessionId: string;
   readonly #errors: PageErrorEntry[] = [];
+  readonly #networkErrors: NetworkErrorEntry[] = [];
+  /** Method and URL of each request in flight, which a response event does not repeat. */
+  readonly #requests = new Map<string, { method: string; url: string }>();
   readonly #teardown: () => Promise<void>;
   #closing: Promise<void> | null = null;
 
@@ -180,6 +185,7 @@ class CdpPage implements BrowserPage {
     this.#client = client;
     this.#sessionId = sessionId;
     this.#teardown = teardown;
+    this.#watchNetwork(sessionId);
     client.on('Runtime.exceptionThrown', (params, from) => {
       if (from !== sessionId) return;
       const details = field(params, 'exceptionDetails');
@@ -193,10 +199,32 @@ class CdpPage implements BrowserPage {
     });
   }
 
+  #watchNetwork(sessionId: string): void {
+    this.#client.on('Network.requestWillBeSent', (params, from) => {
+      const id = field(params, 'requestId');
+      const method = field(params, 'request', 'method');
+      const url = field(params, 'request', 'url');
+      // bounded: a page that never finishes its requests cannot grow the map past the error cap's worth
+      if (from === sessionId && typeof id === 'string' && this.#requests.size < MAX_REQUESTS) {
+        this.#requests.set(id, { method: String(method), url: String(url).slice(0, MAX_ERROR_CHARS) });
+      }
+    });
+    this.#client.on('Network.responseReceived', (params, from) => {
+      const id = field(params, 'requestId');
+      if (from !== sessionId || typeof id !== 'string') return;
+      const status = Number(field(params, 'response', 'status'));
+      const request = this.#requests.get(id);
+      this.#requests.delete(id);
+      if (status >= 400 && this.#networkErrors.length < MAX_ERRORS) {
+        this.#networkErrors.push({ status, method: request?.method ?? 'GET', url: request?.url ?? String(field(params, 'response', 'url')).slice(0, MAX_ERROR_CHARS) });
+      }
+    });
+  }
+
   async enable(): Promise<void> {
     // settled screenshots: pages that honour reduced motion skip their entrance animations
     await Promise.all([
-      this.#send('Page.enable'), this.#send('Runtime.enable'),
+      this.#send('Page.enable'), this.#send('Runtime.enable'), this.#send('Network.enable'),
       this.#send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }),
     ]);
   }
@@ -245,6 +273,11 @@ class CdpPage implements BrowserPage {
 
   drainErrors(): readonly PageErrorEntry[] {
     return this.#errors.splice(0);
+  }
+
+  drainNetworkErrors(): readonly NetworkErrorEntry[] {
+    this.#requests.clear();
+    return this.#networkErrors.splice(0);
   }
 
   close(): Promise<void> {

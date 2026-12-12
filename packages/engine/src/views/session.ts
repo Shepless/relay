@@ -16,6 +16,7 @@ import { filesHandlers } from './files-handlers';
 import { ViewHub, type ViewSources } from './hub';
 import { planSource, roadmapPlan } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
+import { previewHandlers } from './preview-handlers';
 import { projectHandlers, releasesSource, sliceSource } from './project-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
 import { baselineFailure, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
@@ -137,7 +138,7 @@ export interface EngineSessionOptions {
    * The agents' one hop to the host (`HostBridge`): given every preview and host reply, and closed first by the drain,
    * so a tool call still waiting on the host is refused rather than left hanging.
    */
-  readonly bridge?: { receive(reply: BridgeReply): void; close(reason: Error): void };
+  readonly bridge?: { receive(reply: BridgeReply): void; close(reason: Error): void; preview(tool: 'upstream', input: Record<string, never>): Promise<unknown> };
   /**
    * The project's workflow triggers: served as the `triggers` view and procedures, fired by a failed baseline commit and
    * the host's `event.internal`, and summed up for the host as `sync.triggers` whenever one is written. Closed first by
@@ -221,11 +222,12 @@ export class EngineSession {
       this.autoCleanup = new AutoCleanupScheduler({ conn, recordsDir: options.recordsDir, now: this.now, onDeleted });
       this.autoCleanup.start();
     }
+    const chat = chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner, options.btw);
     this.handlers = {
       'roadmap.get': ({ archived = 'active' }) => Promise.resolve(roadmapPlan(conn, archived, () => this.hub.value({ name: 'plan' }))),
       'pipeline.baseline': () => Promise.resolve(this.hub.value({ name: 'baseline' })),
       'release.list': () => Promise.resolve(this.hub.value({ name: 'releases' })),
-      ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner, options.btw),
+      ...chat,
       'chat.search': (input) => Promise.resolve(searchChat(conn, input)),
       ...projectHandlers(conn, this.now, options.blobs, options.recordsDir),
       ...settingsHandlers(conn, options.repoDir, undefined, {
@@ -233,6 +235,7 @@ export class EngineSession {
       }),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
       ...(options.recordsDir ? filesHandlers({ conn, recordsDir: options.recordsDir, now: this.now, onDeleted }) : {}),
+      ...(options.bridge && options.recordsDir ? previewHandlers({ bridge: options.bridge, chat, recordsDir: options.recordsDir }) : {}),
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
     };

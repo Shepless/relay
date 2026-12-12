@@ -3,6 +3,7 @@
 // workflows. Reads of what the host last pushed come from the snapshots at once; everything else goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
 import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type RpcHandlerMap } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport } from '../visual-qa/preview-inspect';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
 import type { HostBridge, HostInput } from './preview';
@@ -31,6 +32,8 @@ interface HostToolPlaces {
   readonly pipeline: Pick<RpcHandlerMap, 'pipeline.runWorkflow' | 'pipeline.abTest' | 'pipeline.stop'>;
   /** The trigger procedures `workflow`'s trigger actions run through, as the owner's window calls them. */
   readonly triggers: Pick<RpcHandlerMap, 'triggers.list' | 'triggers.save' | 'triggers.remove' | 'triggers.toggle' | 'triggers.test' | 'triggers.runs' | 'triggers.markRead'>;
+  /** The project's `records/`, where a preview screenshot is kept. */
+  readonly recordsDir: string;
   readonly now?: () => number;
 }
 
@@ -145,6 +148,16 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     });
   };
 
+  /** Where the running web preview answers on this host; refused when none runs. */
+  const upstreamOf = async (): Promise<string> => {
+    const { upstream, surface } = (await bridge.preview('upstream', {})) as { upstream: string | null; surface: string };
+    return upstream === null || surface !== 'web' ? fail('No web preview is running to look at') : upstream;
+  };
+  const viewportOf = (args: Args): { viewport?: InspectViewport } => {
+    const viewport = optionalString(args, 'viewport');
+    return viewport === undefined ? {} : { viewport: viewport as InspectViewport };
+  };
+
   return {
     preview_read: {
       status: async (args) => {
@@ -154,7 +167,21 @@ export function hostTools(places: HostToolPlaces): ToolParts {
         return { ...shown, services, ...(includeTargets === false ? {} : { targets }) };
       },
       logs: (args) => bridge.preview('logs', args),
-      snapshot: (args) => bridge.preview('snapshot', args),
+      snapshot: async (args) => {
+        const path = optionalString(args, 'path');
+        const opened = await upstreamOf();
+        const read = await inspectPreviewSnapshot(opened, { ...(path === undefined ? {} : { path }), ...viewportOf(args) });
+        if (!('unavailable' in read)) return read;
+        // no Chromium on this host: the host's plain HTTP read still answers, and says why it is not a browser's
+        return { ...(await bridge.preview('snapshot', defined({ path }))) as Record<string, unknown>, mode: 'http_fallback', note: read.unavailable };
+      },
+      screenshot: async (args) => {
+        const path = optionalString(args, 'path');
+        const shot = await capturePreviewScreenshot(await upstreamOf(), places.recordsDir, {
+          ...(path === undefined ? {} : { path }), ...viewportOf(args), ...(args.fullPage === true ? { fullPage: true } : {}),
+        });
+        return 'unavailable' in shot ? fail(`No screenshot can be taken: ${shot.unavailable}`) : shot;
+      },
       detect: () => bridge.host('preview.detect', {}),
     },
     preview: {

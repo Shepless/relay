@@ -1,5 +1,6 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-import { count, modelAvailability, name, pressureLevel, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
+import { count, modelAvailability, name, none, pressureLevel, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
+import { previewSurface } from './preview-config';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
@@ -70,6 +71,11 @@ const previewTool = <const T extends string, I, O>(tool: T, input: Schema<I>, ou
 const previewStatus = previewTool('status', RPC_CATALOG['preview.status'].input, RPC_CATALOG['preview.status'].output);
 const previewLogs = previewTool('logs', RPC_CATALOG['preview.logs'].input, RPC_CATALOG['preview.logs'].output);
 const previewSnapshot = previewTool('snapshot', object({ path: optional(name) }), object({ url: name, snapshot: string() }));
+/** Where the running web preview answers on this host (loopback), for the engine's own headless browser; null when none runs. */
+const previewUpstream = previewTool(
+  'upstream', none,
+  object({ upstream: nullable(name), url: nullable(name), surface: previewSurface, target: nullable(object({ branch: nullable(name), path: name })) }),
+);
 const previewExec = previewTool(
   'exec',
   object({ service: name, command: name }),
@@ -79,11 +85,11 @@ const previewControl = previewTool('control', RPC_CATALOG['preview.control'].inp
 
 const previewCommand = discriminated(
   'tool',
-  previewStatus.command, previewLogs.command, previewSnapshot.command, previewExec.command, previewControl.command,
+  previewStatus.command, previewLogs.command, previewSnapshot.command, previewUpstream.command, previewExec.command, previewControl.command,
 );
 const previewAnswer = discriminated(
   'tool',
-  previewStatus.answer, previewLogs.answer, previewSnapshot.answer, previewExec.answer, previewControl.answer,
+  previewStatus.answer, previewLogs.answer, previewSnapshot.answer, previewUpstream.answer, previewExec.answer, previewControl.answer,
 );
 
 /**

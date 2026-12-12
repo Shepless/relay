@@ -559,6 +559,16 @@ test('a preview reports its surface, capabilities, saved config and services, an
   expect(control.safeParse({ action: 'stdin', data: 'x'.repeat(4_097) })).toMatchObject({ ok: false, issues: [{ path: '$.data' }] });
 });
 
+test('preview.annotate takes a web annotation or a console selection, and answers where Lead was told', () => {
+  const annotate = RPC_CATALOG['preview.annotate'];
+  const web = { kind: 'web', route: '/', viewport: { width: 1280, height: 800 }, pins: [{ n: 1, mode: 'box', category: 'bug', note: 'x', rect: { x: 1, y: 2, width: 3, height: 4 } }] } as const;
+  const console = { kind: 'console', fromLine: 1, toLine: 2, lines: ['a', 'b'], tag: 'bug', note: '' } as const;
+  expect(annotate.input.parse(web)).toEqual(web);
+  expect(annotate.input.parse(console)).toEqual(console);
+  expect(annotate.input.safeParse({ ...web, viewport: { width: 100, height: 800 } })).toMatchObject({ ok: false, issues: [{ path: '$.viewport.width' }] });
+  expect(annotate.input.safeParse({ ...console, tag: 'idea' })).toMatchObject({ ok: false, issues: [{ path: '$.tag' }] });
+});
+
 test('preview.configure takes one of the four kinds of config, each held to its own rules', () => {
   const configure = RPC_CATALOG['preview.configure'].input;
   const service = (name: string, extra: object = {}) => ({ name, command: 'npm start', ...extra });

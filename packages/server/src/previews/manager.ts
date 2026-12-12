@@ -332,6 +332,11 @@ export class PreviewManager {
         const page = await adapter.snapshot(projectId, command.input);
         return { tool: 'snapshot', output: { ...page, url: this.urlOf(projectId).replace(/\/$/, '') + page.url } };
       }
+      case 'upstream': {
+        const status = await this.status(projectId);
+        const upstream = status.state === 'running' ? await adapter.upstream(projectId) : null;
+        return { tool: 'upstream', output: { upstream, url: upstream === null ? null : status.url, surface: status.surface, target: status.target } };
+      }
       case 'exec':
         return { tool: 'exec', output: await adapter.exec(projectId, command.input) };
       case 'control':
