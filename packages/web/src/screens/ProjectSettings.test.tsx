@@ -133,6 +133,20 @@ test('General links house rules to Documents and saves the check command only on
   expect([region('Deployment'), region('Backups'), region('Engine'), region('Remove project')].map(Boolean)).toEqual([false, true, true, true]);
 });
 
+test('General keeps the auto-clean window in File retention: Off or days, saved at once and read again', async () => {
+  const screen = renderSettings();
+  await screen.answer('files.settings', { retentionDays: null });
+  const retention = region('File retention') as HTMLElement;
+  expect(retention.querySelector('[aria-label="Auto-clean after"]')?.textContent).toBe('Off');
+  act(() => void (retention.querySelector('[aria-label="Auto-clean after"]') as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  expect(Array.from(document.querySelectorAll('[role="option"]')).map((option) => option.textContent)).toEqual(['Off', '14 days', '30 days', '90 days']);
+  act(() => (Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) => option.textContent === '14 days') as HTMLElement).click());
+  await screen.answer('files.settings', { retentionDays: 14 });
+  await screen.answer('files.settings', { retentionDays: 14 });
+  expect(screen.calls('files.settings')).toEqual([{ op: 'get' }, { op: 'set', retentionDays: 14 }, { op: 'get' }]);
+  expect(retention.querySelector('[aria-label="Auto-clean after"]')?.textContent).toBe('14 days');
+});
+
 test('the tab in the URL opens on load, follows the location back and forward, and an unknown one falls back to General', async () => {
   renderSettings(`${SETTINGS}?tab=engine`);
   expect(tabs()).toEqual(['General', 'Integrations', 'Backups & Engine*']);

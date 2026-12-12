@@ -1,5 +1,6 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { Fragment, useState, type ReactNode } from 'react';
+import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectIntegrationsPanel } from '../components/ProjectIntegrationsPanel';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
 import { Button } from '../components/relay/Button';
@@ -43,7 +44,7 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
       <PageHeader title="Project settings" tabs={phone ? undefined : tabs} meta="Saved" />
       {phone && tabs}
       <Page width="narrow" gap={4}>
-        {tab === 'general' && <Fragment key={projectId}><HouseRulesLink projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
+        {tab === 'general' && <Fragment key={projectId}><HouseRulesLink projectId={projectId} /><FileRetention projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
         {tab === 'integrations' && <ProjectIntegrationsPanel key={projectId} projectId={projectId} />}
         {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} /></Fragment>}
       </Page>
@@ -60,6 +61,26 @@ function HouseRulesLink({ projectId }: { readonly projectId: string }) {
         description="They live under Documents → House rules."
         control={<TextLink arrow onClick={() => navigate(projectHref(projectId, 'documents', { tab: 'rules' }))}>Edit in Documents</TextLink>}
       />
+    </Panel>
+  );
+}
+
+/** How long unlinked screenshots and uploads are kept before the nightly clean-up deletes them (the same setting as the Clean up sheet's). */
+function FileRetention({ projectId }: { readonly projectId: string }) {
+  const socket = useTransport();
+  const read = () => socket.call('files.settings', { op: 'get' }, projectId);
+  const retention = useRemote(read);
+  const phone = useMediaQuery(BELOW_MD);
+  return (
+    <Panel title="File retention">
+      {retention.value === null ? (retention.busy && <PanelRow><Skeleton className="h-6 w-32" /></PanelRow>) : (
+        <SettingRow
+          label="Auto-clean unlinked screenshots & uploads after"
+          description="Living Docs and files attached to active milestones or slices are never deleted."
+          control={<RetentionSelect projectId={projectId} days={retention.value.retentionDays} size={phone ? 'touch' : 'md'} offLabel="Off" onSaved={() => void retention.run(read, 'Could not read')} />}
+        />
+      )}
+      {retention.error !== null && <PanelRow><p role="alert" className="small text-destructive">{retention.error}</p></PanelRow>}
     </Panel>
   );
 }

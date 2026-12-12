@@ -264,6 +264,20 @@ test('New doc opens a blank editor, and a Living Doc row opens its doc in the ed
   expect(document.querySelector('iframe')).toBeNull();
 });
 
+test('Clean up… opens the clean-up sheet, and a finished clean-up reads the files again', async () => {
+  const screen = await filesScreen();
+  click('Clean up…');
+  expect(screen.calls('files.cleanup')).toEqual([{ op: 'preview' }]);
+  const buckets = { unlinkedScreenshots: { count: 2, bytes: 2048 }, unlinkedUploads14d: { count: 0, bytes: 0 }, unlinkedReportsDesigns: { count: 0, bytes: 0 }, archivedMilestoneFiles: { count: 0, bytes: 0 } };
+  await screen.answer('files.cleanup', { buckets, retentionDays: null });
+  expect(dialog().textContent).toContain('Clean up files');
+  const listed = screen.calls('files.list').length;
+  clickIn('Delete selected');
+  await screen.answer('files.cleanup', { buckets, retentionDays: null, deleted: 2, freedBytes: 2048 });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(screen.calls('files.list').length).toBe(listed + 1);
+});
+
 test('a failed read says why and Retry reads again; no files says so', async () => {
   const screen = renderDocuments();
   await screen.fail('files.list', 'The engine did not answer');

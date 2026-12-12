@@ -1,6 +1,7 @@
 import { recordUrlOf } from '@relay-v3/contract';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFileDrop, useFilePicker } from '../components/attachments';
+import { CleanupSheet } from '../components/CleanupSheet';
 import { DocEditorSheet } from '../components/DocEditorSheet';
 import { AttachFilesDialog, DeleteFilesDialog } from '../components/FileAttachDialog';
 import { FileThumb } from '../components/FileThumb';
@@ -136,6 +137,7 @@ function Files({ projectId }: { readonly projectId: string }) {
   const [failed, setFailed] = useState<string | null>(null);
   const [asking, setAsking] = useState<{ readonly what: 'attach' | 'delete'; readonly paths: readonly string[] } | null>(null);
   const [editing, setEditing] = useState<{ readonly path: string | null } | null>(null);
+  const [cleaning, setCleaning] = useState(false);
   const upload = useUploads(projectId, reload);
   const drop = useFileDrop(upload.send);
   const chooser = useFilePicker(upload.send);
@@ -157,7 +159,7 @@ function Files({ projectId }: { readonly projectId: string }) {
 
   return (
     <>
-      <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} />} />
+      <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
       {chooser.element}
       <Page toolbar={phone ? undefined : <FilesToolbar view={view} />}>
         <div {...drop.handlers} className={cn('flex flex-col gap-4 rounded-lg border border-transparent md:gap-6', drop.highlight)}>
@@ -170,6 +172,7 @@ function Files({ projectId }: { readonly projectId: string }) {
       </Page>
       {phone && <FilterSheet open={filtering} onOpenChange={setFiltering} view={view} />}
       {opened !== null && <OpenedRecord key={opened.attempt} record={{ path: opened.path, url: recordUrlOf(projectId, opened.path) }} onClose={() => setOpened(null)} onFail={setFailed} />}
+      {cleaning && <CleanupSheet projectId={projectId} onClose={() => setCleaning(false)} onCleaned={reload} />}
       <EditedDoc projectId={projectId} editing={editing} files={all} onClose={() => setEditing(null)} onChanged={reload} />
       {asking !== null && <FileDialogs projectId={projectId} asking={asking} files={all} onClose={() => setAsking(null)} onAttached={reload} onDeleted={() => { setPicked(new Set()); reload(); }} />}
     </>
@@ -197,12 +200,13 @@ interface HeaderActionsProps {
   readonly phone: boolean;
   readonly onNewDoc: () => void;
   readonly onUpload: () => void;
+  readonly onCleanUp: () => void;
 }
 
-/** The page's actions: start a Living Doc, upload files. */
-const HeaderActions = ({ phone, onNewDoc, onUpload }: HeaderActionsProps) => (phone
-  ? <><IconButton icon="plus" label="New doc" size="touch" onClick={onNewDoc} /><IconButton icon="upload" label="Upload" size="touch" onClick={onUpload} /></>
-  : <><Button variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button><Button icon="upload" onClick={onUpload}>Upload</Button></>);
+/** The page's actions: start a Living Doc, upload files, clean up. */
+const HeaderActions = ({ phone, onNewDoc, onUpload, onCleanUp }: HeaderActionsProps) => (phone
+  ? <><IconButton icon="plus" label="New doc" size="touch" onClick={onNewDoc} /><IconButton icon="upload" label="Upload" size="touch" onClick={onUpload} /><IconButton icon="eraser" label="Clean up" size="touch" onClick={onCleanUp} /></>
+  : <><Button variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button><Button icon="upload" onClick={onUpload}>Upload</Button><Button icon="eraser" onClick={onCleanUp}>Clean up…</Button></>);
 
 /** A desktop's filters, in the page's toolbar. */
 const FilesToolbar = ({ view }: { readonly view: View }) => (
