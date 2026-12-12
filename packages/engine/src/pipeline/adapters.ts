@@ -91,14 +91,14 @@ const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, r.workflow_kind AS 
 /**
  * Why the run's latest step other than a repair failed (a review that did not approve included, with its findings), for a repair to fix:
  * a failed repair never replaces the original review findings or test errors a next repair still has to fix.
- * A dual review ends its lanes in one instant: the dispatch marked `required_repair` carries the merged ruling, so it wins the tie.
+ * A dual review can end its lanes in one instant: the dispatch marked `$.merged` carries the round's ruling, so it wins the tie.
  */
 const LAST_FAILURE = `SELECT id, step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error, findings_json AS findings,
     failure_kind AS failureKind
   FROM step_dispatches
   WHERE run_id = ? AND step_type <> 'repair'
     AND ((outcome NOT IN ('succeeded', 'interrupted') AND last_error IS NOT NULL) OR verdict NOT IN ('approve', 'approve_with_fixes'))
-  ORDER BY ended_at DESC, required_repair DESC, rowid DESC LIMIT 1`;
+  ORDER BY ended_at DESC, coalesce(json_extract(config_json, '$.merged'), 0) DESC, required_repair DESC, rowid DESC LIMIT 1`;
 /** The output of the failed check run a `command` step left (kept in a blob: its `last_error` holds only the output's tail). */
 const FAILED_CHECK_OUTPUT = "SELECT output_hash AS hash FROM check_runs WHERE dispatch_id = ? AND outcome = 'failed' AND output_hash IS NOT NULL ORDER BY id DESC LIMIT 1";
 /** What a repair is shown of a check's full output beyond the error's tail, at most. */

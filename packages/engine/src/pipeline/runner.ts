@@ -2,6 +2,7 @@
 // adapter, every move committed with its runtime in one `BEGIN IMMEDIATE` so a restart resumes where it stopped.
 import type { DispatchId, ReviewVerdict, StepSlotConfig, Workflow, WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
 import { approves, DUAL_REVIEWERS, hasFallbackSlot, keptApprovers, mergeCheckRulings, mergeRulings } from './dual-review';
 import { holdOf, writeMove, type HoldDetail, type UnifiedHold } from './fsm';
 import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
@@ -138,7 +139,8 @@ function triedOf(step: WorkflowStep, result: StepResult, end: DispatchEnd): Trie
 
 interface Opened { readonly id: DispatchId; readonly attempt: number }
 /** What a dual review's lanes share: the approvals kept from an earlier round, each lane's current dispatch, and the routes whose runners crashed. */
-interface DualLanes { readonly kept: readonly StepSlotConfig[]; readonly current: DispatchId[]; readonly crashed: StepSlotConfig[] }
+/** One dual-review round in flight: `round` tags every lane's dispatches, a crashed lane's fallback included, so a restart interrupts the round whole. */
+interface DualLanes { readonly round: string; readonly kept: readonly StepSlotConfig[]; readonly current: DispatchId[]; readonly crashed: StepSlotConfig[] }
 interface LaneEnd { readonly id: DispatchId; readonly attempt: number; readonly result: StepResult; readonly recorded: boolean }
 
 /** Runs workflows over slices. Holds nothing a restart needs: only the abort handles of dispatches in flight. */
@@ -308,8 +310,8 @@ export class WorkflowRunner {
   }
 
   /** Opens a dispatch of `step` and records the move, inside the caller's transaction. */
-  private openStep(rt: SliceRuntime, step: WorkflowStep, at: number, parallel = false): Opened {
-    const opened = this.store.openDispatch(rt.runId, step, at, parallel);
+  private openStep(rt: SliceRuntime, step: WorkflowStep, at: number, round?: string): Opened {
+    const opened = this.store.openDispatch(rt.runId, step, at, round);
     writeMove(this.conn, { sliceId: rt.sliceId, event: 'dispatch', runId: rt.runId, dispatchId: opened.id, at, data: { step: step.step_name, attempt: opened.attempt } });
     return opened;
   }
@@ -334,12 +336,13 @@ export class WorkflowRunner {
     const kept = keptApprovers(this.store.standingApprovers(rt.runId, step.step_name), target);
     const laneCount = Math.max(1, target - kept.length);
     const at = this.now();
+    const round = randomUUID();
     const opened = this.conn.transaction(() => {
-      const lanes = Array.from({ length: laneCount }, () => this.openStep(rt, step, at, true));
+      const lanes = Array.from({ length: laneCount }, () => this.openStep(rt, step, at, round));
       this.clearRetry(rt, at);
       return lanes;
     });
-    const shared: DualLanes = { kept, current: opened.map(({ id }) => id), crashed: [] };
+    const shared: DualLanes = { round, kept, current: opened.map(({ id }) => id), crashed: [] };
     this.busy.add(rt.sliceId);
     try {
       // Each lane runs to its first await before the next starts, so a lane sees the route its peer was just given.
@@ -379,7 +382,7 @@ export class WorkflowRunner {
       const ended = open;
       open = this.conn.transaction(() => {
         this.store.finishDispatch(ended.id, toEnd(result), this.now());
-        return this.openStep(rt, step, this.now(), true);
+        return this.openStep(rt, step, this.now(), shared.round);
       });
     }
   }

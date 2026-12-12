@@ -17,7 +17,7 @@ import { holdOf, writeMove } from './fsm';
 import { onFailure } from './policy';
 import { loadReviewHistory } from './review-scope';
 import type { StepAdapter, StepContext } from './runner';
-import { RuntimeStore } from './runtime';
+import { reconcileAfterRestart, RuntimeStore } from './runtime';
 import { sweepStaleDispatches } from './watchdog';
 
 const fails = (n: number): 'fail'[] => Array<'fail'>(n).fill('fail');
@@ -394,6 +394,14 @@ describe('dual parallel review', () => {
     expect(task).toContain("Apply each of the reviewer's findings:\n- [must] a.ts:1 crash\n- [must] b.ts:3 leak\n");
     expect(task).not.toContain('[small] a.ts:2 nit');
     expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'repair'").get()).toEqual({ n: 1 });
+    // With repairs run out nothing is marked `required_repair`: an owner retry's repair still gets the merged ruling, not the later lane's own.
+    conn.prepare('UPDATE step_dispatches SET required_repair = 0').run();
+    expect(stepTask({ conn, blobs: new BlobStore('/nonexistent/relay-blobs') }, repair as StepContext, true))
+      .toContain("Apply each of the reviewer's findings:\n- [must] a.ts:1 crash\n- [must] b.ts:3 leak\n");
+    // Each reviewer's round 2 verifies only its own round 1 findings.
+    const runId = String(runtimeRow(conn, 's1').run_id);
+    expect(loadReviewHistory(conn, runId, A).previous).toMatchObject({ summary: 'gpt-5: changes_needed', findings: ['[must] a.ts:1 crash', '[small] a.ts:2 nit'] });
+    expect(loadReviewHistory(conn, runId, B).previous).toMatchObject({ summary: 'gemini-3-pro: changes_needed', findings: ['[must] b.ts:3 leak', '[must] a.ts:1 crash'] });
   });
 
   test('needs_decision outranks a peer\'s changes_needed: the slice holds for the owner and nothing is repaired', async () => {
@@ -534,6 +542,35 @@ describe('dual parallel review', () => {
     expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
       .toEqual([{ outcome: 'interrupted' }, { outcome: 'interrupted' }]);
     expect(new RuntimeStore(conn).standingApprovers(runId, 'review')).toEqual([]);
+    expect(loadReviewHistory(conn, runId, A)).toEqual({ round: 1, previous: null, scopeWarnedFiles: [] });
+  });
+
+  test('an engine restart mid-review interrupts the lane that already finished too, so resume is a clean round 1', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters } = scriptedAdapters();
+    let started = 0;
+    const review: StepAdapter = {
+      async run(context) {
+        const route = started++ === 0 ? A : B;
+        context.routed(route);
+        if (route === A) return { outcome: 'succeeded', route, verdict: 'changes_needed', summary: 'Fix A', findings: ['[must] a.ts:1 bug'] };
+        return new Promise(() => undefined);
+      },
+    };
+    const runner = testRunner(conn, { ...adapters, review }, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', dual());
+    await runner.advance('s1');
+    await runner.advance('s1');
+    void runner.advance('s1');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // The old engine died here: a fresh one reconciles from the database alone.
+    expect(reconcileAfterRestart(conn, clock.now())).toEqual(['s1']);
+    const runId = String(runtimeRow(conn, 's1').run_id);
+    expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
+      .toEqual([{ outcome: 'interrupted' }, { outcome: 'interrupted' }]);
     expect(loadReviewHistory(conn, runId, A)).toEqual({ round: 1, previous: null, scopeWarnedFiles: [] });
   });
 

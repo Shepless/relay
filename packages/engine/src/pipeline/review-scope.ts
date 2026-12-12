@@ -29,8 +29,11 @@ export interface ReviewScope {
   readonly rereview?: Rereview | undefined;
 }
 
-/** The run's judged reviews, oldest first (`step_dispatches_run_created` seeks the run and serves the order). */
-export const PRIOR_REVIEWS = `SELECT rowid, verdict, summary, findings_json AS findings FROM step_dispatches
+/** The run's judged reviews, oldest first (`step_dispatches_run_created` seeks the run and serves the order); a reviewer's own (`?2`) reads its own findings, not a dual round's merged ruling. */
+export const PRIOR_REVIEWS = `SELECT rowid, verdict,
+    CASE WHEN ?2 IS NULL OR json_type(config_json, '$.own') IS NULL THEN summary ELSE json_extract(config_json, '$.own.summary') END AS summary,
+    CASE WHEN ?2 IS NULL OR json_type(config_json, '$.own') IS NULL THEN findings_json ELSE json_extract(config_json, '$.own.findings') END AS findings
+  FROM step_dispatches
   WHERE run_id = ?1 AND step_type = 'review' AND verdict IS NOT NULL AND outcome IS NOT 'interrupted'
     AND (?2 IS NULL OR (runner_kind = ?2 AND model_id = ?3 AND effort IS ?4 AND speed IS ?5))
   ORDER BY created_at, rowid`;

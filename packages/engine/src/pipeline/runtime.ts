@@ -169,9 +169,20 @@ const END_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = ?,
 const INTERRUPT_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = 'interrupted', last_error = ?, updated_at = ?, ended_at = coalesce(ended_at, ?)
   WHERE id IN (SELECT value FROM json_each(?))`;
 
-/** Writes a dual review's merged verdict, findings and summary onto the primary dispatch (whose telemetry was already recorded when its lane ended). */
-const WRITE_MERGED_RULING = `UPDATE step_dispatches SET verdict = ?, findings_json = ?, summary = ?, updated_at = ?, ended_at = max(coalesce(ended_at, ?), ?)
+/**
+ * Writes a dual review's merged verdict, findings and summary onto the primary dispatch (whose telemetry was already recorded
+ * when its lane ended). `$.merged` marks it as the round's ruling for a tie on `ended_at`; `$.own` keeps the reviewer's own
+ * findings and summary (read before the overwrite) so its re-review verifies only what it found itself.
+ */
+const WRITE_MERGED_RULING = `UPDATE step_dispatches SET verdict = ?, findings_json = ?, summary = ?, updated_at = ?, ended_at = max(coalesce(ended_at, ?), ?),
+    config_json = json_set(coalesce(config_json, '{}'), '$.merged', 1, '$.own', json_object('findings', json(coalesce(findings_json, '[]')), 'summary', summary))
   WHERE id = ?`;
+
+/** Every lane of the dual-review rounds the dispatches in `?` belong to (`step_dispatches_run_created` seeks each run). */
+const ROUND_LANES = `SELECT DISTINCT lane.id FROM step_dispatches AS orphan
+  JOIN step_dispatches AS lane ON lane.run_id = orphan.run_id AND lane.step_name = orphan.step_name
+    AND json_extract(lane.config_json, '$.round') = json_extract(orphan.config_json, '$.round')
+  WHERE orphan.id IN (SELECT value FROM json_each(?)) AND json_extract(orphan.config_json, '$.round') IS NOT NULL`;
 
 const CHECK_RULINGS = `SELECT id, json_extract(config_json, '$.checkRulings') AS rulings FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
 
@@ -351,13 +362,13 @@ export class RuntimeStore {
     );
   }
 
-  /** Opens the next attempt of `step` in the run; returns its id and attempt number. */
-  openDispatch(runId: string, step: WorkflowStep, at: number, parallel = false): { id: DispatchId; attempt: number } {
+  /** Opens the next attempt of `step` in the run; `round` tags every lane of one dual review. Returns its id and attempt number. */
+  openDispatch(runId: string, step: WorkflowStep, at: number, round?: string): { id: DispatchId; attempt: number } {
     const id = randomUUID();
     if (!isId('dispatch', id)) throw new Error(`randomUUID gave a non-canonical id ${id}`);
     const { n: attempt } = this.conn.prepare(NEXT_ATTEMPT).get(runId, step.step_name) as { n: number };
-    const deadlines: DispatchDeadlines & { parallel?: true } = {
-      timeoutMs: step.timeout_ms, idleTimeoutMs: step.idle_timeout_ms, ...(parallel ? { parallel: true as const } : {}),
+    const deadlines: DispatchDeadlines & { round?: string } = {
+      timeoutMs: step.timeout_ms, idleTimeoutMs: step.idle_timeout_ms, ...(round ? { round } : {}),
     };
     this.conn.prepare(INSERT_DISPATCH).run(
       id, step.step_name, step.step_type, step.role ?? null, attempt, JSON.stringify(deadlines), at, at, runId,
@@ -391,6 +402,12 @@ export class RuntimeStore {
   interruptDispatches(ids: readonly string[], error: string, at: number): void {
     if (ids.length === 0) return;
     this.conn.prepare(INTERRUPT_DISPATCHES).run(error, at, at, JSON.stringify(ids));
+  }
+
+  /** Every lane (finished or not) of the dual-review rounds any of `ids` belongs to: a round that lost one lane is interrupted whole. */
+  roundLanes(ids: readonly string[]): string[] {
+    if (ids.length === 0) return [];
+    return (this.conn.prepare(ROUND_LANES).all(JSON.stringify(ids)) as { id: string }[]).map((row) => row.id);
   }
 
   /** Writes a dual review's merged ruling onto its primary dispatch without touching its already-rolled-up telemetry. */
@@ -506,6 +523,8 @@ export class RuntimeStore {
   }
 }
 
+const RESTARTED = 'The engine restarted while this step ran';
+
 /**
  * Crash-restart reconciliation, run once when the engine starts at `at`: every dispatch still running had its process
  * die with the old engine (whatever its timestamps say, so a clock stepped back across the restart misses none), so it ends as `interrupted` (not a failure: no counter moves, the step runs again as its
@@ -518,7 +537,11 @@ export function reconcileAfterRestart(conn: SqlConnection, at: number): string[]
   const orphans = new EfficiencyStore(conn).findStaleDispatches(Number.MAX_SAFE_INTEGER).map((dispatch) => dispatch.id);
   conn.transaction(() => {
     for (const { id } of conn.prepare(CLOSE_LEGACY_COORD_RUNS).all(at) as { id: string }[]) conn.changed('runs', id);
-    store.endDispatches(orphans, 'interrupted', 'The engine restarted while this step ran', at);
+    store.endDispatches(orphans, 'interrupted', RESTARTED, at);
+    // A dual-review lane that finished before the crash would otherwise keep its verdict and count as a ruled round on resume.
+    const lanes = store.roundLanes(orphans);
+    store.interruptDispatches(lanes, RESTARTED, at);
+    for (const id of lanes) conn.changed('step_dispatches', id);
     for (const { id } of conn.prepare(CLOSE_NON_CHAT_TURNS).all(at) as { id: number }[]) conn.changed('turns', id);
     for (const { id } of conn.prepare(CLOSE_NON_CHAT_SESSIONS).all(at) as { id: string }[]) conn.changed('sessions', id);
     for (const { id } of conn.prepare(RUNLESS_RELEASES).all(at) as { id: string }[]) conn.changed('releases', id);

@@ -80,9 +80,12 @@ const HELD_IN = "SELECT id FROM slices WHERE milestone_id = ? AND hold_code IS N
 const ON_USAGE = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug, slice_kind) AS slug FROM slices WHERE hold_code = 'quota'";
 /** Slices the host's workflows may free: held for lack of a model or reviewer, their slots can change under them. */
 const ON_MODEL = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug, slice_kind) AS slug FROM slices WHERE hold_code IN ('no_model', 'no_reviewer')";
-/** The verdict of the step's latest finished dispatch in the run: null when it ended with none, as a review its runner could not run does. */
+/**
+ * The verdict of the step's latest finished dispatch in the run: null when it ended with none, as a review its runner could not run does.
+ * A dual review's lanes can end in one instant: the one marked `$.merged` carries the round's ruling.
+ */
 const LAST_VERDICT = `SELECT verdict FROM step_dispatches WHERE run_id = ? AND step_name = ? AND ended_at IS NOT NULL AND outcome IS NOT 'interrupted'
-  ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
+  ORDER BY ended_at DESC, coalesce(json_extract(config_json, '$.merged'), 0) DESC, rowid DESC LIMIT 1`;
 const STOP_RUN = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL";
 const REOPEN_RUN = "UPDATE runs SET state = 'active', updated_at = ?1, ended_at = NULL WHERE id = ?2 AND ended_at IS NOT NULL";
 const SLICE_OUTCOME = `SELECT s.title, s.hold_code AS code, s.hold_message AS message, s.landed_to AS landedTo,

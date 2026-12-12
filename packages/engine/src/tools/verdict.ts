@@ -19,7 +19,7 @@ const SET_VERDICT = `UPDATE step_dispatches SET verdict = ?1, summary = ?2, find
     END,
     updated_at = ?5
   WHERE id = ?6 AND step_type = 'review' AND ended_at IS NULL
-  RETURNING coalesce(json_extract(config_json, '$.parallel'), 0) AS parallel`;
+  RETURNING json_extract(config_json, '$.round') IS NOT NULL AS parallel`;
 /** Whether the dispatch's run builds a slice: a run Lead coordinates itself has none, so there is no check to rule. */
 const HAS_SLICE = 'SELECT r.slice_id IS NOT NULL AS yes FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?';
 /** Validates a check key exists on the dispatch's slice without mutating it (parallel reviewers merge rulings in `settleDual`). */
