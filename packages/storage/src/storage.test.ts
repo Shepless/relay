@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { lifecycleCheck, openDatabase, openProjectDatabase } from './index';
+import { lifecycleCheck, openDatabase } from './index';
 
 test('a connection enforces foreign keys and the lifecycle check rejects states the contract does not name', () => {
   const db = openDatabase(':memory:');
