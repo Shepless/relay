@@ -1,0 +1,150 @@
+import type { ReactNode } from 'react';
+import { Badge } from '../relay/Badge';
+import { Button } from '../relay/Button';
+import { Switch } from '../relay/Form';
+import { Icon } from '../relay/Icon';
+import { StatusIcon } from '../relay/Status';
+import { Sheet } from '../relay/Templates';
+import { isFirstRun, isLive, openableUrl, RUN_STATE, type Control, type Status } from './preview-state';
+import { TargetPicker } from './TargetPicker';
+
+interface MobileControlsSheetProps {
+  readonly status: Status;
+  readonly busy: boolean;
+  readonly stopping: boolean;
+  readonly control: (input: Control) => void;
+  readonly onLogs: () => void;
+  readonly onConfigure: () => void;
+  readonly onClose: () => void;
+}
+
+function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
+  return (
+    <section aria-label={title} className="flex flex-col gap-2">
+      <span className="overline text-muted-foreground">{title}</span>
+      {children}
+    </section>
+  );
+}
+
+const Row = ({ children }: { readonly children: ReactNode }) => <div className="flex min-h-11 min-w-0 items-center gap-2 rounded-md border border-border bg-background px-3">{children}</div>;
+
+/** What a console runs: its commandline, and the pid while it runs. */
+function CommandRow({ status }: { readonly status: Status }) {
+  const config = status.config?.kind === 'console' ? status.config : null;
+  const pid = status.services[0]?.pid;
+  return (
+    <Row>
+      <Icon name="terminal" className="text-muted-foreground" />
+      <span className="code min-w-0 flex-1 truncate">{config === null ? '' : [config.command, ...(config.args ?? [])].join(' ')}</span>
+      {pid == null ? null : <span className="caption text-muted-foreground">pid {pid}</span>}
+    </Row>
+  );
+}
+
+function UrlRow({ url }: { readonly url: string | null }) {
+  return (
+    <Row>
+      <Icon name="globe" className="text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate text-[13px]">{url === null ? 'No address yet' : url.replace(/^https?:\/\//, '')}</span>
+      {url === null ? null : <Button size="sm" icon="external-link" onClick={() => window.open(url, '_blank', 'noopener,noreferrer')} aria-label="Open preview in new tab">Open</Button>}
+    </Row>
+  );
+}
+
+function ServiceRows({ services }: { readonly services: Status['services'] }) {
+  return (
+    <>
+      {services.map((service) => (
+        <Row key={service.name}>
+          <StatusIcon tone={RUN_STATE[service.state].tone} size={14} />
+          <b className="text-[13px]">{service.name}</b>
+          <span className="caption flex-1 text-muted-foreground">{service.state === 'failed' && service.exitCode != null ? `Exited · code ${service.exitCode}` : RUN_STATE[service.state].word}</span>
+        </Row>
+      ))}
+    </>
+  );
+}
+
+/** The run toggle: Stop while it is up, else Start (Restart's action after a failure). */
+function RunToggle({ status, busy, stopping, control }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'stopping' | 'control'>) {
+  if (isLive(status.state)) return <Button block size="touch" icon="square" disabled={stopping || (busy && status.state !== 'starting')} onClick={() => control({ action: 'stop' })}>Stop</Button>;
+  return (
+    <Button block size="touch" icon="play" disabled={busy || status.config === null} title={status.config === null ? 'Configure Preview first' : undefined} onClick={() => control({ action: status.state === 'failed' ? 'restart' : 'start' })}>
+      Start
+    </Button>
+  );
+}
+
+/** What runs: the address and services of a web preview, the commandline of a console. */
+function Facts({ status }: { readonly status: Status }) {
+  if (status.surface === 'console') return <Section title="Command"><CommandRow status={status} /></Section>;
+  return (
+    <>
+      <Section title="URL"><UrlRow url={openableUrl(status.url)} /></Section>
+      {status.services.length > 0 ? <Section title="Services"><ServiceRows services={status.services} /></Section> : null}
+    </>
+  );
+}
+
+function Actions({ status, busy, control, onLogs }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'control' | 'onLogs'>) {
+  const rerunnable = busy || status.config === null;
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {status.surface === 'console' ? (
+        <>
+          <Button size="touch" icon="rotate-ccw" disabled={rerunnable} onClick={() => control({ action: 'restart' })}>Re-run</Button>
+          <Button size="touch" icon="trash-2" disabled={busy} onClick={() => control({ action: 'clearLogs' })}>Clear</Button>
+        </>
+      ) : (
+        <>
+          <Button size="touch" icon="refresh-cw" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'refresh' })}>Reload</Button>
+          <Button size="touch" icon="rotate-ccw" disabled={rerunnable} onClick={() => control({ action: 'restart' })}>Restart</Button>
+        </>
+      )}
+      <Button size="touch" icon="scroll-text" onClick={onLogs}>Logs</Button>
+      {status.adapter === 'web-compose' ? <Button size="touch" icon="wrench" disabled={busy} onClick={() => control({ action: 'rebuild' })}>Rebuild</Button> : null}
+    </div>
+  );
+}
+
+function KeepRunning({ status, busy, control }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'control'>) {
+  return (
+    <div className="flex items-start gap-3">
+      <Switch touch checked={status.pinned} disabled={busy || status.config === null} onCheckedChange={(pinned) => control({ action: 'pin', pinned })} aria-label="Keep running" />
+      <div className="flex min-w-0 flex-col">
+        <span className="label">Keep running</span>
+        <span className="small text-muted-foreground">Don’t stop the preview when you leave this screen or the project goes idle.</span>
+      </div>
+    </div>
+  );
+}
+
+const captionOf = (status: Status): string => (isFirstRun(status) ? 'Not configured' : `${status.config?.kind === 'console' ? status.config.name : status.adapter} · ${RUN_STATE[status.state].word}`);
+
+/** The phone's one controls sheet (the top bar's `···`): what runs, its branch and address, the actions, Keep running, Stop/Start and Configure. */
+export function MobileControlsSheet(props: MobileControlsSheetProps) {
+  const { status, busy, control, onConfigure, onClose } = props;
+  const first = isFirstRun(status);
+  return (
+    <Sheet
+      open
+      onOpenChange={(open) => !open && onClose()}
+      kind="picker"
+      side="bottom"
+      title="Preview controls"
+      badges={<Badge variant="outline">{captionOf(status)}</Badge>}
+      footer={
+        <>
+          <RunToggle {...props} />
+          <Button block variant="primary" size="touch" icon="sliders-horizontal" onClick={onConfigure}>Configure</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4 p-4">
+        {status.capabilities.worktrees && !first ? <Section title="Branch / worktree"><TargetPicker status={status} busy={busy} control={control} size="touch" /></Section> : null}
+        {first ? <p className="small text-muted-foreground">No services yet. Configure how Relay runs this project to enable Start, Reload and Annotate.</p> : <><Facts status={status} /><Actions {...props} /><KeepRunning {...props} /></>}
+      </div>
+    </Sheet>
+  );
+}

@@ -1,23 +1,24 @@
-import type { PreviewTarget, RpcInput } from '@relay-v3/contract';
 import { useCallback, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { PreviewDrawer } from '../components/PreviewDrawer';
+import { ConfigureSheet } from '../components/preview/ConfigureSheet';
 import { ConsoleView } from '../components/preview/ConsoleView';
-import { EmbedCanvas, httpUrl } from '../components/preview/EmbedCanvas';
+import { EmbedCanvas } from '../components/preview/EmbedCanvas';
+import { LogsSheet, type BrowserEntry } from '../components/preview/LogsSheet';
+import { MobileControlsSheet } from '../components/preview/MobileControlsSheet';
+import { isFirstRun, isLive, openableUrl, RUN_STATE, type Control, type Status } from '../components/preview/preview-state';
+import { TargetPicker, targetKey } from '../components/preview/TargetPicker';
 import { Failed, FirstRun, Starting, Stopped } from '../components/preview/PreviewStates';
 import { useDevBridge } from '../components/preview/useDevBridge';
 import { WebCanvas } from '../components/preview/WebCanvas';
 import { Badge } from '../components/relay/Badge';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
-import { Select } from '../components/relay/Form';
 import { Icon } from '../components/relay/Icon';
 import { ActionMenu } from '../components/relay/Menu';
 import { EmptyState } from '../components/relay/Panel';
 import { PageHeader, Toolbar } from '../components/relay/Shell';
-import { StatusBadge, StatusDot, StatusIcon, type StatusTone } from '../components/relay/Status';
-import { CanvasPage, Sheet } from '../components/relay/Templates';
+import { StatusBadge, StatusDot, StatusIcon } from '../components/relay/Status';
+import { CanvasPage } from '../components/relay/Templates';
 import { ViewportSwitch, type ViewportMode } from '../components/relay/ViewportSwitch';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import type { ViewValue } from '../transport/ws';
 import { Button as LinkButton } from '../ui/button';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
@@ -29,28 +30,8 @@ export function Preview({ projectId }: { readonly projectId: string }) {
   return <ProjectPreview key={`${projectId}#${attempt}`} projectId={projectId} onRetry={() => setAttempt((count) => count + 1)} />;
 }
 
-type Control = RpcInput<'preview.control'>;
-type RunState = ViewValue<'preview'>['state'];
-type Status = ViewValue<'preview'>;
-/** The Select's value for the project's own checkout; a branch/worktree is keyed by its folder. */
-const OWN_CHECKOUT = 'own-checkout';
-
 /** Control actions after which the page shown is a fresh one, so the frame loads it again. */
 const RELOADS: ReadonlySet<Control['action']> = new Set(['start', 'refresh', 'restart', 'rebuild']);
-
-/** How each run state reads in the header: one word in the tone every screen gives that state. */
-const RUN_STATE: Readonly<Record<RunState, { readonly word: string; readonly tone: StatusTone }>> = {
-  stopped: { word: 'Stopped', tone: 'planned' },
-  starting: { word: 'Starting', tone: 'building' },
-  running: { word: 'Running', tone: 'completed' },
-  failed: { word: 'Failed', tone: 'failed' },
-};
-
-/** A preview that is up or coming up: a new target restarts it, and it can be stopped. */
-const isLive = (state: RunState): boolean => state === 'running' || state === 'starting';
-
-/** A project with no saved preview yet: nothing to start, so the page onboards instead. */
-const isFirstRun = (status: Status): boolean => status.config === null && status.state === 'stopped';
 
 /** One control call in flight; several may overlap, so each is removed by its own entry when it settles. */
 interface Pending {
@@ -97,6 +78,9 @@ interface Tools {
   readonly stopping: boolean;
   readonly control: (input: Control) => void;
   readonly onLogs: () => void;
+  readonly onConfigure: () => void;
+  /** Opens the phone's controls sheet. */
+  readonly onControls: () => void;
   /** Console errors the Dev Bridge counted in the page shown. */
   readonly errors: number;
 }
@@ -106,27 +90,43 @@ interface Bridge {
   readonly key: string;
   readonly route: string | null;
   readonly errors: number;
+  /** The newest of those errors, with what each said. */
+  readonly entries: readonly BrowserEntry[];
+}
+
+/** The most Dev Bridge errors kept for the Logs sheet: a noisy page does not grow the screen's memory. */
+const KEEP_ENTRIES = 200;
+
+const freshBridge = (key: string): Bridge => ({ key, route: null, errors: 0, entries: [] });
+
+/** What the Dev Bridge reports for the page shown, which starts again with each new page (`pageKey`). */
+function useBridgeReport(frame: RefObject<HTMLIFrameElement | null>, status: Status, pageKey: string): Bridge {
+  const [reported, setReported] = useState<Bridge>(freshBridge(pageKey));
+  useDevBridge(frame, status.surface === 'web' && status.state === 'running' ? status.url : null, {
+    // functional updates: several bridge messages can land before the next render
+    onRoute: (route) => setReported((prev) => ({ ...(prev.key === pageKey ? prev : freshBridge(pageKey)), route })),
+    onError: (text) =>
+      setReported((prev) => {
+        const now = prev.key === pageKey ? prev : freshBridge(pageKey);
+        return { ...now, errors: now.errors + 1, entries: [...now.entries, { at: Date.now(), text }].slice(-KEEP_ENTRIES) };
+      }),
+  });
+  return reported.key === pageKey ? reported : freshBridge(pageKey);
 }
 
 function PreviewScreen({ projectId, status }: { readonly projectId: string; readonly status: Status }) {
   const phone = useMediaQuery(BELOW_MD);
   const [mode, setMode] = useState<ViewportMode>('desktop');
   const { control, busy, stopping, reloads, clears, error } = usePreviewControl(projectId);
-  // The sheet follows this project's log: it mounts only while open, and the screen is keyed on the project.
-  const [logsOpen, setLogsOpen] = useState(false);
+  // Each sheet mounts only while open: the log follows the project only that long, the form starts from what is saved.
+  const [sheet, setSheet] = useState<'logs' | 'configure' | 'controls' | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   // `startedAt` renews the page and output on a restart made elsewhere too (Lead Chat, another tab)
   const run = `${reloads}#${status.startedAt ?? ''}`;
-  const pageKey = `${status.target?.path ?? OWN_CHECKOUT}#${run}#${status.url ?? ''}`;
+  const pageKey = `${targetKey(status)}#${run}#${status.url ?? ''}`;
   const logKey = `${projectId}#${run}#${clears}`;
-  const [reported, setReported] = useState<Bridge>({ key: pageKey, route: null, errors: 0 });
-  const bridge = reported.key === pageKey ? reported : { key: pageKey, route: null, errors: 0 };
-  useDevBridge(frame, status.surface === 'web' && status.state === 'running' ? status.url : null, {
-    // functional updates: several bridge messages can land before the next render
-    onRoute: (route) => setReported((prev) => (prev.key === pageKey ? { ...prev, route } : { key: pageKey, route, errors: 0 })),
-    onError: () => setReported((prev) => (prev.key === pageKey ? { ...prev, errors: prev.errors + 1 } : { key: pageKey, route: null, errors: 1 })),
-  });
-  const tools: Tools = { status, phone, busy, stopping, control, onLogs: () => setLogsOpen(true), errors: bridge.errors };
+  const bridge = useBridgeReport(frame, status, pageKey);
+  const tools: Tools = { status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors };
   const firstRun = isFirstRun(status);
   return (
     <>
@@ -139,9 +139,9 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
           </div>
         </div>
       </CanvasPage>
-      <Sheet open={logsOpen} onOpenChange={setLogsOpen} kind="inspector" title="Preview logs">
-        <PreviewDrawer key={logKey} projectId={projectId} />
-      </Sheet>
+      {sheet === 'logs' ? <LogsSheet key={logKey} projectId={projectId} services={status.services} browser={bridge.entries} count={bridge.errors} branch={status.target?.branch ?? null} onClose={() => setSheet(null)} /> : null}
+      {sheet === 'configure' ? <ConfigureSheet projectId={projectId} status={status} onClose={() => setSheet(null)} /> : null}
+      {sheet === 'controls' ? <MobileControlsSheet status={status} busy={busy} stopping={stopping} control={control} onLogs={tools.onLogs} onConfigure={tools.onConfigure} onClose={() => setSheet(null)} /> : null}
     </>
   );
 }
@@ -167,8 +167,8 @@ const exitCodeOf = (status: Status): number | null => (status.state === 'running
 
 /** What the canvas shows, from the preview's state and surface alone. */
 function Canvas(props: CanvasProps) {
-  const { status, projectId, phone, busy, control, onLogs } = props;
-  if (isFirstRun(status)) return <FirstRun projectId={projectId} phone={phone} busy={busy} />;
+  const { status, projectId, phone, busy, control, onLogs, onConfigure } = props;
+  if (isFirstRun(status)) return <FirstRun projectId={projectId} phone={phone} busy={busy} onConfigure={onConfigure} />;
   if (status.state === 'failed') return <Failed projectId={projectId} status={status} phone={phone} busy={busy} onRestart={() => control({ action: 'restart' })} onLogs={onLogs} />;
   if (status.state === 'starting') return <Starting status={status} />;
   if (status.surface === 'console' && hasOutput(status)) {
@@ -204,9 +204,6 @@ function Unready({ message, onRetry }: { readonly message: string | null; readon
     </>
   );
 }
-
-/** An address the owner can open: an http(s) URL, or the same-origin `/preview/<id>/` path Relay serves without a preview domain. */
-const openableUrl = (url: string | null): string | null => (url !== null && url.startsWith('/') && !url.startsWith('//') ? url : httpUrl(url));
 
 const hostOf = (url: string): string => {
   try {
@@ -305,7 +302,7 @@ function PreviewHeader(tools: Tools) {
 }
 
 function PhoneHeader(tools: Tools) {
-  const { status, errors, onLogs, control, busy } = tools;
+  const { status, errors, onLogs, control, busy, onControls } = tools;
   const console = status.surface === 'console';
   const word = wordOf(status);
   const lead = (
@@ -322,7 +319,7 @@ function PhoneHeader(tools: Tools) {
         <ButtonGroup className="gap-1">
           {console ? <IconButton icon="rotate-ccw" label="Re-run" size="touch" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} /> : null}
           {!console && !isFirstRun(status) ? <LogsButton phone errors={errors} onClick={onLogs} /> : null}
-          <MoreActions {...tools} />
+          <IconButton icon="ellipsis" label="Preview controls" size="touch" onClick={onControls} />
         </ButtonGroup>
       }
     />
@@ -351,7 +348,7 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
   if (status.surface === 'console') {
     return (
       <Toolbar result={logs}>
-        {status.capabilities.worktrees ? <TargetPicker {...tools} /> : null}
+        {status.capabilities.worktrees ? <TargetPicker status={status} busy={busy} control={control} size="sm" /> : null}
         <span className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md bg-secondary px-2">
           <Icon name="terminal" size={14} className="text-muted-foreground" />
           <span className="code truncate" title={commandOf(status)}>{commandOf(status)}</span>
@@ -363,7 +360,7 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
   }
   return (
     <Toolbar result={logs}>
-      {status.capabilities.worktrees ? <TargetPicker {...tools} /> : null}
+      {status.capabilities.worktrees ? <TargetPicker status={status} busy={busy} control={control} size="sm" /> : null}
       {status.surface === 'web' ? <ViewportSwitch value={mode} onValueChange={onMode} /> : null}
       <ReloadButton {...tools} />
       <OpenLink url={openableUrl(status.url)} touch={false} />
@@ -383,35 +380,18 @@ function RunToggle({ status, busy, stopping, control }: Tools) {
   return <Button variant="primary" icon="play" disabled={busy || status.config === null} title={status.config === null ? 'Configure Preview first' : undefined} onClick={() => control({ action: 'start' })}>Start</Button>;
 }
 
-type MenuItem = { readonly id: string; readonly label: string; readonly icon: 'play' | 'square' | 'rotate-ccw' | 'refresh-cw' | 'trash-2' | 'external-link' | 'scroll-text' | 'wrench' | 'pin'; readonly disabled?: boolean; readonly trailing?: ReactNode; readonly onSelect: () => void };
+type MenuItem = { readonly id: string; readonly label: string; readonly icon: 'sliders-horizontal' | 'rotate-ccw' | 'wrench' | 'pin'; readonly disabled?: boolean; readonly trailing?: ReactNode; readonly onSelect: () => void };
 
-/** What a phone's `⋯` carries beyond a desktop's: the run toggle and the canvas controls the toolbar and strip no longer hold. */
-function phoneItems({ status, busy, stopping, control, onLogs }: Tools): readonly MenuItem[] {
-  const live = isLive(status.state);
-  const toggle: MenuItem = live
-    ? { id: 'stop', label: 'Stop', icon: 'square', disabled: stopping || (busy && status.state !== 'starting'), onSelect: () => control({ action: 'stop' }) }
-    : { id: 'start', label: status.state === 'failed' ? 'Restart' : 'Start', icon: status.state === 'failed' ? 'rotate-ccw' : 'play', disabled: busy || status.config === null, onSelect: () => control({ action: status.state === 'failed' ? 'restart' : 'start' }) };
-  if (isFirstRun(status)) return [toggle];
-  if (status.surface === 'console') return [toggle, { id: 'clear', label: 'Clear', icon: 'trash-2', disabled: busy, onSelect: () => control({ action: 'clearLogs' }) }, { id: 'logs', label: 'Logs', icon: 'scroll-text', onSelect: onLogs }];
-  const url = openableUrl(status.url);
-  return [
-    toggle,
-    { id: 'reload', label: 'Reload', icon: 'refresh-cw', disabled: busy || status.state !== 'running', onSelect: () => control({ action: 'refresh' }) },
-    { id: 'open', label: 'Open in new tab', icon: 'external-link', disabled: url === null, onSelect: () => url !== null && window.open(url, '_blank', 'noopener,noreferrer') },
-  ];
-}
-
-/** Restart, Rebuild (a Compose preview), whether the preview is kept running while nobody looks at it, and on a phone the rest. */
-function MoreActions(tools: Tools) {
-  const { status, busy, phone, control } = tools;
+/** Configure, Restart, Rebuild (a Compose preview) and whether the preview is kept running while nobody looks at it. */
+function MoreActions({ status, busy, control, onConfigure }: Tools) {
   const items: MenuItem[] = [
-    ...(phone ? phoneItems(tools) : []),
-    // a finished one-shot run can be run again, so Restart needs only a saved config; a phone's failed toggle already restarts
-    ...(phone && status.state === 'failed' ? [] : [{ id: 'restart', label: status.surface === 'console' ? 'Re-run' : 'Restart', icon: 'rotate-ccw', disabled: busy || status.config === null, onSelect: () => control({ action: 'restart' }) } satisfies MenuItem]),
+    { id: 'configure', label: 'Configure', icon: 'sliders-horizontal', onSelect: onConfigure },
+    // a finished one-shot run can be run again, so Restart needs only a saved config
+    { id: 'restart', label: status.surface === 'console' ? 'Re-run' : 'Restart', icon: 'rotate-ccw', disabled: busy || status.config === null, onSelect: () => control({ action: 'restart' }) },
     ...(status.adapter === 'web-compose' ? [{ id: 'rebuild', label: 'Rebuild', icon: 'wrench' as const, disabled: busy, onSelect: () => control({ action: 'rebuild' }) }] : []),
     { id: 'pin', label: 'Keep running', icon: 'pin', disabled: busy || status.config === null, ...(status.pinned ? { trailing: <Icon name="check" size={14} className="text-primary" /> } : {}), onSelect: () => control({ action: 'pin', pinned: !status.pinned }) },
   ];
-  return <ActionMenu label="More preview actions" size={phone ? 'touch' : 'md'} items={items} />;
+  return <ActionMenu label="More preview actions" items={items} />;
 }
 
 /** The product in a new tab: a link while it has an address, else a disabled button. */
@@ -421,37 +401,5 @@ function OpenLink({ url, touch }: { readonly url: string | null; readonly touch:
     <LinkButton asChild size={touch ? 'icon-touch' : 'icon-sm'} variant="ghost">
       <a href={url} target="_blank" rel="noreferrer" aria-label="Open in new tab" title="Open in new tab"><Icon name="external-link" size={touch ? 18 : 16} /></a>
     </LinkButton>
-  );
-}
-
-/**
- * The project's other branches/worktrees: `targets` lists its own checkout first, which is the null target, so it is
- * left out; the running target stays listed even after its worktree is gone, so the picker never shows blank.
- */
-function worktreesOf(target: PreviewTarget | null, targets: readonly PreviewTarget[]): readonly PreviewTarget[] {
-  const rest = targets.slice(1);
-  return target === null || rest.some((each) => each.path === target.path) ? rest : [...rest, target];
-}
-
-const targetLabel = (target: PreviewTarget): string => target.branch ?? `Detached · ${target.path.split('/').at(-1) ?? target.path}`;
-
-/** Which branch/worktree the preview runs: picking one (re)starts the preview on it. */
-function TargetPicker({ status, busy, control }: Tools) {
-  const own = status.targets[0];
-  const worktrees = worktreesOf(status.target, status.targets);
-  const onChange = (value: string) => {
-    const target = value === OWN_CHECKOUT ? null : (worktrees.find((each) => each.path === value) ?? null);
-    control({ action: isLive(status.state) ? 'restart' : 'start', target });
-  };
-  return (
-    <Select
-      aria-label="Branch or worktree"
-      size="sm"
-      disabled={busy}
-      className="w-48"
-      value={status.target?.path ?? OWN_CHECKOUT}
-      onValueChange={onChange}
-      options={[{ value: OWN_CHECKOUT, label: own === undefined ? 'Project checkout' : targetLabel(own) }, ...worktrees.map((each) => ({ value: each.path, label: targetLabel(each) }))]}
-    />
   );
 }

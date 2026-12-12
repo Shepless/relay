@@ -12,15 +12,15 @@ interface LogState {
 
 const EMPTY: LogState = { lines: [], offset: 0, ended: null };
 
-/** The preview's log lines as they come, from its scoped `previewLog` stream; a long run grows without end, what is kept does not. */
-export function usePreviewLog(projectId: string, limit: number): LogState & { readonly retry: () => void } {
+/** The preview's log lines as they come (one `service`'s, or all), from its scoped `previewLog` stream; a long run grows without end, what is kept does not. */
+export function usePreviewLog(projectId: string, limit: number, service?: string): LogState & { readonly retry: () => void } {
   const socket = useTransport();
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<LogState>(EMPTY);
   useEffect(() => {
     setState(EMPTY);
     return socket.subscribeStream(
-      { name: 'previewLog', projectId },
+      { name: 'previewLog', projectId, ...(service === undefined ? {} : { service }) },
       {
         onChunks: (chunks) => {
           const incoming = chunks.flatMap((chunk) => (chunk.stream.name === 'previewLog' ? chunk.stream.chunk.lines : []));
@@ -34,7 +34,7 @@ export function usePreviewLog(projectId: string, limit: number): LogState & { re
         onEnd: (message) => setState((now) => ({ ...now, ended: message })),
       },
     );
-  }, [socket, projectId, limit, attempt]);
+  }, [socket, projectId, limit, service, attempt]);
   const retry = useCallback(() => setAttempt((count) => count + 1), []);
   return { ...state, retry };
 }

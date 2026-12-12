@@ -1,6 +1,6 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { navigate, projectHref } from '../../layouts/nav';
+import { projectHref } from '../../layouts/nav';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import type { ViewValue } from '../../transport/ws';
@@ -125,10 +125,11 @@ interface FirstRunProps {
   readonly projectId: string;
   readonly phone: boolean;
   readonly busy: boolean;
+  readonly onConfigure: () => void;
 }
 
 /** A project with no saved preview: what Relay found in the checkout, and three ways to set it up. */
-export function FirstRun({ projectId, phone, busy }: FirstRunProps) {
+export function FirstRun({ projectId, phone, busy, onConfigure }: FirstRunProps) {
   const socket = useTransport();
   const { found, retry } = useDetection(projectId);
   const lead = useAskLead(projectId);
@@ -157,7 +158,7 @@ export function FirstRun({ projectId, phone, busy }: FirstRunProps) {
         <footer className="flex flex-wrap items-center gap-2 border-t border-border p-3">
           <Button variant="primary" size={size} icon="sparkles" disabled={saving || busy || detection?.suggested == null} onClick={autoDetect}>Auto-detect</Button>
           <Button size={size} icon="message-square" loading={lead.phase === 'sending'} onClick={askLead}>Ask Lead to configure</Button>
-          <Button size={size} icon="settings" onClick={() => navigate(projectHref(projectId, 'settings', { tab: 'integrations' }))}>Configure manually</Button>
+          <Button size={size} icon="sliders-horizontal" onClick={onConfigure}>Configure manually</Button>
         </footer>
       </section>
       {error !== null && <p role="alert" className="small text-destructive">{error}</p>}

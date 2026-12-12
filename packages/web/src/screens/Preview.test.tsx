@@ -93,6 +93,8 @@ const type = (element: HTMLElement, value: string) =>
     element.dispatchEvent(new Event('input', { bubbles: true }));
   });
 const clickLine = (line: number, shiftKey = false) => act(() => void find(`[role="log"] > div:nth-of-type(${line})`).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey })));
+/** The inputs of every field labelled `label`, in page order. */
+const fields = (label: string) => all('label').filter((each) => each.firstElementChild?.textContent === label).map((each) => find('input, textarea, [role="combobox"]', each));
 const press = (element: HTMLElement, key: string) => act(() => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
 
 afterEach(() => {
@@ -155,7 +157,7 @@ test('desktop Running Web: header link and service pills, 44px toolbar, framed p
   expect(frame.style.maxWidth).toBe('768px');
 
   press(control('More preview actions'), 'Enter');
-  expect(Array.from(document.querySelectorAll('[role="menuitem"]'), (each) => each.textContent)).toEqual(['Restart', 'Keep running']);
+  expect(Array.from(document.querySelectorAll('[role="menuitem"]'), (each) => each.textContent)).toEqual(['Configure', 'Restart', 'Keep running']);
   press(find('[role="menu"]'), 'Escape');
   screen.show(web('running', { adapter: 'web-compose' }), 3);
   expect(menu('Rebuild').textContent).toBe('Rebuild');
@@ -189,8 +191,7 @@ test('phone: one top bar with an accessible state dot, a full-bleed frame, no st
   expect(find('header').contains(control('Logs'))).toBe(true);
   expect(find('[data-frame]').className.split(' ').filter((each) => /border|rounded/.test(each) && !each.startsWith('md:'))).toEqual([]);
   expect(() => control('Tablet')).toThrow();
-  expect(menu('Reload').textContent).toBe('Reload');
-  press(find('[role="menu"]'), 'Escape');
+  expect(() => control('More preview actions')).toThrow(); // a phone's `···` opens the controls sheet instead
   click(control('Logs'));
   expect(find('[role="dialog"]').textContent).toContain('Preview logs');
   click(control('Close'));
@@ -232,7 +233,7 @@ test.each([[false], [true]])('first run (phone: %s): detects the stack, then Aut
   await screen.answer('chat.send', { ok: true });
   expect(textOf('main [role="status"]')).toContain('Sent to Lead');
   click(control('Configure manually'));
-  expect(window.location.hash).toBe('#/p/p-a/settings?tab=integrations');
+  expect(find('[role="dialog"]').textContent).toContain('Configure preview');
   act(() => screen.root.unmount());
 });
 
@@ -450,7 +451,7 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
   const subId = screen.subOf('previewLog');
   output(screen, ['listening on 5173'], 1);
   output(screen, ['GET / 200'], 2);
-  expect(textOf('[role="dialog"] [role="log"]')).toBe('listening on 5173\nGET / 200');
+  expect(textOf('[role="dialog"] [role="log"]')).toBe('listening on 5173GET / 200');
 
   click(control('Close'));
   expect(screen.sent.at(-1)).toEqual({ type: 'stream.unsub', subId });
@@ -461,5 +462,132 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
   screen.mount('p-b');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(screen.sent).toContainEqual({ type: 'stream.unsub', subId: reopened });
+  act(() => screen.root.unmount());
+});
+
+test('ConfigureSheet: four surfaces, live duplicate-port validation, Dev Bridge, Save and Save & Restart call preview.configure', async () => {
+  const screen = renderPreview();
+  screen.show(web('stopped', { externalAvailable: false }), 1);
+  click(menu('Configure'));
+  expect(find('[role="dialog"]').textContent).toContain('Configure preview');
+  const surfaces = all('[role="radiogroup"][aria-label="Surface"] [role="radio"]');
+  expect(surfaces.map((each) => each.hasAttribute('disabled'))).toEqual([false, false, false, true]);
+  expect(surfaces[0]?.getAttribute('aria-checked')).toBe('true');
+
+  // two services on one port: the second says so under its port, and nothing can be saved
+  type(find('input[aria-label="Port of web"]'), '3000');
+  click(control('Add service'));
+  type(all('input[aria-label="Service name"]')[1] as HTMLElement, 'api');
+  type(fields('Command')[1] as HTMLElement, 'npm run api');
+  type(find('input[aria-label="Port of api"]'), '3000');
+  expect(find('[role="dialog"]').textContent).toContain('Port 3000 is already used by web');
+  expect(control('Save').hasAttribute('disabled')).toBe(true);
+  expect(control('Save & Restart').hasAttribute('disabled')).toBe(true);
+  type(find('input[aria-label="Port of api"]'), 'auto');
+  expect(find('[role="dialog"]').textContent).not.toContain('already used');
+  click(control('Save'));
+  expect(screen.calls('preview.configure').at(-1)?.call?.input).toEqual({
+    config: { kind: 'web-process', devBridge: false, services: [{ name: 'web', command: 'npm run dev', port: 3000, entry: true }, { name: 'api', command: 'npm run api', port: 'auto' }] },
+    startNew: false,
+  });
+  await screen.answer('preview.configure', { ok: true });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  // Compose with the Dev Bridge on, saved and restarted; the other surfaces swap their editors in
+  click(menu('Configure'));
+  click(all('[role="radiogroup"][aria-label="Surface"] [role="radio"]')[2] as HTMLElement);
+  expect(fields('Command')).toHaveLength(1);
+  expect(find('[role="dialog"]').textContent).toContain('Arguments');
+  expect(document.querySelector('[role="switch"]')).toBeNull(); // the Dev Bridge is for web only
+  click(all('[role="radiogroup"][aria-label="Surface"] [role="radio"]')[1] as HTMLElement);
+  expect(find('[role="dialog"]').textContent).toContain('Compose file');
+  click(control('Proxy Dev Bridge'));
+  click(control('Save & Restart'));
+  expect(screen.calls('preview.configure').at(-1)?.call?.input).toEqual({ config: { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: true }, startNew: true });
+  await screen.answer('preview.configure', { ok: true });
+  act(() => screen.root.unmount());
+});
+
+test('LogsSheet: service and Browser console chips, pause and resume, ANSI-stripped copy', async () => {
+  const screen = renderPreview();
+  const written: string[] = [];
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: (text: string) => (written.push(text), Promise.resolve()) }, configurable: true });
+  screen.show(web('running', { services: [{ name: 'api', state: 'running' }, { name: 'web', state: 'running' }] }), 1);
+  const frame = find('iframe') as HTMLIFrameElement;
+  const post = (data: object) => act(() => void window.dispatchEvent(new MessageEvent('message', { data: { __relayDevBridge: 1, ...data }, origin: 'http://p-a.preview.test', source: frame.contentWindow })));
+  post({ type: 'console', level: 'error', message: 'TypeError: amount' });
+  post({ type: 'network', status: 500, method: 'GET', url: '/v1/invoices' });
+  click(control('Logs, 2 console errors'));
+  const chips = () => all('[role="radiogroup"][aria-label="Filter by source"] [role="radio"]');
+  expect(chips().map((each) => each.textContent)).toEqual(['All', 'api', 'web', 'Browser console2']);
+  expect(textOf('[role="log"]')).toContain('TypeError: amount');
+  expect(textOf('[role="log"]')).toContain('GET /v1/invoices 500');
+
+  output(screen, ['\u001b[32mready\u001b[0m', 'GET / 200'], 1);
+  click(chips()[1] as HTMLElement);
+  expect(screen.sent.findLast((message) => message.type === 'stream.sub')?.stream).toEqual({ name: 'previewLog', projectId: 'p-a', service: 'api' });
+  output(screen, ['api up'], 1);
+  expect(textOf('[role="log"]')).toBe('api up');
+  click(chips()[3] as HTMLElement);
+  expect(all('[role="log"] > div')).toHaveLength(2);
+
+  click(chips()[0] as HTMLElement);
+  output(screen, ['\u001b[32mready\u001b[0m'], 1);
+  click(control('Pause stream'));
+  output(screen, ['late line'], 2);
+  expect(textOf('[role="log"]')).not.toContain('late line');
+  click(control('Copy logs'));
+  expect(written.at(-1)).toContain('ready');
+  expect(written.at(-1)).not.toContain('\u001b');
+  click(control('Resume stream'));
+  expect(textOf('[role="log"]')).toContain('late line');
+  act(() => screen.root.unmount());
+});
+
+test('MobileControlsSheet at 390px: branch, address, services, actions, Keep running, Stop and Configure; Console, Failed and First-run variants', async () => {
+  const screen = renderPreview(true);
+  const controls = () => screen.calls('preview.control').map((message) => message.call?.input);
+  screen.show(web('running', { services: [{ name: 'api', state: 'running' }, { name: 'web', state: 'failed', exitCode: 1 }] }), 1);
+  click(control('Preview controls'));
+  const dialog = find('[role="dialog"]');
+  expect(control('Branch or worktree').textContent).toContain('main');
+  expect(dialog.textContent).toContain('p-a.preview.test');
+  expect(control('Open preview in new tab')).toBeDefined();
+  expect(dialog.textContent).toContain('Exited · code 1');
+  expect(Array.from(dialog.querySelectorAll('button'), (each) => each.textContent.trim())).toEqual(expect.arrayContaining(['Reload', 'Restart', 'Logs', 'Stop', 'Configure']));
+  click(control('Keep running'));
+  expect(controls().at(-1)).toEqual({ action: 'pin', pinned: true });
+  await screen.answer('preview.control', { ok: true });
+  click(control('Reload'));
+  expect(controls().at(-1)).toEqual({ action: 'refresh' });
+  await screen.answer('preview.control', { ok: true });
+  click(control('Stop'));
+  expect(controls().at(-1)).toEqual({ action: 'stop' });
+  await screen.answer('preview.control', { ok: true });
+  click(control('Configure'));
+  expect(textOf('[role="dialog"]')).toContain('Configure preview');
+  click(control('Cancel'));
+
+  screen.show(consoleStatus('running'), 2);
+  click(control('Preview controls'));
+  expect(textOf('[role="dialog"]')).toContain('npm run worker --queue=emails');
+  expect(textOf('[role="dialog"]')).toContain('pid 48213');
+  click(control('Clear'));
+  expect(controls().at(-1)).toEqual({ action: 'clearLogs' });
+  await screen.answer('preview.control', { ok: true });
+  click(control('Close'));
+
+  screen.show(web('failed', { lastExitCode: 1 }), 3);
+  click(control('Preview controls'));
+  click(control('Start'));
+  expect(controls().at(-1)).toEqual({ action: 'restart' });
+  click(control('Close'));
+
+  screen.show(status('stopped'), 4);
+  click(control('Preview controls'));
+  expect(textOf('[role="dialog"]')).toContain('No services yet');
+  expect(control('Start').hasAttribute('disabled')).toBe(true);
+  click(control('Configure'));
+  expect(textOf('[role="dialog"]')).toContain('Configure preview');
   act(() => screen.root.unmount());
 });
