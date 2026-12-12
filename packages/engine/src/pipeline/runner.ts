@@ -32,7 +32,7 @@ export interface StepContext {
 export interface StepResult {
   readonly outcome: 'succeeded' | 'failed';
   readonly route?: StepSlotConfig;
-  /** A review step's verdict: only `approve` passes the step. */
+  /** A review step's verdict: only `approve` and `approve_with_fixes` pass the step. */
   readonly verdict?: ReviewVerdict;
   /** The error, or a reviewer's summary. */
   readonly summary?: string;

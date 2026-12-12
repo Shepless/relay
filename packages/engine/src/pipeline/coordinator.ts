@@ -11,7 +11,7 @@ import { availabilityOf, routeHold } from './adapters';
 import { writeMove, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import type { PlaybookRunner } from './playbook-runner';
-import { REBASE_REPAIR, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
+import { laneOf, REBASE_REPAIR, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
 import { WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { keepMail } from './mail';
@@ -97,6 +97,16 @@ const AFTER_BUILD = new Set(['command', 'review', 'merge']);
 const REBUILD_REASON = 'Nothing committed to merge: rebuild needed';
 /** Steps a repair can fix: held after their repairs ran out, a retry starts a fresh repair rather than failing the same way again. */
 const REPAIRABLE_AT = new Set(['command', 'review']);
+
+/**
+ * The lane repairs a retry starts with: none used, unless it enters a repair directly, which spends the first in the lane of
+ * the step it was held at (so a repair of a held review's findings draws on, and fails in, the review lane).
+ */
+function freshRepairs(rt: SliceRuntime, repairing: boolean): Pick<SliceRuntime, 'checkRepairs' | 'reviewRepairs' | 'repairLane'> {
+  const held = repairing ? rt.workflow.steps.find((each) => each.step_name === rt.currentStep) : undefined;
+  const lane = held ? laneOf(held, rt.repairLane) : null;
+  return { checkRepairs: lane === 'check' ? 1 : 0, reviewRepairs: lane === 'review' ? 1 : 0, repairLane: lane };
+}
 const REPAIR_REASON = 'Repairs ran out: a fresh repair of what failed';
 const REBASE_REPAIR_REASON = 'The rebased build failed its tests: a fresh rebase repair on the latest main';
 /** The run's latest settled dispatch: what its held merge last failed on. */
@@ -390,15 +400,16 @@ export class PipelineCoordinator {
       const rt = this.refreshModels(this.building(sliceId));
       const rebuild = this.rebuildFrom(rt);
       const rebaseRepair = rebuild === null ? this.rebaseRepairFrom(rt) : null;
-      const restartAt = rebuild ?? rebaseRepair ?? this.repairFrom(rt);
+      const repair = rebuild === null && rebaseRepair === null ? this.repairFrom(rt) : null;
+      const restartAt = rebuild ?? rebaseRepair ?? repair;
       // A fresh window: no retries used, and the routes tried on the steps it carries on from are tried again.
       const fresh = new Set([rt.currentStep, restartAt]);
       const triedRoutes = rt.triedRoutes.filter((tried) => !fresh.has(tried.step));
-      // A retry also grants a fresh merge-conflict resolution and fresh rebase repairs (entering one directly spends the first).
+      // A retry also grants a fresh merge-conflict resolution and fresh rebase and lane repairs (entering one directly spends the first).
       const leavesQueue = rebuild !== null || rebaseRepair !== null;
       const counters = {
         ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, conflictResolutions: 0, rebaseRepairs: rebaseRepair === null ? 0 : 1,
-        checkRepairs: 0, reviewRepairs: 0, repairLane: null,
+        ...freshRepairs(rt, repair !== null),
         mergeQueueSeq: leavesQueue ? null : rt.mergeQueueSeq,
       };
       this.runtime.saveCounters(sliceId, counters, at);

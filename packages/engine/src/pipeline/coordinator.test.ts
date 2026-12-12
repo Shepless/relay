@@ -405,6 +405,24 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls.slice(held)).toEqual(['review', 'merge']);
   });
 
+  test("retrying a review whose repairs ran out repairs its findings at once, spending the first of a fresh review-lane window", async () => {
+    const e = await engine(project({ s1: 'reviewing' }), { review: Array<'changes_needed'>(20).fill('changes_needed') });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
+    expect(sliceRow(e.conn, ids.s1).step).toBe('review');
+    const repairs = (calls: string[]): number => calls.filter((step) => step === 'repair').length;
+    const window = repairs(e.calls);
+    const held = e.calls.length;
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => e.calls.length > held && sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
+    // the repair the retry enters counts: the same window again, never one more, all of it drawn from the review lane
+    expect(e.calls[held]).toBe('repair');
+    expect(repairs(e.calls.slice(held))).toBe(window);
+    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ check_repairs: 0, review_repairs: window, repair_lane: 'review' });
+  });
+
   describe('a run keeps the models its workflow had when it started, until the host sends or the owner retries with newer ones', () => {
     const stale = reviewing([{ runner: 'codex', model: 'gpt-4' }]);
     /** The host pushes `flow` with codex's `models` in its catalog. */
