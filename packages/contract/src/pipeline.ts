@@ -27,8 +27,6 @@ type StepType = (typeof STEP_TYPES)[number];
  * What a model step leaves behind, so its task says how to hand it in: nothing beyond its reply, a written report, a
  * mock-up, a review verdict, proposed slices, or committed code. Only a review step gives a verdict.
  */
-/** How many reviewers a review step may run concurrently. */
-export type ParallelReviewers = 1 | 2;
 export const STEP_OUTPUT_KINDS = ['none', 'report', 'design', 'verdict', 'slices', 'code'] as const;
 export type StepOutputKind = (typeof STEP_OUTPUT_KINDS)[number];
 /** The longest playbook brief a step may carry. */
@@ -97,7 +95,7 @@ export interface WorkflowStep {
   /** What a model step leaves behind. Absent: what its step type and worktree imply. */
   readonly output?: StepOutputKind;
   /** A review step only: how many of its top slots review at once, in owner order. Absent: 1. */
-  readonly parallelReviewers?: ParallelReviewers;
+  readonly parallelReviewers?: 1 | 2;
 }
 
 /** The steps of `workflow` a run executes: those not disabled. */
