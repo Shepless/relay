@@ -1,5 +1,5 @@
 import { ANNOTATE_LIMITS, type RpcInput } from '@relay-v3/contract';
-import { useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type MouseEvent, type SetStateAction } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { cn } from '../../ui/cn';
@@ -135,7 +135,7 @@ interface SendBarProps {
   readonly context: ConsoleContext;
   /** Where the desktop pill floats: above the stdin bar when there is one. */
   readonly bottom: 'bottom-4' | 'bottom-16';
-  readonly onSelect: (selection: Selection | null) => void;
+  readonly onSelect: Dispatch<SetStateAction<Selection | null>>;
 }
 
 /** The selected lines without colour codes, or null once any of them has slid out of the kept window. */
@@ -154,8 +154,6 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const current = useRef(selection);
-  current.current = selection;
   const count = selection.to - selection.from + 1;
   const lines = linesOf(log, selection);
   const problem = count > ANNOTATE_LIMITS.consoleLines ? `Select at most ${ANNOTATE_LIMITS.consoleLines} lines` : lines === null ? 'Part of the selection has scrolled out of the log' : null;
@@ -167,8 +165,8 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
     const input: Annotate = { kind: 'console', fromLine: selection.from, toLine: selection.to, lines: lines ?? [], tag, note: note.trim(), command: context.command, target: context.target, exitCode: context.exitCode };
     socket
       .call('preview.annotate', input, projectId)
-      // a slow answer must not clear a selection made since
-      .then(() => current.current === selection && onSelect(null))
+      // a slow answer must not clear a selection made since, even if the bar unmounted in between
+      .then(() => onSelect((now) => (now === selection ? null : now)))
       .catch((failure: unknown) => setError(messageOf(failure)))
       .finally(() => setSending(false));
   };

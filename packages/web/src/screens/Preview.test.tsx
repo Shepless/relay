@@ -281,7 +281,9 @@ test('desktop Console: ANSI lines, Shift-click range to a floating send bar, ann
   type(find('[aria-label="Note for Lead"]'), 'why?');
   click(control('Send to Lead'));
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toEqual({ kind: 'console', fromLine: 2, toLine: 3, lines: ['failed job 7', 'retrying'], tag: 'bug', note: 'why?', command: 'npm run worker --queue=emails', target: null, exitCode: null });
-  clickLine(1); // a newer selection survives the older call's answer
+  // clearing (unmounting the bar) then selecting anew survives the older call's answer
+  click(control('Clear selection'));
+  clickLine(1);
   await screen.answer('preview.annotate', { sessionId: SESSION, screenshotPath: null, messageSent: true });
   expect(find('[role="log"] > div[aria-selected="true"]').textContent).toContain('boot');
   click(control('Clear selection'));
@@ -307,7 +309,8 @@ test('desktop Console: ANSI lines, Shift-click range to a floating send bar, ann
   screen.show(consoleStatus('starting', { lastExitCode: 0 }), 3);
   expect([document.querySelector('[role="log"]'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('Starting preview')]);
   screen.show(consoleStatus('failed', { lastExitCode: 0, services: [], lastError: '\x1b[31mspawn npm ENOENT\x1b[0m' }), 4);
-  expect([document.querySelector('[role="log"]'), find('main section pre').textContent]).toEqual([null, 'spawn npm ENOENT']);
+  expect([document.querySelector('[role="log"]'), textOf('main section'), find('main section pre').textContent]).toEqual([null, expect.stringContaining('Preview failed to start'), 'spawn npm ENOENT']);
+  expect(textOf('main section')).not.toContain('code 0');
   screen.show(consoleStatus('stopped', { lastExitCode: 0, services: [] }), 5);
   expect([document.querySelector('[role="log"]'), textOf('main .title')]).toEqual([null, 'The preview is stopped']);
   act(() => screen.root.unmount());
@@ -343,6 +346,10 @@ test('External: a sandboxed frame, or a hand-off card with its integration, URL,
   screen.show(external('handoff'), 2);
   expect([document.querySelector('iframe'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('figma')]);
   expect(find('main [role="status"] a[href="https://figma.example/file"]').textContent).toContain('Open in new tab');
+  // on non-HTTPS origins navigator.clipboard is undefined: clicking Copy must not throw
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+  await act(async () => control('Copy').click());
+  expect(control('Copy').textContent).toBe('Copy');
   const written: string[] = [];
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text: string) => (written.push(text), Promise.resolve()) } });
   await act(async () => control('Copy').click());

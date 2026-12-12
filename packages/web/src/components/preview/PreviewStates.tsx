@@ -208,7 +208,9 @@ export function Starting({ status }: { readonly status: Status }) {
 /** What went wrong in a failed start: the service that failed and its exit code, or the preview's own last error. */
 function failureOf(status: Status): { readonly title: string; readonly tail: string | null } {
   const service = status.services.find((each) => each.state === 'failed');
-  const code = service?.exitCode ?? status.lastExitCode ?? null;
+  // a 0 exit code is a previous run's clean exit, never the cause of a failed start
+  const rawCode = service?.exitCode ?? status.lastExitCode ?? null;
+  const code = rawCode === 0 ? null : rawCode;
   // the processes run with colour on: their codes are noise on screen and in Lead's chat
   const raw = service?.detail ?? status.lastError ?? null;
   const tail = raw === null ? null : stripAnsi(raw);
