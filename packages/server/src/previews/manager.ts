@@ -126,19 +126,25 @@ export class PreviewManager {
         return this.record(projectId, await this.adapterOf(projectId).refresh(projectId));
       case 'pin':
         return this.save(projectId, { pinned: input.pinned });
-      case 'restartService': {
-        const adapter = this.adapterOf(projectId);
-        if (adapter.restartService === undefined) throw new PreviewError('invalid', 'A preview restarts as a whole, not one service at a time');
-        return this.record(projectId, await adapter.restartService(projectId, input.service));
-      }
-      case 'stdin': {
-        const adapter = this.adapterOf(projectId);
-        if (adapter.writeStdin === undefined) throw new PreviewError('invalid', `A ${adapter.kind} preview takes no input`);
-        return adapter.writeStdin(projectId, input.data);
-      }
+      case 'restartService':
+        return this.restartService(projectId, input.service);
+      case 'stdin':
+        return this.writeStdin(projectId, input.data);
       case 'clearLogs':
         return this.adapterOf(projectId).clearLogs?.(projectId);
     }
+  }
+
+  private async restartService(projectId: string, service: string): Promise<void> {
+    const adapter = this.adapterOf(projectId);
+    if (adapter.restartService === undefined) throw new PreviewError('invalid', 'A preview restarts as a whole, not one service at a time');
+    this.record(projectId, await adapter.restartService(projectId, service));
+  }
+
+  private writeStdin(projectId: string, data: string): Promise<void> {
+    const adapter = this.adapterOf(projectId);
+    if (adapter.writeStdin === undefined) throw new PreviewError('invalid', `A ${adapter.kind} preview takes no input`);
+    return adapter.writeStdin(projectId, data);
   }
 
   /** The latest lines of the preview's logs, from the adapter it runs with. */

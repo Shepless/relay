@@ -391,15 +391,33 @@ function recipeOf(config: PreviewConfig | null): string | null {
   return null;
 }
 
+/** The run recipe field and its Save, enabled once the recipe is filled and differs from the one saved. */
+function RecipeInput({ recipe, saved, busy, onChange, onSave }: { readonly recipe: string; readonly saved: string; readonly busy: boolean; readonly onChange: (recipe: string) => void; readonly onSave: () => void }) {
+  return (
+    <div className="flex w-full items-center gap-2 md:w-auto">
+      <Input code aria-label="Run recipe" placeholder="docker compose up" className="min-w-0 flex-1 md:w-64 md:flex-none" value={recipe} onChange={(event) => onChange(event.currentTarget.value)} />
+      <Button size="sm" variant="primary" loading={busy} disabled={!filled(recipe) || recipe.trim() === saved} onClick={onSave}>Save</Button>
+    </div>
+  );
+}
+
+/**
+ * The recipe last saved: what this screen saved, until the view's recipe (`live`, undefined while unread) moves on
+ * from the one it was saved over; else the view's own. Returns it and the setter for a fresh save.
+ */
+function useSavedRecipe(live: string | null | undefined): readonly [string, (value: string) => void] {
+  const [kept, setKept] = useState<{ readonly base: string | null | undefined; readonly value: string } | null>(null);
+  const saved = kept !== null && kept.base === live ? kept.value : (live ?? '');
+  return [saved, (value: string) => setKept({ base: live, value })];
+}
+
 /** The preview's provider, where it runs, and its run recipe as last saved (from the live `preview` view). */
 function PreviewArea({ projectId, integrationKey }: { readonly projectId: string; readonly integrationKey: string }) {
   const socket = useTransport();
   const view = useView({ name: 'preview', projectId });
   const preview = useLastReady(view);
-  // what this screen saved, until the view's recipe moves on from the one it was saved over
-  const [kept, setKept] = useState<{ readonly base: string | null | undefined; readonly value: string } | null>(null);
   const live = preview === null ? undefined : recipeOf(preview.config);
-  const saved = kept !== null && kept.base === live ? kept.value : (live ?? '');
+  const [saved, keep] = useSavedRecipe(live);
   const [recipe, setRecipe] = useDraft(saved);
   const [startNew, setStartNew] = useState(false);
   const [state, setState] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
@@ -407,7 +425,7 @@ function PreviewArea({ projectId, integrationKey }: { readonly projectId: string
     const next = recipe.trim();
     setState({ busy: true, error: null });
     socket.call('preview.configure', { config: legacyRecipeToConfig(next), startNew }, projectId).then(
-      () => (setKept({ base: live, value: next }), setState({ busy: false, error: null })),
+      () => (keep(next), setState({ busy: false, error: null })),
       (failure: unknown) => setState({ busy: false, error: `Not saved: ${messageOf(failure)}` }),
     );
   };
@@ -423,10 +441,7 @@ function PreviewArea({ projectId, integrationKey }: { readonly projectId: string
         control={preview === null && view.status !== 'error' ? <Pending /> : live === null ? (
           <small className="caption text-muted-foreground">Set by Lead as a {preview?.config?.kind} preview</small>
         ) : (
-          <div className="flex w-full items-center gap-2 md:w-auto">
-            <Input code aria-label="Run recipe" placeholder="docker compose up" className="min-w-0 flex-1 md:w-64 md:flex-none" value={recipe} onChange={(event) => setRecipe(event.currentTarget.value)} />
-            <Button size="sm" variant="primary" loading={state.busy} disabled={!filled(recipe) || recipe.trim() === saved} onClick={save}>Save</Button>
-          </div>
+          <RecipeInput recipe={recipe} saved={saved} busy={state.busy} onChange={setRecipe} onSave={save} />
         )}
       />
       {live !== null && <SettingRow label="Restart preview on save" control={<Switch aria-label="Restart preview on save" checked={startNew} onCheckedChange={setStartNew} />} />}
