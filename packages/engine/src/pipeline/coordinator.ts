@@ -398,6 +398,7 @@ export class PipelineCoordinator {
       const leavesQueue = rebuild !== null || rebaseRepair !== null;
       const counters = {
         ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, conflictResolutions: 0, rebaseRepairs: rebaseRepair === null ? 0 : 1,
+        checkRepairs: 0, reviewRepairs: 0, repairLane: null,
         mergeQueueSeq: leavesQueue ? null : rt.mergeQueueSeq,
       };
       this.runtime.saveCounters(sliceId, counters, at);

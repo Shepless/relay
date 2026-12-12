@@ -263,16 +263,20 @@ describe('live delivery steps', () => {
     }
   });
 
-  test('approve_with_fixes hands the reviewer\'s findings to a repair, whose commit is re-checked and lands without another review', async () => {
+  test('changes_needed hands the reviewer\'s findings to a repair, whose commit is re-checked and reviewed again before it lands', async () => {
     const { conn, root, repo, worktrees, cleanup } = deliveryProject();
     try {
       const clock = testClock();
       const flow = workflow('feature', {}, { review: { models: [REVIEWER_SLOT] } });
       const repairPrompts: string[] = [];
+      let reviews = 0;
       const onPrompt = (cwd: string, prompt: string): void => {
         if (prompt.includes('Do step \\"build\\"')) writeFileSync(join(cwd, 'built.txt'), 'built\n');
         // The reviewer records its verdict and findings on its running dispatch, as the relay tools do.
-        if (prompt.includes('Review the change')) conn.prepare("UPDATE step_dispatches SET verdict = 'approve_with_fixes', findings_json = '[\"Rename x\"]' WHERE step_type = 'review' AND ended_at IS NULL").run();
+        if (prompt.includes('Review the change')) {
+          const [verdict, findings] = reviews++ === 0 ? ['changes_needed', '["Rename x"]'] : ['approve', null];
+          conn.prepare("UPDATE step_dispatches SET verdict = ?, findings_json = ? WHERE step_type = 'review' AND ended_at IS NULL").run(verdict, findings);
+        }
         if (!prompt.includes('Repair this slice')) return;
         repairPrompts.push(prompt);
         // In scope: the file the build changed.
@@ -292,6 +296,7 @@ describe('live delivery steps', () => {
         { step: 'review', findings: '["Rename x"]', head: null, worktree: null },
         { step: 'repair', findings: null, head: sh(repo, 'rev-parse', 'main'), worktree: expect.any(String) },
         { step: 'test', findings: null, head: null, worktree: null },
+        { step: 'review', findings: null, head: null, worktree: null },
         { step: 'merge', findings: null, head: null, worktree: null },
       ]);
       expect(conn.prepare("SELECT outcome FROM check_runs ORDER BY id").all()).toEqual([{ outcome: 'passed' }, { outcome: 'passed' }]);
@@ -369,10 +374,10 @@ describe('review execution failures', () => {
     expect(JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json)).filter((tried: { step: string }) => tried.step === 'review')).toEqual([]);
   });
 
-  test('a repair with a scope warning is audited and reviewed again, even after approve_with_fixes', async () => {
+  test('a repair with a scope warning is audited, and its build is checked and reviewed again', async () => {
     const conn = testProject();
     const warned = { outcome: 'succeeded' as const, route: GPT, scopeWarning: ['lib/other.ts'] };
-    const { adapters, calls } = scriptedAdapters({ review: ['approve_with_fixes', 'approve'], repair: [warned] });
+    const { adapters, calls } = scriptedAdapters({ review: ['changes_needed', 'approve'], repair: [warned] });
     const runner = testRunner(conn, adapters);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
@@ -470,11 +475,10 @@ describe('onFailure policies', () => {
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
     expect(calls).toEqual(['build', 'test', 'review', 'merge', 'rebase_repair', 'test', 'merge']);
-    expect(runtimeRow(conn, 's1')).toMatchObject({ rebase_repairs: 1, conflict_resolutions: 0, merge_queue_seq: null, retry_count: 0 });
+    // the pre-merge repair budget is untouched
+    expect(runtimeRow(conn, 's1')).toMatchObject({ rebase_repairs: 1, conflict_resolutions: 0, merge_queue_seq: null, retry_count: 0, check_repairs: 0, review_repairs: 0 });
     const events = conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's1' AND kind = 'rebase_repair'").all();
     expect(events).toEqual([{ data: JSON.stringify({ failedStep: 'merge', attempt: 1 }) }]);
-    // the pre-merge repair budget is untouched
-    expect(new RuntimeStore(conn).repairs(runtimeRow(conn, 's1').run_id as string, 'repair')).toBe(0);
   });
 
   test.each([
@@ -566,19 +570,50 @@ describe('onFailure policies', () => {
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'test', hold: { code: 'check_did_not_run' } });
   });
 
-  test('approve_with_fixes runs one repair with the review\'s findings kept, re-checks and moves on without another review', async () => {
+  test.each(['approve', 'approve_with_fixes'] as const)('%s passes straight to the merge: no repair, no second review, no failure counted', async (verdict) => {
     const conn = testProject();
     const clock = testClock();
-    const { adapters, calls } = scriptedAdapters({ review: ['approve_with_fixes'] });
+    const { adapters, calls } = scriptedAdapters({ review: [verdict] });
     const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 
-    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'merge']);
-    const review = conn.prepare("SELECT findings_json AS findings, required_repair AS r FROM step_dispatches WHERE step_name = 'review'").all();
-    expect(review).toEqual([{ findings: '["One finding"]', r: 1 }]);
+    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(runtimeRow(conn, 's1')).toMatchObject({ failure_count: 0, check_repairs: 0, review_repairs: 0 });
+    // the small findings stay recorded on the review dispatch
+    expect(conn.prepare("SELECT findings_json AS findings, required_repair AS r FROM step_dispatches WHERE step_name = 'review'").all())
+      .toEqual([{ findings: '["One finding"]', r: 0 }]);
+  });
+
+  test('M74 slice 3a: review and check repairs interleave on separate budgets, and the passing worktree is never replanned away', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters({ test: ['ok', testsFailed, 'ok', 'ok'], review: ['changes_needed', 'changes_needed', 'approve_with_fixes'] });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+
+    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'repair', 'test', 'review', 'repair', 'test', 'review', 'merge']);
+  });
+
+  test('tests that failed after a check passed hold with the worktree intact instead of replanning', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters({ test: ['ok', ...Array(20).fill(testsFailed)], review: ['changes_needed'] });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+
+    expect(calls).not.toContain('replan');
+    expect(calls.filter((call) => call === 'build')).toHaveLength(1);
+    expect(sliceRow(conn, 's1')).toMatchObject({ hold: { code: 'escalation_exhausted' } });
+    expect(runtimeRow(conn, 's1')).toMatchObject({ review_repairs: 1, repair_lane: 'check' });
   });
 
   test.each([
@@ -681,7 +716,8 @@ describe('invariants', () => {
       retry: (c) => c.verdict === null && c.type !== 'repair' && c.retriesUsed < 1,
       // a review that gave no verdict never repairs or replans: it says nothing of the work
       repair: (c) => c.policy !== 'pause_owner' && c.verdict !== 'needs_decision' && c.repairsUsed <= repairRetries && !(c.type === 'review' && c.verdict === null),
-      replan: (c) => c.policy === 'repair_then_replan' && !c.replanUsed && c.repairsUsed > repairRetries && !(c.type === 'review' && c.verdict === null),
+      // never from a review (its lane is the review's) and only while no check has passed, which these cases never have
+      replan: (c) => c.policy === 'repair_then_replan' && !c.replanUsed && c.repairsUsed > repairRetries && c.type !== 'review',
       owner: () => true,
       // only a runner abort switches, only a merge conflict resolves and only failing tests on a rebased build repair it: none is in these cases
       switch: () => false,
@@ -690,12 +726,12 @@ describe('invariants', () => {
     };
     for (const policy of FAILURE_POLICIES) {
       for (const type of STEP_TYPES) {
-        for (const verdict of [null, ...REVIEW_VERDICTS.filter((v) => v !== 'approve')]) {
+        for (const verdict of [null, ...REVIEW_VERDICTS.filter((v) => v !== 'approve' && v !== 'approve_with_fixes')]) {
           for (let used = 0; used < 16; used += 1) {
             const [retriesUsed, repairsUsed, replanUsed] = [used % 2, (used >> 1) % 4, used >= 8];
             const step: WorkflowStep = { ...base.steps[0]!, step_name: 'x', step_type: type, max_retries: 1 };
             const action = onFailure({
-              workflow: { ...base, onFailure: policy }, step, verdict, retriesUsed, repairsUsed, replanUsed,
+              workflow: { ...base, onFailure: policy }, step, verdict, retriesUsed, checkRepairs: repairsUsed, reviewRepairs: repairsUsed, repairLane: null, hasPassingCheck: false, replanUsed,
               dispatchId: '00000000-0000-4000-8000-000000000000' as never, attempt: 1, error: 'e', findings: [],
             });
             const where = `${policy}/${type}/${String(verdict)}/${used}`;

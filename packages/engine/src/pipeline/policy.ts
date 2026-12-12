@@ -39,22 +39,37 @@ const RUNNER_ABORTS: ReadonlySet<string> = new Set(RUNNER_ABORT_KINDS);
 /** Whether `kind` is a runner aborting (no verdict, an error) rather than a verdict on the work. */
 export const isRunnerAbort = (kind: FailureKind | undefined): boolean => kind !== undefined && RUNNER_ABORTS.has(kind);
 
+/** Which budget a repair draws on: `review` for a reviewer's findings, `check` for everything else (a failed check, a failed build). */
+export type RepairLane = 'check' | 'review';
+
+/** The lane a failure of `step` is repaired in: a failing repair stays in the lane it was scheduled for. */
+export function laneOf(step: WorkflowStep, repairLane: RepairLane | null): RepairLane {
+  if (step.step_type === 'review') return 'review';
+  return step.step_type === 'repair' && repairLane !== null ? repairLane : 'check';
+}
+
 /** One failed dispatch and what the slice has already spent on recovering. */
 export interface Failure {
   readonly workflow: Workflow;
   readonly step: WorkflowStep;
   readonly dispatchId: DispatchId;
   readonly attempt: number;
-  /** A reviewer's verdict; any verdict other than `approve` fails the step without a retry. */
-  readonly verdict: ReviewVerdict | null;
+  /** A reviewer's blocking verdict (`approve` and `approve_with_fixes` pass, so never fail a step); it fails the step without a retry. */
+  readonly verdict: Exclude<ReviewVerdict, 'approve' | 'approve_with_fixes'> | null;
   readonly error: string;
   readonly failureKind?: FailureKind | undefined;
   readonly findings: readonly string[];
   /** The paths a merge conflicted on, if any. */
   readonly files?: readonly string[] | undefined;
   readonly retriesUsed: number;
-  /** Repairs already run in this run. */
-  readonly repairsUsed: number;
+  /** Repairs of failed checks already run since the owner last retried; independent of `reviewRepairs`. */
+  readonly checkRepairs: number;
+  /** Repairs of review findings already run since the owner last retried. */
+  readonly reviewRepairs: number;
+  /** The lane the repair in flight was scheduled for, so a failing repair draws on its own lane's budget; null before any repair. */
+  readonly repairLane: RepairLane | null;
+  /** A check has passed in this run: its worktree holds working code that a replan would wipe. */
+  readonly hasPassingCheck: boolean;
   readonly replanUsed: boolean;
   /** Merge-conflict resolutions already run since the owner last retried (`pipeline_runtime.conflict_resolutions`). */
   readonly conflictResolutionsUsed?: number;
@@ -96,8 +111,9 @@ function rebaseRepairStep(workflow: Workflow): WorkflowStep | undefined {
  * that build at once, up to twice, then holds, never blindly retried; tests that
  * failed rerun once at once, and no more; any other failed dispatch (not a verdict) retries while its step has retries
  * left; `pause_owner` stops there, as does a merge (its failure holds); a repairable failure runs the repair step while
- * it has attempts left (1 + its `max_retries` per run); `repair_then_replan` then replans once; anything left goes to
- * the owner.
+ * it has attempts left (1 + its `max_retries` per lane, check and review counted apart); `repair_then_replan` then
+ * replans once, but only a failed check or build whose tests never passed; anything left goes to the owner with its
+ * worktree intact.
  */
 export function onFailure(failure: Failure): FailureAction {
   const { workflow, step, verdict } = failure;
@@ -109,8 +125,12 @@ export function onFailure(failure: Failure): FailureAction {
   if (again) return again;
   if (workflow.onFailure === 'pause_owner' || !REPAIRABLE.has(step.step_type)) return exhausted(failure);
   const repair = repairStep(workflow);
-  if (repair && failure.repairsUsed < repair.max_retries + 1) return { kind: 'repair', step: repair };
-  if (workflow.onFailure === 'repair_then_replan' && !failure.replanUsed) return { kind: 'replan' };
+  const lane = laneOf(step, failure.repairLane);
+  const used = lane === 'review' ? failure.reviewRepairs : failure.checkRepairs;
+  if (repair && used < repair.max_retries + 1) return { kind: 'repair', step: repair };
+  // Replan wipes the worktree, so only work whose tests never passed is replanned; anything else holds with it intact.
+  const wipeable = !failure.hasPassingCheck && step.step_type !== 'review' && lane === 'check';
+  if (workflow.onFailure === 'repair_then_replan' && !failure.replanUsed && wipeable) return { kind: 'replan' };
   return exhausted(failure);
 }
 

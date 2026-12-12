@@ -16,7 +16,7 @@ let folder: string;
 beforeEach(() => (folder = mkdtempSync(join(tmpdir(), 'relay-crash-'))));
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
-/** Build fails once (a backoff), the test fails once (a repair), the review asks for fixes once (another repair). */
+/** Build fails once (a backoff), the test fails once (a repair), the review approves with fixes (a direct pass to the merge). */
 const SCRIPT = { build: ['fail' as const], test: ['fail' as const], review: ['approve_with_fixes' as const] };
 /** A step budget cap that must survive in the run's snapshot. */
 const FLOW = workflow('feature', {}, { build: { token_or_cost_cap: 1000 } });
@@ -97,7 +97,8 @@ test('a crash at every dispatch resumes from pipeline_runtime with nothing lost 
     const resumed = testRunner(after, crashing.resume, clock);
     expect(await drive(resumed, clock, 's1'), `crash ${crashAt}`).toEqual({ status: 'done' });
     expect(sliceRow(after, 's1')).toMatchObject({ state: 'completed', hold: null });
-    expect(runtimeRow(after, 's1')).toMatchObject({ merge_queue_seq: null });
+    // However the crash fell, the one repair is counted once (an interrupted one spends nothing) and the approval failed nothing.
+    expect(runtimeRow(after, 's1')).toMatchObject({ merge_queue_seq: null, check_repairs: 1, review_repairs: 0, failure_count: 2 });
     expect(succeededSteps(after), `crash ${crashAt}`).toEqual(expected);
     after.db.close();
   }

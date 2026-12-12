@@ -9,13 +9,13 @@ const stepOf = (name: string): WorkflowStep => feature.steps.find((step) => step
 /** A failure of `step` with nothing spent on recovering yet, `patch` applied. */
 const failure = (step: string, patch: Partial<Failure> = {}): Failure => ({
   workflow: feature, step: stepOf(step), dispatchId: 'd1' as DispatchId, attempt: 1, verdict: null, error: 'It failed',
-  findings: [], retriesUsed: 0, repairsUsed: 0, replanUsed: false, ...patch,
+  findings: [], retriesUsed: 0, checkRepairs: 0, reviewRepairs: 0, repairLane: null, hasPassingCheck: false, replanUsed: false, ...patch,
 });
 
 test.each(['no_verdict', 'runner_error'] as const)('a review that ended %s switches reviewer at once: never a repair or a replan', (failureKind) => {
   expect(onFailure(failure('review', { failureKind }))).toEqual({ kind: 'switch' });
   // however much recovery the slice has spent
-  expect(onFailure(failure('review', { failureKind, retriesUsed: 9, repairsUsed: 9, replanUsed: true }))).toEqual({ kind: 'switch' });
+  expect(onFailure(failure('review', { failureKind, retriesUsed: 9, checkRepairs: 9, reviewRepairs: 9, replanUsed: true }))).toEqual({ kind: 'switch' });
 });
 
 test('a review with no verdict and no runner abort retries while it may, then holds: still never a repair or a replan', () => {
@@ -27,7 +27,7 @@ test('a review with no verdict and no runner abort retries while it may, then ho
 test('a review verdict asking for changes still goes to repair: only execution failures switch', () => {
   expect(onFailure(failure('review', { verdict: 'changes_needed' }))).toMatchObject({ kind: 'repair' });
   // a runner-abort kind next to a real verdict is a verdict, not an execution failure
-  expect(onFailure(failure('review', { verdict: 'approve_with_fixes', failureKind: 'no_verdict' }))).toMatchObject({ kind: 'repair' });
+  expect(onFailure(failure('review', { verdict: 'changes_needed', failureKind: 'no_verdict' }))).toMatchObject({ kind: 'repair' });
 });
 
 test('a merge conflict is resolved once on the Coder\'s repair step; a second, or one with no Coder, holds as merge_failed', () => {
@@ -76,6 +76,29 @@ test('an empty build holds as merge_failed at once: it is not a conflict to reso
 
 test('a repair reverted for straying out of scope runs again while repairs are left', () => {
   expect(onFailure(failure('repair', { failureKind: 'scope_violation' }))).toMatchObject({ kind: 'repair' });
+});
+
+const repairs = stepOf('repair').max_retries + 1;
+
+test('check and review repairs are separate budgets: spending one leaves the other whole', () => {
+  expect(onFailure(failure('review', { verdict: 'changes_needed', checkRepairs: repairs }))).toMatchObject({ kind: 'repair' });
+  expect(onFailure(failure('test', { failureKind: 'tests_failed', reviewRepairs: repairs }))).toMatchObject({ kind: 'repair' });
+  // a failing repair draws on the lane it was scheduled for
+  expect(onFailure(failure('repair', { repairLane: 'review', checkRepairs: repairs }))).toMatchObject({ kind: 'repair' });
+  expect(onFailure(failure('repair', { repairLane: 'review', reviewRepairs: repairs }))).toMatchObject({ kind: 'owner' });
+});
+
+test('replan only when the tests never passed: a check lane with no passing check and not a review', () => {
+  const spent = { checkRepairs: repairs, reviewRepairs: repairs };
+  expect(onFailure(failure('test', { ...spent, failureKind: 'tests_failed' }))).toEqual({ kind: 'replan' });
+  expect(onFailure(failure('repair', { ...spent, repairLane: 'check' }))).toEqual({ kind: 'replan' });
+  // never after a check passed, from a review, or from a repair scheduled for a review: hold with the worktree intact
+  for (const stuck of [
+    failure('test', { ...spent, failureKind: 'tests_failed', hasPassingCheck: true }),
+    failure('review', { ...spent, verdict: 'changes_needed' }),
+    failure('repair', { ...spent, repairLane: 'review' }),
+  ]) expect(onFailure(stuck)).toMatchObject({ kind: 'owner', hold: { code: 'escalation_exhausted' } });
+  expect(onFailure(failure('test', { ...spent, failureKind: 'tests_failed', replanUsed: true }))).toMatchObject({ kind: 'owner' });
 });
 
 test('stepNamed finds a workflow step, the replan, the conflict resolution and the rebase repair', () => {
