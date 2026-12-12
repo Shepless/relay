@@ -35,13 +35,15 @@ HTMLElement.prototype.scrollTo = function (this: HTMLElement, options?: ScrollTo
   queueMicrotask(() => this.dispatchEvent(new Event('scroll')));
 };
 
+/** Someone else's standalone page: no Relay tint, so the viewer shows it exactly as written. */
+const PAGE = '<html><head></head><body><script>run()</script></body></html>';
 /** The file route, faked: each path answers its type and body, and every request is kept. */
 const FILES: Readonly<Record<string, { type: string; body: string }>> = {
   '/api/file/p-a/docs/notes.md': { type: 'text/markdown; charset=utf-8', body: '# Notes\n\nHello **there**' },
   '/api/file/p-a@uploads/shot%20one.png': { type: 'image/png', body: 'png' },
   '/api/file/p-a@uploads/spec%20%E2%80%94%20v2.pdf': { type: 'application/pdf', body: 'pdf' },
   '/api/file/p-a/designs/page.html': { type: 'text/html; charset=utf-8', body: '<html lang="en" data-tint="mock"><head><style>:root{--background:#123456}</style></head><body><p>Mock-up</p></body></html>' },
-  '/api/file/p-a/page.html': { type: 'text/html; charset=utf-8', body: '<html><head></head><body><script>run()</script></body></html>' },
+  '/api/file/p-a/page.html': { type: 'text/html; charset=utf-8', body: PAGE },
 };
 const requests: { url: string; method: string }[] = [];
 const writeText = vi.fn(() => Promise.resolve());
@@ -132,7 +134,7 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
   await settle();
   const frame = dialog()?.querySelector('iframe[sandbox="allow-scripts"]');
   expect(frame?.hasAttribute('src')).toBe(false);
-  expect(frame?.getAttribute('srcdoc')).toBe(FILES['/api/file/p-a/page.html']?.body); // someone else's document, rendered as written
+  expect(frame?.getAttribute('srcdoc')).toBe(PAGE); // someone else's document, rendered as written
   act(() => page.unmount());
 
   const binary = open('binary', 'data.bin');
