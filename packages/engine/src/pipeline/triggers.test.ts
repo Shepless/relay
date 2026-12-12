@@ -342,5 +342,5 @@ test('a gate and step the owner sent back read pending while redone and waiting 
   expect(await statuses()).toEqual([['think', 'succeeded'], ['approve', 'waiting'], ['publish', 'pending']]);
 
   conn.prepare("UPDATE runs SET state = 'stopped', ended_at = ? WHERE id = 'run-redo'").run(T0 + 2_000);
-  expect(await statuses()).toEqual([['think', 'succeeded'], ['approve', 'stopped'], ['publish', 'stopped']]);
+  expect(await statuses()).toEqual([['think', 'succeeded'], ['approve', 'pending'], ['publish', 'stopped']]);
 });

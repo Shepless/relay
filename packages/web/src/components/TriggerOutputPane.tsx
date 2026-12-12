@@ -287,7 +287,7 @@ function RunSync({ projectId, runId, onChanged }: { readonly projectId: string; 
   const rail = useLastReady(useView({ name: 'workRail', projectId }));
   const playbook = rail?.playbooks.find((each) => each.runId === runId);
   const seen = useRef<string | null>(null);
-  const signature = playbook === undefined ? null : JSON.stringify([playbook.state, playbook.steps.map((step) => [step.name, step.status, step.endedAt])]);
+  const signature = playbook === undefined ? null : JSON.stringify([playbook.state, playbook.steps.map((step) => [step.name, step.status, step.sessionId, step.endedAt])]);
   useEffect(() => {
     // the first reading is what the history was read with; only a later one differs
     if (signature !== null && seen.current !== null && seen.current !== signature) onChanged();

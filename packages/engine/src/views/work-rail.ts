@@ -255,7 +255,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
     for (const row of rows) {
       this.shownRuns.add(row.runId);
       if (row.itemId !== null) this.shownCards.add(row.itemId);
-      if (row.payload === null) this.cardlessRuns.add(row.runId);
+      if (row.payload === null && row.endedAt === null) this.cardlessRuns.add(row.runId);
     }
     const bare = rows.filter((row) => row.payload === null);
     const dispatches = bare.length === 0 ? [] : this.conn.prepare(DISPATCHES).all(JSON.stringify(bare.map((row) => row.runId))) as unknown as DispatchRow[];

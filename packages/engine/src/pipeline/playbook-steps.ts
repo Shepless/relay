@@ -26,15 +26,15 @@ export function parkedStepName(run: PlaybookRunState, stepNames: readonly string
 }
 
 /**
- * A step's status from its latest attempt. In an open run a `revised` attempt (sent back by the owner) or an `interrupted`
- * one (the engine drained) is unfinished: the step runs again, or, when it is the parked step, waits for the owner.
+ * A step's status from its latest attempt. A `revised` attempt (sent back by the owner) is unfinished even once the run ended,
+ * and so is an `interrupted` one (the engine drained) of an open run: the step runs again, or, when parked, waits for the owner.
  */
 export function stepStatusOf(latest: StepAttempt | undefined, run: PlaybookRunState, parked: boolean): PlaybookStepStatus {
   const open = run.endedAt === null;
   const unfinished = parked ? 'waiting' : 'pending';
   if (!latest) return unfinished;
   if (latest.outcome === 'succeeded') return 'succeeded';
-  if (open && (latest.outcome === 'revised' || latest.outcome === 'interrupted')) return unfinished;
+  if (latest.outcome === 'revised' || (open && latest.outcome === 'interrupted')) return unfinished;
   if (open && latest.endedAt === null) return 'running';
   return run.state === 'stopped' ? 'stopped' : 'failed';
 }

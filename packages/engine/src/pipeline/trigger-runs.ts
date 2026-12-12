@@ -107,6 +107,7 @@ function cardsOf(conn: SqlConnection, runs: readonly RunRow[]): Map<string, Play
   }));
 }
 
+// A `revised` attempt's session and summary (the owner's note) belong to the sent-back attempt, not the step's redo.
 const attemptOf = (latest: DispatchRow | undefined) =>
   ({ sessionId: latest?.sessionId ?? null, summary: latest?.summary ?? null, startedAt: latest?.startedAt ?? null, endedAt: latest?.endedAt ?? null });
 
@@ -120,8 +121,9 @@ function stepsOf(run: RunRow, dispatches: readonly DispatchRow[], card: Playbook
   const parked = parkedStepName(run, named.map(({ name }) => name), dispatches);
   return named.map(({ name, type }) => {
     const latest = dispatches.findLast((each) => each.stepName === name);
-    const artifacts = card?.steps.find((each) => each.name === name)?.artifacts ?? keptIn(latest?.summary ?? null);
-    return { name, type, status: stepStatusOf(latest, run, parked === name), artifacts, ...attemptOf(latest) };
+    const shown = latest?.outcome === 'revised' ? undefined : latest;
+    const artifacts = card?.steps.find((each) => each.name === name)?.artifacts ?? keptIn(shown?.summary ?? null);
+    return { name, type, status: stepStatusOf(latest, run, parked === name), artifacts, ...attemptOf(shown) };
   });
 }
 
