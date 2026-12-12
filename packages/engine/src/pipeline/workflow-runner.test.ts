@@ -10,11 +10,11 @@ import { sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { Worktrees } from '../git/worktrees';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
-import { liveAdapters } from './adapters';
+import { liveAdapters, stepTask } from './adapters';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { holdOf, writeMove } from './fsm';
 import { onFailure } from './policy';
-import type { StepAdapter } from './runner';
+import type { StepAdapter, StepContext } from './runner';
 import { RuntimeStore } from './runtime';
 import { sweepStaleDispatches } from './watchdog';
 
@@ -321,7 +321,7 @@ describe('dual parallel review', () => {
     const ran: { model: string; reserved: readonly Route[] }[] = [];
     let running = 0;
     let peak = 0;
-    const { adapters, calls } = scriptedAdapters();
+    const { adapters, calls, contexts } = scriptedAdapters();
     const review: StepAdapter = {
       async run(context) {
         const taken = [...context.failedRoutes, ...(context.reserved ?? [])];
@@ -338,7 +338,7 @@ describe('dual parallel review', () => {
         return { outcome: 'succeeded', route, verdict: answer.verdict, summary: `${route.model}: ${answer.verdict}`, findings: answer.findings ?? [] };
       },
     };
-    return { adapters: { ...adapters, review }, calls, ran, peak: () => peak };
+    return { adapters: { ...adapters, review }, calls, contexts, ran, peak: () => peak };
   }
   const dual = (): Workflow => workflow('feature', {}, { review: { models: [A, B, C], parallelReviewers: 2 } });
 
@@ -374,24 +374,39 @@ describe('dual parallel review', () => {
     expect(ran[2]?.reserved).toEqual([B]);
   });
 
-  test('two blocking reviewers merge into one failure carrying every must finding; needs_decision outranks both', async () => {
+  test('two blocking reviewers merge into one repair carrying every must finding, though the first lane holds the ruling', async () => {
     const conn = testProject();
-    const { adapters } = reviewers({
+    const { adapters, contexts } = reviewers({
       'gpt-5': [{ verdict: 'changes_needed', findings: ['[must] a.ts:1 crash', '[small] a.ts:2 nit'] }],
       'gemini-3-pro': [{ verdict: 'changes_needed', findings: ['[must] b.ts:3 leak', '[must] a.ts:1 crash'] }],
     });
     const runner = testRunner(conn, adapters);
     addSlice(conn, 's1');
     runner.start('s1', dual());
-    await runner.advance('s1');
-    await runner.advance('s1');
-    await runner.advance('s1');
+    for (let step = 0; step < 4; step++) await runner.advance('s1');
 
-    expect(conn.prepare("SELECT last_error AS error, findings_json AS findings FROM step_dispatches WHERE step_name = 'review' AND verdict = 'changes_needed' ORDER BY rowid LIMIT 1").get())
-      .toMatchObject({ findings: '["[must] a.ts:1 crash","[must] b.ts:3 leak"]' });
-    expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'repair'").get()).toEqual({ n: 0 });
-    await runner.advance('s1');
+    // Both lanes end in one instant; the first (lower rowid) carries the merged ruling, and that is what the repair is handed.
+    const repair = contexts.find((context) => context.step.step_type === 'repair');
+    expect(repair).toBeDefined();
+    const task = stepTask({ conn, blobs: new BlobStore('/nonexistent/relay-blobs') }, repair as StepContext, true);
+    expect(task).toContain("Apply each of the reviewer's findings:\n- [must] a.ts:1 crash\n- [must] b.ts:3 leak\n");
+    expect(task).not.toContain('[small] a.ts:2 nit');
     expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'repair'").get()).toEqual({ n: 1 });
+  });
+
+  test('needs_decision outranks a peer\'s changes_needed: the slice holds for the owner and nothing is repaired', async () => {
+    const conn = testProject();
+    const { adapters, calls } = reviewers({
+      'gpt-5': [{ verdict: 'changes_needed', findings: ['[must] a.ts:1 crash'] }],
+      'gemini-3-pro': [{ verdict: 'needs_decision', findings: ['[must] which API to keep'] }],
+    });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', dual());
+
+    expect(await runner.run('s1')).toEqual({ status: 'held' });
+    expect(calls).toEqual(['build', 'test', 'review', 'review']);
+    expect(sliceRow(conn, 's1').hold?.code).toBe('needs_decision');
   });
 
   test('a crashing reviewer switches to the next slot inside its lane while its peer keeps running', async () => {
