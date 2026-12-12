@@ -28,14 +28,14 @@ interface PageProblems {
   readonly networkErrors: readonly string[];
 }
 
-export interface PreviewSnapshot extends PageProblems {
+interface PreviewSnapshot extends PageProblems {
   readonly url: string;
   readonly title: string;
   readonly snapshot: string;
   readonly mode: 'cdp';
 }
 
-export interface PreviewScreenshot extends PageProblems {
+interface PreviewScreenshot extends PageProblems {
   /** Relative to the records folder, e.g. `qa/preview-home-desktop-1.png`. */
   readonly path: string;
   readonly url: string;
@@ -50,7 +50,7 @@ interface Callout {
   readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 }
 
-export interface AnnotatedShot {
+interface AnnotatedShot {
   readonly route: string;
   readonly viewport: { readonly width: number; readonly height: number };
   readonly scrollY?: number;
@@ -58,7 +58,7 @@ export interface AnnotatedShot {
 }
 
 /** An annotated capture, or why there is none (no Chromium to take it). */
-export type AnnotatedResult =
+type AnnotatedResult =
   | { readonly screenshotPath: string; readonly absolutePath: string; readonly fallbackReason: null }
   | { readonly screenshotPath: null; readonly absolutePath: null; readonly fallbackReason: string };
 

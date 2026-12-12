@@ -104,6 +104,15 @@ export function leasedBy(leases: LeaseClient | undefined, kind: LeaseKind): Leas
 type Handlers = { readonly [T in ServerToEngine['type']]: (message: Extract<ServerToEngine, { type: T }>) => void | Promise<void> };
 type BridgeReply = Extract<ServerToEngine, { type: 'preview.answer' | 'preview.error' | 'host.answer' | 'host.error' }>;
 
+/** The procedures that write into the project's `records/`: none without a `recordsDir`, annotate only with a host bridge. */
+function recordsHandlers(
+  { conn, recordsDir, bridge }: EngineSessionOptions, now: () => number, onDeleted: (paths: readonly string[]) => void,
+  chat: Pick<RpcHandlerMap, 'chat.open' | 'chat.send'>,
+): Partial<RpcHandlerMap> {
+  if (!recordsDir) return {};
+  return { ...filesHandlers({ conn, recordsDir, now, onDeleted }), ...(bridge ? previewHandlers({ bridge, chat, recordsDir }) : {}) };
+}
+
 /** The host's latest pushes: null until the server has sent each one. */
 export interface Snapshots {
   workflows: Snapshot<'snapshot.workflows'> | null;
@@ -234,8 +243,7 @@ export class EngineSession {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
       }),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
-      ...(options.recordsDir ? filesHandlers({ conn, recordsDir: options.recordsDir, now: this.now, onDeleted }) : {}),
-      ...(options.bridge && options.recordsDir ? previewHandlers({ bridge: options.bridge, chat, recordsDir: options.recordsDir }) : {}),
+      ...recordsHandlers(options, this.now, onDeleted, chat),
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
     };
