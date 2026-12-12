@@ -149,7 +149,7 @@ test('a merged lockfile change, or dev dependencies left out of node_modules, ma
 
     // Installed up to date except for dev dependencies (a production install): still not enough.
     const dev = { 'node_modules/tool': { version: '3.0.0', resolved: 'https://r/tool-3.0.0.tgz', dev: true } };
-    commit(repo.repo, { 'package-lock.json': lockOf('dep', dev) });
+    commit(repo.repo, { 'package-lock.json': lockOf('dep', { ...dev, ...optional }) });
     writeFileSync(join(repo.repo, 'node_modules/.package-lock.json'), lockOf('dep'));
     await worktrees.createBuild(runId, 'relay/prod');
     expect(installs()).toBe(2);

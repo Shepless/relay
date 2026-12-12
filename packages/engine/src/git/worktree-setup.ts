@@ -140,19 +140,22 @@ async function readJson(path: string): Promise<LockPackages | undefined> {
  * Whether the repository's installed `node_modules` in `dir` can stand in for an install of its lockfile. A merged slice
  * changes `package-lock.json` in the repository without reinstalling, and a `NODE_ENV=production` install leaves out dev
  * dependencies, so identical lockfiles prove nothing: npm's own `node_modules/.package-lock.json` records what is really
- * installed, and every non-optional package in the lockfile (optional ones are skipped for other platforms) must be in it
- * at the same version. Other package managers' lockfiles have no such record and rely on the lockfile comparison alone.
+ * installed, and every package in the lockfile must be in it at the same version (an optional one may be absent: npm skips
+ * it on other platforms). Other package managers' lockfiles have no such record and rely on the lockfile comparison alone.
  */
 async function installedMatchesLock(repoDir: string, dir: string, lockFile: string): Promise<boolean> {
   const modules = join(repoDir, dir, 'node_modules');
   if (!(await isRealDir(modules))) return false;
   if (posix.basename(lockFile) !== 'package-lock.json') return true;
   const [wanted, installed] = await Promise.all([readJson(join(repoDir, lockFile)), readJson(join(modules, '.package-lock.json'))]);
-  if (!wanted?.packages || !installed?.packages) return false;
+  const have = installed?.packages;
+  if (!wanted?.packages || !have) return false;
   return Object.entries(wanted.packages).every(([key, pkg]) => {
-    if (key === '' || pkg.optional === true) return true;
-    const have = installed.packages?.[key];
-    return have !== undefined && have.version === pkg.version && have.resolved === pkg.resolved;
+    if (key === '') return true;
+    // An optional package absent from node_modules was skipped for this platform; one that is installed must still match.
+    if (!Object.hasOwn(have, key)) return pkg.optional === true;
+    const got = have[key];
+    return got !== undefined && got.version === pkg.version && got.resolved === pkg.resolved;
   });
 }
 
