@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addSlice, testProject, workflow } from '../pipeline/fixture';
@@ -21,16 +21,23 @@ function setup(recipe?: Record<string, unknown>) {
   return { conn, runId, worktrees: testWorktrees(conn, repo.root, repo.repo) };
 }
 
-/** Commits an npm workspace (root lockfile and a nested one) and installs its `node_modules` in the repository. */
+const lockOf = (name: string, extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({ packages: { '': {}, [`node_modules/${name}`]: { version: '1.0.0', resolved: `https://r/${name}-1.0.0.tgz` }, ...extra } });
+const ROOT_LOCK = lockOf('dep');
+const APP_LOCK = lockOf('inner');
+
+/** Commits an npm workspace (root lockfile and a nested one) and installs its `node_modules` (with npm's hidden lockfile) in the repository. */
 function npmProject(): void {
   commit(repo.repo, {
-    '.gitignore': 'node_modules\n', 'package.json': '{}', 'package-lock.json': '{"v":1}', 'packages/ws/package.json': '{}',
-    'app/package.json': '{}', 'app/package-lock.json': '{"v":2}',
+    '.gitignore': 'node_modules\n', 'package.json': '{}', 'package-lock.json': ROOT_LOCK, 'packages/ws/package.json': '{}',
+    'app/package.json': '{}', 'app/package-lock.json': APP_LOCK,
   });
   for (const [dir, file] of [['node_modules/dep', 'index.js'], ['app/node_modules/inner', 'index.js'], ['packages/ws/node_modules/own', 'index.js']]) {
     mkdirSync(join(repo.repo, dir!), { recursive: true });
     writeFileSync(join(repo.repo, dir!, file!), 'module.exports = 1;');
   }
+  writeFileSync(join(repo.repo, 'node_modules/.package-lock.json'), ROOT_LOCK);
+  writeFileSync(join(repo.repo, 'app/node_modules/.package-lock.json'), APP_LOCK);
   mkdirSync(join(repo.repo, 'node_modules/@x'));
   symlinkSync('../../packages/ws', join(repo.repo, 'node_modules/@x/ws'));
   writeFileSync(join(repo.repo, 'config.json'), '{"local":true}');
@@ -103,7 +110,7 @@ test('a recipe path outside the worktree fails the setup', async () => {
 
 test('install commands run with NODE_ENV unset when a lockfile differs or the repository has no node_modules', async () => {
   npmProject();
-  writeFileSync(join(repo.repo, 'app/package-lock.json'), '{"v":3}');
+  writeFileSync(join(repo.repo, 'app/package-lock.json'), lockOf('inner', { 'node_modules/more': { version: '2.0.0' } }));
   const install = 'printf %s "${NODE_ENV-unset}" > installed.txt';
   const { worktrees, runId } = setup({ install: [install] });
   const before = process.env.NODE_ENV;
@@ -125,6 +132,40 @@ test('install commands run with NODE_ENV unset when a lockfile differs or the re
   } finally {
     if (before === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = before;
+  }
+});
+
+test('a merged lockfile change, or dev dependencies left out of node_modules, makes the install run instead of a link', async () => {
+  npmProject();
+  const optional = { 'node_modules/fsevents': { version: '2.0.0', optional: true } };
+  const merged = lockOf('dep', { 'node_modules/new': { version: '2.0.0', resolved: 'https://r/new-2.0.0.tgz' }, ...optional });
+  commit(repo.repo, { 'package-lock.json': merged }); // main moved: the repository's lockfile and the worktree's are identical
+  const { worktrees, runId } = setup({ install: ['npm ci'] });
+  const npm = fakeNpm(repo.root);
+  const installs = (): number => (read(repo.root, 'npm.log') ?? '').split('\n').filter(Boolean).length;
+  try {
+    await worktrees.createBuild(runId, 'relay/stale');
+    expect(installs()).toBe(1);
+
+    // Installed up to date except for dev dependencies (a production install): still not enough.
+    const dev = { 'node_modules/tool': { version: '3.0.0', resolved: 'https://r/tool-3.0.0.tgz', dev: true } };
+    commit(repo.repo, { 'package-lock.json': lockOf('dep', dev) });
+    writeFileSync(join(repo.repo, 'node_modules/.package-lock.json'), lockOf('dep'));
+    await worktrees.createBuild(runId, 'relay/prod');
+    expect(installs()).toBe(2);
+
+    // Everything the lockfile needs is installed (the platform-specific optional package is not): linked, no install.
+    writeFileSync(join(repo.repo, 'node_modules/.package-lock.json'), lockOf('dep', dev));
+    const fresh = await worktrees.createBuild(runId, 'relay/fresh');
+    expect(installs()).toBe(2);
+    expect(read(fresh.path, 'node_modules/dep/index.js')).toBe('module.exports = 1;');
+
+    // No hidden lockfile at all (installed by something other than npm, or by an old npm): cannot be trusted.
+    rmSync(join(repo.repo, 'node_modules/.package-lock.json'), { force: true });
+    await worktrees.createBuild(runId, 'relay/unknown');
+    expect(installs()).toBe(3);
+  } finally {
+    npm.restore();
   }
 });
 

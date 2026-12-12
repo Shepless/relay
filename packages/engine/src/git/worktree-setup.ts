@@ -89,7 +89,7 @@ async function hardlinkDependencies(repoDir: string, worktreePath: string): Prom
   for (const file of tracked.filter((each) => LOCKFILES.has(posix.basename(each)))) {
     const dir = posix.dirname(file);
     if (lockDirs.get(dir) === false) continue;
-    lockDirs.set(dir, (await sameFile(join(repoDir, file), join(worktreePath, file))) && (await isRealDir(join(repoDir, dir, 'node_modules'))));
+    lockDirs.set(dir, (await sameFile(join(repoDir, file), join(worktreePath, file))) && (await installedMatchesLock(repoDir, dir, file)));
   }
   const packageDirs = new Set([...lockDirs.keys(), ...tracked.filter((each) => posix.basename(each) === 'package.json').map(posix.dirname)]);
   for (const dir of packageDirs) {
@@ -121,6 +121,39 @@ function recipePaths(repoDir: string, worktreePath: string, path: string): { sou
   const inside = relative(worktreePath, target);
   if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return undefined;
   return { source: join(repoDir, inside), target };
+}
+
+interface LockPackages {
+  readonly packages?: Record<string, { version?: string; resolved?: string; optional?: boolean }>;
+}
+
+async function readJson(path: string): Promise<LockPackages | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, 'utf8'));
+    return parsed !== null && typeof parsed === 'object' ? (parsed as LockPackages) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether the repository's installed `node_modules` in `dir` can stand in for an install of its lockfile. A merged slice
+ * changes `package-lock.json` in the repository without reinstalling, and a `NODE_ENV=production` install leaves out dev
+ * dependencies, so identical lockfiles prove nothing: npm's own `node_modules/.package-lock.json` records what is really
+ * installed, and every non-optional package in the lockfile (optional ones are skipped for other platforms) must be in it
+ * at the same version. Other package managers' lockfiles have no such record and rely on the lockfile comparison alone.
+ */
+async function installedMatchesLock(repoDir: string, dir: string, lockFile: string): Promise<boolean> {
+  const modules = join(repoDir, dir, 'node_modules');
+  if (!(await isRealDir(modules))) return false;
+  if (posix.basename(lockFile) !== 'package-lock.json') return true;
+  const [wanted, installed] = await Promise.all([readJson(join(repoDir, lockFile)), readJson(join(modules, '.package-lock.json'))]);
+  if (!wanted?.packages || !installed?.packages) return false;
+  return Object.entries(wanted.packages).every(([key, pkg]) => {
+    if (key === '' || pkg.optional === true) return true;
+    const have = installed.packages?.[key];
+    return have !== undefined && have.version === pkg.version && have.resolved === pkg.resolved;
+  });
 }
 
 async function sameFile(a: string, b: string): Promise<boolean> {

@@ -69,9 +69,10 @@ test('feature slice runs build -> failing test -> single repair -> passing test 
   commit(repo, {
     '.gitignore': 'node_modules/\n',
     'package.json': '{"name":"demo","version":"1.0.0"}\n',
-    'package-lock.json': '{"name":"demo","lockfileVersion":3}\n',
+    'package-lock.json': '{"name":"demo","lockfileVersion":3,"packages":{"":{}}}\n',
   }, 'add manifest');
   writeIn(repo, 'node_modules/pkg/index.js', 'module.exports = 1;\n');
+  writeIn(repo, 'node_modules/.package-lock.json', '{"name":"demo","lockfileVersion":3,"packages":{"":{}}}\n'); // npm's record of what is installed
 
   const checkScript = `node -e "const fs=require('fs'); const s=fs.readFileSync('app.js','utf8'); if(s.includes('BROKEN')){ console.log('Tests  1 failed | 1 passed (2)'); process.exit(1); } console.log('Tests  2 passed (2)');"`;
   const engine = assembleEngine({
@@ -178,9 +179,10 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
   commit(repo, {
     '.gitignore': 'node_modules/\n',
     'package.json': '{"name":"demo","version":"1.0.0"}\n',
-    'package-lock.json': '{"name":"demo","lockfileVersion":3}\n',
+    'package-lock.json': '{"name":"demo","lockfileVersion":3,"packages":{"":{}}}\n',
   }, 'add manifest');
   writeIn(repo, 'node_modules/pkg/index.js', 'module.exports = 42;\n');
+  writeIn(repo, 'node_modules/.package-lock.json', '{"name":"demo","lockfileVersion":3,"packages":{"":{}}}\n'); // npm's record of what is installed
 
   const checkDeps = `node -e "const fs=require('fs'); if(!fs.existsSync('node_modules/pkg/index.js')) process.exit(2);"`;
   let movedMainForRebase = false;

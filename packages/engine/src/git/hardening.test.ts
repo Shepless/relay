@@ -170,10 +170,13 @@ test('a genuine linked worktree runs with its own git dir, and the main reposito
   expect(await runGit(repo.repo, ['rev-parse', '--git-dir'])).toMatch(/\.git/);
 });
 
+const LOCK = JSON.stringify({ packages: { '': {}, 'node_modules/dep': { version: '1.0.0' } } });
+
 /** Commits a lockfile and creates a repository `node_modules` with a regular file and an executable script. */
 function repoWithNodeModules(): string {
-  commit(repo.repo, { '.gitignore': 'node_modules\n', 'package.json': '{}', 'package-lock.json': '{"v":1}' });
+  commit(repo.repo, { '.gitignore': 'node_modules\n', 'package.json': '{}', 'package-lock.json': LOCK });
   mkdirSync(join(repo.repo, 'node_modules/dep/bin'), { recursive: true });
+  writeFileSync(join(repo.repo, 'node_modules/.package-lock.json'), LOCK); // what npm records as installed
   const repoFile = join(repo.repo, 'node_modules/dep/index.js');
   writeFileSync(repoFile, 'module.exports = 1;');
   writeFileSync(join(repo.repo, 'node_modules/dep/bin/cli'), '#!/bin/sh\n');
