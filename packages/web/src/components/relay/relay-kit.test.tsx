@@ -61,8 +61,8 @@ const glyphOf = (scope: ParentNode) => one(scope, 'svg').getAttribute('class')?.
 
 const TONES: StatusTone[] = ['planned', 'queued', 'held', 'archived', 'building', 'retrying', 'review', 'needs_user', 'failed', 'completed', 'released'];
 
-test('the 93 icons exclude the removed Github, and each Icon size is also a size class so a button never resizes it', () => {
-  expect(Object.keys(ICONS)).toHaveLength(93);
+test('the 99 icons exclude the removed Github, and each Icon size is also a size class so a button never resizes it', () => {
+  expect(Object.keys(ICONS)).toHaveLength(99);
   expect(Object.keys(ICONS)).not.toContain('github');
   const host = mount(<>{([12, 14, 16, 18, 20] as const).map((size) => <Icon key={size} name="plus" size={size} />)}</>);
   expect(all(host, 'svg').map((svg) => [svg.getAttribute('width'), /size-(\[18px\]|[\d.]+)/.exec(svg.getAttribute('class') ?? '')?.[0]])).toEqual([
