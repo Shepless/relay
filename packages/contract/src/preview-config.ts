@@ -39,8 +39,8 @@ export interface PreviewCapabilities {
 /** Each adapter kind's surface and capabilities: the one place they are stated. */
 export const ADAPTER_CAPABILITIES: Readonly<Record<PreviewAdapterKind, { readonly surface: PreviewSurface; readonly capabilities: PreviewCapabilities }>> = {
   'web-process': { surface: 'web', capabilities: { worktrees: true, multiService: true, stdin: false, httpProxy: true, exec: false, browserInspect: true } },
-  // the sidecar builds only the project's own checkout, never another branch or worktree
-  'web-compose': { surface: 'web', capabilities: { worktrees: false, multiService: true, stdin: false, httpProxy: true, exec: true, browserInspect: true } },
+  // the sidecar vets a worktree folder against `git worktree list` before it builds it
+  'web-compose': { surface: 'web', capabilities: { worktrees: true, multiService: true, stdin: false, httpProxy: true, exec: true, browserInspect: true } },
   console: { surface: 'console', capabilities: { worktrees: true, multiService: false, stdin: true, httpProxy: false, exec: false, browserInspect: false } },
   external: { surface: 'embed', capabilities: { worktrees: false, multiService: false, stdin: false, httpProxy: false, exec: false, browserInspect: false } },
 };

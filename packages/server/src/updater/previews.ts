@@ -1,12 +1,13 @@
 // Compose previews, run for the Relay server (which has no Docker socket). Every preview is its own Compose project,
 // `relay-preview-<id>`, and every container in it is labelled `relay.preview=true` and `relay.preview.project=<id>`;
-// `exec` reaches a container only after Docker confirms both labels name the calling project. Only `node:*` modules here.
+// `exec` and `restartService` reach a container only after Docker confirms both labels name the calling project.
+// Only `node:*` modules here.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { must, type RunCommand } from './commands';
 import { recipeFaults, type ResolvedRecipe } from './recipe';
-import { checkoutOf, insideCheckout, Refusal, type ProjectPath } from './workspace';
+import { checkoutOf, insideCheckout, Refusal, worktreeOf, type ProjectPath } from './workspace';
 
 type RunState = 'stopped' | 'starting' | 'running' | 'failed';
 
@@ -34,6 +35,8 @@ export interface PreviewDeps {
 
 const LABEL = 'relay.preview';
 const PROJECT_LABEL = 'relay.preview.project';
+/** The service whose published port the preview is shown from; set on every container so it outlives restarts. */
+const PRIMARY_LABEL = 'relay.preview.primary';
 const CONTAINER_ID = /^[a-f0-9]{12,64}$/;
 const SERVICE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const UP_MS = 300_000;
@@ -52,9 +55,10 @@ const PS_FORMAT = `{${[
   '"service":{{json (.Label "com.docker.compose.service")}}',
   `"preview":{{json (.Label "${LABEL}")}}`,
   `"project":{{json (.Label "${PROJECT_LABEL}")}}`,
+  `"primary":{{json (.Label "${PRIMARY_LABEL}")}}`,
 ].join(',')}}`;
 
-type PsRow = Readonly<Record<'id' | 'state' | 'status' | 'ports' | 'service' | 'preview' | 'project', string | undefined>>;
+type PsRow = Readonly<Record<'id' | 'state' | 'status' | 'ports' | 'service' | 'preview' | 'project' | 'primary', string | undefined>>;
 
 function stateOf(state: string, status: string): RunState {
   if (state === 'running') return 'running';
@@ -80,22 +84,42 @@ function containerOf(row: PsRow): PreviewContainer {
   };
 }
 
+/** What `POST /previews/:id/start` asks: a Compose file, and optionally a worktree to run it in, the service to show and a forced rebuild. */
+export interface StartRequest {
+  readonly composeFile?: unknown;
+  readonly primaryService?: unknown;
+  readonly folder?: unknown;
+  readonly rebuild?: unknown;
+}
+
+const optional = <T>(value: unknown, type: 'string' | 'boolean', what: string): T | undefined => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== type) throw new Refusal(400, `${what} must be a ${type}`);
+  return value as T;
+};
+
 export class Previews {
   constructor(private readonly deps: PreviewDeps) {}
 
   /**
-   * Starts the project's Compose recipe (a file inside its checkout), refused when it reaches past the checkout. What
-   * starts is the recipe as vetted, with every service labelled as this project's preview, not the file read again.
+   * Starts a Compose recipe (a file inside the checkout, or inside `folder`, one of the project's git worktrees),
+   * refused when it reaches past that root. What starts is the recipe as vetted, with every service labelled as this
+   * project's preview, not the file read again. `rebuild` also recreates containers whose image did not change.
    */
-  async start(projectId: string, recipe: unknown): Promise<Preview> {
-    if (typeof recipe !== 'string') throw new Refusal(400, 'A recipe is required');
-    const checkout = checkoutOf(this.deps.projectPath, projectId);
-    const compose = insideCheckout(checkout, recipe);
+  async start(projectId: string, request: StartRequest): Promise<Preview> {
+    if (typeof request.composeFile !== 'string') throw new Refusal(400, 'A Compose file is required');
+    const primary = optional<string>(request.primaryService, 'string', 'primaryService');
+    const folder = optional<string>(request.folder, 'string', 'folder');
+    const rebuild = optional<boolean>(request.rebuild, 'boolean', 'rebuild') === true;
+    if (primary !== undefined && !SERVICE.test(primary)) throw new Refusal(400, 'Malformed service name');
+    const checkout = folder === undefined ? checkoutOf(this.deps.projectPath, projectId) : await worktreeOf(this.deps.projectPath, projectId, folder, this.deps.run);
+    const compose = insideCheckout(checkout, request.composeFile);
     const name = composeName(projectId);
     const resolved = JSON.parse(await must(this.deps.run, 'docker', ['compose', '-p', name, '-f', compose, 'config', '--format', 'json'], CMD_MS)) as ResolvedRecipe;
     const faults = recipeFaults(resolved, checkout);
     if (faults.length > 0) throw new Refusal(403, `The recipe reaches outside the project: ${faults.join('; ')}`);
-    const labels = { [LABEL]: 'true', [PROJECT_LABEL]: projectId };
+    if (primary !== undefined && resolved.services?.[primary] === undefined) throw new Refusal(400, `The recipe has no service ${primary}`);
+    const labels = { [LABEL]: 'true', [PROJECT_LABEL]: projectId, ...(primary === undefined ? {} : { [PRIMARY_LABEL]: primary }) };
     const services = Object.fromEntries(Object.entries(resolved.services ?? {}).map(([key, service]) => {
       const own = (service as { labels?: Record<string, string> }).labels;
       return [key, { ...service, labels: { ...own, ...labels } }];
@@ -104,7 +128,8 @@ export class Previews {
     try {
       // JSON is YAML, so the vetted recipe needs no YAML writer
       writeFileSync(join(dir, 'compose.json'), JSON.stringify({ ...resolved, services }));
-      await must(this.deps.run, 'docker', ['compose', '-p', name, '-f', join(dir, 'compose.json'), 'up', '-d', '--build'], UP_MS);
+      const up = ['compose', '-p', name, '-f', join(dir, 'compose.json'), 'up', '-d', '--build', ...(rebuild ? ['--force-recreate'] : [])];
+      await must(this.deps.run, 'docker', up, UP_MS);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -123,14 +148,28 @@ export class Previews {
     return this.status(projectId);
   }
 
+  /** Restarts one service, refused unless Docker's own labels prove every container of it is this project's preview. */
+  async restartService(projectId: string, service: unknown): Promise<Preview> {
+    checkoutOf(this.deps.projectPath, projectId);
+    if (typeof service !== 'string' || !SERVICE.test(service)) throw new Refusal(400, 'Malformed service name');
+    const rows = (await this.rows(projectId)).filter((row) => row.service === service);
+    if (rows.length === 0) throw new Refusal(404, `The preview has no service ${service}`);
+    if (rows.some((row) => row.preview !== 'true' || row.project !== projectId)) throw new Refusal(403, `${service} is not this project's preview service`);
+    await must(this.deps.run, 'docker', ['compose', '-p', composeName(projectId), 'restart', service], UP_MS);
+    return this.status(projectId);
+  }
+
   async status(projectId: string): Promise<Preview> {
     checkoutOf(this.deps.projectPath, projectId);
+    const rows = await this.rows(projectId);
+    const containers = rows.map(containerOf);
+    return { state: overall(containers), upstream: this.upstream(rows, containers), containers };
+  }
+
+  private async rows(projectId: string): Promise<PsRow[]> {
     const filter = `label=com.docker.compose.project=${composeName(projectId)}`;
     const listed = await must(this.deps.run, 'docker', ['ps', '-a', '--filter', filter, '--format', PS_FORMAT], CMD_MS);
-    const rows = listed.split('\n').filter(Boolean).map((line) => JSON.parse(line) as PsRow);
-    const containers = rows.map(containerOf);
-    const upstream = this.upstream(rows, containers);
-    return { state: overall(containers), upstream, containers };
+    return listed.split('\n').filter(Boolean).map((line) => JSON.parse(line) as PsRow);
   }
 
   async logs(projectId: string, service: string | null, lines: number): Promise<{ lines: string[] }> {
@@ -154,11 +193,12 @@ export class Previews {
     return { exitCode: code, output };
   }
 
-  /** Where the preview's web service answers: the `web` service's published port, else the first one published. */
+  /** Where the preview's web service answers: the primary service's published port, else `web`'s, else the first one published. */
   private upstream(rows: readonly PsRow[], containers: readonly PreviewContainer[]): string | null {
     const ports = rows.map((row, at) => ({ service: containers[at]?.service, port: /:(\d+)->/.exec(row.ports ?? '')?.[1] }));
     const published = ports.filter((entry) => entry.port !== undefined);
-    const chosen = published.find((entry) => entry.service === 'web') ?? published[0];
+    const primary = rows.find((row) => (row.primary ?? '') !== '')?.primary;
+    const chosen = published.find((entry) => entry.service === primary) ?? published.find((entry) => entry.service === 'web') ?? published[0];
     return chosen ? `http://${this.deps.host}:${chosen.port}` : null;
   }
 }

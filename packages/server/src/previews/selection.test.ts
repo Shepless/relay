@@ -57,9 +57,8 @@ test('a config needs an adapter registered for its kind, a start needs a config,
   expect(() => manager.configure('p-c', { kind: 'console', name: 'job', command: 'node' })).toThrow('No console preview adapter is registered');
   expect(store.previews.get('p-c')?.config ?? null).toBeNull();
 
-  // the Compose and process adapters take no input and restart as a whole; arguments are a console's
+  // the Compose and process adapters take no input; arguments are a console's
   await expect(manager.control('p-a', { action: 'stdin', data: 'y\n' })).rejects.toMatchObject(invalid);
-  await expect(manager.control('p-a', { action: 'restartService', service: 'web' })).rejects.toMatchObject(invalid);
   await expect(manager.control('p-a', { action: 'start', args: ['-v'] })).rejects.toMatchObject(invalid);
   await manager.control('p-a', { action: 'clearLogs' });
 
@@ -68,4 +67,8 @@ test('a config needs an adapter registered for its kind, a start needs a config,
   await manager.control('p-a', { action: 'rebuild' });
   const calls = (action: string) => sidecar.calls.filter((call) => call.path === `/previews/p-a/${action}`).length;
   expect([calls('stop'), calls('start')]).toEqual([1, 2]);
+
+  // a Compose preview restarts one service at a time, through the sidecar
+  await manager.control('p-a', { action: 'restartService', service: 'web' });
+  expect(calls('restart-service')).toBe(1);
 });

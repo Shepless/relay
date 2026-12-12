@@ -84,21 +84,25 @@ test('a web-process preview runs the chosen worktree by its own child process, s
 
 test('a preview moved back to Web/Compose starts on its own checkout and leaves no local process behind', async () => {
   host = await previewHost();
-  const { manager, worktrees, url } = host;
+  const { manager, sidecar, worktrees, url } = host;
   const feat = { branch: 'feat', path: folder() };
   worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
   saveRecipe(manager, 'p-a', APP);
   await manager.control('p-a', { action: 'start', target: feat });
 
-  // a Compose config moves it there, on the own checkout (the sidecar runs no other worktree), and stops the local process
+  // a Compose config moves it there, on the own checkout (no folder sent), and stops the local process
   saveRecipe(manager, 'p-a', 'docker-compose.yml');
   await manager.control('p-a', { action: 'start' });
   expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-compose', target: null });
-  await expect(manager.control('p-a', { action: 'restart', target: feat })).rejects.toMatchObject({ code: 'invalid' });
   expect(await visit(url, '/', 'p-a.preview.example.test')).toMatch(/^A \//);
   // a later plain start keeps Web/Compose on the own checkout
   await manager.control('p-a', { action: 'restart' });
   expect(await manager.status('p-a')).toMatchObject({ state: 'running', adapter: 'web-compose', target: null });
+  const starts = () => sidecar.calls.filter((call) => call.path === '/previews/p-a/start').map((call) => call.body);
+  expect(starts().every((body) => !('folder' in body))).toBe(true);
+  // a worktree is the sidecar's to vet: it is sent the folder
+  await manager.control('p-a', { action: 'restart', target: feat });
+  expect(starts().at(-1)).toMatchObject({ composeFile: 'docker-compose.yml', folder: feat.path });
 });
 
 test('a process that exits of itself is failed with its last output; one stopped while it starts is not', async () => {

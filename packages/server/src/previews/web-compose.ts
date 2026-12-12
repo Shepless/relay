@@ -62,10 +62,20 @@ export class WebComposeAdapter implements PreviewAdapter {
     return this.upstreams.get(projectId) ?? null;
   }
 
-  /** Asks the sidecar to start the config's Compose file, which it alone reads and vets inside the project's checkout. */
-  async start(projectId: string, { config }: PreviewStart): Promise<Status> {
+  /**
+   * Asks the sidecar to start the config's Compose file, which it alone reads and vets inside the project's checkout, or
+   * inside the worktree `folder` when a branch other than the project's own is shown (the sidecar checks it is one).
+   */
+  async start(projectId: string, { config, folder, target, rebuild }: PreviewStart): Promise<Status> {
     if (config.kind !== 'web-compose') throw new PreviewError('invalid', `A web-compose preview cannot run a ${config.kind} config`);
-    return this.shown(projectId, await this.call('POST', projectId, '/start', { recipe: config.composeFile }));
+    const body = { composeFile: config.composeFile, primaryService: config.primaryService, ...(target === null ? {} : { folder }), rebuild: rebuild === true };
+    return this.shown(projectId, await this.call('POST', projectId, '/start', body));
+  }
+
+  /** Restarts one service, only once that service is proved to be this project's preview container. */
+  async restartService(projectId: string, service: string): Promise<Status> {
+    const found = await this.container(projectId, service);
+    return this.shown(projectId, await this.call('POST', projectId, '/restart-service', { service: found.service }));
   }
 
   async stop(projectId: string): Promise<Status> {

@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { scratch, scriptedDocker } from './fixture';
@@ -43,11 +43,100 @@ test("a preview recipe that reaches outside its checkout is refused before Compo
   });
   const previews = new Previews({ run: docker.run, projectPath: () => checkout, host: '127.0.0.1' });
 
-  await expect(previews.start('p-a', 'compose.yml')).rejects.toMatchObject({ status: 403, message: expect.stringContaining('/var/run/docker.sock') });
+  await expect(previews.start('p-a', { composeFile: 'compose.yml' })).rejects.toMatchObject({ status: 403, message: expect.stringContaining('/var/run/docker.sock') });
   expect(docker.calls.some((call) => call.includes(' up '))).toBe(false);
 
   recipe = web([{ type: 'bind', source: join(checkout, 'site'), target: '/usr/share/nginx/html' }]);
-  await previews.start('p-a', 'compose.yml');
+  await previews.start('p-a', { composeFile: 'compose.yml' });
   // what starts is the vetted recipe, labelled as this project's preview whatever labels it set itself
   expect(seen.started?.services['web']?.labels).toEqual({ 'relay.preview': 'true', 'relay.preview.project': 'p-a' });
+});
+
+type Composed = { services: Record<string, { labels: Record<string, string> }> };
+
+/** A scripted Docker for a recipe: `config` answers it, `up` keeps the vetted file it was handed and `ps` lists `rows`. */
+function composeDocker(recipe: () => object, rows: () => string[] = () => []) {
+  const seen: { up?: Composed } = {};
+  const docker = scriptedDocker((args) => {
+    if (args.includes('config')) return JSON.stringify(recipe());
+    if (args.includes('up')) seen.up = JSON.parse(readFileSync(args[args.indexOf('-f') + 1] ?? '', 'utf8')) as Composed;
+    if (args[0] === 'ps') return rows().join('\n');
+    return '';
+  });
+  return { docker, seen };
+}
+
+const row = (service: string, port: number, labels: { project?: string; primary?: string } = {}) =>
+  JSON.stringify({ id: `${service}-id`, state: 'running', status: 'Up', ports: `0.0.0.0:${port}->80/tcp`, service, preview: 'true', project: labels.project ?? 'p-a', primary: labels.primary ?? '' });
+
+test('a primary service is validated and labelled on every container, and its published port is the preview address across restarts', async () => {
+  const checkout = scratch();
+  writeFileSync(join(checkout, 'compose.yml'), 'services: {}\n');
+  let primary = 'api';
+  const { docker, seen } = composeDocker(
+    () => ({ services: { web: { image: 'nginx' }, api: { image: 'api' } } }),
+    () => [row('web', 3000, { primary }), row('api', 8080, { primary })],
+  );
+  const previews = new Previews({ run: docker.run, projectPath: () => checkout, host: 'h' });
+
+  await expect(previews.start('p-a', { composeFile: 'compose.yml', primaryService: 'worker' })).rejects.toMatchObject({ status: 400 });
+  await expect(previews.start('p-a', { composeFile: 'compose.yml', primaryService: 'a b' })).rejects.toMatchObject({ status: 400 });
+  expect(seen.up).toBeUndefined();
+
+  const started = await previews.start('p-a', { composeFile: 'compose.yml', primaryService: 'api' });
+  expect(Object.values(seen.up?.services ?? {}).map((service) => service.labels['relay.preview.primary'])).toEqual(['api', 'api']);
+  expect(started.upstream).toBe('http://h:8080');
+
+  // no label: the `web` service, as before
+  primary = '';
+  expect((await previews.status('p-a')).upstream).toBe('http://h:3000');
+});
+
+test('a rebuild forces every container to be recreated; a plain start does not', async () => {
+  const checkout = scratch();
+  writeFileSync(join(checkout, 'compose.yml'), 'services: {}\n');
+  const { docker } = composeDocker(() => ({ services: { web: { image: 'nginx' } } }));
+  const previews = new Previews({ run: docker.run, projectPath: () => checkout, host: 'h' });
+  const ups = () => docker.calls.filter((call) => call.includes(' up ')).map((call) => call.replace(/ -f \S+/, ''));
+
+  await previews.start('p-a', { composeFile: 'compose.yml' });
+  await previews.start('p-a', { composeFile: 'compose.yml', rebuild: true });
+
+  expect(ups()).toEqual(['docker compose -p relay-preview-p-a up -d --build', 'docker compose -p relay-preview-p-a up -d --build --force-recreate']);
+  await expect(previews.start('p-a', { composeFile: 'compose.yml', rebuild: 'yes' })).rejects.toMatchObject({ status: 400 });
+});
+
+test('restart-service restarts one service, only when Docker labels it as this project\'s preview', async () => {
+  const { docker } = composeDocker(() => ({}), () => [row('web', 3000), row('db', 5432, { project: 'p-b' }), JSON.stringify({ id: 'x', state: 'running', status: 'Up', ports: '', service: 'relay' })]);
+  const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', host: 'h' });
+
+  expect((await previews.restartService('p-a', 'web')).state).toBe('running');
+  expect(docker.calls.filter((call) => call.includes(' restart '))).toEqual(['docker compose -p relay-preview-p-a restart web']);
+
+  await expect(previews.restartService('p-a', 'db')).rejects.toMatchObject({ status: 403 });
+  await expect(previews.restartService('p-a', 'relay')).rejects.toMatchObject({ status: 403 });
+  await expect(previews.restartService('p-a', 'cache')).rejects.toMatchObject({ status: 404 });
+  await expect(previews.restartService('p-a', '--all')).rejects.toMatchObject({ status: 400 });
+  expect(docker.calls.filter((call) => call.includes(' restart '))).toHaveLength(1);
+});
+
+test('a worktree runs its own recipe, vetted against the worktree and not the main checkout', async () => {
+  const root = scratch();
+  const checkout = join(root, 'main');
+  const worktree = join(root, 'wt');
+  for (const dir of [join(checkout, 'site'), join(worktree, 'site')]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(worktree, 'compose.yml'), 'services: {}\n');
+  const bind = (source: string) => ({ services: { web: { image: 'nginx', volumes: [{ type: 'bind', source, target: '/site' }] } } });
+  let recipe: object = bind(join(checkout, 'site'));
+  const { docker, seen } = composeDocker(() => recipe);
+  const run: typeof docker.run = (cmd, args, ms) => (cmd === 'git' ? Promise.resolve({ code: 0, output: `worktree ${checkout}\n\nworktree ${worktree}\n` }) : docker.run(cmd, args, ms));
+  const previews = new Previews({ run, projectPath: () => checkout, host: 'h' });
+
+  await expect(previews.start('p-a', { composeFile: 'compose.yml', folder: worktree })).rejects.toMatchObject({ status: 403, message: expect.stringContaining('mounts') });
+  expect(seen.up).toBeUndefined();
+
+  recipe = bind(join(worktree, 'site'));
+  await previews.start('p-a', { composeFile: 'compose.yml', folder: worktree });
+  expect(seen.up?.services['web']).toBeDefined();
+  await expect(previews.start('p-a', { composeFile: 'compose.yml', folder: join(root, 'other') })).rejects.toMatchObject({ status: 403 });
 });

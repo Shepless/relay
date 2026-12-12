@@ -3,6 +3,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { RunCommand } from './commands';
 
 /** A request refused with an HTTP status; any other throw is answered 500. */
 export class Refusal extends Error {
@@ -107,4 +108,25 @@ export function contextInsideCheckout(checkout: string, context: string = '.'): 
   const real = realOf(resolve(root, context));
   if (real === null || !within(root, real) || statSync(real, { throwIfNoEntry: false })?.isDirectory() !== true) refuse();
   return resolve(checkout, relative(root, real as string));
+}
+
+const WORKTREE_LIST_MS = 10_000;
+
+/**
+ * `folder` as one of the project's git worktrees: its own checkout or any folder `git worktree list` of that checkout
+ * registers. The registered checkout comes from `global.db`, never the caller, and both sides are compared as real paths,
+ * so a sibling folder, a climb or a symlink to somewhere unregistered is refused with 403. Answers the symlink-free path.
+ */
+export async function worktreeOf(projectPath: ProjectPath, projectId: string, folder: string, run: RunCommand): Promise<string> {
+  const checkout = checkoutOf(projectPath, projectId);
+  if (!isAbsolute(folder)) throw new Refusal(400, 'A worktree folder must be an absolute path');
+  const refuse = (): never => {
+    throw new Refusal(403, `${folder} is not a worktree of this project`);
+  };
+  const real = realOf(folder);
+  if (real === null || statSync(real, { throwIfNoEntry: false })?.isDirectory() !== true) return refuse();
+  const listed = await run('git', ['-C', checkout, 'worktree', 'list', '--porcelain'], WORKTREE_LIST_MS);
+  if (listed.code !== 0) return refuse();
+  const registered = listed.output.split('\n').flatMap((line) => (line.startsWith('worktree ') ? [realOf(line.slice('worktree '.length))] : []));
+  return registered.includes(real) ? real : refuse();
 }
