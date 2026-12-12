@@ -29,6 +29,8 @@ export interface Draft {
   readonly consoleCwd: string;
   readonly consoleEnv: string;
   readonly integrationKey: string;
+  /** The saved integration connection and the key it belongs to: kept only while the integration key is unchanged. */
+  readonly connection: { readonly key: string; readonly id: string | null } | null;
   readonly url: string;
   readonly embedMode: 'iframe' | 'handoff';
 }
@@ -47,6 +49,7 @@ const BLANK: Draft = {
   consoleCwd: '',
   consoleEnv: '',
   integrationKey: '',
+  connection: null,
   url: '',
   embedMode: 'iframe',
 };
@@ -62,7 +65,7 @@ const FROM_CONFIG: { readonly [K in PreviewConfig['kind']]: (config: Of<K>) => P
   }),
   'web-compose': (config) => ({ devBridge: config.devBridge ?? false, composeFile: config.composeFile, primaryService: config.primaryService ?? '' }),
   console: (config) => ({ consoleName: config.name, consoleCommand: config.command, consoleArgs: (config.args ?? []).join(' '), consoleCwd: config.cwd ?? '', consoleEnv: envText(config.env) }),
-  external: (config) => ({ integrationKey: config.integrationKey, url: config.url ?? '', embedMode: config.embedMode ?? 'iframe' }),
+  external: (config) => ({ integrationKey: config.integrationKey, connection: config.connectionId === undefined ? null : { key: config.integrationKey, id: config.connectionId }, url: config.url ?? '', embedMode: config.embedMode ?? 'iframe' }),
 };
 
 /** The form for a saved config (or a blank one for a project with none). */
@@ -117,9 +120,15 @@ export function configOf(draft: Draft): { readonly config: PreviewConfig } | { r
   return parsed.ok ? { config: parsed.value } : { problem: parsed.issues[0]?.message ?? 'The configuration is not valid.' };
 }
 
+function externalOf(draft: Draft): unknown {
+  const integrationKey = draft.integrationKey.trim();
+  const connection = draft.connection?.key === integrationKey ? { connectionId: draft.connection.id } : {};
+  return { kind: 'external', integrationKey, ...connection, ...present('url', draft.url), embedMode: draft.embedMode };
+}
+
 function build(draft: Draft): { readonly config: unknown } | { readonly problem: string } {
   if (draft.kind === 'web-compose') return { config: { kind: draft.kind, composeFile: draft.composeFile.trim(), ...present('primaryService', draft.primaryService), devBridge: draft.devBridge } };
-  if (draft.kind === 'external') return { config: { kind: draft.kind, integrationKey: draft.integrationKey.trim(), ...present('url', draft.url), embedMode: draft.embedMode } };
+  if (draft.kind === 'external') return { config: externalOf(draft) };
   if (draft.kind === 'console') {
     const env = withEnv('env', draft.consoleEnv);
     if (env === 'invalid') return { problem: ENV_PROBLEM };

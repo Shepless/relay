@@ -1,5 +1,5 @@
 import type { PreviewAdapterKind } from '@relay-v3/contract';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import type { ViewValue } from '../../transport/ws';
@@ -80,6 +80,14 @@ export function ConfigureSheet({ projectId, status, onClose }: ConfigureSheetPro
   const [draft, setDraft] = useState<Draft>(() => draftOf(status.config));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // a Save & Restart can resolve after the sheet closed; its onClose must not then close whichever sheet opened since
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const patch = (next: Partial<Draft>) => setDraft((now) => ({ ...now, ...next }));
   const built = configOf(draft);
   // the port's own message sits under its field, so the form-level line stays quiet for it
@@ -91,8 +99,11 @@ export function ConfigureSheet({ projectId, status, onClose }: ConfigureSheetPro
     setError(null);
     socket
       .call('preview.configure', { config: built.config, startNew }, projectId)
-      .then(onClose)
+      .then(() => {
+        if (alive.current) onClose();
+      })
       .catch((failure: unknown) => {
+        if (!alive.current) return;
         setError(messageOf(failure));
         setSaving(false);
       });

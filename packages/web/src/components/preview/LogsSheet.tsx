@@ -70,8 +70,10 @@ interface LogsSheetProps {
 export function LogsSheet({ projectId, services, browser, count, branch, onClose }: LogsSheetProps) {
   const [filter, setFilter] = useState(ALL);
   const [frozen, setFrozen] = useState<readonly Row[] | null>(null);
-  const log = usePreviewLog(projectId, KEEP_LINES, services.some((service) => service.name === filter) ? filter : undefined);
-  const live = rowsOf(filter, log.lines, log.offset, browser);
+  // a picked service that has since left the preview falls back to All, so stream, rows and pill always agree
+  const active = filter === ALL || filter === BROWSER || services.some((service) => service.name === filter) ? filter : ALL;
+  const log = usePreviewLog(projectId, KEEP_LINES, active === ALL || active === BROWSER ? undefined : active);
+  const live = rowsOf(active, log.lines, log.offset, browser);
   const rows = frozen ?? live;
   const pick = (next: string) => {
     setFilter(next);
@@ -91,14 +93,14 @@ export function LogsSheet({ projectId, services, browser, count, branch, onClose
       badges={<span className="caption text-muted-foreground">{captionOf(frozen !== null, branch)}</span>}
       below={
         <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 pb-3 md:px-6">
-          <div className="min-w-0 flex-1 overflow-x-auto"><Pills aria-label="Filter by source" items={filters} value={filter} onValueChange={pick} /></div>
+          <div className="min-w-0 flex-1 overflow-x-auto"><Pills aria-label="Filter by source" items={filters} value={active} onValueChange={pick} /></div>
           <IconButton icon={frozen === null ? 'pause' : 'play'} label={frozen === null ? 'Pause stream' : 'Resume stream'} onClick={() => setFrozen(frozen === null ? live : null)} />
           <CopyButton label="Copy logs" text={copyText(rows)} />
         </div>
       }
     >
       <div className="flex min-w-0 flex-col gap-2 p-4 md:px-6">
-        <LogRows rows={rows} showSource={filter === ALL} />
+        <LogRows rows={rows} showSource={active === ALL} />
         {log.ended !== null && (
           <div role="alert" className="small flex items-center justify-between gap-2 text-destructive">
             <span className="min-w-0">{log.ended}</span>
