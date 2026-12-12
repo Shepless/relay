@@ -123,10 +123,8 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   worker_read: look(LEAD, ['pipeline.runs']),
   // The running product: only `exec` is a worker's
   preview_read: look(ANY, ['preview.status', 'preview.logs']),
-  preview: destroy(ANY, ['preview.control', 'preview.backup'], OUTSIDE, {
-    ...Object.fromEntries(['start', 'restart', 'stop', 'refresh', 'pin', 'unpin', 'restart_service', 'backup'].map((action) => [action, { audiences: CHAT }])),
-    restore: LEAD_CARD,
-  }),
+  preview: destroy(ANY, ['preview.control'], OUTSIDE,
+    Object.fromEntries(['start', 'restart', 'stop', 'refresh', 'pin', 'unpin', 'restart_service'].map((action) => [action, { audiences: CHAT }]))),
   recipe: change(LEAD, ['preview.saveRecipe'], SAME),
   // Settings, set-up and the host's AI tools
   project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'files.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
@@ -161,7 +159,7 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   { rpc: 'global.projects.restartEngine', reason: 'Restarting a project\'s engine is a server restart: it would end the Lead\'s own session.' },
   {
     rpc: 'global.projects.backups',
-    reason: 'Snapshots of Relay\'s own records (project.db) are the owner\'s: a restore replaces the database under the running engine. Lead backs up the product\'s data instead (preview backup and restore).',
+    reason: 'Snapshots of Relay\'s own records (project.db) are the owner\'s: a restore replaces the database under the running engine.',
   },
   { rpc: 'global.server.act', reason: 'Server restart, update, backup and Docker prune are the owner\'s, on their host.' },
   { rpc: 'roadmap.answers', reason: 'The owner\'s own answers to questions: an agent never edits or removes them.' },
@@ -179,7 +177,6 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   { rpc: 'chat.sentHistory', reason: 'The message box\'s own history of what the owner typed, a window-only helper.' },
   { rpc: 'chat.btw', reason: 'The owner\'s own side question to Lead from the message box; Lead answers its own questions in its turn.' },
   { rpc: 'chat.rewind', reason: 'Takes back the owner\'s own unsent message.' },
-  { rpc: 'preview.select', reason: 'Which project the window\'s shared preview shows, a window-only helper.' },
   {
     rpc: 'global.workflows.replaceModel',
     reason: 'Bulk model replacement mutates every workflow and project override across the host: the owner\'s one-click maintenance action.',

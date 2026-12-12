@@ -1,4 +1,4 @@
-// Lead's tools whose data the host owns: the preview and running product, the product's backups, its run and build
+// Lead's tools whose data the host owns: the preview and running product, its run and build
 // recipes, its settings (the project's own in `project.db`, the host's over the bridge), and the host's AI tools and
 // workflows. Reads of what the host last pushed come from the snapshots at once; everything else goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
 import { launchConfigProblems, RPC_CATALOG, type LaunchConfig, type RpcHandlerMap } from '@relay-v3/contract';
@@ -163,7 +163,6 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       unpin: () => bridge.preview('control', { action: 'pin', pinned: false }),
       restart_service: (args) => bridge.preview('control', { action: 'restartService', service: text(args, 'service') }),
       exec: (args) => bridge.preview('exec', args),
-      backup: () => bridge.host('preview.backup', { op: 'backup' }),
     },
     recipe: {
       /** Keeps the whole run recipe in the project's records and gives the host the command the preview starts with. */

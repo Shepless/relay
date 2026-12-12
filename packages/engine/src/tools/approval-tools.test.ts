@@ -104,7 +104,6 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { tool: 'milestone', action: 'remove', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Remove milestone', bound: [{ kind: 'milestone', id: MILESTONE }] },
     { tool: 'slice', action: 'remove', missing: { sliceId: OTHER }, args: { sliceId: SLICE }, approve: 'Remove slice', bound: [{ kind: 'slice', id: SLICE }] },
     { tool: 'slice_run', action: 'settle', missing: { decision: 'allow', sliceId: OTHER }, args: { decision: 'allow', sliceId: SLICE }, approve: 'Accept it', bound: [{ kind: 'slice', id: SLICE }] },
-    { tool: 'preview', action: 'restore', missing: null, args: { backupId: 'b1' }, approve: 'Restore backup', bound: [] },
     { tool: 'milestone', action: 'release', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release', bound: [{ kind: 'release', id: MILESTONE }] },
     { tool: 'project', action: 'remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project', bound: [] },
     { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command', bound: [] },
@@ -135,11 +134,7 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { name: 'files.delete', input: { paths: ['qa/shot.png'] } },
   ]);
   expect(p.cards().find((card) => card.title.includes('Notes'))?.title).toBe('Permanently delete chat "Notes" and all it holds?');
-  // A restore is of the product's data, through the preview's own backups.
-  expect(p.hostCalls).toEqual([
-    { name: 'preview.backup', input: { op: 'restore', backupId: 'b1' } },
-    { name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: false } },
-  ]);
+  expect(p.hostCalls).toEqual([{ name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: false } }]);
   expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
 });

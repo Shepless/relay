@@ -87,23 +87,23 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
   expect(bridge).toBeInstanceOf(HostBridge);
 
   const logs = bridge.preview('logs', { lines: 2 });
-  const backup = bridge.host('preview.backup', { op: 'backup' });
+  const saved = bridge.host('preview.saveRecipe', { recipe: 'npm run dev', startNew: false });
   const status = bridge.host('global.server.status', {});
   const exec = bridge.preview('exec', { service: 'web', command: 'ls' });
-  const restore = bridge.host('preview.backup', { op: 'restore', backupId: 'b0' });
+  const refused = bridge.host('preview.saveRecipe', { recipe: 'npm run dev', startNew: true });
   expect(sent.map((m) => [m.type, 'callId' in m ? m.callId : null])).toEqual([
     ['preview.command', 1], ['host.call', 2], ['host.call', 3], ['preview.command', 4], ['host.call', 5],
   ]);
 
-  bridge.receive({ type: 'host.error', callId: 5, error: { code: 'failed', message: 'no backup b0' } });
-  bridge.receive({ type: 'host.answer', callId: 2, answer: { name: 'preview.backup', output: { backupId: 'b1' } } });
+  bridge.receive({ type: 'host.error', callId: 5, error: { code: 'failed', message: 'no recipe saved' } });
+  bridge.receive({ type: 'host.answer', callId: 2, answer: { name: 'preview.saveRecipe', output: { ok: true } } });
   bridge.receive({ type: 'preview.error', callId: 4, error: { code: 'failed', message: 'no such service' } });
   bridge.receive({ type: 'preview.answer', callId: 1, answer: { tool: 'logs', output: { lines: ['up'] } } });
-  bridge.receive({ type: 'host.answer', callId: 99, answer: { name: 'preview.backup', output: { backupId: 'b9' } } });
-  expect(await backup).toEqual({ backupId: 'b1' });
+  bridge.receive({ type: 'host.answer', callId: 99, answer: { name: 'preview.saveRecipe', output: { ok: true } } });
+  expect(await saved).toEqual({ ok: true });
   expect(await logs).toEqual({ lines: ['up'] });
   await expect(exec).rejects.toThrow('no such service');
-  await expect(restore).rejects.toThrow('no backup b0');
+  await expect(refused).rejects.toThrow('no recipe saved');
 
   bridge.close(new Error('the engine is draining'));
   await expect(status).rejects.toThrow('the engine is draining');
@@ -124,7 +124,6 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['preview', { action: 'pin' }, [{ tool: 'control', input: { action: 'pin', pinned: true } }]],
     ['preview', { action: 'unpin' }, [{ tool: 'control', input: { action: 'pin', pinned: false } }]],
     ['preview', { action: 'restart_service', service: 'db' }, [{ tool: 'control', input: { action: 'restartService', service: 'db' } }]],
-    ['preview', { action: 'backup' }, [{ name: 'preview.backup', input: { op: 'backup' } }]],
     ['recipe', { action: 'run', start: 'npm run dev', url: 'http://localhost:5173', prove: true }, [
       { name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: true } },
     ]],

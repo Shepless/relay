@@ -1,7 +1,6 @@
 // The browser's side of previews: the `preview.*` procedures, the `preview` view and the `previewLog` stream, served
 // by the server's `PreviewManager` itself, so a preview is shown and driven even while the project's engine is cold.
 import type { ProjectServices } from '../ws/project-served';
-import { PreviewError } from './errors';
 import type { PreviewManager } from './manager';
 
 /** How often a followed preview's logs are read for new lines: the adapters answer their latest lines, they do not push. */
@@ -27,9 +26,6 @@ export function previewServices(manager: PreviewManager, repeat: Repeat): Projec
         if (startNew) await manager.control(projectId, { action: 'restart' });
         return OK;
       },
-      'preview.backup': () => Promise.reject(new PreviewError('failed', "Backing up a preview's data is not served yet")),
-      // every project's preview runs on its own origin at once, so there is no one shared preview to point elsewhere
-      'preview.select': async () => OK,
     },
     views: {
       preview: async (projectId) => ({ name: 'preview', value: await manager.status(projectId) }),

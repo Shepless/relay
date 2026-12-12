@@ -10,7 +10,7 @@ const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'files_read'
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'chat delete', 'command_run', 'files cleanup', 'files delete', 'integration remove', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
+  'chat delete', 'command_run', 'files cleanup', 'files delete', 'integration remove', 'milestone release', 'milestone remove', 'project remove',
   'slice remove', 'slice_run settle', 'workflow remove', 'workflow settle_gate',
 ];
 
@@ -247,7 +247,6 @@ const HOST_CALLS = {
   'global.rules': { op: 'set', content: '# Rules' },
   'integrations.connections': { op: 'test', id: 'c1', image: 'acme/app' },
   'preview.saveRecipe': { recipe: 'npm run dev', startNew: false },
-  'preview.backup': { op: 'restore', backupId: 'b1' },
 };
 
 test('an engine may call only the allowed host procedures over host.call; running the host and other projects stay the owner\'s', () => {

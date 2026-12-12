@@ -167,7 +167,6 @@ const STATUS = {
 
 /** What the server answers a host call: just what the tools read of it. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
-  'preview.backup': { backupId: 'b1' },
   'global.workflows.list': { workflows: ['global', 'project'].map((scope) => ({ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope, overridden: false })) },
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
@@ -355,7 +354,7 @@ const PLAN: readonly Plan[] = [
     tool: 'preview',
     calls: () => [
       ...acts('start', { target: 'main' }), ...acts('restart', { target: 'main' }), ...acts('refresh', {}), ...acts('stop', {}), ...acts('pin', {}),
-      { action: 'restart_service', service: 'web' }, { action: 'backup' }, { action: 'restore', backupId: 'b1' },
+      { action: 'restart_service', service: 'web' },
     ],
   },
   { tool: 'preview_read', calls: () => [{ action: 'status' }, { action: 'logs', lines: 5 }, { action: 'logs', service: 'web' }] },

@@ -657,9 +657,10 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
   };
   const failed = { code: 'failed', message: 'no' };
   const status = { state: 'running', url: null, pinned: false, services: [], adapter: 'web-process', target: null, targets: [] };
-  expect(await reply('host.call', () => asLead(engine, 'preview', { action: 'backup' }),
-    (callId) => ({ type: 'host.answer', callId, answer: { name: 'preview.backup', output: { backupId: 'b1' } } }))).toEqual({ backupId: 'b1' });
-  expect(await reply('host.call', () => asLead(engine, 'preview', { action: 'backup' }), (callId) => ({ type: 'host.error', callId, error: failed })))
+  const setCores = () => asLead(engine, 'project', { action: 'set_setting', setting: 'governorReservedCores', value: '1' });
+  expect(await reply('host.call', setCores,
+    (callId) => ({ type: 'host.answer', callId, answer: { name: 'global.settings.set', output: { ok: true } } }))).toEqual({ set: 'governorReservedCores' });
+  expect(await reply('host.call', setCores, (callId) => ({ type: 'host.error', callId, error: failed })))
     .toEqual({ error: expect.stringContaining('no') });
   expect(await reply('preview.command', () => asLead(engine, 'preview_read', { action: 'status' }),
     (callId) => ({ type: 'preview.answer', callId, answer: { tool: 'status', output: status } }))).toMatchObject({ state: 'running' });

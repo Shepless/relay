@@ -317,7 +317,6 @@ const ACTION_SETS = {
   preview: {
     fields: {
       target: str('The branch or folder to start or restart; none keeps the current one.'), service: text('The service.'), command: text('The command.'),
-      backupId: text('The backup "backup" answered.'),
     },
     actions: {
       start: { does: 'Start the product.', takes: ['target'] }, restart: { does: 'Restart the product.', takes: ['target'] },
@@ -325,8 +324,6 @@ const ACTION_SETS = {
       pin: { does: 'Keep it running however long it is idle.' }, unpin: { does: 'Let it stop when idle.' },
       restart_service: { does: 'Restart one service.', needs: ['service'] },
       exec: { does: 'Run a command in a service.', needs: ['service', 'command'] },
-      backup: { does: 'Back up the product\'s data now, with its run recipe\'s backup command; answers the backup\'s id.' },
-      restore: { does: 'Ask the owner to restore the product\'s data from a backup.', needs: ['backupId'] },
     },
   },
   recipe: {
@@ -549,7 +546,7 @@ export const TOOL_SCHEMAS = {
   }),
   // The running product
   preview_read: actionTool('Read preview', 'Look at the running product: its status, its log, or a snapshot of a page.', ACTION_SETS.preview_read),
-  preview: actionTool('Preview', 'Start, stop, restart, refresh or pin the running product, restart or run a command in one of its services, or back up and restore its data.', ACTION_SETS.preview),
+  preview: actionTool('Preview', 'Start, stop, restart, refresh or pin the running product, or restart or run a command in one of its services.', ACTION_SETS.preview),
   recipe: actionTool('Recipe', 'Save how the product is run or built.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
   project: actionTool('Project', 'The project\'s settings, set-up items and house rules, and asking the owner to remove it.', ACTION_SETS.project),

@@ -145,14 +145,14 @@ test('on a phone the status strip, reload and open sit under the top bar, the ta
   expect(strip.textContent).not.toContain('web-process'); // the strip keeps to state and address
   const footer = find('main .border-t.bg-background');
   expect([footer.contains(control('Branch or worktree')), footer.contains(control('Stop'))]).toEqual([true, true]);
-  expect(find('header').contains(control('Logs & backups'))).toBe(true);
+  expect(find('header').contains(control('Preview logs'))).toBe(true);
   expect(() => control('Tablet')).toThrow(); // the canvas already is a phone's width
-  click(control('Logs & backups'));
-  expect(find('[role="dialog"]').textContent).toContain('Preview logs & backups');
+  click(control('Preview logs'));
+  expect(find('[role="dialog"]').textContent).toContain('Preview logs');
   act(() => screen.root.unmount());
 });
 
-test('target switching, Keep running, start/stop/restart/reload call preview.control; the sheet streams previewLog and backs up and restores data', async () => {
+test('target switching, Keep running, start/stop/restart/reload call preview.control; the sheet streams previewLog', async () => {
   const screen = renderPreview();
   screen.show(status('stopped'), 1);
   const controls = () => screen.calls('preview.control').map((message) => message.call?.input);
@@ -204,17 +204,7 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
   screen.flush();
   expect(textOf('[role="log"]')).toBe('listening on 5173\nGET / 200');
 
-  const dialog = find('[role="dialog"]');
-  const inDialog = (text: string) => Array.from(dialog.querySelectorAll<HTMLElement>('button')).find((each) => each.textContent.trim() === text || each.getAttribute('aria-label') === text) ?? dialog;
-  click(inDialog('Back up data'));
-  expect(screen.calls('preview.backup').at(-1)?.call?.input).toEqual({ op: 'backup' });
-  await screen.answer('preview.backup', { backupId: 'b-1' });
-  click(inDialog('Restore b-1'));
-  expect(screen.calls('preview.backup').at(-1)?.call?.input).toEqual({ op: 'restore', backupId: 'b-1' });
-  await screen.answer('preview.backup', { backupId: 'b-1' });
-  expect(dialog.textContent).toContain('Restored b-1.');
-
-  click(inDialog('Close'));
+  click(control('Close'));
   expect(screen.sent.at(-1)).toEqual({ type: 'stream.unsub', subId });
 
   // Changing project closes the sheet and its log with it.

@@ -3,7 +3,7 @@
 import {
   Archive, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, BookOpen, Bot, Brain, Bug, Check, CheckCheck, ChevronDown,
   ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck, CircleDashed, CirclePause, ClipboardList, Clock, Code, Compass, Container,
-  Copy, DatabaseBackup, Ellipsis, Eraser, ExternalLink, Eye, File, FileArchive, FileCode, FilePen, FileText, Film, Flag, FlaskConical, Gauge,
+  Copy, Ellipsis, Eraser, ExternalLink, Eye, File, FileArchive, FileCode, FilePen, FileText, Film, Flag, FlaskConical, Gauge,
   GitBranch, GitMerge, Globe, Hand, House, Image, KeyRound, Layers, Lightbulb, ListFilter, ListX, LoaderCircle, Menu,
   MessageSquare, MessagesSquare, Minus, Monitor, MonitorOff, MonitorPlay, Music, OctagonX, Package, PackageCheck, Palette,
   PanelRight, Paperclip, PenLine, Pin, Play, Plug, Plus, RefreshCw, Rocket, RotateCcw, RotateCw, Scan, ScrollText, Search, Server,
@@ -37,7 +37,6 @@ export const ICONS = {
   'compass': Compass,
   'container': Container,
   'copy': Copy,
-  'database-backup': DatabaseBackup,
   'ellipsis': Ellipsis,
   'eraser': Eraser,
   'external-link': ExternalLink,

@@ -502,7 +502,7 @@ test('a failed update or restart announces nothing to the tabs', async () => {
   expect(h.announce).not.toHaveBeenCalled();
 });
 
-test("an engine's host calls reach only its own project: product backups are pinned to it, another project's workflows are refused", async () => {
+test("an engine's host calls reach only its own project: a recipe is saved for it, another project's workflows are refused", async () => {
   const h = host();
   const engines = fakeEngines([]);
   const handlers = {
@@ -510,8 +510,7 @@ test("an engine's host calls reach only its own project: product backups are pin
     ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32)))),
   };
   const saveRecipe = vi.fn(async () => ({ ok: true as const }));
-  const backup = vi.fn(async () => ({ backupId: 'b1' }));
-  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe, 'preview.backup': backup }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations };
+  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations };
   let callId = 0;
   // each call is checked by the IPC contract first, as the engine's bridge checks it before the server routes it
   const answerOf = async (call: unknown) => {
@@ -520,15 +519,12 @@ test("an engine's host calls reach only its own project: product backups are pin
     expect(serverToEngine.parse(reply)).toEqual(reply);
     return reply;
   };
-  // a backup names no project: it is always the calling engine's own product's
-  expect(await answerOf({ name: 'preview.backup', input: { op: 'backup' } })).toMatchObject({ type: 'host.answer', answer: { name: 'preview.backup', output: { backupId: 'b1' } } });
-  expect(backup).toHaveBeenCalledWith('p-a', { op: 'backup' });
-
   expect(await answerOf({ name: 'global.workflows.list', input: { projectId: 'p-b' } })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
   expect(await answerOf({ name: 'global.workflows.list', input: { projectId: 'p-a' } })).toMatchObject({ type: 'host.answer', answer: { name: 'global.workflows.list' } });
   expect(await answerOf({ name: 'global.server.status', input: {} })).toMatchObject({ type: 'host.answer', answer: { output: { version: '3.0.0' } } });
 
   await answerOf({ name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: true } });
+  // a recipe names no project: it is always the calling engine's own product's
   expect(saveRecipe).toHaveBeenCalledWith('p-a', { recipe: 'npm run dev', startNew: true });
 
   // the host's house rules live in Relay's home, reached by the same global.rules the owner's screens call

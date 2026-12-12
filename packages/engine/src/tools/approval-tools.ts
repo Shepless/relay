@@ -363,11 +363,6 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return allow ? 'accepted' : 'trying again';
       },
     },
-    // the product's own data, by its run recipe's backup command: the host keeps no list of them, so the id is checked on restore
-    'preview.restore': {
-      card: (args) => ({ title: `Restore the product's data from backup ${text(args, 'backupId')}?`, approveLabel: 'Restore backup' }),
-      run: async (args) => (await bridge.host('preview.backup', { op: 'restore', backupId: text(args, 'backupId') }), 'restored'),
-    },
     // only "go" releases; putting it off or dismissing it changes nothing outside Relay, so those run without a card
     'milestone.release': {
       card: (args) => {

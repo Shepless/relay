@@ -1,6 +1,6 @@
 import type { PreviewTarget, RpcInput } from '@relay-v3/contract';
 import { useCallback, useState } from 'react';
-import { PreviewDrawer, type BackupList } from '../components/PreviewDrawer';
+import { PreviewDrawer } from '../components/PreviewDrawer';
 import { CanvasNotice, FRAME_MODES, PreviewFrame, type FrameMode } from '../components/PreviewFrame';
 import { Badge } from '../components/relay/Badge';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
@@ -13,7 +13,6 @@ import { PageHeader, Toolbar } from '../components/relay/Shell';
 import { StatusBadge, type StatusTone } from '../components/relay/Status';
 import { CanvasPage, Sheet } from '../components/relay/Templates';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import { Store } from '../transport/store';
 import type { ViewValue } from '../transport/ws';
 import { Button as LinkButton } from '../ui/button';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -84,8 +83,6 @@ function ProjectPreview({ projectId, onRetry }: { readonly projectId: string; re
   const status = useLastReady(view);
   const [mode, setMode] = useState<FrameMode>('desktop');
   const { control, busy, stopping, reloads, error } = usePreviewControl(projectId);
-  // Kept by the screen, not the sheet, so a backup's id outlives closing it.
-  const [backups] = useState<BackupList>(() => new Store<readonly string[]>([]));
   // The sheet follows this project's log: it mounts only while open, and the screen is keyed on the project.
   const [logsOpen, setLogsOpen] = useState(false);
 
@@ -99,8 +96,8 @@ function ProjectPreview({ projectId, onRetry }: { readonly projectId: string; re
         <PreviewFrame adapter={status.adapter} state={status.state} url={status.url} mode={mode} frameKey={`${status.target?.path ?? OWN_CHECKOUT}#${reloads}`} error={error} />
       </CanvasPage>
       {phone && <MobileFooter><TargetPicker {...tools} /><RunToggle {...tools} stopping={stopping} /></MobileFooter>}
-      <Sheet open={logsOpen} onOpenChange={setLogsOpen} kind="inspector" title="Preview logs & backups">
-        <PreviewDrawer projectId={projectId} backups={backups} />
+      <Sheet open={logsOpen} onOpenChange={setLogsOpen} kind="inspector" title="Preview logs">
+        <PreviewDrawer projectId={projectId} />
       </Sheet>
     </>
   );
@@ -117,7 +114,7 @@ interface Tools {
 /** The top bar's part: run state, address and adapter with Start/Stop and the rest on a desktop; Logs and the rest on a phone. */
 function PreviewHeader({ status, phone, busy, stopping, control, onLogs }: Tools & { readonly stopping: boolean; readonly onLogs: () => void }) {
   const more = <MoreActions status={status} busy={busy} size={phone ? 'touch' : 'md'} control={control} />;
-  if (phone) return <PageHeader title="Preview" actions={<ButtonGroup className="gap-1"><IconButton icon="scroll-text" label="Logs & backups" size="touch" onClick={onLogs} />{more}</ButtonGroup>} />;
+  if (phone) return <PageHeader title="Preview" actions={<ButtonGroup className="gap-1"><IconButton icon="scroll-text" label="Preview logs" size="touch" onClick={onLogs} />{more}</ButtonGroup>} />;
   return <PageHeader title="Preview" meta={<RunSummary status={status} />} actions={<ButtonGroup><RunToggle status={status} phone={false} busy={busy} stopping={stopping} control={control} />{more}</ButtonGroup>} />;
 }
 

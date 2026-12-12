@@ -12,7 +12,7 @@ const target = object({ branch: nullable(name), path: name });
  */
 const startOptions = { adapter: optional(adapterKind), target: optional(nullable(target)) };
 
-/** The running product preview: its state, services, logs, recipe and data backups. */
+/** The running product preview: its state, services, logs, recipe. */
 export const PREVIEW_PROCEDURES = {
   'preview.status': procedure(
     none,
@@ -46,10 +46,4 @@ export const PREVIEW_PROCEDURES = {
     done,
   ),
   'preview.saveRecipe': procedure(object({ recipe: name, startNew: boolean() }), done),
-  'preview.backup': procedure(
-    discriminated('op', object({ op: literal('backup') }), object({ op: literal('restore'), backupId: name })),
-    object({ backupId: name }),
-  ),
-  /** Which project's product the shared preview shows. */
-  'preview.select': procedure(object({ projectId: name }), done),
 } as const;

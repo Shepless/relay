@@ -241,19 +241,15 @@ test('preview calls are answered by the server, and the previewLog stream sends 
   logs.push('one', 'two');
   a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.logs', input: {} } });
   a.say({ type: 'rpc.call', callId: 2, projectId: 'p-a', call: { name: 'preview.status', input: {} } });
-  a.say({ type: 'rpc.call', callId: 3, projectId: 'p-a', call: { name: 'preview.backup', input: { op: 'backup' } } });
   a.say({ type: 'rpc.call', callId: 4, projectId: 'nope', call: { name: 'preview.status', input: {} } });
   a.say({ type: 'rpc.call', callId: 5, projectId: 'p-a', call: { name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: false } } });
-  a.say({ type: 'rpc.call', callId: 6, projectId: 'p-a', call: { name: 'preview.select', input: { projectId: 'p-a' } } });
   a.say({ type: 'stream.sub', subId: 'log', stream: { name: 'previewLog', projectId: 'p-a' } });
   await settle();
 
   expect(answerOf(a.got, 1)).toEqual({ type: 'rpc.answer', callId: 1, answer: { name: 'preview.logs', output: { lines: ['one', 'two'] } } });
   expect(answerOf(a.got, 2)).toMatchObject({ type: 'rpc.answer', answer: { name: 'preview.status', output: { state: 'stopped' } } });
-  expect(answerOf(a.got, 3)).toMatchObject({ type: 'rpc.error', error: { code: 'failed' } });
   expect(answerOf(a.got, 4)).toMatchObject({ type: 'rpc.error', error: { code: 'notFound' } });
   expect(answerOf(a.got, 5)).toEqual({ type: 'rpc.answer', callId: 5, answer: { name: 'preview.saveRecipe', output: { ok: true } } });
-  expect(answerOf(a.got, 6)).toEqual({ type: 'rpc.answer', callId: 6, answer: { name: 'preview.select', output: { ok: true } } });
   expect(sent).toEqual([]);
   expect(holds.held).toBe(0);
 
