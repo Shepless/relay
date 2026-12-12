@@ -1,5 +1,5 @@
 import { recordUrlOf } from '@relay-v3/contract';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useFileDrop, useFilePicker } from '../components/attachments';
 import { CleanupSheet } from '../components/CleanupSheet';
 import { DocEditorSheet } from '../components/DocEditorSheet';
@@ -172,12 +172,15 @@ function Files({ projectId }: { readonly projectId: string }) {
       </Page>
       {phone && <FilterSheet open={filtering} onOpenChange={setFiltering} view={view} />}
       {opened !== null && <OpenedRecord key={opened.attempt} record={{ path: opened.path, url: recordUrlOf(projectId, opened.path) }} onClose={() => setOpened(null)} onFail={setFailed} />}
-      {cleaning && <CleanupSheet projectId={projectId} onClose={() => setCleaning(false)} onCleaned={reload} />}
+      <OpenCleanup open={cleaning} projectId={projectId} onClose={() => setCleaning(false)} onCleaned={reload} />
       <EditedDoc projectId={projectId} editing={editing} files={all} onClose={() => setEditing(null)} onChanged={reload} />
       {asking !== null && <FileDialogs projectId={projectId} asking={asking} files={all} onClose={() => setAsking(null)} onAttached={reload} onDeleted={() => { setPicked(new Set()); reload(); }} />}
     </>
   );
 }
+
+/** The clean-up sheet while it is open: mounted afresh each time, so it always previews what is there now. */
+const OpenCleanup = ({ open, ...rest }: ComponentProps<typeof CleanupSheet> & { readonly open: boolean }) => (open ? <CleanupSheet {...rest} /> : null);
 
 interface EditedDocProps {
   readonly projectId: string;
