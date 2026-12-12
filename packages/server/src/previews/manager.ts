@@ -300,16 +300,13 @@ export class PreviewManager {
   serve(next: (req: IncomingMessage, res: ServerResponse) => Promise<void>) {
     return (req: IncomingMessage, res: ServerResponse): Promise<void> => {
       const projectId = this.projectOfHost(req.headers.host);
-      return projectId === null ? next(req, res) : this.proxy(projectId, req, res, req.url ?? '/');
+      return projectId === null ? next(req, res) : this.proxy(projectId, req, res, req.url ?? '/', '');
     };
   }
 
   /** The `/preview/:id/*` route: the path fallback for a host without a preview domain. */
-  readonly pathRoute = (ctx: RouteContext): Promise<void> => {
-    const url = ctx.req.url ?? '/';
-    const rest = url.indexOf('/', PATH_PREFIX.length);
-    return this.proxy(ctx.id, ctx.req, ctx.res, rest === -1 ? '/' : url.slice(rest));
-  };
+  readonly pathRoute = (ctx: RouteContext): Promise<void> =>
+    this.proxy(ctx.id, ctx.req, ctx.res, pathRouteOf(ctx.req.url ?? '/')?.path ?? '/', `${PATH_PREFIX}${encodeURIComponent(ctx.id)}`);
 
   /** Upgrades for previews: matched before the server's own `/ws`, since an app behind a preview host has its own sockets. */
   readonly upgrades: PreviewUpgrade = {
@@ -479,10 +476,10 @@ export class PreviewManager {
   }
 
   /** Proxies to a started preview; one with no row (no such project) or not started is refused without asking the sidecar. */
-  private async proxy(projectId: string, req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+  private async proxy(projectId: string, req: IncomingMessage, res: ServerResponse, path: string, mount: string): Promise<void> {
     const reached = await this.reach(projectId);
     if ('status' in reached) return json(res, reached.status, { error: reached.error });
-    await forward(req, res, reached.upstream, path, { devBridge: reached.devBridge });
+    await forward(req, res, reached.upstream, path, { devBridge: reached.devBridge, mount });
   }
 
   /** Where a started preview answers, and whether it opted into the Dev Bridge, counting this as a visit; else why it cannot be reached. */
@@ -522,14 +519,8 @@ export class PreviewManager {
     const url = req.url ?? '/';
     const projectId = this.projectOfHost(req.headers.host);
     if (projectId !== null) return { projectId, path: url };
-    if (!url.startsWith(PATH_PREFIX)) return null;
-    const rest = url.indexOf('/', PATH_PREFIX.length);
-    try {
-      const named = rest === -1 ? '' : decodeURIComponent(url.slice(PATH_PREFIX.length, rest));
-      return named === '' ? null : { projectId: named, path: url.slice(rest) };
-    } catch {
-      return null;
-    }
+    const route = pathRouteOf(url);
+    return route === null || route.projectId === '' ? null : route;
   }
 
   /** The preview's own origin when its project ID makes a DNS label under the domain, else its path on this server. */
@@ -592,3 +583,20 @@ const failureOf = ({ lastError, services }: AdapterStatus): string => {
 };
 
 const isActive = (state: Status['state']): boolean => state === 'starting' || state === 'running';
+
+/**
+ * The project named in a `/preview/<project>/<path>` URL and the path inside it, or null for a URL outside the prefix
+ * or with a malformed name. Only the pathname is searched for the name's end, so a `/` in the query is never taken for it.
+ */
+function pathRouteOf(url: string): { projectId: string; path: string } | null {
+  if (!url.startsWith(PATH_PREFIX)) return null;
+  const query = url.indexOf('?');
+  const pathname = query === -1 ? url : url.slice(0, query);
+  const rest = pathname.indexOf('/', PATH_PREFIX.length);
+  if (rest === -1) return { projectId: '', path: `/${url.slice(pathname.length)}` };
+  try {
+    return { projectId: decodeURIComponent(url.slice(PATH_PREFIX.length, rest)), path: url.slice(rest) };
+  } catch {
+    return null;
+  }
+}

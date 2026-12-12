@@ -17,8 +17,12 @@ export const BRIDGE_SCRIPT = `(function () {
   if (window.__relayDevBridgeLoaded || window.parent === window) return;
   var tag = document.currentScript;
   var ancestors = window.location.ancestorOrigins;
-  var parentOrigin = (ancestors && ancestors.length ? ancestors[0] : tag && tag.getAttribute('data-relay-origin')) || '';
+  // a reload or link inside the frame names no parent on the tag, so the first one seen is kept for the tab's session
+  var STORED = '__relayDevBridgeParent';
+  function stored() { try { return sessionStorage.getItem(STORED); } catch (e) { return null; } }
+  var parentOrigin = (ancestors && ancestors.length ? ancestors[0] : (tag && tag.getAttribute('data-relay-origin')) || stored()) || '';
   if (!/^https?:\\/\\/[^\\/]+$/.test(parentOrigin)) return;
+  try { sessionStorage.setItem(STORED, parentOrigin); } catch (e) { /* storage off: the tag or ancestorOrigins still name it */ }
   window.__relayDevBridgeLoaded = true;
 
   var MAX_TEXT = 500;
@@ -87,9 +91,11 @@ export const BRIDGE_SCRIPT = `(function () {
   }
   if (window.XMLHttpRequest) {
     var realOpen = XMLHttpRequest.prototype.open;
+    // one listener per instance, reading the request it last opened, so a reused XHR reports each request once
     XMLHttpRequest.prototype.open = function (method, url) {
-      var startedAt = Date.now();
-      this.addEventListener('loadend', function () { reportRequest(method, String(url), this.status, startedAt); });
+      var xhr = this;
+      if (!xhr.__relayRequest) xhr.addEventListener('loadend', function () { var r = xhr.__relayRequest; reportRequest(r.method, r.url, xhr.status, r.startedAt); });
+      xhr.__relayRequest = { method: method, url: String(url), startedAt: Date.now() };
       return realOpen.apply(this, arguments);
     };
   }
@@ -169,11 +175,15 @@ export const BRIDGE_SCRIPT = `(function () {
 })();
 `;
 
-/** The parent page's origin as the browser tells the proxy (`Referer`, sent once the iframe is first loaded), or null. */
-export function parentOriginOf(referer: string | undefined): string | null {
+/**
+ * The parent page's origin as the browser tells the proxy (`Referer`, sent when Relay's page first loads the iframe), or
+ * null. A `Referer` on `previewHost` is the preview's own page (a reload or link inside the frame), never the parent.
+ */
+export function parentOriginOf(referer: string | undefined, previewHost: string | null): string | null {
   if (referer === undefined) return null;
   try {
-    const { protocol, origin } = new URL(referer);
+    const { protocol, origin, host } = new URL(referer);
+    if (previewHost !== null && host === previewHost.toLowerCase()) return null;
     return protocol === 'http:' || protocol === 'https:' ? origin : null;
   } catch {
     return null;
@@ -182,10 +192,10 @@ export function parentOriginOf(referer: string | undefined): string | null {
 
 const escapeAttr = (text: string): string => text.replace(/[&"<>]/g, (char) => `&#${char.charCodeAt(0)};`);
 
-/** `html` with the bridge script added before `</head>`, else before `</body>`, else at its end. */
-export function injectBridge(html: string, parentOrigin: string | null): string {
+/** `html` with the bridge script (served at `scriptPath`) added before `</head>`, else before `</body>`, else at its end. */
+export function injectBridge(html: string, scriptPath: string, parentOrigin: string | null): string {
   const origin = parentOrigin === null ? '' : ` data-relay-origin="${escapeAttr(parentOrigin)}"`;
-  const script = `<script src="${BRIDGE_PATH}"${origin} defer></script>`;
+  const script = `<script src="${escapeAttr(scriptPath)}"${origin} defer></script>`;
   const at = [/<\/head\s*>/i, /<\/body\s*>/i].map((close) => close.exec(html)?.index).find((index) => index !== undefined);
   return at === undefined ? html + script : html.slice(0, at) + script + html.slice(at);
 }

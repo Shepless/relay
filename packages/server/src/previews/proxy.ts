@@ -18,13 +18,15 @@ const ENCODINGS = new Set(['identity', 'gzip', 'br', 'deflate']);
 interface ForwardOptions {
   /** Whether the preview opted into the Dev Bridge: its script is served and added to the pages the preview answers. */
   readonly devBridge: boolean;
+  /** The path prefix the browser reaches the preview under: `''` on its own `preview-<id>` host, `/preview/<id>` on Relay's. */
+  readonly mount: string;
 }
 
 /**
  * Forwards `req` to `path` on `upstream`; resolves once the answer is sent or the request has failed. A path that
  * would leave the upstream's own origin (`//host/…`, `http://host/…`) is refused, never followed.
  */
-export function forward(req: IncomingMessage, res: ServerResponse, upstream: string, path: string, { devBridge }: ForwardOptions): Promise<void> {
+export function forward(req: IncomingMessage, res: ServerResponse, upstream: string, path: string, { devBridge, mount }: ForwardOptions): Promise<void> {
   const target = targetOf(upstream, path);
   if (target === null) {
     json(res, 400, { error: 'The path is not inside the preview' });
@@ -42,7 +44,8 @@ export function forward(req: IncomingMessage, res: ServerResponse, upstream: str
   if (page) delete headers['accept-encoding'];
   return new Promise((resolve) => {
     const out = request(target, { method: req.method ?? 'GET', headers }, (answer) => {
-      if (page && injectable(answer)) buffered(answer, res, req.headers.referer);
+      // on Relay's own host (path mode) a same-host `Referer` is Relay's page, so only a preview host's own is ignored
+      if (page && injectable(answer)) buffered(answer, res, mount + BRIDGE_PATH, parentOriginOf(req.headers.referer, mount === '' ? (req.headers.host ?? null) : null));
       else {
         res.writeHead(answer.statusCode ?? 502, shown(answer.headers, devBridge));
         answer.pipe(res);
@@ -167,7 +170,7 @@ const isUtf8Html = (type = ''): boolean => /^text\/html\b/i.test(type) && !/char
  * Sends an HTML answer with the bridge added, once it is read whole; at most `MAX_BRIDGE_HTML_BYTES` of it is held, and
  * a page past that (or one that will not decode) is sent as it came.
  */
-function buffered(answer: IncomingMessage, res: ServerResponse, referer: string | undefined): void {
+function buffered(answer: IncomingMessage, res: ServerResponse, scriptPath: string, parentOrigin: string | null): void {
   const chunks: Buffer[] = [];
   let size = 0;
   const headers = shown(answer.headers, true);
@@ -191,7 +194,7 @@ function buffered(answer: IncomingMessage, res: ServerResponse, referer: string 
       res.end(raw);
       return;
     }
-    const body = Buffer.from(injectBridge(html.toString('utf8'), parentOriginOf(referer)));
+    const body = Buffer.from(injectBridge(html.toString('utf8'), scriptPath, parentOrigin));
     delete headers['content-encoding'];
     delete headers['transfer-encoding'];
     delete headers['etag'];

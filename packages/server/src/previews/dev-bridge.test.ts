@@ -90,14 +90,23 @@ test('a bridged preview’s pages, plain or gzipped, get the script before </hea
   expect(gzipped.headers.etag).toBeUndefined();
 
   expect((await get('/bodyonly', {}, referer)).body).toBe(`<body>just body${TAG}</body>`);
-  // no parent page named: the script is added without an origin (it then relies on the browser's own `ancestorOrigins`)
+  // no parent page named, or only the preview's own page (a reload inside the frame): the script names no origin
   expect((await get('/')).body).toContain('<script src="/__relay_dev_bridge.js" defer></script>');
+  expect((await get('/', {}, { referer: 'https://preview-p-a.example.test/about' })).body).toContain('<script src="/__relay_dev_bridge.js" defer></script>');
 
   const script = await get('/app.js', { accept: '*/*' });
   const json = await get('/data.json', { accept: 'application/json' });
   expect([script.body, json.body]).toEqual(['</head>', '{"html":"</head>"}']);
   expect(encodings.get('/app.js')).toBe('gzip');
   expect((await get('/download')).body).toBe(PAGE);
+});
+
+test('on the /preview/<id>/ fallback the script is served and named under that path, and Relay’s own page is the parent', async () => {
+  const relay = { host: 'relay.example.test', referer: 'https://relay.example.test/projects/p-a/preview' };
+  const page = await get('/preview/p-a/', {}, relay);
+  expect(page.body).toContain('<script src="/preview/p-a/__relay_dev_bridge.js" data-relay-origin="https://relay.example.test" defer></script>');
+  const script = await get('/preview/p-a/__relay_dev_bridge.js', { accept: '*/*' }, { host: 'relay.example.test' });
+  expect(script.headers['cache-control']).toBe('no-store');
 });
 
 test('a page over 4 MB, a preview without the bridge, and the bridge’s path on a preview without it are passed through as the app sent them', async () => {

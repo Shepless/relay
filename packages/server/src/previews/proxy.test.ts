@@ -120,6 +120,8 @@ test('an upgrade needs the sign-in and this server’s own page, and only previe
   expect((await upgrade(port, '/hmr', { host: 'preview-p-a.example.test', origin: 'https://preview-p-a.example.test' })).status).toBe(101);
   expect((await upgrade(port, '/hmr', { host: 'relay.example.test' })).status).toBe(404);
   expect((await upgrade(port, '/preview//hmr', { host: 'relay.example.test' })).status).toBe(404);
+  // a `/` in the query is not the end of the project's name
+  expect((await upgrade(port, '/preview/p-a?x=a/b', { host: 'relay.example.test' })).status).toBe(404);
   // a preview that is not running is refused, never sent to another project's app
   expect((await upgrade(port, '/hmr', { host: 'preview-p-b.example.test' })).status).toBe(503);
   // a path that names another host is refused
