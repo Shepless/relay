@@ -11,6 +11,7 @@ import { Badge, Monogram } from './Badge';
 import { Button, ButtonGroup, IconButton } from './Button';
 import { Banner, Callout, Chip, ContextSwitcher, GroupLabel, Pills, Section, Skeleton, Stat, StatGrid, TextLink } from './Extras';
 import { Checkbox, Field, Input, Progress, Select, Switch, Textarea } from './Form';
+import { FullScreenStage } from './FullScreenStage';
 import { Icon } from './Icon';
 import { ICONS } from './icons';
 import { Column, Divider, Grid, Row, Spacer, Text } from './Layout';
@@ -561,4 +562,30 @@ test('mobile primitives: PickRow, PickerTitle, a body whose end-pinned feed stil
   expect(drill.querySelector('#overlay')).not.toBeNull();
   click(one(drill, 'button[aria-label="Back to Milestones"]'));
   expect(window.location.hash).toBe('#/p/1/work?tab=roadmap');
+});
+
+test('FullScreenStage keeps its children in place across open and close, covers the shell with one 48px bar, and closes on Escape', () => {
+  const onClose = vi.fn();
+  const stage = (open: boolean) => (
+    <FullScreenStage open={open} label="Annotate" bar={<b id="bar">bar</b>} footer={<i id="foot" />} onClose={onClose}>
+      <p id="canvas">page</p>
+    </FullScreenStage>
+  );
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  roots.push(root);
+  act(() => root.render(stage(false)));
+  const canvas = one(host, '#canvas');
+  expect(host.querySelector('[role="dialog"], #bar, #foot')).toBeNull();
+  press(document.body, 'Escape');
+  expect(onClose).not.toHaveBeenCalled();
+
+  act(() => root.render(stage(true)));
+  const dialog = one(host, '[role="dialog"]');
+  expect(dialog.className).toContain('fixed inset-0 z-30 flex flex-col bg-background');
+  expect(one(dialog, '#bar').parentElement?.className).toContain('h-12');
+  expect(one(dialog, '#foot')).not.toBeNull();
+  expect(one(host, '#canvas')).toBe(canvas); // the same node: a frame inside is not reloaded
+  press(document.body, 'Escape');
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

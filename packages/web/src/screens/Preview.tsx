@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useAnnotation, type AnnotateSession, type Annotation } from '../components/preview/useAnnotation';
 import { ConfigureSheet } from '../components/preview/ConfigureSheet';
 import { ConsoleView } from '../components/preview/ConsoleView';
 import { EmbedCanvas } from '../components/preview/EmbedCanvas';
@@ -7,7 +8,7 @@ import { MobileControlsSheet } from '../components/preview/MobileControlsSheet';
 import { isFirstRun, isLive, openableUrl, RUN_STATE, type Control, type Status } from '../components/preview/preview-state';
 import { TargetPicker, targetKey } from '../components/preview/TargetPicker';
 import { Failed, FirstRun, Starting, Stopped } from '../components/preview/PreviewStates';
-import { useDevBridge } from '../components/preview/useDevBridge';
+import { useDevBridge, type BridgePick } from '../components/preview/useDevBridge';
 import { WebCanvas } from '../components/preview/WebCanvas';
 import { Badge } from '../components/relay/Badge';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
@@ -83,6 +84,10 @@ interface Tools {
   readonly onControls: () => void;
   /** Console errors the Dev Bridge counted in the page shown. */
   readonly errors: number;
+  /** A running web page can be annotated. */
+  readonly canAnnotate: boolean;
+  readonly annotating: boolean;
+  readonly onAnnotate: () => void;
 }
 
 /** What the Dev Bridge reported for one page; a new page (target, reload) starts again. */
@@ -92,26 +97,51 @@ interface Bridge {
   readonly errors: number;
   /** The newest of those errors, with what each said. */
   readonly entries: readonly BrowserEntry[];
+  /** The newest console errors and failed requests, as text, for an annotation sent to Lead. */
+  readonly consoleErrors: readonly string[];
+  readonly networkErrors: readonly string[];
 }
 
 /** The most Dev Bridge errors kept for the Logs sheet: a noisy page does not grow the screen's memory. */
 const KEEP_ENTRIES = 200;
 
-const freshBridge = (key: string): Bridge => ({ key, route: null, errors: 0, entries: [] });
+/** The most errors of each kind an annotation carries. */
+const KEEP_ANNOTATED = 10;
 
-/** What the Dev Bridge reports for the page shown, which starts again with each new page (`pageKey`). */
-function useBridgeReport(frame: RefObject<HTMLIFrameElement | null>, status: Status, pageKey: string): Bridge {
+const freshBridge = (key: string): Bridge => ({ key, route: null, errors: 0, entries: [], consoleErrors: [], networkErrors: [] });
+
+/** What the Dev Bridge reports for the page shown, which starts again with each new page (`pageKey`), and how to ask it for picks. */
+function useBridgeReport(frame: RefObject<HTMLIFrameElement | null>, status: Status, pageKey: string, onPick: (pick: BridgePick) => void): Bridge & { readonly setPicker: (enabled: boolean) => void } {
   const [reported, setReported] = useState<Bridge>(freshBridge(pageKey));
-  useDevBridge(frame, status.surface === 'web' && status.state === 'running' ? status.url : null, {
+  const { setPicker } = useDevBridge(frame, status.surface === 'web' && status.state === 'running' ? status.url : null, {
     // functional updates: several bridge messages can land before the next render
     onRoute: (route) => setReported((prev) => ({ ...(prev.key === pageKey ? prev : freshBridge(pageKey)), route })),
-    onError: (text) =>
+    onError: (text, source) =>
       setReported((prev) => {
         const now = prev.key === pageKey ? prev : freshBridge(pageKey);
-        return { ...now, errors: now.errors + 1, entries: [...now.entries, { at: Date.now(), text }].slice(-KEEP_ENTRIES) };
+        const kept = source === 'network' ? { networkErrors: [...now.networkErrors, text].slice(-KEEP_ANNOTATED) } : { consoleErrors: [...now.consoleErrors, text].slice(-KEEP_ANNOTATED) };
+        return { ...now, ...kept, errors: now.errors + 1, entries: [...now.entries, { at: Date.now(), text }].slice(-KEEP_ENTRIES) };
       }),
+    onPick,
   });
-  return reported.key === pageKey ? reported : freshBridge(pageKey);
+  return { ...(reported.key === pageKey ? reported : freshBridge(pageKey)), setPicker };
+}
+
+/** The annotate session for the page shown: on only while the owner chose it for this very page, so a reload or new target ends it. */
+function useAnnotateSession(projectId: string, status: Status, pageKey: string, phone: boolean, annotation: Annotation, bridge: Bridge & { readonly setPicker: (enabled: boolean) => void }) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  const canAnnotate = status.surface === 'web' && status.state === 'running' && status.url !== null;
+  const annotating = canAnnotate && chosen === pageKey;
+  const onExit = useCallback(() => setChosen(null), []);
+  const onAnnotate = () => {
+    if (annotating) return onExit();
+    annotation.reset();
+    setChosen(pageKey);
+  };
+  const session: AnnotateSession | null = annotating
+    ? { projectId, annotation, phone, connected: bridge.route !== null, route: bridge.route, consoleErrors: bridge.consoleErrors, networkErrors: bridge.networkErrors, target: status.target?.branch ?? null, setPicker: bridge.setPicker, onExit }
+    : null;
+  return { session, canAnnotate, annotating, onAnnotate };
 }
 
 function PreviewScreen({ projectId, status }: { readonly projectId: string; readonly status: Status }) {
@@ -125,8 +155,10 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
   const run = `${reloads}#${status.startedAt ?? ''}`;
   const pageKey = `${targetKey(status)}#${run}#${status.url ?? ''}`;
   const logKey = `${projectId}#${run}#${clears}`;
-  const bridge = useBridgeReport(frame, status, pageKey);
-  const tools: Tools = { status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors };
+  const annotation = useAnnotation();
+  const bridge = useBridgeReport(frame, status, pageKey, annotation.addPick);
+  const { session: annotate, ...annotateTools } = useAnnotateSession(projectId, status, pageKey, phone, annotation, bridge);
+  const tools: Tools = { status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors, ...annotateTools };
   const firstRun = isFirstRun(status);
   return (
     <>
@@ -135,7 +167,7 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
         <div className="flex h-full min-w-0 flex-col">
           {error !== null && <p role="alert" className="small shrink-0 border-b border-border bg-destructive/12 px-4 py-2 text-destructive">{error}</p>}
           <div className="min-h-0 min-w-0 flex-1">
-            <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} />
+            <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={annotate} />
           </div>
         </div>
       </CanvasPage>
@@ -152,6 +184,7 @@ interface CanvasProps extends Tools {
   readonly frame: RefObject<HTMLIFrameElement | null>;
   readonly logKey: string;
   readonly frameKey: string;
+  readonly annotate: AnnotateSession | null;
 }
 
 /** The commandline a console preview runs: its command and the arguments saved with it. */
@@ -180,8 +213,8 @@ function Canvas(props: CanvasProps) {
 }
 
 /** The page of a running preview: the checklist until it has an address, then the framed page or the embedded one. */
-function RunningCanvas({ status, mode, frame, frameKey }: CanvasProps) {
-  if (status.surface === 'web') return status.url === null ? <Starting status={status} /> : <WebCanvas url={status.url} mode={mode} frameKey={frameKey} frame={frame} />;
+function RunningCanvas({ status, mode, frame, frameKey, annotate }: CanvasProps) {
+  if (status.surface === 'web') return status.url === null ? <Starting status={status} /> : <WebCanvas url={status.url} mode={mode} frameKey={frameKey} frame={frame} annotate={annotate} />;
   // an external preview may run with no address: its handoff card says so, it is not still starting
   const config = status.config?.kind === 'external' ? status.config : null;
   return <EmbedCanvas url={status.url} mode={config?.embedMode ?? 'iframe'} available={status.externalAvailable !== false} integrationKey={config?.integrationKey} frameKey={frameKey} />;
@@ -302,7 +335,7 @@ function PreviewHeader(tools: Tools) {
 }
 
 function PhoneHeader(tools: Tools) {
-  const { status, errors, onLogs, control, busy, onControls } = tools;
+  const { status, errors, onLogs, control, busy, onControls, canAnnotate, annotating, onAnnotate } = tools;
   const console = status.surface === 'console';
   const word = wordOf(status);
   const lead = (
@@ -318,7 +351,12 @@ function PhoneHeader(tools: Tools) {
       actions={
         <ButtonGroup className="gap-1">
           {console ? <IconButton icon="rotate-ccw" label="Re-run" size="touch" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} /> : null}
-          {!console && !isFirstRun(status) ? <LogsButton phone errors={errors} onClick={onLogs} /> : null}
+          {!console && !isFirstRun(status) ? (
+            <>
+              <IconButton icon="pen-line" label="Annotate" size="touch" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Annotate' : 'Annotate (preview not running)'} onClick={onAnnotate} />
+              <LogsButton phone errors={errors} onClick={onLogs} />
+            </>
+          ) : null}
           <IconButton icon="ellipsis" label="Preview controls" size="touch" onClick={onControls} />
         </ButtonGroup>
       }
@@ -363,6 +401,7 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
       {status.capabilities.worktrees ? <TargetPicker status={status} busy={busy} control={control} size="sm" /> : null}
       {status.surface === 'web' ? <ViewportSwitch value={mode} onValueChange={onMode} /> : null}
       <ReloadButton {...tools} />
+      {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Annotate (preview not running)'} onClick={tools.onAnnotate}>Annotate</Button> : null}
       <OpenLink url={openableUrl(status.url)} touch={false} />
       {route === null ? null : <span className="code caption min-w-0 truncate text-muted-foreground" title="Page route">{route}</span>}
     </Toolbar>
