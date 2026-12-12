@@ -205,7 +205,7 @@ function leadParity() {
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1),
       ('${CHAT}', 'Researcher', 'claude', 'opus', 0, 'idle', 1, 1);
     INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
-      VALUES ('${PLAYBOOK_RUN}', 'Pick', '{"title":"Research"}', 'awaiting_gate', 'research', 'research', 'thinking', 1, 1);
+      VALUES ('${PLAYBOOK_RUN}', 'Pick', '{"title":"Research","steps":[{"step_name":"human_gate","step_type":"gate","enabled":true}]}', 'awaiting_gate', 'research', 'research', 'thinking', 1, 1);
     UPDATE project_settings SET check_command = 'true' WHERE id = 1;`);
   const bridge: HostBridge = new HostBridge((message: EngineToServer) => {
     if (message.type === 'host.call') {
