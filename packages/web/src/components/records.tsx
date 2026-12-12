@@ -1,10 +1,10 @@
-import { RECORD_FOLDER_KIND, RECORD_FOLDERS, recordUrlOf, type RecordKind } from '@relay-v3/contract';
+import { isRecordPath, RECORD_FOLDER_KIND, RECORD_FOLDERS, recordUrlOf, type RecordKind } from '@relay-v3/contract';
 import { useEffect, type ReactNode } from 'react';
 import { useFileMeta } from './FileCard';
 import { FileViewerModal } from './FileViewerModal';
 import { Icon, type IconName } from './relay/Icon';
 
-/** A file in the records folder: `reports/<name>`, `designs/<name>` or `qa/<name>` (a Visual QA screenshot). */
+/** A project file: `docs/`, `reports/`, `designs/`, `qa/` (a Visual QA screenshot) or `uploads/<name>`. */
 export interface RecordFile {
   readonly path: string;
   readonly url: string;
@@ -17,6 +17,8 @@ export const RECORD_KIND_STYLE: Readonly<Record<RecordKind, { readonly icon: Rea
   report: { icon: <Icon name="file-text" />, iconName: 'file-text', label: 'Report' },
   design: { icon: <Icon name="globe" />, iconName: 'globe', label: 'Design' },
   screenshot: { icon: <Icon name="image" />, iconName: 'image', label: 'Screenshot' },
+  doc: { icon: <Icon name="book-open" />, iconName: 'book-open', label: 'Doc' },
+  upload: { icon: <Icon name="paperclip" />, iconName: 'paperclip', label: 'Upload' },
 };
 
 type Listed = { readonly entries: readonly { readonly name: string; readonly isDir: boolean; readonly mtimeMs: number }[] };
@@ -27,13 +29,13 @@ async function listFolder(projectId: string, folder: (typeof RECORD_FOLDERS)[num
   if (response.status === 404) return [];
   if (!response.ok) throw new Error(`The ${folder} could not be listed (${response.status}).`);
   const { entries } = (await response.json()) as Listed;
-  return entries.filter((entry) => !entry.isDir).map((entry) => {
+  return entries.filter((entry) => !entry.isDir && isRecordPath(`${folder}/${entry.name}`)).map((entry) => {
     const path = `${folder}/${entry.name}`;
     return { path, url: recordUrlOf(projectId, path), kind: RECORD_FOLDER_KIND[folder], mtimeMs: entry.mtimeMs };
   });
 }
 
-/** Reports, designs and screenshots together, newest first (by name between equals, so the order is the same on every read). */
+/** Every kind of project file together, newest first (by name between equals, so the order is the same on every read). */
 export async function listRecords(projectId: string): Promise<RecordFile[]> {
   const folders = await Promise.all(RECORD_FOLDERS.map((folder) => listFolder(projectId, folder)));
   return folders.flat().sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path));

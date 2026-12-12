@@ -206,7 +206,8 @@ function leadTools(places: LeadToolPlaces): ToolParts {
         const shown = text(args, 'path');
         const [, path = shown, line] = /^(.+):(\d+)$/.exec(shown) ?? []; // `src/app.ts:42` opens at its line
         if (LOOKS_LIKE_RECORD.test(path)) await assertSavedRecord(places.recordsDir, path);
-        const kind = recordKindOf(path);
+        const found = recordKindOf(path);
+        const kind = found === 'report' || found === 'design' || found === 'screenshot' ? found : undefined; // chat cards show these three; a doc or upload opens as a file
         const card: TurnArtifact = kind
           ? { type: kind, title: optionalText(args, 'title') ?? recordTitleOf(path), path }
           : { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) };

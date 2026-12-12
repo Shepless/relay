@@ -156,7 +156,7 @@ test('records attach to a milestone or a slice under its revision, notes upsert 
 
   // A stale revision, a non-record path or an over-long note writes nothing.
   expect(() => store.attachRecord('slices', 's001', 3, 'reports/late.md')).toThrow(RevisionConflict);
-  expect(() => store.attachRecord('slices', 's001', 4, 'designs/../secret.html')).toThrow(/not a record/);
+  expect(() => store.attachRecord('slices', 's001', 4, 'designs/../secret.html')).toThrow(/not a project file/);
   expect(() => store.attachRecord('slices', 's001', 4, 'reports/a.md', 'n'.repeat(281))).toThrow(/at most 280/);
   expect(() => store.detachRecord('milestones', 'm01', 3, 'qa/none.png')).toThrow(/not attached/);
   expect([count(db, 'record_attachments'), (db.prepare("SELECT revision FROM milestones WHERE id = 'm01'").get() as { revision: number }).revision]).toEqual([4, 3]);
@@ -185,4 +185,17 @@ test('records attach to a milestone or a slice under its revision, notes upsert 
   expect(store.detachRecord('slices', 's001', 4, 'designs/home.html')).toBe(5);
   expect(readEffectiveAttachments(plainConnection(db), 's001').map(({ path, source }) => `${source}:${path}`))
     .toEqual(['slice:qa/home.png', 'milestone:designs/home.html', 'milestone:reports/spec.md']);
+});
+
+test('a Living Doc and an upload attach, inherit and detach like any record, while an upload\'s .relay-media sidecar is refused', () => {
+  const db = roadmapDb();
+  const store = new RoadmapStore(plainConnection(db), () => 5);
+  expect(store.attachRecord('milestones', 'm01', 1, 'docs/house-rules.md', 'Always')).toBe(2);
+  expect(store.attachRecord('milestones', 'm01', 2, 'uploads/Brief 1.pdf')).toBe(3);
+  expect(() => store.attachRecord('milestones', 'm01', 3, 'uploads/Brief 1.pdf.relay-media')).toThrow(/not a project file/);
+
+  expect(readEffectiveAttachments(plainConnection(db), 's001').map(({ path, kind, source }) => [path, kind, source]))
+    .toEqual([['docs/house-rules.md', 'doc', 'milestone'], ['uploads/Brief 1.pdf', 'upload', 'milestone']]);
+  expect(store.detachRecord('milestones', 'm01', 3, 'uploads/Brief 1.pdf')).toBe(4);
+  expect(readEffectiveAttachments(plainConnection(db), 's001').map(({ path }) => path)).toEqual(['docs/house-rules.md']);
 });

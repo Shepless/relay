@@ -13,9 +13,10 @@ const slice = { id: 's1', title: 'Slice s1', plan: '  Build the thing.\n' };
 function project() {
   const conn = testProject();
   addSlice(conn, 's1');
-  const recordsDir = mkdtempSync(join(tmpdir(), 'relay-slice-prompt-'));
-  dirs.push(recordsDir);
-  mkdirSync(join(recordsDir, 'designs'));
+  const dataDir = mkdtempSync(join(tmpdir(), 'relay-slice-prompt-'));
+  dirs.push(dataDir);
+  const recordsDir = join(dataDir, 'records'); // `uploads/` is its sibling in the project's data folder
+  mkdirSync(join(recordsDir, 'designs'), { recursive: true });
   writeFileSync(join(recordsDir, 'designs', 'home.html'), '<p>home</p>');
   const attach = (owner: 'slice_id' | 'milestone_id', id: string, path: string, note = ''): void => {
     conn.prepare(`INSERT INTO record_attachments (${owner}, path, note, created_at) VALUES (?, ?, ?, 1)`).run(id, path, note);
@@ -37,7 +38,11 @@ test('attached records are named by absolute path, kind, source and note, a miss
   attach('slice_id', 's1', 'designs/home.html', 'Match the header');
   attach('slice_id', 's1', 'qa/gone.png');
   attach('milestone_id', 'm1', 'reports/spec.md', 'Rules');
+  attach('milestone_id', 'm1', 'docs/rules.md');
+  attach('milestone_id', 'm1', 'uploads/brief.pdf', 'Client brief');
   mkdirSync(join(recordsDir, 'reports'));
+  mkdirSync(join(recordsDir, '..', 'uploads'));
+  writeFileSync(join(recordsDir, '..', 'uploads', 'brief.pdf'), 'pdf');
   writeFileSync(join(recordsDir, 'reports', 'spec.md'), '# Spec');
 
   const task = await buildSliceTask(conn, recordsDir, slice, 'build', 'Do it.');
@@ -47,7 +52,9 @@ test('attached records are named by absolute path, kind, source and note, a miss
     'Work from these saved records (open them from disk; an HTML design is a mock-up to match):',
     `- Design: ${join(recordsDir, 'designs/home.html')} (from slice) — Match the header`,
     `- Screenshot: ${join(recordsDir, 'qa/gone.png')} (from slice) (missing on disk)`,
+    `- Doc: ${join(recordsDir, 'docs/rules.md')} (from milestone) (missing on disk)`,
     `- Spec: ${join(recordsDir, 'reports/spec.md')} (from milestone) — Rules`,
+    `- Upload: ${join(recordsDir, '..', 'uploads', 'brief.pdf')} (from milestone) — Client brief`,
     '', '# Step', '', 'Do it.',
   ].join('\n'));
   expect(await buildSliceTask(conn, recordsDir, slice, 'review', 'Review.')).toContain('check it against them');

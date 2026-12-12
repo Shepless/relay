@@ -3,34 +3,36 @@
 import type { RecordKind, SliceAttachment } from '@relay-v3/contract';
 import { readEffectiveAttachments, type SqlConnection } from '@relay-v3/storage';
 import { stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { projectFileLocation } from '../tools/records';
 
 /** What attachments a step is told of: a builder's (build, repair, replan) or a reviewer's, or none (conflict resolution). */
 type Audience = 'build' | 'review' | 'none';
 
-const KIND_LABEL: Readonly<Record<RecordKind, string>> = { design: 'Design', report: 'Spec', screenshot: 'Screenshot' };
+const KIND_LABEL: Readonly<Record<RecordKind, string>> = { doc: 'Doc', design: 'Design', report: 'Spec', screenshot: 'Screenshot', upload: 'Upload' };
 const INTRO: Readonly<Record<Exclude<Audience, 'none'>, string>> = {
   build: 'Work from these saved records (open them from disk; an HTML design is a mock-up to match):',
   review: 'These saved records are what the change is to match; check it against them (open them from disk):',
 };
 
 const isFile = (path: string): Promise<boolean> => stat(path).then((s) => s.isFile(), () => false);
+/** A stored attachment's absolute path: its kind's folder decides (an upload is under `uploads/`, beside `records/`). */
+const diskPath = (recordsDir: string, path: string): string => projectFileLocation(recordsDir, path)?.file ?? path;
 
 /**
  * The "Attached records" section for slice `sliceId`: each effective attachment (its own, then its milestone's) as an
- * absolute path under `recordsDir` with its kind, source and note. A record gone from disk is marked, never a failure.
+ * absolute path (under `recordsDir`, or its sibling `uploads/` for an upload) with its kind, source and note. A record gone from disk is marked, never a failure.
  * '' when it has none.
  */
 export async function attachmentsSection(conn: SqlConnection, recordsDir: string, sliceId: string, audience: Exclude<Audience, 'none'>): Promise<string> {
   const attachments = readEffectiveAttachments(conn, sliceId);
   if (attachments.length === 0) return '';
-  const present = await Promise.all(attachments.map(({ path }) => isFile(join(recordsDir, path))));
+  const present = await Promise.all(attachments.map(({ path }) => isFile(diskPath(recordsDir, path))));
   const lines = attachments.map((a, i) => describe(recordsDir, a, present[i] === true));
   return `# Attached records\n\n${INTRO[audience]}\n${lines.join('\n')}\n\n`;
 }
 
 function describe(recordsDir: string, { path, kind, note, source }: SliceAttachment, present: boolean): string {
-  return `- ${KIND_LABEL[kind]}: ${join(recordsDir, path)} (from ${source})${present ? '' : ' (missing on disk)'}${note ? ` — ${note}` : ''}`;
+  return `- ${KIND_LABEL[kind]}: ${diskPath(recordsDir, path)} (from ${source})${present ? '' : ' (missing on disk)'}${note ? ` — ${note}` : ''}`;
 }
 
 /**
