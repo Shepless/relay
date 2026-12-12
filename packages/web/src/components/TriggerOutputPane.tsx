@@ -1,7 +1,7 @@
 import { recordUrlOf, type RpcOutput, type RunId } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { projectHref } from '../layouts/nav';
-import { useTransport } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { RelayLoader } from '../ui/relay-logo';
 import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
@@ -249,7 +249,8 @@ function RunHistory({ projectId, title, history, selected, phone, onPick }: RunH
       <Panel title="Run history" count={runs.length}>
         {runs.map((run) => <RunRow key={run.runId} run={run} selected={run.runId === selected?.runId} phone={phone} onPick={() => onPick(run.runId)} />)}
       </Panel>
-      {selected !== null && <RunOutput key={selected.runId} projectId={projectId} title={title} run={selected} />}
+      {selected?.endedAt === null && <RunSync key={selected.runId} projectId={projectId} runId={selected.runId} onChanged={reload} />}
+      {selected !== null && <RunOutput key={selected.runId} projectId={projectId} title={title} run={selected} onChanged={reload} />}
     </>
   );
 }
@@ -278,18 +279,36 @@ function RunRow({ run, selected, phone, onPick }: { readonly run: TriggerRun; re
 /** What a run kept to open: its report first, then each step's reports and designs, each once. */
 const filesOf = (run: TriggerRun): string[] => [...new Set([...(run.reportPath === null ? [] : [run.reportPath]), ...run.steps.flatMap((step) => step.artifacts.map((artifact) => artifact.path))])];
 
+/**
+ * Asks for the run's output again whenever the live `workRail` view shows the open run's steps moved (a step started,
+ * ended or was sent back), which `triggers.runs` alone, read on a run's start and end, never says. Renders nothing.
+ */
+function RunSync({ projectId, runId, onChanged }: { readonly projectId: string; readonly runId: RunId; readonly onChanged: () => void }) {
+  const rail = useLastReady(useView({ name: 'workRail', projectId }));
+  const playbook = rail?.playbooks.find((each) => each.runId === runId);
+  const seen = useRef<string | null>(null);
+  const signature = playbook === undefined ? null : JSON.stringify([playbook.state, playbook.steps.map((step) => [step.name, step.status, step.endedAt])]);
+  useEffect(() => {
+    // the first reading is what the history was read with; only a later one differs
+    if (signature !== null && seen.current !== null && seen.current !== signature) onChanged();
+    if (signature !== null) seen.current = signature;
+  }, [signature, onChanged]);
+  return null;
+}
+
 /** A run's output: the gate it waits at, how it stands, its report (or its last step's summary), its files and its steps. */
-function RunOutput({ projectId, title, run }: { readonly projectId: string; readonly title: string; readonly run: TriggerRun }) {
+function RunOutput({ projectId, title, run, onChanged }: { readonly projectId: string; readonly title: string; readonly run: TriggerRun; readonly onChanged: () => void }) {
   const socket = useTransport();
   const [opened, setOpened] = useState<RunStep | null>(null);
   const running = run.state === 'running';
   const waiting = run.state === 'awaiting_gate';
   const style = RUN_STYLE[run.state];
   const recordUrl = useCallback((path: string) => recordUrlOf(projectId, path), [projectId]);
-  const stop = useCallback((runId: RunId) => socket.call('pipeline.stop', { target: 'run', runId }, projectId), [socket, projectId]);
+  // a stop or an answer moves the run on at once: read it again rather than wait for the view to say its last run changed
+  const stop = useCallback((runId: RunId) => socket.call('pipeline.stop', { target: 'run', runId }, projectId).then((out) => (onChanged(), out)), [socket, projectId, onChanged]);
   const resolveGate = useCallback<ResolveGate>(
-    (runId, approve, note, revise) => socket.call('pipeline.resolve', playbookGateInput(runId, approve, note, revise), projectId),
-    [socket, projectId],
+    (runId, approve, note, revise) => socket.call('pipeline.resolve', playbookGateInput(runId, approve, note, revise), projectId).then((out) => (onChanged(), out)),
+    [socket, projectId, onChanged],
   );
   // the step shown follows the run as it is read again; a step that left it stays as opened
   const watched = useMemo(() => (opened === null ? null : stepAgentOf(title, run.steps.find((step) => step.name === opened.name && step.sessionId === opened.sessionId) ?? opened)), [opened, run, title]);

@@ -225,6 +225,33 @@ test('Redo at a parked gate sends the step before it back with the note, through
   expect(screen.calls('pipeline.resolve')).toEqual([{ input: { of: 'playbookGate', runId: RUN, approve: false, note: 'Dig deeper', revise: true }, projectId: 'p1' }]);
 });
 
+test('an open run is read again after Stop or an answered gate, and as the live rail shows its steps move; an unchanged rail reads nothing', async () => {
+  const screen = render();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [EVENT], unreadCount: 0 });
+  await screen.answer('triggers.runs', { runs: [RUNNING] });
+  const output = () => document.querySelector<HTMLElement>('article[aria-label="Run output"]') as HTMLElement;
+  const railOf = (status: string) => ({
+    active: [], queued: [], recent: [],
+    playbooks: [{ runId: RUN, workflowSlug: 'research', title: 'Research', objective: 'o', state: 'running', error: null, createdAt: 1, updatedAt: 2, steps: [{ name: 'research', type: 'agent', output: 'report', status, sessionId: null, artifacts: [], startedAt: 1, endedAt: null }] }],
+  });
+  await screen.show('workRail', railOf('running'));
+  expect(screen.calls('triggers.runs')).toHaveLength(1);
+  await screen.show('workRail', railOf('running'));
+  expect(screen.calls('triggers.runs')).toHaveLength(1);
+  await screen.show('workRail', railOf('waiting'));
+  expect(screen.calls('triggers.runs')).toHaveLength(2);
+
+  click('Stop', output());
+  await screen.answer('pipeline.stop', { ok: true });
+  expect(screen.calls('triggers.runs')).toHaveLength(3);
+
+  await screen.answer('triggers.runs', { runs: [run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] })] });
+  click('Approve & continue', output());
+  await screen.answer('pipeline.resolve', { ok: true });
+  expect(screen.calls('triggers.runs')).toHaveLength(4);
+});
+
 test('a failed read offers Retry, and an empty project offers starters that open the sheet prefilled and save only when asked', async () => {
   const screen = render();
   await screen.end('triggers');

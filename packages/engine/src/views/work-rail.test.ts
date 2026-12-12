@@ -70,7 +70,7 @@ test('at 100x history the rail loads in 2 indexed statements under 5 ms, at most
   const engine = engineWith(rows);
   const allowScans = {
     s: 'only the finished arm walks slices_done_recent in order, stopping at its LIMIT (asserted below)',
-    r: 'only open runs (runs_open) and the finished arm walking runs_created in order, stopping at its LIMIT (asserted in the playbook test)',
+    r: 'only open runs (runs_open) and the finished arm walking runs_playbook_recent in order, stopping at its LIMIT (asserted in the playbook test)',
   };
   const statements: string[] = [];
   const rail = await withinBudget(engine.conn.db, { maxQueries: 2, allowScans }, (db) => workRailSource({
@@ -193,7 +193,7 @@ test('the playbooks read costs one statement over open rows and a bounded finish
   const playbooks = statements.find((text) => text.includes('INDEXED BY runs_open')) ?? '';
   const plan = (engine.conn.db.prepare(`EXPLAIN QUERY PLAN ${playbooks}`).all() as { detail: string }[]).map((row) => row.detail);
   expect(plan.some((detail) => detail.includes('USING INDEX runs_open'))).toBe(true);
-  expect(plan.some((detail) => detail.includes('USING INDEX runs_created'))).toBe(true);
+  expect(plan.some((detail) => detail.includes('USING INDEX runs_playbook_recent'))).toBe(true);
   expect(plan.filter((detail) => detail.includes('TEMP B-TREE'))).toEqual([]);
 });
 
@@ -217,4 +217,49 @@ test('a gate approval pushes the playbook once; other chat items and slice runs 
   expect(pushed).toHaveLength(2);
   expect(pushed[1]?.playbooks[0]?.steps[1]).toMatchObject({ name: 'approve', gateNote: 'Go ahead' });
   expect(pushed[1]?.playbooks[0]).toMatchObject({ runId: RUN(1), state: 'running', updatedAt: 99 });
+});
+
+/** Adds a dispatch of run `n`'s step, ended at `endedAt` (open when null), and reports it changed. */
+const dispatch = (engine: ReturnType<typeof playbookEngine>['engine'], id: string, n: number, step: string, outcome: string | null, endedAt: number | null, attempt = 1): void => engine.conn.transaction(() => {
+  engine.conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, created_at, updated_at, ended_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 3, 4, ?)`).run(id, RUN(n), step, step === 'approve' ? 'gate' : 'agent', attempt, endedAt === null ? 'running' : 'ended', outcome, endedAt);
+  engine.conn.changed('step_dispatches', id);
+});
+
+test('a run sent back from its gate reads pending while redone, then waiting (never failed) at the re-parked gate, from its dispatches', () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1, { state: 'awaiting_gate', withCard: false });
+  dispatch(engine, 'd1', 1, 'investigate', 'revised', 4);
+  dispatch(engine, 'd2', 1, 'approve', 'revised', 4);
+  const statuses = () => workRailSource(engine.conn).load().playbooks[0]?.steps.map((step) => [step.name, step.status]);
+  // the redo is under way (the run is unparked)
+  engine.conn.db.exec(`UPDATE runs SET state = 'active' WHERE id = '${RUN(1)}'`);
+  expect(statuses()).toEqual([['investigate', 'pending'], ['approve', 'pending']]);
+  // the redone step succeeded again and the run parked at its gate once more
+  engine.conn.db.exec(`UPDATE runs SET state = 'awaiting_gate' WHERE id = '${RUN(1)}'`);
+  dispatch(engine, 'd3', 1, 'investigate', 'succeeded', 5, 2);
+  expect(statuses()).toEqual([['investigate', 'succeeded'], ['approve', 'waiting']]);
+});
+
+test("a cardless open run's step dispatches push the rail; a slice run's, or a run with a card, push nothing", async () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1, { withCard: false });
+  addRun(2);
+  engine.conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES ('${RUN(50)}', 'o', '{}', 'active', 'delivery', 50, 50)`);
+  await engine.session.receive({ type: 'view.sub', subId: 'rail', view: { name: 'workRail', projectId: 'p' } });
+  expect(rails(engine.sent)).toHaveLength(1);
+
+  dispatch(engine, 'd-card', 2, 'investigate', 'succeeded', 4);
+  engine.conn.transaction(() => {
+    engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d-slice', '${RUN(50)}', 'build', 'agent', 'running', 3, 4)`);
+    engine.conn.changed('step_dispatches', 'd-slice');
+  });
+  await settle();
+  expect(rails(engine.sent)).toHaveLength(1);
+
+  dispatch(engine, 'd1', 1, 'investigate', 'succeeded', 4);
+  await settle();
+  const pushed = rails(engine.sent);
+  expect(pushed).toHaveLength(2);
+  expect(pushed[1]?.playbooks.find((playbook) => playbook.runId === RUN(1))?.steps[0]).toMatchObject({ name: 'investigate', status: 'succeeded' });
 });

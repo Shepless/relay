@@ -320,3 +320,27 @@ test('a run parked at its gate reads awaiting_gate, with its gate step waiting a
   expect(parked?.steps.map((step) => [step.name, step.status])).toEqual([['think', 'succeeded'], ['approve', 'waiting'], ['publish', 'pending']]);
   expect(triggers.list().find((each) => each.triggerId === triggerId)).toMatchObject({ lastRunStatus: 'awaiting_gate' });
 });
+
+test('a gate and step the owner sent back read pending while redone and waiting once re-parked, and an interrupted attempt of an open run pending, never failed', async () => {
+  const { conn, start } = harness();
+  const { triggers } = start();
+  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective: 'Sweep', eventKind: 'release_shipped' });
+  const [think] = PROBE.steps;
+  const gated = JSON.stringify({ ...PROBE, steps: [think, { ...think, step_name: 'approve', step_type: 'gate', adapter: 'owner-gate', models: [] }, { ...think, step_name: 'publish' }] });
+  conn.prepare(`INSERT INTO runs (id, trigger_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES ('run-redo', ?, 'Sweep', ?, 'active', 'thinking', ?, ?)`)
+    .run(triggerId, gated, T0 + 1_000, T0 + 1_000);
+  const addDispatch = (id: string, step: string, attempt: number, outcome: string) => conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, cost_usd, created_at, updated_at, ended_at)
+    VALUES (?, 'run-redo', ?, 'agent', ?, 'ended', ?, 0, ?, ?, ?)`).run(id, step, attempt, outcome, T0 + 1_000 + attempt, T0 + 1_000 + attempt, T0 + 1_100);
+  addDispatch('dr1', 'think', 1, 'revised');
+  addDispatch('dr2', 'approve', 1, 'revised');
+  addDispatch('dr3', 'publish', 1, 'interrupted');
+  const statuses = async () => (await triggers.runs(triggerId))[0]?.steps.map((step) => [step.name, step.status]);
+  expect(await statuses()).toEqual([['think', 'pending'], ['approve', 'pending'], ['publish', 'pending']]);
+
+  addDispatch('dr4', 'think', 2, 'succeeded');
+  conn.prepare("UPDATE runs SET state = 'awaiting_gate' WHERE id = 'run-redo'").run();
+  expect(await statuses()).toEqual([['think', 'succeeded'], ['approve', 'waiting'], ['publish', 'pending']]);
+
+  conn.prepare("UPDATE runs SET state = 'stopped', ended_at = ? WHERE id = 'run-redo'").run(T0 + 2_000);
+  expect(await statuses()).toEqual([['think', 'succeeded'], ['approve', 'stopped'], ['publish', 'stopped']]);
+});

@@ -8,13 +8,12 @@ import { open } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { type Artifact, type PlaybookCard } from './playbook-runner';
-
-type StepStatus = 'pending' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'stopped';
+import { parkedStepName, stepStatusOf, type PlaybookStepStatus } from './playbook-steps';
 
 interface TriggerRunStep {
   readonly name: string;
   readonly type: string;
-  readonly status: StepStatus;
+  readonly status: PlaybookStepStatus;
   /** The step session of its latest attempt, whose transcript the viewer opens; null before one starts (and for a `command` step). */
   readonly sessionId: SessionId | null;
   readonly artifacts: readonly Artifact[];
@@ -87,14 +86,6 @@ export function runStatusOf(state: string, endedAt: number | null): TriggerRunSt
   return ENDED.has(state) ? state as TriggerRunStatus : null;
 }
 
-function stepStatusOf(latest: DispatchRow, runOpen: boolean): StepStatus {
-  if (latest.endedAt === null) return 'running';
-  if (latest.outcome === 'succeeded') return 'succeeded';
-  // An interrupted attempt of an open run (the engine drained) runs again on resume.
-  if (latest.outcome === 'interrupted') return runOpen ? 'pending' : 'stopped';
-  return 'failed';
-}
-
 const keptIn = (summary: string | null): Artifact[] =>
   [...(summary ?? '').matchAll(KEPT)].map(([, type, title, path]) => ({ type: type as Artifact['type'], title: title!, path: path! }));
 
@@ -116,12 +107,8 @@ function cardsOf(conn: SqlConnection, runs: readonly RunRow[]): Map<string, Play
   }));
 }
 
-/** A step as its latest attempt left it; pending with nothing yet when it has had none. */
-function stepOf(name: string, type: string, latest: DispatchRow | undefined, artifacts: readonly Artifact[], runOpen: boolean, waiting: boolean): TriggerRunStep {
-  if (!latest) return { name, type, status: waiting ? 'waiting' : 'pending', sessionId: null, artifacts, summary: null, startedAt: null, endedAt: null };
-  const { sessionId, summary, startedAt, endedAt } = latest;
-  return { name, type, status: stepStatusOf(latest, runOpen), sessionId, artifacts, summary, startedAt, endedAt };
-}
+const attemptOf = (latest: DispatchRow | undefined) =>
+  ({ sessionId: latest?.sessionId ?? null, summary: latest?.summary ?? null, startedAt: latest?.startedAt ?? null, endedAt: latest?.endedAt ?? null });
 
 /** The run's steps in workflow order, else (no steps in its snapshot) in the order they were first dispatched. */
 function stepsOf(run: RunRow, dispatches: readonly DispatchRow[], card: PlaybookCard | undefined): TriggerRunStep[] {
@@ -130,14 +117,11 @@ function stepsOf(run: RunRow, dispatches: readonly DispatchRow[], card: Playbook
   const named = declared.length > 0
     ? declared.map((step) => ({ name: step.step_name, type: step.step_type as string }))
     : [...new Map(dispatches.map((each) => [each.stepName, { name: each.stepName, type: each.stepType }])).values()];
-  // A parked run has no dispatch open at its gate: the gate is the first step that has not succeeded, and it waits for the owner.
-  const gate = run.state === 'awaiting_gate' && run.endedAt === null
-    ? named.find(({ name }) => dispatches.findLast((each) => each.stepName === name)?.outcome !== 'succeeded')
-    : undefined;
+  const parked = parkedStepName(run, named.map(({ name }) => name), dispatches);
   return named.map(({ name, type }) => {
     const latest = dispatches.findLast((each) => each.stepName === name);
     const artifacts = card?.steps.find((each) => each.name === name)?.artifacts ?? keptIn(latest?.summary ?? null);
-    return stepOf(name, type, latest, artifacts, run.endedAt === null, type === 'gate' && gate?.name === name);
+    return { name, type, status: stepStatusOf(latest, run, parked === name), artifacts, ...attemptOf(latest) };
   });
 }
 
