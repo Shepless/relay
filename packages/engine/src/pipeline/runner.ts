@@ -333,7 +333,7 @@ export class WorkflowRunner {
    */
   private async dispatchDual(rt: SliceRuntime, step: WorkflowStep): Promise<boolean> {
     const target = Math.min(DUAL_REVIEWERS, step.models.length);
-    const kept = keptApprovers(this.store.standingApprovers(rt.runId, step.step_name), target);
+    const kept = keptApprovers(this.store.standingApprovers(rt.runId, step.step_name), step.models);
     const laneCount = Math.max(1, target - kept.length);
     const at = this.now();
     const round = randomUUID();
@@ -371,7 +371,7 @@ export class WorkflowRunner {
       shared.current[lane] = open.id;
       const peers = this.peerRoutes(lane, shared.current);
       const result = await this.execute(rt, step, open.id, open.attempt, { reserved: [...shared.kept, ...peers], failed: shared.crashed });
-      if (this.interrupting.has(open.id)) return { id: open.id, attempt: open.attempt, result, recorded: false };
+      if (shared.current.some((id) => this.interrupting.has(id))) return { id: open.id, attempt: open.attempt, result, recorded: false };
       const crashed = result.outcome === 'failed' && result.verdict === undefined && result.route !== undefined && isRunnerAbort(result.failureKind);
       const taken = [...priorFailed, ...shared.crashed, ...shared.kept, ...this.peerRoutes(lane, shared.current), ...(result.route ? [result.route] : [])];
       if (!crashed || !hasFallbackSlot(step.models, taken)) {
@@ -387,22 +387,25 @@ export class WorkflowRunner {
     }
   }
 
+  /** Writes a dual review's merged ruling and check rulings onto `primary`, returning the settled `StepResult`. */
+  private commitMerged(sliceId: string, stepName: string, primary: LaneEnd, ruled: readonly LaneEnd[], merged: ReturnType<typeof mergeRulings>, at: number): StepResult {
+    const result: StepResult = { ...primary.result, verdict: merged.verdict, findings: merged.findings, ...(merged.summary === undefined ? {} : { summary: merged.summary }) };
+    this.store.writeMergedRuling(primary.id, merged.verdict, merged.findings, result.summary ?? null, at);
+    const checks = mergeCheckRulings(this.store.checkRulings(ruled.map(({ id }) => id)));
+    if (checks.length > 0) this.store.applyCheckRulings(sliceId, stepName, checks, at);
+    return result;
+  }
+
   /** Writes the merged ruling and check rulings onto primary, then settles it without re-finishing its already-ended dispatch (inside a transaction). */
   private settleDual(sliceId: string, step: WorkflowStep, ends: readonly LaneEnd[], crashed: readonly StepSlotConfig[]): void {
     const rt = this.load(sliceId);
     const ruled = ends.filter(({ recorded, result }) => recorded && result.outcome === 'succeeded' && result.verdict !== undefined);
-    const merged = ruled.length > 0 ? mergeRulings(ruled.map(({ result }) => ({ verdict: result.verdict as ReviewVerdict, findings: result.findings ?? [], summary: result.summary }))) : null;
-    const primary = (merged ? ruled[merged.primary] : undefined) ?? ends[0];
+    const candidate = ruled.length > 0 ? mergeRulings(ruled.map(({ result }) => ({ verdict: result.verdict as ReviewVerdict, findings: result.findings ?? [], summary: result.summary }))) : null;
+    // An approval stands only when every dispatched lane ruled; otherwise settle on the unruled lane while standingApprovers keeps the peer's approval.
+    const merged = candidate && (!approves(candidate.verdict) || ruled.length === ends.length) ? candidate : null;
+    const primary = (merged ? ruled[merged.primary] : ends.find((end) => !ruled.includes(end))) ?? ends[0];
     if (!primary) throw new Error(`Dual review of ${step.step_name} ran no reviewer`);
-    const at = this.now();
-    const result: StepResult = merged
-      ? { ...primary.result, verdict: merged.verdict, findings: merged.findings, ...(merged.summary === undefined ? {} : { summary: merged.summary }) }
-      : primary.result;
-    if (merged) {
-      this.store.writeMergedRuling(primary.id, merged.verdict, merged.findings, result.summary ?? null, at);
-      const checks = mergeCheckRulings(this.store.checkRulings(ruled.map(({ id }) => id)));
-      if (checks.length > 0) this.store.applyCheckRulings(rt.sliceId, step.step_name, checks, at);
-    }
+    const result = merged ? this.commitMerged(rt.sliceId, step.step_name, primary, ruled, merged, this.now()) : primary.result;
     const crashedRoutes = crashed.map((route): TriedRoute => ({ step: step.step_name, route, executionFailed: true }));
     const peerTried = ends.filter((end) => end !== primary).flatMap((end) => triedOf(step, end.result, toEnd(end.result)) ?? []);
     this.settle({ ...rt, triedRoutes: [...rt.triedRoutes, ...crashedRoutes, ...peerTried] }, step, primary.id, primary.attempt, result, primary.recorded);

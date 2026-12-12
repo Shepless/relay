@@ -153,7 +153,7 @@ export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: A
   const failed = tried.filter((t) => t.executionFailed).map((t) => t.route);
   // A dual re-review runs only its dissenters: a standing approver's free slot must not hide that they cannot run.
   const kept = step.step_type === 'review' && step.parallelReviewers === DUAL_REVIEWERS
-    ? keptApprovers(new RuntimeStore(conn).standingApprovers(rt.runId, step.step_name), Math.min(DUAL_REVIEWERS, step.models.length)) : [];
+    ? keptApprovers(new RuntimeStore(conn).standingApprovers(rt.runId, step.step_name), step.models) : [];
   const routed = routeStep({ workflowSlug: rt.workflow.slug, step, tried: tried.map((t) => t.route), excluded: [...failed, ...kept] }, availability);
   return routed.kind === 'hold' ? routed.hold : null;
 }

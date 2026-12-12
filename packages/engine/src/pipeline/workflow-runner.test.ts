@@ -635,6 +635,96 @@ describe('dual parallel review', () => {
     expect(runtimeRow(conn2, 's1')).toMatchObject({ retry_count: 0, next_retry_at: clock.now() });
     expect(conn2.prepare("SELECT count(*) AS n FROM pipeline_events WHERE kind = 'review_switch'").get()).toEqual({ n: 1 });
   });
+
+  test('does not merge when one parallel lane approves and its peer crashes with no fallback slot', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls, ran } = reviewers({
+      'gpt-5': [{ verdict: 'approve' }],
+      'gemini-3-pro': ['crash'],
+      'opus': [{ verdict: 'approve' }],
+    });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelReviewers: 2 } }));
+
+    await runner.advance('s1'); // build
+    await runner.advance('s1'); // test
+    await runner.advance('s1'); // dual review: A approves, B crashes with no fallback slot
+
+    const runId = String(runtimeRow(conn, 's1').run_id);
+    expect(calls).toEqual(['build', 'test', 'review', 'review']);
+    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'review', hold: null });
+    expect(new RuntimeStore(conn).standingApprovers(runId, 'review')).toEqual([A]);
+    expect(JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json))).toContainEqual({ step: 'review', route: B, executionFailed: true });
+    expect(conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE kind = 'review_switch'").get()).toEqual({ n: 1 });
+
+    // Once a replacement slot C is configured, only the missing reviewer runs (A's standing approval is preserved) and the slice merges.
+    conn.transaction(() => new RuntimeStore(conn).saveWorkflow(runId, workflow('feature', {}, { review: { models: [A, B, C], parallelReviewers: 2 } }), clock.now()));
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'opus']);
+    expect(ran[2]?.reserved).toEqual([A]);
+    expect(calls).toEqual(['build', 'test', 'review', 'review', 'review', 'merge']);
+  });
+
+  test('ignores standing approvers removed from step.models when review models are replaced', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const D = { runner: 'codex', model: 'gpt-5-mini' } as const;
+    const { adapters, ran, peak } = reviewers({
+      'gpt-5': [{ verdict: 'changes_needed', findings: ['[must] a.ts:1 bug'] }],
+      'gemini-3-pro': [{ verdict: 'approve' }],
+      'opus': [{ verdict: 'approve' }],
+      'gpt-5-mini': [{ verdict: 'approve' }],
+    });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelReviewers: 2 } }));
+    for (let i = 0; i < 5; i++) await runner.advance('s1'); // build, test, R1 (A changes_needed, B approve), repair, test
+
+    // Owner replaces review models from [A, B] to [C, D]: B's prior approval must not reduce Round 2 to 1 lane.
+    const runId = String(runtimeRow(conn, 's1').run_id);
+    conn.transaction(() => new RuntimeStore(conn).saveWorkflow(runId, workflow('feature', {}, { review: { models: [C, D], parallelReviewers: 2 } }), clock.now()));
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'opus', 'gpt-5-mini']);
+    expect(ran.slice(2).every(({ reserved }) => !reserved.some((slot) => slot.model === 'gemini-3-pro'))).toBe(true);
+    expect(peak()).toBe(2);
+  });
+
+  test('does not open a fallback dispatch when a sibling lane was interrupted as this lane crashed', async () => {
+    const conn = testProject();
+    const { adapters, calls } = scriptedAdapters();
+    let started = 0;
+    let lane1Ready!: () => void;
+    const waitLane1 = new Promise<void>((resolve) => { lane1Ready = resolve; });
+    let lane1Id = '';
+    const review: StepAdapter = {
+      async run(context) {
+        const lane = started++;
+        const route = lane === 0 ? A : lane === 1 ? B : C;
+        context.routed(route);
+        calls.push(`review:${route.model}`);
+        if (lane === 0) {
+          await waitLane1;
+          runner.interrupt(lane1Id, 'Stopped by owner');
+          return { outcome: 'failed', route, summary: 'Runner crashed', failureKind: 'runner_error' };
+        }
+        lane1Id = context.dispatchId;
+        lane1Ready();
+        return new Promise(() => undefined);
+      },
+    };
+    const runner = testRunner(conn, { ...adapters, review });
+    addSlice(conn, 's1');
+    runner.start('s1', dual());
+    await runner.advance('s1'); // build
+    await runner.advance('s1'); // test
+
+    expect(await runner.advance('s1')).toEqual({ status: 'waiting', until: null });
+    expect(calls).toEqual(['build', 'test', 'review:gpt-5', 'review:gemini-3-pro']);
+    expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
+      .toEqual([{ outcome: 'interrupted' }, { outcome: 'interrupted' }]);
+  });
 });
 
 describe('review execution failures', () => {

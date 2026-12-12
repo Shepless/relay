@@ -69,10 +69,15 @@ export function mergeCheckRulings(perLane: readonly (readonly CheckRuling[])[]):
   });
 }
 
-/** The reviewers that keep their approval into a re-review: with every slot approved there is no dissent to re-run, so all review afresh. */
-export const keptApprovers = (approvers: readonly StepSlotConfig[], target = DUAL_REVIEWERS): readonly StepSlotConfig[] =>
-  (approvers.length >= target ? [] : approvers);
+const sameSlot = (a: StepSlotConfig, b: StepSlotConfig): boolean => withoutRepeatedSlots([a, b]).length === 1;
+
+/** The reviewers still configured in `models` that keep their approval into a re-review: with every slot approved there is no dissent to re-run, so all review afresh. */
+export function keptApprovers(approvers: readonly StepSlotConfig[], models: readonly StepSlotConfig[]): readonly StepSlotConfig[] {
+  const active = approvers.filter((slot) => models.some((configured) => sameSlot(slot, configured)));
+  const target = Math.min(DUAL_REVIEWERS, models.length);
+  return active.length >= target ? [] : active;
+}
 
 /** Whether `models` still has at least one slot not in `taken` (matching runner, model, effort and speed). */
 export const hasFallbackSlot = (models: readonly StepSlotConfig[], taken: readonly StepSlotConfig[]): boolean =>
-  models.some((slot) => !taken.some((other) => withoutRepeatedSlots([slot, other]).length === 1));
+  models.some((slot) => !taken.some((other) => sameSlot(slot, other)));
