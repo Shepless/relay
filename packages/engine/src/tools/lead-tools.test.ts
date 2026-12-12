@@ -919,7 +919,7 @@ test('files_read and files list the project\'s files and write Living Docs throu
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Show the rules' });
   const shown = engine.conn.prepare(`SELECT json_extract(payload_json, '$.text') AS text FROM items WHERE session_id = ? AND kind = 'notice'
     AND json_extract(payload_json, '$.noticeKind') = 'turn_artifact' ORDER BY ordinal`).all(engine.lead).map((row) => JSON.parse(String(row.text)) as object);
-  expect(shown).toEqual([{ type: 'file', path: 'docs/rules.md' }, { type: 'file', path: 'uploads/photo.png' }]);
+  expect(shown).toEqual([{ type: 'doc', title: 'Rules', path: 'docs/rules.md' }, { type: 'upload', title: 'Photo', path: 'uploads/photo.png' }]);
 });
 
 test('artifact visual_qa keeps each capture under records/qa and shows it on the turn\'s card, opens qa/*.png with show_file (never through ".."), and works outside a turn', async () => {

@@ -100,10 +100,15 @@ async function scanFolder(recordsDir: string, folder: (typeof RECORD_FOLDERS)[nu
     throw error;
   });
   const names = entries.filter((entry) => entry.isFile() && recordKindOf(`${folder}/${entry.name}`) !== undefined).map((entry) => entry.name);
-  return Promise.all(names.map(async (name) => {
+  const files = await Promise.all(names.map(async (name) => {
     const path = `${folder}/${name}`;
     const kind = RECORD_FOLDER_KIND[folder];
-    const info = await lstat(join(dir, name));
+    // a file deleted between the folder read and this (a concurrent delete or cleanup) is skipped, not a failed listing
+    const info = await lstat(join(dir, name)).catch((error: unknown) => {
+      if (noEntry(error)) return null;
+      throw error;
+    });
+    if (info === null) return null;
     // A doc that cannot be read is still listed, as the plain file it is: its title from its name, no summary.
     const doc = kind === 'doc' ? parseLivingDoc(path, await headOf(join(dir, name)).catch(() => '')) : undefined;
     return {
@@ -111,6 +116,7 @@ async function scanFolder(recordsDir: string, folder: (typeof RECORD_FOLDERS)[nu
       bytes: info.size, mtimeMs: Math.floor(info.mtimeMs),
     };
   }));
+  return files.filter((file) => file !== null);
 }
 
 /** A milestone's status from its slices' counts, as the plan view derives it. */

@@ -274,7 +274,7 @@ const ACTION_SETS = {
       waitForSelector: text('A CSS selector to wait for (up to 10 s) before checking the page ("visual_qa").'),
     },
     actions: {
-      show_file: { does: 'Show the owner a file, as a line in your reply that opens it; a project file ("docs/x.md", "reports/x.md", "designs/x.html", "qa/x.png", "uploads/x") must be saved, and a report, mock-up or Visual QA screenshot opens as its own card.', needs: ['path'], takes: ['title'] },
+      show_file: { does: 'Show the owner a file, as a line in your reply that opens it; a project file ("docs/x.md", "reports/x.md", "designs/x.html", "qa/x.png", "uploads/x") must be saved and opens as its own card.', needs: ['path'], takes: ['title'] },
       write_report: { does: 'Keep a written report in Relay\'s records.', needs: ['title', 'markdown'] },
       save_design: { does: 'Keep a mock-up for the owner to look at before a build.', needs: ['title', 'html'] },
       visual_qa: {

@@ -142,6 +142,8 @@ test('a files delete card names every file and the attachments it will detach, a
   seed(p.conn, p.dir);
   p.conn.db.exec(`INSERT INTO record_attachments (milestone_id, path, note, created_at) VALUES ('${MILESTONE}', 'qa/shot.png', '', 1)`);
   await expect(p.tools.files?.({ action: 'delete', paths: ['../x'] }, LEAD)).rejects.toThrow('../x is not a project file');
+  mkdirSync(join(p.dir, 'records', 'reports', 'folder.md'), { recursive: true });
+  await expect(p.tools.files?.({ action: 'delete', paths: ['reports/folder.md'] }, LEAD)).rejects.toThrow('No file at reports/folder.md');
   await p.tools.files?.({ action: 'delete', paths: ['qa/shot.png', 'uploads/a.txt', 'qa/shot.png'] }, LEAD);
   const [card] = p.cards();
   expect(card?.title).toBe('Permanently delete 2 files (qa/shot.png, uploads/a.txt)? 1 milestone or slice attachment will be detached.');

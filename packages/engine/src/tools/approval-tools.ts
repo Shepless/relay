@@ -442,7 +442,10 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     'files.delete': {
       card: (args) => {
         const paths = checkedPaths(names(args, 'paths'));
-        const missing = paths.filter((path) => lstatSync(projectFileLocation(places.recordsDir, path)?.file ?? path, { throwIfNoEntry: false }) === undefined);
+        const missing = paths.filter((path) => {
+          const stat = lstatSync(projectFileLocation(places.recordsDir, path)?.file ?? path, { throwIfNoEntry: false });
+          return stat === undefined || stat.isDirectory(); // a folder at a file's path cannot be deleted as one
+        });
         if (missing.length > 0) throw new Error(`No file at ${missing.join(', ')}`);
         const attached = (conn.prepare(ATTACHMENTS).get(JSON.stringify(paths)) as { n: number }).n;
         const what = paths.length === 1 ? `"${paths[0]}"` : `${paths.length} files (${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ', …' : ''})`;

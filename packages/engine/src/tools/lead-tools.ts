@@ -2,7 +2,7 @@
 // put to the owner as cards in the chat, the roadmap read and planned, decisions, reports, designs, files shown, chat
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
-import { isId, readPlan, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { isId, readPlan, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
@@ -56,7 +56,7 @@ interface LeadToolPlaces {
 }
 
 /** What a turn showed or kept, as a `turn_artifact` notice's text (JSON): the chat draws a turn's together as one card. */
-type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: 'report' | 'design' | 'screenshot'; readonly title: string; readonly path: string };
+type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: RecordKind; readonly title: string; readonly path: string };
 
 /** At most this many questions in one card, as the owner's card steps through them. */
 const MOST_QUESTIONS = 4;
@@ -192,9 +192,9 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
         const [, path = shown, line] = /^(.+):(\d+)$/.exec(shown) ?? []; // `src/app.ts:42` opens at its line
         if (LOOKS_LIKE_RECORD.test(path)) await assertSavedRecord(places.recordsDir, path);
         const found = recordKindOf(path);
-        const kind = found === 'report' || found === 'design' || found === 'screenshot' ? found : undefined; // chat cards show these three; a doc or upload opens as a file
-        const card: TurnArtifact = kind
-          ? { type: kind, title: optionalText(args, 'title') ?? recordTitleOf(path), path }
+        // A project file of any of the 5 kinds opens as its own card through its record URL; anything else is a repo file.
+        const card: TurnArtifact = found !== undefined
+          ? { type: found, title: optionalText(args, 'title') ?? recordTitleOf(path), path }
           : { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) };
         if (!showArtifact(caller, card)) throw new Error('show_file is only for a chat turn under way');
         return { shown };
