@@ -380,6 +380,14 @@ function AreaPanel({ area, integrationKey }: { readonly area: Area; readonly int
   );
 }
 
+type WebProcessService = Extract<PreviewConfig, { kind: 'web-process' }>['services'][number];
+
+/** Whether `service` carries nothing beyond what a plain run recipe saves (`name: 'web'`, auto port, default folder/env). */
+function isPlainWebService(service: WebProcessService | undefined): service is WebProcessService {
+  if (service === undefined) return false;
+  return service.name === 'web' && service.cwd === undefined && (service.port === undefined || service.port === 'auto') && service.env === undefined;
+}
+
 /**
  * The run recipe `config` reads as, for the configs a recipe can state (none saved yet, one service, a Compose file),
  * so saving it back means the same config; null for any other, which only Lead sets and this field must not flatten.
@@ -391,8 +399,7 @@ function recipeOf(config: PreviewConfig | null): string | null {
   }
   if (config.kind !== 'web-process' || config.services.length !== 1 || config.devBridge === true) return null;
   const [service] = config.services;
-  const plain = service !== undefined && service.name === 'web' && service.cwd === undefined && (service.port === undefined || service.port === 'auto') && service.env === undefined;
-  return plain ? service.command : null;
+  return isPlainWebService(service) ? service.command : null;
 }
 
 /** The run recipe field and its Save, enabled once the recipe is filled and differs from the one saved. */
