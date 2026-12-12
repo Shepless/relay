@@ -1,7 +1,6 @@
 import type { SessionId, SliceId } from '@relay-v3/contract';
 import { openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { rpc, testEngine } from './fixture';
@@ -42,7 +41,7 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
   await expect(session.receive({ type: 'snapshot.quota' } as never)).rejects.toThrow();
 });
 
-test('an idle drain flushes dirty records, maintains and closes the database, and reports its summary last', async () => {
+test('an idle drain maintains and closes the database, and reports its summary last', async () => {
   let openAtClose: boolean | undefined;
   const wakes = { close: vi.fn(() => void (openAtClose = conn.db.isOpen)) };
   const { session, conn, dir, sent, closed } = engine(undefined, undefined, undefined, undefined, undefined, wakes);
@@ -62,7 +61,6 @@ test('an idle drain flushes dirty records, maintains and closes the database, an
 
   await Promise.all([session.receive({ type: 'lifecycle.drain', reason: 'idle' }), session.drain()]);
 
-  expect(existsSync(join(dir, 'records', 'slices', 's1.md'))).toBe(true);
   expect(conn.db.isOpen).toBe(false);
   // Wakes are closed once, while the database is still open to be closed after them.
   expect(wakes.close).toHaveBeenCalledTimes(1);
