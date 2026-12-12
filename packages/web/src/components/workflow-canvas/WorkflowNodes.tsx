@@ -1,6 +1,6 @@
 import type { WorkflowDefinition, WorkflowStep } from '@relay-v3/contract';
 import { Handle, Position, type Node, type NodeHandle, type NodeProps } from '@xyflow/react';
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, memo, useContext, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../ui/tooltip';
 import type { Provider } from '../ModelPicker';
@@ -204,7 +204,7 @@ const TRIGGER: Readonly<Record<WorkflowDefinition['kind'], { readonly label: str
 };
 
 /** The start of every workflow: never deleted, never optional. It names the workflow's own work type under the event. */
-export function TriggerNode({ data, selected }: CanvasNodeProps) {
+export const TriggerNode = memo(function TriggerNode({ data, selected }: CanvasNodeProps) {
   const { label, icon } = TRIGGER[data.workflowKind];
   return (
     <div className="group relative size-full" {...insertProps(data)}>
@@ -216,7 +216,7 @@ export function TriggerNode({ data, selected }: CanvasNodeProps) {
       <NodeHandles type="trigger" />
     </div>
   );
-}
+});
 
 const STEP_ICON: Readonly<Record<WorkflowStep['step_type'], IconName>> = { agent: 'bot', review: 'eye', repair: 'wrench', command: 'terminal', gate: 'hand', merge: 'git-merge' };
 
@@ -257,7 +257,7 @@ const stepOf = (data: CanvasNodeData): WorkflowStep => {
 };
 
 /** An AI step (agent, review, repair): a card with its Model diamond below. */
-export function AgentStepNode({ data, selected }: CanvasNodeProps) {
+export const AgentStepNode = memo(function AgentStepNode({ data, selected }: CanvasNodeProps) {
   const step = stepOf(data);
   const title = data.label ?? step.step_name;
   const glyph = stepIcon(step);
@@ -280,10 +280,10 @@ export function AgentStepNode({ data, selected }: CanvasNodeProps) {
       <NodeHandles type="agentStep" />
     </div>
   );
-}
+});
 
 /** A check, gate, merge or publish step: a rounded square, its title and adapter below. */
-export function AdapterStepNode({ data, selected }: CanvasNodeProps) {
+export const AdapterStepNode = memo(function AdapterStepNode({ data, selected }: CanvasNodeProps) {
   const step = stepOf(data);
   const title = data.label ?? step.step_name;
   const glyph = stepIcon(step);
@@ -298,7 +298,7 @@ export function AdapterStepNode({ data, selected }: CanvasNodeProps) {
       <NodeHandles type="adapterStep" />
     </div>
   );
-}
+});
 
 const CIRCLE = 'justify-center rounded-full';
 
@@ -324,7 +324,7 @@ function ModelCircle({ data, selected, step }: { readonly data: CanvasNodeData; 
 }
 
 /** The sub-nodes hanging under an AI step: a model slot, the amber "Pick model" when it has none, */
-export function SubNodeCircle({ data, selected }: CanvasNodeProps) {
+export const SubNodeCircle = memo(function SubNodeCircle({ data, selected }: CanvasNodeProps) {
   const step = stepOf(data);
   return (
     <div className="group relative size-full">
@@ -340,13 +340,13 @@ export function SubNodeCircle({ data, selected }: CanvasNodeProps) {
       <NodeHandles type="subNode" />
     </div>
   );
-}
+});
 
 /**
  * Where a failure goes once Repair is spent (or straight away under Pause for owner). Only a label: the header's
  * On failure select is what changes it, so it is no button and a click on it neither selects nor closes anything.
  */
-export function EscalationPillNode({ data }: CanvasNodeProps) {
+export const EscalationPillNode = memo(function EscalationPillNode({ data }: CanvasNodeProps) {
   return (
     <div className="relative size-full">
       <div data-slot="escalation-pill" className="flex size-full items-center justify-center gap-1.5 rounded-full border-[1.5px] border-input bg-card px-3 text-xs text-foreground">
@@ -356,9 +356,9 @@ export function EscalationPillNode({ data }: CanvasNodeProps) {
       <NodeHandles type="escalation" />
     </div>
   );
-}
+});
 
 /** The trailing stub's end: an empty point the stub edge draws its `+` on. */
-export function AnchorNode() {
+export const AnchorNode = memo(function AnchorNode() {
   return <NodeHandles type="anchor" />;
-}
+});

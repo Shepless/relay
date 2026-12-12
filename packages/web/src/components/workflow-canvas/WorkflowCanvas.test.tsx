@@ -198,3 +198,46 @@ test('step cards wear calm outline output pills and a brief cue; only a playbook
   expect(all('[data-output]').map((pill) => pill.dataset.output)).toEqual(['verdict']);
   expect(count('[data-handoff]')).toBe(0);
 });
+
+test('nodes call the screen\'s newest callbacks, though the canvas keeps one stable set of actions', () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root: Root = createRoot(host);
+  mounted.push(root);
+  const draw = (onSelect: () => void) =>
+    act(() =>
+      root.render(
+        <TooltipProvider>
+          <WorkflowCanvas workflow={FEATURE} selectedId={null} onSelect={onSelect} onRemove={vi.fn()} onToggleStep={vi.fn()} onInsert={vi.fn()} providers={PROVIDERS} />
+        </TooltipProvider>,
+      ),
+    );
+  const first = vi.fn();
+  const second = vi.fn();
+  draw(first);
+  draw(second);
+  act(() => button('Step Build').click());
+  expect([first.mock.calls.length, second.mock.calls.length]).toEqual([0, 1]);
+});
+
+test('a Tidy still waiting for its paint is cancelled when the canvas unmounts, and a second Tidy replaces the first', () => {
+  const frames = new Map<number, () => void>();
+  let next = 0;
+  vi.stubGlobal('requestAnimationFrame', (callback: () => void) => (frames.set(++next, callback), next));
+  const cancel = vi.fn((id: number) => frames.delete(id));
+  vi.stubGlobal('cancelAnimationFrame', cancel);
+  try {
+    renderCanvas(FEATURE);
+    frames.clear(); // the fit a new workflow asks for
+    act(() => button('Tidy').click());
+    act(() => button('Tidy').click());
+    expect(cancel).toHaveBeenCalledTimes(1);
+    const [pending] = [...frames.keys()];
+    expect(frames.size).toBe(1);
+    cancel.mockClear();
+    reset();
+    expect(cancel).toHaveBeenCalledWith(pending);
+    expect(frames.size).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

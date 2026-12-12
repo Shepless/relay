@@ -14,7 +14,7 @@ import type { CanvasEntity } from '../components/workflow-canvas/WorkflowNodes';
 import { AddStepSheet, WorkflowPickerSheet, WorkflowRail } from '../components/workflow-canvas/WorkflowPalette';
 import { DesktopToolbar, PhoneToolbar, type Removal, type Scope } from '../components/workflow-canvas/WorkflowToolbar';
 import {
-  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, moveWorkflowStep, removeWorkflowStep, stepTitle,
+  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, moveWorkflowStep, removeWorkflowStep, stepTitle,
 } from '../components/workflow-canvas/workflow-model';
 import { useSettingsHeaderTitle } from '../layouts/SettingsShell';
 import { messageOf } from '../transport/error';
@@ -61,14 +61,6 @@ const same = (a: WorkflowDefinition, b: WorkflowDefinition): boolean => equal(de
 const isAiStep = (step: WorkflowStep): boolean => step.step_type === 'agent' || step.step_type === 'review' || step.step_type === 'repair';
 /** Enabled AI steps with no model: they pause for the owner before running, which never blocks a save. */
 const stepsNeedingModel = (workflow: WorkflowDefinition): readonly WorkflowStep[] => workflow.steps.filter((step) => step.enabled && isAiStep(step) && step.models.length === 0);
-
-/** Every step's title from one layout pass, read once per workflow change rather than once per step. */
-function useStepLabels(workflow: WorkflowDefinition): Label {
-  return useMemo(() => {
-    const labels = new Map(layoutWorkflow(workflow).nodes.flatMap((node) => (node.kind === 'step' && node.step !== undefined ? [[node.step, node.label ?? node.step] as const] : [])));
-    return (step: string) => labels.get(step) ?? step;
-  }, [workflow]);
-}
 
 const stepSelection = (label: Label, step: string): Selection => ({ id: `step:${step}`, entity: { kind: 'step', step, label: label(step) } });
 
@@ -253,14 +245,13 @@ function WorkflowEditor(props: WorkflowEditorProps) {
   /** The phone's two bottom sheets: the workflows to switch to, and the steps to add. */
   const [sheet, setSheet] = useState<'workflows' | 'steps' | null>(null);
   const workflow = current.workflow;
-  const label = useStepLabels(workflow);
 
   const select = (next: Selection | null) => {
     if (next !== null) askProviders(true);
     setSelection(next);
   };
   const remove = (entity: Parameters<typeof removal>[2]) => {
-    const removed = removal(workflow, label, entity);
+    const removed = removal(workflow, stepTitle, entity);
     if (removed === null) return;
     put(removed.next);
     setUndo((was) => ({ workflow, text: removed.text, seq: (was?.seq ?? 0) + 1 }));
@@ -270,13 +261,13 @@ function WorkflowEditor(props: WorkflowEditorProps) {
     const next = moveWorkflowStep(workflow, step, direction);
     if (next === workflow) return;
     put(next);
-    setUndo((was) => ({ workflow, text: `Moved "${label(step)}" ${direction}`, seq: (was?.seq ?? 0) + 1 }));
+    setUndo((was) => ({ workflow, text: `Moved "${stepTitle(step)}" ${direction}`, seq: (was?.seq ?? 0) + 1 }));
   };
   // On the canvas, or inside the open drawer, whose modal sheet would otherwise cover it.
   const undoToast = (className = '') => undo !== null && (
     <UndoToast key={undo.seq} text={undo.text} onUndo={() => (put(undo.workflow), setUndo(null))} onExpire={expireUndo} className={className} />
   );
-  const fix = (each: Fix) => ('edit' in each ? put(applyWorkflowEdit(workflow, each.edit)) : select(stepSelection(label, each.openStep)));
+  const fix = (each: Fix) => ('edit' in each ? put(applyWorkflowEdit(workflow, each.edit)) : select(stepSelection(stepTitle, each.openStep)));
   const problems = formatWorkflowProblems(workflow, workflowProblems(workflow));
   const change = (input: RpcInput<'global.workflows.change'>, then?: () => void) => run(() => socket.call('global.workflows.change', input), then);
   // Every call names the project in This Project scope, and never in Global.
@@ -309,7 +300,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
             <CallError message={error} />
             <ScopeBanner origin={current.origin} busy={busy} onReset={() => resetOrRemove('reset')} />
             <ProblemBanner notices={problems} onFix={fix} />
-            <ModelBanner steps={stepsNeedingModel(workflow)} label={label} onPick={(step) => select(stepSelection(label, step))} />
+            <ModelBanner steps={stepsNeedingModel(workflow)} label={stepTitle} onPick={(step) => select(stepSelection(stepTitle, step))} />
           </>
         }
       >
@@ -317,7 +308,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
         <div className="absolute inset-0">
           <WorkflowCanvas
             workflow={workflow} selectedId={selection === null ? null : selection.id}
-            onSelect={(entity) => select(selectionOf(label, entity))} onRemove={remove}
+            onSelect={(entity) => select(selectionOf(stepTitle, entity))} onRemove={remove}
             onToggleStep={(step, enabled) => put({ ...workflow, steps: workflow.steps.map((each) => (each.step_name === step ? { ...each, enabled } : each)) })}
             onInsert={(id, at) => put(insertWorkflowStep(workflow, id, at))} providers={providers}
           />

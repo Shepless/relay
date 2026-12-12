@@ -3,7 +3,7 @@ import {
   Background, BackgroundVariant, Panel, ReactFlow, useReactFlow, useViewport, type Edge, type EdgeTypes, type Node, type NodeTypes, type OnNodesChange,
 } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type DragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import type { Provider } from '../ModelPicker';
 import { IconButton } from '../relay/Button';
 import type { IconName } from '../relay/Icon';
@@ -153,6 +153,16 @@ function dropIndex(target: EventTarget, workflow: WorkflowDefinition): number | 
 /** Fit after the next paint: by then React Flow holds the nodes just committed (a new workflow, or a Tidy). */
 const fitSoon = (fitView: () => unknown): number => requestAnimationFrame(() => void fitView());
 
+/** Tidy's pending fit, cancelled by a newer Tidy and by unmount so it never calls into a canvas that is gone. */
+function useTidyFit(fitView: () => unknown): () => void {
+  const frame = useRef<number | null>(null);
+  useEffect(() => () => { if (frame.current !== null) cancelAnimationFrame(frame.current); }, []);
+  return useCallback(() => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
+    frame.current = fitSoon(fitView);
+  }, [fitView]);
+}
+
 function ControlButton({ label, icon, onClick }: { readonly label: string; readonly icon: IconName; readonly onClick: () => void }) {
   return <IconButton icon={icon} label={label} variant="outline" className="bg-card" onClick={onClick} />;
 }
@@ -161,6 +171,7 @@ function ControlButton({ label, icon, onClick }: { readonly label: string; reado
 function CanvasControls({ slug, onTidy }: { readonly slug: string; readonly onTidy: () => void }) {
   const { fitView, zoomIn, zoomOut } = useReactFlow();
   const { zoom } = useViewport();
+  const fitAfterTidy = useTidyFit(fitView);
   useEffect(() => {
     const frame = fitSoon(fitView);
     return () => cancelAnimationFrame(frame);
@@ -170,7 +181,7 @@ function CanvasControls({ slug, onTidy }: { readonly slug: string; readonly onTi
       <ControlButton label="Zoom in" icon="plus" onClick={() => void zoomIn()} />
       <ControlButton label="Zoom out" icon="minus" onClick={() => void zoomOut()} />
       <ControlButton label="Fit" icon="scan" onClick={() => void fitView()} />
-      <ControlButton label="Tidy" icon="layers" onClick={() => (onTidy(), fitSoon(fitView))} />
+      <ControlButton label="Tidy" icon="layers" onClick={() => (onTidy(), fitAfterTidy())} />
       <span className="caption w-8 text-center text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
     </Panel>
   );
@@ -191,10 +202,18 @@ export function WorkflowCanvas({ workflow, selectedId, onSelect, onRemove, onTog
     [graph],
   );
   const shown = useMemo(() => nodes.map((node) => (node.selected === (node.id === selectedId) ? node : { ...node, selected: node.id === selectedId })), [nodes, selectedId]);
-  const actions = useMemo(
-    () => ({ select: onSelect, remove: onRemove, toggle: onToggleStep, insert: onInsert, palette, providers }),
-    [onSelect, onRemove, onToggleStep, onInsert, palette, providers],
-  );
+  // The screen's callbacks close over its latest workflow and state, so they change on every render. Nodes and edges call
+  // them through stable wrappers: the context then changes only with the palette or providers, and an unrelated toggle
+  // (a dialog, a toast) re-renders no node.
+  const latest = useRef({ onSelect, onRemove, onToggleStep, onInsert });
+  useLayoutEffect(() => { latest.current = { onSelect, onRemove, onToggleStep, onInsert }; });
+  const callbacks = useMemo(() => ({
+    select: (entity: CanvasEntity) => latest.current.onSelect(entity),
+    remove: (entity: CanvasEntity) => latest.current.onRemove(entity),
+    toggle: (step: string, enabled: boolean) => latest.current.onToggleStep(step, enabled),
+    insert: (id: PaletteId, at: number | undefined) => latest.current.onInsert(id, at),
+  }), []);
+  const actions = useMemo(() => ({ ...callbacks, palette, providers }), [callbacks, palette, providers]);
 
   const onDragOver = useCallback((event: DragEvent) => {
     if (!event.dataTransfer.types.includes(STEP_DRAG_TYPE)) return;
@@ -207,9 +226,9 @@ export function WorkflowCanvas({ workflow, selectedId, onSelect, onRemove, onTog
       const card = palette.find((each) => each.id === id && each.disabledReason === null);
       if (card === undefined) return;
       event.preventDefault();
-      onInsert(card.id, dropIndex(event.target, workflow));
+      callbacks.insert(card.id, dropIndex(event.target, workflow));
     },
-    [palette, workflow, onInsert],
+    [palette, workflow, callbacks],
   );
 
   return (

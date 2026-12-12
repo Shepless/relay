@@ -1,6 +1,6 @@
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath, type Edge, type EdgeProps } from '@xyflow/react';
 import type { StepOutputKind } from '@relay-v3/contract';
-import type { CSSProperties, ReactNode } from 'react';
+import { memo, type CSSProperties, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '../../ui/dropdown-menu';
 import { Badge } from '../relay/Badge';
@@ -105,7 +105,7 @@ const SPINE: CSSProperties = { stroke: TONES.muted, strokeWidth: 1.6 };
 const SPINE_DASHED: CSSProperties = { ...SPINE, strokeDasharray: '6 5', opacity: 0.5 };
 
 /** One link of the spine with a `+` at its middle; the trailing stub instead ends in its `+` (the large "Add first step" on a Trigger-only canvas). */
-export function SpineEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: CanvasEdgeProps) {
+export const SpineEdge = memo(function SpineEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: CanvasEdgeProps) {
   const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   const stub = data?.kind === 'stub';
   const first = data?.first === true;
@@ -123,7 +123,7 @@ export function SpineEdge({ id, sourceX, sourceY, targetX, targetY, sourcePositi
       </EdgeLabelRenderer>
     </>
   );
-}
+});
 
 /** What a playbook step hands the next one, e.g. `Report →`, just above the link's `+`; nothing without a typed output. */
 function HandoffPill({ data, x, y }: { readonly data: CanvasEdgeData | undefined; readonly x: number; readonly y: number }) {
@@ -152,7 +152,7 @@ function FirstStepHint({ x, y }: { readonly x: number; readonly y: number }) {
 // ── Sub-node connectors ─────────────────────────────────────────────────────────────────────────────────────────
 
 /** The dashed curve from an AI step to one of its circles: amber into "Pick model"; the last model's carries a small `+` to add another. */
-export function SubNodeDashedEdge({ id, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: CanvasEdgeProps) {
+export const SubNodeDashedEdge = memo(function SubNodeDashedEdge({ id, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: CanvasEdgeProps) {
   const { select } = useCanvasActions();
   const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   const needsModel = target.startsWith('pick:');
@@ -176,7 +176,7 @@ export function SubNodeDashedEdge({ id, target, sourceX, sourceY, targetX, targe
       )}
     </>
   );
-}
+});
 
 // ── Repair loop ─────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -192,7 +192,7 @@ const LOOP: Readonly<Record<LoopKind, { readonly tone: Tone; readonly percent: n
 const LABEL_TEXT: Readonly<Record<Tone, string>> = { muted: 'text-muted-foreground', destructive: 'text-destructive', success: 'text-success', warning: 'text-warning' };
 
 /** Repair's loop: `fails` and `changes needed` into Repair, `re-test` back to the check, `still failing` on to the owner or Lead; each labelled. */
-export function RepairLoopEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: CanvasEdgeProps) {
+export const RepairLoopEdge = memo(function RepairLoopEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: CanvasEdgeProps) {
   const look = LOOP[(data?.kind ?? 'fails') as LoopKind];
   const [path, labelX, labelY] = getSmoothStepPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, borderRadius: 12, offset: 24 });
   return (
@@ -210,4 +210,4 @@ export function RepairLoopEdge({ id, sourceX, sourceY, targetX, targetY, sourceP
       </EdgeLabelRenderer>
     </>
   );
-}
+});
