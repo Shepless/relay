@@ -11,6 +11,7 @@ import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/sessio
 import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
+import { loadReviewHistory, rereviewSection, type ReviewScope } from './review-scope';
 import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
@@ -20,7 +21,7 @@ import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishRequest } from '../release/publish';
 import type { ReleaseAdapters } from '../release/runner';
 import { ReleaseStore } from '../release/store';
-import { routeStep, type Availability, type StepRoute } from '../routing/router';
+import { routeStep, type Availability } from '../routing/router';
 import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
@@ -86,9 +87,6 @@ const RUN_WORKFLOW = 'SELECT workflow_slug AS slug FROM runs WHERE id = ?';
 const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, r.workflow_kind AS workflowKind, json_extract(r.pipeline_json, '$.usesWorktree') AS usesWorktree,
     s.id AS sliceId, s.title, s.spec_markdown AS plan
   FROM runs AS r JOIN slices AS s ON s.id = r.slice_id WHERE r.id = ?`;
-/** The route the run's latest successful build or repair ran on: a review must be another family. */
-const BUILT_ON = `SELECT runner_kind AS runner, model_id AS model FROM step_dispatches
-  WHERE run_id = ? AND step_type IN ('agent', 'repair') AND outcome = 'succeeded' ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
 /**
  * Why the run's latest step other than a repair failed (a review that did not approve included, with its findings), for a repair to fix:
  * a failed repair never replaces the original review findings or test errors a next repair still has to fix.
@@ -142,20 +140,7 @@ export function availabilityOf(snapshots: Snapshots, now: number): Availability 
 }
 
 /**
- * A model step's route over its own slots, a review away from the family its run was built on (a coordinated worker's
- * too). Routes that `failed` to run are never taken again; once a review's rival reviewers have all failed to run, the
- * router may fall back, audited, to the builder's own family.
- */
-export function routeOf(
-  conn: SqlConnection, runId: string, workflowSlug: string, step: WorkflowStep, tried: readonly StepSlotConfig[], availability: Availability,
-  failed: readonly StepSlotConfig[] = [],
-): StepRoute {
-  const builtOn = step.step_type === 'review' ? (conn.prepare(BUILT_ON).get(runId) as StepSlotConfig | undefined) ?? null : null;
-  return routeStep({ workflowSlug, step, tried, builtOn, excluded: failed, allowSameFamilyFallback: failed.length > 0 }, availability);
-}
-
-/**
- * The hold (`quota`, `no_model` or `no_reviewer`) a started slice waits in when no slot can run its current model step now, or null.
+ * The hold (`quota` or `no_model`) a started slice waits in when no slot can run its current model step now, or null.
  * `replanStep` is what the one replan runs on, as the runner dispatches it (`WorkflowRunner.currentStep`).
  */
 export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: Availability, replanStep: WorkflowStep | null): UnifiedHold | null {
@@ -163,7 +148,7 @@ export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: A
   if (!step || !MODEL_STEPS.has(step.step_type)) return null;
   const tried = rt.triedRoutes.filter((t) => t.step === step.step_name);
   const failed = tried.filter((t) => t.executionFailed).map((t) => t.route);
-  const routed = routeOf(conn, rt.runId, rt.workflow.slug, step, tried.map((t) => t.route), availability, failed);
+  const routed = routeStep({ workflowSlug: rt.workflow.slug, step, tried: tried.map((t) => t.route), excluded: failed }, availability);
   return routed.kind === 'hold' ? routed.hold : null;
 }
 
@@ -348,7 +333,7 @@ function modelStep(deps: LiveDeps): StepAdapter {
   };
 }
 
-interface Routed { readonly source: StepSource; readonly route: StepSlotConfig; readonly launch: RunnerLaunch; readonly fallback: boolean }
+interface Routed { readonly source: StepSource; readonly route: StepSlotConfig; readonly launch: RunnerLaunch }
 
 /** A review's runner abort (`no_verdict`, `runner_error`): the runner switches reviewer on it. Undefined for any other step. */
 const abortKind = ({ step }: Pick<StepContext, 'step'>, kind: 'no_verdict' | 'runner_error'): FailureKind | undefined =>
@@ -422,23 +407,23 @@ async function recover(
 const recovered = (prepared: Prepared, headCommit: string, turn: StepResult | null, how: string): StepResult =>
   ({ ...turn, outcome: 'succeeded', summary: `Squashed onto main at ${prepared.main.slice(0, 12)} and ${how}: ${headCommit.slice(0, 12)}`, headCommit, worktreeId: prepared.build.id });
 
-/** The step's route over its own slots (a review away from the builder's family), or why it cannot run now. */
+/** The step's route over its own slots, or why it cannot run now. */
 function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext): Routed | StepResult {
   const source = conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined;
   if (!source) return failed(`Run ${context.runId} has no slice to work on`);
   const availability = availabilityOf(snapshots(), now());
   if (!availability) return failed('The host has not said yet which models it can run');
   const { step } = context;
-  const routed = routeOf(conn, context.runId, source.workflowSlug, step, context.triedRoutes, availability, context.failedRoutes);
+  const routed = routeStep({ workflowSlug: source.workflowSlug, step, tried: context.triedRoutes, excluded: context.failedRoutes }, availability);
   // The coordinator holds the slice before dispatching a step no slot can run (`routeHold`): this is only a guard.
   if (routed.kind === 'hold') return failed(`No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`);
   const launch = runnerLaunch(routed.route.runner, availability.subscriptions);
   if (typeof launch === 'string') return failed(launch, routed.route, abortKind(context, 'runner_error'));
-  return { source, route: routed.route, launch, fallback: routed.fallback === true };
+  return { source, route: routed.route, launch };
 }
 
 /** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a worktree build step is contained by `budget`. */
-async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch, fallback }: Routed, budget?: ResourceBudget, conflicted?: readonly string[]): Promise<StepResult> {
+async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed, budget?: ResourceBudget, conflicted?: readonly string[]): Promise<StepResult> {
   context.routed(route);
   const place = await workplace(deps, context, source);
   const agent = stepIdentity(context.step);
@@ -453,12 +438,12 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   context.signal.addEventListener('abort', stop, { once: true });
   try {
     const builds = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
-    const scope = await buildScope(context, place.build, builds, conflicted !== undefined);
+    const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined);
     const ask = conflicted ? resolveTask(conflicted) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed);
     const task = await buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build', ask);
     const end = await acp.prompt(await promptOf(deps, { sessionId, instructions: agent.instructions, task }), 'step');
     const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
-    const ran = { route, usage, ...(fallback ? { fallback: true as const } : {}) };
+    const ran = { route, usage };
     if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
     const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
     return { ...withLastWords(await turnOutcome(deps, context, source, { builds, buildFiles: scope.buildFiles, conflicted }), said), ...ran };
@@ -514,12 +499,6 @@ function verdictOf(conn: SqlConnection, context: StepContext): Pick<StepResult, 
   return { outcome: 'succeeded', verdict, summary: summary ?? `Reviewer: ${verdict}`, ...(findings === null ? {} : { findings: JSON.parse(findings) as string[] }) };
 }
 
-/** The change a review is shown: the commit the build started from, and the files it committed over it (undefined when git could not list them). */
-interface ReviewScope {
-  readonly baseCommit: string;
-  readonly changedFiles: readonly string[] | undefined;
-}
-
 /** What a build or repair is told about the project check: Relay runs the whole of it after the turn, so the Coder runs only what it touched. */
 function checkBoundary(conn: SqlConnection): string {
   const command = checkCommand(conn);
@@ -539,6 +518,7 @@ function reviewContext(conn: SqlConnection, sliceId: string, reviewed: ReviewSco
   const ran = conn.prepare(LATEST_PASSING_CHECK).get(sliceId) as { command: string; countsKnown: number; passed: number; failed: number } | undefined;
   const counts = ran?.countsKnown === 1 ? ` (${ran.passed} passed, ${ran.failed} failed)` : '';
   lines.push(`Latest project check: ${ran ? `passed${counts} with \`${ran.command}\`` : 'none has passed yet'}`);
+  if (reviewed?.rereview) lines.push(rereviewSection(reviewed.rereview));
   lines.push('Review the diff and read the code. Do not re-run checks, builds, linters or tests: Relay runs them.');
   return lines.join('\n');
 }
@@ -652,12 +632,15 @@ function resolveTask(conflicted: readonly string[]): string {
  * review is shown. Every other step (and a conflict resolution) asks git nothing.
  */
 async function buildScope(
-  { step }: StepContext, build: Worktree | undefined, writable: Worktree | undefined, conflicted: boolean,
+  { conn }: LiveDeps, { step, runId }: StepContext, build: Worktree | undefined, writable: Worktree | undefined, conflicted: boolean,
 ): Promise<{ buildFiles: readonly string[]; reviewed: ReviewScope | undefined }> {
   if (conflicted || !build || (step.step_type !== 'repair' && step.step_type !== 'review')) return { buildFiles: [], reviewed: undefined };
   const committed = await committedFiles(build);
-  if (step.step_type === 'review') return { buildFiles: [], reviewed: { baseCommit: build.baseCommit, changedFiles: committed } };
-  return { buildFiles: writable ? committed ?? [] : [], reviewed: undefined };
+  if (step.step_type === 'repair') return { buildFiles: writable ? committed ?? [] : [], reviewed: undefined };
+  const { round, previous, scopeWarnedFiles } = loadReviewHistory(conn, runId);
+  const repairFiles = previous?.reviewedCommit ? await changedPaths(build.path, previous.reviewedCommit, 'HEAD').catch(() => undefined) : undefined;
+  const rereview = previous ? { round, previous, repairFiles, scopeWarnedFiles } : undefined;
+  return { buildFiles: [], reviewed: { baseCommit: build.baseCommit, changedFiles: committed, rereview } };
 }
 
 /** The files the build committed over its base (what a repair is to stay within, and what a review reads), or undefined when git cannot list them. */

@@ -23,7 +23,8 @@ Showing things in a reply: chart data with a \`\`\`chart JSON block (bar, hbar, 
 Keep replies short: one or two sentences on what you did and why it matters. Relay's screens show the plans and checks.`;
 
 const REVIEW_CORE = `You are an independent, adversarial reviewer. Never edit files. Cite concrete evidence for every finding (file, line, the failure, the minimal fix). `
-  + 'End with exactly one relay `verdict` tool call (approve, approve_with_fixes, changes_needed or needs_decision) with your `summary`, your `findings` and, on a slice, your ruling on each acceptance check in `checks`.';
+  + 'End with exactly one relay `verdict` tool call with your `summary`, your `findings` (severity `must` blocks approval, `small` is optional polish) and, on a slice, your ruling on each acceptance check in `checks`: '
+  + 'approve when every check is met and no finding is `must` (small notes allowed), changes_needed for any `must` finding or unmet check, needs_decision only for a question the owner must answer. A verdict that contradicts its findings or rulings is refused.';
 
 const REPAIR_CORE = 'Fix the exact root causes of the failing check or review without redoing sound parts. Stay within the slice and the failure\'s scope, '
   + 'verify with targeted checks only, and tick each of the slice\'s tasks with the relay `task_done` tool.';

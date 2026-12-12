@@ -1,7 +1,7 @@
 // The `verdict` tool: a reviewer's one verdict on the review step it was dispatched for, with its summary, its findings
 // and its rulings on any of the slice's acceptance checks (a test-proved one included), each kept with its reason, its
 // review step and when. All four contract verdicts are accepted, `needs_decision` included (the FSM then holds the slice
-// for the owner); anything else is refused. Everything is written in one transaction: a ruling on a check the slice does not have refuses the whole verdict, and a review of a run with no slice rules none.
+// for the owner); anything else is refused, as is an approval that contradicts a `must` finding or a check ruled not met. Everything is written in one transaction: a ruling on a check the slice does not have refuses the whole verdict, and a review of a run with no slice rules none.
 import { REVIEW_VERDICTS, type ReviewVerdict } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { ToolCaller, ToolHandler } from './server';
@@ -31,6 +31,15 @@ const findingLine = ({ text, file, line: at, severity }: Finding): string =>
 /** A check ruled not met is a finding too, so the repair sees why. */
 const unmet = ({ checkId, met, reason }: Ruling): string[] => (met ? [] : [`Acceptance check ${checkId} is not met${reason ? `: ${reason}` : ''}`]);
 
+/** Why an approval is refused: it names a blocking finding or an unmet check, so `changes_needed` is the verdict that fits. Null when the verdict is consistent. */
+function contradiction(verdict: ReviewVerdict, findings: readonly Finding[], rulings: readonly Ruling[]): string | null {
+  if (verdict !== 'approve' && verdict !== 'approve_with_fixes') return null;
+  const unmetCheck = rulings.find((ruling) => !ruling.met);
+  if (unmetCheck) return `Cannot give "${verdict}" while acceptance check ${unmetCheck.checkId} is ruled not met; use "changes_needed" or "needs_decision".`;
+  if (findings.some((finding) => finding.severity === 'must')) return `Cannot give "${verdict}" with a "must" finding; use "changes_needed", or mark non-blocking polish "small".`;
+  return null;
+}
+
 /** The handler, recording the verdict on the caller's running review dispatch: shown only to a review step's session. */
 export function verdictTool(conn: SqlConnection, now: () => number = Date.now): ToolHandler {
   const shownTo = ({ dispatchId }: ToolCaller): boolean => dispatchId !== null && conn.prepare(IS_REVIEW).get(dispatchId) !== undefined;
@@ -39,7 +48,10 @@ export function verdictTool(conn: SqlConnection, now: () => number = Date.now): 
     if (!isVerdict(verdict)) throw new Error(`verdict must be one of ${REVIEW_VERDICTS.join(', ')}`);
     const summary = typeof args.summary === 'string' ? args.summary : null;
     const rulings = (args.checks ?? []) as readonly Ruling[];
-    const findings = [...((args.findings ?? []) as readonly Finding[]).map(findingLine), ...rulings.flatMap(unmet)];
+    const raw = (args.findings ?? []) as readonly Finding[];
+    const refused = contradiction(verdict, raw, rulings);
+    if (refused) throw new Error(refused);
+    const findings = [...raw.map(findingLine), ...rulings.flatMap(unmet)];
     const { dispatchId } = caller;
     const written = dispatchId !== null && conn.transaction(() => {
       const changed = Number(conn.prepare(SET_VERDICT).run(verdict, summary, findings.length > 0 ? JSON.stringify(findings) : null, now(), dispatchId).changes) > 0;

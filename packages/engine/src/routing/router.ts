@@ -80,50 +80,23 @@ function earliestReset(routes: readonly StepSlotConfig[], { subscriptions, now }
 
 // ---- Lane 2: autonomous workflow steps ----
 
-/** One step to route: the workflow it belongs to, the routes it already ran on, and for a review, the builder's. */
+/** One step to route: the workflow it belongs to and the routes it already ran on. */
 export interface StepRequest {
   readonly workflowSlug: string;
   readonly step: WorkflowStep;
   /** Routes this step already ran on in this run (`pipeline_runtime.tried_routes`, so it survives a restart). */
   readonly tried: readonly StepSlotConfig[];
-  /** The route the work under review was actually built on, after any fallback; null for every other step. */
-  readonly builtOn: StepSlotConfig | null;
   /** Routes this step failed to run on (`executionFailed` in `tried_routes_json`): never dispatched again in this run. */
   readonly excluded?: readonly StepSlotConfig[];
-  /**
-   * The audited last resort for a review: once every usable rival-family slot failed to run, a slot of the builder's own
-   * family may run it (another model first). Off by default, and always off in `preflight`.
-   */
-  readonly allowSameFamilyFallback?: boolean;
 }
 
 /**
- * Where a step runs, or why it waits: `quota` while quota resets, `no_model` or `no_reviewer` for the owner to fix,
- * `escalation_exhausted` once every route it could run on failed to run. `fallback` marks a review relaxed onto the
- * builder's own family, which the runner audits as `review_fallback`.
+ * Where a step runs, or why it waits: `quota` while quota resets, `no_model` for the owner to fix,
+ * `escalation_exhausted` once every route it could run on failed to run.
  */
 export type StepRoute =
-  | { readonly kind: 'dispatch'; readonly route: StepSlotConfig; readonly spilled: boolean; readonly fallback?: true }
+  | { readonly kind: 'dispatch'; readonly route: StepSlotConfig; readonly spilled: boolean }
   | { readonly kind: 'hold'; readonly hold: UnifiedHold };
-
-/** A model family, from the words in a model's name, else from its provider's makers, else the provider's key. */
-type Family = string;
-
-const FAMILY_WORDS: readonly (readonly [Family, RegExp])[] = [
-  ['anthropic', /claude|opus|sonnet|haiku|fable/i],
-  ['google', /gemini/i],
-  ['openai', /gpt|codex|\bo[134]\b|\bo[134]-/i],
-];
-const PROVIDER_FAMILY: Readonly<Partial<Record<RunnerKind, Family>>> = { claude: 'anthropic', agy: 'google', codex: 'openai' };
-
-/**
- * `route`'s family. A custom ACP tool whose model's name says nothing takes its provider's key, so two accounts of the
- * same provider are one family.
- */
-function familyOf(route: StepSlotConfig, subscriptions: readonly Subscription[]): Family {
-  const provider = providerOf(route.runner, subscriptions);
-  return FAMILY_WORDS.find(([, words]) => words.test(route.model))?.[0] ?? (Object.hasOwn(PROVIDER_FAMILY, provider) ? PROVIDER_FAMILY[provider] : undefined) ?? provider;
-}
 
 type Candidate = { readonly slot: StepSlotConfig; readonly usedPercent: number };
 
@@ -171,60 +144,24 @@ function sortSlots(slots: readonly StepSlotConfig[], tried: readonly StepSlotCon
 }
 
 /**
- * Routes one step over its own ordered slots. A review never runs on the builder's family; if every slot is that
- * family, the owner is asked. Routes that failed to run (`excluded`) are skipped outright. Usable slots not yet tried
+ * Routes one step over its own ordered slots, the owner's order verbatim (a review included: it may run on the builder's
+ * own provider or model). Routes that failed to run (`excluded`) are skipped outright. Usable slots not yet tried
  * come before those already tried; among them the first under the spill watermark wins (a slot passed over for being
- * above it is a sideways spill), and when every one is above it, the first runs anyway. Only when every usable
- * rival-family slot of a review failed to run, and `allowSameFamilyFallback` is set, may a slot of the builder's own
- * family run it; when nothing is left after routes failed to run, the step holds as `escalation_exhausted`.
+ * above it is a sideways spill), and when every one is above it, the first runs anyway. When nothing can run, the step
+ * holds for what blocks its slots, or as `escalation_exhausted` once only routes that failed to run remain.
  */
 export function routeStep(request: StepRequest, availability: Availability): StepRoute {
-  const { step, builtOn } = request;
-  const configured = withoutRepeatedSlots(step.models);
-  const { subscriptions } = availability;
-  const builderFamily = step.step_type === 'review' && builtOn ? familyOf(builtOn, subscriptions) : null;
-  const rivals = builderFamily ? configured.filter((slot) => familyOf(slot, subscriptions) !== builderFamily) : configured;
-  if (builderFamily && configured.length > 0 && rivals.length === 0) {
-    return {
-      kind: 'hold',
-      hold: holdOf({ code: 'no_reviewer', workflowSlug: request.workflowSlug, stepName: step.step_name, builderFamily, configuredCount: configured.length }),
-    };
-  }
-  const { untried, retried, blocked } = sortSlots(rivals.filter((slot) => !failedOn(request, slot)), request.tried, availability);
+  const { step } = request;
+  const excluded = request.excluded ?? [];
+  const slots = withoutRepeatedSlots(step.models).filter((slot) => !excluded.some((route) => sameRoute(route, slot)));
+  const { untried, retried, blocked } = sortSlots(slots, request.tried, availability);
   // Routes already run on are a last resort: the watermark only chooses among them when no untried slot can run.
   const watermark = availability.spillWatermarkPercent ?? DEFAULT_SPILL_WATERMARK;
   const pick = pickUnderWatermark(untried.length > 0 ? untried : retried, watermark);
   if (pick) return { kind: 'dispatch', route: pick.slot, spilled: pick.spilled };
-  return lastResort(request, configured, rivals, blocked, availability);
-}
-
-/** Whether `slot` is one of the routes the step failed to run on. */
-const failedOn = (request: StepRequest, slot: StepSlotConfig): boolean => (request.excluded ?? []).some((route) => sameRoute(route, slot));
-
-/**
- * No rival slot can run: once every usable rival failed to run (one did, and none is left), the audited same-family
- * fallback when allowed; else the hold for what blocks the slots, or `escalation_exhausted` when only failures remain.
- */
-function lastResort(request: StepRequest, configured: readonly StepSlotConfig[], rivals: readonly StepSlotConfig[], blocked: readonly Blocked[], availability: Availability): StepRoute {
-  const { builtOn, step } = request;
-  const excluded = request.excluded ?? [];
-  const mayFallBack = builtOn && request.allowSameFamilyFallback && rivals.length < configured.length && rivals.some((slot) => failedOn(request, slot));
-  const own = configured.filter((slot) => !rivals.includes(slot) && !failedOn(request, slot));
-  const fallback = mayFallBack ? sameFamilyFallback(request, own, builtOn, availability) : null;
-  if (fallback?.route) return fallback.route;
-  // A same-family slot waiting only on quota is a wait for the reset, not an exhausted step.
-  const waiting = [...blocked, ...(fallback?.overQuota ?? [])];
-  if (waiting.length > 0 || excluded.length === 0) return { kind: 'hold', hold: holdFor(request, waiting, availability) };
+  if (blocked.length > 0 || excluded.length === 0) return { kind: 'hold', hold: holdFor(request, blocked, availability) };
   const lastError = `Every route listed for ${step.step_name} failed to run (${excluded.map((route) => `${route.runner}/${route.model}`).join(', ')})`;
   return { kind: 'hold', hold: holdOf({ code: 'escalation_exhausted', stepName: step.step_name, attempts: excluded.length, lastError }) };
-}
-
-/** The builder-family slot a review falls back to, another model than the builder's first; none when no slot can run, with those only quota blocks. */
-function sameFamilyFallback(request: StepRequest, own: readonly StepSlotConfig[], builtOn: StepSlotConfig, availability: Availability): { route: StepRoute | null; overQuota: readonly Blocked[] } {
-  const ordered = [...own.filter((slot) => slot.model !== builtOn.model), ...own.filter((slot) => slot.model === builtOn.model)];
-  const { untried, retried, blocked } = sortSlots(ordered, request.tried, availability);
-  const pick = (untried.length > 0 ? untried : retried)[0];
-  return { route: pick ? { kind: 'dispatch', route: pick.slot, spilled: false, fallback: true } : null, overQuota: blocked.filter((each) => each.blocker === 'over_quota') };
 }
 
 const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repair']);
@@ -232,18 +169,13 @@ const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repa
 /**
  * Pre-dispatch preflight: every enabled model step of `workflow` has a slot that can run now, checked before the slice
  * is dispatched so it never starts work it cannot finish. Returns the first step's hold, or null when all can run.
- * Disabled steps are skipped. A review is checked against the route its build step would take now, so a workflow
- * with no cross-family reviewer holds before any work starts rather than at review.
+ * Disabled steps are skipped.
  */
 export function preflight(workflow: Workflow, availability: Availability): UnifiedHold | null {
-  let builtOn: StepSlotConfig | null = null;
   for (const step of workflow.steps) {
     if (!step.enabled || !MODEL_STEPS.has(step.step_type)) continue;
-    // Strict: no excluded route and never the same-family fallback, so a workflow with no rival reviewer holds up front.
-    const request = { workflowSlug: workflow.slug, step, tried: [], builtOn: step.step_type === 'review' ? builtOn : null, excluded: [], allowSameFamilyFallback: false };
-    const routed = routeStep(request, availability);
+    const routed = routeStep({ workflowSlug: workflow.slug, step, tried: [] }, availability);
     if (routed.kind === 'hold') return routed.hold;
-    if (step.step_type === 'agent') builtOn = routed.route;
   }
   return null;
 }

@@ -20,7 +20,7 @@ import { sweepStaleDispatches } from './watchdog';
 const fails = (n: number): 'fail'[] => Array<'fail'>(n).fill('fail');
 /** A check or re-test whose tests ran and failed. */
 const testsFailed = { outcome: 'failed', summary: '1 test failed', failureKind: 'tests_failed' } as const;
-/** A model of another family than the builder's, so a review can be routed away from it. */
+/** A second reviewer slot after the builder's own model. */
 const REVIEWER_SLOT = { runner: 'claude', model: 'gemini' } as const;
 
 /**
@@ -357,18 +357,16 @@ describe('review execution failures', () => {
       .toEqual([{ outcome: 'timed_out', runner: 'claude', model: 'opus' }, { outcome: 'succeeded', runner: 'claude', model: 'opus' }]);
   });
 
-  test('a same-family fallback review is audited as review_fallback', async () => {
+  test('a review that ruled is not recorded as tried, so the same reviewer judges the repair; only a runner abort is', async () => {
     const conn = testProject();
-    const fallback = { outcome: 'succeeded' as const, route: { runner: 'claude', model: 'sonnet' }, verdict: 'approve' as const, fallback: true as const };
-    const { adapters } = scriptedAdapters({ review: [abort(GPT, 'no_verdict'), fallback] });
+    const { adapters, calls } = scriptedAdapters({ review: [{ outcome: 'succeeded', route: GPT, verdict: 'changes_needed' }, { outcome: 'succeeded', route: GPT, verdict: 'approve' }] });
     const runner = testRunner(conn, adapters);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
-    expect(conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE kind = 'review_fallback'").all()).toEqual([
-      { data: JSON.stringify({ step: 'review', route: fallback.route, reason: 'Every rival-family reviewer failed to run' }) },
-    ]);
+    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'review', 'merge']);
+    expect(JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json)).filter((tried: { step: string }) => tried.step === 'review')).toEqual([]);
   });
 
   test('a repair with a scope warning is audited and reviewed again, even after approve_with_fixes', async () => {

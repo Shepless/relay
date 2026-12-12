@@ -166,10 +166,9 @@ test('an omitted verdict preserves the reviewer\'s last assistant text cleanly',
   expect(reviewDispatch.last_error).toContain('The reviewer gave no verdict. Its last words: Reviewer noticed a subtle boundary condition.');
   // No verdict is a runner abort, not a verdict on the work: no repair ran, and with every reviewer route spent the slice holds.
   expect(sliceRow(engine.conn, 's-noverdict')).toMatchObject({ step: 'review', hold: { code: 'escalation_exhausted' } });
-  // The rival-family reviewer (Gemini) first, then, audited, the builder's own family as the last resort.
+  // The owner's order: the first reviewer (Opus, the builder's own model), then the next slot.
   expect(engine.conn.prepare("SELECT model_id AS model, failure_kind AS kind FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
-    .toEqual([{ model: 'gemini', kind: 'no_verdict' }, { model: 'opus', kind: 'no_verdict' }]);
-  expect(engine.conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE slice_id = 's-noverdict' AND kind = 'review_fallback'").get()).toEqual({ n: 1 });
+    .toEqual([{ model: 'opus', kind: 'no_verdict' }, { model: 'gemini', kind: 'no_verdict' }]);
   expect(engine.conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_type = 'repair'").get()).toEqual({ n: 0 });
 });
 

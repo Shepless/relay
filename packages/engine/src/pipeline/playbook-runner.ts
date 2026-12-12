@@ -17,13 +17,13 @@ import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
 import type { PromptAssembler } from '../files/prompt';
-import { preflight } from '../routing/router';
+import { preflight, routeStep } from '../routing/router';
 import { keepRecord } from '../tools/records';
 import { ChatReads } from '../views/chat-reads';
 import type { NotifyEvent } from '../views/chat-writes';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
-import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, routeOf, runCheck, turnUsage } from './adapters';
+import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, runCheck, turnUsage } from './adapters';
 import { keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { DONE_STEPS, gateRevisions, parkedGate, type ParkedGate } from './parked-gate';
@@ -563,14 +563,14 @@ export class PlaybookRunner {
     return { result: { outcome: ran.passed ? 'succeeded' : 'failed', summary: ran.summary, ...(ran.failureKind ? { failureKind: ran.failureKind } : {}) }, artifacts: [] };
   }
 
-  /** A model step routed over its own slots (a review away from the family of the run's latest agent step), run under an `agent` lease. */
+  /** A model step routed over its own slots , run under an `agent` lease. */
   private async model(
     run: Run, step: WorkflowStep, dispatchId: DispatchId, prior: readonly Handed[], tried: readonly StepSlotConfig[], signal: AbortSignal,
     onSession: (sessionId: string) => void,
   ): Promise<Ran> {
     const availability = availabilityOf(this.options.snapshots(), this.now());
     if (!availability) return { ...failed('The host has not said yet which models it can run'), final: true };
-    const routed = routeOf(this.conn, run.runId, run.playbook.slug, step, tried, availability);
+    const routed = routeStep({ workflowSlug: run.playbook.slug, step, tried }, availability);
     if (routed.kind === 'hold') return { ...failed(`No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`), final: true };
     const { route } = routed;
     const launch = runnerLaunch(route.runner, availability.subscriptions);

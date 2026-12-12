@@ -11,7 +11,7 @@ function feature(build: StepSlotConfig[], review: StepSlotConfig[] = [GPT], repa
 }
 
 const build = (slots: StepSlotConfig[], availability: Availability, tried: StepSlotConfig[] = []) =>
-  routeStep({ workflowSlug: 'feature', step: step('build', slots), tried, builtOn: null }, availability);
+  routeStep({ workflowSlug: 'feature', step: step('build', slots), tried }, availability);
 
 test('preflight holds on quota when only quota blocks, on no_model when nothing listed can run, and never substitutes', () => {
   expect(preflight(feature([OPUS, GPT]), host([OPUS, GPT]))).toBeNull();
@@ -42,13 +42,9 @@ test('preflight holds on quota when only quota blocks, on no_model when nothing 
   expect(preflight(feature([GPT]), host([OPUS]))).toMatchObject({ detail: { missingSlots: [{ runner: 'codex', model: 'gpt-5', reason: 'signed_out' }] } });
 });
 
-test('preflight holds a single-family workflow on no_reviewer before the build runs, judging the review by the build it would get', () => {
-  const crossFamily = { code: 'no_reviewer', reason: expect.stringMatching(/\S/), detail: expect.objectContaining({ code: 'no_reviewer', stepName: 'review', builderFamily: 'anthropic' }) };
-  expect(preflight(feature([OPUS], [OPUS, SONNET]), host([OPUS, SONNET]))).toEqual(crossFamily);
-  // GPT is listed to review but signed out, so only Anthropic reviewers remain
-  expect(preflight(feature([OPUS], [SONNET, GPT]), host([OPUS, SONNET]))).toMatchObject({ code: 'no_model', detail: { stepName: 'review' } });
-  // the build would fall back to GPT now, so an Anthropic reviewer is cross-family
-  expect(preflight(feature([OPUS, GPT], [SONNET], [GPT]), host([SONNET, GPT], {}, [OPUS]))).toBeNull();
+test('preflight accepts a review listing only the builder\'s own family, and holds when none of its slots can run', () => {
+  expect(preflight(feature([OPUS], [OPUS, SONNET]), host([OPUS, SONNET]))).toBeNull();
+  expect(preflight(feature([OPUS], [GPT]), host([OPUS, SONNET]))).toMatchObject({ code: 'no_model', detail: { stepName: 'review' } });
 });
 
 test('a step spills sideways to its next slot at the watermark, and runs on its first usable slot when all are above it', () => {
@@ -59,21 +55,16 @@ test('a step spills sideways to its next slot at the watermark, and runs on its 
   expect(build([OPUS, GPT], host([OPUS, GPT], { claude: 100, codex: 95 }))).toEqual({ kind: 'dispatch', route: GPT, spilled: false });
 });
 
-test("a reviewer never shares the builder's actual family, judged by the model and not the runner", () => {
+test("a review runs on the owner's first available slot, whatever family or model built the work", () => {
   const all = host([AGY_SONNET, GPT, OPUS, SONNET]);
-  const review = (slots: StepSlotConfig[], builtOn: StepSlotConfig) =>
-    routeStep({ workflowSlug: 'feature', step: step('review', slots), tried: [], builtOn }, all);
+  const review = (slots: StepSlotConfig[], availability = all) => routeStep({ workflowSlug: 'feature', step: step('review', slots), tried: [] }, availability);
 
-  // the build fell back from Opus to GPT, so the first slot (an Anthropic model on agy) may review it
-  expect(review([AGY_SONNET, GPT, OPUS], GPT)).toMatchObject({ kind: 'dispatch', route: AGY_SONNET });
-  expect(review([AGY_SONNET, GPT, OPUS], OPUS)).toMatchObject({ kind: 'dispatch', route: GPT });
-  expect(review([OPUS, SONNET], OPUS)).toEqual({
-    kind: 'hold',
-    hold: {
-      code: 'no_reviewer', reason: expect.stringMatching(/\S/),
-      detail: { code: 'no_reviewer', workflowSlug: 'feature', stepName: 'review', builderFamily: 'anthropic', configuredCount: 2 },
-    },
-  });
+  expect(review([AGY_SONNET, GPT, OPUS])).toMatchObject({ kind: 'dispatch', route: AGY_SONNET });
+  // the builder's own provider, and its exact model, are fine
+  expect(review([OPUS, SONNET])).toMatchObject({ kind: 'dispatch', route: OPUS });
+  // only availability moves the order: a signed-out first slot passes to the next
+  const codexOut = { ...all, subscriptions: all.subscriptions.filter((sub) => sub.id !== 'codex') };
+  expect(review([GPT, SONNET], codexOut)).toMatchObject({ kind: 'dispatch', route: SONNET });
 });
 
 test('the routes a step already ran on, as kept across a restart, are tried last', () => {
@@ -114,24 +105,6 @@ test('a step reads its own subscription by id: signed in and ready, its windows 
   expect(build([WORK_OPUS], at(0, [signedOut]))).toMatchObject({ hold: { detail: { missingSlots: [{ runner: 'claude-work', reason: 'signed_out' }] } } });
 });
 
-test("a custom ACP tool's family is its provider's: named makers first, else the provider's key", () => {
-  const KIMI: StepSlotConfig = { runner: 'opencode', model: 'kimi-k2' };
-  const WORK_KIMI: StepSlotConfig = { runner: 'opencode-work', model: 'kimi-k2' };
-  const WORK_MODEL: StepSlotConfig = { runner: 'claude-work', model: 'm-fast' };
-  const slots = [KIMI, WORK_KIMI, WORK_MODEL, OPUS];
-  const availability: Availability = {
-    catalog: slots.map((slot) => ({ runner: slot.runner, model: slot.model, available: true })),
-    subscriptions: [subscription('opencode', 0, 'acp'), subscription('opencode-work', 0, 'acp'), subscription('claude-work', 0, 'claude'), subscription('claude', 0)],
-    now: 0,
-  };
-  const review = (slotsToTry: StepSlotConfig[], builtOn: StepSlotConfig) =>
-    routeStep({ workflowSlug: 'feature', step: step('review', slotsToTry), tried: [], builtOn }, availability);
-  // a second account of the same provider is the same family: the review skips it for another maker
-  expect(review([WORK_KIMI, OPUS], KIMI)).toMatchObject({ kind: 'dispatch', route: OPUS });
-  // a Claude-provided subscription is Anthropic, whatever its model is called
-  expect(review([WORK_MODEL, KIMI], OPUS)).toMatchObject({ kind: 'dispatch', route: KIMI });
-});
-
 test('an Antigravity subscription counts only its Gemini windows: a full Claude or GPT window never blocks or spills Gemini', () => {
   const agy = { ...subscription('agy', 0), quotaWindows: [window('all', 100, 9_000), window('claude', 100, 9_000, 'Gemini & Claude'), window('gemini', 10, null, 'Gemini')] };
   const availability: Availability = { ...host([GEMINI, GPT]), subscriptions: [agy, subscription('codex', 0)] };
@@ -141,54 +114,16 @@ test('an Antigravity subscription counts only its Gemini windows: a full Claude 
   expect(build([GEMINI, GPT], { ...availability, subscriptions: [geminiFull, subscription('codex', 0)] })).toEqual({ kind: 'dispatch', route: GPT, spilled: false });
 });
 
-test('a review route that failed to run is skipped outright; the next rival-family reviewer runs, even one already tried', () => {
-  const all = host([OPUS, GPT, GEMINI]);
-  const review = (slots: StepSlotConfig[], tried: StepSlotConfig[], excluded: StepSlotConfig[], allowSameFamilyFallback = true) =>
-    routeStep({ workflowSlug: 'feature', step: step('review', slots), tried, builtOn: OPUS, excluded, allowSameFamilyFallback }, all);
+test('a review route that failed to run is skipped outright, even by a later slot of the same family; one that only ran before comes last', () => {
+  const all = host([OPUS, SONNET, GPT, GEMINI]);
+  const review = (slots: StepSlotConfig[], tried: StepSlotConfig[], excluded: StepSlotConfig[]) =>
+    routeStep({ workflowSlug: 'feature', step: step('review', slots), tried, excluded }, all);
 
   expect(review([GPT, GEMINI, SONNET], [GPT], [GPT])).toEqual({ kind: 'dispatch', route: GEMINI, spilled: false });
-  // GEMINI ran once and gave a real verdict (tried, not excluded): it is the last resort before any same-family fallback
-  expect(review([GPT, GEMINI, SONNET], [GPT, GEMINI], [GPT])).toEqual({ kind: 'dispatch', route: GEMINI, spilled: false });
+  // GEMINI ran once and gave a real verdict (tried, not excluded): it is still taken before nothing
+  expect(review([GPT, GEMINI], [GPT, GEMINI], [GPT])).toEqual({ kind: 'dispatch', route: GEMINI, spilled: false });
   // an excluded route at another effort is still a different route
   expect(review([GPT], [], [{ ...GPT, effort: 'low' }])).toMatchObject({ kind: 'dispatch', route: GPT });
-});
-
-test('only after every usable rival-family reviewer failed to run does a review fall back, audited, to the builder family, another model first', () => {
-  const all = host([OPUS, SONNET, GPT, GEMINI]);
-  const review = (slots: StepSlotConfig[], excluded: StepSlotConfig[], allowSameFamilyFallback: boolean, availability = all) =>
-    routeStep({ workflowSlug: 'feature', step: step('review', slots), tried: excluded, builtOn: OPUS, excluded, allowSameFamilyFallback }, availability);
-
-  // rivals left: no fallback whatever the flag says
-  expect(review([OPUS, SONNET, GPT, GEMINI], [GPT], true)).toEqual({ kind: 'dispatch', route: GEMINI, spilled: false });
-  // every rival failed: Sonnet (another model of the builder's family) before Opus, the builder's own model
-  expect(review([OPUS, SONNET, GPT, GEMINI], [GPT, GEMINI], true)).toEqual({ kind: 'dispatch', route: SONNET, spilled: false, fallback: true });
-  expect(review([OPUS, SONNET, GPT], [GPT, SONNET], true)).toEqual({ kind: 'dispatch', route: OPUS, spilled: false, fallback: true });
-  // a rival that is only blocked (signed out) and never failed to run, left over: the fallback is still allowed, since none can run
-  const codexOut = { ...all, subscriptions: all.subscriptions.filter((sub) => sub.id !== 'codex') };
-  expect(review([SONNET, GPT, GEMINI], [GEMINI], true, codexOut)).toMatchObject({ kind: 'dispatch', route: SONNET, fallback: true });
-  // without the flag the exclusion stays strict: the step holds, as escalation_exhausted when nothing else blocks
-  expect(review([OPUS, SONNET, GPT, GEMINI], [GPT, GEMINI], false)).toEqual({
-    kind: 'hold',
-    hold: {
-      code: 'escalation_exhausted', reason: expect.stringMatching(/\S/),
-      detail: { code: 'escalation_exhausted', stepName: 'review', attempts: 2, lastError: 'Every route listed for review failed to run (codex/gpt-5, agy/gemini-3-pro)' },
-    },
-  });
-  // a rival family that never failed to run (none configured) is still no_reviewer: the fallback never relaxes that
-  expect(review([OPUS, SONNET], [], true)).toMatchObject({ kind: 'hold', hold: { code: 'no_reviewer' } });
-  // every route of every family failed to run: escalation_exhausted
-  expect(review([OPUS, SONNET, GPT], [GPT, SONNET, OPUS], true)).toMatchObject({ kind: 'hold', hold: { code: 'escalation_exhausted', detail: { attempts: 3 } } });
-});
-
-test('a same-family fallback with every builder-family slot over quota waits on quota, not escalation_exhausted', () => {
-  const claudeFull = host([OPUS, SONNET, GPT], { claude: 100 });
-  expect(routeStep({ workflowSlug: 'feature', step: step('review', [OPUS, SONNET, GPT]), tried: [GPT], builtOn: OPUS, excluded: [GPT], allowSameFamilyFallback: true }, claudeFull))
-    .toMatchObject({ kind: 'hold', hold: { code: 'quota', detail: { runners: ['claude'], earliestResetAt: 5_000 } } });
-});
-
-test('preflight is strict: it never excludes a route nor falls back to the builder family', () => {
-  const template = DEFAULT_WORKFLOW_TEMPLATES.feature;
-  const models: Record<string, StepSlotConfig[]> = { build: [OPUS], review: [SONNET], repair: [OPUS] };
-  const flow: Workflow = { ...template, id: 'wf', steps: template.steps.map((s) => ({ ...s, models: models[s.step_name] ?? [] })) };
-  expect(preflight(flow, host([OPUS, SONNET]))).toMatchObject({ code: 'no_reviewer' });
+  // every listed route failed to run: escalation_exhausted
+  expect(review([OPUS, SONNET, GPT], [GPT, SONNET, OPUS], [GPT, SONNET, OPUS])).toMatchObject({ kind: 'hold', hold: { code: 'escalation_exhausted', detail: { attempts: 3 } } });
 });

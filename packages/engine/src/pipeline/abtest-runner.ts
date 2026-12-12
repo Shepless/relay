@@ -310,7 +310,7 @@ export class AbTestRunner {
     const effort = effortProblem(challenger, availability.subscriptions);
     if (effort !== null) throw new Error(`The challenger cannot run: ${effort}`);
     // Only the challenger is routed, as the owner picked it: a review is never moved off its family.
-    const routed = routeStep({ workflowSlug: workflow.slug, step: { ...step, models: [challenger] }, tried: [], builtOn: null }, availability);
+    const routed = routeStep({ workflowSlug: workflow.slug, step: { ...step, models: [challenger] }, tried: [] }, availability);
     if (routed.kind === 'hold') throw new Error(`The challenger ${routeName(challenger)} cannot run now (${routed.hold.code}: ${routed.hold.reason})`);
   }
 

@@ -1,4 +1,4 @@
-import type { StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
+import type { WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +15,7 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { HostBridge, HostInput } from '../tools/preview';
 import { ReleaseRunner } from '../release/runner';
-import { liveAdapters, releaseNotes, routeOf, stepTask } from './adapters';
+import { liveAdapters, releaseNotes, stepTask } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
 
 const cleanups: (() => void)[] = [];
@@ -32,23 +32,6 @@ function reviewRun(): SqlConnection {
     UPDATE slices SET spec_markdown = 'Build the thing.';`);
   return conn;
 }
-
-/** A finished, successful dispatch of run `r1` on `route`, ended at `at`. */
-const built = (conn: SqlConnection, id: string, stepType: string, route: StepSlotConfig, at: number): void => {
-  conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, outcome, runner_kind, model_id, created_at, updated_at, ended_at)
-    VALUES (?, 'r1', ?, ?, 'ended', 'succeeded', ?, ?, 1, ?, ?)`).run(id, stepType, stepType, route.runner, route.model, at, at);
-};
-
-test('a review is routed away from the family of the run\'s latest build, a repair included', () => {
-  const conn = reviewRun();
-  const availability = { catalog, subscriptions: [subscription('claude', 0)], now: 1 };
-  built(conn, 'b1', 'agent', GEMINI, 10);
-  expect(routeOf(conn, 'r1', 'feature', review, [], availability)).toMatchObject({ kind: 'dispatch', route: OPUS });
-
-  // The repair on Opus is now the work under review: Gemini, not Opus, reviews it.
-  built(conn, 'p1', 'repair', OPUS, 20);
-  expect(routeOf(conn, 'r1', 'feature', review, [], availability)).toMatchObject({ kind: 'dispatch', route: GEMINI });
-});
 
 test('a review step is prompted with its core mechanics, its brief, the rules and the Living Docs with no host agent consulted, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
   const conn = reviewRun();

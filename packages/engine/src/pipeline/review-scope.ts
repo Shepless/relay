@@ -1,0 +1,78 @@
+// What a re-review is shown beyond the first: the run's earlier judged reviews and the repair made since, so a reviewer
+// verifies what was found instead of hunting the whole diff afresh. A review that never ruled (`verdict IS NULL`: a runner
+// abort) is not a round, so a retry after one is still a full first review. Every query seeks one run's rows by index.
+import type { ReviewVerdict } from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
+
+/** A review that ruled, and the commit it was shown (the latest build or repair head before it). */
+export interface PriorReview {
+  readonly round: number;
+  readonly verdict: ReviewVerdict;
+  readonly summary: string | null;
+  readonly findings: readonly string[];
+  readonly reviewedCommit: string | null;
+}
+
+/** What a round 2+ review is told: the review it verifies, what the repair changed since, and any file the repair strayed into. */
+export interface Rereview {
+  readonly round: number;
+  readonly previous: PriorReview;
+  /** The files changed from the reviewed commit to HEAD; undefined when git could not list them. */
+  readonly repairFiles: readonly string[] | undefined;
+  readonly scopeWarnedFiles: readonly string[];
+}
+
+/** The change a review is shown: the commit the build started from, the files it committed over it (undefined when git could not list them), and a re-review's history. */
+export interface ReviewScope {
+  readonly baseCommit: string;
+  readonly changedFiles: readonly string[] | undefined;
+  readonly rereview?: Rereview | undefined;
+}
+
+/** The run's judged reviews, oldest first (`step_dispatches_run_created` seeks the run and serves the order). */
+export const PRIOR_REVIEWS = `SELECT rowid, verdict, summary, findings_json AS findings FROM step_dispatches
+  WHERE run_id = ? AND step_type = 'review' AND verdict IS NOT NULL ORDER BY created_at, rowid`;
+/** The commit the build or repair left before dispatch `?2` (by rowid): what a review of it was shown. */
+export const REVIEWED_COMMIT_BEFORE = `SELECT head_commit AS commitId FROM step_dispatches
+  WHERE run_id = ?1 AND head_commit IS NOT NULL AND rowid < ?2 ORDER BY created_at DESC, rowid DESC LIMIT 1`;
+/** The files repairs touched out of scope in this run after dispatch `?2` (`pipeline_events_run` seeks the run, the dispatch by its key). */
+export const SCOPE_WARNINGS_SINCE = `SELECT e.data_json AS data FROM pipeline_events AS e JOIN step_dispatches AS d ON d.id = e.dispatch_id
+  WHERE e.run_id = ?1 AND e.kind = 'repair_scope_warning' AND d.rowid > ?2 ORDER BY e.id`;
+
+interface PriorRow { rowid: number; verdict: ReviewVerdict; summary: string | null; findings: string | null }
+
+/** The round the next review of `runId` is, the latest judged review before it, and the files repairs strayed into since. */
+export function loadReviewHistory(conn: SqlConnection, runId: string): { round: number; previous: PriorReview | null; scopeWarnedFiles: readonly string[] } {
+  const prior = conn.prepare(PRIOR_REVIEWS).all(runId) as unknown as PriorRow[];
+  const last = prior.at(-1);
+  if (!last) return { round: 1, previous: null, scopeWarnedFiles: [] };
+  const reviewed = conn.prepare(REVIEWED_COMMIT_BEFORE).get(runId, last.rowid) as { commitId: string } | undefined;
+  const warned = (conn.prepare(SCOPE_WARNINGS_SINCE).all(runId, last.rowid) as { data: string }[])
+    .flatMap(({ data }) => (JSON.parse(data) as { files?: string[] }).files ?? []);
+  return {
+    round: prior.length + 1,
+    previous: { round: prior.length, verdict: last.verdict, summary: last.summary, findings: JSON.parse(last.findings ?? '[]') as string[], reviewedCommit: reviewed?.commitId ?? null },
+    scopeWarnedFiles: [...new Set(warned)].sort(),
+  };
+}
+
+const list = (files: readonly string[]): string => files.map((file) => `- ${file}`).join('\n');
+
+/** The re-review section of a review's task: what to verify, what changed since, and the rules that keep the review from moving the goalposts. */
+export function rereviewSection({ round, previous, repairFiles, scopeWarnedFiles }: Rereview): string {
+  const since = previous.reviewedCommit ? `${previous.reviewedCommit.slice(0, 12)}..HEAD` : 'the last review';
+  const lines = [`Re-review (round ${round}):`];
+  if (previous.reviewedCommit) lines.push(`Previously reviewed commit: ${previous.reviewedCommit}`);
+  lines.push(repairFiles === undefined ? `Files changed since the last review: they could not be listed; inspect ${since} directly.`
+    : repairFiles.length === 0 ? `Files changed since the last review (${since}): none` : `Files changed since the last review (${since}):\n${list(repairFiles)}`);
+  if (scopeWarnedFiles.length > 0) lines.push(`Out-of-scope files a repair touched (audit these carefully):\n${list(scopeWarnedFiles)}`);
+  lines.push(`Prior review (round ${previous.round}, verdict: ${previous.verdict}) findings to verify:`);
+  if (previous.summary) lines.push(previous.summary);
+  lines.push(previous.findings.length === 0 ? 'None recorded.' : list(previous.findings));
+  lines.push(
+    'Verify every prior "must" finding and unmet acceptance check is resolved, and audit the repair diff and its direct callers for regressions. '
+    + 'Do not add "small" polish, style or refactor findings on code the repair did not touch; report a new finding there only if it is a severe "must" defect (correctness, crash, security, data loss or a broken acceptance check). '
+    + 'When every prior "must" finding is resolved, every acceptance check is met and the repair introduces no regression, give approve.',
+  );
+  return lines.join('\n');
+}

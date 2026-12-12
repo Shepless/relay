@@ -44,8 +44,6 @@ export interface StepResult {
   /** The commit a build or repair left in its worktree, and that worktree. */
   readonly headCommit?: string;
   readonly worktreeId?: string;
-  /** A review run, as an audited last resort, on the builder's own family after every rival reviewer failed to run. */
-  readonly fallback?: true;
   /** A repair's changes to files unrelated to the slice (1–4 source files): kept, but the slice is reviewed again. */
   readonly scopeWarning?: readonly string[];
   readonly usage?: Pick<DispatchEnd, 'inputTokens' | 'outputTokens' | 'costUsd' | 'costSource' | 'cacheReadTokens' | 'cacheWriteTokens' | 'thoughtTokens' | 'activeMs' | 'waitMs' | 'heldMs' | 'telemetryQuality'>;
@@ -118,10 +116,13 @@ export function toEnd(result: StepResult): DispatchEnd {
   };
 }
 
-/** The route a dispatch ran on, as `tried_routes_json` keeps it; a review its runner could not run is marked never to be tried again. */
+/**
+ * The route a dispatch ran on, as `tried_routes_json` keeps it. A review that ruled is not recorded (the same healthy
+ * reviewer judges the repair); one its runner could not run is marked never to be tried again.
+ */
 function triedOf(step: WorkflowStep, result: StepResult, end: DispatchEnd): TriedRoute | null {
-  if (!end.route) return null;
-  const executionFailed = step.step_type === 'review' && !passed(step, result) && end.verdict === null && isRunnerAbort(result.failureKind);
+  if (!end.route || (step.step_type === 'review' && end.verdict !== null)) return null;
+  const executionFailed = step.step_type === 'review' && end.verdict === null && isRunnerAbort(result.failureKind);
   return { step: step.step_name, route: end.route, ...(executionFailed ? { executionFailed: true as const } : {}) };
 }
 
@@ -350,12 +351,9 @@ export class WorkflowRunner {
     return { error: stored?.error ?? 'Step ended elsewhere', verdict: null, failureKind: result.failureKind ?? reaped };
   }
 
-  /** Records what the dispatch did that the owner should be able to audit: a same-family review fallback, a repair out of scope. */
+  /** Records what the dispatch did that the owner should be able to audit: a repair out of scope. */
   private audit(rt: SliceRuntime, step: WorkflowStep, dispatchId: DispatchId, result: StepResult, at: number): void {
     const base = { sliceId: rt.sliceId, runId: rt.runId, dispatchId, at };
-    if (result.fallback && result.route) {
-      writeMove(this.conn, { ...base, event: 'review_fallback', data: { step: step.step_name, route: result.route, reason: 'Every rival-family reviewer failed to run' } });
-    }
     if (result.scopeWarning && result.scopeWarning.length > 0) {
       this.store.forceReview(rt.runId);
       writeMove(this.conn, { ...base, event: 'repair_scope_warning', data: { step: step.step_name, files: [...result.scopeWarning] } });

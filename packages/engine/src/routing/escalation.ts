@@ -52,7 +52,7 @@ function resumesThread(thread: BuildThread, route: StepSlotConfig, availability:
 /** Routes an escalation over its step's own slots and says whether it resumes the build thread or starts fresh. */
 export function routeEscalation(request: EscalationRequest, availability: Availability): EscalationRoute {
   const { step, thread } = request;
-  const routed = routeStep({ workflowSlug: request.workflowSlug, step, tried: request.tried, builtOn: null }, availability);
+  const routed = routeStep({ workflowSlug: request.workflowSlug, step, tried: request.tried }, availability);
   if (routed.kind === 'hold') return routed;
   const resume = !request.escalated && step.step_type === 'repair' && thread !== null && resumesThread(thread, routed.route, availability);
   return { kind: 'dispatch', route: routed.route, session: resume ? 'resume' : 'fresh' };

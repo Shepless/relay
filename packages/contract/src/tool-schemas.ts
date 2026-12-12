@@ -607,7 +607,7 @@ export const TOOL_SCHEMAS = {
     limit: int('With `releaseId` or `sliceId`: most slices or steps to return (1-100, default 50).', 1, 100),
   }),
   // A worker's own: its verdict and ticks (the step and dispatch are known from its session: it never names them)
-  verdict: tool('Give verdict', 'Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS, 'Your verdict on the work.') }, {
+  verdict: tool('Give verdict', 'Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS, '"approve": every acceptance check met and no "must" finding (optional "small" notes are fine). "changes_needed": any "must" finding or unmet check. "needs_decision": a product question only the owner can answer.') }, {
     summary: str('Your review in a few lines.'), findings,
     checks: list(obj({ checkId: text('The acceptance check\'s id, as the plan gives it.'), met: bool('Whether the work meets it.') }, {
       reason: str('Why it is met or not.'),

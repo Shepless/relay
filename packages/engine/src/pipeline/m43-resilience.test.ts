@@ -1,6 +1,6 @@
 // M43 resilience exit gate (M43/08): the assembled engine (real worktrees, merge queue, workflow runner, coordinator,
 // ToolServer and Lead tools on a temp git repository, with an in-memory ACP runner) proves end to end that
-//   1. a reviewer that gives no verdict is switched away from at once, then audited as a `review_fallback`, never repaired;
+//   1. a reviewer that gives no verdict is switched away from at once to the next listed reviewer, never repaired;
 //   2. two slices editing one file (adjacent lines, so git cannot merge them) land: the second resolves its conflict
 //      once (`resolve_conflict`), is re-checked, and merges;
 //   3. the repair scope guard reverts a repair that edits an unrelated test (`scope_violation`), and the next repair lands;
@@ -29,7 +29,7 @@ const valueOf = <T>(outcome: Outcome): T => {
   return outcome.value as T;
 };
 
-test('a silent reviewer is switched and audited without repair, a repair poisoning an unrelated test is reverted, and Lead reads both failed dispatches', async () => {
+test('a silent reviewer is switched without repair, a repair poisoning an unrelated test is reverted, and Lead reads both failed dispatches', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const reviews: Record<string, number> = {};
@@ -40,7 +40,7 @@ test('a silent reviewer is switched and audited without repair, a repair poisoni
       const slice = /Slice (s-[\w-]+)/.exec(prompt)?.[1] ?? 'unknown';
       if (prompt.includes('Review the change')) {
         reviews[slice] = (reviews[slice] ?? 0) + 1;
-        // s-review's first (rival-family) reviewer ends its turn without a verdict: a runner abort, not a ruling.
+        // s-review's first reviewer ends its turn without a verdict: a runner abort, not a ruling.
         if (slice === 's-review' && reviews[slice] === 1) {
           say('Reviewer hesitates over the boundary condition.');
           return;
@@ -67,7 +67,7 @@ test('a silent reviewer is switched and audited without repair, a repair poisoni
     id: string; step: string; model: string; outcome: string; kind: string | null;
   }[];
 
-  // 1. Reviewer `no_verdict`: an immediate switch, then the builder's own family as the audited last resort; no repair.
+  // 1. Reviewer `no_verdict`: an immediate switch to the next listed reviewer; no repair.
   addPlannedSlice(conn, 's-review', 'feature');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-review' as SliceId });
   await waitUntil(() => sliceRow(conn, 's-review').state === 'completed' || sliceRow(conn, 's-review').hold !== null);
@@ -75,12 +75,10 @@ test('a silent reviewer is switched and audited without repair, a repair poisoni
   const reviewSteps = dispatchesOf('s-review');
   expect(reviewSteps.map(({ step, model, kind }) => ({ step, model, kind }))).toEqual([
     { step: 'build', model: 'opus', kind: null }, { step: 'test', model: null, kind: null },
-    { step: 'review', model: 'gemini', kind: 'no_verdict' }, { step: 'review', model: 'opus', kind: null }, { step: 'merge', model: null, kind: null },
+    { step: 'review', model: 'opus', kind: 'no_verdict' }, { step: 'review', model: 'gemini', kind: null }, { step: 'merge', model: null, kind: null },
   ]);
-  expect(conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's-review' AND kind = 'review_fallback'").all())
-    .toEqual([{ data: expect.stringContaining('"model":"opus"') }]);
   const tried = JSON.parse((conn.prepare("SELECT tried_routes_json AS tried FROM pipeline_runtime WHERE slice_id = 's-review'").get() as { tried: string } | undefined)?.tried ?? '[]') as unknown[];
-  expect(tried).toEqual(expect.arrayContaining([expect.objectContaining({ step: 'review', executionFailed: true, route: expect.objectContaining({ model: 'gemini' }) })]));
+  expect(tried).toEqual(expect.arrayContaining([expect.objectContaining({ step: 'review', executionFailed: true, route: expect.objectContaining({ model: 'opus' }) })]));
   expect(read(repo, 'review.txt')).toBe('reviewed\n');
 
   // 3. Repair scope guard: the test-poisoning repair is reverted as `scope_violation`; the in-scope repair lands.
@@ -105,7 +103,7 @@ test('a silent reviewer is switched and audited without repair, a repair poisoni
   const reviewRead = valueOf<Record<string, unknown>>(await engine.tools.call(engine.leadToken, 'worker_read', { dispatchId: silent.id, limit: 20 }));
   expect(reviewRead).toMatchObject({
     kind: 'pipeline', sliceId: 's-review', stepName: 'review', stepType: 'review', state: 'failed', failureKind: 'no_verdict', verdict: null,
-    route: { runner: 'claude', model: 'gemini' }, lastError: expect.stringContaining('Reviewer hesitates over the boundary condition.'), checkRuns: [],
+    route: { runner: 'claude', model: 'opus' }, lastError: expect.stringContaining('Reviewer hesitates over the boundary condition.'), checkRuns: [],
   });
   const failedCheck = scopeSteps.find(({ step, outcome }) => step === 'test' && outcome === 'failed')!;
   const checkRead = valueOf<{ checkRuns: Record<string, unknown>[] } & Record<string, unknown>>(

@@ -74,6 +74,24 @@ test('a verdict on a review with no slice keeps its summary and findings, and ru
   expect(conn.prepare('SELECT met, ruled_reason AS reason, ruled_at AS at FROM acceptance_checks').all()).toEqual([{ met: 0, reason: null, at: null }]);
 });
 
+test('an approval that contradicts a must finding or an unmet check is refused and writes nothing; small notes and a bare verdict are fine', async () => {
+  const conn = dispatchProject('review');
+  conn.db.exec("INSERT INTO acceptance_checks (slice_id, check_key, position, text) VALUES ('s1', 'seen', 0, 'Seen')");
+  const server = new ToolServer({ verdict: verdictTool(conn, () => 7) });
+  const token = server.grant(worker());
+  const stored = () => conn.prepare('SELECT d.verdict, d.findings_json AS findings, c.met FROM step_dispatches AS d, acceptance_checks AS c WHERE d.id = ?').get(DISPATCH);
+  const untouched = { verdict: null, findings: null, met: 0 };
+
+  for (const verdict of ['approve', 'approve_with_fixes']) {
+    expect(await server.call(token, 'verdict', { verdict, findings: [{ text: 'Bug', severity: 'must' }] })).toMatchObject({ ok: false, error: expect.stringContaining('"must" finding') });
+    expect(await server.call(token, 'verdict', { verdict, checks: [{ checkId: 'seen', met: false }] })).toMatchObject({ ok: false, error: expect.stringContaining('check seen') });
+    expect(stored()).toEqual(untouched);
+  }
+  expect(await server.call(token, 'verdict', { verdict: 'approve', findings: [{ text: 'Rename it', severity: 'small' }], checks: [{ checkId: 'seen', met: true }] }))
+    .toEqual({ ok: true, value: { verdict: 'approve' } });
+  expect(stored()).toEqual({ verdict: 'approve', findings: JSON.stringify(['[small] Rename it']), met: 1 });
+});
+
 test('the listing carries each tool\'s title and MCP hints and leaves out the top-level oneOf, which every call is still held to', async () => {
   const server = new ToolServer({ workflow: answer, task_done: answer });
   const token = server.grant(lead());
