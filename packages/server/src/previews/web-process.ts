@@ -61,9 +61,12 @@ export class WebProcessAdapter implements PreviewAdapter {
    * port answers, the process exits, or `START_MS` passes. A process stopped or replaced while it starts is no failure.
    */
   async start(projectId: string, request: PreviewStart): Promise<Status> {
+    // refused before the running preview is halted, so a bad config never takes down a live one
+    const service = entryOf(request.config);
+    const cwd = folderOf(request.folder, service.cwd);
     const run = await this.serial(projectId, async () => {
       await this.halt(projectId);
-      const launched = await launch(request);
+      const launched = await launch(request, service, cwd);
       this.processes.set(projectId, launched);
       return launched;
     });
@@ -160,10 +163,8 @@ function folderOf(folder: string, cwd: string | undefined): string {
   return inside;
 }
 
-/** Spawns the entry service in its folder as its own process group, on a loopback port given as `$PORT`: a free one unless it names one. */
-async function launch(request: PreviewStart): Promise<Run> {
-  const service = entryOf(request.config);
-  const cwd = folderOf(request.folder, service.cwd);
+/** Spawns `service` (the request's entry) in `cwd` as its own process group, on a loopback port given as `$PORT`: a free one unless it names one. */
+async function launch(request: PreviewStart, service: Service, cwd: string): Promise<Run> {
   const port = typeof service.port === 'number' ? service.port : await freePort();
   const child = spawn(service.command, {
     cwd,

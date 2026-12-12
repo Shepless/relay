@@ -141,5 +141,7 @@ test('a service runs in its own folder under the checkout and with its own envir
   expect(await visit(url, '/', 'p-a.preview.example.test')).toMatch(new RegExp(`^env hi cwd ${join(feat.path, 'app')} pid`));
 
   manager.configure('p-a', { kind: 'web-process', services: [service({ cwd: '../elsewhere' })] });
-  await expect(manager.control('p-a', { action: 'restart', target: feat })).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('outside the project') });
+  await expect(manager.control('p-a', { action: 'start', target: feat })).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('outside the project') });
+  // refused before the live process is halted, so it still runs
+  expect(await manager.status('p-a')).toMatchObject({ state: 'running' });
 });

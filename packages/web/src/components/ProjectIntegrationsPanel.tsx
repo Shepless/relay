@@ -386,9 +386,13 @@ function AreaPanel({ area, integrationKey }: { readonly area: Area; readonly int
  */
 function recipeOf(config: PreviewConfig | null): string | null {
   if (config === null) return '';
-  if (config.kind === 'web-compose') return `docker compose -f ${config.composeFile} up`;
-  if (config.kind === 'web-process' && config.services.length === 1) return config.services[0]?.command ?? '';
-  return null;
+  if (config.kind === 'web-compose') {
+    return config.primaryService === undefined && config.devBridge !== true ? `docker compose -f ${config.composeFile} up` : null;
+  }
+  if (config.kind !== 'web-process' || config.services.length !== 1 || config.devBridge === true) return null;
+  const [service] = config.services;
+  const plain = service !== undefined && service.name === 'web' && service.cwd === undefined && (service.port === undefined || service.port === 'auto') && service.env === undefined;
+  return plain ? service.command : null;
 }
 
 /** The run recipe field and its Save, enabled once the recipe is filled and differs from the one saved. */

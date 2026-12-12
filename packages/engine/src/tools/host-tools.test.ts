@@ -131,7 +131,7 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['preview', { action: 'rebuild', target: 'slice/7' }, [
       { tool: 'status', input: {} }, { tool: 'control', input: { action: 'rebuild', target: { branch: 'slice/7', path: '/worktrees/7' } } },
     ]],
-    ['preview', { action: 'stdin', data: 'yes\n' }, [{ tool: 'control', input: { action: 'stdin', data: 'yes\n' } }]],
+    ['preview', { action: 'stdin', data: '\n' }, [{ tool: 'control', input: { action: 'stdin', data: '\n' } }]],
     ['preview', { action: 'clear_logs' }, [{ tool: 'control', input: { action: 'clearLogs' } }]],
     ['preview', { action: 'configure', config: CONSOLE, startNew: true }, [{ name: 'preview.configure', input: { config: CONSOLE, startNew: true } }]],
     ['recipe', { action: 'run', start: 'npm run dev', url: 'http://localhost:5173', prove: true }, [

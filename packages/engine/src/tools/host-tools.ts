@@ -166,7 +166,11 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       unpin: () => bridge.preview('control', { action: 'pin', pinned: false }),
       restart_service: (args) => bridge.preview('control', { action: 'restartService', service: text(args, 'service') }),
       exec: (args) => bridge.preview('exec', args),
-      stdin: (args) => bridge.preview('control', { action: 'stdin', data: text(args, 'data') }),
+      // a bare newline (Enter at a prompt) is valid input, so only emptiness is refused, not whitespace
+      stdin: (args) => {
+        if (typeof args.data !== 'string' || args.data.length === 0) throw new Error('data must be a non-empty string');
+        return bridge.preview('control', { action: 'stdin', data: args.data });
+      },
       clear_logs: () => bridge.preview('control', { action: 'clearLogs' }),
       configure: (args) => bridge.host('preview.configure', { config: args.config as HostInput<'preview.configure'>['config'], startNew: args.startNew === true }),
     },

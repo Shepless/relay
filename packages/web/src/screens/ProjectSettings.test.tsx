@@ -234,11 +234,16 @@ test('Integrations offers every deployment from the catalog and the connections 
 
 });
 
-test('the Preview panel shows a config no recipe can state, and does not make it editable', async () => {
+// a recipe could state only part of the Compose or service config, so saving one back would drop the rest
+test.each([
+  ['console', { kind: 'console', name: 'job', command: 'node', args: ['job.js'] }],
+  ['web-compose', { ...COMPOSE, devBridge: true }],
+  ['web-process', { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', cwd: 'app' }] }],
+])('the Preview panel shows a %s config no recipe can state, and does not make it editable', async (kind, config) => {
   const screen = await openIntegrations(TAG);
-  await screen.show('preview', { ...PREVIEW, adapter: 'console', surface: 'console', config: { kind: 'console', name: 'job', command: 'node', args: ['job.js'] } });
+  await screen.show('preview', { ...PREVIEW, config });
   const panel = region('Preview') as HTMLElement;
-  expect([panel.querySelector('input[aria-label="Run recipe"]'), panel.textContent]).toEqual([null, expect.stringContaining('Set by Lead as a console preview')]);
+  expect([panel.querySelector('input[aria-label="Run recipe"]'), panel.textContent]).toEqual([null, expect.stringContaining(`Set by Lead as a ${kind} preview`)]);
 });
 
 test('Deployment keeps typed build paths across providers, saves a local registry binding trimmed without blank paths, and resets to detected', async () => {
