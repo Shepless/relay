@@ -1,6 +1,6 @@
 import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -26,12 +26,11 @@ function project() {
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
   made.push({ conn, dir });
   const blobs = new BlobStore(join(dir, 'blobs'));
-  const knowledgeDir = join(dir, 'knowledge');
   const targets: { -readonly [K in keyof HostTargets]: HostTargets[K] } = { workflows: null };
   const items: number[] = [];
   conn.onChange(({ table, entityId }) => (table === 'items' ? void items.push(Number(entityId)) : undefined));
-  const cards = new CardReconciler({ conn, bus: conn, blobs, targets: () => targets, knowledgeDir, now: () => 777 });
-  return { conn, blobs, knowledgeDir, targets, items, cards, roadmap: new RoadmapStore(conn, () => 1) };
+  const cards = new CardReconciler({ conn, bus: conn, blobs, targets: () => targets, now: () => 777 });
+  return { conn, blobs, targets, items, cards, roadmap: new RoadmapStore(conn, () => 1) };
 }
 
 let chats = 0;
@@ -63,8 +62,8 @@ function change(conn: Conn, table: string, id: string, sql: string): void {
   });
 }
 
-test('each of the 8 bound approval actions settles live once its target is settled outside chat, and its chat stops waiting', async () => {
-  const { conn, knowledgeDir, targets, items, cards, roadmap } = project();
+test('each of the 7 bound approval actions settles live once its target is settled outside chat, and its chat stops waiting', async () => {
+  const { conn, targets, items, cards, roadmap } = project();
   roadmap.addMilestone({ id: 'm1', title: 'Ship', position: 1 });
   roadmap.addMilestone({ id: 'm2', title: 'Retry', position: 2 });
   roadmap.addMilestone({ id: 'm3', title: 'Drop', position: 3 });
@@ -73,7 +72,6 @@ test('each of the 8 bound approval actions settles live once its target is settl
     UPDATE slices SET state = 'active', hold_code = 'baseline_failing', hold_message = 'red', hold_since = 1 WHERE id = 'failed';
     INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('r1', 'm1', 'm1:1', 'Ship', 't', 'awaiting_gate', 5, 5);`);
   const gone = chat(conn, 'idle');
-  mkdirSync(join(knowledgeDir, 'old-pack'), { recursive: true });
   targets.workflows = [{ id: 'w1', slug: 'fast' }];
   const cases = [
     { approval: { tool: 'milestone', action: 'release', bindings: [{ kind: 'release', id: 'm1' }], releaseId: 'r1' }, answer: 'Releasing',
@@ -90,8 +88,6 @@ test('each of the 8 bound approval actions settles live once its target is settl
       act: () => change(conn, 'sessions', gone, `DELETE FROM sessions WHERE id = '${gone}'`) },
     { approval: { tool: 'workflow', action: 'remove', bindings: [{ kind: 'workflow', id: 'fast' }], targetWorkflowId: 'w1' }, answer: 'Already removed',
       act: () => { targets.workflows = []; cards.note('workflow', '*'); } },
-    { approval: { tool: 'knowledge', action: 'remove_packs', bindings: [{ kind: 'knowledge_pack', id: 'old-pack' }] }, answer: 'Already removed',
-      act: () => { rmSync(join(knowledgeDir, 'old-pack'), { recursive: true }); cards.note('knowledge_pack', 'old-pack'); } },
   ];
   const posted = cases.map(({ approval }) => {
     const sessionId = chat(conn);
@@ -169,11 +165,12 @@ test('a playbook gate card is bound to the gate and revision it was put up at: m
   expect(states(second, third)).toEqual(['Gate already resolved', 'open']);
 });
 
-test('a legacy standalone-agent card still open when the engine starts is settled as retired, never run, and its chat stops waiting', async () => {
+test('a legacy standalone-agent or knowledge-pack card still open when the engine starts is settled as retired, never run, and its chat stops waiting', async () => {
   const { conn, cards } = project();
   const sessionId = chat(conn);
   const removal = card(conn, sessionId, { tool: 'agent', action: 'remove', bindings: [{ kind: 'agent', id: 'Scout' }], args: { names: ['Scout'] } });
   const reset = card(conn, sessionId, { tool: 'agent', action: 'reset', args: { name: 'Reviewer' } });
+  const packs = card(conn, sessionId, { tool: 'knowledge', action: 'remove_packs', bindings: [{ kind: 'knowledge_pack', id: 'old-pack' }], args: { packs: ['old-pack'] } });
 
   cards.reconcileAll();
   await tick();
@@ -181,6 +178,7 @@ test('a legacy standalone-agent card still open when the engine starts is settle
   for (const id of [removal, reset]) {
     expect(payload(conn, id)).toMatchObject({ state: 'settled', answer: 'Standalone agents were retired', approval: { settledAt: 777 } });
   }
+  expect(payload(conn, packs)).toMatchObject({ state: 'settled', answer: 'Knowledge packs were retired', approval: { settledAt: 777 } });
   expect(stateOf(conn, sessionId)).toBe('idle');
 });
 

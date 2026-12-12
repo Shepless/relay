@@ -5,7 +5,7 @@
 import { isId, type EngineToServer, type Id, type MilestoneId, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
-import { loadPacks } from '../knowledge/packs';
+import { loadLivingDocs } from '../files/docs';
 import { checkCommand, checkRepository, recordCheck, runCheck, type CheckBlobs } from '../pipeline/project-check';
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
@@ -31,7 +31,8 @@ interface PipelineToolPlaces {
   readonly repoDir: string;
   /** Where a check run's output is kept. */
   readonly blobs: CheckBlobs;
-  readonly knowledgeDir: string;
+  /** The project's Markdown records, where its Living Docs are kept. */
+  readonly recordsDir: string;
   readonly pipeline: PipelineProcedures;
   readonly chats: ChatProcedures;
   readonly host: HostCall;
@@ -136,7 +137,7 @@ const SETUP_CONSENTS = "SELECT key, value FROM standing_consents WHERE key >= 's
 const SAVE_CONSENT = `INSERT INTO standing_consents (key, label, value, created_at) VALUES (?, ?, ?, ?)
   ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
 const FORGET_CONSENT = 'DELETE FROM standing_consents WHERE key = ?';
-const SETUP_ITEMS = { check: 'The project check', release: 'How the project is released', rules: 'House rules', knowledge: 'Knowledge topics' } as const;
+const SETUP_ITEMS = { check: 'The project check', release: 'How the project is released', rules: 'House rules', docs: 'Living Docs' } as const;
 type SetupId = keyof typeof SETUP_ITEMS;
 
 export function pipelineTools(places: PipelineToolPlaces): ToolParts {
@@ -232,7 +233,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       check: tests.command !== null,
       release: !('mode' in deployment.target && deployment.target.mode === 'none'),
       rules: (await settings['roadmap.rules']({ op: 'get' })).content.trim() !== '',
-      knowledge: loadPacks(places.knowledgeDir).packs.length > 0,
+      docs: loadLivingDocs(places.recordsDir).length > 0,
     };
     /** What the repository suggests for the check, and where the deployment target came from and what is wrong with it: advice, never acted on. */
     const advice: Partial<Record<SetupId, object>> = {
@@ -247,7 +248,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     release: (command) => settings['integrations.bindings']({
       op: 'save', binding: { area: 'deployment', integrationKey: 'relay', ...(command === 'tag' ? { mode: 'tag' } : { mode: 'command', command }) },
     }),
-    knowledge: () => Promise.reject(new Error('Add a knowledge pack with knowledge save_pack')),
+    docs: () => Promise.reject(new Error('Add a Living Doc in Documents')),
   };
   const projectSetup: ToolHandler = async (args) => {
     const action = text(args, 'setup');

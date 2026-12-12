@@ -44,9 +44,8 @@ export function testEngine(
     if (message.type === goneBy) throw new Error('Channel closed');
     sent.push(message);
   };
-  const knowledge = { dir: join(dir, 'knowledge'), repoDir: dir };
   const session = new EngineSession({
-    conn, blobs, knowledge, recordsDir, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}), ...(wakes ? { wakes } : {}),
+    conn, blobs, repoDir: dir, recordsDir, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}), ...(wakes ? { wakes } : {}),
     version: '3.0.0', onClosed: () => (closed = true), now: () => 42,
   });
   const remove = async (): Promise<void> => {

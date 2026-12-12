@@ -1,13 +1,8 @@
-// The project's roadmap, pipeline, efficiency and knowledge procedures and its `slice` and `releases` views, answered from `project.db`
-// (and the knowledge folder) through indexed, bounded reads; `roadmap.answers`, `roadmap.setup`, `roadmap.sliceFollowUp` and owner knowledge edits stay unanswered.
+// The project's roadmap, pipeline and efficiency procedures and its `slice` and `releases` views, answered from `project.db`
+// through indexed, bounded reads; `roadmap.answers`, `roadmap.setup` and `roadmap.sliceFollowUp` stay unanswered.
 import type { DispatchId, RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { efficiencyReport } from '../efficiency/report';
-import { loadPacks } from '../knowledge/packs';
-import { KnowledgeProposals } from '../knowledge/proposals';
-import { checkPacks } from '../knowledge/upkeep';
 import { assertSavedRecord } from '../tools/records';
 import type { Changes, ViewSource } from './hub';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
@@ -23,9 +18,8 @@ const DONE = { ok: true } as const;
 const EVENT_PAGE = 50;
 /** How many evidence items and revisions a slice's detail shows. */
 const [EVIDENCE_PAGE, REVISION_PAGE] = [50, 20];
-/** How many shipped releases the release list shows beside the open ones; a pack's opening file. */
+/** How many shipped releases the release list shows beside the open ones. */
 const SHIPPED_PAGE = 50;
-const PACK_FILE = 'pack.md';
 const ITEM = { slice: 'SELECT title, spec_markdown AS plan, revision FROM slices WHERE id = ?',
   milestone: 'SELECT title, goal AS plan, revision FROM milestones WHERE id = ?' } as const;
 const SLICE = `SELECT s.id AS sliceId, s.state, s.hold_detail_json AS holdDetail,
@@ -427,76 +421,3 @@ function releaseSteps(workflow: Workflow, attempts: ReadonlyMap<string, string>,
 /** An attempt's standing; one a restart interrupted is to be run again. */
 const dispatchStatus = (status: string): ReleaseStep['status'] =>
   status === 'running' || status === 'succeeded' ? status : status === 'interrupted' ? 'pending' : 'failed';
-
-/** Where the knowledge packs are, and the repository their standing is checked against. */
-export interface KnowledgePlaces {
-  readonly dir: string;
-  readonly repoDir: string;
-}
-
-type KnowledgeProcedures = Pick<RpcHandlerMap, 'knowledge.list' | 'knowledge.read' | 'knowledge.proposals' | 'knowledge.resolveProposal'>;
-
-/** A pack's Markdown files, `pack.md` first, then the rest alphabetically, as `loadPacks` reads them. */
-const packFiles = (dir: string, pack: string): string[] =>
-  [PACK_FILE, ...readdirSync(join(dir, pack)).filter((file) => file.endsWith('.md') && file !== PACK_FILE).sort()];
-
-const README = 'README.md'; // a v2 pack's opening file, v3's `pack.md`
-/** The head of a pack proposed from nothing: valid, so `loadPacks` reads it at once, and Lead's until its paths are set. */
-const newPackHead = (pack: string): string => `---\ntitle: ${pack}\nroles: [lead]\n---\n`;
-
-/** Writes an accepted proposal into its pack, giving a pack that has no `pack.md` yet a valid one. */
-function writeProposed(dir: string, { pack, file, content }: { pack: string; file: string; content: string }): void {
-  const folder = join(dir, pack);
-  const target = file === README ? PACK_FILE : file;
-  mkdirSync(folder, { recursive: true });
-  if (target === PACK_FILE) return writeFileSync(join(folder, PACK_FILE), /^---\r?\n/.test(content) ? content : `${newPackHead(pack)}${content}`);
-  if (!existsSync(join(folder, PACK_FILE))) writeFileSync(join(folder, PACK_FILE), newPackHead(pack));
-  writeFileSync(join(folder, target), content);
-}
-
-/** Proposal `?3`'s card notice in the chat it came from, answered `?1`: the chat shows it answered after any reload. */
-const ANSWERED = `UPDATE items SET payload_json = json_set(payload_json, '$.state', ?1), revision = revision + 1, updated_at = ?2
-  WHERE session_id = (SELECT session_id FROM proposals WHERE id = ?3) AND kind = 'notice' AND json_extract(payload_json, '$.proposalId') = ?3 RETURNING id`;
-
-/** `knowledge.proposals` from `project.db`; with the packs' `places`, listing, reading and taking proposals into them too. */
-export function knowledgeHandlers(conn: SqlConnection, places: KnowledgePlaces | undefined, now: () => number): Partial<KnowledgeProcedures> {
-  const proposals = new KnowledgeProposals(conn, now);
-  const pending: Pick<KnowledgeProcedures, 'knowledge.proposals'> = {
-    'knowledge.proposals': () => Promise.resolve({ proposals: proposals.pending() }),
-  };
-  return places === undefined ? pending : {
-    ...pending,
-    ...packHandlers(places),
-    'knowledge.resolveProposal': ({ id, accept }) => {
-      const taken = proposals.resolve(id, accept); // answered first, so it is never written twice
-      if (taken !== null) writeProposed(places.dir, taken);
-      conn.transaction(() => {
-        for (const row of conn.prepare(ANSWERED).all(accept ? 'accepted' : 'dismissed', now(), id) as { id: number }[]) conn.changed('items', row.id);
-      });
-      return Promise.resolve(DONE);
-    },
-  };
-}
-
-function packHandlers(places: KnowledgePlaces): Pick<KnowledgeProcedures, 'knowledge.list' | 'knowledge.read'> {
-  const pack = (name: string) => {
-    const found = loadPacks(places.dir).packs.find((candidate) => candidate.name === name);
-    if (!found) throw new Error(`No knowledge pack named "${name}"`);
-    return found;
-  };
-  return {
-    'knowledge.list': async () => {
-      const { packs } = loadPacks(places.dir);
-      const standing = new Map((await checkPacks(places.repoDir, packs)).map((entry) => [entry.pack, entry.standing]));
-      return {
-        packs: packs.map(({ name, title }) => ({ pack: name, title, standing: standing.get(name) ?? 'unverified', files: packFiles(places.dir, name) })),
-      };
-    },
-    'knowledge.read': ({ pack: name, file }) => {
-      const found = pack(name);
-      if (file === undefined) return Promise.resolve({ pack: found.name, text: found.text, links: [] });
-      if (!packFiles(places.dir, found.name).includes(file)) throw new Error(`Knowledge pack "${name}" has no file "${file}"`);
-      return Promise.resolve({ pack: found.name, text: readFileSync(join(places.dir, found.name, file), 'utf8'), links: [] });
-    },
-  };
-}

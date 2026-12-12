@@ -100,7 +100,6 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
   /** The next message of `type` the engine sends to the server. */
   const next = (type: EngineToServer['type']): Promise<EngineToServer> => new Promise((resolve) => void waiting.push({ type, resolve }));
   const bridge = new HostBridge(send);
-  const knowledge = { dir: join(dir, 'knowledge'), repoDir: dir };
   const mcp = { get server(): ToolServer { return tools; }, url: '', mcpCommand: [process.execPath, RELAY_MCP] };
   const runner: ChatRunner = new ChatRunner({
     conn, blobs, spawn: spawnRunner, cwd: '/project', now: () => 42, subscriptions: () => null, tools: mcp,
@@ -108,13 +107,13 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
   });
   const pipeline = pipelineCalls(conn);
   const assembled = assembleLeadTools({
-    conn, blobs, knowledge, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}),
+    conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}),
     snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
     worktrees: { remove: () => Promise.resolve() },
   });
   const tools = new ToolServer(assembled.handlers);
   const session: EngineSession = new EngineSession({
-    conn, blobs, knowledge, send, runner, bridge, tools: assembled, handlers: pipeline.handlers, version: '3.0.0', onClosed: () => undefined, now: () => 42,
+    conn, blobs, repoDir: dir, send, runner, bridge, tools: assembled, handlers: pipeline.handlers, version: '3.0.0', onClosed: () => undefined, now: () => 42,
   });
   made.push({
     remove: async () => {
@@ -189,11 +188,11 @@ const PERMISSION_CALLS = [
 /** The tools that take no arguments; none does now, and one that did would publish an explicit empty, strict object. */
 const NO_ARGUMENTS: string[] = [];
 
-/** The tools retired in M6/16e, M6/16f, M46/07 and M69: merged into another tool or unused. */
+/** The tools retired in M6/16e, M6/16f, M46/07, M69 and the Living Docs release: merged into another tool or unused. */
 const RETIRED_TOOLS = [
   'consult', 'gate_create', 'gate_resolve', 'check_start', 'status',
   'topic_merge', 'topic_split', 'topic_write', 'propose_knowledge', 'efficiency_suggestions', 'investigation_save',
-  'workers', 'mail', 'inbox', 'ask', 'report_done', 'agent',
+  'workers', 'mail', 'inbox', 'ask', 'report_done', 'agent', 'knowledge', 'knowledge_read',
 ];
 
 /** Every tool the registry gives a Lead: the set a Lead session's relay-mcp must list, no more and no fewer. */
@@ -854,8 +853,7 @@ test('every registered tool publishes a strict object schema with its fields, an
   expect(issues('ask_user', { questions: [{ question: 'Go?', options: 'Yes' }] })).toEqual(['questions[0].options: expected array, got string']);
 });
 
-test('artifact show_file, write_report and save_design, and knowledge propose (a note, or a whole file) put canonical turn_artifact notices in the turn, and an answered proposal\'s notice keeps its answer', async () => {
-  const ids: string[] = [];
+test('artifact show_file, write_report and save_design put canonical turn_artifact notices in the turn', async () => {
   let turn = true;
   const engine = await leadEngine(async ({ tools, token }) => {
     if (!turn) return;
@@ -863,7 +861,6 @@ test('artifact show_file, write_report and save_design, and knowledge propose (a
     const call = async (name: string, args: Readonly<Record<string, unknown>>) => {
       const outcome = await tools.call(token, name, args);
       if (!outcome.ok) throw new Error(outcome.error);
-      return outcome.value as { id?: string };
     };
     await call('artifact', { action: 'show_file', path: 'docs/guide.txt:7' });
     await call('artifact', { action: 'show_file', path: 'README.md' });
@@ -871,17 +868,12 @@ test('artifact show_file, write_report and save_design, and knowledge propose (a
     await call('artifact', { action: 'save_design', title: 'Home page', html: '<h1>Home</h1>' });
     await call('artifact', { action: 'show_file', path: 'designs/home-page.html' });
     await call('artifact', { action: 'show_file', path: 'reports/audit.md', title: 'The audit' });
-    ids.push((await call('knowledge', { action: 'propose', pack: 'house', file: 'pack.md', summary: 'A house pack', content: 'Be brief.' })).id ?? '');
-    await rpc(engine, 'knowledge.resolveProposal', { id: ids[0] ?? '', accept: true }); // the pack now exists, for a note on it
-    ids.push((await call('knowledge', { action: 'propose', pack: 'house', note: 'Keep replies short' })).id ?? '');
-    ids.push((await call('knowledge', { action: 'propose', pack: 'house', file: 'style.md', summary: 'House style', content: 'Use tabs.' })).id ?? '');
   });
   const notices = () => engine.conn.prepare(`SELECT json_extract(payload_json, '$.text') AS text, json_extract(payload_json, '$.state') AS state
     FROM items WHERE session_id = ? AND kind = 'notice' AND json_extract(payload_json, '$.noticeKind') = 'turn_artifact' ORDER BY ordinal`).all(engine.lead)
     .map((row) => ({ ...(JSON.parse(String(row.text)) as object), state: row.state }));
 
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Show and keep what you found' });
-  await rpc(engine, 'knowledge.resolveProposal', { id: ids[1] ?? '', accept: false });
 
   expect(notices()).toEqual([
     { type: 'file', path: 'docs/guide.txt', line: 7, state: null },
@@ -890,12 +882,9 @@ test('artifact show_file, write_report and save_design, and knowledge propose (a
     { type: 'design', title: 'Home page', path: 'designs/home-page.html', state: null },
     { type: 'design', title: 'Home page', path: 'designs/home-page.html', state: null },
     { type: 'report', title: 'The audit', path: 'reports/audit.md', state: null },
-    { type: 'proposal', id: ids[0], pack: 'house', file: 'pack.md', summary: 'A house pack', state: 'accepted' },
-    { type: 'proposal', id: ids[1], pack: 'house', file: 'notes.md', summary: 'Keep replies short', state: 'dismissed' },
-    { type: 'proposal', id: ids[2], pack: 'house', file: 'style.md', summary: 'House style', state: 'pending' },
   ]);
 
-  // with no turn under way, nothing can be shown, but reports, designs and proposals are still kept
+  // with no turn under way, nothing can be shown, but reports and designs are still kept
   await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'README.md' })).rejects.toThrow('show_file is only for a chat turn under way');
   // a record that is missing, or named through `.`/`..` segments (even ones staying inside), is refused before any card
   await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'designs/nope.html' })).rejects.toThrow('no saved record at designs/nope.html');
@@ -905,9 +894,7 @@ test('artifact show_file, write_report and save_design, and knowledge propose (a
   await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'reports/page.html' })).rejects.toThrow('show_file is only for a chat turn under way');
   await expect(asLead(engine, 'artifact', { action: 'write_report', title: 'Later', markdown: 'x' })).resolves.toEqual({ path: 'reports/later.md' });
   await expect(asLead(engine, 'artifact', { action: 'save_design', title: 'Later', html: 'x' })).resolves.toEqual({ path: 'designs/later.html' });
-  await expect(asLead(engine, 'knowledge', { action: 'propose', pack: 'house', file: 'more.md', summary: 'More', content: 'x' })).resolves.toEqual({ id: expect.stringMatching(UUID) });
-  await expect(asLead(engine, 'knowledge', { action: 'propose', pack: 'house', note: 'x', file: 'more.md' })).rejects.toThrow('not both');
-  expect(notices()).toHaveLength(9);
+  expect(notices()).toHaveLength(6);
 });
 
 test('artifact visual_qa keeps each capture under records/qa and shows it on the turn\'s card, opens qa/*.png with show_file (never through ".."), and works outside a turn', async () => {

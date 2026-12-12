@@ -1,6 +1,6 @@
 import { RPC_CATALOG, type CardBinding, type EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -27,7 +27,7 @@ const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
 /**
- * A project folder with a milestone, a slice held on a failure, a knowledge topic and a repository folder; a Lead chat
+ * A project folder with a milestone, a slice held on a failure, a chat and a repository folder; a Lead chat
  * whose turn posts what the tools put up, as `ChatRunner.post` does; a host that answers each call; and the
  * pipeline's procedures, recorded.
  */
@@ -49,7 +49,7 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   let turnId = records.startTurn('user');
   let segment = 0;
   const places = {
-    conn, blobs, bridge, projectId: 'p1', repoDir: join(dir, 'repo'), knowledgeDir: join(dir, 'knowledge'), now,
+    conn, blobs, bridge, projectId: 'p1', repoDir: join(dir, 'repo'), now,
     pipeline: {
       'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'),
     },
@@ -82,7 +82,6 @@ function seed(conn: ReturnType<typeof openProjectDatabase>, dir: string): void {
   roadmap.addSlice({ id: SLICE, milestoneId: MILESTONE, title: 'Board', position: 1 });
   conn.db.exec(`UPDATE slices SET hold_code = 'escalation_exhausted', hold_message = 'The build step failed after 3 attempts', hold_since = 1 WHERE id = '${SLICE}'`);
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, title, state, created_at, updated_at) VALUES ('${CHAT}', 'Researcher', 'claude', 'opus', 'Notes', 'idle', 1, 1)`);
-  mkdirSync(join(dir, 'knowledge', 'old-notes'), { recursive: true });
   mkdirSync(join(dir, 'repo', 'web'), { recursive: true });
 }
 
@@ -97,7 +96,6 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { tool: 'milestone', action: 'release', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release', bound: [{ kind: 'release', id: MILESTONE }] },
     { tool: 'project', action: 'remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project', bound: [] },
     { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command', bound: [] },
-    { tool: 'knowledge', action: 'remove_packs', missing: { packs: ['../repo'] }, args: { packs: ['old-notes'] }, approve: 'Remove packs', bound: [{ kind: 'knowledge_pack', id: 'old-notes' }] },
     // the Lead chat, replying now, is never deleted: assertDeletableChats refuses it before the card
     { tool: 'chat', action: 'delete', missing: { chatIds: [CHAT, LEAD_CHAT] }, args: { chatIds: [CHAT] }, approve: 'Delete chat', bound: [{ kind: 'chat', id: CHAT }] },
   ];
@@ -129,22 +127,22 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: false } },
   ]);
   expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
-  expect(existsSync(join(p.dir, 'knowledge', 'old-notes'))).toBe(false);
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
 });
 
 test('a card bound to several targets keeps them all on its approval and shows none as one, and settle binds a gate or failure\'s slice or a retried milestone', async () => {
   const p = project();
   seed(p.conn, p.dir);
-  mkdirSync(join(p.dir, 'knowledge', 'older-notes'));
-  await p.tools.knowledge?.({ action: 'remove_packs', packs: ['old-notes', 'older-notes'] }, LEAD);
+  const other = '00000000-0000-4000-8000-0000000000c2';
+  p.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, title, state, created_at, updated_at) VALUES ('${other}', 'Researcher', 'claude', 'opus', 'More notes', 'idle', 1, 1)`);
+  await p.tools.chat?.({ action: 'delete', chatIds: [CHAT, other] }, LEAD);
   await p.tools.slice_run?.({ action: 'settle', decision: 'switch', milestoneId: MILESTONE }, LEAD);
   p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting' WHERE id = '${SLICE}'`);
   await p.tools.slice_run?.({ action: 'settle', decision: 'approve', sliceId: SLICE }, LEAD);
 
-  const [packs, retry, gate] = p.cards();
-  expect(packs).not.toHaveProperty('binding');
-  expect(packs?.approval.bindings).toEqual([{ kind: 'knowledge_pack', id: 'old-notes' }, { kind: 'knowledge_pack', id: 'older-notes' }]);
+  const [chats, retry, gate] = p.cards();
+  expect(chats).not.toHaveProperty('binding');
+  expect(chats?.approval.bindings).toEqual([{ kind: 'chat', id: CHAT }, { kind: 'chat', id: other }]);
   expect(retry?.binding).toEqual({ kind: 'milestone', id: MILESTONE });
   expect(gate?.binding).toEqual({ kind: 'slice', id: SLICE });
 });
@@ -312,7 +310,7 @@ test('only the exact approve answer runs, once: Cancel, an unanswered card or ot
   seed(p.conn, p.dir);
   const titles: string[] = [];
   for (const [tool, args] of [
-    ['slice', { action: 'remove', sliceId: SLICE }], ['knowledge', { action: 'remove_packs', packs: ['old-notes'] }],
+    ['slice', { action: 'remove', sliceId: SLICE }], ['milestone', { action: 'remove', milestoneId: MILESTONE }],
     ['milestone', { action: 'release', milestoneId: MILESTONE }], ['chat', { action: 'delete', chatIds: [CHAT] }],
   ] as const) titles.push(((await p.tools[tool]?.(args, LEAD)) as { card: string }).card);
   const [slice, reset, release, remove] = titles as [string, string, string, string];

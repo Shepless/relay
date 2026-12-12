@@ -4,8 +4,6 @@
 // reconcile costs O(open cards) however many items the chats hold; nothing is kept in memory but what to look at next.
 import { CARD_BINDING_KINDS, type CardBinding } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
 import { parkedGate } from '../pipeline/parked-gate';
 
 type CardBindingKind = CardBinding['kind'];
@@ -22,8 +20,6 @@ interface CardReconcilerOptions {
   readonly bus: { onChange(listener: (change: Change) => void): () => void };
   readonly blobs: BlobStore;
   readonly targets: () => HostTargets;
-  /** Where the project's knowledge packs are, one folder each; without it, pack cards are left as they are. */
-  readonly knowledgeDir?: string | undefined;
   readonly now: () => number;
 }
 
@@ -53,7 +49,7 @@ interface OpenCard {
 
 /** Whether a card's target still stands (null), or what became of it: the settled card's answer. */
 type ReconcileFn = (card: OpenCard, places: Places) => string | null;
-type Places = Pick<CardReconcilerOptions, 'conn' | 'targets' | 'knowledgeDir'>;
+type Places = Pick<CardReconcilerOptions, 'conn' | 'targets'>;
 
 /** Every open question, inline or held in `blobs/`: spelled as migration 018's predicate so it seeks `items_open_questions`. */
 const OPEN = `SELECT i.id, i.session_id AS sessionId, i.created_at AS createdAt, i.payload_json AS payload, b.hash AS hash
@@ -80,9 +76,11 @@ const TRIGGERS: Readonly<Record<string, (id: string) => readonly (readonly [Card
   sessions: (id) => [['chat', id]],
 };
 
-/** The tool of the approval cards standalone agents once put up; any still open when the engine starts is settled, never run. */
-const RETIRED_AGENT_TOOL = 'agent';
-const RETIRED_AGENT_OUTCOME = 'Standalone agents were retired';
+/** The tools whose approval cards were put up before they were retired, with the answer each is settled with; any still open is settled, never run. */
+const RETIRED_TOOLS: Readonly<Record<string, string>> = {
+  agent: 'Standalone agents were retired',
+  knowledge: 'Knowledge packs were retired',
+};
 
 const GATE_DECISIONS = new Set(['approve', 'request_changes']);
 
@@ -169,15 +167,9 @@ function playbook({ ids, approval }: OpenCard, { conn }: Places): string | null 
   return run.state === 'stopped' ? 'Playbook stopped' : 'Playbook ended';
 }
 
-function knowledgePack(card: OpenCard, { knowledgeDir }: Places): string | null {
-  if (knowledgeDir === undefined) return null;
-  const there = card.ids.some((id) => statSync(join(knowledgeDir, id), { throwIfNoEntry: false })?.isDirectory() === true);
-  return there ? null : 'Already removed';
-}
-
 /** One check per kind of target a card binds to: adding a kind is adding its check here. */
 const RECONCILERS: Readonly<Record<CardBindingKind, ReconcileFn>> = {
-  release, slice, milestone, chat, workflow, knowledge_pack: knowledgePack, playbook,
+  release, slice, milestone, chat, workflow, playbook,
 };
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value : [value]).filter((each): each is string => typeof each === 'string' && each !== '');
@@ -189,7 +181,6 @@ const LEGACY: Readonly<Record<string, readonly [CardBindingKind, string]>> = {
   'milestone.remove': ['milestone', 'milestoneId'],
   'chat.delete': ['chat', 'chatIds'],
   'workflow.remove': ['workflow', 'slug'],
-  'knowledge.remove_packs': ['knowledge_pack', 'packs'],
 };
 
 /** The targets card `approval` binds to: those kept on it, else those its arguments name; none for a card about none. */
@@ -275,8 +266,10 @@ export class CardReconciler {
     for (const row of conn.prepare(OPEN).all() as unknown as OpenRow[]) {
       const open = this.openApproval(row);
       if (!open) continue;
-      if (open.approval.tool === RETIRED_AGENT_TOOL) {
-        this.settle({ id: row.id, ...open }, RETIRED_AGENT_OUTCOME);
+      const tool = String(open.approval.tool);
+      const retired = Object.hasOwn(RETIRED_TOOLS, tool) ? RETIRED_TOOLS[tool] : undefined;
+      if (retired !== undefined) {
+        this.settle({ id: row.id, ...open }, retired);
         chats.add(row.sessionId);
         continue;
       }

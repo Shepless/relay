@@ -302,36 +302,6 @@ const ACTION_SETS = {
       delete: { does: 'Ask the owner to delete each chat permanently, with all it holds (never the Lead chat, a worker\'s, nor one replying).', needs: ['chatIds'] },
     },
   },
-  knowledge_read: {
-    fields: {
-      pack: text('The knowledge pack.'), file: str('One file of the pack, e.g. "pack.md"; none reads the whole pack.'),
-      deep: bool('Also list each pack\'s files.'), check: bool('Also list what changed under each pack.'),
-      refresh: str('Plan a refresh of "all" packs, or of one pack.'),
-    },
-    actions: {
-      pack: { does: 'Read a knowledge pack, or one file of it.', needs: ['pack'], takes: ['file'] },
-      status: { does: 'Every knowledge pack and how it stands, with the proposals waiting for the owner.', takes: ['deep', 'check', 'refresh'] },
-    },
-  },
-  knowledge: {
-    fields: {
-      pack: text('The knowledge pack ("save_pack": none names a new one by its title).'),
-      note: str('The note, added as the last line of the pack\'s notes ("propose").'), file: str('The pack file, e.g. "pack.md".'),
-      summary: str('What the proposed file is, in one line ("propose").'), content: str('The file\'s whole text.'),
-      title: str('The pack\'s display title.'), description: str('What it covers, in one line.'), covers: texts('Path globs it applies to.'),
-      everyone: bool('Whether every agent reads it.'), reviewEvery: str('How often it is reviewed, e.g. "30d".'),
-      minEffort: choice(['none', 'low', 'medium', 'high'], 'The least effort it is read at.'), reviewers: texts('The agents that review it.'),
-      packs: { ...texts('The packs removed.'), minItems: 1 },
-    },
-    actions: {
-      propose: { does: 'Propose a note for a pack\'s notes (note), or a whole pack file (file, summary and content), for the owner to accept.', needs: ['pack'], takes: ['note', 'file', 'summary', 'content'] },
-      save_pack: {
-        does: 'Add a knowledge pack, or change one; with file and content, write one Markdown file of an existing pack (pack.md must keep a head that reads).',
-        takes: ['pack', 'title', 'description', 'covers', 'everyone', 'reviewEvery', 'minEffort', 'reviewers', 'file', 'content'],
-      },
-      remove_packs: { does: 'Ask the owner to remove knowledge packs.', needs: ['packs'] },
-    },
-  },
   preview_read: {
     fields: {
       includeTargets: bool('Also the branches and worktrees it can show (default true).'), service: str('Only this service.'),
@@ -547,9 +517,6 @@ export const TOOL_SCHEMAS = {
   worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a slice, playbook, A/B test or release step, or a past worker\'s (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
     limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),
   }),
-  // Knowledge
-  knowledge_read: actionTool('Read knowledge', 'Read a knowledge pack, or how every pack stands.', ACTION_SETS.knowledge_read),
-  knowledge: actionTool('Knowledge', 'Propose a lasting learning to a knowledge pack, or add, write and remove packs.', ACTION_SETS.knowledge),
   // The running product
   preview_read: actionTool('Read preview', 'Look at the running product: its status, its log, or a snapshot of a page.', ACTION_SETS.preview_read),
   preview: actionTool('Preview', 'Start, stop, restart, refresh or pin the running product, restart or run a command in one of its services, or back up and restore its data.', ACTION_SETS.preview),

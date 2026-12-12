@@ -12,12 +12,12 @@ const echo: ToolHandler = (args) => args;
 const TICK = { task: 1 };
 
 test('default-deny: a worker is listed and runs its role\'s tools served here, and audience, unknown tools and tokens are refused', async () => {
-  const server = new ToolServer({ task_done: answer, knowledge_read: answer, worker_read: answer });
+  const server = new ToolServer({ task_done: answer, preview_read: answer, worker_read: answer });
   const token = server.grant(worker());
 
-  expect(server.list(token)?.map(({ name }) => name).sort()).toEqual(['knowledge_read', 'task_done']);
+  expect(server.list(token)?.map(({ name }) => name).sort()).toEqual(['preview_read', 'task_done']);
   expect(await server.call(token, 'task_done', TICK)).toEqual({ ok: true, value: 'done' });
-  expect(await server.call(token, 'knowledge_read', { action: 'pack', pack: 'v3' })).toEqual({ ok: true, value: 'done' });
+  expect(await server.call(token, 'preview_read', { action: 'logs', lines: 5 })).toEqual({ ok: true, value: 'done' });
   expect(await server.call(token, 'worker_read', { dispatchId: 'd' })).toEqual({ ok: false, error: 'worker_read is not given to a worker', unknownTool: true });
   expect(await server.call(token, 'shell', {})).toEqual({ ok: false, error: 'there is no tool named shell', unknownTool: true });
   // the names Relay's tools had before M46 are gone, not translated
@@ -87,7 +87,7 @@ test('the listing carries each tool\'s title and MCP hints and leaves out the to
 });
 
 test('a session is given its role\'s instructions, and only its role\'s core tools are listed with the alwaysLoad _meta', () => {
-  const server = new ToolServer({ ask_user: answer, task_done: answer, knowledge_read: answer, slice: answer, artifact: answer });
+  const server = new ToolServer({ ask_user: answer, task_done: answer, preview_read: answer, slice: answer, artifact: answer });
   const metaOf = (token: string) => Object.fromEntries((server.list(token) ?? []).map((tool) => [tool.name, tool._meta]));
   const asLead = server.grant(lead());
   const builder = server.grant(worker());
@@ -96,7 +96,7 @@ test('a session is given its role\'s instructions, and only its role\'s core too
   expect(server.instructions(builder)).toBe(mcpInstructions({ role: 'worker' }));
   expect(server.instructions('forged')).toBeNull();
   // artifact is core to a worker but secondary to Lead; ask_user the other way round
-  expect(metaOf(asLead)).toEqual({ ask_user: ALWAYS_LOAD_META, knowledge_read: undefined, slice: ALWAYS_LOAD_META, artifact: undefined });
-  expect(metaOf(builder)).toEqual({ ask_user: undefined, task_done: ALWAYS_LOAD_META, knowledge_read: undefined, artifact: ALWAYS_LOAD_META });
-  expect(server.list(builder)?.find((tool) => tool.name === 'knowledge_read')).not.toHaveProperty('_meta');
+  expect(metaOf(asLead)).toEqual({ ask_user: ALWAYS_LOAD_META, preview_read: undefined, slice: ALWAYS_LOAD_META, artifact: undefined });
+  expect(metaOf(builder)).toEqual({ ask_user: undefined, task_done: ALWAYS_LOAD_META, preview_read: undefined, artifact: ALWAYS_LOAD_META });
+  expect(server.list(builder)?.find((tool) => tool.name === 'preview_read')).not.toHaveProperty('_meta');
 });

@@ -1,6 +1,6 @@
 /**
  * What `relay-engine` is started with: the project folder whose `project.db` it owns, and the repository its chats
- * and knowledge packs work in (the project folder itself when not given).
+ * work in (the project folder itself when not given).
  */
 export interface EngineArgs {
   projectDir: string;
@@ -38,10 +38,6 @@ export { relayMcpCommand, runnerLaunch, spawnRunner } from './acp/spawn';
 export { ToolServer, type ToolCaller } from './tools/server';
 export { serveLoopback } from './tools/http';
 export { verdictTool } from './tools/verdict';
-export { loadPacks } from './knowledge/packs';
-export { matchPacks } from './knowledge/match';
-export { checkPacks, planRefresh } from './knowledge/upkeep';
-export { KnowledgeProposals } from './knowledge/proposals';
 export { readEfficiency } from './efficiency/rollups';
 export { adviseEfficiency } from './efficiency/advisor';
 export { ReleaseRunner, type ReleaseAdapters } from './release/runner';

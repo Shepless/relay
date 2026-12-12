@@ -1,22 +1,20 @@
 // The Relay tools the engine serves to its chats' agents through the ToolServer (which still decides, default-deny, who may call which): questions
-// put to the owner as cards in the chat, the roadmap read and planned, decisions, reports, designs, files shown, knowledge read and proposed, chat
+// put to the owner as cards in the chat, the roadmap read and planned, decisions, reports, designs, files shown, chat
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
-import { isId, readPlan, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type CardBinding, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { isId, readPlan, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { RoadmapChange } from '../acp/stream';
 import type { Worktrees } from '../git/worktrees';
-import { KnowledgeProposals } from '../knowledge/proposals';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
 import { runVisualQa } from '../visual-qa/runner';
 import type { BrowserDriver, TintAttr, ViewportName } from '../visual-qa/types';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { settleCards } from '../views/chat-queue';
 import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
-import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
+import { projectHandlers } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
 import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
@@ -44,7 +42,8 @@ interface LeadToolPlaces {
   readonly blobs: BlobStore;
   /** The project's Markdown records: reports and designs are kept beside the roadmap's. */
   readonly recordsDir: string;
-  readonly knowledge: KnowledgePlaces;
+  /** The repository the project's chats and builds work in. */
+  readonly repoDir: string;
   /** Writes `update` into chat `sessionId`'s turn in flight; false when it has none. */
   readonly post: (sessionId: string, update: Update) => boolean;
   /** The host's latest pushes (`EngineSession.snapshots`): its subscriptions, workflows and agents. */
@@ -55,12 +54,10 @@ interface LeadToolPlaces {
 }
 
 /** What a turn showed or kept, as a `turn_artifact` notice's text (JSON): the chat draws a turn's together as one card. */
-type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: 'report' | 'design' | 'screenshot'; readonly title: string; readonly path: string }
-  | { readonly type: 'proposal'; readonly id: string; readonly pack: string; readonly file: string; readonly summary: string };
+type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: 'report' | 'design' | 'screenshot'; readonly title: string; readonly path: string };
 
 /** At most this many questions in one card, as the owner's card steps through them. */
 const MOST_QUESTIONS = 4;
-const NOTES_FILE = 'notes.md';
 const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM milestones';
 /** The next `M<n>` code: one past the highest `M`-number in use, read through the code's unique index. */
 const NEXT_CODE = "SELECT coalesce(max(CAST(substr(code, 2) AS INTEGER)), 0) + 1 AS n FROM milestones WHERE code GLOB 'M[0-9]*'";
@@ -139,16 +136,9 @@ function questionsOf(args: Args): Update[] {
 }
 
 function leadTools(places: LeadToolPlaces): ToolParts {
-  const { conn, knowledge } = places;
+  const { conn } = places;
   const now = places.now ?? Date.now;
-  const packs = knowledgeHandlers(conn, knowledge, now);
-  const proposals = new KnowledgeProposals(conn, now);
   const reads = new ChatReads(conn, (hash) => places.blobs.read(hash));
-  const readPack = (pack: string, file?: string) => {
-    const read = packs['knowledge.read'];
-    if (!read) throw new Error('this engine has no knowledge packs');
-    return read(file === undefined ? { pack } : { pack, file });
-  };
   /** Adds `artifact` to the card of the caller's turn in flight; false when it has none (a worker outside any chat turn). */
   const showArtifact = (caller: ToolCaller, artifact: TurnArtifact, extra: Readonly<Record<string, unknown>> = {}): boolean =>
     places.post(caller.sessionId, { sessionUpdate: 'notice', noticeKind: 'turn_artifact', text: JSON.stringify(artifact), ...extra });
@@ -167,7 +157,7 @@ function leadTools(places: LeadToolPlaces): ToolParts {
     const selector = optionalText(args, 'waitForSelector');
     const target = text(args, 'target');
     // a saved design ("designs/x.html", as `save_design` answers) lives in the records, not the repo; the runner still keeps it inside that root
-    const root = target.startsWith('designs/') && LOOKS_LIKE_RECORD.test(target) ? places.recordsDir : places.knowledge.repoDir;
+    const root = target.startsWith('designs/') && LOOKS_LIKE_RECORD.test(target) ? places.recordsDir : places.repoDir;
     const result = await runVisualQa({
       target, root, outDir: join(places.recordsDir, QA_DIR),
       ...(title === undefined ? {} : { title }),
@@ -182,15 +172,6 @@ function leadTools(places: LeadToolPlaces): ToolParts {
     for (const { path } of captures) showArtifact(caller, { type: 'screenshot', title: recordTitleOf(path), path });
     return { ok: true, captures, issues: result.issues };
   };
-  /** A proposal waits for the owner: its card's notice stays `pending` until `knowledge.resolveProposal` answers it by `proposalId`. */
-  const propose = (caller: ToolCaller, proposal: { pack: string; file: string; summary: string; content: string }): { id: string } => {
-    const id = randomUUID();
-    proposals.propose({ id, agent: caller.role, sessionId: caller.sessionId, ...proposal });
-    showArtifact(caller, { type: 'proposal', id, pack: proposal.pack, file: proposal.file, summary: proposal.summary }, { state: 'pending', proposalId: id });
-    return { id };
-  };
-  const proposeFile: ToolHandler = (args, caller) => propose(caller, { pack: text(args, 'pack'), file: text(args, 'file'), summary: text(args, 'summary'), content: text(args, 'content') });
-
   const roadmap = roadmapTools(conn, places.blobs, places.recordsDir, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows);
   return {
     ...roadmap,
@@ -225,19 +206,6 @@ function leadTools(places: LeadToolPlaces): ToolParts {
       // A match names its ordinal: reading with `before` just past it shows its context.
       if (args.before !== undefined) throw new Error('before pages the latest messages, not a search: read with before set past a match\'s ordinal instead');
       return searchChat(conn, input('chat.search', { sessionId: caller.sessionId, query, limit: limitOf(args) }));
-    },
-    knowledge_read: { pack: (args) => { const { pack, file } = input('knowledge.read', args); return readPack(pack, file); } },
-    knowledge: {
-      /** Proposes a whole pack file (`file`, `summary`, `content`), or the pack's notes with `note` added as their last line. */
-      propose: async (args, caller) => {
-        if (args.note === undefined) return proposeFile(args, caller);
-        if (['file', 'summary', 'content'].some((key) => args[key] !== undefined)) throw new Error('propose takes a note, or a file with its summary and content: not both');
-        const note = text(args, 'note').trim();
-        // Only a pack that exists is named, so its folder is one `loadPacks` found.
-        const { pack } = await readPack(text(args, 'pack'));
-        const notes = (await notesOf(join(knowledge.dir, pack))).trimEnd();
-        return propose(caller, { pack, file: NOTES_FILE, summary: note, content: `${notes}${notes === '' ? '' : '\n'}- ${note}\n` });
-      },
     },
   };
 }
@@ -374,10 +342,6 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
   };
 }
 
-/** The notes a pack folder holds now; empty when it has none yet. */
-const notesOf = (packDir: string): Promise<string> => readFile(join(packDir, NOTES_FILE), 'utf8')
-  .catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? '' : Promise.reject(error)));
-
 /**
  * Settles chat `sessionId`'s open cards that turn `turnId`'s answer cards name (`settleCards`; a card the owner answered while Lead was still
  * replying was settled as it was sent, so this finds it settled); a plain message settles none. Then `execute` runs approved cards, once each, saying what ran.
@@ -409,8 +373,6 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly worktrees: Pick<Worktrees, 'remove'>;
   /** Global concurrency leases `tests_run` runs the project check under. */
   readonly leases?: LeaseClient;
-  /** Told of a target an approval changed where the database cannot announce it (`EngineSession.reconcileCards`). */
-  readonly onTargetChanged?: (binding: CardBinding) => void;
 }
 
 /** Every Lead tool, the drain that ends the project checks they started, and the run of approved cards. */
@@ -422,18 +384,17 @@ interface LeadAssembly {
 
 /** Composes the six Lead tool modules into one handler map, each reaching the host over the one `bridge`. */
 export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
-  const { conn, blobs, knowledge, bridge, projectId, worktrees, snapshots } = places;
+  const { conn, blobs, repoDir, bridge, projectId, worktrees, snapshots } = places;
   const now = places.now ?? Date.now;
   const host: HostCall = (call) => bridge.host(call.name, call.input as never);
-  const repoDir = knowledge.repoDir;
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
-  const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, onTargetChanged: places.onTargetChanged, now };
+  const approvals = { conn, blobs, bridge, projectId, repoDir, pipeline: procedures, post: places.post, now };
   const testsJobs = new TestsJobs();
   return {
     handlers: composeTools(
       leadTools(places),
-      pipelineTools({ conn, repoDir, blobs, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
-      opsTools({ conn, knowledge, worktrees, host, snapshots, now }),
+      pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
+      opsTools({ conn, repoDir, worktrees, host, now }),
       { worker_read: workerReadTool({ conn, blobs }), task_done: taskDoneTool(conn, now) },
       hostTools({ conn, bridge, projectId, repoDir, snapshots, pipeline: procedures, triggers: procedures, now }),
       approvalTools(approvals),

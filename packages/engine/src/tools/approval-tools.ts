@@ -5,8 +5,8 @@
 import { isId, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
-import { realpathSync, rmSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
 import { parkedGate, type ParkedGate } from '../pipeline/parked-gate';
 import { ReleaseStore } from '../release/store';
@@ -28,14 +28,10 @@ interface ApprovalPlaces {
   readonly projectId: string;
   /** The project's repository: a command runs inside it. */
   readonly repoDir: string;
-  /** Where the project's knowledge packs are, one folder each. */
-  readonly knowledgeDir: string;
   /** The live pipeline's and chats' procedures, as the engine session answers them. */
   readonly pipeline: PipelineHandlers;
   /** Writes `update` into chat `sessionId`'s turn in flight; false when it has none. */
   readonly post: (sessionId: string, update: Readonly<Record<string, unknown>> & { readonly sessionUpdate: string }) => boolean;
-  /** Told of a target changed where the database cannot announce it (a knowledge pack's folder), so cards bound to it settle. */
-  readonly onTargetChanged?: ((binding: CardBinding) => void) | undefined;
   readonly now?: () => number;
 }
 
@@ -50,7 +46,7 @@ interface PendingApproval {
   readonly approveLabel: string;
   /** When the card was claimed to run (or set aside, unapproved); a claimed card is never claimed again. */
   readonly settledAt?: number;
-  /** Every domain target the card is about (one for most; several for deleting chats, removing packs); absent on a card about none. */
+  /** Every domain target the card is about (one for most; several for deleting chats); absent on a card about none. */
   readonly bindings?: readonly CardBinding[];
   /** `milestone` `release`: the milestone's open release when the card went up, `null` when it had none yet. */
   readonly releaseId?: string | null;
@@ -98,8 +94,6 @@ const TAKING = "SELECT id FROM turns WHERE session_id = ? AND state = 'running' 
 const ADD_ROADMAP_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
   VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'roadmap_changes', ?4, ?4) RETURNING id`;
 const BUSY = "SELECT count(*) AS n FROM slices WHERE state IN ('queued', 'active')";
-/** A knowledge topic's folder name: one plain name, never a path. */
-const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** How much of a command's output is kept, from its end, and how long it may run. */
 const OUTPUT_TAIL = 8000;
 const COMMAND_LIMIT_MS = 10 * 60_000;
@@ -325,14 +319,6 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     assertDeletableChats(conn, ids);
     return ids.map((id) => `"${titles.get(id) ?? id}"`);
   };
-  const topics = (args: Args): string[] => {
-    const wanted = names(args, 'packs');
-    const bad = wanted.filter((name) => !PLAIN_NAME.test(name));
-    if (bad.length > 0) throw new Error(`A pack is one plain name, not ${bad.join(', ')}`);
-    const missing = wanted.filter((name) => statSync(join(places.knowledgeDir, name), { throwIfNoEntry: false })?.isDirectory() !== true);
-    if (missing.length > 0) throw new Error(`No knowledge pack ${missing.join(', ')}`);
-    return wanted;
-  };
   return {
     'milestone.remove': {
       card: (args) => {
@@ -407,20 +393,6 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       run: async (args) => {
         const command = text(args, 'command');
         return commandOutcome(command, await runCommandLine(command, insideRepo(places.repoDir, args.cwd as string | undefined)));
-      },
-    },
-    'knowledge.remove_packs': {
-      card: (args) => {
-        const packs = topics(args);
-        return { title: `Remove knowledge packs ${packs.join(', ')}?`, approveLabel: 'Remove packs', bindings: packs.map((id) => ({ kind: 'knowledge_pack', id })) };
-      },
-      run: (args) => {
-        const removed = topics(args);
-        for (const name of removed) {
-          rmSync(join(places.knowledgeDir, name), { recursive: true });
-          places.onTargetChanged?.({ kind: 'knowledge_pack', id: name });
-        }
-        return Promise.resolve(`removed ${removed.join(', ')}`);
       },
     },
     'workflow.settle_gate': {

@@ -1,6 +1,6 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
-import { isId, serverToEngine, type CardBinding, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
+import { isId, serverToEngine, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillToolCallSummaries, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import type { LeaseGrant, Leased, ResourceBudget } from '../pipeline/containment';
@@ -14,7 +14,7 @@ import { ChatWrites } from './chat-writes';
 import { ViewHub, type ViewSources } from './hub';
 import { planSource, roadmapPlan } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
-import { knowledgeHandlers, projectHandlers, releasesSource, sliceSource, type KnowledgePlaces } from './project-handlers';
+import { projectHandlers, releasesSource, sliceSource } from './project-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
 import { baselineFailure, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
 import { workRailSource } from './work-rail';
@@ -113,14 +113,11 @@ export interface EngineSessionOptions {
   /** The project's `blobs/`: chat payloads too large to keep inline in `items`. */
   readonly blobs: BlobStore;
   readonly send: (message: EngineToServer) => void;
-  /**
-   * Where the project's knowledge packs and repository are: without it, `knowledge.list`, `knowledge.read` and
-   * `chat.files` stay unanswered, and the repository's own rules file, Dockerfiles and pull requests are not found.
-   */
-  readonly knowledge?: KnowledgePlaces;
+  /** The project's repository: without it, `chat.files` stays unanswered, and the repository's own rules file, Dockerfiles and pull requests are not found. */
+  readonly repoDir?: string;
   /** The project's kept records (`records/`): what `roadmap.attach` attaches must be a file there; without it, attaching is refused. */
   readonly recordsDir?: string;
-  /** Procedures this engine answers beyond its chat, roadmap, pipeline, efficiency and knowledge ones. */
+  /** Procedures this engine answers beyond its chat, roadmap, pipeline and efficiency ones. */
   readonly handlers?: Partial<RpcHandlerMap>;
   /** Runs chats' turns live; without it, an owner's message stays a queued turn. Closed by the drain. */
   readonly runner?: ChatTurns;
@@ -211,10 +208,10 @@ export class EngineSession {
     }, send);
     this.streams = new ChatStreams(conn, reads, send);
     this.cards = new CardReconciler({
-      conn, bus: conn, blobs: options.blobs, knowledgeDir: options.knowledge?.dir, now: this.now,
+      conn, bus: conn, blobs: options.blobs, now: this.now,
       targets: () => ({ workflows: this.snapshots.workflows?.workflows ?? null }),
     });
-    this.cards.reconcileAll(); // what changed while the engine was cold: removed packs, a restart mid-approval
+    this.cards.reconcileAll(); // what changed while the engine was cold: a restart mid-approval
     this.handlers = {
       'roadmap.get': ({ archived = 'active' }) => Promise.resolve(roadmapPlan(conn, archived, () => this.hub.value({ name: 'plan' }))),
       'pipeline.baseline': () => Promise.resolve(this.hub.value({ name: 'baseline' })),
@@ -222,11 +219,10 @@ export class EngineSession {
       ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner, options.btw),
       'chat.search': (input) => Promise.resolve(searchChat(conn, input)),
       ...projectHandlers(conn, this.now, options.blobs, options.recordsDir),
-      ...settingsHandlers(conn, options.knowledge?.repoDir, undefined, {
+      ...settingsHandlers(conn, options.repoDir, undefined, {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
       }),
-      ...knowledgeHandlers(conn, options.knowledge, this.now),
-      ...(options.knowledge ? chatFileHandlers(options.knowledge.repoDir) : {}),
+      ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
     };
@@ -283,11 +279,6 @@ export class EngineSession {
     const message = serverToEngine.parseTrusted(raw, this.options.checkInFull ?? true);
     if (this.draining && message.type !== 'lifecycle.shutdown') return; // the database is closing: nothing new starts
     await (this.on[message.type] as (message: ServerToEngine) => void | Promise<void>)(message);
-  }
-
-  /** Settles any open chat card bound to `binding` that no longer stands: for targets the database does not announce (a knowledge pack's folder). */
-  reconcileCards(binding: CardBinding): void {
-    this.cards.note(binding.kind, binding.id);
   }
 
   /** Answers procedure `name` as a server call would be, for the engine's own tools, which act through the same procedures; refused once draining. */

@@ -6,11 +6,11 @@ import { actionSchema, actionsOf } from './tool-schemas';
 
 
 /** The tools that only look: every other tool sends, saves, starts, stops or removes something. */
-const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'git_status', 'knowledge_read', 'preview_read', 'roadmap', 'worker_read'];
+const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'git_status', 'preview_read', 'roadmap', 'worker_read'];
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'chat delete', 'command_run', 'integration remove', 'knowledge remove_packs', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
+  'chat delete', 'command_run', 'integration remove', 'milestone release', 'milestone remove', 'preview restore', 'project remove',
   'slice remove', 'slice_run settle', 'workflow remove', 'workflow settle_gate',
 ];
 
@@ -62,7 +62,7 @@ test('an action tool names each of its actions with what it needs, uses every fi
   }
   const shown = (name: string, role: 'lead' | 'chat' | 'worker') => roleSchema(name, { role }).properties?.action?.enum;
   expect([shown('preview', 'lead'), shown('preview', 'worker')]).toEqual([actionsOf('preview'), ['exec']]);
-  expect([shown('knowledge', 'worker'), shown('artifact', 'worker'), shown('slice', 'chat')]).toEqual([['propose'], ['write_report', 'save_design', 'visual_qa'], ['save', 'remove', 'attach', 'detach']]);
+  expect([shown('artifact', 'worker'), shown('slice', 'chat')]).toEqual([['write_report', 'save_design', 'visual_qa'], ['save', 'remove', 'attach', 'detach']]);
   expect(roleSchema('preview', { role: 'worker' }).properties).not.toHaveProperty('target');
   expect(roleSchema('tests_run', { role: 'worker' })).toBe(TOOL_REGISTRY.tests_run?.inputSchema);
 });

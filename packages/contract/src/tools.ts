@@ -118,9 +118,6 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
   // Step dispatches of slices, playbooks, A/B tests and releases
   worker_read: look(LEAD, ['pipeline.runs']),
-  // Knowledge
-  knowledge_read: look(ANY, ['knowledge.read', 'knowledge.list', 'knowledge.proposals', 'knowledge.upkeep']),
-  knowledge: destroy(ANY, ['knowledge.save', 'knowledge.remove'], {}, { save_pack: LEAD_ONLY, remove_packs: LEAD_CARD }),
   // The running product: only `exec` is a worker's
   preview_read: look(ANY, ['preview.status', 'preview.logs']),
   preview: destroy(ANY, ['preview.control', 'preview.backup'], OUTSIDE, {
@@ -184,7 +181,6 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
     rpc: 'global.workflows.replaceModel',
     reason: 'Bulk model replacement mutates every workflow and project override across the host: the owner\'s one-click maintenance action.',
   },
-  { rpc: 'knowledge.resolveProposal', reason: 'The owner\'s answer to an agent\'s proposal: an agent never answers for them.' },
 ];
 
 /**
@@ -235,8 +231,8 @@ const CHAT_DETAIL = [
   'Planning: `milestone` frames a milestone and records what is decided; `slice` writes a slice\'s plan (outcome, acceptance checks, tasks, '
     + 'dependencies). Building: `slice_run` builds a planned slice, retries a failed one or puts one back. Run the project check with `tests_run`; '
     + 'look at the running product with `preview_read`, and start, stop or restart it with `preview`.',
-  'Show the owner a file, or keep longer findings as a report or a design, with `artifact`; propose a lasting learning with `knowledge` (propose). '
-    + '`knowledge_read` reads a knowledge pack, `chat_history` searches past chats, `git_status` reads git, `efficiency_report` reads what runs cost.',
+  'Show the owner a file, or keep longer findings as a report or a design, with `artifact`. '
+    + '`chat_history` searches past chats, `git_status` reads git, `efficiency_report` reads what runs cost.',
 ];
 
 /**
@@ -262,8 +258,8 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
   worker: [
     'Relay tools for your step. Tick each of your slice plan\'s tasks with `task_done` as you finish it. On a review, give your verdict with `verdict`. '
       + 'Ask the owner with `ask_user` only for decisions that are theirs. Keep long findings with `artifact` (write_report); otherwise end with your reply.',
-    '`knowledge_read` reads a knowledge pack named in your brief; `roadmap` reads a slice\'s plan; `tests_run` runs the project check; `git_status` reads git; '
-      + '`preview_read` and `preview` (exec) reach the running product. Propose a lasting learning with `knowledge` (propose).',
+    '`roadmap` reads a slice\'s plan; `tests_run` runs the project check; `git_status` reads git; '
+      + '`preview_read` and `preview` (exec) reach the running product.',
   ].join('\n\n'),
 };
 

@@ -37,7 +37,6 @@ process.once('exit', () => lock.release());
 await migrateKnowledgePacksToDocs(projectDir).catch(fail('migrating knowledge packs to Living Docs'));
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
 const blobs = new BlobStore(join(projectDir, 'blobs'));
-const knowledge = { dir: join(projectDir, 'knowledge'), repoDir };
 const recordsDir = join(projectDir, 'records');
 // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
 const send = (message: EngineToServer): void => {
@@ -124,13 +123,11 @@ const pipeline = new PipelineCoordinator({
 // that writes into a chat's turn reaches it through the runner; one that acts on the pipeline or chats goes through the
 // session's own procedures, as the owner's window does. The engine's data folder is named after its project (`projectDataDir`).
 const lead = assembleLeadTools({
-  conn, blobs, knowledge, recordsDir,
+  conn, blobs, repoDir, recordsDir,
   // A tool posts into a chat's turn, else a playbook step's (which keeps the report or design it names as the step's output).
   post: (sessionId, update): boolean => runner.post(sessionId, update) || playbooks.post(sessionId, update),
   snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), procedures: { answer: (name, input) => session.answer(name, input) },
   worktrees, leases,
-  // A removed knowledge pack's folder is not in project.db, so the cards bound to it are told directly.
-  onTargetChanged: (binding) => session.reconcileCards(binding),
 });
 const tools = new ToolServer({ ...lead.handlers, verdict: verdictTool(conn) });
 const loopback = await serveLoopback(tools);
@@ -154,8 +151,7 @@ const session: EngineSession = new EngineSession({
   onQuota: () => {
     triggers.start();
   },
-  // Knowledge packs are kept in the project folder and checked against the repository.
-  knowledge,
+  repoDir,
   recordsDir,
   send,
   bridge,

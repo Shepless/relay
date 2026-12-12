@@ -1,14 +1,14 @@
 // K7 Lead-to-UI parity, proved by calling: every Lead tool the registry maps to RPCs is run through the ToolServer as
 // Lead runs it (an owner's card approved and run through `executeApproval`), and each mapped RPC must be seen reached on
 // a real boundary: the host bridge (host calls and preview commands), the pipeline and chat procedures, or the
-// project, knowledge and settings handlers. A mapping no call reaches is either named below, with its reason, or fails;
+// project and settings handlers. A mapping no call reaches is either named below, with its reason, or fails;
 // one named below that a call does reach fails too, so both lists only ever shrink. The same run then holds each RPC
 // reached to its catalog input: every op/action branch and key field of it is sent by some Lead call, or is named in the
 // field exceptions (the owner's by design) or field gaps (to close), under the same shrink-only rule.
 import { DEFAULT_WORKFLOW_TEMPLATES, RPC_CATALOG, TOOL_REGISTRY, type EngineToServer, type Workflow } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { sh, tempRepo } from '../git/fixture';
@@ -34,7 +34,6 @@ vi.mock('../views/project-handlers', async (original) => {
   return {
     ...real,
     projectHandlers: (...args: Parameters<typeof real.projectHandlers>) => recorded(real.projectHandlers(...args)),
-    knowledgeHandlers: (...args: Parameters<typeof real.knowledgeHandlers>) => recorded(real.knowledgeHandlers(...args)),
   };
 });
 vi.mock('../views/settings-handlers', async (original) => {
@@ -51,8 +50,6 @@ const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
   roadmap: ['roadmap.get'], // the plan read straight from project.db
   slice: ['roadmap.sliceFollowUp'], // RoadmapStore writes the slice itself
   chat_history: ['chat.transcript', 'chat.search'], // ChatReads and searchChat over project.db
-  knowledge_read: ['knowledge.list', 'knowledge.proposals', 'knowledge.upkeep'], // the knowledge folder and proposals table
-  knowledge: ['knowledge.save', 'knowledge.remove'], // writes the pack's pack.md, removes the pack folder
   git_status: ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests'], // git itself
   git_tidy: ['git.commit', 'git.remove'], // git and the project's copies
   tests_run: ['pipeline.baseline', 'pipeline.tests'], // runs the check and records it
@@ -189,7 +186,7 @@ const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((cleanup) => cleanup()));
 
 /**
- * Every Lead tool assembled as `main.ts` assembles them, on a real project.db, repository and knowledge folder. The
+ * Every Lead tool assembled as `main.ts` assembles them, on a real project.db, and repository. The
  * server across the IPC hop answers each host call and preview command; the owner approves each card the moment it is
  * posted, as their click on its approve label would.
  */
@@ -230,11 +227,10 @@ function leadParity() {
     return true;
   };
   const snapshots: Snapshots = { workflows: { workflows: [RESEARCH], catalog: [] }, quota: { subscriptions: [] }, config: null };
-  const knowledge = { dir: join(root, 'knowledge'), repoDir: repo };
   const blobs = new BlobStore(join(root, 'blobs'));
   const recordsDir = join(root, 'records');
   const assembled = assembleLeadTools({
-    conn, blobs, knowledge, recordsDir, post: approve, snapshots: () => snapshots,
+    conn, blobs, repoDir: repo, recordsDir, post: approve, snapshots: () => snapshots,
     now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => (reached.push({ name, input }), Promise.resolve((PROCEDURE_OUTPUT[name] ?? { ok: true }) as never)) },
     worktrees: { remove: () => Promise.resolve() },
@@ -247,7 +243,7 @@ function leadParity() {
     if (!outcome.ok) throw new Error(`${tool} ${JSON.stringify(args)}: ${outcome.error}`);
     return outcome.value;
   };
-  return { conn, blobs, repo, knowledgeDir: knowledge.dir, recordsDir, server, call, executeApproval: () => assembled.executeApproval(LEAD) };
+  return { conn, blobs, repo, recordsDir, server, call, executeApproval: () => assembled.executeApproval(LEAD) };
 }
 
 type Parity = ReturnType<typeof leadParity>;
@@ -265,20 +261,8 @@ const count = (parity: Parity, sql: string, ...params: string[]): number => (par
 /** Each call of `args` as `action`'s. */
 const acts = (action: string, ...args: readonly Readonly<Record<string, unknown>>[]) => args.map((given) => ({ action, ...given }));
 
-/** Every mapped Lead tool, run in this order (packs are made before they are read and removed last); a tool may take several steps. */
+/** Every mapped Lead tool, run in this order; a tool may take several steps. */
 const PLAN: readonly Plan[] = [
-  {
-    tool: 'knowledge',
-    calls: () => acts('save_pack', { title: 'Parity' }, { pack: 'parity', file: 'rules.md', content: '# Rules' }),
-    proves: (_, p) => expect([existsSync(join(p.knowledgeDir, 'parity', 'pack.md')), readFileSync(join(p.knowledgeDir, 'parity', 'rules.md'), 'utf8')]).toEqual([true, '# Rules']),
-  },
-  {
-    tool: 'knowledge_read',
-    calls: () => [...acts('pack', { pack: 'parity' }, { pack: 'parity', file: 'rules.md' }), ...acts('status', {}, { refresh: 'all' })],
-    proves: ([, , status, refresh]) => expect([(status as { topics: { topic: string; standing: string }[] }).topics.map((t) => [t.topic, t.standing]), (refresh as { refresh: unknown }).refresh])
-      .toEqual([[['parity', 'unverified']], { packs: ['parity'], models: [SLOT] }]),
-  },
-  { tool: 'knowledge', calls: one({ action: 'remove_packs', packs: ['parity'] }), proves: (_, p) => expect(existsSync(join(p.knowledgeDir, 'parity'))).toBe(false) },
   { tool: 'milestone', calls: one({ action: 'remove', milestoneId: M2 }), proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM milestones WHERE id = ?', M2)).toBe(0) },
   { tool: 'chat_history', calls: () => [{}, { query: 'milestone' }], proves: ([transcript]) => expect(JSON.stringify(transcript)).toContain('Remove milestone') },
   { tool: 'milestone', calls: one({ action: 'archive', milestoneId: M1 }), proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM milestones WHERE archived_at = 42')).toBe(1) },

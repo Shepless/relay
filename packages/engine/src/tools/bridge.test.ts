@@ -29,7 +29,7 @@ async function silentToolServer(): Promise<{ url: string; server: Server; close(
 }
 
 test('relay-mcp negotiates the protocol, passes calls to the loopback ToolServer under its session token, and words refusals for the agent', async () => {
-  const tools = new ToolServer({ knowledge_read: () => ({ text: '# v3' }), task_done: () => 'ticked', worker_read: () => 'read' });
+  const tools = new ToolServer({ preview_read: () => ({ text: '# v3' }), task_done: () => 'ticked', worker_read: () => 'read' });
   const listening = await serveLoopback(tools);
   const token = tools.grant({ role: 'worker', sessionId: 'w', dispatchId: null });
   const agent = connect(httpToolClient(listening.url, token));
@@ -45,10 +45,10 @@ test('relay-mcp negotiates the protocol, passes calls to the loopback ToolServer
 
     // only the worker's core tool carries the eager-load hint
     const listed = (await agent.request('tools/list', {})) as { tools: { name: string; _meta?: unknown }[] };
-    expect(listed.tools.map(({ name, _meta }) => [name, _meta])).toEqual([['knowledge_read', undefined], ['task_done', ALWAYS_LOAD_META]]);
-    expect(await agent.request('tools/call', { name: 'knowledge_read', arguments: { action: 'pack', pack: 'v3' } }))
+    expect(listed.tools.map(({ name, _meta }) => [name, _meta])).toEqual([['preview_read', undefined], ['task_done', ALWAYS_LOAD_META]]);
+    expect(await agent.request('tools/call', { name: 'preview_read', arguments: { action: 'logs', lines: 5 } }))
       .toEqual({ content: [{ type: 'text', text: '{"text":"# v3"}' }], isError: false });
-    expect(await agent.request('tools/call', { name: 'knowledge_read', arguments: { action: 'pack', pack: 3 } })).toMatchObject({ isError: true });
+    expect(await agent.request('tools/call', { name: 'preview_read', arguments: { action: 'logs', lines: 'five' } })).toMatchObject({ isError: true });
     // a name the session is not offered, or no name at all, is invalid params, never a run of the tool
     await expect(agent.request('tools/call', { name: 'worker_read', arguments: {} })).rejects.toMatchObject({ code: -32602 });
     await expect(agent.request('tools/call', { name: 'shell', arguments: {} })).rejects.toMatchObject({ code: -32602 });
@@ -56,7 +56,7 @@ test('relay-mcp negotiates the protocol, passes calls to the loopback ToolServer
 
     // an engine restart leaves the runner holding a token the ToolServer no longer knows
     tools.revoke(token);
-    expect(await agent.request('tools/call', { name: 'knowledge_read', arguments: { action: 'pack', pack: 'v3' } }))
+    expect(await agent.request('tools/call', { name: 'preview_read', arguments: { action: 'logs', lines: 5 } }))
       .toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/no longer valid: the engine restarted/) }] });
     await expect(agent.request('tools/list', {})).rejects.toThrow(/no longer valid/);
     // initialize still answers, so the runner keeps its Relay tools and the agent reads why they fail
@@ -71,18 +71,18 @@ test('a cancelled or overdue call aborts its loopback request and answers a read
   try {
     const agent = connect(httpToolClient(silent.url, 'token'));
     const arrived = once(silent.server, 'request') as Promise<[IncomingMessage]>;
-    const cancelled = agent.request('tools/call', { name: 'knowledge_read', arguments: {} });
+    const cancelled = agent.request('tools/call', { name: 'preview_read', arguments: {} });
     const [request] = await arrived;
     agent.notify('notifications/cancelled', { requestId: 1, reason: 'the user stopped it' });
     await once(request.socket, 'close');
     expect(await cancelled).toEqual({ content: [{ type: 'text', text: 'The call was cancelled by the client.' }], isError: true });
 
     const impatient = connect(httpToolClient(silent.url, 'token', { listMs: 1, callMs: 1 }));
-    expect(await impatient.request('tools/call', { name: 'knowledge_read', arguments: {} }))
+    expect(await impatient.request('tools/call', { name: 'preview_read', arguments: {} }))
       .toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/did not answer within/) }] });
   } finally {
     await silent.close();
   }
-  expect(await connect(httpToolClient(silent.url, 'token')).request('tools/call', { name: 'knowledge_read', arguments: {} }))
+  expect(await connect(httpToolClient(silent.url, 'token')).request('tools/call', { name: 'preview_read', arguments: {} }))
     .toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/engine could not be reached \(it may be restarting\)/) }] });
 });

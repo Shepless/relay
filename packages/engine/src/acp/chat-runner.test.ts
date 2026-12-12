@@ -95,7 +95,7 @@ type Engine = ReturnType<typeof testEngine>;
  */
 function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], repoDir?: string, leases?: LeaseClient, recordsDir?: string): ChatRunner {
   const approvals = (dir: string) => ({
-    conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, knowledgeDir: dir, pipeline: {} as never,
+    conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, pipeline: {} as never,
     post: () => false, snapshots: () => engine().session.snapshots,
   });
   return new ChatRunner({

@@ -7,7 +7,7 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'knowledge', 'efficiency', 'triggers', 'health', 'integrations'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'efficiency', 'triggers', 'health', 'integrations'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
@@ -164,7 +164,6 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     badPath: '$.pinned',
   },
   { name: 'release.settings', input: { op: 'set', changes: { pullRequests: true } }, output: { settings: { byItself: false, pullRequests: true } }, bad: { op: 'set', changes: { theme: 'dark' } }, badPath: '$.changes.theme' },
-  { name: 'knowledge.read', input: { pack: 'v3' }, output: { pack: 'v3', text: '# v3', links: [] }, bad: { pack: 'v3', extra: 1 }, badPath: '$.extra' },
   {
     name: 'efficiency.stepRankings',
     input: { workflowKind: 'release', stepName: 'release_notes', since: 0 },
@@ -553,10 +552,6 @@ test('releases are listed and viewed live, deployment targets bind through integ
   const list = RPC_CATALOG['release.list'].output;
   expect(list.parse({ releases: [release] })).toEqual({ releases: [release] });
   expect(list.safeParse({ releases: [{ ...release, state: 'ready' }] })).toMatchObject({ ok: false, issues: [{ path: '$.releases[0].state' }] });
-  const packs = RPC_CATALOG['knowledge.list'].output;
-  const pack = (standing: string) => ({ packs: [{ pack: 'engine', title: 'Engine', standing, files: ['pack.md'] }] });
-  for (const standing of ['fresh', 'stale', 'unverified', 'orphaned']) expect(packs.parse(pack(standing))).toEqual(pack(standing));
-  expect(packs.safeParse(pack('missing'))).toMatchObject({ ok: false, issues: [{ path: '$.packs[0].standing' }] });
   const patch = { type: 'view.patch', subId: 's1', rev: 1, view: { name: 'releases', value: { releases: [release] } } };
   expect(viewPatch.parse(patch)).toEqual(patch);
   expect(viewSub.parse({ type: 'view.sub', subId: 's1', view: { name: 'releases', projectId: 'p1' } })).toMatchObject({ view: { name: 'releases' } });

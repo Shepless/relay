@@ -640,7 +640,7 @@ describe('liveAdapters', () => {
     await until(() => running(e, 'build'));
     // slice_run stop passes actor: 'lead'
     const pTools = composeTools(pipelineTools({
-      conn: e.conn, repoDir: e.repo, blobs: e.blobs, knowledgeDir: join(e.repo, 'k'), pipeline: e.pipeline.handlers,
+      conn: e.conn, repoDir: e.repo, blobs: e.blobs, recordsDir: join(e.repo, 'records'), pipeline: e.pipeline.handlers,
       chats: {} as never, host: () => Promise.resolve({}),
     }));
     const caller = { role: 'lead' as const, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
@@ -669,9 +669,9 @@ describe('liveAdapters', () => {
         ('w-leaked', 'r-ended', 'build', '${join(dir, 'blobs')}', 'relay/x', 'c0', 'ready', 1);
     `);
     const tools = composeTools(opsTools({
-      conn: e.conn, knowledge: { dir: join(dir, 'k'), repoDir: e.repo },
+      conn: e.conn, repoDir: e.repo,
       worktrees: { remove: () => Promise.resolve() }, host: () => Promise.resolve({}),
-      snapshots: () => ({ workflows: null }), now: () => now,
+      now: () => now,
     }));
     const caller = { role: 'lead' as const, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
     const health = await tools.relay_health!({}, caller) as { openRuns: { id: string; stale: boolean }[]; leakedWorktrees: { id: string; reason: string }[] };
@@ -687,7 +687,7 @@ describe('liveAdapters', () => {
     const leadId = '00000000-0000-4000-8000-00000000000f';
     const dir = project({ s1: 'docs', s2: 'docs' });
     const tools = (on: Engine) => composeTools(pipelineTools({
-      conn: on.conn, repoDir: on.repo, blobs: on.blobs, knowledgeDir: join(on.repo, 'k'), pipeline: on.pipeline.handlers,
+      conn: on.conn, repoDir: on.repo, blobs: on.blobs, recordsDir: join(on.repo, 'records'), pipeline: on.pipeline.handlers,
       chats: {} as never, host: () => Promise.resolve({}),
     }));
     const caller = { role: 'lead' as const, sessionId: leadId, dispatchId: null };

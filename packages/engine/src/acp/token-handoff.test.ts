@@ -70,7 +70,7 @@ test('AcpSession passes RELAY_TOOL_TOKEN directly to relay-mcp, which authentica
   const script = join(dir, 'runner.mjs');
   const probe = join(dir, 'probe.json');
   writeFileSync(script, FAKE_RUNNER);
-  const server = new ToolServer({ knowledge_read: () => ({ text: '# v3' }) });
+  const server = new ToolServer({ preview_read: () => ({ text: '# v3' }) });
   const listening = await serveLoopback(server);
   const tools = { url: listening.url, mcpCommand: [process.execPath, RELAY_MCP], server };
   const session = await AcpSession.start({
@@ -81,7 +81,7 @@ test('AcpSession passes RELAY_TOOL_TOKEN directly to relay-mcp, which authentica
   try {
     const seen = JSON.parse(readFileSync(probe, 'utf8')) as { envNames: string[]; tools: unknown };
     expect(seen.envNames).toEqual(['RELAY_TOOL_URL', 'RELAY_TOOL_TOKEN']);
-    expect(seen.tools).toContain('knowledge_read');
+    expect(seen.tools).toContain('preview_read');
   } finally {
     session.kill();
     await session.exited;

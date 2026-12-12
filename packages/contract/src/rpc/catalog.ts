@@ -5,7 +5,6 @@ import { GIT_PROCEDURES } from './git';
 import { GLOBAL_PROCEDURES } from './global';
 import { HEALTH_PROCEDURES } from './health';
 import { INTEGRATION_PROCEDURES } from './integrations';
-import { KNOWLEDGE_PROCEDURES } from './knowledge';
 import { PIPELINE_PROCEDURES } from './pipeline';
 import { PREVIEW_PROCEDURES } from './preview';
 import { RELEASE_PROCEDURES } from './release';
@@ -21,7 +20,6 @@ export const RPC_CATALOG = {
   ...GIT_PROCEDURES,
   ...PREVIEW_PROCEDURES,
   ...RELEASE_PROCEDURES,
-  ...KNOWLEDGE_PROCEDURES,
   ...EFFICIENCY_PROCEDURES,
   ...TRIGGER_PROCEDURES,
   ...HEALTH_PROCEDURES,
