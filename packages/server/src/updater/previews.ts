@@ -118,8 +118,9 @@ export class Previews {
     const resolved = JSON.parse(await must(this.deps.run, 'docker', ['compose', '-p', name, '-f', compose, 'config', '--format', 'json'], CMD_MS)) as ResolvedRecipe;
     const faults = recipeFaults(resolved, checkout);
     if (faults.length > 0) throw new Refusal(403, `The recipe reaches outside the project: ${faults.join('; ')}`);
-    if (primary !== undefined && resolved.services?.[primary] === undefined) throw new Refusal(400, `The recipe has no service ${primary}`);
-    const labels = { [LABEL]: 'true', [PROJECT_LABEL]: projectId, ...(primary === undefined ? {} : { [PRIMARY_LABEL]: primary }) };
+    if (primary !== undefined && !Object.hasOwn(resolved.services ?? {}, primary)) throw new Refusal(400, `The recipe has no service ${primary}`);
+    // Always set, so a recipe's own primary label can never steer `upstream()`; '' reads as unset there
+    const labels = { [LABEL]: 'true', [PROJECT_LABEL]: projectId, [PRIMARY_LABEL]: primary ?? '' };
     const services = Object.fromEntries(Object.entries(resolved.services ?? {}).map(([key, service]) => {
       const own = (service as { labels?: Record<string, string> }).labels;
       return [key, { ...service, labels: { ...own, ...labels } }];

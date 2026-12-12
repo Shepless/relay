@@ -33,7 +33,7 @@ test("preview exec runs only in a container Docker labels as the calling project
 test("a preview recipe that reaches outside its checkout is refused before Compose starts it", async () => {
   const checkout = scratch();
   writeFileSync(join(checkout, 'compose.yml'), 'services: {}\n');
-  const web = (volumes: object[]) => ({ services: { web: { image: 'nginx', volumes, labels: { 'relay.preview.project': 'other' } } } });
+  const web = (volumes: object[]) => ({ services: { web: { image: 'nginx', volumes, labels: { 'relay.preview.project': 'other', 'relay.preview.primary': 'db' } } } });
   let recipe: object = web([{ type: 'bind', source: '/var/run/docker.sock', target: '/var/run/docker.sock' }]);
   const seen: { started?: undefined | { services: Record<string, { labels: Record<string, string> }> } } = {};
   const docker = scriptedDocker((args) => {
@@ -49,7 +49,7 @@ test("a preview recipe that reaches outside its checkout is refused before Compo
   recipe = web([{ type: 'bind', source: join(checkout, 'site'), target: '/usr/share/nginx/html' }]);
   await previews.start('p-a', { composeFile: 'compose.yml' });
   // what starts is the vetted recipe, labelled as this project's preview whatever labels it set itself
-  expect(seen.started?.services['web']?.labels).toEqual({ 'relay.preview': 'true', 'relay.preview.project': 'p-a' });
+  expect(seen.started?.services['web']?.labels).toEqual({ 'relay.preview': 'true', 'relay.preview.project': 'p-a', 'relay.preview.primary': '' });
 });
 
 type Composed = { services: Record<string, { labels: Record<string, string> }> };
@@ -79,7 +79,7 @@ test('a primary service is validated and labelled on every container, and its pu
   );
   const previews = new Previews({ run: docker.run, projectPath: () => checkout, host: 'h' });
 
-  await expect(previews.start('p-a', { composeFile: 'compose.yml', primaryService: 'worker' })).rejects.toMatchObject({ status: 400 });
+  await expect(previews.start('p-a', { composeFile: 'compose.yml', primaryService: 'toString' })).rejects.toMatchObject({ status: 400 });
   await expect(previews.start('p-a', { composeFile: 'compose.yml', primaryService: 'a b' })).rejects.toMatchObject({ status: 400 });
   expect(seen.up).toBeUndefined();
 
