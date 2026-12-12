@@ -31,7 +31,14 @@ export function EmbedCanvas({ url, mode, available, integrationKey, frameKey }: 
   if (mode === 'iframe' && available && safe !== null) {
     return <iframe key={frameKey} title="Embedded page" src={safe} className="size-full border-0 bg-white" sandbox="allow-forms allow-modals allow-popups allow-same-origin allow-scripts" />;
   }
-  return <HandoffCard url={safe} integrationKey={integrationKey} title={mode === 'handoff' ? 'Opens in its own tab' : 'The provider cannot be reached'} description={mode === 'handoff' ? 'This page is not shown inside Relay.' : 'Relay cannot reach this page right now, so it is not shown here.'} />;
+  return <HandoffCard url={safe} integrationKey={integrationKey} {...handoffCopy(mode, available, safe)} />;
+}
+
+/** Why the page is not framed: shown in its own tab by choice, a provider Relay cannot reach, or no usable address. */
+function handoffCopy(mode: EmbedCanvasProps['mode'], available: boolean, safe: string | null): { readonly title: string; readonly description: string } {
+  if (!available) return { title: 'The provider cannot be reached', description: 'Relay cannot reach this page right now, so it is not shown here.' };
+  if (safe === null) return { title: 'No preview URL configured', description: 'Add an http(s) address to this preview to open it.' };
+  return { title: 'Opens in its own tab', description: 'This page is not shown inside Relay.' };
 }
 
 interface HandoffCardProps {
@@ -42,11 +49,13 @@ interface HandoffCardProps {
 }
 
 function HandoffCard({ url, integrationKey, title, description }: HandoffCardProps) {
-  const [copied, setCopied] = useState(false);
+  // which address was copied, so a new address reads "Copy" again
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const copied = url !== null && copiedUrl === url;
   const copy = () => {
     if (url === null) return;
     // a denied or missing clipboard leaves the URL on screen to copy by hand
-    void navigator.clipboard.writeText(url).then(() => setCopied(true)).catch(() => undefined);
+    void navigator.clipboard.writeText(url).then(() => setCopiedUrl(url)).catch(() => undefined);
   };
   return (
     <div role="status" className="grid h-full place-items-center p-4">

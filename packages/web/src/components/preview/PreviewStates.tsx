@@ -1,9 +1,10 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { projectHref } from '../../layouts/nav';
+import { navigate, projectHref } from '../../layouts/nav';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import type { ViewValue } from '../../transport/ws';
+import { stripAnsi } from '../ansi';
 import { Badge } from '../relay/Badge';
 import { BrandIcon } from '../relay/BrandIcon';
 import { Button } from '../relay/Button';
@@ -156,7 +157,7 @@ export function FirstRun({ projectId, phone, busy }: FirstRunProps) {
         <footer className="flex flex-wrap items-center gap-2 border-t border-border p-3">
           <Button variant="primary" size={size} icon="sparkles" disabled={saving || busy || detection?.suggested == null} onClick={autoDetect}>Auto-detect</Button>
           <Button size={size} icon="message-square" loading={lead.phase === 'sending'} onClick={askLead}>Ask Lead to configure</Button>
-          <Button size={size} icon="settings" onClick={() => void (window.location.hash = projectHref(projectId, 'settings', { tab: 'integrations' }))}>Configure manually</Button>
+          <Button size={size} icon="settings" onClick={() => navigate(projectHref(projectId, 'settings', { tab: 'integrations' }))}>Configure manually</Button>
         </footer>
       </section>
       {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
@@ -208,7 +209,9 @@ export function Starting({ status }: { readonly status: Status }) {
 function failureOf(status: Status): { readonly title: string; readonly tail: string | null } {
   const service = status.services.find((each) => each.state === 'failed');
   const code = service?.exitCode ?? status.lastExitCode ?? null;
-  const tail = service?.detail ?? status.lastError ?? null;
+  // the processes run with colour on: their codes are noise on screen and in Lead's chat
+  const raw = service?.detail ?? status.lastError ?? null;
+  const tail = raw === null ? null : stripAnsi(raw);
   if (service !== undefined) return { title: code === null ? `${service.name} failed` : `${service.name} exited with code ${code}`, tail };
   return { title: code === null ? 'Preview failed to start' : `Preview exited with code ${code}`, tail };
 }

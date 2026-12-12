@@ -36,7 +36,7 @@ type Status = ViewValue<'preview'>;
 const OWN_CHECKOUT = 'own-checkout';
 
 /** Control actions after which the page shown is a fresh one, so the frame loads it again. */
-const RELOADS: ReadonlySet<Control['action']> = new Set(['refresh', 'restart', 'rebuild']);
+const RELOADS: ReadonlySet<Control['action']> = new Set(['start', 'refresh', 'restart', 'rebuild']);
 
 /** How each run state reads in the header: one word in the tone every screen gives that state. */
 const RUN_STATE: Readonly<Record<RunState, { readonly word: string; readonly tone: StatusTone }>> = {
@@ -115,7 +115,10 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
   // The sheet follows this project's log: it mounts only while open, and the screen is keyed on the project.
   const [logsOpen, setLogsOpen] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
-  const pageKey = `${status.target?.path ?? OWN_CHECKOUT}#${reloads}#${status.url ?? ''}`;
+  // `startedAt` renews the page and output on a restart made elsewhere too (Lead Chat, another tab)
+  const run = `${reloads}#${status.startedAt ?? ''}`;
+  const pageKey = `${status.target?.path ?? OWN_CHECKOUT}#${run}#${status.url ?? ''}`;
+  const logKey = `${projectId}#${run}#${clears}`;
   const [reported, setReported] = useState<Bridge>({ key: pageKey, route: null, errors: 0 });
   const bridge = reported.key === pageKey ? reported : { key: pageKey, route: null, errors: 0 };
   useDevBridge(frame, status.surface === 'web' && status.state === 'running' ? status.url : null, {
@@ -132,12 +135,12 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
         <div className="flex h-full min-w-0 flex-col">
           {error !== null && <p role="alert" className="small shrink-0 border-b border-border bg-destructive/12 px-4 py-2 text-destructive">{error}</p>}
           <div className="min-h-0 min-w-0 flex-1">
-            <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={`${projectId}#${reloads}#${clears}`} frameKey={pageKey} />
+            <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} />
           </div>
         </div>
       </CanvasPage>
       <Sheet open={logsOpen} onOpenChange={setLogsOpen} kind="inspector" title="Preview logs">
-        <PreviewDrawer key={`${projectId}#${reloads}#${clears}`} projectId={projectId} />
+        <PreviewDrawer key={logKey} projectId={projectId} />
       </Sheet>
     </>
   );
@@ -156,25 +159,28 @@ function commandOf(status: Status): string {
   return status.config?.kind === 'console' ? [status.config.command, ...(status.config.args ?? [])].join(' ') : '';
 }
 
-/** A console shows its output while it runs and once it has run; nothing has run yet when it never exited and is not running. */
-const hasOutput = (status: Status): boolean => status.state === 'running' || status.lastExitCode != null;
+/** A console shows its output while it runs and once a run has ended of itself; a stop forgets the run and its output. */
+const hasOutput = (status: Status): boolean => status.state === 'running' || (status.state === 'stopped' && status.services.length > 0);
+
+/** How the run shown ended: none while it runs, so a previous run's code is never sent with this one's lines. */
+const exitCodeOf = (status: Status): number | null => (status.state === 'running' ? null : (status.services[0]?.exitCode ?? status.lastExitCode ?? null));
 
 /** What the canvas shows, from the preview's state and surface alone. */
 function Canvas(props: CanvasProps) {
   const { status, projectId, phone, busy, control, onLogs } = props;
   if (isFirstRun(status)) return <FirstRun projectId={projectId} phone={phone} busy={busy} />;
+  if (status.state === 'failed') return <Failed projectId={projectId} status={status} phone={phone} busy={busy} onRestart={() => control({ action: 'restart' })} onLogs={onLogs} />;
+  if (status.state === 'starting') return <Starting status={status} />;
   if (status.surface === 'console' && hasOutput(status)) {
-    const context = { command: commandOf(status), target: status.target?.branch ?? null, exitCode: status.lastExitCode ?? null };
+    const context = { command: commandOf(status), target: status.target?.branch ?? null, exitCode: exitCodeOf(status) };
     return <ConsoleView key={props.logKey} projectId={projectId} phone={phone} canWrite={status.capabilities.stdin && status.state === 'running'} context={context} />;
   }
-  if (status.state === 'failed') return <Failed projectId={projectId} status={status} phone={phone} busy={busy} onRestart={() => control({ action: 'restart' })} onLogs={onLogs} />;
   if (status.state === 'stopped') return <Stopped phone={phone} busy={busy} onStart={() => control({ action: 'start' })} />;
   return <RunningCanvas {...props} />;
 }
 
-/** The page of a starting or running preview: the checklist until it has an address, then the framed page or the embedded one. */
+/** The page of a running preview: the checklist until it has an address, then the framed page or the embedded one. */
 function RunningCanvas({ status, mode, frame, frameKey }: CanvasProps) {
-  if (status.state === 'starting') return <Starting status={status} />;
   if (status.surface === 'web') return status.url === null ? <Starting status={status} /> : <WebCanvas url={status.url} mode={mode} frameKey={frameKey} frame={frame} />;
   // an external preview may run with no address: its handoff card says so, it is not still starting
   const config = status.config?.kind === 'external' ? status.config : null;
@@ -224,6 +230,19 @@ function ServicePill({ service }: { readonly service: Status['services'][number]
   );
 }
 
+/** The most service pills the header shows; the rest are counted, so a large Compose project never widens the bar. */
+const SHOWN_SERVICES = 3;
+
+function ServicePills({ services }: { readonly services: Status['services'] }) {
+  const rest = services.slice(SHOWN_SERVICES);
+  return (
+    <>
+      {services.slice(0, SHOWN_SERVICES).map((service) => <ServicePill key={service.name} service={service} />)}
+      {rest.length === 0 ? null : <Badge variant="outline" title={rest.map((service) => `${service.name}: ${RUN_STATE[service.state].word}`).join(', ')}>+{rest.length}</Badge>}
+    </>
+  );
+}
+
 /** The console's process: its name, then pid and how the last run ended. */
 function ConsoleSummary({ status }: { readonly status: Status }) {
   const pid = status.services[0]?.pid;
@@ -245,11 +264,11 @@ function WebSummary({ status }: { readonly status: Status }) {
       {url === null ? (
         <span className="caption">No address yet</span>
       ) : (
-        <a className="caption inline-flex min-w-0 items-center gap-1 truncate text-foreground underline-offset-4 hover:underline" href={url} target="_blank" rel="noreferrer" title={`Open ${url}`}>
-          <Icon name="globe" size={12} />{hostOf(url)}
+        <a className="caption inline-flex min-w-0 items-center gap-1 text-foreground underline-offset-4 hover:underline" href={url} target="_blank" rel="noreferrer" title={`Open ${url}`}>
+          <Icon name="globe" size={12} /><span className="truncate">{hostOf(url)}</span>
         </a>
       )}
-      {status.services.length > 0 ? status.services.map((service) => <ServicePill key={service.name} service={service} />) : <Badge variant="outline" title="Preview adapter">{status.adapter}</Badge>}
+      {status.services.length > 0 ? <ServicePills services={status.services} /> : <Badge variant="outline" title="Preview adapter">{status.adapter}</Badge>}
     </>
   );
 }
@@ -258,11 +277,12 @@ function WebSummary({ status }: { readonly status: Status }) {
 function RunSummary({ status }: { readonly status: Status }) {
   if (isFirstRun(status)) return <><Badge variant="outline">Not configured</Badge><span className="caption">Set up how Relay runs this project</span></>;
   const { word, tone } = RUN_STATE[status.state];
+  // bounded: a long address or many services clip here instead of crushing the title or widening the bar
   return (
-    <>
+    <span className="flex min-w-0 items-center gap-2 overflow-hidden">
       <StatusBadge tone={tone}>{word}</StatusBadge>
       {status.surface === 'console' ? <ConsoleSummary status={status} /> : <WebSummary status={status} />}
-    </>
+    </span>
   );
 }
 
@@ -290,9 +310,9 @@ function PhoneHeader(tools: Tools) {
   const word = wordOf(status);
   const lead = (
     <>
-      <h1 className="title m-0 truncate whitespace-nowrap">{console ? 'Console' : 'Preview'}</h1>
+      <h1 className="title m-0 shrink-0 whitespace-nowrap">{console ? 'Console' : 'Preview'}</h1>
       <span role="img" aria-label={word} title={word}><StatusDot tone={isFirstRun(status) ? 'archived' : RUN_STATE[status.state].tone} /></span>
-      {console && status.config?.kind === 'console' ? <Badge><Icon name="terminal" size={12} />{status.config.name}</Badge> : null}
+      {console && status.config?.kind === 'console' ? <Badge className="min-w-0 shrink" title={status.config.name}><Icon name="terminal" size={12} /><span className="truncate">{status.config.name}</span></Badge> : null}
     </>
   );
   return (

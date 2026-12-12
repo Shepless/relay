@@ -32,11 +32,11 @@ interface Selection {
 }
 
 /**
- * The selection after `line` is picked. A range grows from its anchor on Shift-click, or on a plain tap while only one
- * line is selected (a phone has no Shift); picking the one selected line again clears it.
+ * The selection after `line` is picked. A range grows from its anchor on Shift-click, or on a phone (which has no Shift)
+ * on a plain tap while only one line is selected; picking the one selected line again clears it.
  */
-function pick(selection: Selection | null, line: number, shift: boolean): Selection | null {
-  if (selection !== null && (shift || selection.from === selection.to) && selection.anchor !== line) {
+function pick(selection: Selection | null, line: number, shift: boolean, phone: boolean): Selection | null {
+  if (selection !== null && (shift || (phone && selection.from === selection.to)) && selection.anchor !== line) {
     return { anchor: selection.anchor, from: Math.min(selection.anchor, line), to: Math.max(selection.anchor, line) };
   }
   if (selection !== null && selection.from === line && selection.to === line) return null;
@@ -73,11 +73,16 @@ export function ConsoleView({ projectId, phone, canWrite, context }: ConsoleView
     const element = scroller.current;
     if (element !== null) stuck.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
   };
-  const choose = (line: number, event: MouseEvent) => setSelection((now) => pick(now, line, event.shiftKey));
+  const choose = (line: number, event: MouseEvent) => setSelection((now) => pick(now, line, event.shiftKey, phone));
   const docked = phone && selection !== null;
+  // a reconnect reads the log from its start again, so the old line numbers would point at other lines
+  const reconnect = () => {
+    setSelection(null);
+    log.retry();
+  };
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-background">
-      <div ref={scroller} onScroll={onScroll} role="log" aria-live="polite" aria-label="Console output" className="code min-h-0 flex-1 overflow-auto py-2">
+      <div ref={scroller} onScroll={onScroll} role="log" aria-live="polite" aria-label="Console output" className={cn('code min-h-0 flex-1 overflow-auto py-2', !phone && selection !== null && 'pb-20')}>
         {log.lines.length === 0 ? <p className="small px-4 py-2 text-muted-foreground">No output yet.</p> : null}
         {log.lines.map((text, index) => {
           const line = log.offset + index + 1;
@@ -87,7 +92,7 @@ export function ConsoleView({ projectId, phone, canWrite, context }: ConsoleView
       {log.ended !== null && (
         <div role="alert" className="small flex shrink-0 items-center justify-between gap-2 border-t border-border px-4 py-2 text-destructive">
           <span className="min-w-0">{log.ended}</span>
-          <Button size="sm" icon="rotate-cw" onClick={log.retry}>Reconnect</Button>
+          <Button size="sm" icon="rotate-cw" onClick={reconnect}>Reconnect</Button>
         </div>
       )}
       {canWrite && !docked ? <StdinBar projectId={projectId} phone={phone} /> : null}

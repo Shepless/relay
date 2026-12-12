@@ -137,6 +137,9 @@ test('desktop Running Web: header link and service pills, 44px toolbar, framed p
   expect(header.textContent).toEqual(expect.stringContaining('api'));
   expect(header.textContent).toEqual(expect.stringContaining('web · exit 1'));
   expect(find('header a[href="http://p-a.preview.test/"]').textContent).toBe('p-a.preview.test');
+  // past three services the rest are counted, never laid out
+  screen.show(web('running', { services: ['a', 'b', 'c', 'd', 'e'].map((name) => ({ name: `svc-${name}`, state: 'running' })) }), 2);
+  expect([header.textContent.includes('svc-c+2'), header.textContent.includes('svc-d')]).toEqual([true, false]);
   expect(header.contains(control('Stop'))).toBe(true);
   const toolbar = find('main .h-11.border-b');
   for (const label of ['Branch or worktree', 'Desktop', 'Tablet', 'Mobile', 'Reload', 'Open in new tab', 'Logs']) expect(toolbar.contains(control(label))).toBe(true);
@@ -154,23 +157,23 @@ test('desktop Running Web: header link and service pills, 44px toolbar, framed p
   press(control('More preview actions'), 'Enter');
   expect(Array.from(document.querySelectorAll('[role="menuitem"]'), (each) => each.textContent)).toEqual(['Restart', 'Keep running']);
   press(find('[role="menu"]'), 'Escape');
-  screen.show(web('running', { adapter: 'web-compose' }), 2);
+  screen.show(web('running', { adapter: 'web-compose' }), 3);
   expect(menu('Rebuild').textContent).toBe('Rebuild');
   press(find('[role="menu"]'), 'Escape');
   // without a preview domain Relay serves the page at a same-origin path: still linked and openable
-  screen.show(web('running', { url: '/preview/a/' }), 3);
+  screen.show(web('running', { url: '/preview/a/' }), 4);
   expect([find('header a[href="/preview/a/"]').textContent, find('main a[aria-label="Open in new tab"]').getAttribute('href')]).toEqual(['/preview/a/', '/preview/a/']);
 
   // Starting shows the checklist and subtitle, Failed the destructive callout, Stopped a Start button.
-  screen.show(web('starting', { steps: [{ label: 'Install', state: 'done', durationMs: 1200 }, { label: 'Build', state: 'running' }] }), 4);
+  screen.show(web('starting', { steps: [{ label: 'Install', state: 'done', durationMs: 1200 }, { label: 'Build', state: 'running' }] }), 5);
   expect([document.querySelector('iframe'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('Starting preview')]);
   expect(textOf('[aria-label="Start steps"]')).toEqual(expect.stringContaining('Install1.2s'));
   expect(textOf('main [role="status"]')).toContain('main · web-process');
-  screen.show(web('failed', { services: [{ name: 'api', state: 'failed', exitCode: 1, detail: 'Error: EADDRINUSE' }] }), 5);
+  screen.show(web('failed', { services: [{ name: 'api', state: 'failed', exitCode: 1, detail: 'Error: EADDRINUSE' }] }), 6);
   expect(textOf('main section')).toEqual(expect.stringContaining('api exited with code 1'));
   expect(find('main section pre').textContent).toBe('Error: EADDRINUSE');
   expect(header.contains(control('Restart'))).toBe(true);
-  screen.show(web('stopped'), 6);
+  screen.show(web('stopped'), 7);
   expect(textOf('main [role="status"], main .title')).toContain('The preview is stopped');
   expect(control('Open in new tab').hasAttribute('disabled')).toBe(true);
   expect(find('header').textContent).toContain('No address yet');
@@ -255,7 +258,8 @@ const output = (screen: ReturnType<typeof renderPreview>, lines: readonly string
 
 test('desktop Console: ANSI lines, Shift-click range to a floating send bar, annotate and stdin payloads, header facts, Clear', async () => {
   const screen = renderPreview();
-  screen.show(consoleStatus('running'), 1);
+  // the previous run's exit code is shown in the header but never sent with this run's lines
+  screen.show(consoleStatus('running', { lastExitCode: 1 }), 1);
   expect(find('header').textContent).toEqual(expect.stringContaining('worker'));
   expect(find('header').textContent).toEqual(expect.stringContaining('pid 48213'));
   const toolbar = find('main .h-11.border-b');
@@ -266,9 +270,12 @@ test('desktop Console: ANSI lines, Shift-click range to a floating send bar, ann
   expect(find('[role="log"] > div:nth-of-type(2) .text-destructive').textContent).toBe('failed');
   expect(find('[role="log"]').textContent).not.toContain('\x1b');
 
-  clickLine(2);
+  clickLine(1);
+  clickLine(2); // a plain click moves the selection on a desktop; only Shift extends it
+  expect(all('[role="log"] > div[aria-selected="true"]')).toHaveLength(1);
   clickLine(3, true);
-  expect(find('[role="log"] > div[aria-selected="true"]').textContent).toContain('failed');
+  expect(all('[role="log"] > div[aria-selected="true"]').map((each) => each.textContent)).toEqual(['2failed job 7', '3retrying']);
+  expect(find('[role="log"]').className).toContain('pb-20'); // the last lines scroll clear of the floating bar
   expect(find('[aria-label="Send selection to Lead"]').className).toContain('absolute');
   expect(find('[aria-label="Send selection to Lead"]').className).toContain('bottom-16');
   type(find('[aria-label="Note for Lead"]'), 'why?');
@@ -296,6 +303,13 @@ test('desktop Console: ANSI lines, Shift-click range to a floating send bar, ann
   screen.show(consoleStatus('stopped', { lastExitCode: 0 }), 2);
   expect(document.querySelector('[role="log"]')).not.toBeNull();
   expect(document.querySelector('input[aria-label="Standard input"]')).toBeNull();
+  // the kept exit code never stands in for the run's own state: a new start, a failure and a stop each show theirs
+  screen.show(consoleStatus('starting', { lastExitCode: 0 }), 3);
+  expect([document.querySelector('[role="log"]'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('Starting preview')]);
+  screen.show(consoleStatus('failed', { lastExitCode: 0, services: [], lastError: '\x1b[31mspawn npm ENOENT\x1b[0m' }), 4);
+  expect([document.querySelector('[role="log"]'), find('main section pre').textContent]).toEqual([null, 'spawn npm ENOENT']);
+  screen.show(consoleStatus('stopped', { lastExitCode: 0, services: [] }), 5);
+  expect([document.querySelector('[role="log"]'), textOf('main .title')]).toEqual([null, 'The preview is stopped']);
   act(() => screen.root.unmount());
 });
 
@@ -337,8 +351,8 @@ test('External: a sandboxed frame, or a hand-off card with its integration, URL,
   expect([document.querySelector('iframe'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('cannot be reached')]);
   screen.show(external('iframe', { url: 'javascript:alert(1)' }), 4);
   expect([document.querySelector('iframe'), document.querySelector('main a[href^="javascript"]')]).toEqual([null, null]);
-  screen.show(external('handoff', { url: null }), 5); // running with no address: the hand-off card, not the starting checklist
-  expect(textOf('main [role="status"]')).not.toContain('Starting preview');
+  screen.show(external('iframe', { url: null }), 5); // running with no address: says so, not a provider outage or the starting checklist
+  expect(textOf('main [role="status"]')).toContain('No preview URL configured');
   act(() => screen.root.unmount());
 });
 
@@ -363,6 +377,19 @@ test('the Dev Bridge counts only messages from the frame itself at the preview o
   click(control('Reload'));
   await screen.answer('preview.control', { ok: true });
   expect(find('main .h-11.border-b').textContent).not.toContain('/billing');
+  expect(control('Logs').textContent).toBe('Logs');
+  // a restart made elsewhere (Lead Chat) is a new run too
+  post({ type: 'error', message: 'bad' });
+  screen.show(web('running', { url: 'http://p-a.preview.test/', startedAt: 99 }), 2);
+  expect(control('Logs').textContent).toBe('Logs');
+  // so is Stop then Start on the same address
+  post({ type: 'error', message: 'bad' });
+  click(control('Stop'));
+  await screen.answer('preview.control', { ok: true });
+  screen.show(web('stopped'), 3);
+  click(control('Start'));
+  await screen.answer('preview.control', { ok: true });
+  screen.show(web('running', { url: 'http://p-a.preview.test/', startedAt: 99 }), 4);
   expect(control('Logs').textContent).toBe('Logs');
   act(() => screen.root.unmount());
 });
