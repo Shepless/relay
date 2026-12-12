@@ -398,24 +398,23 @@ export class PipelineCoordinator {
       const at = this.now();
       if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
       const rt = this.refreshModels(this.building(sliceId));
-      const rebuild = this.rebuildFrom(rt);
-      const rebaseRepair = rebuild === null ? this.rebaseRepairFrom(rt) : null;
-      const repair = rebuild === null && rebaseRepair === null ? this.repairFrom(rt) : null;
-      const restartAt = rebuild ?? rebaseRepair ?? repair;
+      const plan = this.retryRestart(rt);
+      const kind = plan ? plan.kind : null;
+      const restartAt = plan ? plan.step : null;
       // A fresh window: no retries used, and the routes tried on the steps it carries on from are tried again.
       const fresh = new Set([rt.currentStep, restartAt]);
       const triedRoutes = rt.triedRoutes.filter((tried) => !fresh.has(tried.step));
       // A retry also grants a fresh merge-conflict resolution and fresh rebase and lane repairs (entering one directly spends the first).
-      const leavesQueue = rebuild !== null || rebaseRepair !== null;
+      const leavesQueue = kind === 'rebuild' || kind === 'rebaseRepair';
       const counters = {
-        ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, conflictResolutions: 0, rebaseRepairs: rebaseRepair === null ? 0 : 1,
-        ...freshRepairs(rt, repair !== null),
+        ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, conflictResolutions: 0,
+        rebaseRepairs: kind === 'rebaseRepair' ? 1 : 0,
+        ...freshRepairs(rt, kind === 'repair'),
         mergeQueueSeq: leavesQueue ? null : rt.mergeQueueSeq,
       };
       this.runtime.saveCounters(sliceId, counters, at);
       this.reopenRun(rt.runId, at);
-      const reason = rebuild !== null ? REBUILD_REASON : rebaseRepair !== null ? REBASE_REPAIR_REASON : REPAIR_REASON;
-      const restart = restartAt === null ? {} : { step: restartAt, data: { restartAt, from: rt.currentStep, reason } };
+      const restart = plan === null ? {} : { step: plan.step, data: { restartAt: plan.step, from: rt.currentStep, reason: plan.reason } };
       writeMove(this.conn, { sliceId, event: 'retry', at, runId: rt.runId, hold: null, ...restart });
       return leavesQueue ? 'requeued' : 'active';
     });
@@ -423,6 +422,17 @@ export class PipelineCoordinator {
     // Its merge place went with the restart, so the slices behind it in the merge queue land.
     if (state === 'requeued') this.options.mergeQueue.resume();
     this.drive(sliceId);
+  }
+
+  /** Which recovery step a retry restarts at, if any, and why; null when it resumes where it stands. */
+  private retryRestart(rt: SliceRuntime): { step: string; reason: string; kind: 'rebuild' | 'rebaseRepair' | 'repair' } | null {
+    const rebuild = this.rebuildFrom(rt);
+    if (rebuild !== null) return { step: rebuild, reason: REBUILD_REASON, kind: 'rebuild' };
+    const rebaseRepair = this.rebaseRepairFrom(rt);
+    if (rebaseRepair !== null) return { step: rebaseRepair, reason: REBASE_REPAIR_REASON, kind: 'rebaseRepair' };
+    const repair = this.repairFrom(rt);
+    if (repair !== null) return { step: repair, reason: REPAIR_REASON, kind: 'repair' };
+    return null;
   }
 
   /**
