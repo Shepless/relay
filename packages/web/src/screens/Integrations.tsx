@@ -8,6 +8,7 @@ import { Banner, Section, Skeleton } from '../components/relay/Extras';
 import { Column, Divider, Grid, Row, Text } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
 import { Card, EmptyState, IconTile, Panel, PanelRow } from '../components/relay/Panel';
+import { HOST_SCOPE_NOTE } from './SystemSettings';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusBadge, type StatusTone } from '../components/relay/Status';
 import { Page } from '../components/relay/Templates';
@@ -54,6 +55,7 @@ function IntegrationsScreen({ onRetry }: { readonly onRetry: () => void }) {
     <>
       <PageHeader
         title="Integrations"
+        meta={phone ? undefined : <span>{HOST_SCOPE_NOTE}</span>}
         actions={
           <ButtonGroup>
             {phone ? <IconButton icon="plus" label="Add integration" size="touch" onClick={add} /> : <Button variant="primary" icon="plus" onClick={add}>Add integration</Button>}

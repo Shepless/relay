@@ -6,6 +6,7 @@ import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
 import { Skeleton, Stat, StatGrid } from '../components/relay/Extras';
+import { Text } from '../components/relay/Layout';
 import { Checkbox, Input, Select, Switch, Textarea } from '../components/relay/Form';
 import { Panel, PanelRow, SettingRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
@@ -47,6 +48,14 @@ const OUTCOME: Readonly<Record<ServerAction, { readonly done: string; readonly n
   backup: { done: 'Backup taken', name: 'Backup' }, dockerPrune: { done: 'Docker pruned', name: 'Prune' }, restart: { done: 'Restarting…', name: 'Restart' }, update: { done: 'Updating…', name: 'Update' },
 };
 
+/** Says the screen's settings are the host's, not one project's; the other host-wide screens use it too. */
+export const HOST_SCOPE_NOTE = 'Applies to all projects on this host';
+
+/** The header meta for a host-wide screen on a desktop: the scope, then the screen's own status. */
+const withHostScope = (status?: ReactNode): ReactNode => (
+  <><span>{HOST_SCOPE_NOTE}</span>{status != null && <><span aria-hidden>·</span><span>{status}</span></>}</>
+);
+
 const clampPercent = (value: number): number => Math.min(100, Math.max(1, Math.round(Number.isFinite(value) ? value : 1)));
 
 /**
@@ -57,9 +66,11 @@ export function SystemSettings({ themePreference, section }: { readonly themePre
   const location = useLocation();
   const shown: Section = section ?? (location.kind === 'settings' && location.section === 'server' ? 'server' : 'general');
   const settings = useSettings();
+  const phone = useMediaQuery(BELOW_MD);
   return (
     <Page width="narrow" gap={4}>
       {settings.loadError !== null && <p role="alert" className="text-sm text-destructive">Settings could not be read: {settings.loadError}</p>}
+      {phone && <Text variant="small" muted>{HOST_SCOPE_NOTE}</Text>}
       {shown === 'general' ? <General themePreference={themePreference} settings={settings} /> : <Server settings={settings} />}
     </Page>
   );
@@ -134,10 +145,11 @@ function General({ themePreference, settings: state }: { readonly themePreferenc
     state.save({ leadDefault: { runner: next.runner, model: next.model, ...(effort === undefined ? {} : { effort }) } });
   };
   const watermark = state.settings?.spillWatermarkPercent;
+  const phone = useMediaQuery(BELOW_MD);
   const unsaved = Object.values(state.failures).some((failure) => failure !== undefined);
   return (
     <>
-      <PageHeader title="General" meta={unsaved ? 'Not saved' : 'Saved'} />
+      <PageHeader title="General" meta={phone ? (unsaved ? 'Not saved' : 'Saved') : withHostScope(unsaved ? 'Not saved' : 'Saved')} />
       <Panel title="Appearance">
         <ThemeControls preference={themePreference} />
       </Panel>
@@ -374,9 +386,11 @@ function Server({ settings }: { readonly settings: SettingsState }) {
   };
   const known = typeof status === 'object' ? status : null;
   const idle = known !== null && busy === null;
+  const phone = useMediaQuery(BELOW_MD);
+  const headerStatus = known === null ? undefined : updateText(known.updateAvailable);
   return (
     <>
-      <PageHeader title="Server & Updates" meta={known === null ? undefined : updateText(known.updateAvailable)} />
+      <PageHeader title="Server & Updates" meta={phone ? headerStatus : withHostScope(headerStatus)} />
       <HostPanel status={status} />
       <UpdatesPanel settings={settings} version={known === null ? undefined : known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />
       {known?.governor !== undefined && <GovernorPanel governor={known.governor} settings={settings} />}

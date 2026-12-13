@@ -75,6 +75,7 @@ afterEach(() => {
 test('Built in and Connected render as sections of cards in their state; loading, empty and error states each say so', async () => {
   const screen = renderIntegrations();
   expect(find('[role="status"]').textContent).toBe('Loading integrations…');
+  expect(document.body.textContent).toContain('Applies to all projects on this host');
 
   await screen.show([
     connection('hub', 'Docker Hub · shepless'),

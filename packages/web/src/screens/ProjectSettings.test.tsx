@@ -110,6 +110,7 @@ test('General links house rules to Documents and saves the check command only on
   const screen = renderSettings();
   expect(tabs()).toEqual(['General*', 'Integrations', 'Backups & Engine']);
   expect(document.body.textContent).toContain('Saved');
+  expect(document.body.textContent).toContain('Applies to this project only'); // before the host `projects` view names it
   await screen.answer('pipeline.tests', { command: 'npm test', standing: 'failing' });
   expect(region('Checks')?.querySelector('[data-tone]')?.textContent).toBe('Failing');
   expect(field('House rules')).toBeNull(); // edited once, in Documents

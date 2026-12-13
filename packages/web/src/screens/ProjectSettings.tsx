@@ -11,6 +11,7 @@ import { StatusBadge } from '../components/relay/Status';
 import { Tabs } from '../components/relay/Tabs';
 import { Page } from '../components/relay/Templates';
 import { Skeleton, TextLink } from '../components/relay/Extras';
+import { Text } from '../components/relay/Layout';
 import { filled, useDraft, useRemote } from '../components/SettingsPanel';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -38,12 +39,15 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
   const asked = useLocation().params.get('tab');
   const tab = isTab(asked) ? asked : 'general';
   const choose = (next: string) => isTab(next) && navigate(projectHref(projectId, 'settings', { tab: next }));
+  const name = useLastReady(useView({ name: 'projects' }))?.projects.find((project) => project.projectId === projectId);
+  const scope = `Applies to ${name === undefined ? 'this project' : name.summary.title || name.projectId} only`;
   const tabs = <Tabs items={TABS} value={tab} onValueChange={choose} variant={phone ? 'equal' : 'bar'} />;
   return (
     <>
-      <PageHeader title="Project settings" tabs={phone ? undefined : tabs} meta="Saved" />
+      <PageHeader title="Project settings" tabs={phone ? undefined : tabs} meta={phone ? 'Saved' : <><span>{scope}</span><span aria-hidden>·</span><span>Saved</span></>} />
       {phone && tabs}
       <Page width="narrow" gap={4}>
+        {phone && <Text variant="small" muted>{scope}</Text>}
         {tab === 'general' && <Fragment key={projectId}><HouseRulesLink projectId={projectId} /><FileRetention projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
         {tab === 'integrations' && <ProjectIntegrationsPanel key={projectId} projectId={projectId} />}
         {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} /></Fragment>}

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Di
 import { useProviders } from '../components/lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { EmptyState } from '../components/relay/Panel';
+import { HOST_SCOPE_NOTE } from './SystemSettings';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
 import { CanvasPage } from '../components/relay/Templates';
@@ -284,7 +285,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
   return (
     <>
       <EditorHeader
-        phone={phone} unsaved={current.unsaved} canSave={!busy && current.unsaved && problems.length === 0}
+        phone={phone} unsaved={current.unsaved} hostScope={scope === 'global'} canSave={!busy && current.unsaved && problems.length === 0}
         onSave={() => change({ op: 'save', ...target, workflow: definitionOf(workflow) })} onNew={() => setDialog('new')}
       />
       <CanvasPage
@@ -339,6 +340,8 @@ function WorkflowEditor(props: WorkflowEditorProps) {
 interface EditorHeaderProps {
   readonly phone: boolean;
   readonly unsaved: boolean;
+  /** Editing the host's own workflows, which every project shares. */
+  readonly hostScope: boolean;
   readonly canSave: boolean;
   readonly onSave: () => void;
   readonly onNew: () => void;
@@ -349,11 +352,11 @@ const NewButton = ({ phone, onNew }: { readonly phone: boolean; readonly onNew: 
   (phone ? <IconButton icon="plus" label="New workflow" size="touch" onClick={onNew} /> : <Button icon="plus" onClick={onNew}>New</Button>);
 
 /** The top bar's part: the title, the Unsaved meta, and Save and New (New is an icon on a phone). */
-function EditorHeader({ phone, unsaved, canSave, onSave, onNew }: EditorHeaderProps) {
+function EditorHeader({ phone, unsaved, hostScope, canSave, onSave, onNew }: EditorHeaderProps) {
   return (
     <PageHeader
       title="Workflows"
-      meta={unsaved && <><StatusDot tone="needs_user" /><span className="max-md:sr-only">Unsaved</span></>}
+      meta={unsaved ? <><StatusDot tone="needs_user" /><span className="max-md:sr-only">Unsaved</span></> : hostScope && !phone && <span>{HOST_SCOPE_NOTE}</span>}
       actions={
         <ButtonGroup className="gap-1 md:gap-2">
           <Button variant="primary" size={phone ? 'touch' : 'md'} disabled={!canSave} onClick={onSave}>Save</Button>

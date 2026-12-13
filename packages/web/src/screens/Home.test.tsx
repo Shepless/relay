@@ -109,6 +109,7 @@ test('on a desktop the host strip is the page header\'s meta: version, engines, 
   const wire = renderOnWire(<Home />);
   await wire.show('server', HOST);
   const host = shown('Host');
+  expect(document.querySelector('[data-slot="page-header"] h1')?.textContent).toBe('Home');
   expect(document.querySelector('[data-slot="page-header"]')?.contains(host)).toBe(true);
   expect(text(host)).toContain('Relay v3.20.0');
   expect(text(host)).toContain('Engines 1/4 active');

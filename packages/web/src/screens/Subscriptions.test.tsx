@@ -76,6 +76,7 @@ afterEach(() => {
 
 test('each subscription is a card with its usage, state, sign-in, capabilities, models and connector, and its actions call the server', async () => {
   const screen = renderSubscriptions();
+  expect(document.body.textContent).toContain('Applies to all projects on this host');
   screen.show([
     subscription('work', 'OpenCode Work', {
       quotaWindows: [window5h],

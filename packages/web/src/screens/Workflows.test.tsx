@@ -116,6 +116,7 @@ const unsaved = (workflow: string) => railItem(workflow).querySelector('[aria-la
 
 test('loads the host workflows into the 280px rail, opens one drawer per entity and switches to a Thinking palette', () => {
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
+  expect(document.body.textContent).toContain('Applies to all projects on this host');
   expect(screen.calls('global.workflows.list')).toEqual([]); // read from the `workflows` view, never per call
   expect(shown()).toContain('Feature');
   expect(rail().classList.contains('w-rail-list')).toBe(true);

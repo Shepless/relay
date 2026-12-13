@@ -39,9 +39,8 @@ export function Home() {
   const [removing, setRemoving] = useState<RemoveTarget | null>(null);
   return (
     <>
-      {phone ? <PageHeader title="Home" /> : <PageHeader meta={<HostMeta />} actions={<TextLink arrow onClick={openServer}>Server &amp; Updates</TextLink>} />}
+      {phone ? <PageHeader title="Home" /> : <PageHeader title="Home" meta={<HostMeta />} actions={<TextLink arrow onClick={openServer}>Server &amp; Updates</TextLink>} />}
       <Page>
-        {!phone && <h1 className="sr-only">Home</h1>}
         {projects !== null && <NeedsYou projects={projects} phone={phone} />}
         <Section title="Projects" {...(projects !== null && projects.length > 0 ? { count: projects.length } : {})}>
           <ProjectsBody projects={projects} phone={phone} error={entry.status === 'error' ? entry.message : null} onRemove={setRemoving} />
