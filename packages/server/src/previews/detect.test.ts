@@ -151,6 +151,15 @@ test('a worker or CLI becomes a console suggestion only when nothing serves a pa
   expect(found.suggested).toEqual({ kind: 'console', name: 'app', command: 'npm run worker' });
 });
 
+test('a package with a bin is a CLI console even with a start script, unless an HTTP framework serves it', async () => {
+  const cli = await scan({ 'package.json': pkg({ name: 'tool', bin: { tool: 'cli.mjs' }, scripts: { start: 'node cli.mjs' } }) });
+  expect(cli.items).toMatchObject([{ stackIcon: 'terminal', role: 'console', framework: 'CLI', command: 'node cli.mjs', port: null }]);
+  expect(cli.suggested).toEqual({ kind: 'console', name: 'app', command: 'node cli.mjs' });
+  const web = await scan({ 'package.json': pkg({ name: 'site', bin: 'cli.mjs', dependencies: { express: '5' }, scripts: { start: 'node server.js' } }) });
+  expect(brief(web.items)).toEqual([{ stackIcon: 'express', role: 'http_entry', command: 'npm run start' }]);
+  expect(web.suggested).toMatchObject({ kind: 'web-process' });
+});
+
 test('the scan stays within its bounds: 24 subfolders, 64 KB a manifest, no build output or linked folder', async () => {
   const files: Record<string, string> = {
     'package.json': pkg({ name: 'big', scripts: { dev: 'x' }, padding: 'x'.repeat(64 * 1024) }),

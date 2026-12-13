@@ -176,11 +176,14 @@ async function detectNode(folder: Folder): Promise<Found[]> {
   const item = (command: string, role: Role, detail: string, icon: Icon = rule.icon, framework = rule.framework): Found[] =>
     [found(folder, 'package.json', { name, framework, stackIcon: icon, command, port: role === 'console' ? null : 'auto', role, detail }, { runnable: rule.shown !== false })];
   const script = SERVE_SCRIPTS.find((each) => scripts.has(each));
+  const bin = binOf(pkg.bin);
+  const cli = (): Found[] => item(`${folder.bun ? 'bun' : 'node'} ${bin}`, 'console', 'bin in package.json', 'terminal', 'CLI');
   if (rule.command !== undefined) return item(rule.command, rule.role, 'Expo web preview on $PORT');
+  // A package that ships a `bin` and names no HTTP framework is a command-line tool, even when it has a `start` script.
+  if (bin !== null && rule.role !== 'http_entry') return cli();
   if (script !== undefined) return item(scriptCommand(folder.bun, script, rule.args), rule.role, `scripts.${script} in package.json`);
   if (scripts.has('worker')) return item(scriptCommand(folder.bun, 'worker', undefined), 'console', 'scripts.worker in package.json', 'terminal', 'Worker');
-  const bin = binOf(pkg.bin);
-  return bin === null ? [] : item(`node ${bin}`, 'console', 'bin in package.json', 'terminal', 'CLI');
+  return bin === null ? [] : cli();
 }
 
 async function detectDeno(folder: Folder): Promise<Found[]> {
