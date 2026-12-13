@@ -237,6 +237,17 @@ test.each([[false], [true]])('first run (phone: %s): detects the stack, then Aut
   act(() => screen.root.unmount());
 });
 
+test('a running preview whose source moved on offers Restart preview, and the banner is gone once it is current', () => {
+  const screen = renderPreview();
+  screen.show(web('running', { sourceUpdated: true }), 1);
+  expect(textOf('main')).toContain('Source updated');
+  click(control('Restart preview'));
+  expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'restart' });
+  screen.show(web('running'), 2);
+  expect(textOf('main')).not.toContain('Source updated');
+  act(() => screen.root.unmount());
+});
+
 test('Failed: the callout names the failure with its log tail, Ask Lead to fix goes to Lead chat, Restart and Open logs act', async () => {
   const screen = renderPreview(true);
   screen.show(web('failed', { lastExitCode: 2, lastError: 'boom' }), 1);

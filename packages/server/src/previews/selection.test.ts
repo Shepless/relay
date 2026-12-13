@@ -73,7 +73,7 @@ test('a config needs an adapter registered for its kind, a start needs a config,
 
   await expect(manager.control('p-c', { action: 'start' })).rejects.toMatchObject({ ...invalid, message: expect.stringContaining('Nothing is configured') });
   const bare = controlStore({ now: 1 });
-  const web = new PreviewManager({ store: bare, adapters: [], targets: async () => [], domain: null, idleMs: 1, now: () => 1 });
+  const web = new PreviewManager({ store: bare, adapters: [], targets: async () => [], headCommit: async () => null, domain: null, idleMs: 1, now: () => 1 });
   expect(() => web.configure('p-a', { kind: 'console', name: 'job', command: 'node' })).toThrow('No console preview adapter is registered');
   expect(bare.previews.get('p-a')?.config ?? null).toBeNull();
 
@@ -130,11 +130,26 @@ test('a console preview runs on its own adapter: arguments, input and cleared lo
   await expect(manager.control('p-a', { action: 'stdin', data: 'late' })).rejects.toMatchObject({ code: 'conflict' });
 });
 
+test('a running preview reports sourceUpdated once its checkout HEAD moves, until it is restarted', async () => {
+  host = await previewHost();
+  const { manager, heads } = host;
+  heads.set('/projects/a', 'aaa1111');
+  await manager.control('p-a', { action: 'start' });
+  expect((await manager.status('p-a')).sourceUpdated).toBeUndefined();
+  heads.set('/projects/a', 'bbb2222');
+  expect(await manager.status('p-a')).toMatchObject({ state: 'running', sourceUpdated: true });
+  await manager.control('p-a', { action: 'restart' });
+  expect((await manager.status('p-a')).sourceUpdated).toBeUndefined();
+  await manager.control('p-a', { action: 'stop' });
+  heads.set('/projects/a', 'ccc3333');
+  expect((await manager.status('p-a')).sourceUpdated).toBeUndefined();
+});
+
 test('an external preview is shown at its own address and is no page of the server', async () => {
   host = await previewHost();
   const { store } = host;
   const external = new PreviewManager({
-    store, adapters: [new ExternalAdapter(store, CATALOG_WITH_PROVIDER)], targets: async () => [], domain: 'example.test', idleMs: 1_000, now: () => 1,
+    store, adapters: [new ExternalAdapter(store, CATALOG_WITH_PROVIDER)], targets: async () => [], headCommit: async () => null, domain: 'example.test', idleMs: 1_000, now: () => 1,
   });
   external.configure('p-a', { kind: 'external', integrationKey: 'docker-registry', url: 'https://staging.example.com/' });
 

@@ -112,6 +112,8 @@ export const PREVIEW_PROCEDURES = {
       steps: optional(array(object({ label: string(), state: oneOf(['done', 'running', 'failed']), durationMs: optional(nullable(count)) }))),
       /** Whether an external preview's provider can be reached. */
       externalAvailable: optional(boolean()),
+      /** Whether the checkout the running preview was started on has new commits since (e.g. a slice merged): it shows the old source until restarted. */
+      sourceUpdated: optional(boolean()),
     }),
   ),
   'preview.logs': procedure(object({ service: optional(name), lines: optional(limit) }), object({ lines: array(string()) })),

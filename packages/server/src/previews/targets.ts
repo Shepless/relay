@@ -25,3 +25,12 @@ function parseWorktrees(text: string): PreviewTarget[] {
     })
     .filter((target): target is PreviewTarget => target !== null);
 }
+
+/** The checkout's current `HEAD` commit, or null when the folder is not a git checkout (or has no commit yet). */
+export function headCommit(folder: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile('git', ['-C', folder, 'rev-parse', '--short', 'HEAD'], { timeout: LIST_MS }, (error, stdout) => {
+      resolve(error ? null : stdout.trim() || null);
+    });
+  });
+}

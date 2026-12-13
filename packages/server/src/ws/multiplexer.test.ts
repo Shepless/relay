@@ -184,6 +184,7 @@ function previewHost() {
     store,
     adapters: [adapter],
     targets: async (folder) => [{ branch: 'main', path: folder }, feature],
+    headCommit: async () => null,
     domain: null,
     idleMs: 60_000,
     now: () => 1_000,

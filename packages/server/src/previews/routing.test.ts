@@ -68,7 +68,7 @@ test('a project whose host label would pass 63 characters, or a host with no dom
   expect(await manager.status(long)).toMatchObject({ url: `/preview/${long}/` });
 
   const bare = new PreviewManager({
-    store, adapters: [new WebComposeAdapter({ baseUrl: sidecar.url, token: TOKEN })], targets: async () => [], domain: null, idleMs: IDLE_MS, now: () => host.clock.now,
+    store, adapters: [new WebComposeAdapter({ baseUrl: sidecar.url, token: TOKEN })], targets: async () => [], headCommit: async () => null, domain: null, idleMs: IDLE_MS, now: () => host.clock.now,
   });
   await bare.control('p-a', { action: 'start' });
   expect(await bare.status('p-a')).toMatchObject({ url: '/preview/p-a/' });

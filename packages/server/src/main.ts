@@ -37,7 +37,7 @@ import { ExternalAdapter } from './previews/external';
 import { PreviewManager } from './previews/manager';
 import { nodeProviderTools } from './providers/registry';
 import { previewServices } from './previews/served';
-import { gitWorktrees } from './previews/targets';
+import { gitWorktrees, headCommit } from './previews/targets';
 import { WebComposeAdapter } from './previews/web-compose';
 import { WebProcessAdapter } from './previews/web-process';
 import { EngineSupervisor } from './supervisor/supervisor';
@@ -292,6 +292,7 @@ const previews = new PreviewManager({
     new ExternalAdapter(store),
   ],
   targets: gitWorktrees,
+  headCommit,
   domain: env.previewDomain,
   idleMs: env.previewIdleMs,
   now: Date.now,

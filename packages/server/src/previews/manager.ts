@@ -44,6 +44,8 @@ interface Shown {
   readonly live: boolean;
   /** Monotonic start timestamp so adapters without their own `startedAt` (Compose, external) still identify each run. */
   readonly startedAt: number;
+  /** The checkout's `HEAD` when that start began; null when the folder is not a git checkout. */
+  readonly startedCommit: string | null;
 }
 
 /** A preview as it stood before a start began, to put back when the start is refused. */
@@ -59,6 +61,8 @@ interface PreviewManagerOptions {
   readonly adapters: readonly ServedAdapter[];
   /** The branches/worktrees of a project's folder, its own checkout first. */
   readonly targets: (folder: string) => Promise<PreviewTarget[]>;
+  /** The `HEAD` commit of a checkout folder, null when it is not a git checkout. */
+  readonly headCommit: (folder: string) => Promise<string | null>;
   /** The host's domain: previews are served on `preview-<project>.<domain>`, one label under it so a wildcard certificate covers them. Null serves them only at `/preview/<project>/`. */
   readonly domain: string | null;
   /** How long a preview may go unvisited before it is stopped, unless pinned. */
@@ -123,6 +127,8 @@ export class PreviewManager {
     const { state, pinned, config } = this.settle(projectId, status);
     const shown = this.shown.get(projectId);
     const startedAt = startedAtOf(status, shown, adapter, state);
+    const sourceUpdated = state === 'running' && shown?.adapter === adapter && shown.live && shown.startedCommit !== null
+      && (await this.options.headCommit(shown.target?.path ?? this.folderOf(projectId)).then((head) => head !== null && head !== shown.startedCommit));
     return {
       ...status,
       state,
@@ -136,6 +142,7 @@ export class PreviewManager {
       targets,
       ...(startedAt === undefined ? {} : { startedAt }),
       externalAvailable: externalAvailable(this.options.store),
+      ...(sourceUpdated ? { sourceUpdated } : {}),
     };
   }
 
@@ -370,11 +377,12 @@ export class PreviewManager {
     const previous = this.shown.get(projectId);
     // A stopped preview on another adapter has nothing left to stop (and its adapter may no longer be reachable).
     if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter);
+    const startedCommit = await this.options.headCommit(target?.path ?? this.folderOf(projectId));
     const before = this.beforeStart(projectId);
     this.nextTurn(projectId);
     const number = ++this.startCount;
     const now = this.options.now();
-    this.shown.set(projectId, { adapter, target, live: true, startedAt: this.nextStartedAt(projectId, now) });
+    this.shown.set(projectId, { adapter, target, live: true, startedAt: this.nextStartedAt(projectId, now), startedCommit });
     this.starting.set(projectId, number);
     this.save(projectId, { state: 'starting', url: null, lastActiveAt: now });
     let started: AdapterStatus;

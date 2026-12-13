@@ -116,10 +116,12 @@ export async function previewHost(onUnhealthy?: (projectId: string, detail: stri
   const webProcess = new WebProcessAdapter();
   const consoles = new ConsoleAdapter();
   const worktrees = new Map<string, PreviewTarget[]>();
+  const heads = new Map<string, string>();
   const manager = new PreviewManager({
     store,
     adapters: [new WebComposeAdapter({ baseUrl: sidecar.url, token: TOKEN }), webProcess, consoles, new ExternalAdapter(store)],
     targets: async (folder) => worktrees.get(folder) ?? [],
+    headCommit: async (folder) => heads.get(folder) ?? null,
     domain: 'example.test',
     idleMs: IDLE_MS,
     now: () => clock.now,
@@ -133,7 +135,7 @@ export async function previewHost(onUnhealthy?: (projectId: string, detail: stri
     await Promise.all([webProcess.stopAll(), consoles.stopAll()]);
     await Promise.all(opened.map((server) => new Promise((resolve) => server.close(resolve))));
   };
-  return { clock, store, sidecar, worktrees, manager, url, close };
+  return { clock, store, sidecar, worktrees, heads, manager, url, close };
 }
 
 /** GETs `path` from the Relay server at `url` as `host`. */
