@@ -5,6 +5,8 @@ import { cn } from '../ui/cn';
 import { RelayLoader } from '../ui/relay-logo';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
+import { AnnotationCard } from './AnnotationCard';
+import { parseAnnotation } from './annotation-card-parse';
 import { attachmentUrl, SentAttachments, type Upload } from './attachments';
 import { mentionSpans, type Mention } from './composer-trigger';
 import { groupExchanges, writingEntry, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type RoadmapItem, type TurnMeta } from './chat-exchanges';
@@ -607,14 +609,24 @@ interface PromptProps {
 
 /** The owner's message: right-aligned, with the files it carried, and Edit while it is the newest. */
 function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachment, edited, steered, highlighted, onEdit }: PromptProps) {
+  const annotation = useMemo(() => parseAnnotation(text), [text]);
+  // A web annotation docks its screenshot in the card; any other file stays a chip below.
+  const docked = annotation?.kind === 'web' ? (attachments[0] ?? null) : null;
+  const rest = docked === null ? attachments : attachments.slice(1);
   return (
     <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
-      <div className={cn('max-w-[85%] min-w-0 rounded-lg rounded-br-sm bg-secondary px-4 py-2.5 body whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>
-        {mentions === undefined || mentions.length === 0
-          ? text
-          : mentionSpans(text, mentions).map((span, index) => (typeof span === 'string' ? span : <MentionPill key={index} mention={span.mention} label={span.label} roadmap={roadmap} />))}
-      </div>
-      {attachments.length > 0 && <SentAttachments paths={attachments} fileUrl={fileUrl} onOpen={onOpenAttachment} className="max-w-[85%] justify-end" />}
+      {annotation === null ? (
+        <div className={cn('max-w-[85%] min-w-0 rounded-lg rounded-br-sm bg-secondary px-4 py-2.5 body whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>
+          {mentions === undefined || mentions.length === 0
+            ? text
+            : mentionSpans(text, mentions).map((span, index) => (typeof span === 'string' ? span : <MentionPill key={index} mention={span.mention} label={span.label} roadmap={roadmap} />))}
+        </div>
+      ) : (
+        <div className={cn('flex w-full min-w-0 justify-end rounded-lg', highlighted && HIGHLIGHT)}>
+          <AnnotationCard annotation={annotation} screenshot={docked} fileUrl={fileUrl} onOpenAttachment={onOpenAttachment} />
+        </div>
+      )}
+      {rest.length > 0 && <SentAttachments paths={rest} fileUrl={fileUrl} onOpen={onOpenAttachment} className="max-w-[85%] justify-end" />}
       {edited && <Badge>Edited</Badge>}
       {steered && (
         <span className="caption flex items-center gap-1 px-1 text-muted-foreground">

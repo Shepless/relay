@@ -711,3 +711,13 @@ test("the owner's @ labels backed by mentions are pills titled in full: a slice 
   expect(byText('@M36/01', 'span[title]').title).toBe('Slice · Slash commands');
   act(() => root.unmount());
 });
+
+test('an annotation message is drawn as a card holding its screenshot once, and other messages stay bubbles', () => {
+  const note = '**Preview annotation** · `/` · `390×844`\n\n1. **[Layout]** (`main`) — Too tight';
+  const annotated = { ...owner(1, note), attachments: ['/data/shots/a.png', '/data/uploads/b.txt'] } as ChatItem;
+  render([annotated, answer(2, 'ok'), { ...owner(3, 'plain **text**'), turnId: 2 }]);
+  expect(document.querySelectorAll('article[aria-label^="Preview annotation"], [aria-label^="Preview annotation"]')).toHaveLength(1);
+  expect(document.querySelectorAll('img')).toHaveLength(1);
+  expect(document.querySelector('button[aria-label="Open b.txt"]')).not.toBeNull();
+  expect(document.body.textContent).toContain('plain **text**');
+});
