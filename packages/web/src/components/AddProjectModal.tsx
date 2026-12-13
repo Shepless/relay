@@ -40,7 +40,8 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
   const [url, setUrl] = useState('');
   const [typedFolder, setTypedFolder] = useState<string | null>(null);
   const [branch, setBranch] = useState('');
-  const projectsDir = useLastReady(useView(HOST_VIEW))?.projectsDir;
+  const host = useLastReady(useView(HOST_VIEW));
+  const projectsDir = host?.projectsDir;
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const repository = name.trim();
@@ -53,6 +54,7 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
   };
   const add = (event?: FormEvent) => {
     event?.preventDefault();
+    if (!ready || busy) return;
     setBusy(true);
     setFailure(null);
     const request = requestOf();
@@ -84,11 +86,12 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
         <FolderPicker start={chosen.startsWith('/') ? chosen : '/'} onPick={picked} onCancel={() => setBrowsing(false)} />
       ) : (
         <form onSubmit={add} className="flex flex-col gap-3 px-4 py-3 text-sm">
-          <SegmentedControl aria-label="Source" items={SOURCES} value={source} onValueChange={(next) => { setSource(next as Source); setFailure(null); }} />
+          {/* The source is locked while an add runs, so its result always lands on the tab that started it. */}
+          <SegmentedControl aria-label="Source" items={SOURCES.map((item) => ({ ...item, disabled: busy && item.value !== source }))} value={source} onValueChange={(next) => { setSource(next as Source); setFailure(null); }} />
           {source === 'folder' ? (
             <PathField label="Folder" value={folder} onChange={setFolder} onBrowse={() => setBrowsing(true)} />
           ) : source === 'clone' ? (
-            <CloneFields url={url} onUrl={setUrl} folder={typedFolder ?? folderOf(url)} onFolder={setTypedFolder} projectsDir={projectsDir} branch={branch} onBranch={setBranch} />
+            <CloneFields url={url} onUrl={setUrl} folder={typedFolder ?? folderOf(url)} onFolder={setTypedFolder} projectsDir={projectsDir} hostLoaded={host !== null} branch={branch} onBranch={setBranch} />
           ) : (
             <>
               <PathField label="Parent folder" value={parent} onChange={setParent} onBrowse={() => setBrowsing(true)} />
@@ -98,7 +101,7 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
             </>
           )}
           {source === 'clone' ? (
-            <CloneFeedback busy={busy} failure={failure} folder={cloneFolder} onRetry={() => add()} />
+            <CloneFeedback busy={busy} failure={failure} folder={cloneFolder} canRetry={ready} onRetry={() => add()} />
           ) : (
             failure !== null && <p role="alert" className="text-destructive">{failure}</p>
           )}
@@ -139,7 +142,7 @@ function submitLabel(source: Source, busy: boolean): string {
 }
 
 /** The clone's live state: an indeterminate progress line while it runs, and a retryable error once it fails. */
-function CloneFeedback({ busy, failure, folder, onRetry }: { readonly busy: boolean; readonly failure: string | null; readonly folder: string; readonly onRetry: () => void }) {
+function CloneFeedback({ busy, failure, folder, canRetry, onRetry }: { readonly busy: boolean; readonly failure: string | null; readonly folder: string; readonly canRetry: boolean; readonly onRetry: () => void }) {
   if (busy) {
     return (
       <p role="status" className="flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2.5 text-info">
@@ -151,7 +154,7 @@ function CloneFeedback({ busy, failure, folder, onRetry }: { readonly busy: bool
   if (failure === null) return null;
   return (
     <div role="alert">
-      <Callout tone="destructive" icon="circle-alert" title="Could not clone this repository" description={failure} actions={<Button onClick={onRetry}>Try again</Button>} />
+      <Callout tone="destructive" icon="circle-alert" title="Could not clone this repository" description={failure} actions={<Button disabled={!canRetry} onClick={onRetry}>Try again</Button>} />
     </div>
   );
 }
@@ -162,21 +165,23 @@ interface CloneFieldsProps {
   readonly folder: string;
   readonly onFolder: (value: string) => void;
   readonly projectsDir: string | undefined;
+  /** Whether the host view has arrived, so an unset `projectsDir` means the host has none rather than still loading. */
+  readonly hostLoaded: boolean;
   readonly branch: string;
   readonly onBranch: (value: string) => void;
 }
 
 /** The Clone URL tab: the repository, where it lands under the host's projects folder, and an optional branch. */
-function CloneFields({ url, onUrl, folder, onFolder, projectsDir, branch, onBranch }: CloneFieldsProps) {
+function CloneFields({ url, onUrl, folder, onFolder, projectsDir, hostLoaded, branch, onBranch }: CloneFieldsProps) {
   return (
     <>
       <Field label="Repository URL" hint="HTTPS or SSH (git@github.com:owner/repo.git). Private repos use the host's git credentials.">
         <Input code placeholder="https://github.com/owner/repo.git" value={url} onChange={(event) => onUrl(event.target.value)} />
       </Field>
-      <Field label="Destination" hint={projectsDir === undefined ? 'This host has no projects folder: set RELAY_PROJECTS_DIR.' : 'Must not exist yet.'}>
+      <Field label="Destination" hint={hostLoaded && projectsDir === undefined ? 'This host has no projects folder: set RELAY_PROJECTS_DIR.' : 'Must not exist yet.'}>
         <span className="flex h-8 min-w-0 items-center overflow-hidden rounded-md border border-input bg-background focus-within:border-ring">
-          <span className="min-w-0 flex-none truncate pl-2.5 font-mono text-muted-foreground">{projectsDir === undefined ? '' : joinPath(projectsDir, '')}</span>
-          <input aria-label="Folder name" className="h-full min-w-16 flex-1 bg-transparent pr-2.5 font-mono outline-none" value={folder} onChange={(event) => onFolder(event.target.value)} />
+          <span className="min-w-0 flex-initial truncate pl-2.5 font-mono text-[16px] text-muted-foreground md:text-[13px]">{projectsDir === undefined ? '' : joinPath(projectsDir, '')}</span>
+          <input aria-label="Folder name" className="h-full min-w-16 flex-1 bg-transparent pr-2.5 font-mono text-[16px] outline-none md:text-[13px]" value={folder} onChange={(event) => onFolder(event.target.value)} />
         </span>
       </Field>
       <Field label="Branch (optional)" hint="Becomes the target branch.">

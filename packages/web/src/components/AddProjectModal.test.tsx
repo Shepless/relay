@@ -105,6 +105,7 @@ test('Clone URL derives the folder from the URL under the host\'s projects folde
   await act(async () => button('Clone & add').click());
   expect(wire.calls('global.projects.add')).toEqual([{ op: 'clone', url: 'git@github.com:acme/billing-api.git', folder: 'billing-api', branch: 'develop' }]);
   expect(button('Cloning…').disabled).toBe(true);
+  expect(button('Existing folder').disabled).toBe(true);
   expect(dialog()?.querySelector('[role="status"]')?.textContent).toContain('Cloning billing-api');
   await wire.answer('global.projects.add', { projectId: 'p11', said: null });
   expect(window.location.hash).toBe('#/p/p11/lead');
@@ -120,6 +121,9 @@ test('a clone folder edit wins over the derived one, and no branch is sent when 
   expect(wire.calls('global.projects.add')).toEqual([{ op: 'clone', url: 'https://github.com/acme/billing-api/', folder: 'billing' }]);
   await wire.fail('global.projects.add', 'Authentication failed');
   expect(alert()).toContain('Authentication failed');
+  type(field('Destination'), 'a/b');
+  expect(button('Try again').disabled).toBe(true);
+  type(field('Destination'), 'billing');
   click('Try again');
   expect(wire.calls('global.projects.add')).toHaveLength(2);
   expect(alert()).toBeUndefined();
