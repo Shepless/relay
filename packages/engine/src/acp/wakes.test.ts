@@ -157,9 +157,19 @@ test('a database closed under an in-flight delivery, with the scheduler never cl
   expect(await unhandledDuring(async () => held.release())).toEqual([]);
 });
 
-/** Lets the in-memory pipes and deferred wakes run `rounds` times, or until `ready` holds (no timers). */
-async function settle(ready: () => boolean = () => false, rounds = 200): Promise<void> {
+/**
+ * Lets the in-memory pipes, deferred wakes, and async Living Docs reads settle: runs `rounds` immediate turns when no
+ * predicate is given, or polls (immediates first, then short poll-phase ticks up to 5 s) until `ready` holds.
+ */
+async function settle(ready?: () => boolean, rounds = 200): Promise<void> {
+  if (!ready) {
+    for (let round = 0; round < rounds; round += 1) await new Promise(setImmediate);
+    return;
+  }
   for (let round = 0; round < rounds && !ready(); round += 1) await new Promise(setImmediate);
+  const deadline = Date.now() + 5_000;
+  while (!ready() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+  if (!ready()) throw new Error('Timed out waiting to settle');
 }
 
 /** A runner in memory whose every prompt is recorded; while `held`, a turn ends only once `release` is called. */
