@@ -6,7 +6,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { must, type RunCommand } from './commands';
-import { recipeFaults, type ResolvedRecipe } from './recipe';
 import { checkoutOf, insideCheckout, Refusal, worktreeOf, type ProjectPath, type WorktreesRoot } from './workspace';
 
 type RunState = 'stopped' | 'starting' | 'running' | 'failed';
@@ -104,9 +103,9 @@ export class Previews {
   constructor(private readonly deps: PreviewDeps) {}
 
   /**
-   * Starts a Compose recipe (a file inside the checkout, or inside `folder`, one of the project's git worktrees),
-   * refused when it reaches past that root. What starts is the recipe as vetted, with every service labelled as this
-   * project's preview, not the file read again. `rebuild` also recreates containers whose image did not change.
+   * Starts a Compose recipe (a file inside the checkout, or inside `folder`, one of the project's git worktrees)
+   * unmodified, with a labels-only override that marks every service as this project's preview.
+   * `rebuild` also recreates containers whose image did not change.
    */
   async start(projectId: string, request: StartRequest): Promise<Preview> {
     if (typeof request.composeFile !== 'string') throw new Refusal(400, 'A Compose file is required');
@@ -117,22 +116,18 @@ export class Previews {
     const checkout = folder === undefined ? checkoutOf(this.deps.projectPath, projectId) : await worktreeOf(this.deps.projectPath, this.deps.worktreesRoot, projectId, folder, this.deps.run);
     const compose = insideCheckout(checkout, request.composeFile);
     const name = composeName(projectId);
-    const resolved = JSON.parse(await must(this.deps.run, 'docker', ['compose', '-p', name, '-f', compose, 'config', '--format', 'json'], CMD_MS)) as ResolvedRecipe;
-    const faults = recipeFaults(resolved, checkout);
-    if (faults.length > 0) throw new Refusal(403, `The recipe reaches outside the project: ${faults.join('; ')}`);
-    if (primary !== undefined && !Object.hasOwn(resolved.services ?? {}, primary)) throw new Refusal(400, `The recipe has no service ${primary}`);
+    const listed = await must(this.deps.run, 'docker', ['compose', '-p', name, '-f', compose, 'config', '--services'], CMD_MS);
+    const serviceNames = listed.split('\n').map((line) => line.trim()).filter(Boolean);
+    if (primary !== undefined && !serviceNames.includes(primary)) throw new Refusal(400, `The recipe has no service ${primary}`);
     // Always set, so a recipe's own primary label can never steer `upstream()`; '' reads as unset there
     const labels = { [LABEL]: 'true', [PROJECT_LABEL]: projectId, [PRIMARY_LABEL]: primary ?? '' };
-    const services = Object.fromEntries(Object.entries(resolved.services ?? {}).map(([key, service]) => {
-      const own = (service as { labels?: Record<string, string> }).labels;
-      return [key, { ...service, labels: { ...own, ...labels } }];
-    }));
     const dir = mkdtempSync(join(tmpdir(), 'relay-preview-'));
     try {
-      // JSON is YAML, so the vetted recipe needs no YAML writer
-      writeFileSync(join(dir, 'compose.json'), JSON.stringify({ ...resolved, services }));
-      const up = ['compose', '-p', name, '-f', join(dir, 'compose.json'), 'up', '-d', '--build', ...(rebuild ? ['--force-recreate'] : [])];
-      await must(this.deps.run, 'docker', up, UP_MS);
+      // Compose merges this override after the recipe, so its labels win; JSON is YAML, so no YAML writer is needed
+      const override = join(dir, 'labels.json');
+      writeFileSync(override, JSON.stringify({ services: Object.fromEntries(serviceNames.map((service) => [service, { labels }])) }));
+      const files = serviceNames.length > 0 ? ['-f', compose, '-f', override] : ['-f', compose];
+      await must(this.deps.run, 'docker', ['compose', '-p', name, ...files, 'up', '-d', '--build', ...(rebuild ? ['--force-recreate'] : [])], UP_MS);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
