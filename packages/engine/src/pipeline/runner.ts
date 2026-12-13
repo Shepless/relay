@@ -43,6 +43,8 @@ export interface StepResult {
   readonly findings?: readonly string[];
   /** Why a failed step failed, when its adapter knows: a check that never ran or timed out is never repaired. */
   readonly failureKind?: FailureKind;
+  /** A typed routing hold (`quota` or `no_model`) when no slot could run the dispatch; settles directly into that hold instead of flattening into a generic failure. */
+  readonly hold?: UnifiedHold;
   /** The paths a merge conflicted on, for the owner's hold. */
   readonly files?: readonly string[];
   /** The commit a build or repair left in its worktree, and that worktree. */
@@ -436,7 +438,8 @@ export class WorkflowRunner {
     const candidate = ruled.length > 0 ? mergeRulings(ruled.map(({ result }) => ({ verdict: result.verdict as ReviewVerdict, findings: result.findings ?? [], summary: result.summary }))) : null;
     // An approval stands only when every dispatched lane ruled; otherwise settle on the unruled lane while standingApprovers keeps the peer's approval.
     const merged = candidate && (!approves(candidate.verdict) || ruled.length === ends.length) ? candidate : null;
-    const primary = (merged ? ruled[merged.primary] : ends.find((end) => !ruled.includes(end))) ?? ends[0];
+    const unruled = ends.filter((end) => !ruled.includes(end));
+    const primary = (merged ? ruled[merged.primary] : unruled.find((end) => end.result.hold) ?? unruled[0]) ?? ends[0];
     if (!primary) throw new Error(`Dual review of ${step.step_name} ran no reviewer`);
     const result = merged ? this.commitMerged(rt.sliceId, step.step_name, primary, ruled, merged, this.now()) : primary.result;
     const crashedRoutes = crashed.map((route): TriedRoute => ({ step: step.step_name, route, executionFailed: true }));
@@ -483,12 +486,12 @@ export class WorkflowRunner {
     const recorded = alreadyRecorded ?? this.store.finishDispatch(dispatchId, end, at);
     const tried = triedOf(step, result, end);
     const triedRoutes = tried ? [...rt.triedRoutes, tried] : rt.triedRoutes;
-    if (recorded) this.audit(rt, step, dispatchId, result, at);
     const replanDispatchId = step.step_name === REPLAN ? dispatchId : rt.replanDispatchId;
     const counters: Counters = { ...rt, triedRoutes, replanDispatchId };
-    if (recorded && passed(step, result)) {
-      this.pass(rt, step, counters, at);
-      return;
+    if (recorded) {
+      this.audit(rt, step, dispatchId, result, at);
+      if (passed(step, result)) { this.pass(rt, step, counters, at); return; }
+      if (result.hold) { this.holdAfter(rt, step, counters, result.hold, dispatchId, at); return; }
     }
     const failure = { dispatchId, attempt, ...this.whyFailed(step, dispatchId, recorded ? end : null, result), findings: result.findings ?? [], files: result.files };
     this.fail(rt, step, { ...counters, failureCount: rt.failureCount + 1 }, failure, at);

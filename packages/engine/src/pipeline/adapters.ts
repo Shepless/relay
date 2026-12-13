@@ -431,13 +431,16 @@ function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext
   const availability = availabilityOf(snapshots(), now());
   if (!availability) return failed('The host has not said yet which models it can run');
   const { step } = context;
-  const routed = routeStep({ workflowSlug: source.workflowSlug, step, tried: context.triedRoutes, excluded: [...context.failedRoutes, ...(context.reserved ?? [])] }, availability);
-  // The coordinator holds the slice before dispatching a step no slot can run (`routeHold`): this is only a guard.
-  if (routed.kind === 'hold') return failed(`No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`);
+  const routed = routeStep({ workflowSlug: source.workflowSlug, step: withoutSlots(step, context.reserved ?? []), tried: context.triedRoutes, excluded: context.failedRoutes }, availability);
+  // The coordinator holds the slice before dispatching a step no slot can run (`routeHold`): this is only a guard
+  // (and carries a dual-review fallback's typed `quota`/`no_model` hold back to the runner).
+  if (routed.kind === 'hold') {
+    return { outcome: 'failed', summary: `No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`, hold: routed.hold };
+  }
+  // Stamped as soon as it is chosen: a dual review's other reviewer reads it to pick a different model even when launch fails.
+  context.routed(routed.route);
   const launch = runnerLaunch(routed.route.runner, availability.subscriptions);
   if (typeof launch === 'string') return failed(launch, routed.route, abortKind(context, 'runner_error'));
-  // Stamped as soon as it is chosen: a dual review's other reviewer reads it to pick a different model.
-  context.routed(routed.route);
   return { source, route: routed.route, launch };
 }
 

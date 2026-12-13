@@ -475,3 +475,44 @@ test('a retry after the image push failed, or a crash-resume while running, keep
   const resumed = await republish('running', 'build', false);
   expect(resumed).toMatchObject({ target: JSON.stringify(OLD_RECIPE), commitId: resumed.pinned });
 });
+
+test('routeModelStep stamps the chosen route before runnerLaunch fails and preserves typed quota and no_model holds', async () => {
+  const conn = reviewRun();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-route-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const CODEX = { runner: 'codex', model: 'gpt-5' } as const;
+  const AGY = { runner: 'agy', model: 'gemini-3-pro' } as const;
+  const multiCatalog = [CODEX, OPUS, AGY].map((slot) => ({ ...slot, available: true }));
+  const brokenCodex = { ...subscription('codex', 0), launch: { command: '', args: [], env: {} } };
+  const fullClaude = subscription('claude', 100);
+  const agy = subscription('agy', 0);
+  const signedOutAgy = { ...agy, auth: { ...agy.auth, signedIn: false } };
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
+    worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({
+      workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog: multiCatalog },
+      quota: { subscriptions: [brokenCodex, fullClaude, signedOutAgy] }, agents: null, config: null,
+    }),
+    spawn: () => { throw new Error('must not spawn when launch fails or route holds'); },
+  });
+  const stamped: unknown[] = [];
+  const base = {
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, attempt: 1, triedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: (route: unknown) => stamped.push(route),
+  };
+
+  const launchFail = await adapters.steps.review.run({ ...base, step: { ...review, models: [CODEX, OPUS] }, failedRoutes: [] });
+  expect(launchFail).toMatchObject({ outcome: 'failed', route: CODEX, failureKind: 'runner_error' });
+  expect(stamped).toEqual([CODEX]);
+
+  const quotaHold = await adapters.steps.review.run({ ...base, step: { ...review, models: [CODEX, OPUS] }, failedRoutes: [CODEX] });
+  expect(quotaHold).toMatchObject({ outcome: 'failed', hold: { code: 'quota', detail: { code: 'quota', runners: ['claude'] } } });
+
+  const noModelHold = await adapters.steps.review.run({ ...base, step: { ...review, models: [CODEX, AGY] }, failedRoutes: [CODEX] });
+  expect(noModelHold).toMatchObject({
+    outcome: 'failed',
+    hold: { code: 'no_model', detail: { code: 'no_model', missingSlots: [{ runner: 'agy', model: 'gemini-3-pro', reason: 'signed_out' }] } },
+  });
+});

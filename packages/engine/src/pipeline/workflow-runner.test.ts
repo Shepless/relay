@@ -725,6 +725,81 @@ describe('dual parallel review', () => {
     expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
       .toEqual([{ outcome: 'interrupted' }, { outcome: 'interrupted' }]);
   });
+
+  test('a lane whose runnerLaunch fails stamps its route before returning so its peer picks a different slot', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters } = scriptedAdapters();
+    const flow = workflow('feature', { usesWorktree: false }, { review: { models: [A, B, C], parallelReviewers: 2 } });
+    const multiCatalog = [A, B, C].map((slot) => ({ ...slot, available: true }));
+    const brokenCodex = { ...subscription('codex', 0), launch: { command: '', args: [], env: {} } };
+    const agySub = { ...subscription('agy', 0), launch: { command: 'agy', args: [], env: {} } };
+    const claudeSub = { ...subscription('claude', 0), launch: { command: 'claude', args: [], env: {} } };
+    const live = liveAdapters({
+      conn, blobs: new BlobStore('/nonexistent/relay-blobs'), now: clock.now,
+      deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
+      worktrees: { project: { repoDir: '/nonexistent' } } as unknown as Worktrees,
+      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+      snapshots: () => ({
+        workflows: { type: 'snapshot.workflows', workflows: [flow], catalog: multiCatalog },
+        quota: { subscriptions: [brokenCodex, agySub, claudeSub] }, agents: null, config: null,
+      }),
+      spawn: (cmd) => mockRunner(7, {
+        notification: () => undefined,
+        request: (method) => {
+          if (method === 'session/new') return Promise.resolve({ sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] });
+          if (method === 'session/prompt') {
+            conn.prepare("UPDATE step_dispatches SET verdict = 'approve', summary = 'ok', findings_json = '[]' WHERE ended_at IS NULL AND runner_kind = ?").run(cmd);
+            return Promise.resolve({ stopReason: 'end_turn' });
+          }
+          return Promise.resolve({});
+        },
+      }).child,
+    });
+    const runner = testRunner(conn, { ...adapters, review: live.steps.review }, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', flow);
+
+    // Build and test pass; dual review: lane 0 fails launch on A (stamps A), lane 1 picks B (not A), lane 0 falls back to C, then merges.
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    const dispatches = conn.prepare("SELECT outcome, model_id AS model FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all() as { outcome: string; model: string }[];
+    // A failed exactly once (never duplicated by lane 1), and both B and C succeeded.
+    expect(dispatches.filter((d) => d.model === 'gpt-5')).toEqual([{ outcome: 'failed', model: 'gpt-5' }]);
+    expect(dispatches.filter((d) => d.outcome === 'succeeded').map((d) => d.model).sort()).toEqual(['gemini-3-pro', 'opus']);
+  });
+
+  test.each([
+    { code: 'quota' as const, hold: holdOf({ code: 'quota', runners: ['claude'], earliestResetAt: 10_000 }) },
+    { code: 'no_model' as const, hold: holdOf({ code: 'no_model', workflowSlug: 'feature', stepName: 'review', stepType: 'review', missingSlots: [{ runner: 'claude', model: 'opus', reason: 'signed_out' }] }) },
+  ])('preserves typed $code hold when a dual-review fallback slot is unroutable instead of flattening into escalation_exhausted', async ({ code, hold }) => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters } = scriptedAdapters();
+    const review: StepAdapter = {
+      async run(context) {
+        const taken = [...context.failedRoutes, ...(context.reserved ?? [])];
+        const route = context.step.models.find((slot) => !taken.some((other) => other.model === slot.model));
+        if (!route) return { outcome: 'failed', summary: 'No model' };
+        if (route.model === 'opus') return { outcome: 'failed', summary: `No model can run review now (${hold.code}: ${hold.reason})`, hold };
+        context.routed(route);
+        await Promise.resolve();
+        if (route.model === 'gpt-5') return { outcome: 'failed', route, summary: 'Runner crashed', failureKind: 'runner_error' };
+        return { outcome: 'succeeded', route, verdict: 'approve', summary: 'ok', findings: [] };
+      },
+    };
+    const runner = testRunner(conn, { ...adapters, review }, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature', {}, { review: { models: [A, B, C], parallelReviewers: 2, max_retries: 0 } }));
+
+    await runner.advance('s1'); // build
+    await runner.advance('s1'); // test
+    await runner.advance('s1'); // dual review: A crashes, B approves, fallback C returns typed hold
+
+    const runId = String(runtimeRow(conn, 's1').run_id);
+    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'review', hold: { code } });
+    expect(new RuntimeStore(conn).standingApprovers(runId, 'review')).toEqual([B]);
+    expect(JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json))).toContainEqual({ step: 'review', route: A, executionFailed: true });
+  });
 });
 
 describe('review execution failures', () => {
