@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
 import { plainConnection } from '../global/fixture';
 import { migrate, PROJECT_MIGRATIONS } from '../index';
@@ -34,5 +35,24 @@ test('027 carries a 026 project over: releases and their slice and run links sur
   const plan = (sql: string) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
   expect(plan("SELECT id FROM slices INDEXED BY slices_unreleased_completed WHERE state = 'completed' AND release_id IS NULL ORDER BY milestone_id, position, id")).toMatch(/USING (COVERING )?INDEX slices_unreleased_completed/);
   expect(plan("SELECT id, pr_number, delivery_branch FROM slices INDEXED BY slices_open_pr WHERE pr_state = 'open'")).toMatch(/USING INDEX slices_open_pr/);
+  db.close();
+});
+
+test('a foreign-key-disabling migration that leaves a dangling reference rolls back entirely and turns foreign keys back on', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  const conn = plainConnection(db);
+  const parent = { version: 1, name: 'parent', sql: 'CREATE TABLE parent (id TEXT PRIMARY KEY) STRICT' };
+  migrate(conn, [parent]);
+  const dangling = {
+    version: 2,
+    name: 'dangling',
+    disableForeignKeys: true,
+    sql: "CREATE TABLE child (parent_id TEXT NOT NULL REFERENCES parent(id) ON DELETE CASCADE) STRICT; INSERT INTO child VALUES ('missing')",
+  };
+  expect(() => migrate(conn, [parent, dangling])).toThrow(/002_dangling left 1 foreign key violations/);
+  expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'child'").all()).toEqual([]);
+  expect(db.prepare('SELECT version FROM schema_migrations').all()).toEqual([{ version: 1 }]);
+  expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
   db.close();
 });

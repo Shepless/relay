@@ -65,9 +65,9 @@ export function migrate(conn: SqlConnection, migrations: readonly Migration[], n
     });
     return rows.length;
   });
-  const pending = migrations.slice(applied);
-  for (const batch of batches(pending)) applyBatch(conn, batch, now);
-  return pending.length;
+  let count = 0;
+  for (const batch of batches(migrations.slice(applied))) count += applyBatch(conn, batch, now);
+  return count;
 }
 
 /** Splits `pending` so each foreign-key-disabling migration is a batch of its own and the rest stay together. */
@@ -81,21 +81,28 @@ function batches(pending: readonly Migration[]): Migration[][] {
   return out;
 }
 
-function applyBatch(conn: SqlConnection, batch: readonly Migration[], now: () => number): void {
+/**
+ * Applies whatever of `batch` is still pending once the write lock is held, so a concurrent opener that got there first
+ * leaves nothing to re-apply. Returns how many it applied.
+ */
+function applyBatch(conn: SqlConnection, batch: readonly Migration[], now: () => number): number {
   const rebuild = batch[0]?.disableForeignKeys === true;
   // The pragma is ignored inside a transaction, so it brackets the transaction and is always restored.
   if (rebuild) conn.db.exec('PRAGMA foreign_keys = OFF');
   try {
-    conn.transaction(() => {
+    return conn.transaction(() => {
+      const { v: current } = conn.prepare('SELECT coalesce(max(version), 0) AS v FROM schema_migrations').get() as { v: number };
+      const todo = batch.filter((migration) => migration.version > current);
       const record = conn.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)');
-      for (const migration of batch) {
+      for (const migration of todo) {
         conn.db.exec(migration.sql);
         record.run(migration.version, migration.name, now());
       }
-      if (rebuild) {
+      if (rebuild && todo.length > 0) {
         const violations = conn.prepare('PRAGMA foreign_key_check').all();
         if (violations.length > 0) throw new Error(`Migration ${label(batch[0] as Migration)} left ${violations.length} foreign key violations`);
       }
+      return todo.length;
     });
   } finally {
     if (rebuild) conn.db.exec('PRAGMA foreign_keys = ON');
