@@ -1,5 +1,5 @@
 import type { WorkflowDefinition } from '@relay-v3/contract';
-import { Activity, ChevronLeft, ChevronRight, FlaskConical, LoaderCircle, MessageCircleQuestion, Minimize2, MonitorPlay, Plus, Slash, Workflow, type LucideIcon } from 'lucide-react';
+import { Activity, ChevronLeft, ChevronRight, FlaskConical, Gauge, LoaderCircle, MessageCircleQuestion, Minimize2, MonitorPlay, Plus, Slash, Workflow, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
@@ -131,7 +131,7 @@ function useMenuIds() {
 }
 
 const ICONS: Readonly<Record<SlashCommandName, LucideIcon>> = {
-  workflow: Workflow, abtest: FlaskConical, btw: MessageCircleQuestion, status: Activity, compact: Minimize2, preview: MonitorPlay, new: Plus,
+  workflow: Workflow, abtest: FlaskConical, btw: MessageCircleQuestion, status: Activity, usage: Gauge, compact: Minimize2, preview: MonitorPlay, new: Plus,
 };
 
 interface SlashCommandMenuProps {

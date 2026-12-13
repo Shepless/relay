@@ -27,6 +27,7 @@ import { PageHeader } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
 import { WorkspaceSplit } from '../components/relay/Templates';
 import { StatusCard } from '../components/StatusCard';
+import { UsageCard } from '../components/UsageCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
 import { navigate, projectHref, workHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -406,12 +407,13 @@ function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActio
 
 /**
  * The cards a command opens above the composer: one `/btw` answer (a new question stops the one still being answered),
- * the `/status` summary and the `/abtest` picker, each until dismissed. Closing an answer still being written stops it; one finished is left
+ * the `/status` and `/usage` summaries and the `/abtest` picker, each until dismissed. Closing an answer still being written stops it; one finished is left
  * as it ended.
  */
 function useComposerCards(socket: RelaySocket, projectId: string, fail: (failure: unknown) => void) {
   const [btw, setBtw] = useState<BtwQuestion | null>(null);
   const [status, setStatus] = useState(false);
+  const [usage, setUsage] = useState(false);
   // the picker is keyed by how often it was opened, so `/abtest` again starts it over with its new mentions
   const [abTest, setAbTest] = useState<{ readonly opened: number; readonly mentioned: readonly SliceId[] } | null>(null);
   const answer = useBtwAnswer(projectId, btw?.sessionId ?? null);
@@ -426,6 +428,7 @@ function useComposerCards(socket: RelaySocket, projectId: string, fail: (failure
     btw,
     answer,
     status,
+    usage,
     stopBtw,
     closeBtw,
     openBtw: (next: BtwQuestion) => {
@@ -434,11 +437,14 @@ function useComposerCards(socket: RelaySocket, projectId: string, fail: (failure
     },
     showStatus: () => setStatus(true),
     closeStatus: () => setStatus(false),
+    showUsage: () => setUsage(true),
+    closeUsage: () => setUsage(false),
     abTest,
     openAbTest: (mentioned: readonly SliceId[]) => setAbTest((now) => ({ opened: (now?.opened ?? 0) + 1, mentioned })),
     closeAbTest: () => setAbTest(null),
     close: () => {
       setStatus(false);
+      setUsage(false);
       setAbTest(null);
       closeBtw();
     },
@@ -473,6 +479,7 @@ function ComposerCards({ cards, opened, compact, workflows, abTestPicker, onProv
       )}
       {cards.btw !== null && <BtwCard key={cards.btw.sessionId} btw={cards.btw} answer={cards.answer} onStop={cards.stopBtw} onDismiss={cards.closeBtw} />}
       {cards.status && <StatusCard {...status} onCompact={opened === null ? null : compact} onDismiss={cards.closeStatus} />}
+      {cards.usage && <UsageCard onDismiss={cards.closeUsage} />}
     </>
   );
 }
@@ -556,6 +563,9 @@ function useSlashSource(
           return;
         case 'status':
           cards.showStatus();
+          return;
+        case 'usage':
+          cards.showUsage();
           return;
         case 'preview':
           navigate(projectHref(projectId, 'preview'));

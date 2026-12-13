@@ -16,6 +16,7 @@ export const SLASH_COMMANDS = [
   { name: 'abtest', description: 'Replay a challenger model on finished slices; @slice mentions pre-pick them', args: [] },
   { name: 'btw', description: 'Ask a side question without derailing this thread', args: ['question'] },
   { name: 'status', description: 'Project and pipeline snapshot', args: [] },
+  { name: 'usage', description: 'Subscription quota and usage snapshot', args: [] },
   { name: 'compact', description: 'Compact this chat’s context', args: [], busy: 'Lead is replying — compact once it finishes' },
   { name: 'preview', description: 'Open or check the project preview', args: [] },
   { name: 'new', description: 'Start a fresh Lead chat', args: [] },
@@ -28,7 +29,7 @@ export type SlashCommandName = Spec['name'];
 export type SlashCommand =
   | { readonly name: 'workflow'; readonly slug: string; readonly objective: string }
   | { readonly name: 'btw'; readonly question: string }
-  | { readonly name: 'status' | 'compact' | 'preview' | 'new' | 'abtest' };
+  | { readonly name: 'status' | 'usage' | 'compact' | 'preview' | 'new' | 'abtest' };
 
 /**
  * What the caret is in: a command name being typed at the very start (`/sta`), or a playbook's slug after `/workflow `,

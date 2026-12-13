@@ -31,6 +31,8 @@ test('a message reads as a command, a path or plain text, and says why a command
   // what follows /abtest is the slices @-mentioned, read from the mentions picked, so any of it is accepted
   expect(readSlash('/abtest @M48/01 @M48/02', true)).toEqual({ ok: true, command: { name: 'abtest' } });
   expect(readSlash('/status please', false)).toEqual({ ok: false, error: '/status takes nothing after it.' });
+  expect(readSlash('/usage', true)).toEqual({ ok: true, command: { name: 'usage' } });
+  expect(readSlash('/usage now', false)).toEqual({ ok: false, error: '/usage takes nothing after it.' });
 });
 
 test('the hint lights the argument being typed; the last one takes the rest, and a command without arguments has none', () => {
@@ -40,5 +42,6 @@ test('the hint lights the argument being typed; the last one takes the rest, and
   expect(states('/workflow research Design it')).toEqual(['playbook:done', 'brief:current']);
   expect(states('/btw why is it')).toEqual(['question:current']);
   expect(states('/status')).toBeNull();
+  expect(states('/usage')).toBeNull();
   expect(states('/nope x')).toBeNull();
 });

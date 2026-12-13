@@ -1477,16 +1477,17 @@ test('/ at column 0 opens the command menu: /compact is disabled and skipped whi
 
   const box = type('/');
   expect(document.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('Commands');
-  expect(options().map((option) => option.textContent?.split(/[[A-Z]/)[0])).toEqual(['/workflow', '/abtest', '/btw', '/status', '/compact', '/preview', '/new']);
-  const compact = options()[4]!;
+  expect(options().map((option) => option.textContent?.split(/[[A-Z]/)[0])).toEqual(['/workflow', '/abtest', '/btw', '/status', '/usage', '/compact', '/preview', '/new']);
+  const compact = options()[5]!;
   expect(compact.getAttribute('aria-disabled')).toBe('true');
   expect(compact.textContent).toContain('Lead is replying — compact once it finishes');
   await key(box, 'ArrowDown');
   await key(box, 'ArrowDown');
   await key(box, 'ArrowDown');
+  await key(box, 'ArrowDown');
   await key(box, 'ArrowDown'); // past the disabled /compact
   expect(chosen()).toContain('/preview');
-  expect(box.getAttribute('aria-activedescendant')).toBe(options()[5]!.id);
+  expect(box.getAttribute('aria-activedescendant')).toBe(options()[6]!.id);
   await key(box, 'Escape');
   expect(document.querySelector('[role="listbox"]')).toBeNull();
 
@@ -1615,6 +1616,11 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   expect(callOf('chat.compact')?.call?.input).toEqual({ sessionId: CHAT });
   act(() => button('Dismiss (Esc)').click());
   expect(status()).toBeNull();
+
+  await press(type('/usage'));
+  expect(document.querySelector('section[aria-label="Usage"]')?.textContent).toContain('/usage');
+  act(() => void document.querySelector('section[aria-label="Usage"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(document.querySelector('section[aria-label="Usage"]')).toBeNull();
 
   await press(type('/preview'));
   expect(window.location.hash).toBe('#/p/p-a/preview');
