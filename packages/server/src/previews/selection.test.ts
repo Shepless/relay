@@ -145,10 +145,19 @@ test('a running preview reports sourceUpdated once its checkout HEAD moves, unti
   await manager.control('p-a', { action: 'rebuild' });
   expect((await manager.status('p-a')).sourceUpdated).toBeUndefined();
   heads.set('/projects/a', 'ddd4444');
+  // refresh updates startedCommit before save() triggers open tabs to re-read status
+  const origSave = host.store.previews.save.bind(host.store.previews);
+  let statusOnSave: ReturnType<typeof manager.status> | undefined;
+  vi.spyOn(host.store.previews, 'save').mockImplementationOnce((row) => {
+    origSave(row);
+    statusOnSave = manager.status('p-a');
+  });
   await manager.control('p-a', { action: 'refresh' });
+  expect((await statusOnSave)?.sourceUpdated).toBeUndefined();
   expect((await manager.status('p-a')).sourceUpdated).toBeUndefined();
 
-  // the health check tells open tabs once when HEAD moves, not again while it stays moved, and again once it is cleared
+  // the health check tells open tabs once when HEAD moves, not again while it stays moved,
+  // and tells them again when a new commit lands immediately after refresh, restart or stop+start (without an intervening sweep)
   await manager.checkActive();
   expect(onSourceChanged).not.toHaveBeenCalled();
   heads.set('/projects/a', 'eee5555');
@@ -157,12 +166,21 @@ test('a running preview reports sourceUpdated once its checkout HEAD moves, unti
   expect(onSourceChanged).toHaveBeenCalledTimes(1);
   expect(onSourceChanged).toHaveBeenCalledWith('p-a');
   await manager.control('p-a', { action: 'refresh' });
+  heads.set('/projects/a', 'fff6666');
   await manager.checkActive();
   expect(onSourceChanged).toHaveBeenCalledTimes(2);
+  await manager.control('p-a', { action: 'restart' });
+  heads.set('/projects/a', '0007777');
+  await manager.checkActive();
+  expect(onSourceChanged).toHaveBeenCalledTimes(3);
 
   await manager.control('p-a', { action: 'stop' });
-  heads.set('/projects/a', 'fff6666');
+  heads.set('/projects/a', '1118888');
   expect((await manager.status('p-a')).sourceUpdated).toBeUndefined();
+  await manager.control('p-a', { action: 'start' });
+  heads.set('/projects/a', '2229999');
+  await manager.checkActive();
+  expect(onSourceChanged).toHaveBeenCalledTimes(4);
 });
 
 test('an external preview is shown at its own address and is no page of the server', async () => {

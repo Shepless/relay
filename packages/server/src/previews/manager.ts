@@ -190,10 +190,21 @@ export class PreviewManager {
   private async refresh(projectId: string): Promise<void> {
     const adapter = this.adapterOf(projectId);
     const shown = this.shown.get(projectId);
+    const turn = this.turns.get(projectId) ?? 0;
     const commit = shown?.adapter === adapter ? await this.commitOf(projectId, adapter, shown.target) : null;
-    await this.act(projectId, () => adapter.refresh(projectId), adapter);
-    // a start or stop that overtook the reload replaced `shown`, and its own commit is the one to keep
-    if (shown && this.shown.get(projectId) === shown) this.shown.set(projectId, { ...shown, startedCommit: commit });
+    await this.act(
+      projectId,
+      async () => {
+        const done = await adapter.refresh(projectId);
+        // a start or stop that overtook the reload bumped the turn or replaced `shown`, and its own commit is the one to keep
+        if (shown && (this.turns.get(projectId) ?? 0) === turn && this.shown.get(projectId) === shown) {
+          this.shown.set(projectId, { ...shown, startedCommit: commit });
+          this.sourceNoticed.delete(projectId);
+        }
+        return done;
+      },
+      adapter,
+    );
   }
 
   /** The `HEAD` a preview on `adapter` runs from; none for an external preview, which shows a hosted page rather than the local checkout. */
@@ -417,6 +428,7 @@ export class PreviewManager {
     const number = ++this.startCount;
     const now = this.options.now();
     this.shown.set(projectId, { adapter, target, live: true, startedAt: this.nextStartedAt(projectId, now), startedCommit });
+    this.sourceNoticed.delete(projectId);
     this.starting.set(projectId, number);
     this.save(projectId, { state: 'starting', url: null, lastActiveAt: now });
     let started: AdapterStatus;
@@ -501,6 +513,7 @@ export class PreviewManager {
     if (this.shown.get(projectId) !== shown) return;
     this.record(projectId, stopped);
     if (shown) this.shown.set(projectId, { ...shown, live: false });
+    this.sourceNoticed.delete(projectId);
     this.visited.delete(projectId);
   }
 
