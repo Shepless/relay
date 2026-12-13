@@ -146,6 +146,7 @@ const UPDATE_COUNTERS = `UPDATE pipeline_runtime SET retry_count = ?, failure_co
   WHERE slice_id = ?`;
 
 const END_RUN = 'UPDATE runs SET state = ?, updated_at = ?, ended_at = ? WHERE id = ?';
+const REOPEN_RUN = "UPDATE runs SET state = 'active', updated_at = ?1, ended_at = NULL WHERE id = ?2 AND ended_at IS NOT NULL";
 
 const NEXT_ATTEMPT = 'SELECT coalesce(max(attempt), 0) + 1 AS n FROM step_dispatches WHERE run_id = ? AND step_name = ?';
 
@@ -351,6 +352,10 @@ export class RuntimeStore {
 
   endRun(runId: string, state: 'completed' | 'replanned', at: number): void {
     this.conn.prepare(END_RUN).run(state, at, at, runId);
+  }
+
+  reopenRun(runId: string, at: number): void {
+    if (Number(this.conn.prepare(REOPEN_RUN).run(at, runId).changes) > 0) this.conn.changed('runs', runId);
   }
 
   saveCounters(sliceId: string, counters: Counters, at: number): void {

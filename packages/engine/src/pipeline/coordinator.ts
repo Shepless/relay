@@ -13,7 +13,7 @@ import { writeMove, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import type { PlaybookRunner } from './playbook-runner';
 import { laneOf, REBASE_REPAIR, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
-import { WorkflowRunner, type StepAdapters } from './runner';
+import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { keepMail } from './mail';
 import { addRevertSlice, recordLanded } from './revert';
@@ -82,13 +82,14 @@ const ON_USAGE = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug,
 /** Slices the host's workflows may free: held for lack of a model or reviewer, their slots can change under them. */
 const ON_MODEL = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug, slice_kind) AS slug FROM slices WHERE hold_code IN ('no_model', 'no_reviewer')";
 /**
- * The verdict of the step's latest finished dispatch in the run: null when it ended with none, as a review its runner could not run does.
+ * The latest finished non-interrupted dispatch of a step in the run: its `rowid`, `outcome` and `verdict`.
  * A dual review's lanes can end in one instant: the one marked `$.merged` carries the round's ruling.
  */
-const LAST_VERDICT = `SELECT verdict FROM step_dispatches WHERE run_id = ? AND step_name = ? AND ended_at IS NOT NULL AND outcome IS NOT 'interrupted'
+const LAST_STEP_DISPATCH = `SELECT rowid, outcome, verdict FROM step_dispatches
+  WHERE run_id = ? AND step_name = ? AND ended_at IS NOT NULL AND outcome IS NOT 'interrupted'
   ORDER BY ended_at DESC, coalesce(json_extract(config_json, '$.merged'), 0) DESC, rowid DESC LIMIT 1`;
+const LAST_PASSING_REPAIR = `SELECT max(rowid) AS rowid FROM step_dispatches WHERE run_id = ? AND step_name = ? AND outcome = 'succeeded'`;
 const STOP_RUN = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL";
-const REOPEN_RUN = "UPDATE runs SET state = 'active', updated_at = ?1, ended_at = NULL WHERE id = ?2 AND ended_at IS NOT NULL";
 const SLICE_OUTCOME = `SELECT s.title, s.hold_code AS code, s.hold_message AS message, s.landed_to AS landedTo,
     r.id AS runId, coalesce(r.lead_session_id, s.queued_by_session_id) AS leadSessionId, r.created_at AS runCreatedAt
   FROM slices AS s LEFT JOIN pipeline_runtime AS p ON p.slice_id = s.id LEFT JOIN runs AS r ON r.id = p.run_id
@@ -103,12 +104,15 @@ const REBUILD_REASON = 'Nothing committed to merge: rebuild needed';
 const REPAIRABLE_AT = new Set(['command', 'review']);
 
 /**
- * The lane repairs a retry starts with: none used, unless it enters a repair directly, which spends the first in the lane of
- * the step it was held at (so a repair of a held review's findings draws on, and fails in, the review lane).
+ * The lane repairs a retry starts with: none used, unless the effective resumed step is the workflow's repair step,
+ * which spends the first in the lane of the held step (preserving `rt.repairLane` when already held at `repair`,
+ * and using `review` when entering `repair` from a held `review`).
  */
-function freshRepairs(rt: SliceRuntime, repairing: boolean): Pick<SliceRuntime, 'checkRepairs' | 'reviewRepairs' | 'repairLane'> {
-  const held = repairing ? rt.workflow.steps.find((each) => each.step_name === rt.currentStep) : undefined;
-  const lane = held ? laneOf(held, rt.repairLane) : null;
+function freshRepairs(rt: SliceRuntime, resumedStep: string | null): Pick<SliceRuntime, 'checkRepairs' | 'reviewRepairs' | 'repairLane'> {
+  const repair = repairStep(rt.workflow);
+  if (!repair || resumedStep !== repair.step_name) return { checkRepairs: 0, reviewRepairs: 0, repairLane: null };
+  const held = rt.workflow.steps.find((each) => each.step_name === rt.currentStep);
+  const lane = held ? laneOf(held, rt.repairLane) : rt.repairLane;
   return { checkRepairs: lane === 'check' ? 1 : 0, reviewRepairs: lane === 'review' ? 1 : 0, repairLane: lane };
 }
 const REPAIR_REASON = 'Repairs ran out: a fresh repair of what failed';
@@ -116,8 +120,6 @@ const REBASE_REPAIR_REASON = 'The rebased build failed its tests: a fresh rebase
 /** The run's latest settled dispatch: what its held merge last failed on. */
 const LAST_SETTLED_DISPATCH = `SELECT step_name AS step, failure_kind AS failureKind FROM step_dispatches
   WHERE run_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
-/** Merge recoveries, which (as the merge itself) are never accepted without landing. */
-const MERGE_RECOVERIES: ReadonlySet<string | null> = new Set([RESOLVE_CONFLICT, REBASE_REPAIR]);
 const DONE = { ok: true } as const;
 const runnersOf = (detail: string | null): string[] => (detail === null ? [] : (JSON.parse(detail) as { runners?: string[] }).runners ?? []);
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
@@ -137,12 +139,6 @@ function outcomeNote(row: OutcomeRow, outcome: 'completed' | 'held', at: number)
   return `Slice "${row.title}" ${label} after ${elapsed}: ${row.message ?? row.code ?? 'held'}`;
 }
 
-/** The first enabled happy-path step after `after` (a repair or replan included), as the runner moves on. */
-function stepAfter(workflow: Workflow, after: string | null): string | null {
-  const from = workflow.steps.findIndex((step) => step.step_name === after) + 1;
-  return workflow.steps.slice(from).find((step) => step.enabled && step.step_type !== 'repair')?.step_name ?? null;
-}
-
 /** The `architecture` workflow's enabled `design` step, as the host last pushed it: what the one replan runs on; null holds for the owner instead. */
 function replanStepOf(snapshots: Snapshots): WorkflowStep | null {
   const design = snapshots.workflows?.workflows.find((each) => each.slug === 'architecture')?.steps.find((step) => step.step_name === 'design');
@@ -152,7 +148,7 @@ function replanStepOf(snapshots: Snapshots): WorkflowStep | null {
 /** Why a queued slice cannot start on `workflow`: none by that name, no step it would run, or no slot to run it now; null when it can. */
 function startHold(workflow: Workflow | undefined, slug: string, availability: Availability): UnifiedHold | null {
   if (!workflow) return { code: 'owner_requested', reason: `This project has no workflow "${slug}" to build the slice with` };
-  if (stepAfter(workflow, null) === null) return { code: 'owner_requested', reason: `Workflow "${slug}" has no enabled step to build the slice with` };
+  if (nextStep(workflow, null) === undefined) return { code: 'owner_requested', reason: `Workflow "${slug}" has no enabled step to build the slice with` };
   return preflight(workflow, availability);
 }
 
@@ -405,19 +401,21 @@ export class PipelineCoordinator {
       const plan = this.retryRestart(rt);
       const kind = plan ? plan.kind : null;
       const restartAt = plan ? plan.step : null;
+      const resumedStep = restartAt ?? rt.currentStep;
       // A fresh window: no retries used, and the routes tried on the steps it carries on from are tried again.
       const fresh = new Set([rt.currentStep, restartAt]);
       const triedRoutes = rt.triedRoutes.filter((tried) => !fresh.has(tried.step));
-      // A retry also grants a fresh merge-conflict resolution and fresh rebase and lane repairs (entering one directly spends the first).
-      const leavesQueue = kind === 'rebuild' || kind === 'rebaseRepair';
+      // A retry also grants a fresh merge-conflict resolution and fresh rebase and lane repairs (entering or resuming one spends the first).
+      const leavesQueue = kind === 'rebuild' || resumedStep === REBASE_REPAIR || resumedStep === RESOLVE_CONFLICT;
       const counters = {
-        ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, conflictResolutions: 0,
-        rebaseRepairs: kind === 'rebaseRepair' ? 1 : 0,
-        ...freshRepairs(rt, kind === 'repair'),
+        ...rt, retryCount: 0, nextRetryAt: null, triedRoutes,
+        conflictResolutions: resumedStep === RESOLVE_CONFLICT ? 1 : 0,
+        rebaseRepairs: resumedStep === REBASE_REPAIR ? 1 : 0,
+        ...freshRepairs(rt, resumedStep),
         mergeQueueSeq: leavesQueue ? null : rt.mergeQueueSeq,
       };
       this.runtime.saveCounters(sliceId, counters, at);
-      this.reopenRun(rt.runId, at);
+      this.runtime.reopenRun(rt.runId, at);
       const restart = plan === null ? {} : { step: plan.step, data: { restartAt: plan.step, from: rt.currentStep, reason: plan.reason } };
       writeMove(this.conn, { sliceId, event: 'retry', at, runId: rt.runId, hold: null, ...restart });
       return leavesQueue ? 'requeued' : 'active';
@@ -475,13 +473,22 @@ export class PipelineCoordinator {
     if (rt.hold?.code !== 'escalation_exhausted' || rt.workflow.onFailure === 'pause_owner') return null;
     const step = rt.workflow.steps.find((each) => each.step_name === rt.currentStep);
     if (!step || !REPAIRABLE_AT.has(step.step_type)) return null;
-    // A review its runners could not run gave no findings: there is nothing to repair, so the review itself runs again.
-    if (step.step_type === 'review') {
-      const last = this.conn.prepare(LAST_VERDICT).get(rt.runId, step.step_name) as { verdict: string | null } | undefined;
-      // Only a blocking ruling has findings to repair: an approval kept while its peer crashed must not start one.
-      if (!last?.verdict || approves(last.verdict as ReviewVerdict)) return null;
-    }
-    return repairStep(rt.workflow)?.step_name ?? null;
+    const repair = repairStep(rt.workflow);
+    if (!repair) return null;
+    const used = laneOf(step, rt.repairLane) === 'review' ? rt.reviewRepairs : rt.checkRepairs;
+    if (used < repair.max_retries + 1) return null;
+    return this.hasUnrepairedFailure(rt.runId, step, repair.step_name) ? repair.step_name : null;
+  }
+
+  /** Whether `step` has a blocking failure newer than the latest passing repair (so a retry repairs it rather than re-running). */
+  private hasUnrepairedFailure(runId: string, step: WorkflowStep, repairName: string): boolean {
+    const last = this.conn.prepare(LAST_STEP_DISPATCH).get(runId, step.step_name) as { rowid: number; outcome: string | null; verdict: string | null } | undefined;
+    if (!last) return false;
+    const repaired = this.conn.prepare(LAST_PASSING_REPAIR).get(runId, repairName) as { rowid: number | null } | undefined;
+    if (repaired?.rowid !== null && repaired?.rowid !== undefined && repaired.rowid > last.rowid) return false;
+    // A review its runners could not run gave no findings; only a blocking ruling has findings to repair.
+    if (step.step_type === 'review') return Boolean(last.verdict) && !approves(last.verdict as ReviewVerdict);
+    return last.outcome === 'failed';
   }
 
   /**
@@ -501,10 +508,6 @@ export class PipelineCoordinator {
     return { ...rt, workflow };
   }
 
-  private reopenRun(runId: string, at: number): void {
-    if (Number(this.conn.prepare(REOPEN_RUN).run(at, runId).changes) > 0) this.conn.changed('runs', runId);
-  }
-
   /** Retries the milestone's held release, and every held slice in it. */
   private retryMilestone(milestoneId: string): void {
     const releaseId = this.releases.retryHeld(milestoneId);
@@ -514,21 +517,9 @@ export class PipelineCoordinator {
 
   /** The owner accepts the held step as it is: the slice moves past it, completing when it was the last. */
   private accept(sliceId: string): void {
-    const completes = this.conn.transaction(() => {
-      const rt = this.runtime.load(sliceId);
-      if (!rt || rt.hold === null || rt.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step`);
-      const current = rt.workflow.steps.find((step) => step.step_name === rt.currentStep);
-      if (current?.step_type === 'merge' || MERGE_RECOVERIES.has(rt.currentStep)) throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
-      const at = this.now();
-      const next = stepAfter(rt.workflow, rt.currentStep);
-      this.runtime.saveCounters(sliceId, { ...rt, retryCount: 0, nextRetryAt: null, mergeQueueSeq: null }, at);
-      if (next === null) this.runtime.endRun(rt.runId, 'completed', at);
-      else this.reopenRun(rt.runId, at);
-      writeMove(this.conn, { sliceId, event: 'accepted', to: next === null ? 'completed' : 'active', step: next, hold: null, runId: rt.runId, at });
-      return next === null;
-    });
-    if (completes) this.notifyLead(sliceId, 'completed');
-    this.drive(sliceId);
+    const outcome = this.runner.accept(sliceId);
+    if (outcome === 'completed') this.notifyLead(sliceId, 'completed');
+    if (outcome !== 'held') this.drive(sliceId);
   }
 
   /** The runtime of a slice being built (started, and neither finished nor put back); throws for any other. */

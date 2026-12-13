@@ -84,7 +84,7 @@ const UNRULED_CHECKS = "SELECT group_concat(check_key || ' (' || text || ')', ';
 const backoff = (retry: number): number => Math.min(BACKOFF_BASE_MS * 2 ** retry, BACKOFF_MAX_MS);
 
 /** The first enabled happy-path step after `after` (from the start when null). */
-function nextStep(workflow: Workflow, after: string | null): WorkflowStep | undefined {
+export function nextStep(workflow: Workflow, after: string | null): WorkflowStep | undefined {
   const from = after === null ? 0 : workflow.steps.findIndex((step) => step.step_name === after) + 1;
   return workflow.steps.slice(from).find((step) => step.enabled && step.step_type !== 'repair');
 }
@@ -92,6 +92,11 @@ function nextStep(workflow: Workflow, after: string | null): WorkflowStep | unde
 /** Where checks start again after a repair: the first check or review. */
 function recheckStep(workflow: Workflow): WorkflowStep | undefined {
   return workflow.steps.find((step) => step.enabled && (step.step_type === 'command' || step.step_type === 'review'));
+}
+
+/** The first enabled step of `type` in `workflow`. */
+function enabledStep(workflow: Workflow, type: WorkflowStep['step_type']): WorkflowStep | undefined {
+  return workflow.steps.find((step) => step.enabled && step.step_type === type);
 }
 
 /** A merge re-tests a rebased build with the project check, so it may run at least as long as the workflow's check. */
@@ -202,6 +207,28 @@ export class WorkflowRunner {
     this.conn.transaction(() => {
       if (approve) this.moveOn(rt, { ...rt, retryCount: 0 }, rt.currentStep, at);
       else writeMove(this.conn, { sliceId, event: 'gate_refused', runId: rt.runId, at, hold: { code: 'owner_requested', reason: note ?? 'The gate was refused' } });
+    });
+  }
+
+  /**
+   * The owner accepts a held step as it is: moves via the same transition rules as a passed step (so a held `repair`
+   * re-verifies from `recheckStep` rather than skipping to `merge`, and `UNRULED_CHECKS` still blocks entering `merge`
+   * or `completed`). Refuses merges, merge recoveries, and replans.
+   */
+  accept(sliceId: string): 'completed' | 'active' | 'held' {
+    return this.conn.transaction(() => {
+      const rt = this.store.load(sliceId);
+      if (!rt || rt.hold === null || rt.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step`);
+      const current = stepNamed(rt.workflow, rt.currentStep, this.options.replanStep);
+      if (current?.step_type === 'merge' || rt.currentStep === RESOLVE_CONFLICT || rt.currentStep === REBASE_REPAIR) {
+        throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
+      }
+      if (rt.currentStep === REPLAN) throw new Error('A replan cannot be accepted: retry it or put the slice back');
+      const at = this.now();
+      const settled: Counters = { ...rt, retryCount: 0, nextRetryAt: null, mergeQueueSeq: null };
+      const outcome = this.moveTo(rt, settled, this.nextAfter(rt, current) ?? null, at, 'accepted');
+      if (outcome === 'active') this.store.reopenRun(rt.runId, at);
+      return outcome;
     });
   }
 
@@ -487,20 +514,29 @@ export class WorkflowRunner {
 
   private pass(rt: SliceRuntime, step: WorkflowStep, counters: Counters, at: number): void {
     const settled = { ...counters, retryCount: 0, mergeQueueSeq: step.step_type === 'merge' ? null : counters.mergeQueueSeq };
-    const merge = rt.workflow.steps.find((each) => each.enabled && each.step_type === 'merge');
+    if (step.step_name === REPLAN) { this.restartAfterReplan(rt, counters, at); return; }
+    this.moveTo(rt, settled, this.nextAfter(rt, step) ?? null, at);
+  }
+
+  /** The step that follows `step` once it passes or is accepted (undefined when it was the last). */
+  private nextAfter(rt: SliceRuntime, step: WorkflowStep | undefined): WorkflowStep | undefined {
+    if (!step) return nextStep(rt.workflow, rt.currentStep);
     if (step.step_name === RESOLVE_CONFLICT || step.step_name === REBASE_REPAIR) {
       // The recovered build is checked again, then merged: it already passed everything before the merge on its own.
-      this.moveTo(rt, settled, rt.workflow.steps.find((each) => each.enabled && each.step_type === 'command') ?? merge ?? null, at);
-    } else if (step.step_type === 'command' && merge && this.store.inMergeRecovery(rt.runId)) this.moveTo(rt, settled, this.afterRecovery(rt, merge), at);
-    else if (step.step_name === REPLAN) this.restartAfterReplan(rt, counters, at);
-    else if (step.step_type === 'repair') this.moveTo(rt, settled, recheckStep(rt.workflow) ?? null, at);
-    else this.moveOn(rt, settled, step.step_name, at);
+      return enabledStep(rt.workflow, 'command') ?? enabledStep(rt.workflow, 'merge');
+    }
+    if (step.step_type === 'command' && this.store.inMergeRecovery(rt.runId)) {
+      const merge = enabledStep(rt.workflow, 'merge');
+      if (merge) return this.afterRecovery(rt, merge);
+    }
+    if (step.step_type === 'repair') return recheckStep(rt.workflow) ?? nextStep(rt.workflow, step.step_name);
+    return nextStep(rt.workflow, step.step_name);
   }
 
   /** Where a recovered build goes once its check passes: the merge, unless a rebase repair strayed out of scope, then its review first. */
   private afterRecovery(rt: SliceRuntime, merge: WorkflowStep): WorkflowStep {
     if (!this.store.mergeRecoveryScopeWarned(rt.runId)) return merge;
-    return rt.workflow.steps.find((each) => each.enabled && each.step_type === 'review') ?? merge;
+    return enabledStep(rt.workflow, 'review') ?? merge;
   }
 
   /** Moves to the step after `after`, or completes the slice when there is none. */
@@ -510,19 +546,20 @@ export class WorkflowRunner {
   }
 
   /** Moves to `next`, lifting any hold, or completes the slice when it is null; holds instead before a merge or completion while any acceptance check is unruled (listed as `key (text)` in plan order). */
-  private moveTo(rt: SliceRuntime, counters: Counters, next: WorkflowStep | null, at: number): void {
+  private moveTo(rt: SliceRuntime, counters: Counters, next: WorkflowStep | null, at: number, event?: string): 'completed' | 'active' | 'held' {
     const { unruled } = next === null || next.step_type === 'merge' ? this.conn.prepare(UNRULED_CHECKS).get(rt.sliceId) as { unruled: string | null } : { unruled: null };
     if (unruled !== null) {
       this.hold(rt, counters, { code: 'owner_requested', reason: `Checks not ruled: ${unruled}` }, at, next ? { step: next.step_name } : {});
-      return;
+      return 'held';
     }
     this.store.saveCounters(rt.sliceId, counters, at);
     if (next === null) {
       this.store.endRun(rt.runId, 'completed', at);
-      writeMove(this.conn, { sliceId: rt.sliceId, event: 'complete', to: 'completed', step: null, runId: rt.runId, at });
-      return;
+      writeMove(this.conn, { sliceId: rt.sliceId, event: event ?? 'complete', to: 'completed', step: null, runId: rt.runId, at });
+      return 'completed';
     }
-    writeMove(this.conn, { sliceId: rt.sliceId, event: 'step', to: 'active', step: next.step_name, runId: rt.runId, at });
+    writeMove(this.conn, { sliceId: rt.sliceId, event: event ?? 'step', to: 'active', step: next.step_name, runId: rt.runId, at });
+    return 'active';
   }
 
   /** After the one replan: a fresh run on the same workflow snapshot, from its first step; counters carry over. */

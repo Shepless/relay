@@ -44,7 +44,9 @@ const dualReviewing: Workflow = workflow('bugfix', { id: 'wf-dual', slug: 'dual-
 /** Bug fix built in place on codex and reviewed by claude's opus and codex's gpt-5 at once: with claude full, only one reviewer can run. */
 const dualOnCodex: Workflow = workflow('bugfix', { id: 'wf-dual-codex', slug: 'dual-on-codex', usesWorktree: false },
   { build: { models: CODEX }, repair: { models: CODEX }, review: { models: [OPUS, ...CODEX], parallelReviewers: 2 } });
-const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, reviewing(), dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release')];
+/** Bug fix built in place whose review may spend at most 1 before the owner decides. */
+const reviewCapped: Workflow = workflow('bugfix', { id: 'wf-review-capped', slug: 'review-capped', usesWorktree: false }, { review: { models: CODEX, token_or_cost_cap: 1 } });
+const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, reviewing(), reviewCapped, dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release')];
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
@@ -394,6 +396,122 @@ describe('Work mutations run live through relay-engine', () => {
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => state(e, 's1') === 'completed');
     expect(e.calls.slice(5)).toEqual(['rebase_repair', 'rebase_repair', 'test', 'merge']);
+  });
+
+  test('accepting a held repair re-runs test and review before merging, and accepting a replan is refused', async () => {
+    const e = await engine(project({ s1: 'reviewing', s2: 'replanning' }), {
+      review: ['changes_needed', 'approve'],
+      repair: ['hang'],
+      test: ['ok', 'ok', 'fail', 'fail', 'fail'],
+    });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'repair'));
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'repair', hold: { code: 'stopped' } });
+    const held = e.calls.length;
+
+    await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'accept' });
+    await until(() => state(e, 's1') === 'completed');
+    expect(e.calls.slice(held)).toEqual(['test', 'review', 'merge']);
+
+    // A held replan cannot be accepted without replanning.
+    await e.connect(100);
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => sliceRow(e.conn, ids.s2).step === 'replan' && sliceRow(e.conn, ids.s2).hold !== null, true);
+    await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'accept' })).rejects.toThrow(/replan cannot be accepted/);
+  });
+
+  test('accepting a held test or review with unruled acceptance checks holds with Checks not ruled instead of entering merge', async () => {
+    const e = await engine(project({ s1: 'reviewing' }), { review: ['hang'] });
+    e.conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES (?, 'docs-ok', 1, 'Docs updated', 'review', 0)").run(ids.s1);
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'review'));
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
+
+    await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'accept' });
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({
+      state: 'active',
+      step: 'merge',
+      hold: { code: 'owner_requested', reason: 'Checks not ruled: docs-ok (Docs updated)' },
+    });
+    expect(e.calls).toEqual(['build', 'test', 'review']);
+
+    // Once the check is ruled and the slice is retried, it merges and completes.
+    e.conn.prepare('UPDATE acceptance_checks SET met = 1 WHERE slice_id = ?').run(ids.s1);
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed');
+    expect(e.calls).toEqual(['build', 'test', 'review', 'merge']);
+  });
+
+  test('retrying an escalation_exhausted review caused by budget cap or after a newer passing repair resumes review instead of dispatching a stale repair', async () => {
+    const costly = { outcome: 'succeeded', verdict: 'changes_needed', summary: 'Fix it', usage: { inputTokens: 10, outputTokens: 10, costUsd: 1.5 } } as const;
+    const e = await engine(project({ s1: 'review-capped', s2: 'reviewing' }), { review: [costly, 'approve', 'changes_needed', 'hang', 'approve'] });
+    await e.connect();
+    // Case 1: budget cap breached before review repairs ran out (reviewRepairs === 0).
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'review', hold: { code: 'escalation_exhausted' } });
+    const held1 = e.calls.length;
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed');
+    expect(e.calls.slice(held1)).toEqual(['review', 'merge']);
+
+    // Case 2: Round 1 changes_needed was already repaired and re-tested; Round 2 holds with escalation_exhausted before dispatch.
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => running(e, 'review'));
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s2 as never });
+    // Simulate a pre-dispatch escalation_exhausted hold at Round 2 even if review_repairs hit the cap.
+    e.conn.prepare("UPDATE slices SET hold_code = 'escalation_exhausted', hold_message = 'Budget cap reached' WHERE id = ?").run(ids.s2);
+    e.conn.prepare('UPDATE pipeline_runtime SET review_repairs = 5 WHERE slice_id = ?').run(ids.s2);
+    const held2 = e.calls.length;
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => state(e, 's2') === 'completed');
+    expect(e.calls.slice(held2)).toEqual(['review', 'merge']);
+  });
+
+  test('retrying a held repair, rebase_repair, or resolve_conflict preserves repairLane and counts the resumed recovery attempt', async () => {
+    const conflict = { outcome: 'failed', summary: 'Merge conflict', failureKind: 'merge_conflict', files: ['a.ts'] } as const;
+    const testsFailed = { outcome: 'failed', summary: 'Rebased tests failed', failureKind: 'tests_failed' } as const;
+    const e = await engine(project({ s1: 'reviewing', s2: 'in-place', s3: 'in-place' }), {
+      review: ['changes_needed', 'approve'],
+      repair: ['hang', 'hang'],
+      merge: [testsFailed, conflict],
+      rebase_repair: ['hang', 'hang'],
+      resolve_conflict: ['hang', 'hang'],
+    });
+    await e.connect();
+
+    // Held during review-lane repair: retry preserves repairLane = 'review' and counts review_repairs = 1.
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'repair'));
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
+    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ repair_lane: 'review', review_repairs: 1, check_repairs: 0 });
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'repair'));
+    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ repair_lane: 'review', review_repairs: 1, check_repairs: 0 });
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
+
+    // Held during rebase_repair: retry counts rebase_repairs = 1 rather than wiping it to 0.
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => running(e, 'rebase_repair'));
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s2 as never });
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => running(e, 'rebase_repair'));
+    expect(runtimeRow(e.conn, ids.s2)).toMatchObject({ rebase_repairs: 1, merge_queue_seq: null });
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s2 as never });
+
+    // Held during resolve_conflict: retry counts conflict_resolutions = 1 rather than wiping it to 0.
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s3 as never });
+    await until(() => running(e, 'resolve_conflict'));
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s3 as never });
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s3 as never });
+    await until(() => running(e, 'resolve_conflict'));
+    expect(runtimeRow(e.conn, ids.s3)).toMatchObject({ conflict_resolutions: 1, merge_queue_seq: null });
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s3 as never });
   });
 
   test('retrying a review its runners could not run reviews again, rather than repairing code that came with no findings', async () => {
