@@ -604,3 +604,12 @@ test('FullScreenStage keeps its children in place across open and close, covers 
   press(document.body, 'Escape');
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+test('a step track step given a click is a button that fires it; one without stays plain text', () => {
+  const open = vi.fn();
+  const host = mount(<StepTrack steps={[{ label: 'Build', state: 'done', onClick: open }, { label: 'Merge', state: 'pending' }]} />);
+  const buttons = all(host, 'button');
+  expect(buttons.map((each) => each.textContent)).toEqual(['Build']);
+  act(() => (buttons[0] as HTMLElement).click());
+  expect(open).toHaveBeenCalledTimes(1);
+});

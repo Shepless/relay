@@ -15,7 +15,8 @@ import { SliceStatusBadge, StatusBadge, WorkTypeLabel, workTypeFromSlug } from '
 import { Sheet } from './relay/Templates';
 import { Tabs } from './relay/Tabs';
 import { NoteForm } from './release-parts';
-import { SliceStepTrack } from './SliceStepTrack';
+import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
+import { SliceStepTrack, stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
 import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
 
 /**
@@ -101,6 +102,7 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
   const phone = useMediaQuery(BELOW_MD);
   const [tab, setTab] = useState<SliceTab>('overview');
   const [putting, setPutting] = useState(false);
+  const [opened, setOpened] = useState<TranscriptStep | null>(null);
   const entry = useView({ name: 'slice', projectId, sliceId });
   const detail = useLastReady(entry);
   const item = useRead(() => socket.call('roadmap.item', { target: 'slice', sliceId }, projectId));
@@ -114,19 +116,23 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
       onSend={(reason) => { setPutting(false); void actions.putBack(reason); }} />
   ) : null;
   const controls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} />;
+  const title = item.value === null ? 'Slice' : item.value.title;
   return (
+    <>
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]"
-      breadcrumb={breadcrumbOf(place)} title={item.value === null ? 'Slice' : item.value.title}
+      breadcrumb={breadcrumbOf(place)} title={title}
       badges={shown === null ? undefined : <SliceBadges {...shown} />}
       {...placeActions(phone, controls, note)}
-      below={<SliceBelow failed={failed} shown={shown} phone={phone} tab={tab} onTab={setTab} />}>
+      below={<SliceBelow failed={failed} shown={shown} phone={phone} tab={tab} onTab={setTab} onOpenTranscript={setOpened} />}>
       <div className="flex flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
         {shown !== null ? (
           <SliceContent projectId={projectId} shown={shown} tab={tab} onTab={setTab} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
-            place={place} actions={actions} onOpenSlice={onOpenSlice} />
+            place={place} actions={actions} onOpenSlice={onOpenSlice} onOpenTranscript={setOpened} />
         ) : entry.status !== 'error' && <p className="text-muted-foreground">Loading the slice…</p>}
       </div>
     </Sheet>
+    <AgentTranscriptSlideOver projectId={projectId} agent={opened === null ? null : stepTranscriptOf(title, opened)} onClose={() => setOpened(null)} />
+    </>
   );
 }
 
@@ -147,15 +153,16 @@ interface SliceContentProps {
   readonly place: string | undefined;
   readonly actions: Actions;
   readonly onOpenSlice: (sliceId: SliceId) => void;
+  readonly onOpenTranscript: (step: TranscriptStep) => void;
 }
 
 /** The tab shown, with the hold's card heading the overview. */
-function SliceContent({ projectId, shown, tab, onTab, phone, note, plan, runs, deps = [], place, actions, onOpenSlice }: SliceContentProps) {
+function SliceContent({ projectId, shown, tab, onTab, phone, note, plan, runs, deps = [], place, actions, onOpenSlice, onOpenTranscript }: SliceContentProps) {
   return (
     <>
       {note !== null && !phone && <Panel title="Put back"><PanelRow top>{note}</PanelRow></Panel>}
       {tab === 'overview' && <HoldCard {...shown} projectId={projectId} actions={actions} touch={phone} />}
-      <SliceTabPanel projectId={projectId} tab={tab} onTab={onTab} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail}
+      <SliceTabPanel projectId={projectId} tab={tab} onTab={onTab} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} onOpenTranscript={onOpenTranscript}
         place={place} milestoneLabel={place === undefined ? undefined : crumbsOf(place)[0]} />
     </>
   );
@@ -181,16 +188,17 @@ interface SliceBelowProps {
   readonly phone: boolean;
   readonly tab: SliceTab;
   readonly onTab: (tab: SliceTab) => void;
+  readonly onOpenTranscript: (step: TranscriptStep) => void;
 }
 
 /** Under the sheet's header: a failure said once, then the step track and the tab row. */
-function SliceBelow({ failed, shown, phone, tab, onTab }: SliceBelowProps) {
+function SliceBelow({ failed, shown, phone, tab, onTab, onOpenTranscript }: SliceBelowProps) {
   return (
     <>
       {failed !== null && <p role="alert" className="px-4 pb-2 text-xs text-destructive md:px-6">{failed}</p>}
       {shown !== null && (
         <>
-          <SliceStepTrack {...shown} />
+          <SliceStepTrack {...shown} onOpenTranscript={onOpenTranscript} />
           <Tabs variant={phone ? 'equal' : 'row'} value={tab} onValueChange={(value) => onTab(tabOf(value))} items={sliceTabItems(shown.detail, phone)} />
         </>
       )}

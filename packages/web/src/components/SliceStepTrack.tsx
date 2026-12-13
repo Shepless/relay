@@ -1,4 +1,5 @@
 import type { RpcOutput, SliceStatus } from '@relay-v3/contract';
+import type { RunningAgent } from './lead-chat-state';
 import { StepTrack } from './relay/Panel';
 
 /**
@@ -39,18 +40,29 @@ function markOf(step: Step, status: SliceStatus): Mark {
   return status.kind === 'building' ? mark : 'held';
 }
 
+/** A step that ran in a worker session, as the transcript slide-over shows an agent; null while it has no session. */
+export type TranscriptStep = Pick<Step, 'name' | 'status' | 'sessionId' | 'startedAt' | 'endedAt'>;
+export function stepTranscriptOf(title: string, step: TranscriptStep): RunningAgent | null {
+  if (step.sessionId == null) return null;
+  const mark = MARK_OF[step.status];
+  const state = mark === 'active' ? 'running' : mark === 'done' ? 'done' : 'failed';
+  return { sessionId: step.sessionId, agent: step.name, title: `${title} · ${step.name}`, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt ?? null };
+}
+
 interface SliceStepTrackProps {
   readonly detail: Detail;
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
+  /** Opens a step's transcript; only a step with a session is clickable. */
+  readonly onOpenTranscript: (step: TranscriptStep) => void;
 }
 
-export function SliceStepTrack({ detail, status }: SliceStepTrackProps) {
+export function SliceStepTrack({ detail, status, onOpenTranscript }: SliceStepTrackProps) {
   // a repair step is drawn only once it has run
   const steps = detail.steps
     .map((step) => ({ step, mark: markOf(step, status) }))
     .filter(({ step, mark }) => !(step.type === 'repair' && mark === 'pending'))
-    .map(({ step, mark }) => ({ label: step.name, state: TRACK_STATE[mark] }));
+    .map(({ step, mark }) => ({ label: step.name, state: TRACK_STATE[mark], ...(step.sessionId == null ? {} : { onClick: () => onOpenTranscript(step) }) }));
   if (steps.length === 0) return null;
   return (
     <div role="group" aria-label="Steps" className="shrink-0 overflow-x-auto px-4 pb-3.5 md:px-6">

@@ -227,3 +227,12 @@ test('the waterfall says when its read failed or the slice has no steps, and mar
   await cut.answer('efficiency.sliceWaterfall', waterfall({ truncated: true }));
   expect(text()).toContain('Some history for this slice was trimmed; the summary counts every step.');
 });
+
+test('View transcript opens the step\'s session in the read-only transcript, and only a step with a session offers it', async () => {
+  const sheet = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} onClose={() => undefined} />);
+  await sheet.answer('efficiency.sliceWaterfall', waterfall({ steps: [step({ sessionId: '66666666-6666-4666-8666-666666666666' as NonNullable<Step['sessionId']> }), step({ dispatchId: 'd2', stepName: 'test' })] }));
+  stepRows().forEach((row) => click(row.querySelector('button')));
+  expect(body('button').filter((node) => node.textContent === 'View transcript')).toHaveLength(1);
+  click(button('View transcript'));
+  expect(text()).toContain('Add login · build');
+});

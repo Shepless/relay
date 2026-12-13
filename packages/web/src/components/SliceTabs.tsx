@@ -10,7 +10,7 @@ import { Chip, Stat, StatGrid } from './relay/Extras';
 import { Checkbox } from './relay/Form';
 import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
 import { SliceStatusBadge, StatusBadge, type StatusTone } from './relay/Status';
-import { duration } from './SliceStepTrack';
+import { duration, type TranscriptStep } from './SliceStepTrack';
 import { messageOf } from '../transport/error';
 
 /**
@@ -56,13 +56,15 @@ interface SliceTabPanelProps {
   readonly deps: readonly SliceDep[];
   readonly onOpenSlice: (sliceId: SliceId) => void;
   readonly onError: (message: string) => void;
+  /** Opens a step's transcript. */
+  readonly onOpenTranscript: (step: TranscriptStep) => void;
   /** Where the slice sits (`M6 · 07k`), named by the Attach picker. */
   readonly place?: string | undefined;
   /** Its milestone (`M6`), marking the records it inherits from there. */
   readonly milestoneLabel?: string | undefined;
 }
 
-export function SliceTabPanel({ projectId, tab, onTab, detail, status, plan, runs, deps, onOpenSlice, onError, place, milestoneLabel }: SliceTabPanelProps) {
+export function SliceTabPanel({ projectId, tab, onTab, detail, status, plan, runs, deps, onOpenSlice, onError, onOpenTranscript, place, milestoneLabel }: SliceTabPanelProps) {
   const read = useMemo(() => (plan === undefined ? null : readPlan(plan)), [plan]);
   return (
     <>
@@ -78,7 +80,7 @@ export function SliceTabPanel({ projectId, tab, onTab, detail, status, plan, run
         </>
       )}
       {tab === 'checks' && read !== null && <ChecksTab detail={detail} checks={read.checks} />}
-      {tab === 'activity' && <ActivityTab projectId={projectId} detail={detail} runs={runs ?? []} />}
+      {tab === 'activity' && <ActivityTab projectId={projectId} detail={detail} runs={runs ?? []} onOpenTranscript={onOpenTranscript} />}
     </>
   );
 }
@@ -267,7 +269,7 @@ function Evidence({ items }: { readonly items: readonly Detail['evidence'][numbe
 }
 
 const RUN_TONE: Readonly<Record<Run['status'], StatusTone>> = { running: 'building', succeeded: 'completed', failed: 'failed', stopped: 'archived' };
-interface Entry { readonly at: number; readonly kind: string; readonly tone: StatusTone; readonly detail: string }
+interface Entry { readonly at: number; readonly kind: string; readonly tone: StatusTone; readonly detail: string; readonly steps?: readonly TranscriptStep[] }
 const LONG = 160;
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
@@ -275,7 +277,7 @@ const when = (at: number): string => new Date(at).toLocaleString(undefined, { mo
 function timeline(events: Detail['events'], runs: readonly Run[], revisions: Detail['revisions']): { revision: number | null; entries: Entry[] }[] {
   const entries: Entry[] = [
     ...events.map((event) => ({ at: event.at, kind: event.kind, tone: 'planned' as const, detail: event.detail })),
-    ...runs.map((run) => ({ at: run.startedAt, kind: run.status, tone: RUN_TONE[run.status], detail: `${run.step ?? 'Run'} run` })),
+    ...runs.map((run) => ({ at: run.startedAt, kind: run.status, tone: RUN_TONE[run.status], detail: `${run.step ?? 'Run'} run`, steps: (run.steps ?? []).filter((step) => step.sessionId != null) })),
   ].sort((a, b) => b.at - a.at);
   const newestFirst = [...revisions].sort((a, b) => b.at - a.at);
   const groups: { revision: number | null; entries: Entry[] }[] = [];
@@ -288,7 +290,20 @@ function timeline(events: Detail['events'], runs: readonly Run[], revisions: Det
   return groups;
 }
 
-function ActivityTab({ projectId, detail, runs }: { readonly projectId: string; readonly detail: Detail; readonly runs: readonly Run[] }) {
+/** A run's steps that ran in a session, each opening its transcript (a dual review shows both reviewers). */
+function RunSteps({ steps, onOpen }: { readonly steps: readonly TranscriptStep[]; readonly onOpen: (step: TranscriptStep) => void }) {
+  return (
+    <ul aria-label="Run steps" className="flex flex-wrap gap-1">
+      {steps.map((step, at) => (
+        <li key={`${step.name}-${at}`}>
+          <button type="button" className={pill} onClick={() => onOpen(step)}>{`${step.name} transcript`}</button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ActivityTab({ projectId, detail, runs, onOpenTranscript }: { readonly projectId: string; readonly detail: Detail; readonly runs: readonly Run[]; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
   const socket = useTransport();
   const [older, setOlder] = useState<{ readonly events: Detail['events']; readonly more: boolean } | null>(null);
   const [load, setLoad] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
@@ -310,6 +325,7 @@ function ActivityTab({ projectId, detail, runs }: { readonly projectId: string; 
           {entries.map((entry, at) => (
             <div key={`${entry.at}-${at}`} data-entry={entry.kind}>
               <StatusRow tone={entry.tone} title={entry.detail.split('\n', 1)[0]} badge={<StatusBadge tone={entry.tone} icon={false}>{entry.kind}</StatusBadge>} cue={when(entry.at)} />
+              {entry.steps !== undefined && entry.steps.length > 0 && <Under><RunSteps steps={entry.steps} onOpen={onOpenTranscript} /></Under>}
               {(entry.detail.length > LONG || entry.detail.includes('\n')) && <Under><Disclosure summary="Details"><pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{entry.detail}</pre></Disclosure></Under>}
             </div>
           ))}

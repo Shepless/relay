@@ -468,3 +468,26 @@ test('on desktop Put back asks why in a panel above the tabs\' content and sends
   expect(screen.calls('pipeline.putBack')).toEqual([{ sliceId: SLICE, reason: 'Needs a new plan' }]);
   expect(panel('Put back')).toBeUndefined();
 });
+
+test('a step with a session opens its transcript from the track and from each lane of a historical run, a step without one stays plain text', async () => {
+  const screen = await open();
+  const S1 = '66666666-6666-4666-8666-666666666666';
+  const S2 = '77777777-7777-4777-8777-777777777777';
+  await screen.show(detail({ steps: [
+    { name: 'build', type: 'agent', status: 'succeeded', sessionId: S1 as never, startedAt: 1, endedAt: 2 },
+    { name: 'merge', type: 'merge', status: 'pending' },
+  ] }));
+  await screen.answer('pipeline.runs', { more: false, runs: [{ runId: '44444444-4444-4444-8444-444444444444', sliceId: SLICE, sessionId: null, step: 'review', status: 'succeeded', startedAt: 5, endedAt: 6, steps: [
+    { name: 'review', type: 'review', status: 'succeeded', sessionId: S1, agent: 'claude' },
+    { name: 'review-2', type: 'review', status: 'succeeded', sessionId: S2, agent: 'codex' },
+  ] }] });
+  const track = Array.from(document.querySelectorAll('[aria-label="Steps"] button'), (each) => each.textContent);
+  expect(track).toEqual(['build']); // merge has no session
+  act(() => (document.querySelector('[aria-label="Steps"] button') as HTMLButtonElement).click());
+  expect(document.body.textContent).toContain('Gate cards · build');
+
+  tab('Activity');
+  expect(Array.from(document.querySelectorAll('[aria-label="Run steps"] button'), (each) => each.textContent)).toEqual(['review transcript', 'review-2 transcript']);
+  click('review-2 transcript');
+  expect(document.body.textContent).toContain('Gate cards · review-2');
+});

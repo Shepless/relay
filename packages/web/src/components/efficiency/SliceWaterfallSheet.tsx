@@ -15,6 +15,8 @@ import { CostSourceBadge, costText } from './CostSourceBadge';
 import { useDrilldown } from './drilldown';
 import { checkRunPhaseLabel, compactTokens, failureLabel, percent, routeOf, span, storedVerdictLabel } from './format';
 import { ReportNote } from './ReportNote';
+import { AgentTranscriptSlideOver } from '../AgentTranscriptSlideOver';
+import { stepTranscriptOf } from '../SliceStepTrack';
 
 type Waterfall = RpcOutput<'efficiency.sliceWaterfall'>;
 type Step = Waterfall['steps'][number];
@@ -93,7 +95,7 @@ function CheckRunItem({ run }: { readonly run: CheckRun }) {
   );
 }
 
-function StepDetails({ step }: { readonly step: Step }) {
+function StepDetails({ step, onTranscript }: { readonly step: Step; readonly onTranscript: (step: Step) => void }) {
   const route = step.runner === null || step.model === null ? step.stepType : routeOf({ runner: step.runner, model: step.model, effort: step.effort, speed: null });
   return (
     <div className="flex flex-col gap-3 pb-3 pl-1 pt-2 text-xs">
@@ -105,6 +107,7 @@ function StepDetails({ step }: { readonly step: Step }) {
         {step.verdict !== null && <Fact label="Verdict">{storedVerdictLabel(step.verdict)}</Fact>}
         {step.failureKind !== null && <Fact label="Failure">{failureLabel(step.failureKind)}</Fact>}
       </dl>
+      {step.sessionId != null && <Button variant="outline" size="sm" className="self-start" onClick={() => onTranscript(step)}>View transcript</Button>}
       {step.summary !== null && <p className="line-clamp-4 break-words text-muted-foreground">{step.summary}</p>}
       {step.checkRuns.length > 0 && (
         <ul aria-label={`Check runs of ${step.stepName}`} className="flex flex-col gap-2">
@@ -117,7 +120,7 @@ function StepDetails({ step }: { readonly step: Step }) {
 
 const HATCH = (colour: string): CSSProperties => ({ backgroundImage: `repeating-linear-gradient(135deg, ${colour} 0 2px, transparent 2px 5px)` });
 
-function StepRow({ step, bar }: { readonly step: Step; readonly bar: Bar }) {
+function StepRow({ step, bar, onTranscript }: { readonly step: Step; readonly bar: Bar; readonly onTranscript: (step: Step) => void }) {
   const colour = colourOf(step.stepType);
   const label = `${step.stepName}: ${span(step.activeMs)} working, ${span(step.waitMs)} waiting`;
   return (
@@ -136,7 +139,7 @@ function StepRow({ step, bar }: { readonly step: Step; readonly bar: Bar }) {
           </span>
           <ChevronRight aria-hidden className="size-3.5 text-muted-foreground" />
         </CollapsibleTrigger>
-        <CollapsibleContent><StepDetails step={step} /></CollapsibleContent>
+        <CollapsibleContent><StepDetails step={step} onTranscript={onTranscript} /></CollapsibleContent>
       </Collapsible>
     </li>
   );
@@ -167,7 +170,7 @@ function Legend() {
   );
 }
 
-function Timeline({ steps, truncated }: { readonly steps: readonly Step[]; readonly truncated: boolean }) {
+function Timeline({ steps, truncated, onTranscript }: { readonly steps: readonly Step[]; readonly truncated: boolean; readonly onTranscript: (step: Step) => void }) {
   const { bars, totalMs } = layout(steps);
   return (
     <>
@@ -179,7 +182,7 @@ function Timeline({ steps, truncated }: { readonly steps: readonly Step[]; reado
           <span className="w-3.5" />
         </div>
         <ul className="m-0 list-none divide-y divide-border px-4 pb-1">
-          {steps.map((step, at) => <StepRow key={step.dispatchId} step={step} bar={bars[at] ?? { left: 0, width: 0, active: 1 }} />)}
+          {steps.map((step, at) => <StepRow key={step.dispatchId} step={step} bar={bars[at] ?? { left: 0, width: 0, active: 1 }} onTranscript={onTranscript} />)}
         </ul>
       </Panel>
       {truncated && <p className="small m-0 text-muted-foreground">Some history for this slice was trimmed; the summary counts every step.</p>}
@@ -209,12 +212,12 @@ function RunChoice({ runs, value, onChooseRun }: { readonly runs: Waterfall['run
     : <Select aria-label="Run" options={items} value={value} onValueChange={choose} />;
 }
 
-function WaterfallContent({ slice, chosenRunId, onChooseRun }: { readonly slice: Waterfall; readonly chosenRunId: RunId | null; readonly onChooseRun: (runId: RunId) => void }) {
+function WaterfallContent({ slice, chosenRunId, onChooseRun, onTranscript }: { readonly slice: Waterfall; readonly chosenRunId: RunId | null; readonly onChooseRun: (runId: RunId) => void; readonly onTranscript: (step: Step) => void }) {
   return (
     <>
       {slice.runs.length > 1 && <RunChoice runs={slice.runs} value={chosenRunId ?? slice.runId ?? ''} onChooseRun={onChooseRun} />}
       <Summary summary={slice.summary} />
-      {slice.steps.length === 0 ? <ReportNote>This slice has no steps yet.</ReportNote> : <Timeline steps={slice.steps} truncated={slice.truncated} />}
+      {slice.steps.length === 0 ? <ReportNote>This slice has no steps yet.</ReportNote> : <Timeline steps={slice.steps} truncated={slice.truncated} onTranscript={onTranscript} />}
     </>
   );
 }
@@ -223,7 +226,11 @@ function OpenSlice({ projectId, sliceId, onBack, onClose }: Omit<SliceWaterfallS
   const [runId, setRunId] = useState<RunId | null>(null);
   const read = useDrilldown('efficiency.sliceWaterfall', runId === null ? { sliceId } : { sliceId, runId }, projectId);
   const slice = read.value;
+  const [opened, setOpened] = useState<Step | null>(null);
+  // the step's outcome is its state here: no outcome yet means it is still working
+  const agent = opened === null ? null : stepTranscriptOf(slice?.title ?? 'Slice', { name: opened.stepName, status: opened.outcome ?? 'running', sessionId: opened.sessionId ?? null, startedAt: opened.createdAt, endedAt: opened.endedAt });
   return (
+    <>
     <Sheet
       open
       onOpenChange={(open) => !open && onClose()}
@@ -240,9 +247,11 @@ function OpenSlice({ projectId, sliceId, onBack, onClose }: Omit<SliceWaterfallS
       <div aria-busy={read.pending} className="flex flex-col gap-4 p-4 md:px-6">
         {read.error !== null && <Panel tone="failed"><ReportNote onRetry={read.retry}>{`The slice could not be read: ${read.error}`}</ReportNote></Panel>}
         {slice === null && read.error === null && <ReportNote>Reading the slice…</ReportNote>}
-        {slice !== null && <WaterfallContent slice={slice} chosenRunId={runId} onChooseRun={setRunId} />}
+        {slice !== null && <WaterfallContent slice={slice} chosenRunId={runId} onChooseRun={setRunId} onTranscript={setOpened} />}
       </div>
     </Sheet>
+    <AgentTranscriptSlideOver projectId={projectId} agent={agent} onClose={() => setOpened(null)} />
+    </>
   );
 }
 

@@ -227,9 +227,22 @@ export function EmptyState({ size = 'page', icon, title, description, action, ro
 interface StepTrackStep {
   readonly label: string;
   readonly state: 'done' | 'active' | 'needs_user' | 'failed' | 'pending';
+  /** When given, the step is a button (opening what it did); without it, plain text. */
+  readonly onClick?: () => void;
 }
 
 const STEP_TONE: Readonly<Record<StepTrackStep['state'], StatusTone>> = { done: 'completed', active: 'building', needs_user: 'needs_user', failed: 'failed', pending: 'planned' };
+
+function StepLabel({ step }: { readonly step: StepTrackStep }) {
+  const look = cn('inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap', step.state === 'pending' ? 'text-muted-foreground' : 'text-foreground');
+  const content = <><StatusIcon tone={STEP_TONE[step.state]} />{step.label}</>;
+  if (step.onClick === undefined) return <span className={look}>{content}</span>;
+  return (
+    <button type="button" onClick={step.onClick} className={cn(look, 'cursor-pointer rounded-sm hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11')}>
+      {content}
+    </button>
+  );
+}
 
 /** Each step shows the same glyph the state has everywhere else (StatusIcon). */
 export function StepTrack({ steps }: { readonly steps: readonly StepTrackStep[] }) {
@@ -239,10 +252,7 @@ export function StepTrack({ steps }: { readonly steps: readonly StepTrackStep[] 
         // a label may repeat in one track, so the position is part of the key
         <Fragment key={`${step.label}-${index}`}>
           {index > 0 ? <span className={cn('mx-2.5 h-px min-w-3 flex-1', steps[index - 1]?.state === 'done' && step.state !== 'pending' ? 'bg-success/55' : 'bg-border')} /> : null}
-          <span className={cn('inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap', step.state === 'pending' ? 'text-muted-foreground' : 'text-foreground')}>
-            <StatusIcon tone={STEP_TONE[step.state]} />
-            {step.label}
-          </span>
+          <StepLabel step={step} />
         </Fragment>
       ))}
     </div>
