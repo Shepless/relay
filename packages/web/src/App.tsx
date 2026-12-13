@@ -1,6 +1,7 @@
 import type { ServerLifecycle } from '@relay-v3/contract';
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ContextSwitcher, ProjectSwitcherSheet } from './components/ContextSwitcher';
+import { QuickSwitcher } from './components/QuickSwitcher';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, settingsHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
@@ -132,6 +133,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
         <Page location={location} projectId={projectId} fromProjectId={fromProjectId} version={version} updateTo={updateTo} themePreference={themePreference} />
       </AppShell>
       {switcher(contextId)}
+      <QuickSwitcher projects={projects?.projects ?? []} projectId={contextId} updateTo={updateTo} />
     </>
   );
 }

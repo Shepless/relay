@@ -1,0 +1,43 @@
+import { NAV_ICON, shownVersion } from '../layouts/AppShell';
+import { homeHref, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsHref } from '../layouts/nav';
+import type { IconName } from './relay/Icon';
+
+export interface QuickSwitcherItem {
+  readonly id: string;
+  readonly group: string;
+  readonly label: string;
+  readonly icon: IconName;
+  readonly href: string;
+  /** Shown as the "Needs you" badge. */
+  readonly needsYou?: boolean;
+}
+
+export interface QuickSwitcherSource {
+  readonly projects: readonly { readonly projectId: string; readonly summary: { readonly title: string; readonly needs: number } }[];
+  /** The project the owner is in (or came to Settings from), if any. */
+  readonly projectId: string | null;
+  readonly updateTo: string | null;
+}
+
+/** Every place the switcher can jump to, grouped in display order. Navigation only: no item acts. */
+export function buildQuickSwitcherItems({ projects, projectId, updateTo }: QuickSwitcherSource): QuickSwitcherItem[] {
+  const items: QuickSwitcherItem[] = [{ id: 'home', group: 'Go to', label: 'Home', icon: 'house', href: homeHref() }];
+  for (const project of projects) {
+    items.push({ id: `project:${project.projectId}`, group: 'Go to', label: project.summary.title || project.projectId, icon: 'layers', href: projectHref(project.projectId, 'lead'), needsYou: project.summary.needs > 0 });
+  }
+  if (projectId !== null) {
+    for (const screen of PROJECT_NAV) items.push({ id: `screen:${screen.id}`, group: 'This project', label: screen.label, icon: NAV_ICON[screen.id], href: projectHref(projectId, screen.id) });
+  }
+  for (const section of SETTINGS_NAV) items.push({ id: `settings:${section.id}`, group: 'System settings', label: section.label, icon: NAV_ICON[section.id], href: settingsHref(section.id, projectId) });
+  if (updateTo !== null) items.push({ id: 'update', group: 'Update', label: `Update to ${shownVersion(updateTo)}`, icon: 'arrow-up', href: settingsHref('server', projectId) });
+  return items;
+}
+
+/** Items whose label contains every whitespace-separated token of `query`, case-insensitively. */
+export function filterQuickSwitcherItems(items: readonly QuickSwitcherItem[], query: string): QuickSwitcherItem[] {
+  const tokens = query.toLowerCase().split(/\s+/).filter((token) => token !== '');
+  return items.filter((item) => {
+    const label = item.label.toLowerCase();
+    return tokens.every((token) => label.includes(token));
+  });
+}

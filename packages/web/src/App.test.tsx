@@ -220,3 +220,18 @@ test('on a desktop the Settings root opens General, keeping the project it was o
   expect(window.location.hash).toBe('#/settings/general?from=p1');
   act(() => app.root.unmount());
 });
+
+test('Cmd+K opens the quick switcher over the views already followed: opening it subscribes to nothing, a pick navigates', async () => {
+  const app = renderApp('#/home');
+  await app.projects('p1', 'p2');
+  const subs = () => app.sent.filter((message) => message.type === 'view.sub').length;
+  const before = subs();
+  act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })));
+  const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((each) => each.textContent === 'p2');
+  expect(option).toBeDefined();
+  expect(subs()).toBe(before);
+  act(() => option?.click());
+  await settle();
+  expect(window.location.hash).toBe('#/p/p2/lead');
+  act(() => app.root.unmount());
+});
