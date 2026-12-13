@@ -1,9 +1,8 @@
-import { useState } from 'react';
+import { type ComponentProps, useState } from 'react';
 import { homeHref, navigate, projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
-import { RelayLogo, RelayLogoMenu } from '../ui/relay-logo';
 import { Separator } from '../ui/separator';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Monogram } from './relay/Badge';
@@ -23,8 +22,8 @@ const titleOf = (project: { readonly projectId: string; readonly summary: { read
 const ROW = 'flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring';
 
 /**
- * The top bar's brand column: on a desktop the mark (a link Home) and a one-line switcher whose popover hops to Home or
- * another project; on a phone the mark as a menu button that opens the same choices as a bottom sheet. Fed by the
+ * The brand column's one switcher: the Relay mark ("All projects") on Home or the project's monogram and name inside one,
+ * opening a popover on a desktop and the same choices as a bottom sheet on a phone. Fed by the
  * host-wide `projects` view, so it wakes no engine.
  */
 export function ContextSwitcher({ selected }: { readonly selected: string | null }) {
@@ -53,6 +52,12 @@ function useChoices(selected: string | null) {
 
 type Choices = ReturnType<typeof useChoices>;
 
+/** The visible switcher button, shared by both forms: the project when inside one, else the Relay mark and "All projects". */
+function Trigger({ chosen, ...rest }: { readonly chosen: Choices['chosen'] } & Omit<ComponentProps<typeof ContextButton>, 'label' | 'project'>) {
+  const name = chosen === undefined ? null : titleOf(chosen);
+  return name === null ? <ContextButton label="All projects" aria-label="Switch project" {...rest} /> : <ContextButton project={name} label={name} aria-label="Switch project" {...rest} />;
+}
+
 function DesktopSwitcher({ chosen, shown, note, query, setQuery, go }: Choices) {
   const [open, setOpen] = useState(false);
   const pick = (href: string) => {
@@ -61,9 +66,6 @@ function DesktopSwitcher({ chosen, shown, note, query, setQuery, go }: Choices) 
   };
   return (
     <>
-      <a href={homeHref()} aria-label="Relay home" className="grid size-8 shrink-0 place-items-center rounded-md outline-none hover:bg-secondary focus-visible:outline-2 focus-visible:outline-primary">
-        <RelayLogo className="size-6" />
-      </a>
       <Popover
         open={open}
         onOpenChange={(next) => {
@@ -72,7 +74,7 @@ function DesktopSwitcher({ chosen, shown, note, query, setQuery, go }: Choices) 
         }}
       >
         <PopoverTrigger asChild>
-          {chosen === undefined ? <ContextButton label="Home" aria-label="Switch context" /> : <ContextButton project={titleOf(chosen)} label={titleOf(chosen)} aria-label="Switch context" />}
+          <Trigger chosen={chosen} />
         </PopoverTrigger>
         <PopoverContent align="start" className="flex w-72 max-w-[calc(100vw-1rem)] flex-col gap-1 p-1.5 text-sm">
           <p className="px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">Switch context</p>
@@ -119,17 +121,7 @@ function PhoneSwitcher({ chosen, shown, note, query, setQuery, go }: Choices) {
   };
   return (
     <>
-      {/* above the sheet's scrim, so the mark stays on screen while it morphs into the open menu's lines */}
-      <button
-        type="button"
-        aria-label="Menu: switch project or go Home"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => setOpen(true)}
-        className="relative z-[60] grid size-11 place-items-center rounded-md outline-none active:bg-foreground/12 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
-      >
-        <RelayLogoMenu open={open} />
-      </button>
+      <Trigger chosen={chosen} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)} className="h-11 w-auto max-w-full" />
       <Sheet
         open={open}
         onOpenChange={(next) => {

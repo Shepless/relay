@@ -17,7 +17,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const trigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Switch context"]') as HTMLButtonElement;
+const trigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Switch project"]') as HTMLButtonElement;
 const popover = () => document.querySelector<HTMLElement>('[data-slot="popover-content"]');
 const rows = () => Array.from(popover()?.querySelectorAll('button') ?? []);
 const row = (label: string) => rows().find((each) => each.textContent?.includes(label)) as HTMLButtonElement;
@@ -35,10 +35,11 @@ const type = (text: string) =>
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 
-test('the brand column is the mark as a link Home, then a one-line trigger: Home, or the project, with no path or "All projects" text', async () => {
+test('one switcher trigger: the Relay mark and "All projects" on Home, the monogram and project name inside one, and no standalone Relay home link', async () => {
   await mount(null);
-  expect(document.querySelector('a[aria-label="Relay home"]')?.getAttribute('href')).toBe('#/home');
-  expect(trigger().textContent).toBe('Home');
+  expect(document.querySelector('a[aria-label="Relay home"]')).toBeNull();
+  expect(trigger().textContent).toBe('All projects');
+  expect(trigger().querySelector('svg[viewBox="0 0 100 100"]')).not.toBeNull();
   unmountPages();
   await mount('p1');
   expect(trigger().textContent).toBe('RRelay');
@@ -84,16 +85,14 @@ test('Home, a project and Add project navigate to their places, clearing the fil
 
 const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const sheetRows = () => Array.from(sheet()?.querySelectorAll('button') ?? []).filter((each) => each.getAttribute('aria-label') !== 'Close');
-const phoneTrigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Menu: switch project or go Home"]') as HTMLButtonElement;
 
-test('on a phone the mark is the menu button, morphing while it opens the Context Switcher sheet: Home, search, projects, Add project', async () => {
+
+test('on a phone a visible project chip opens the Context Switcher sheet: Home, search, projects, Add project', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
   await mount('p1');
-  expect(trigger()).toBeNull();
-  expect(phoneTrigger().querySelector('svg')?.getAttribute('data-open')).toBe('false');
-  act(() => phoneTrigger().click());
-  expect(phoneTrigger().querySelector('svg')?.getAttribute('data-open')).toBe('true');
-  expect(phoneTrigger().getAttribute('aria-expanded')).toBe('true');
+  expect(trigger().textContent).toBe('RRelay');
+  act(() => trigger().click());
+  expect(trigger().getAttribute('aria-expanded')).toBe('true');
   expect(sheet()?.getAttribute('data-side')).toBe('bottom');
   expect(sheet()?.textContent).toContain('Switch context');
   expect(sheetRows().map((each) => each.textContent)).toEqual(['Home', 'RRelayNeeds you', 'BBilling', 'Add project']);
@@ -108,9 +107,8 @@ test('on a phone the mark is the menu button, morphing while it opens the Contex
   act(() => sheetRows()[1]?.click());
   expect(window.location.hash).toBe('#/p/p2/lead');
   expect(sheet()).toBeNull();
-  expect(phoneTrigger().querySelector('svg')?.getAttribute('data-open')).toBe('false');
 
-  act(() => phoneTrigger().click());
+  act(() => trigger().click());
   expect((sheet()?.querySelector('input') as HTMLInputElement).value).toBe('');
   act(() => sheetRows().find((each) => each.textContent === 'Add project')?.click());
   expect(window.location.hash).toBe('#/home?add=1');

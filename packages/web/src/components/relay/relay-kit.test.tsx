@@ -510,18 +510,18 @@ test('Chip, Banner, Section, GroupLabel, TextLink, ContextSwitcher and Skeleton 
       <GroupLabel>Awaiting you · 1</GroupLabel>
       <TextLink arrow onClick={open}>Open</TextLink>
       <ContextSwitcher project="relay" label="Relay" />
-      <ContextSwitcher label="Home" compact aria-expanded />
+      <ContextSwitcher label="All projects" aria-expanded />
       <Skeleton className="h-3 w-1/2" />
     </>,
   );
   click(one(host, 'button[aria-label="Remove"]'));
   expect(remove).toHaveBeenCalledOnce();
-  expect(host.textContent).toBe('a/b.tsSavedUndoCards2newest firstgridAwaiting you · 1OpenRRelay'); // the project's monogram, then its name; the compact switcher shows no name
+  expect(host.textContent).toBe('a/b.tsSavedUndoCards2newest firstgridAwaiting you · 1OpenRRelayAll projects'); // the project's monogram then its name; the mark then All projects
   expect(one(host, 'h2').textContent).toBe('Cards2newest first');
   click(one(host, 'button.underline-offset-4'));
   expect(open).toHaveBeenCalledOnce();
-  const [full, compact] = all(host, 'button.rounded-md.text-sm') as [HTMLElement, HTMLElement];
-  expect([full.getAttribute('aria-label'), full.textContent, compact.getAttribute('aria-label'), compact.textContent, compact.getAttribute('aria-expanded')]).toEqual([null, 'RRelay', 'Switch context: Home', '', 'true']);
+  const [project, home] = all(host, 'button.h-9.w-full') as [HTMLElement, HTMLElement];
+  expect([project.querySelector('svg[viewBox="0 0 100 100"]') === null, home.querySelector('svg[viewBox="0 0 100 100"]') !== null, home.textContent, home.getAttribute('aria-expanded')]).toEqual([true, true, 'All projects', 'true']);
   expect(one(host, '[aria-hidden="true"].animate-pulse, [aria-hidden="true"].rounded-sm.bg-secondary')).not.toBeNull();
 });
 

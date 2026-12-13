@@ -1,5 +1,6 @@
 import { Children, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
+import { RelayLogo } from '../../ui/relay-logo';
 import { Icon, type IconName } from './Icon';
 import { Monogram } from './Badge';
 
@@ -257,25 +258,22 @@ export function TextLink({ arrow, onClick, children }: TextLinkProps) {
 }
 
 interface ContextSwitcherProps extends Omit<ComponentProps<'button'>, 'children'> {
-  /** A project name shows its Monogram; omit for Home. */
+  /** A project name shows its Monogram; omit for the Relay mark (All projects). */
   readonly project?: string;
   readonly label: string;
-  /** Mobile: the tile and chevron only, 44px. */
-  readonly compact?: boolean;
 }
 
-/** The project and Home switcher in the top bar's brand column. Use it as the trigger of a Menu (desktop) or to open a picker Sheet (mobile). */
-export function ContextSwitcher({ project, label, compact, type = 'button', className, ...rest }: ContextSwitcherProps) {
+/** The brand and project switcher: Relay's mark on Home, the project's Monogram inside one. Use it as the trigger of a Popover (desktop) or to open a picker Sheet (mobile). */
+export function ContextSwitcher({ project, label, type = 'button', className, ...rest }: ContextSwitcherProps) {
   return (
     <button
       type={type}
-      aria-label={compact ? `Switch context: ${label}` : undefined}
-      className={cn('flex min-w-0 items-center gap-2 rounded-md text-sm font-medium text-foreground hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary aria-expanded:bg-secondary', compact ? 'h-11 px-2' : 'h-8 flex-1 px-1.5', className)}
+      className={cn('flex h-9 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-sm font-medium text-foreground hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary aria-expanded:bg-secondary', className)}
       {...rest}
     >
-      {project ? <Monogram name={project} /> : <Icon name="house" className="text-muted-foreground" />}
-      {compact ? null : <span className="min-w-0 flex-1 truncate text-left">{label}</span>}
-      <Icon name="chevron-down" size={14} className="text-muted-foreground" />
+      {project ? <Monogram name={project} /> : <RelayLogo className="size-5" />}
+      <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+      <Icon name="chevrons-up-down" size={14} className="shrink-0 text-muted-foreground" />
     </button>
   );
 }
