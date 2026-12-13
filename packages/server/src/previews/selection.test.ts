@@ -130,8 +130,9 @@ test('a console preview runs on its own adapter: arguments, input and cleared lo
   await expect(manager.control('p-a', { action: 'stdin', data: 'late' })).rejects.toMatchObject({ code: 'conflict' });
 });
 
-test('a running preview reports sourceUpdated once its checkout HEAD moves, until it is restarted', async () => {
-  host = await previewHost();
+test('a running preview reports sourceUpdated once its checkout HEAD moves, until it is restarted, rebuilt or refreshed', async () => {
+  const onSourceChanged = vi.fn();
+  host = await previewHost(undefined, onSourceChanged);
   const { manager, heads } = host;
   heads.set('/projects/a', 'aaa1111');
   await manager.control('p-a', { action: 'start' });
@@ -140,16 +141,36 @@ test('a running preview reports sourceUpdated once its checkout HEAD moves, unti
   expect(await manager.status('p-a')).toMatchObject({ state: 'running', sourceUpdated: true });
   await manager.control('p-a', { action: 'restart' });
   expect((await manager.status('p-a')).sourceUpdated).toBeUndefined();
-  await manager.control('p-a', { action: 'stop' });
   heads.set('/projects/a', 'ccc3333');
+  await manager.control('p-a', { action: 'rebuild' });
+  expect((await manager.status('p-a')).sourceUpdated).toBeUndefined();
+  heads.set('/projects/a', 'ddd4444');
+  await manager.control('p-a', { action: 'refresh' });
+  expect((await manager.status('p-a')).sourceUpdated).toBeUndefined();
+
+  // the health check tells open tabs once when HEAD moves, not again while it stays moved, and again once it is cleared
+  await manager.checkActive();
+  expect(onSourceChanged).not.toHaveBeenCalled();
+  heads.set('/projects/a', 'eee5555');
+  await manager.checkActive();
+  await manager.checkActive();
+  expect(onSourceChanged).toHaveBeenCalledTimes(1);
+  expect(onSourceChanged).toHaveBeenCalledWith('p-a');
+  await manager.control('p-a', { action: 'refresh' });
+  await manager.checkActive();
+  expect(onSourceChanged).toHaveBeenCalledTimes(2);
+
+  await manager.control('p-a', { action: 'stop' });
+  heads.set('/projects/a', 'fff6666');
   expect((await manager.status('p-a')).sourceUpdated).toBeUndefined();
 });
 
 test('an external preview is shown at its own address and is no page of the server', async () => {
   host = await previewHost();
   const { store } = host;
+  let head = 'aaa1111';
   const external = new PreviewManager({
-    store, adapters: [new ExternalAdapter(store, CATALOG_WITH_PROVIDER)], targets: async () => [], headCommit: async () => null, domain: 'example.test', idleMs: 1_000, now: () => 1,
+    store, adapters: [new ExternalAdapter(store, CATALOG_WITH_PROVIDER)], targets: async () => [], headCommit: async () => head, domain: 'example.test', idleMs: 1_000, now: () => 1,
   });
   external.configure('p-a', { kind: 'external', integrationKey: 'docker-registry', url: 'https://staging.example.com/' });
 
@@ -158,6 +179,9 @@ test('an external preview is shown at its own address and is no page of the serv
     state: 'running', adapter: 'external', surface: 'embed', url: 'https://staging.example.com/', target: null, externalAvailable: false,
   });
   expect(store.previews.get('p-a')).toMatchObject({ state: 'running', url: 'https://staging.example.com/' });
+  // a hosted page is not the local checkout: a local commit never asks for a restart
+  head = 'bbb2222';
+  expect((await external.status('p-a')).sourceUpdated).toBeUndefined();
   await external.control('p-a', { action: 'stop' });
   expect(await external.status('p-a')).toMatchObject({ state: 'stopped', url: null });
 });

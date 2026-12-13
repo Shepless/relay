@@ -70,6 +70,8 @@ interface PreviewManagerOptions {
   readonly now: () => number;
   /** Told once each time a starting or running preview turns `failed`, with why; not again while it stays failed. */
   readonly onUnhealthy?: (projectId: string, detail: string) => void;
+  /** Told when the health check finds a running preview's checkout moved off (or back to) the commit it was started at, so open tabs re-read its status. */
+  readonly onSourceChanged?: (projectId: string) => void;
 }
 
 /** A preview's activity is written at most this often (or twice per idle window), so a busy page does not write `global.db` per request. */
@@ -102,6 +104,8 @@ export class PreviewManager {
   private sweeping: Promise<string[]> | null = null;
   /** The health check under way, so checks never overlap. */
   private checking: Promise<void> | null = null;
+  /** Each preview's `sourceUpdated` as the health check last told `onSourceChanged`, so it is told only on a change. */
+  private readonly sourceNoticed = new Map<string, boolean>();
 
   constructor(private readonly options: PreviewManagerOptions) {
     this.hostSuffix = options.domain === null ? null : `.${options.domain.toLowerCase()}`;
@@ -169,10 +173,8 @@ export class PreviewManager {
         return this.start(projectId, input, input.action);
       case 'stop':
         return this.stop(projectId);
-      case 'refresh': {
-        const adapter = this.adapterOf(projectId);
-        return this.act(projectId, () => adapter.refresh(projectId), adapter);
-      }
+      case 'refresh':
+        return this.refresh(projectId);
       case 'pin':
         return this.save(projectId, { pinned: input.pinned });
       case 'restartService':
@@ -182,6 +184,21 @@ export class PreviewManager {
       case 'clearLogs':
         return this.adapterOf(projectId).clearLogs?.(projectId);
     }
+  }
+
+  /** Reloads the running preview from its checkout, which then counts as started at the `HEAD` read before the reload. */
+  private async refresh(projectId: string): Promise<void> {
+    const adapter = this.adapterOf(projectId);
+    const shown = this.shown.get(projectId);
+    const commit = shown?.adapter === adapter ? await this.commitOf(projectId, adapter, shown.target) : null;
+    await this.act(projectId, () => adapter.refresh(projectId), adapter);
+    // a start or stop that overtook the reload replaced `shown`, and its own commit is the one to keep
+    if (shown && this.shown.get(projectId) === shown) this.shown.set(projectId, { ...shown, startedCommit: commit });
+  }
+
+  /** The `HEAD` a preview on `adapter` runs from; none for an external preview, which shows a hosted page rather than the local checkout. */
+  private commitOf(projectId: string, adapter: ServedAdapter, target: PreviewTarget | null): Promise<string | null> {
+    return adapter.kind === 'external' ? Promise.resolve(null) : this.options.headCommit(this.checkoutOf(projectId, target));
   }
 
   private restartService(projectId: string, service: string): Promise<void> {
@@ -283,10 +300,21 @@ export class PreviewManager {
         const read = await this.adapterOf(projectId).status(projectId);
         // a start, stop or refresh that overtook the read is newer than it
         if ((this.stateWrites.get(projectId) ?? 0) === writes) this.settle(projectId, read);
+        await this.noticeSource(projectId);
       } catch (error) {
         console.error(`relay-server: the preview of ${projectId} could not be checked:`, error);
       }
     }
+  }
+
+  /** Tells `onSourceChanged` when the running preview's `sourceUpdated` differs from what it was last told. */
+  private async noticeSource(projectId: string): Promise<void> {
+    const shown = this.shown.get(projectId);
+    const running = this.options.store.previews.get(projectId)?.state === 'running';
+    const moved = shown !== undefined && running && (await this.sourceMoved(projectId, shown, shown.adapter));
+    if (moved === (this.sourceNoticed.get(projectId) ?? false)) return;
+    this.sourceNoticed.set(projectId, moved);
+    this.options.onSourceChanged?.(projectId);
   }
 
   private async sweep(): Promise<string[]> {
@@ -383,7 +411,7 @@ export class PreviewManager {
     const previous = this.shown.get(projectId);
     // A stopped preview on another adapter has nothing left to stop (and its adapter may no longer be reachable).
     if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter);
-    const startedCommit = await this.options.headCommit(this.checkoutOf(projectId, target));
+    const startedCommit = await this.commitOf(projectId, adapter, target);
     const before = this.beforeStart(projectId);
     this.nextTurn(projectId);
     const number = ++this.startCount;

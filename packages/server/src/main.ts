@@ -297,6 +297,8 @@ const previews = new PreviewManager({
   idleMs: env.previewIdleMs,
   now: Date.now,
   onUnhealthy: (projectId, detail) => triggerWake.unhealthy(projectId, detail),
+  // a merge into a running preview's checkout writes no `previews` row, so open tabs are told here
+  onSourceChanged: (projectId) => mux.projectChanged('preview', projectId),
 });
 const runPreviewSweep = createSweepRunner([() => previews.checkActive(), () => previews.stopIdle(), () => triggerWake.sweep()]);
 const previewSweep = setInterval(() => {
