@@ -189,7 +189,7 @@ function stubPush(permission: NotificationPermission, { registered = true, subje
   const pushManager = { getSubscription: async () => current, subscribe: vi.fn(async () => (current = subscription)) };
   const registration = { pushManager };
   let existing: typeof registration | undefined = registered ? registration : undefined;
-  const register = vi.fn(async (_script: string) => void (existing = registration));
+  const register = vi.fn<(script: string) => Promise<void>>(async () => void (existing = registration));
   Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: async () => existing, register, ready: Promise.resolve(registration) } });
   vi.stubGlobal('PushManager', class {});
   vi.stubGlobal('Notification', { permission: 'default', requestPermission: async () => permission });
