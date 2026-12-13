@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { BuildReady } from '../components/BuildReady';
 import { ArchiveToast, useArchivedPlan, useMilestoneArchive } from '../components/MilestoneParts';
 import { Button, ButtonGroup } from '../components/relay/Button';
@@ -60,9 +60,13 @@ function useWorkLocation(projectId: string) {
     view,
     highlight,
     linked: params.get('milestone') as MilestoneId | null,
+    /** A pushed notification's deep link opens this slice's slide-over. */
+    linkedSlice: params.get('slice') as SliceId | null,
     onView: (next: View) => navigate(projectHref(projectId, 'work', next === 'board' ? { tab: 'board' } : undefined)),
     // clearing a highlight replaces the link's entry, so Back does not return to it
     clearHighlight: () => navigate(projectHref(projectId, 'work'), { replace: true }),
+    // the slide-over's close drops only `slice`, so the tab and milestone the link also named stay
+    clearSlice: () => navigate(projectHref(projectId, 'work', Object.fromEntries([...params].filter(([key]) => key !== 'slice'))), { replace: true }),
   };
 }
 
@@ -71,9 +75,17 @@ export function Work({ projectId }: { readonly projectId: string }) {
 }
 
 function ProjectWork({ projectId }: { readonly projectId: string }) {
-  const { view, highlight, linked, onView, clearHighlight } = useWorkLocation(projectId);
+  const { view, highlight, linked, linkedSlice, onView, clearHighlight, clearSlice } = useWorkLocation(projectId);
   const phone = useMediaQuery(BELOW_MD);
-  const [opened, setOpened] = useState<SliceId | null>(null);
+  const [opened, setOpened] = useState<SliceId | null>(linkedSlice);
+  // a link landing while Work is already open (a second tap on a push) opens its slice too
+  useEffect(() => {
+    if (linkedSlice !== null) setOpened(linkedSlice);
+  }, [linkedSlice]);
+  const open = (sliceId: SliceId | null) => {
+    setOpened(sliceId);
+    if (sliceId === null && linkedSlice !== null) clearSlice();
+  };
   const [filtering, setFiltering] = useState(false);
   const entry = useView({ name: 'plan', projectId });
   const plan = useLastReady(entry);
@@ -123,7 +135,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
         </>
       ) : <DesktopWork {...layout} toolbar={toolbar} />}
       <ArchiveToast changes={changes} />
-      <OpenedSlice projectId={projectId} sliceId={opened} index={index} onOpen={setOpened} />
+      <OpenedSlice projectId={projectId} sliceId={opened} index={index} onOpen={open} />
     </>
   );
 }

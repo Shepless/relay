@@ -5,7 +5,7 @@ import { CpuSparkline, Donut, pushSample } from '../components/HostTelemetryChar
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
-import { Skeleton, Stat, StatGrid } from '../components/relay/Extras';
+import { Callout, Skeleton, Stat, StatGrid } from '../components/relay/Extras';
 import { Text } from '../components/relay/Layout';
 import { Checkbox, Input, Select, Switch, Textarea } from '../components/relay/Form';
 import { Panel, PanelRow, SettingRow } from '../components/relay/Panel';
@@ -257,10 +257,22 @@ async function pushApi<T>(path: string, body?: object): Promise<T> {
 const keyBytes = (base64url: string): Uint8Array<ArrayBuffer> =>
   Uint8Array.from(atob(base64url.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
 
-/** The page's service worker registration, or null where this browser cannot take push messages. */
+/** How long a fresh registration may take to activate before this browser is called unavailable. */
+const READY_TIMEOUT_MS = 5_000;
+
+/** The page's service worker registration (`/sw.js` is registered when none is), or null where this browser cannot take push messages. */
 async function pushRegistration(): Promise<ServiceWorkerRegistration | null> {
   if (!('serviceWorker' in navigator) || typeof PushManager === 'undefined' || typeof Notification === 'undefined') return null;
-  return (await navigator.serviceWorker.getRegistration()) ?? null;
+  const existing = await navigator.serviceWorker.getRegistration();
+  if (existing !== undefined) return existing;
+  await navigator.serviceWorker.register('/sw.js');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => void (timer = setTimeout(() => resolve(null), READY_TIMEOUT_MS)));
+  try {
+    return await Promise.race([navigator.serviceWorker.ready, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** This browser's Web Push subscription: its badge, Subscribe or Unsubscribe, and Send test while subscribed. */
@@ -268,6 +280,7 @@ function BrowserPush() {
   const [state, setState] = useState<PushState>({ kind: 'checking' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [subjectWarning, setSubjectWarning] = useState(false);
   useEffect(() => {
     let live = true;
     void (async () => {
@@ -296,7 +309,8 @@ function BrowserPush() {
       const permission = await Notification.requestPermission();
       // a dismissed prompt ('default') leaves Subscribe offered, so the owner can ask again
       if (permission !== 'granted') return { kind: permission === 'denied' ? 'blocked' : 'off' };
-      const { publicKey } = await pushApi<{ publicKey: string }>('key');
+      const { publicKey, subjectWarning } = await pushApi<{ publicKey: string; subjectWarning?: boolean }>('key');
+      setSubjectWarning(subjectWarning === true);
       const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
       const { endpoint, keys } = subscription.toJSON();
       try {
@@ -334,6 +348,11 @@ function BrowserPush() {
       )}
       {error !== null && (
         <p role="alert" className="basis-full text-sm text-destructive">{error}</p>
+      )}
+      {subjectWarning && (
+        <div className="basis-full">
+          <Callout tone="attention" icon="triangle-alert" title="Apple push may be refused" description="This host's VAPID contact is on localhost, which Apple's push service rejects. Set RELAY_VAPID_SUBJECT to a mailto: or https: address you own." />
+        </div>
       )}
     </div>
   );

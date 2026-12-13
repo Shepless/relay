@@ -8,8 +8,19 @@ type Settings = RpcOutput<'global.settings.get'>['settings'];
 
 /** How many event ids are remembered: enough to cover any engine's retries, bounded however long the host runs. */
 const REMEMBERED = 500;
-/** The page a notification opens: that project's Lead chat. */
-const leadUrl = (projectId: string): string => `/#/p/${encodeURIComponent(projectId)}/lead`;
+/** The page a notification opens: the screen its event names (Lead's chat by default), the slice deep-linked on Work. */
+function urlOf(projectId: string, event: NotifyEvent): string {
+  const base = `/#/p/${encodeURIComponent(projectId)}`;
+  if (event.route === 'releases') return `${base}/releases`;
+  if (event.route === 'work') return event.sliceId === undefined ? `${base}/work` : `${base}/work?slice=${encodeURIComponent(event.sliceId)}`;
+  return `${base}/lead`;
+}
+
+type HostEvent = 'updateAvailable' | 'previewFailed';
+const HOST_URLS: Record<HostEvent, (projectId: string | null) => string> = {
+  updateAvailable: () => '/#/settings/server',
+  previewFailed: (projectId) => (projectId === null ? '/#/home' : `/#/p/${encodeURIComponent(projectId)}/preview`),
+};
 
 interface NotificationOptions {
   readonly settings: () => Settings;
@@ -33,7 +44,18 @@ export class NotificationService {
     if (event.sessionId !== null && this.options.isWatched(projectId, event.sessionId)) return false;
     const settings = this.options.settings();
     if (settings.notify === false || settings.notifyEvents?.[event.event] === false) return false;
-    await this.options.push.dispatch({ title: event.title, body: event.body, tag: event.eventId, url: leadUrl(projectId) });
+    await this.options.push.dispatch({ title: event.title, body: event.body, tag: event.eventId, url: urlOf(projectId, event) });
+    return true;
+  }
+
+  /** A host-level event (an update, a failed preview): the same once-only and settings gates, with no chat to watch. */
+  async notifyHost(event: HostEvent, eventId: string, message: { title: string; body: string }, projectId: string | null = null): Promise<boolean> {
+    const key = `host\0${event}\0${eventId}`;
+    if (this.seen.has(key)) return false;
+    this.remember(key);
+    const settings = this.options.settings();
+    if (settings.notify === false || settings.notifyEvents?.[event] === false) return false;
+    await this.options.push.dispatch({ ...message, tag: `${event}:${eventId}`, url: HOST_URLS[event](projectId) });
     return true;
   }
 

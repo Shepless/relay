@@ -45,16 +45,16 @@ async function host() {
     },
   }, { ready: () => undefined, leasesChanged: () => undefined });
   /** The engine says one event; answers whether a push went out for it. */
-  const engine = async (eventId: string, event: 'leadReplied' | 'questions' = 'leadReplied', sessionId = CHAT): Promise<boolean> => {
+  const engine = async (eventId: string, event: 'leadReplied' | 'questions' = 'leadReplied', sessionId: string | null = CHAT, extra: object = {}): Promise<boolean> => {
     sending = Promise.resolve(false);
-    toLink({ type: 'notify.event', event, eventId, sessionId, title: 'Lead', body: 'Replied' });
+    toLink({ type: 'notify.event', event, eventId, sessionId, title: 'Lead', body: 'Replied', ...extra });
     return sending;
   };
   const tab = () => {
     const socket = mux.connect({ send: () => undefined, close: () => undefined });
     return { watch: (projectId: string | null, sessionId: string | null) => socket.message(JSON.stringify({ type: 'client.watching', projectId, sessionId })), close: socket.closed };
   };
-  return { store, posted, engine, tab };
+  return { store, posted, engine, tab, notifications };
 }
 
 /** What a browser would read of an `aes128gcm` push body (RFC 8291). */
@@ -109,4 +109,24 @@ test('the owner turning notifications off, or one event kind off, holds back its
   expect(await engine('e4', 'leadReplied')).toBe(true);
   expect(await engine('e5', 'questions')).toBe(false);
   expect(posted).toHaveLength(2);
+});
+
+test('each notification opens its screen: Work with the slice, Releases, Lead; host events open Settings or the preview', async () => {
+  const { posted, engine, notifications } = await host();
+  const SLICE = '3b4c5d6e-7f8a-4b9c-8d0e-2f3a4b5c6d7e';
+  await engine('w', 'questions', null, { route: 'work', sliceId: SLICE });
+  await engine('r', 'questions', null, { route: 'releases' });
+  await engine('l', 'leadReplied', null);
+  await notifications.notifyHost('updateAvailable', 'v9', { title: 'Update', body: 'v9' });
+  await notifications.notifyHost('previewFailed', 'x', { title: 'Preview', body: 'down' }, 'p-a');
+  expect(posted.map((message) => message['url'])).toEqual([`/#/p/p-a/work?slice=${SLICE}`, '/#/p/p-a/releases', '/#/p/p-a/lead', '/#/settings/server', '/#/p/p-a/preview']);
+});
+
+test('a host event is pushed once and held back by its own toggle', async () => {
+  const { store, posted, notifications } = await host();
+  expect(await notifications.notifyHost('updateAvailable', 'v9', { title: 'U', body: 'b' })).toBe(true);
+  expect(await notifications.notifyHost('updateAvailable', 'v9', { title: 'U', body: 'b' })).toBe(false);
+  store.settings.set({ notifyEvents: { previewFailed: false } });
+  expect(await notifications.notifyHost('previewFailed', 'x', { title: 'P', body: 'b' }, 'p-a')).toBe(false);
+  expect(posted).toHaveLength(1);
 });

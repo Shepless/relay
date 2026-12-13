@@ -2,7 +2,7 @@ import { createDecipheriv, createECDH, hkdfSync, randomBytes } from 'node:crypto
 import { expect, test } from 'vitest';
 import { controlStore } from '../control/fixture';
 import { scratch } from './fixture';
-import { loadVapidKeys, WebPush, type PushPost } from './push';
+import { isLocalhostVapidSubject, loadVapidKeys, pushRoutes, WebPush, type PushPost } from './push';
 
 /** A browser's push keys, and the decryption it would do of an `aes128gcm` body (RFC 8291). */
 function browser() {
@@ -46,4 +46,24 @@ test('a push reaches each subscribed browser encrypted to its keys, and a subscr
   expect(JSON.parse(live.read(delivered.body))).toEqual({ title: 'Relay', body: 'Slice done' });
   expect(delivered.headers).toMatchObject({ 'content-encoding': 'aes128gcm', ttl: expect.stringMatching(/^\d+$/) });
   expect(delivered.headers['authorization']).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${keys.publicKey}$`));
+});
+
+test('RELAY_VAPID_SUBJECT is the claim sent, and the key route warns while the subject is on localhost', async () => {
+  const store = controlStore({ now: 1_000 });
+  store.pushSubscriptions.save({ endpoint: 'https://push.example/a', ...browser().keys });
+  const keys = await loadVapidKeys(scratch());
+  const claims: { sub: string }[] = [];
+  const post: PushPost = async (_endpoint, { headers }) => {
+    claims.push(JSON.parse(Buffer.from(headers['authorization']!.split('.')[1]!, 'base64url').toString()) as { sub: string });
+    return 201;
+  };
+  const own = new WebPush(store, keys, post, () => 1_000_000, 'mailto:owner@example.com');
+  await own.dispatch({ title: 'Relay', body: 'x' });
+  expect(claims).toEqual([expect.objectContaining({ sub: 'mailto:owner@example.com' })]);
+
+  const key = (push: WebPush) => pushRoutes(store, push, keys.publicKey)['/api/push/key']!({}, undefined as never) as Promise<unknown>;
+  expect(await key(own)).toEqual({ publicKey: keys.publicKey, subjectWarning: false });
+  expect(await key(new WebPush(store, keys))).toMatchObject({ subjectWarning: true });
+  expect(['mailto:a@localhost', 'https://localhost:8080', 'mailto:a@127.0.0.1'].map(isLocalhostVapidSubject)).toEqual([true, true, true]);
+  expect(isLocalhostVapidSubject('https://relay.example.com')).toBe(false);
 });

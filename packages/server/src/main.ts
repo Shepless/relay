@@ -137,6 +137,7 @@ export function resolveServerEnv(vars: EnvVars) {
     updaterUrl: vars['RELAY_DOCKER_URL'] || or('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
     updaterToken: vars['RELAY_DOCKER_TOKEN'] || (vars['RELAY_UPDATER_TOKEN'] ?? ''),
     previewDomain: vars['RELAY_PREVIEW_DOMAIN']?.trim() || legacyPreviewDomain(vars['RELAY_PREVIEW_HOST']) || null,
+    vapidSubject: vars['RELAY_VAPID_SUBJECT']?.trim() || undefined,
     previewIdleMs: positiveOr(Number(vars['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
     version: or('RELAY_VERSION', VERSION),
     localRegistry: localRegistryOf(vars['RELAY_REGISTRY']),
@@ -303,7 +304,10 @@ const previews = new PreviewManager({
   domain: env.previewDomain,
   idleMs: env.previewIdleMs,
   now: Date.now,
-  onUnhealthy: (projectId, detail) => triggerWake.unhealthy(projectId, detail),
+  onUnhealthy: (projectId, detail) => {
+    triggerWake.unhealthy(projectId, detail);
+    void notifications.notifyHost('previewFailed', `${projectId}:${Date.now()}`, { title: 'Preview failed', body: detail }, projectId).catch(logNotifyFailure);
+  },
   // a merge into a running preview's checkout writes no `previews` row, so open tabs are told here
   onSourceChanged: (projectId) => mux.projectChanged('preview', projectId),
 });
@@ -383,6 +387,14 @@ const refreshUpdateStatus = (): void => {
   hostView.changed();
   serverView.changed();
 };
+const logNotifyFailure = (error: unknown): void => console.error('relay-server: a notification could not be sent:', error);
+/** Pushes once per newly seen release; the id is the release target, so a still-pending update is not re-sent. */
+const checkUpdateAvailable = (): void => {
+  void hostInfoReader(hostPlane)().then((info) => {
+    if (info.updateAvailable !== null) return notifications.notifyHost('updateAvailable', info.updateAvailable, { title: 'Relay update available', body: `${info.updateAvailable} is ready to install` });
+  }).catch(logNotifyFailure);
+};
+repeat(15 * 60_000, checkUpdateAvailable);
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
 conn.onChange((change) => {
   const { table, entityId } = change;
@@ -396,7 +408,7 @@ conn.onChange((change) => {
 });
 
 const vapid = await loadVapidKeys(home);
-const push = new WebPush(store, vapid);
+const push = new WebPush(store, vapid, undefined, Date.now, env.vapidSubject);
 const notifications = new NotificationService({ settings: () => store.settings.get(), isWatched: (projectId, sessionId) => mux.isWatched(projectId, sessionId), push });
 await recoverImports(home);
 /** Folder `name` of a known project's data folder; null for an unknown project. */

@@ -183,19 +183,22 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
 });
 
 /** A browser that can take push messages: its permission answer, its subscription, and the server's push routes. */
-function stubPush(permission: NotificationPermission) {
+function stubPush(permission: NotificationPermission, { registered = true, subjectWarning = false } = {}) {
   const subscription = { endpoint: 'https://push.example/abc', toJSON: () => ({ endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } }), unsubscribe: vi.fn(async () => true) };
   let current: typeof subscription | null = null;
   const pushManager = { getSubscription: async () => current, subscribe: vi.fn(async () => (current = subscription)) };
-  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: async () => ({ pushManager }) } });
+  const registration = { pushManager };
+  let existing: typeof registration | undefined = registered ? registration : undefined;
+  const register = vi.fn(async (_script: string) => void (existing = registration));
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: async () => existing, register, ready: Promise.resolve(registration) } });
   vi.stubGlobal('PushManager', class {});
   vi.stubGlobal('Notification', { permission: 'default', requestPermission: async () => permission });
   const fetched: [string, unknown][] = [];
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     fetched.push([url, init.body === undefined ? undefined : JSON.parse(String(init.body))]);
-    return new Response(JSON.stringify(url.endsWith('/key') ? { publicKey: 'AQID' } : { ok: true }));
+    return new Response(JSON.stringify(url.endsWith('/key') ? { publicKey: 'AQID', subjectWarning } : { ok: true }));
   });
-  return { fetched, pushManager, subscription };
+  return { fetched, pushManager, subscription, register };
 }
 
 const pushBadge = () => region('Notifications')?.querySelector('[role="group"][aria-label="This browser"]')?.firstElementChild?.textContent;
@@ -225,6 +228,18 @@ test('this browser subscribes to push with the server key and unsubscribes; a di
   vi.stubGlobal('Notification', { permission: 'default', requestPermission: async () => 'denied' });
   await act(async () => button('Subscribe').click());
   expect(pushBadge()).toBe('Blocked in browser');
+});
+
+test('an unregistered browser gets /sw.js registered, and a localhost VAPID subject shows the Apple push warning on subscribe', async () => {
+  const push = stubPush('granted', { registered: false, subjectWarning: true });
+  const screen = renderSettings();
+  await screen.answer('global.settings.get', { settings: SETTINGS });
+  await act(async () => undefined);
+  expect(push.register).toHaveBeenCalledWith('/sw.js');
+  expect(pushBadge()).toBe('Not subscribed');
+  expect(document.body.textContent).not.toContain('RELAY_VAPID_SUBJECT');
+  await act(async () => button('Subscribe').click());
+  expect(region('Notifications')?.textContent).toContain('RELAY_VAPID_SUBJECT');
 });
 
 test('Server & Updates shows status, takes a backup at once, and asks before an update, a Docker prune or a restart', async () => {

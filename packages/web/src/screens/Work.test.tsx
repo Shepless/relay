@@ -522,3 +522,12 @@ test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone hea
     delete (window as Partial<Window>).matchMedia;
   }
 });
+
+test('a ?slice= deep link opens that slice and closing it clears only ?slice', async () => {
+  const screen = await render(`#/p/p1/work?tab=board&slice=${BLOCKED}`);
+  await screen.show('slice', { ...DETAIL, sliceId: BLOCKED, state: 'planned' });
+  expect(dialog()?.querySelector('header span.tabular-nums')?.textContent).toBe('M6 › 03');
+  await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
+  expect(dialog()).toBeNull();
+  expect(window.location.hash).toBe('#/p/p1/work?tab=board');
+});

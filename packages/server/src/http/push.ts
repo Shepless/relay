@@ -12,6 +12,9 @@ const RECORD_SIZE = 4096;
 /** The contact the VAPID claim must carry; a host with no owner address set gives this one. */
 const SUBJECT = 'mailto:relay@localhost';
 
+/** Apple's push service rejects a VAPID subject on localhost, so the owner is warned when the host would send one. */
+export const isLocalhostVapidSubject = (subject: string): boolean => /^(localhost|127\.0\.0\.1|\[::1\])(?=$|[:/?#])/i.test(subject.replace(/^(mailto:|https?:\/\/)/i, '').replace(/^.*@/, ''));
+
 type Subscription = ReturnType<GlobalStore['pushSubscriptions']['list']>[number];
 
 /** Sends one request to a push service; answers its HTTP status. */
@@ -47,6 +50,8 @@ export class WebPush {
     private readonly keys: VapidKeys,
     private readonly post: PushPost = fetchPost,
     private readonly now: () => number = Date.now,
+    /** `RELAY_VAPID_SUBJECT`: a `mailto:` or `https:` contact for the push services. */
+    readonly subject: string = SUBJECT,
   ) {}
 
   /** `tag` lets a browser replace an earlier notification for the same thing; `url` is the page a click opens. */
@@ -85,7 +90,7 @@ export class WebPush {
   /** The VAPID JWT for one push service, valid for 12 hours. */
   private token(audience: string): string {
     const part = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url');
-    const unsigned = `${part({ typ: 'JWT', alg: 'ES256' })}.${part({ aud: audience, exp: Math.floor(this.now() / 1000) + 12 * 3600, sub: SUBJECT })}`;
+    const unsigned = `${part({ typ: 'JWT', alg: 'ES256' })}.${part({ aud: audience, exp: Math.floor(this.now() / 1000) + 12 * 3600, sub: this.subject })}`;
     const signature = sign('sha256', Buffer.from(unsigned), { key: this.keys.privateKey, dsaEncoding: 'ieee-p1363' });
     return `${unsigned}.${signature.toString('base64url')}`;
   }
@@ -114,7 +119,7 @@ function encrypt(subscription: Subscription, payload: Buffer): Buffer {
 
 export function pushRoutes(store: GlobalStore, push: WebPush, publicKey: string): RouteHandlers {
   return {
-    '/api/push/key': async () => ({ publicKey }),
+    '/api/push/key': async () => ({ publicKey, subjectWarning: isLocalhostVapidSubject(push.subject) }),
     '/api/push/subscribe': async ({ endpoint, keys }) => {
       store.pushSubscriptions.save({ endpoint, p256dh: keys.p256dh, auth: keys.auth });
       return { ok: true };
