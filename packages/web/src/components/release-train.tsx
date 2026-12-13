@@ -16,7 +16,7 @@ import { useReleaseAction, type Release } from './release-parts';
 
 /** The next train and the owner's release-notes editor: the two parts of the Releases screen that are not a release's status. */
 
-export type Train = NonNullable<RpcOutput<'release.list'>['train']>;
+type Train = NonNullable<RpcOutput<'release.list'>['train']>;
 type Bump = 'patch' | 'minor' | 'major' | 'custom';
 
 export const slicesWord = (count: number): string => `${count} ${count === 1 ? 'slice' : 'slices'}`;
