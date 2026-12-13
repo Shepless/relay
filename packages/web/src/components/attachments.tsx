@@ -180,7 +180,7 @@ export function useFileDrop(onDrop: (files: File[]) => void) {
       onDrop(Array.from(event.dataTransfer.files));
     },
   };
-  return { handlers, highlight: dragging ? 'border-primary bg-primary/5' : undefined };
+  return { handlers, highlight: dragging ? 'border-primary bg-primary/5 ring-4 ring-primary/20' : undefined };
 }
 
 /** A hidden file input and the function that opens it. */

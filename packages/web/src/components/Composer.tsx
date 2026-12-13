@@ -170,7 +170,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       {queued}
       <div
         className={cn(
-          'flex flex-col rounded-lg border border-foreground/12 bg-card transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary',
+          'flex flex-col rounded-lg border border-foreground/12 bg-card transition-colors focus-within:border-primary/70 focus-within:ring-2 focus-within:ring-primary/25',
           drop.highlight,
         )}
       >

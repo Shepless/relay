@@ -156,7 +156,7 @@ export function WorkspaceSplit({ children, footer, inspector, selfScrolling }: W
           </div>
         )}
         {footer ? (
-          <div className="shrink-0 px-4 pb-3 md:px-6">
+          <div className="relative z-10 shrink-0 bg-background px-4 pb-3 pt-3 md:px-6">
             <div className="mx-auto max-w-3xl">{footer}</div>
           </div>
         ) : null}

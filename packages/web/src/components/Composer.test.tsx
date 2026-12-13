@@ -71,11 +71,11 @@ test('files dropped anywhere on the composer light it up while dragged, upload a
 
   drag(box, 'dragenter', [file]);
   drag(box, 'dragleave', [file], attach); // moving onto a child of the composer is still over it
-  expect(card.className).toContain('border-primary');
+  expect(card.classList.contains('ring-primary/20')).toBe(true);
 
   drag(box, 'drop', [file]);
   await act(async () => {});
-  expect(card.className).not.toContain('border-primary');
+  expect(card.classList.contains('ring-primary/20')).toBe(false);
   expect(upload).toHaveBeenCalledWith(file);
   expect(host.querySelector('[aria-label="Remove notes.md"]')).not.toBeNull();
 
@@ -387,10 +387,11 @@ test('the box has one focus ring, on the card, and its controls are 32 px on a d
   };
   phone(false);
   const desktop = asked();
-  // the card draws the ring; the textarea's own outline is off, so focus never shows two nested rings
+  // the card draws one border and an outer glow; the textarea's own outline is off and no offset outline makes a second ring
   expect(desktop.box.className).toContain('focus-visible:outline-none');
-  expect(desktop.box.closest('.focus-within\\:outline-primary')).not.toBeNull();
-  expect(desktop.box.closest('[class*="ring-"]')).toBeNull();
+  const card = desktop.box.closest('.focus-within\\:ring-primary\\/25')!;
+  expect(card.className).toContain('focus-within:border-primary/70');
+  expect(card.className).not.toContain('outline');
   expect(desktop.sizes.map((classes) => /(^| )(size-8|h-8)( |$)/.test(classes))).toEqual([true, true, true, true]);
 
   phone(true);

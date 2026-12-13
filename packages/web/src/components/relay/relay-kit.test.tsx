@@ -434,6 +434,7 @@ test('the four templates lay out; the feed sits at the bottom with mt-auto, neve
   const scroller = one(main, '.overflow-y-auto');
   expect(scroller.className).not.toContain('justify-end');
   expect(scroller.firstElementChild?.className).toEqual(expect.stringContaining('mt-auto'));
+  expect(one(main, 'span').parentElement?.parentElement?.className.split(' ')).toEqual(expect.arrayContaining(['relative', 'z-10', 'bg-background', 'pt-3'])); // the composer's footer is opaque, so scrolled messages never bleed into it
   expect(one(main, 'aside').className.split(' ')).toEqual(expect.arrayContaining(['w-rail-list', 'border-l']));
 
   const page = mount(<Page width="narrow" gap={4} toolbar={<Toolbar>t</Toolbar>}>content</Page>);
