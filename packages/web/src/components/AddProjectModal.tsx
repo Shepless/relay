@@ -45,11 +45,7 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
   const [failure, setFailure] = useState<string | null>(null);
   const repository = name.trim();
   const cloneFolder = (typedFolder ?? folderOf(url)).trim();
-  const ready = {
-    folder: folder.trim() !== '',
-    clone: projectsDir !== undefined && url.trim() !== '' && cloneFolder !== '' && !cloneFolder.includes('/'),
-    init: parent.trim() !== '' && repository !== '' && !repository.includes('/'),
-  }[source];
+  const ready = isReady(source, { folder, parent, repository, url, cloneFolder, projectsDir });
   const requestOf = () => {
     if (source === 'folder') return { op: 'folder', path: folder.trim() } as const;
     if (source === 'init') return { op: 'init', path: joinPath(parent.trim(), repository) } as const;
@@ -101,25 +97,62 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
               </Field>
             </>
           )}
-          {busy && source === 'clone' && (
-            <p role="status" className="flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2.5 text-info">
-              <StatusIcon tone="building" size={14} />
-              <span className="min-w-0 truncate text-foreground">Cloning {folderOf(url)}…</span>
-            </p>
+          {source === 'clone' ? (
+            <CloneFeedback busy={busy} failure={failure} folder={cloneFolder} onRetry={() => add()} />
+          ) : (
+            failure !== null && <p role="alert" className="text-destructive">{failure}</p>
           )}
-          {failure !== null && source === 'clone' && (
-            <div role="alert">
-              <Callout tone="destructive" icon="circle-alert" title="Could not clone this repository" description={failure} actions={<Button onClick={() => add()}>Try again</Button>} />
-            </div>
-          )}
-          {failure !== null && source !== 'clone' && <p role="alert" className="text-destructive">{failure}</p>}
           <div className="flex justify-end gap-2 border-t border-border pt-3">
             <Button disabled={busy} onClick={onClose}>Cancel</Button>
-            <Button variant="primary" type="submit" disabled={!ready || busy}>{busy ? (source === 'clone' ? 'Cloning…' : 'Adding…') : source === 'clone' ? 'Clone & add' : 'Add project'}</Button>
+            <Button variant="primary" type="submit" disabled={!ready || busy}>{submitLabel(source, busy)}</Button>
           </div>
         </form>
       )}
     </Modal>
+  );
+}
+
+/** A single new folder's name: not empty and not a path. */
+function isFolderName(name: string): boolean {
+  return name !== '' && !name.includes('/');
+}
+
+interface Draft {
+  readonly folder: string;
+  readonly parent: string;
+  readonly repository: string;
+  readonly url: string;
+  readonly cloneFolder: string;
+  readonly projectsDir: string | undefined;
+}
+
+/** Whether the chosen source has everything it needs to submit. */
+function isReady(source: Source, draft: Draft): boolean {
+  if (source === 'folder') return draft.folder.trim() !== '';
+  if (source === 'init') return draft.parent.trim() !== '' && isFolderName(draft.repository);
+  return draft.projectsDir !== undefined && draft.url.trim() !== '' && isFolderName(draft.cloneFolder);
+}
+
+function submitLabel(source: Source, busy: boolean): string {
+  if (source === 'clone') return busy ? 'Cloning…' : 'Clone & add';
+  return busy ? 'Adding…' : 'Add project';
+}
+
+/** The clone's live state: an indeterminate progress line while it runs, and a retryable error once it fails. */
+function CloneFeedback({ busy, failure, folder, onRetry }: { readonly busy: boolean; readonly failure: string | null; readonly folder: string; readonly onRetry: () => void }) {
+  if (busy) {
+    return (
+      <p role="status" className="flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2.5 text-info">
+        <StatusIcon tone="building" size={14} />
+        <span className="min-w-0 truncate text-foreground">Cloning {folder}…</span>
+      </p>
+    );
+  }
+  if (failure === null) return null;
+  return (
+    <div role="alert">
+      <Callout tone="destructive" icon="circle-alert" title="Could not clone this repository" description={failure} actions={<Button onClick={onRetry}>Try again</Button>} />
+    </div>
   );
 }
 
