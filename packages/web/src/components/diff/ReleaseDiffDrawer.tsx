@@ -56,13 +56,14 @@ function LeadPreview({ controls }: { readonly controls: ThreadControls }) {
 /** A release's combined diff, read when opened: every file tagged with its slices, commented on line by line, then handed to Lead Chat. */
 export function ReleaseDiffDrawer({ projectId, releaseId }: { readonly projectId: string; readonly releaseId: string }) {
   const changes = useReleaseDiff(projectId, releaseId);
-  if (changes.diff === null) {
-    return changes.error === null ? <Loading /> : (
+  const body = changes.diff === null
+    ? (changes.error === null ? <Loading /> : (
       <div role="alert"><EmptyState size="panel" title="Couldn't read the diff" description={changes.error} action={<Button size="sm" onClick={changes.retry}>Try again</Button>} /></div>
-    );
-  }
-  if (changes.diff.files.length === 0) return <EmptyState size="panel" title="No changes" description="This release has no file changes to show." />;
-  return <Drawer projectId={projectId} releaseId={releaseId} diff={changes.diff} />;
+    ))
+    : changes.diff.files.length === 0
+      ? <EmptyState size="panel" title="No changes" description="This release has no file changes to show." />
+      : <Drawer projectId={projectId} releaseId={releaseId} diff={changes.diff} />;
+  return <div className="min-w-0 flex-1 w-full">{body}</div>;
 }
 
 function Drawer({ projectId, releaseId, diff }: { readonly projectId: string; readonly releaseId: string; readonly diff: Diff }) {
@@ -91,7 +92,7 @@ function Drawer({ projectId, releaseId, diff }: { readonly projectId: string; re
   };
   const onLine = (path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n));
   const footer = (
-    <ReviewFooter review="lead" count={drafts.length} composing={composer !== null} busy={false} flush={expanded}
+    <ReviewFooter review="lead" count={drafts.length} composing={composer !== null} busy={false} flush
       onDiscard={clear} onSendToLead={() => { enqueueLeadDiffHandoff(projectId, drafts); clear(); }} />
   );
   return (
@@ -103,17 +104,17 @@ function Drawer({ projectId, releaseId, diff }: { readonly projectId: string; re
         </ul>
       )}
       <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1"><JumpList diff={diff} comments={countByPath(drafts)} /></div>
+        <div className="min-w-0 flex-1"><JumpList diff={diff} comments={countByPath(drafts)} prefix={releaseId} /></div>
         <Button icon="maximize-2" onClick={() => setExpanded(true)}>Expand</Button>
       </div>
       {diff.files.map((file, at) => (
         <div key={file.path} className="flex min-w-0 flex-col gap-1">
           <SliceTags file={file} />
-          <DiffFile id={fileId(at)} file={file} controls={controls} onLine={onLine} load={load} viewed={viewed.has(file.path)} onViewed={(on) => onViewed(file.path, on)} />
+          <DiffFile id={fileId(at, releaseId)} file={file} controls={controls} onLine={onLine} load={load} viewed={viewed.has(file.path)} onViewed={(on) => onViewed(file.path, on)} />
         </div>
       ))}
       <LeadPreview controls={controls} />
-      {!expanded && footer}
+      {!expanded && <div className="-mx-4 -mb-3 border-t border-border">{footer}</div>}
       <FullScreenDiffModal open={expanded} onClose={() => setExpanded(false)} diff={diff} controls={controls} onLine={onLine} load={load} looks={[]} looking={false} onLooking={() => undefined}
         viewed={viewed} onViewed={onViewed} footer={footer} />
     </div>

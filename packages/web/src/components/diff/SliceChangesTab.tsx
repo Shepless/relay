@@ -75,7 +75,7 @@ export const Loading = () => (
 );
 
 /** The files jumped to from a compact list that stays closed until wanted. */
-export function JumpList({ diff, comments }: { readonly diff: Diff; readonly comments: ReadonlyMap<string, number> }) {
+export function JumpList({ diff, comments, prefix }: { readonly diff: Diff; readonly comments: ReadonlyMap<string, number>; readonly prefix?: string }) {
   const total = [...comments.values()].reduce((sum, n) => sum + n, 0);
   return (
     <details className="rounded-md border border-border/60 px-3 py-1.5 [&[open]>summary]:mb-1.5">
@@ -86,7 +86,7 @@ export function JumpList({ diff, comments }: { readonly diff: Diff; readonly com
       <ul className="flex flex-col">
         {diff.files.map((file, at) => (
           <li key={file.path}>
-            <button type="button" className="flex w-full cursor-pointer items-center gap-2 py-1 text-left text-xs hover:text-primary max-md:min-h-11" onClick={() => document.getElementById(fileId(at))?.scrollIntoView({ block: 'start' })}>
+            <button type="button" className="flex w-full cursor-pointer items-center gap-2 py-1 text-left text-xs hover:text-primary max-md:min-h-11" onClick={() => document.getElementById(fileId(at, prefix))?.scrollIntoView({ block: 'start' })}>
               <span className="min-w-0 flex-1 font-mono break-all">{file.path}</span>
               {(comments.get(file.path) ?? 0) > 0 && <span className="text-primary">{`● ${comments.get(file.path)}`}</span>}
               <DiffStat additions={file.additions} deletions={file.deletions} />
@@ -98,7 +98,7 @@ export function JumpList({ diff, comments }: { readonly diff: Diff; readonly com
   );
 }
 
-export const fileId = (at: number): string => `changes-file-${at}`;
+export const fileId = (at: number, prefix?: string): string => (prefix === undefined ? `changes-file-${at}` : `changes-file-${prefix}-${at}`);
 
 export const countByPath = (drafts: readonly Draft[]): ReadonlyMap<string, number> =>
   drafts.reduce((counts, draft) => counts.set(draft.path, (counts.get(draft.path) ?? 0) + 1), new Map<string, number>());

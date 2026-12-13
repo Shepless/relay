@@ -2,7 +2,7 @@
 import type { SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../../transport/react';
 import { RelaySocket } from '../../transport/ws';
 import { TooltipProvider } from '../../ui/tooltip';
@@ -36,7 +36,7 @@ afterEach(() => {
   window.location.hash = '';
 });
 
-function mount() {
+function mount(releaseId = 'rel-1') {
   const sent: { callId?: number; call?: { name: string; input: unknown } }[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text)), close: () => undefined }), {
@@ -44,10 +44,12 @@ function mount() {
     timer: () => () => undefined,
   });
   act(() => events?.opened());
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
   roots.push(root);
-  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><ReleaseDiffDrawer projectId="p1" releaseId="rel-1" /></TooltipProvider></TransportProvider>));
+  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><ReleaseDiffDrawer projectId="p1" releaseId={releaseId} /></TooltipProvider></TransportProvider>));
   return {
+    container,
     calls: () => sent.filter((message) => message.call?.name === 'git.diff').map((message) => message.call?.input),
     answer: (output: Diff) => act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: sent.at(-1)?.callId, answer: { name: 'git.diff', output } }))),
   };
@@ -84,4 +86,26 @@ test('the combined release diff tags each file with its slices, expands full scr
   expect(window.location.hash).toBe('#/p/p1/lead');
   expect(pendingDiffComments('p1').map((chip) => [chip.path, chip.from, chip.text])).toEqual([['src/a.ts', 84, 'Why here?']]);
   expect(sessionStorage.getItem('relay:diff-drafts:release:rel-1')).toBeNull(); // handed over, not left to send twice
+});
+
+test('the drawer fills a PanelRow, aligns its inline footer to the panel without SheetBody margins, and scopes jump targets per release', async () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  const first = mount('rel-1');
+  expect(first.container.firstElementChild?.className).toContain('flex-1');
+  await first.answer(DIFF);
+
+  const toolbar = first.container.querySelector('[role="toolbar"]') as HTMLElement;
+  expect(toolbar.className).not.toContain('md:-mx-6');
+  expect(toolbar.className).not.toContain('-mb-4');
+  expect(toolbar.className).not.toContain('sticky');
+  expect(toolbar.parentElement?.className).toContain('-mx-4 -mb-3 border-t border-border');
+
+  const second = mount('rel-2');
+  await second.answer(DIFF);
+  const jump = Array.from(second.container.querySelectorAll<HTMLButtonElement>('details ul button'))[0] as HTMLButtonElement;
+  act(() => jump.click());
+  expect(scroll).toHaveBeenCalledOnce();
+  expect(scroll.mock.instances[0]).toBe(document.getElementById('changes-file-rel-2-0'));
+  expect(scroll.mock.instances[0]).not.toBe(document.getElementById('changes-file-rel-1-0'));
 });
