@@ -3,6 +3,7 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
+import { TooltipProvider } from '../../ui/tooltip';
 import { DiagnosticsSection } from './DiagnosticsSection';
 import { StepComparisonSection } from './StepComparisonSection';
 
@@ -30,7 +31,7 @@ function mount(node: React.ReactNode): HTMLElement {
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  act(() => root?.render(node));
+  act(() => root?.render(<TooltipProvider>{node}</TooltipProvider>));
   return host;
 }
 
