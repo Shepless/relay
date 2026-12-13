@@ -210,7 +210,7 @@ export function EmptyState({ size = 'page', icon, title, description, action, ro
     <div
       role={role}
       {...(size === 'page' ? { 'data-empty-state': 'page' } : {})}
-      className={cn('flex w-full flex-col items-center gap-1 text-center', size === 'panel' ? 'justify-center rounded-lg border border-dashed border-input p-6' : 'min-h-0 flex-1 justify-center px-6 py-8')}
+      className={cn('flex w-full flex-col items-center gap-1 text-center', size === 'panel' ? 'justify-center rounded-lg border border-dashed border-input p-6' : 'flex-1 justify-center px-6 py-8')}
     >
       {icon ? (
         <span className="mb-2">

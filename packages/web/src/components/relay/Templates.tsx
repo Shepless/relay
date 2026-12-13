@@ -38,14 +38,16 @@ interface PageProps {
 
 /**
  * One scrolling column that starts at the same left edge as a MasterDetail detail pane. It is not centred, except
- * that a page EmptyState fills the whole area (alone) or centres its column (beside companion content).
+ * that a page EmptyState fills the whole area (alone, or alone inside one full-page wrapper such as a drop target) or
+ * centres its column (beside companion content). shrink-0 keeps a tall page at its content height instead of letting
+ * min-h-full squeeze it to one viewport.
  */
 export function Page({ width = 'default', gap = 6, toolbar, children }: PageProps) {
   return (
     <>
       {toolbar}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 md:p-6">
-        <div className={cn('flex min-h-full w-full flex-col has-[>[data-empty-state=page]]:mx-auto has-[>[data-empty-state=page]:only-child]:max-w-none', width === 'narrow' ? 'max-w-3xl' : 'max-w-5xl', gap === 4 ? 'gap-4' : 'gap-4 md:gap-6')}>{children}</div>
+        <div className={cn('flex min-h-full w-full shrink-0 flex-col has-[[data-empty-state=page]]:mx-auto has-[>[data-empty-state=page]:only-child]:max-w-none has-[>:only-child>[data-empty-state=page]:only-child]:max-w-none', width === 'narrow' ? 'max-w-3xl' : 'max-w-5xl', gap === 4 ? 'gap-4' : 'gap-4 md:gap-6')}>{children}</div>
       </div>
     </>
   );

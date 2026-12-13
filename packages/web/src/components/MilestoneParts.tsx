@@ -191,7 +191,7 @@ export function ArchivedMilestones({ archived, busy, onUnarchive, layout }: { re
       {/* A failed re-read keeps the last list, so the error shows above it too. */}
       {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
       {plan === null ? (error === null && <EmptyState size="inline" description="Loading archived milestones…" />)
-        : plan.milestones.length === 0 ? <EmptyState size="panel" icon="archive" title="No archived milestones" description="A milestone you archive from the Roadmap waits here until you unarchive it." />
+        : plan.milestones.length === 0 ? <EmptyState size="page" icon="archive" title="No archived milestones" description="A milestone you archive from the Roadmap waits here until you unarchive it." />
         : (
           <div aria-label="Archived milestones" role="list">
             <Panel>

@@ -162,7 +162,7 @@ function Files({ projectId }: { readonly projectId: string }) {
       <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
       {chooser.element}
       <Page toolbar={phone ? undefined : <FilesToolbar view={view} />}>
-        <div {...drop.handlers} className={cn('flex min-h-0 flex-1 flex-col gap-4 rounded-lg border border-transparent md:gap-6', drop.highlight)}>
+        <div {...drop.handlers} className={cn('flex flex-1 flex-col gap-4 rounded-lg border border-transparent md:gap-6', drop.highlight)}>
           {phone && <PhoneControls view={view} onFilters={() => setFiltering(true)} />}
           {notices.map((notice, index) => notice !== null && <Said key={index} alert={notice.failed}>{notice.text}</Said>)}
           {selecting && <BulkBar chosen={chosen} onClear={() => setPicked(new Set())} onAttach={() => setAsking({ what: 'attach', paths: chosen.map((file) => file.path) })} onDelete={() => setAsking({ what: 'delete', paths: chosen.map((file) => file.path) })} />}

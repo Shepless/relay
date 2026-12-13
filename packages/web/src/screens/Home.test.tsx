@@ -53,6 +53,9 @@ test('with no projects it invites adding one, and Needs you stays out', async ()
   const wire = renderOnWire(<Home />);
   await wire.show('projects', { projects: [] });
   expect(text()).toContain('No projects yet');
+  // A direct child of Page's column, so Page's :has(> [data-empty-state=page]) rules fill and centre it.
+  expect(document.querySelector('[data-empty-state="page"]')?.parentElement?.className).toContain('min-h-full');
+  expect(Array.from(document.querySelectorAll('h2')).map((heading) => heading.textContent)).not.toContain('Projects');
   expect(region('Needs you')).toBeNull();
   click('Add project');
   expect(window.location.hash).toBe('#/home?add=1');

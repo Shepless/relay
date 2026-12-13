@@ -42,9 +42,12 @@ export function Home() {
       {phone ? <PageHeader title="Home" /> : <PageHeader title="Home" meta={<HostMeta />} actions={<TextLink arrow onClick={openServer}>Server &amp; Updates</TextLink>} />}
       <Page>
         {projects !== null && <NeedsYou projects={projects} phone={phone} />}
-        <Section title="Projects" {...(projects !== null && projects.length > 0 ? { count: projects.length } : {})}>
-          <ProjectsBody projects={projects} phone={phone} error={entry.status === 'error' ? entry.message : null} onRemove={setRemoving} />
-        </Section>
+        {/* No projects: the page EmptyState sits directly in Page so it fills and centres the whole view. */}
+        {projects !== null && projects.length === 0 ? <NoProjects /> : (
+          <Section title="Projects" {...(projects !== null ? { count: projects.length } : {})}>
+            <ProjectsBody projects={projects} phone={phone} error={entry.status === 'error' ? entry.message : null} onRemove={setRemoving} />
+          </Section>
+        )}
         {phone && <HostPanel />}
       </Page>
       <AddProjectModal />
@@ -63,7 +66,6 @@ interface ProjectsBodyProps {
 /** The projects as cards ending in Add project, or why there are none to show. */
 function ProjectsBody({ projects, phone, error, onRemove }: ProjectsBodyProps) {
   if (projects === null) return error === null ? <ProjectsSkeleton /> : <LoadFailed message={error} />;
-  if (projects.length === 0) return <NoProjects />;
   return (
     <Grid cols={3}>
       {projects.map((project) => (

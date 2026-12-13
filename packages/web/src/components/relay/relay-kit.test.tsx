@@ -366,7 +366,10 @@ test('StatusRow lays out inline for desktop and stacked for touch, and EmptyStat
 
   const alone = one(mount(<Page><EmptyState description="Nothing" /></Page>), '[data-empty-state="page"]')?.parentElement;
   expect(alone?.className).toContain('has-[>[data-empty-state=page]:only-child]:max-w-none');
-  expect(alone?.className).toContain('min-h-full');
+  expect(alone?.className).toContain('min-h-full w-full shrink-0');
+  const wrapped = one(mount(<Page><div><EmptyState description="Nothing" /></div></Page>), '[data-empty-state="page"]')?.parentElement?.parentElement;
+  expect(wrapped?.className).toContain('has-[>:only-child>[data-empty-state=page]:only-child]:max-w-none');
+  expect(wrapped?.className).toContain('has-[[data-empty-state=page]]:mx-auto');
 });
 
 test('NavRail is a fixed Sidebar landmark with a header, groups, back action and pinned footer; the drawer shares its groups with touch rows', () => {
