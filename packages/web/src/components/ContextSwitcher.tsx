@@ -65,51 +65,49 @@ function DesktopSwitcher({ chosen, shown, note, query, setQuery, go }: Choices) 
     go(href);
   };
   return (
-    <>
-      <Popover
-        open={open}
-        onOpenChange={(next) => {
-          setOpen(next);
-          if (!next) setQuery('');
-        }}
-      >
-        <PopoverTrigger asChild>
-          <Trigger chosen={chosen} />
-        </PopoverTrigger>
-        <PopoverContent align="start" className="flex w-72 max-w-[calc(100vw-1rem)] flex-col gap-1 p-1.5 text-sm">
-          <p className="px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">Switch context</p>
-          <button type="button" className={ROW} aria-current={chosen === undefined || undefined} onClick={() => pick(homeHref())}>
-            <Icon name="house" className="text-muted-foreground" />
-            <span className="flex-1 truncate">Home</span>
-            {chosen === undefined && <Icon name="check" className="text-primary" />}
-          </button>
-          <Separator />
-          <Text variant="overline" as="div" className="px-2 pt-1">Projects</Text>
-          <Input aria-label="Find a project" placeholder="Find a project…" value={query} onChange={(event) => setQuery(event.target.value)} size="sm" />
-          <ul aria-label="Projects" className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
-            {note !== null && <Note>{note}</Note>}
-            {shown.map((project) => {
-              const current = project.projectId === chosen?.projectId;
-              return (
-                <li key={project.projectId}>
-                  <button type="button" className={cn(ROW, current && 'bg-accent/50')} aria-current={current || undefined} onClick={() => pick(projectHref(project.projectId, 'lead'))}>
-                    <Monogram name={titleOf(project)} />
-                    <span className="flex-1 truncate">{titleOf(project)}</span>
-                    {project.summary.needs > 0 && <StatusBadge tone="needs_user">Needs you</StatusBadge>}
-                    {current && <Icon name="check" className="text-primary" />}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          <Separator />
-          <button type="button" className={ROW} onClick={() => pick(homeHref({ add: '1' }))}>
-            <Icon name="plus" className="text-muted-foreground" />
-            Add project
-          </button>
-        </PopoverContent>
-      </Popover>
-    </>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setQuery('');
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Trigger chosen={chosen} />
+      </PopoverTrigger>
+      <PopoverContent align="start" className="flex w-72 max-w-[calc(100vw-1rem)] flex-col gap-1 p-1.5 text-sm">
+        <p className="px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">Switch context</p>
+        <button type="button" className={ROW} aria-current={chosen === undefined || undefined} onClick={() => pick(homeHref())}>
+          <Icon name="house" className="text-muted-foreground" />
+          <span className="flex-1 truncate">Home</span>
+          {chosen === undefined && <Icon name="check" className="text-primary" />}
+        </button>
+        <Separator />
+        <Text variant="overline" as="div" className="px-2 pt-1">Projects</Text>
+        <Input aria-label="Find a project" placeholder="Find a project…" value={query} onChange={(event) => setQuery(event.target.value)} size="sm" />
+        <ul aria-label="Projects" className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
+          {note !== null && <Note>{note}</Note>}
+          {shown.map((project) => {
+            const current = project.projectId === chosen?.projectId;
+            return (
+              <li key={project.projectId}>
+                <button type="button" className={cn(ROW, current && 'bg-accent/50')} aria-current={current || undefined} onClick={() => pick(projectHref(project.projectId, 'lead'))}>
+                  <Monogram name={titleOf(project)} />
+                  <span className="flex-1 truncate">{titleOf(project)}</span>
+                  {project.summary.needs > 0 && <StatusBadge tone="needs_user">Needs you</StatusBadge>}
+                  {current && <Icon name="check" className="text-primary" />}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        <Separator />
+        <button type="button" className={ROW} onClick={() => pick(homeHref({ add: '1' }))}>
+          <Icon name="plus" className="text-muted-foreground" />
+          Add project
+        </button>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -121,7 +119,7 @@ function PhoneSwitcher({ chosen, shown, note, query, setQuery, go }: Choices) {
   };
   return (
     <>
-      <Trigger chosen={chosen} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)} className="h-11 w-auto max-w-full" />
+      <Trigger chosen={chosen} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)} className="h-11 w-auto max-w-36" />
       <Sheet
         open={open}
         onOpenChange={(next) => {

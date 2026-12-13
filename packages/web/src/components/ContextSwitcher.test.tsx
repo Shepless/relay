@@ -46,6 +46,18 @@ test('one switcher trigger: the Relay mark and "All projects" on Home, the monog
   expect(trigger().textContent).not.toMatch(/\/work|All projects/);
 });
 
+test('the popover says why the list is empty: loading, a failed read, or no projects yet', async () => {
+  const wire = renderOnWire(<ContextSwitcher selected={null} />);
+  openIt();
+  expect(popover()?.textContent).toContain('Loading projects…');
+  await wire.failView('projects', 'The connection dropped');
+  expect(popover()?.textContent).toContain('The connection dropped');
+  unmountPages();
+  await renderOnWire(<ContextSwitcher selected={null} />).show('projects', { projects: [] });
+  openIt();
+  expect(popover()?.textContent).toContain('No projects yet');
+});
+
 test('the popover lists Home and each project on one line, with Needs you only where something waits, and filters live', async () => {
   await mount('p1');
   openIt();
