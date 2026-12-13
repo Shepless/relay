@@ -74,6 +74,18 @@ test('a Compose file suggests web-compose with its first published app service, 
   expect(found.suggested).toEqual({ kind: 'web-compose', composeFile: 'docker-compose.yml', primaryService: 'web', devBridge: true });
 });
 
+test('Compose is preferred where the stack is not Node: a preview file always, any Compose file beside only non-Node stacks, never beside Node', async () => {
+  const compose = ['services:', '  api:', '    build: .', '    ports:', '      - "8000:8000"'].join('\n');
+  const preview = await scan({ 'package.json': pkg({ dependencies: { next: '15' }, scripts: { dev: 'next dev' } }), 'docker-compose.yml': compose, 'docker-compose.preview.yml': compose });
+  expect(preview.suggested).toEqual({ kind: 'web-compose', composeFile: 'docker-compose.preview.yml', primaryService: 'api', devBridge: true });
+  const first = await scan({ 'pyproject.toml': '[project]\ndependencies = ["fastapi"]\n', 'compose.yml': compose, 'compose.preview.yml': compose });
+  expect(first.suggested).toMatchObject({ kind: 'web-compose', composeFile: 'compose.preview.yml' });
+  const python = await scan({ 'pyproject.toml': '[project]\ndependencies = ["fastapi"]\n', 'docker-compose.yml': compose });
+  expect(python.suggested).toEqual({ kind: 'web-compose', composeFile: 'docker-compose.yml', primaryService: 'api', devBridge: true });
+  const node = await scan({ 'package.json': pkg({ dependencies: { express: '5' }, scripts: { start: 'node s.js' } }), 'docker-compose.yml': compose });
+  expect(node.suggested).toMatchObject({ kind: 'web-process' });
+});
+
 test('Python projects are told apart by framework, each with a command that serves on $PORT', async () => {
   const found = await scan({
     'backend/requirements.txt': 'fastapi==0.115\nuvicorn\n',

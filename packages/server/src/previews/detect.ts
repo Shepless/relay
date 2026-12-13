@@ -18,10 +18,14 @@ const SKIPPED = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'targ
 /** Folders whose children are workspace packages, and folders that are themselves one service. */
 const CONTAINERS = new Set(['apps', 'packages', 'services']);
 const SERVICE_DIRS = new Set(['web', 'api', 'frontend', 'backend', 'server', 'client']);
-const COMPOSE_FILES = ['compose.yml', 'compose.yaml', 'docker-compose.yml', 'docker-compose.yaml'];
+/** Dedicated preview files come first: they are written to be booted for a preview, so they win over the project's own Compose file. */
+const PREVIEW_COMPOSE_FILES = ['compose.preview.yml', 'compose.preview.yaml', 'docker-compose.preview.yml', 'docker-compose.preview.yaml'];
+const COMPOSE_FILES = [...PREVIEW_COMPOSE_FILES, 'compose.yml', 'compose.yaml', 'docker-compose.yml', 'docker-compose.yaml'];
 const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 /** The icons of what a visitor sees first: the entry of a suggested preview is the first of these. */
 const FRONTENDS = new Set<Icon>(['nextjs', 'vite', 'astro', 'svelte', 'vue', 'angular', 'react', 'expo', 'flutter']);
+/** The icons of stacks Relay's own Node container runs: any other web stack beside a Compose file is better booted by Compose. */
+const NODE_RUNTIMES = new Set<Icon>(['nodejs', 'express', 'nextjs', 'react', 'vite', 'vue', 'svelte', 'astro', 'angular', 'typescript', 'bun', 'deno', 'graphql', 'tailwind', 'electron', 'expo', 'react-native']);
 const SERVICES_MAX = 8;
 const DETAIL_NAMES = 8;
 
@@ -30,7 +34,7 @@ interface Found {
   readonly manifest: string;
   readonly item: Omit<Item, 'id'>;
   readonly runnable: boolean;
-  readonly compose?: { readonly file: string; readonly primary: string | null };
+  readonly compose?: { readonly file: string; readonly primary: string | null; /** Whether the file is a dedicated preview Compose file. */ readonly preview: boolean };
 }
 type Entry = Found & { readonly item: Item };
 
@@ -243,7 +247,7 @@ async function detectCompose(folder: Folder): Promise<Found[]> {
   const names = services.slice(0, DETAIL_NAMES).map((service) => service.name).join(', ');
   const detail = `${services.length} service${services.length === 1 ? '' : 's'}: ${names}${stores.length > 0 ? ` · ${stores.join(', ')}` : ''}`;
   const path = join2(folder.rel, file);
-  return [found(folder, file, { name: path, framework: 'Docker Compose', stackIcon: 'docker', command: `docker compose -f ${path} up`, port: null, role: 'compose', detail }, { compose: { file: path, primary } })];
+  return [found(folder, file, { name: path, framework: 'Docker Compose', stackIcon: 'docker', command: `docker compose -f ${path} up`, port: null, role: 'compose', detail }, { compose: { file: path, primary, preview: PREVIEW_COMPOSE_FILES.includes(file) } })];
 }
 
 // ---- Other ecosystems -------------------------------------------------------------------------------------------
@@ -361,12 +365,22 @@ function webProcess(web: readonly Entry[]): PreviewConfig {
   return { kind: 'web-process', services, devBridge: true };
 }
 
-/** What would run the finds: web services first, else a Compose file, else the first command-line program, else nothing. */
+function webCompose(compose: NonNullable<Found['compose']>): PreviewConfig {
+  return { kind: 'web-compose', composeFile: compose.file, ...(compose.primary === null ? {} : { primaryService: compose.primary }), devBridge: true };
+}
+
+/**
+ * What would run the finds: a dedicated preview Compose file, else web services (unless a Compose file sits beside only
+ * non-Node stacks, whose runtimes the Node container lacks), else a Compose file, else the first command-line program.
+ */
 function suggest(entries: readonly Entry[]): PreviewConfig | null {
+  const composes = entries.flatMap((each) => each.compose ?? []);
+  const preview = composes.find((each) => each.preview);
+  if (preview !== undefined) return webCompose(preview);
   const web = entries.filter((each) => each.runnable && (each.item.role === 'http_entry' || each.item.role === 'process'));
-  if (web.length > 0) return webProcess(web);
-  const compose = entries.find((each) => each.compose !== undefined)?.compose;
-  if (compose !== undefined) return { kind: 'web-compose', composeFile: compose.file, ...(compose.primary === null ? {} : { primaryService: compose.primary }), devBridge: true };
+  const nodeFree = !web.some((each) => NODE_RUNTIMES.has(each.item.stackIcon));
+  if (web.length > 0 && !(composes.length > 0 && nodeFree)) return webProcess(web);
+  if (composes[0] !== undefined) return webCompose(composes[0]);
   const cli = entries.find((each) => each.runnable && each.item.role === 'console');
   return cli === undefined ? null : { kind: 'console', name: cli.item.id, command: cli.item.command, ...(cli.item.cwd === '' ? {} : { cwd: cli.item.cwd }) };
 }
