@@ -5,7 +5,7 @@ const LABEL_MAX = 63;
 const SUFFIX_LENGTH = '-xxxx'.length;
 
 /** The DNS-safe form of a project's name (lowercase `[a-z0-9-]`, collapsed and trimmed), short enough to take a `-<id4>` suffix under `prefix`; empty when the name has none. */
-export function slugOf(name: string, prefix: string): string {
+function slugOf(name: string, prefix: string): string {
   return name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
