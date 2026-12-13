@@ -36,12 +36,14 @@ interface ServedAdapter extends PreviewAdapter {
   upstream(projectId: string): Promise<string | null>;
 }
 
-/** What a project's preview was last started with: the adapter that runs it and its branch/worktree (null: its own checkout). */
+/** What a project's preview was last started with: the adapter that runs it, its branch/worktree (null: its own checkout), and when that start began. */
 interface Shown {
   readonly adapter: ServedAdapter;
   readonly target: PreviewTarget | null;
   /** Whether that start may have left something running: false once it is stopped or its start failed. */
   readonly live: boolean;
+  /** Monotonic start timestamp so adapters without their own `startedAt` (Compose, external) still identify each run. */
+  readonly startedAt: number;
 }
 
 /** A preview as it stood before a start began, to put back when the start is refused. */
@@ -86,6 +88,8 @@ export class PreviewManager {
   /** Projects whose adapter start is under way, each with the number of that start: their preview is `starting` until the adapter answers. */
   private readonly starting = new Map<string, number>();
   private startCount = 0;
+  /** Latest synthesized start timestamp per project so consecutive starts in the same millisecond still advance `startedAt`. */
+  private readonly lastStartedAt = new Map<string, number>();
   /** How many starts and stops each preview has had, so an action they overtook never records over them. */
   private readonly turns = new Map<string, number>();
   /** How many state writes each preview has had, so a status read begun before one never records over it. */
@@ -118,6 +122,7 @@ export class PreviewManager {
     if ((this.stateWrites.get(projectId) ?? 0) !== writes) return this.status(projectId);
     const { state, pinned, config } = this.settle(projectId, status);
     const shown = this.shown.get(projectId);
+    const startedAt = startedAtOf(status, shown, adapter, state);
     return {
       ...status,
       state,
@@ -129,6 +134,7 @@ export class PreviewManager {
       adapter: adapter.kind,
       target: shown?.adapter === adapter ? shown.target : null,
       targets,
+      ...(startedAt === undefined ? {} : { startedAt }),
       externalAvailable: externalAvailable(this.options.store),
     };
   }
@@ -205,6 +211,13 @@ export class PreviewManager {
 
   private nextTurn(projectId: string): void {
     this.turns.set(projectId, (this.turns.get(projectId) ?? 0) + 1);
+  }
+
+  private nextStartedAt(projectId: string, now: number): number {
+    const previous = this.lastStartedAt.get(projectId);
+    const next = previous !== undefined && now <= previous ? previous + 1 : now;
+    this.lastStartedAt.set(projectId, next);
+    return next;
   }
 
   /** The latest lines of the preview's logs, from the adapter it runs with. */
@@ -360,9 +373,10 @@ export class PreviewManager {
     const before = this.beforeStart(projectId);
     this.nextTurn(projectId);
     const number = ++this.startCount;
-    this.shown.set(projectId, { adapter, target, live: true });
+    const now = this.options.now();
+    this.shown.set(projectId, { adapter, target, live: true, startedAt: this.nextStartedAt(projectId, now) });
     this.starting.set(projectId, number);
-    this.save(projectId, { state: 'starting', url: null, lastActiveAt: this.options.now() });
+    this.save(projectId, { state: 'starting', url: null, lastActiveAt: now });
     let started: AdapterStatus;
     try {
       started = await adapter.start(projectId, this.requestOf(projectId, config, target, options, mode));
@@ -598,6 +612,12 @@ const failureOf = ({ lastError, services }: AdapterStatus): string => {
 };
 
 const isActive = (state: Status['state']): boolean => state === 'starting' || state === 'running';
+
+/** When this live run started: the adapter's own timestamp when it tracks runs, else the manager's start timestamp. */
+function startedAtOf(status: AdapterStatus, shown: Shown | undefined, adapter: ServedAdapter, state: Status['state']): number | undefined {
+  if (status.startedAt != null) return status.startedAt;
+  return shown?.adapter === adapter && shown.live && state !== 'stopped' ? shown.startedAt : undefined;
+}
 
 /**
  * The project named in a `/preview/<project>/<path>` URL and the path inside it, or null for a URL outside the prefix

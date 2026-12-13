@@ -163,6 +163,17 @@ function useAnnotateSession(
   return { session, canAnnotate, annotating, onAnnotate };
 }
 
+/** Counts runs for previews that omit `status.startedAt`, bumping whenever `status.state` enters `'running'` without one. */
+function useFallbackRun(status: Status): number {
+  const [prev, setPrev] = useState({ state: status.state, count: 0 });
+  if (prev.state !== status.state) {
+    const count = status.startedAt == null && status.state === 'running' ? prev.count + 1 : prev.count;
+    setPrev({ state: status.state, count });
+    return count;
+  }
+  return prev.count;
+}
+
 function PreviewScreen({ projectId, status }: { readonly projectId: string; readonly status: Status }) {
   const phone = useMediaQuery(BELOW_MD);
   const [mode, setMode] = useState<ViewportMode>('desktop');
@@ -170,8 +181,9 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
   // Each sheet mounts only while open: the log follows the project only that long, the form starts from what is saved.
   const [sheet, setSheet] = useState<'logs' | 'configure' | 'controls' | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
-  // `startedAt` renews the page and output on a restart made elsewhere too (Lead Chat, another tab)
-  const run = `${reloads}#${status.startedAt ?? ''}`;
+  const fallbackRun = useFallbackRun(status);
+  // `startedAt` renews the page and output on a restart made elsewhere too (Lead Chat, another tab); `fallbackRun` covers previews that omit it
+  const run = `${reloads}#${status.startedAt ?? `local-${fallbackRun}`}`;
   const pageKey = `${targetKey(status)}#${run}#${status.url ?? ''}`;
   const logKey = `${projectId}#${run}#${clears}`;
   const annotation = useAnnotation();
