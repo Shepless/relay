@@ -111,6 +111,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
   const [unreadScreens, markUnread] = useUnreadScreens();
   const settingsCloseHref = useSettingsCloseHref(location, projectId, fromProjectId);
   const updateTo = host?.updateAvailable ?? null;
+  const version = host?.version ?? null;
   const [switcher, openSwitcher] = usePhoneSwitcher();
   const contextId = projectId ?? fromProjectId;
   return (
@@ -124,11 +125,11 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
         projectTitle={projectTitleOf(projects, contextId)}
         onOpenProjectSwitcher={openSwitcher}
         unreadScreens={unreadScreens}
-        version={host?.version ?? null}
+        version={version}
         updateTo={updateTo}
         settingsCloseHref={settingsCloseHref}
       >
-        <Page location={location} projectId={projectId} fromProjectId={fromProjectId} version={host?.version ?? null} updateTo={updateTo} themePreference={themePreference} />
+        <Page location={location} projectId={projectId} fromProjectId={fromProjectId} version={version} updateTo={updateTo} themePreference={themePreference} />
       </AppShell>
       {switcher(contextId)}
     </>

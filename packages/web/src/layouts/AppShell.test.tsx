@@ -2,7 +2,6 @@
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { PageHeader } from '../components/relay/Shell';
 import { Button } from '../ui/button';
 import { AppShell } from './AppShell';
 import { parseHash, type ProjectScreen } from './nav';
