@@ -205,7 +205,7 @@ test('a gate needs a note to send back, and each owner hold resolves through its
   await screen.answer('pipeline.resolve', { ok: true });
   click('Approve');
   expect(screen.calls('pipeline.resolve')).toEqual([
-    { sliceId: SLICE, of: 'gate', approve: false, note: 'Split the card' },
+    { sliceId: SLICE, of: 'gate', approve: false, note: 'Split the card', revise: true },
     { sliceId: SLICE, of: 'gate', approve: true, note: 'Split the card' },
   ]);
   await screen.answer('pipeline.resolve', { ok: true });
@@ -420,7 +420,7 @@ test('the hold card and its controls belong to Overview; the tab row counts the 
     ...held('owner_requested', 'Changes asked for at the gate'),
     checks: [{ checkId: 'gate-check', n: 1, status: 'met', reason: null, evidence: [], ruledBy: 'review', ruledAt: 1 }],
   }));
-  expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Checks & Evidence1/1', 'Activity']);
+  expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Checks & Evidence1/1', 'Changes', 'Activity']);
   expect(card('Changes asked for at the gate')).not.toBeNull();
   tab('Activity');
   expect(card('Changes asked for at the gate')).toBeNull();
@@ -439,7 +439,7 @@ test('on a phone the actions move to a sticky footer of 44px buttons, Put back a
   expect(actionsOf('footer')).toEqual(['Retry', 'Put back', '⋯Stop']);
   const heights = Array.from(dialog.querySelectorAll('footer button'), (each) => each.className.includes('h-11') || each.className.includes('size-11'));
   expect(heights).toEqual([true, true, true]);
-  expect(Array.from(dialog.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Checks0/0', 'Activity']);
+  expect(Array.from(dialog.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Checks0/0', 'Changes', 'Activity']);
 
   click('Put back');
   expect(dialog.querySelector('footer textarea[aria-label="Why put it back"]')).not.toBeNull();

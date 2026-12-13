@@ -10,12 +10,13 @@ import { Chip, Stat, StatGrid } from './relay/Extras';
 import { Checkbox } from './relay/Form';
 import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
 import { SliceStatusBadge, StatusBadge, type StatusTone } from './relay/Status';
+import { DiffCount, type SliceDiff } from './diff/SliceChangesTab';
 import { duration, type TranscriptStep } from './SliceStepTrack';
 import { messageOf } from '../transport/error';
 
 /**
- * A slice's body in three tabs: Overview (outcome, the facts strip, tasks, the rest of the plan), Checks & Evidence
- * (the latest verdict and each check with what proves it), and Activity (events and runs, grouped by revision). The
+ * A slice's body in four tabs: Overview (outcome, the facts strip, tasks, the rest of the plan), Checks & Evidence
+ * (the latest verdict and each check with what proves it), Changes (its diff, drawn by `diff/`), and Activity (events and runs, grouped by revision). The
  * tab row itself sits in the inspector's header, so the slide-over holds which tab is shown and this file draws it.
  */
 
@@ -30,14 +31,15 @@ export interface SliceDep {
   readonly status: SliceStatus;
 }
 
-export type SliceTab = 'overview' | 'checks' | 'activity';
+export type SliceTab = 'overview' | 'checks' | 'changes' | 'activity';
 
 /** The tab row's items: Checks & Evidence counts the checks met, and shortens to Checks where three tabs share a phone's width. */
-export function sliceTabItems(detail: Detail, short: boolean) {
+export function sliceTabItems(detail: Detail, short: boolean, diff: SliceDiff['diff']) {
   const met = detail.checks.filter((check) => check.status === 'met').length;
   return [
     { value: 'overview', label: 'Overview' },
     { value: 'checks', label: short ? 'Checks' : 'Checks & Evidence', count: `${met}/${detail.checks.length}` },
+    { value: 'changes', label: 'Changes', ...(diff === null ? {} : { count: <DiffCount diff={diff} short={short} /> }) },
     { value: 'activity', label: 'Activity' },
   ] as const;
 }
@@ -68,7 +70,7 @@ export function SliceTabPanel({ projectId, tab, onTab, detail, status, plan, run
   const read = useMemo(() => (plan === undefined ? null : readPlan(plan)), [plan]);
   return (
     <>
-      {tab !== 'activity' && read === null && <p className="text-muted-foreground">Loading the plan…</p>}
+      {(tab === 'overview' || tab === 'checks') && read === null && <p className="text-muted-foreground">Loading the plan…</p>}
       {tab === 'overview' && read !== null && (
         <>
           <Outcome text={read.outcome} />

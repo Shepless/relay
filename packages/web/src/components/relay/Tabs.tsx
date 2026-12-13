@@ -4,7 +4,7 @@ import { Tabs as UiTabs, TabsList, TabsTrigger } from '../../ui/tabs';
 interface TabItem {
   readonly value: string;
   readonly label: ReactNode;
-  readonly count?: number | string;
+  readonly count?: ReactNode;
 }
 
 interface TabsProps {

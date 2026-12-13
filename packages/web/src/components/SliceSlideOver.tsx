@@ -16,6 +16,8 @@ import { Sheet } from './relay/Templates';
 import { Tabs } from './relay/Tabs';
 import { PrBadge } from './PrBadge';
 import { NoteForm } from './release-parts';
+import { SliceChangesTab, useSliceDiff, type SliceDiff } from './diff/SliceChangesTab';
+import type { ReviewKind } from './diff/ReviewFooter';
 import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
 import { SliceStepTrack, stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
 import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
@@ -97,7 +99,7 @@ function crumbsOf(place: string): readonly [string, string] {
 const breadcrumbOf = (place: string | undefined): string | undefined =>
   place === undefined ? undefined : crumbsOf(place).filter((part) => part !== '').join(' › ');
 
-const tabOf = (value: string): SliceTab => (value === 'checks' || value === 'activity' ? value : 'overview');
+const tabOf = (value: string): SliceTab => (value === 'checks' || value === 'changes' || value === 'activity' ? value : 'overview');
 
 function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId'> & { readonly sliceId: SliceId }) {
   const socket = useTransport();
@@ -110,6 +112,7 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
   const item = useRead(() => socket.call('roadmap.item', { target: 'slice', sliceId }, projectId));
   const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
   const runs = useRuns(projectId, shown);
+  const changes = useSliceDiff(projectId, sliceId, shown === null ? '' : movedKey(shown));
   const pr = usePlanSlice(projectId, sliceId);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
   const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);
@@ -126,10 +129,10 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
       breadcrumb={breadcrumbOf(place)} title={title}
       badges={shown === null ? undefined : <SliceBadges {...shown} pr={pr} />}
       {...placeActions(phone, controls, note)}
-      below={<SliceBelow failed={failed} shown={shown} phone={phone} tab={tab} onTab={setTab} onOpenTranscript={setOpened} />}>
+      below={<SliceBelow failed={failed} shown={shown} phone={phone} tab={tab} onTab={setTab} diff={changes.diff} onOpenTranscript={setOpened} />}>
       <div className="flex flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
         {shown !== null ? (
-          <SliceContent projectId={projectId} shown={shown} tab={tab} onTab={setTab} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
+          <SliceContent projectId={projectId} sliceId={sliceId} changes={changes} shown={shown} tab={tab} onTab={setTab} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
             place={place} actions={actions} onOpenSlice={onOpenSlice} onOpenTranscript={setOpened} />
         ) : entry.status !== 'error' && <p className="text-muted-foreground">Loading the slice…</p>}
       </div>
@@ -154,6 +157,8 @@ const firstError = (...errors: readonly (string | null)[]): string | null => err
 
 interface SliceContentProps {
   readonly projectId: string;
+  readonly sliceId: SliceId;
+  readonly changes: SliceDiff;
   readonly shown: Shown;
   readonly tab: SliceTab;
   readonly onTab: (tab: SliceTab) => void;
@@ -170,11 +175,15 @@ interface SliceContentProps {
 }
 
 /** The tab shown, with the hold's card heading the overview. */
-function SliceContent({ projectId, shown, tab, onTab, phone, note, plan, runs, deps = [], place, actions, onOpenSlice, onOpenTranscript }: SliceContentProps) {
+function SliceContent({ projectId, sliceId, changes, shown, tab, onTab, phone, note, plan, runs, deps = [], place, actions, onOpenSlice, onOpenTranscript }: SliceContentProps) {
   return (
     <>
       {note !== null && !phone && <Panel title="Put back"><PanelRow top>{note}</PanelRow></Panel>}
       {tab === 'overview' && <HoldCard {...shown} projectId={projectId} actions={actions} touch={phone} />}
+      {tab === 'changes' && (
+        <SliceChangesTab projectId={projectId} sliceId={sliceId} state={changes} review={reviewOf(shown.status)} busy={actions.busy}
+          onReview={(approve, note) => void actions.resolve(resolveReview(shown.status, approve, note))} />
+      )}
       <SliceTabPanel projectId={projectId} tab={tab} onTab={onTab} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} onOpenTranscript={onOpenTranscript}
         place={place} milestoneLabel={place === undefined ? undefined : crumbsOf(place)[0]} />
     </>
@@ -204,18 +213,19 @@ interface SliceBelowProps {
   readonly phone: boolean;
   readonly tab: SliceTab;
   readonly onTab: (tab: SliceTab) => void;
+  readonly diff: SliceDiff['diff'];
   readonly onOpenTranscript: (step: TranscriptStep) => void;
 }
 
 /** Under the sheet's header: a failure said once, then the step track and the tab row. */
-function SliceBelow({ failed, shown, phone, tab, onTab, onOpenTranscript }: SliceBelowProps) {
+function SliceBelow({ failed, shown, phone, tab, onTab, diff, onOpenTranscript }: SliceBelowProps) {
   return (
     <>
       {failed !== null && <p role="alert" className="px-4 pb-2 text-xs text-destructive md:px-6">{failed}</p>}
       {shown !== null && (
         <>
           <SliceStepTrack {...shown} onOpenTranscript={onOpenTranscript} />
-          <Tabs variant={phone ? 'equal' : 'row'} value={tab} onValueChange={(value) => onTab(tabOf(value))} items={sliceTabItems(shown.detail, phone)} />
+          <Tabs variant={phone ? 'equal' : 'row'} value={tab} onValueChange={(value) => onTab(tabOf(value))} items={sliceTabItems(shown.detail, phone, diff)} />
         </>
       )}
     </>
@@ -254,8 +264,18 @@ function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: 
     resolve: (input: Resolve) => run(() => socket.call('pipeline.resolve', { sliceId, ...input }, projectId)),
   };
 }
-type Resolve = { of: 'gate'; approve: boolean; note?: string } | { of: 'failure'; settle: 'retry' | 'accept' | 'putBack' };
+type Resolve = { of: 'gate'; approve: boolean; note?: string; revise?: boolean } | { of: 'failure'; settle: 'retry' | 'accept' | 'putBack'; note?: string };
 type Actions = ReturnType<typeof useActions>;
+
+/** What the Changes tab can answer: the owner gate, or a decision the slice is held for. */
+const reviewOf = (status: SliceStatus): ReviewKind | null =>
+  status.kind === 'waiting_owner' ? (status.code === 'needs_decision' ? 'needs_decision' : 'gate') : null;
+
+/** The review's answer as a resolve: approving (or accepting) as is, or sending the comments to the repair step. */
+function resolveReview(status: SliceStatus, approve: boolean, note: string): Resolve {
+  if (reviewOf(status) === 'needs_decision') return approve ? { of: 'failure', settle: 'accept' } : { of: 'failure', settle: 'retry', note };
+  return approve ? { of: 'gate', approve: true } : { of: 'gate', approve: false, note, revise: true };
+}
 
 type Act = 'Build' | 'Unqueue' | 'Stop' | 'Retry' | 'Revert' | 'Put back';
 /**
@@ -488,7 +508,7 @@ function GateCard({ actions, touch }: { readonly actions: Actions; readonly touc
   const [missing, setMissing] = useState(false);
   const trimmed = note.trim();
   const size = touch ? 'touch' : 'md';
-  const changes = () => (trimmed === '' ? setMissing(true) : void actions.resolve({ of: 'gate', approve: false, note: trimmed }));
+  const changes = () => (trimmed === '' ? setMissing(true) : void actions.resolve({ of: 'gate', approve: false, note: trimmed, revise: true }));
   return (
     <Hold code="waiting_owner" heading="Review the work at its gate" touch={touch} actions={[
       <Button key="approve" variant="primary" size={size} disabled={actions.busy} onClick={() => void actions.resolve({ of: 'gate', approve: true, ...(trimmed === '' ? {} : { note: trimmed }) })}>Approve</Button>,

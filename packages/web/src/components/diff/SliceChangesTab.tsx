@@ -1,0 +1,128 @@
+import type { SliceId } from '@relay-v3/contract';
+import { useCallback, useEffect, useState } from 'react';
+import { messageOf } from '../../transport/error';
+import { useTransport } from '../../transport/react';
+import { Button } from '../relay/Button';
+import { Skeleton } from '../relay/Extras';
+import { EmptyState } from '../relay/Panel';
+import { DiffFile, DiffStat } from './DiffFile';
+import { diffTotals, extend, formatDrafts, useDrafts, type Composer, type Diff, type DiffFileData, type Draft, type Side } from './diff-state';
+import type { ThreadControls } from './LineThread';
+import { ReviewFooter, type ReviewKind } from './ReviewFooter';
+
+/** A slice's diff as the tab and its tab-row count both read it. */
+export interface SliceDiff {
+  readonly diff: Diff | null;
+  readonly error: string | null;
+  readonly retry: () => void;
+}
+
+/** The slice's diff, read when it opens and again whenever it moves (`moved`); a failed re-read keeps the diff already shown. */
+export function useSliceDiff(projectId: string, sliceId: SliceId, moved: string): SliceDiff {
+  const socket = useTransport();
+  const [state, setState] = useState<{ diff: Diff | null; error: string | null }>({ diff: null, error: null });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    socket.call('git.diff', { target: 'slice', sliceId }, projectId)
+      .then((diff) => live && setState({ diff, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: messageOf(error) })));
+    return () => void (live = false);
+  }, [socket, projectId, sliceId, moved, attempt]);
+  const retry = useCallback(() => { setState({ diff: null, error: null }); setAttempt((n) => n + 1); }, []);
+  return { ...state, retry };
+}
+
+/** The tab row's count: files and lines changed, the file count dropped where the row is short. */
+export function DiffCount({ diff, short }: { readonly diff: Diff; readonly short: boolean }) {
+  return <>{!short && `${diffTotals(diff)} · `}<DiffStat additions={diff.totalAdditions} deletions={diff.totalDeletions} /></>;
+}
+
+interface SliceChangesTabProps {
+  readonly projectId: string;
+  readonly sliceId: SliceId;
+  readonly state: SliceDiff;
+  /** What the slice is held for, when the owner can answer it from here; null leaves the diff read-only. */
+  readonly review: ReviewKind | null;
+  readonly busy: boolean;
+  /** Answers the hold: approve it, or send `note` (the drafts) back. */
+  readonly onReview: (approve: boolean, note: string) => void;
+}
+
+export function SliceChangesTab({ state, ...rest }: SliceChangesTabProps) {
+  if (state.diff === null) {
+    return state.error === null ? <Loading /> : (
+      <div role="alert"><EmptyState size="panel" title="Couldn't read the diff" description={state.error} action={<Button size="sm" onClick={state.retry}>Try again</Button>} /></div>
+    );
+  }
+  if (state.diff.files.length === 0) return <EmptyState size="panel" title="No changes yet" description="The builder hasn't committed on this slice's branch. Changes show here after its first commit." />;
+  return <Changes {...rest} diff={state.diff} />;
+}
+
+const Loading = () => (
+  <div aria-busy="true" className="flex flex-col gap-2">
+    <span className="text-xs text-muted-foreground">Reading the diff…</span>
+    {['w-2/5', 'w-full', 'w-5/6', 'w-2/3', 'w-11/12'].map((width) => <Skeleton key={width} className={`h-3 ${width}`} />)}
+  </div>
+);
+
+/** The files jumped to from a compact list that stays closed until wanted. */
+function JumpList({ diff, comments }: { readonly diff: Diff; readonly comments: ReadonlyMap<string, number> }) {
+  const total = [...comments.values()].reduce((sum, n) => sum + n, 0);
+  return (
+    <details className="rounded-md border border-border/60 px-3 py-1.5 [&[open]>summary]:mb-1.5">
+      <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-xs select-none max-md:min-h-11">
+        <b>{diffTotals(diff)}</b><DiffStat additions={diff.totalAdditions} deletions={diff.totalDeletions} />
+        {total > 0 && <span className="text-muted-foreground">{`· ${total} ${total === 1 ? 'comment' : 'comments'}`}</span>}
+      </summary>
+      <ul className="flex flex-col">
+        {diff.files.map((file, at) => (
+          <li key={file.path}>
+            <button type="button" className="flex w-full cursor-pointer items-center gap-2 py-1 text-left text-xs hover:text-primary max-md:min-h-11" onClick={() => document.getElementById(fileId(at))?.scrollIntoView({ block: 'start' })}>
+              <span className="min-w-0 flex-1 font-mono break-all">{file.path}</span>
+              {(comments.get(file.path) ?? 0) > 0 && <span className="text-primary">{`● ${comments.get(file.path)}`}</span>}
+              <DiffStat additions={file.additions} deletions={file.deletions} />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+const fileId = (at: number): string => `changes-file-${at}`;
+
+const countByPath = (drafts: readonly Draft[]): ReadonlyMap<string, number> =>
+  drafts.reduce((counts, draft) => counts.set(draft.path, (counts.get(draft.path) ?? 0) + 1), new Map<string, number>());
+
+function Changes({ projectId, sliceId, diff, review, busy, onReview }: Omit<SliceChangesTabProps, 'state'> & { readonly diff: Diff }) {
+  const socket = useTransport();
+  const { drafts, add, edit, remove, clear } = useDrafts(sliceId);
+  const [composer, setComposer] = useState<Composer | null>(null);
+  // once the slice is no longer held for the owner (answered, or stopped), what was written is stale
+  useEffect(() => { if (review === null) clear(); }, [review, clear]);
+  const load = async (path: string): Promise<DiffFileData> => {
+    const file = (await socket.call('git.diff', { target: 'slice', sliceId, path }, projectId)).files[0];
+    if (file === undefined) throw new Error('The file is no longer in the diff.');
+    return file;
+  };
+  const controls: ThreadControls | null = review === null ? null : {
+    drafts, composer,
+    onSubmit: (text) => { if (composer?.editId === undefined) { if (composer !== null) add(composer, text); } else edit(composer.editId, text); setComposer(null); },
+    onCancel: () => setComposer(null),
+    onEdit: (draft) => setComposer({ path: draft.path, side: draft.side, from: draft.from, to: draft.to, editId: draft.id, initial: draft.text }),
+    onDelete: (draft) => remove(draft.id),
+  };
+  const onLine = (path: string, side: Side, n: number) =>
+    setComposer((now) => (now === null ? { path, side, from: n, to: n, initial: '' } : { ...extend(now, path, side, n), initial: now.initial, ...(now.editId === undefined ? {} : { editId: now.editId }) }));
+  return (
+    <>
+      {diff.truncatedFiles && <p className="text-xs text-muted-foreground">{`Showing ${diff.files.length} of ${diff.totalFiles} files.`}</p>}
+      <JumpList diff={diff} comments={countByPath(drafts)} />
+      {diff.files.map((file, at) => <DiffFile key={file.path} id={fileId(at)} file={file} controls={controls} onLine={onLine} load={load} />)}
+      {review !== null && (
+        <ReviewFooter review={review} count={drafts.length} composing={composer !== null} busy={busy}
+          onRequest={() => onReview(false, formatDrafts(drafts))} onApprove={() => onReview(true, '')} />
+      )}
+    </>
+  );
+}
