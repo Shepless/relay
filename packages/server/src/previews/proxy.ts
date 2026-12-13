@@ -20,13 +20,15 @@ interface ForwardOptions {
   readonly devBridge: boolean;
   /** The path prefix the browser reaches the preview under: `''` on its own `preview-<id>` host, `/preview/<id>` on Relay's. */
   readonly mount: string;
+  /** Answers the request when the upstream cannot be reached, given why. */
+  readonly unreachable: (error: string) => void;
 }
 
 /**
  * Forwards `req` to `path` on `upstream`; resolves once the answer is sent or the request has failed. A path that
  * would leave the upstream's own origin (`//host/…`, `http://host/…`) is refused, never followed.
  */
-export function forward(req: IncomingMessage, res: ServerResponse, upstream: string, path: string, { devBridge, mount }: ForwardOptions): Promise<void> {
+export function forward(req: IncomingMessage, res: ServerResponse, upstream: string, path: string, { devBridge, mount, unreachable }: ForwardOptions): Promise<void> {
   const target = targetOf(upstream, path);
   if (target === null) {
     json(res, 400, { error: 'The path is not inside the preview' });
@@ -65,7 +67,7 @@ export function forward(req: IncomingMessage, res: ServerResponse, upstream: str
     req.on('error', () => out.destroy());
     out.on('error', (error) => {
       if (res.headersSent) res.destroy();
-      else if (!res.writableEnded) json(res, 502, { error: `The preview did not answer: ${error.message}` });
+      else if (!res.writableEnded) unreachable(`The preview did not answer: ${error.message}`);
     });
     req.pipe(out);
   });

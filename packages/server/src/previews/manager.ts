@@ -559,13 +559,16 @@ export class PreviewManager {
   /** Proxies to a started preview; one with no row (no such project) or not started is refused without asking the sidecar. */
   private async proxy(projectId: string, req: IncomingMessage, res: ServerResponse, path: string, mount: string): Promise<void> {
     const reached = await this.reach(projectId);
-    if ('status' in reached) {
-      if (!wantsHtml(req.method, req.headers.accept)) return json(res, reached.status, { error: reached.error });
-      const page = placeholderPage({ name: this.options.store.projects.get(projectId)?.name ?? null, state: reached.state, message: reached.error });
-      res.writeHead(reached.status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(page);
-      return;
-    }
-    await forward(req, res, reached.upstream, path, { devBridge: reached.devBridge, mount });
+    if ('status' in reached) return this.refuse(projectId, req, res, reached);
+    const unreachable = (error: string): void => this.refuse(projectId, req, res, { status: 502, error, state: 'failed' });
+    await forward(req, res, reached.upstream, path, { devBridge: reached.devBridge, mount, unreachable });
+  }
+
+  /** Answers a preview that cannot be shown: a browser's page request gets the placeholder page, anything else the JSON error. */
+  private refuse(projectId: string, req: IncomingMessage, res: ServerResponse, { status, error, state }: { status: number; error: string; state: Status['state'] }): void {
+    if (!wantsHtml(req.method, req.headers.accept)) return json(res, status, { error });
+    const page = placeholderPage({ name: this.options.store.projects.get(projectId)?.name ?? null, state, message: error });
+    res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(page);
   }
 
   /** Where a started preview answers, and whether it opted into the Dev Bridge, counting this as a visit; else why it cannot be reached. */
@@ -579,7 +582,7 @@ export class PreviewManager {
     } catch (error) {
       return { status: 502, error: `The preview could not be reached: ${reasonOf(error)}`, state: 'failed' };
     }
-    if (upstream === null) return { status: 503, error: 'This preview is not running', state: row.state };
+    if (upstream === null) return { status: 503, error: row.state === 'starting' ? 'This preview is starting' : 'This preview is not running', state: row.state };
     const { config } = row;
     return { upstream, devBridge: (config?.kind === 'web-process' || config?.kind === 'web-compose') && config.devBridge === true };
   }

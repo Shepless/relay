@@ -129,4 +129,33 @@ test('a browser at a preview that is not running gets an escaped dark placeholde
   const api = await get('/', 'preview-p-c.example.test', 'application/json');
   expect(api).toMatchObject({ status: 503, headers: { 'content-type': 'application/json' } });
   expect(JSON.parse(api.body)).toEqual({ error: 'This preview is not running' });
+
+  const row = store.previews.get('xss1');
+  if (!row) throw new Error('xss1 has no previews row');
+  store.previews.save({ ...row, state: 'starting' });
+  const starting = await get('/preview/xss1/', 'relay.example.test', 'text/html');
+  expect(starting.status).toBe(503);
+  expect(starting.body).toContain('This preview is starting');
+  expect(starting.body).toContain('<meta http-equiv="refresh" content="3">');
+  expect(starting.body).toContain('reloads automatically');
+
+  store.previews.save({ ...row, state: 'failed' });
+  const failed = await get('/preview/xss1/', 'relay.example.test', 'text/html');
+  expect(failed.status).toBe(503);
+  expect(failed.body).toContain('<span class="badge">failed</span>');
+  expect(failed.body).not.toContain('http-equiv="refresh"');
+
+  // a running preview whose upstream has gone away is a 502: the page for a browser, the JSON error for anyone else
+  const gone = createServer();
+  await new Promise<void>((resolve) => gone.listen(0, '127.0.0.1', resolve));
+  host.sidecar.upstreams.set('p-a', `http://127.0.0.1:${(gone.address() as AddressInfo).port}`);
+  await new Promise((resolve) => gone.close(resolve));
+  await manager.control('p-a', { action: 'start' });
+  const down = await get('/', 'preview-p-a.example.test', 'text/html');
+  expect(down).toMatchObject({ status: 502, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  expect(down.body).toContain('The preview did not answer');
+  expect(down.body).toContain('Retry');
+  const downApi = await get('/', 'preview-p-a.example.test');
+  expect(downApi).toMatchObject({ status: 502, headers: { 'content-type': 'application/json' } });
+  expect(JSON.parse(downApi.body)).toMatchObject({ error: expect.stringContaining('The preview did not answer') });
 });
