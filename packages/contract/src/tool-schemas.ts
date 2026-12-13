@@ -229,6 +229,22 @@ const ACTION_SETS = {
       status: { does: 'Every unreleased milestone and its slices, each with where it stands and its outcome line.', takes: ['milestoneId', 'state', 'includeShipped', 'includeArchived'] },
       slice: { does: 'One slice in full: its plan and where it stands.', needs: ['sliceId'] },
       milestone: { does: 'One milestone in full: its code, purpose, status, slices and decisions.', needs: ['milestoneId'] },
+      releases: { does: 'The releases, open and shipped, newest first, with the slices ready for the next one.' },
+    },
+  },
+  release: {
+    fields: {
+      releaseId: text('The release ("edit_notes", "decide"); "decide" may name its milestoneId instead.'), milestoneId: text('The milestone: the one whose release is decided on, or whose branch is landed ("land_milestone").'),
+      title: text('What the train is called ("cut"; default "Release").'), notes: str('The release notes, in Markdown ("edit_notes"): they stay the owner\'s over what later steps write.'),
+      decision: choice(['go', 'notYet', 'dismiss', 'abort', 'retry'], 'What to do with the release: "go" asks the owner and "retry" runs a held release again; "notYet", "dismiss" and "abort" (before it reaches git) run at once.'),
+      note: str('Why the release is put off ("decide" with "notYet" only).'),
+      mode: choice(['direct', 'pull_request'], 'How the milestone branch lands ("land_milestone"): straight onto the target branch, or as one pull request (default: the project\'s setting).'),
+    },
+    actions: {
+      cut: { does: 'Cut a train: a release of every slice ready now, whichever its milestone; only while no release is open.', takes: ['title'] },
+      edit_notes: { does: 'Write the open release\'s notes, before it is published.', needs: ['releaseId', 'notes'] },
+      decide: { does: 'Answer a release: ask the owner to release it ("go"), put it off, dismiss it, abort it before git, or retry a held one.', takes: ['releaseId', 'milestoneId', 'decision', 'note'] },
+      land_milestone: { does: 'Land a milestone\'s own branch on the target branch, directly or as one combined pull request.', needs: ['milestoneId'], takes: ['mode'] },
     },
   },
   milestone: {
@@ -546,6 +562,7 @@ export const TOOL_SCHEMAS = {
   // The roadmap as a plan, and slices in execution
   roadmap: actionTool('Roadmap', 'Read the roadmap: where it stands, or one slice or milestone in full.', ACTION_SETS.roadmap),
   milestone: actionTool('Milestone', 'Plan the roadmap\'s milestones: save one, record a decision, archive or unarchive one, ask to remove or release one, attach or detach a saved record.', ACTION_SETS.milestone),
+  release: actionTool('Release', 'Release the work: cut a train of the slices ready, edit its notes, ask the owner to release it, put it off, dismiss, abort or retry it, and land a milestone\'s branch.', ACTION_SETS.release),
   slice: actionTool('Slice', SLICE_DESCRIPTION, ACTION_SETS.slice),
   slice_run: actionTool('Run slice', 'Build slices, and act on those being built: retry, put back, stop, revert or settle.', ACTION_SETS.slice_run),
   tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is; their outputs together are clipped to 16,000 characters (each check run keeps its whole output).', {}, {

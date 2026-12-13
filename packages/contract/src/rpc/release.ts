@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { count, done, milestoneId, name, none, procedure, timestamp } from './common';
+import { count, done, milestoneId, name, none, procedure, sliceId, timestamp } from './common';
 
 const deliveryMode = oneOf(['direct', 'pull_request', 'milestone_branch']);
 const prMergeMode = oneOf(['manual', 'auto']);
@@ -33,17 +33,46 @@ const deliveryStatus = object({
 const releaseState = oneOf(['pending', 'running', 'awaiting_gate', 'held', 'released']);
 const releaseStep = object({ name, type: name, status: oneOf(['pending', 'running', 'succeeded', 'failed', 'waiting']) });
 
-/** Releases: the owner's go (or dismissing a prepared release), the release settings, and pull requests. */
+/** Who wrote a release's notes: the release-notes model, Relay's own fallback text, or the owner (whose edit is kept). */
+const notesSource = oneOf(['agent', 'deterministic', 'owner']);
+
+/** A milestone a release carries slices of; `released` once all its slices are out. */
+const releaseMilestone = object({ milestoneId, code: nullable(name), title: string(), sliceCount: count, released: boolean() });
+
+/** The slices ready for the next train (completed, on no release), and the milestones they belong to. */
+const releaseTrain = object({
+  targetBranch: nullable(name),
+  slices: array(object({ sliceId, milestoneId, milestoneCode: nullable(name), milestoneTitle: string(), title: string(), commitId: nullable(string()) })),
+  milestones: array(object({ milestoneId, code: nullable(name), title: string(), readyCount: count, totalCount: count, complete: boolean() })),
+});
+
+/** Releases: cutting a train, the owner's go (or dismissing, aborting or retrying a release), release notes, the release settings, and pull requests. */
 export const RELEASE_PROCEDURES = {
-  'release.decide': procedure(object({ milestoneId, decision: oneOf(['go', 'notYet', 'dismiss']), note: optional(string()) }), done),
+  /** Answers release `releaseId` (or, for older callers, the open release of `milestoneId`); one of the two is needed. `abort` waits until the release's work has stopped. */
+  'release.decide': procedure(
+    object({ releaseId: optional(name), milestoneId: optional(milestoneId), decision: oneOf(['go', 'notYet', 'dismiss', 'abort', 'retry']), note: optional(string()) }),
+    done,
+  ),
+  /** Cuts a train: a release of every slice ready now, whichever its milestone. */
+  'release.cut': procedure(object({ title: optional(name) }), object({ releaseId: name })),
+  /** The owner's own release notes, kept over what later steps write. */
+  'release.editNotes': procedure(object({ releaseId: name, notes: string() }), done),
+  /** Lands a milestone's own branch on the target branch (directly, or as one combined pull request); `mode` defaults to the project's setting. */
+  'release.landMilestone': procedure(
+    object({ milestoneId, mode: optional(milestoneMergeMode) }),
+    object({ mode: milestoneMergeMode, prUrl: nullable(name), prNumber: nullable(count) }),
+  ),
   /** The prepared and shipped releases, newest first; `releaseId` is not a UUID, as migrated v2 ids are like `rel-1`. */
   'release.list': procedure(
     none,
     object({
+      /** What the next train would carry; absent where the view has none to say. */
+      train: optional(releaseTrain),
       releases: array(
         object({
           releaseId: name,
-          milestoneId,
+          /** Null for a train, which may span several milestones (see `milestones`). */
+          milestoneId: nullable(milestoneId),
           milestoneCode: nullable(name),
           milestoneTitle: string(),
           version: nullable(name),
@@ -58,6 +87,10 @@ export const RELEASE_PROCEDURES = {
           publishPhase: optional(nullable(oneOf(['build', 'git', 'push']))),
           /** The commit the release was cut from, once one is recorded. */
           commitId: nullable(string()),
+          notesSource: optional(nullable(notesSource)),
+          notesModel: optional(nullable(string())),
+          sliceCount: optional(count),
+          milestones: optional(array(releaseMilestone)),
           releasedAt: nullable(timestamp),
           updatedAt: timestamp,
         }),

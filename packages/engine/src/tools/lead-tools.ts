@@ -14,7 +14,7 @@ import type { BrowserDriver, TintAttr, ViewportName } from '../visual-qa/types';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { settleCards } from '../views/chat-queue';
 import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
-import { projectHandlers } from '../views/project-handlers';
+import { projectHandlers, releasesSource } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
 import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
@@ -30,7 +30,7 @@ import { TestsJobs } from './tests-jobs';
 import { workerReadTool } from './worker-read';
 
 /** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
-const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide',
+const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide', 'release.cut', 'release.editNotes', 'release.landMilestone',
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
   'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
   'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings'] as const;
@@ -244,6 +244,17 @@ function filesTools(procedures: Pick<Procedures, FilesProcedure>): ToolParts {
   };
 }
 
+/** The `release` tool's actions that need no owner card (`decide` is `approvalTools`'): cutting a train, its notes, and landing a milestone branch, as the Releases screen does. */
+function releaseTools(procedures: Pick<Procedures, 'release.cut' | 'release.editNotes' | 'release.landMilestone'>): ToolParts {
+  return {
+    release: {
+      cut: (args) => procedures['release.cut'](input('release.cut', args)),
+      edit_notes: (args) => procedures['release.editNotes'](input('release.editNotes', args)),
+      land_milestone: (args) => procedures['release.landMilestone'](input('release.landMilestone', args)),
+    },
+  };
+}
+
 /** The roadmap tools: the plan (filtered as asked), one slice or milestone in full, and milestones, slices and decisions saved. A new milestone takes the next
  * `M<n>` code; a slice's plan must be valid, its workflow one the host has, its `deps` exist and make no cycle, or nothing is written. Each save (by id: an
  * edit) is posted to the caller's turn as a `roadmap_change`: nowhere outside one, the write standing. */
@@ -310,6 +321,8 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         const { sliceId } = input('roadmap.item', { target: 'slice', sliceId: args.sliceId }) as { sliceId: SliceId };
         return { ...(await project['roadmap.item']({ target: 'slice', sliceId })), ...(await project['pipeline.slice']({ sliceId })) };
       },
+      /** The releases, open and shipped, and the slices ready for the next train (the `releases` view, read straight from project.db). */
+      releases: () => releasesSource(conn).load(),
       /** A milestone with its code, purpose, status, slices and decisions. */
       milestone: (args) => {
         const { milestoneId } = input('roadmap.item', { target: 'milestone', milestoneId: args.milestoneId }) as { milestoneId: string };
@@ -427,6 +440,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   return {
     handlers: composeTools(
       leadTools(places, procedures),
+      releaseTools(procedures),
       pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
       opsTools({ conn, repoDir, worktrees, host, now }),
       { worker_read: workerReadTool({ conn, blobs }), task_done: taskDoneTool(conn, now) },

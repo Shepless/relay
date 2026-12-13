@@ -11,7 +11,7 @@ const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'files_read'
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
   'chat delete', 'command_run', 'files cleanup', 'files delete', 'integration remove', 'milestone release', 'milestone remove', 'project remove',
-  'slice remove', 'slice_run settle', 'workflow remove', 'workflow settle_gate',
+  'release decide', 'slice remove', 'slice_run settle', 'workflow remove', 'workflow settle_gate',
 ];
 
 const tools = Object.entries(TOOL_REGISTRY);
@@ -211,7 +211,7 @@ test('exactly-one-of rules, least lengths and least values are held, and the rul
     .toEqual([null, null, null]);
   expect(issues('chat', { action: 'rename', chatIds: ['c-1'], title: 'Plans' })?.join()).toContain('action "rename" with chatId, title');
   expect(issues('roadmap', { action: 'slice', milestoneId: 'm-1' }))
-    .toEqual(['arguments: expected exactly one of action "status" | action "slice" with sliceId | action "milestone" with milestoneId, got none']);
+    .toEqual(['arguments: expected exactly one of action "status" | action "slice" with sliceId | action "milestone" with milestoneId | action "releases", got none']);
   expect(issues('slice_run', { action: 'stop', sliceId: '' })).toEqual(['sliceId: expected at least 1 characters, got 0']);
   expect(issues('task_done', { task: 0 })).toEqual(['task: expected 1 or more, got 0']);
 });
@@ -229,7 +229,7 @@ test('every tool has a title and complete MCP hints, every parameter a descripti
     expect(Object.keys(tool.annotations).sort(), name).toEqual(['destructiveHint', 'idempotentHint', 'openWorldHint', 'readOnlyHint']);
     expect(fieldsOf(tool.inputSchema).filter(([, field]) => !field.description?.trim()).map(([path]) => path), name).toEqual([]);
   }
-  expect(tools.filter(([, tool]) => tool.annotations.openWorldHint).map(([name]) => name).sort()).toEqual(['artifact', 'command_run', 'integration', 'milestone', 'preview', 'subscription', 'tests_run']);
+  expect(tools.filter(([, tool]) => tool.annotations.openWorldHint).map(([name]) => name).sort()).toEqual(['artifact', 'command_run', 'integration', 'milestone', 'preview', 'release', 'subscription', 'tests_run']);
 });
 
 /** A valid input for each host procedure an engine may call. */

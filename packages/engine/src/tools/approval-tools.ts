@@ -90,6 +90,7 @@ const REMOVABLE = "SELECT title, state, state = 'planned' AND NOT EXISTS (SELECT
 const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title FROM runs
   WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate' AND slice_id IS NULL AND workflow_kind = 'thinking'`;
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
+const OPEN_RELEASE = 'SELECT title, milestone_id AS milestoneId FROM releases WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
 /** Chats `?`'s titles as the chat list shows them, by primary key. */
 /** How many milestone and slice attachments the files `?` (a JSON list of paths) hold, through `record_attachments_path`. */
@@ -256,8 +257,8 @@ async function removeMilestone(places: ApprovalPlaces, project: Pick<RpcHandlerM
   return slices.length === 0 ? 'removed' : `removed with ${slices.length} planned slices`;
 }
 
-type ReleaseDecision = 'go' | 'notYet' | 'dismiss';
-const RELEASE_OUTCOME: Readonly<Record<ReleaseDecision, string>> = { go: 'releasing', notYet: 'put off', dismiss: 'dismissed' };
+type ReleaseDecision = 'go' | 'notYet' | 'dismiss' | 'abort' | 'retry';
+const RELEASE_OUTCOME: Readonly<Record<ReleaseDecision, string>> = { go: 'releasing', notYet: 'put off', dismiss: 'dismissed', abort: 'aborted', retry: 'trying again' };
 
 /** A `milestone` `release` decision, "go" when none is given; only "notYet" carries a note. */
 function releaseDecision(args: Args): ReleaseDecision {
@@ -377,6 +378,25 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const decision = releaseDecision(args);
         const note = args.note === undefined ? {} : { note: text(args, 'note') };
         await pipeline['release.decide']({ milestoneId: milestoneIdOf(args), decision, ...note });
+        return RELEASE_OUTCOME[decision];
+      },
+      runsAtOnce: (args) => releaseDecision(args) !== 'go',
+    },
+    // like milestone.release, but for a release named by its own id (a train has no milestone): only "go" needs the owner's click
+    'release.decide': {
+      card: (args) => {
+        const ref = args.releaseId === undefined ? milestoneIdOf(args) : text(args, 'releaseId');
+        const id = new ReleaseStore(conn).openFor(ref);
+        const open = id === null ? undefined : conn.prepare(OPEN_RELEASE).get(id) as { title: string; milestoneId: string | null } | undefined;
+        if (id === null || !open) throw new Error(`No open release ${ref}`);
+        // The card settles with its milestone's release; a train has no milestone, so its card is about no target.
+        return { title: `Release "${open.title}"?`, approveLabel: 'Release', bindings: open.milestoneId === null ? [] : [{ kind: 'release', id: open.milestoneId }], releaseId: id };
+      },
+      run: async (args) => {
+        const decision = releaseDecision(args);
+        const note = args.note === undefined ? {} : { note: text(args, 'note') };
+        const target = args.releaseId === undefined ? { milestoneId: milestoneIdOf(args) } : { releaseId: text(args, 'releaseId') };
+        await pipeline['release.decide']({ ...target, decision, ...note });
         return RELEASE_OUTCOME[decision];
       },
       runsAtOnce: (args) => releaseDecision(args) !== 'go',

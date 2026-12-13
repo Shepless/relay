@@ -290,6 +290,31 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => (e.view('releases') as { releases: unknown[] } | undefined)?.releases.length === 0);
   });
 
+  test('a train is cut by the owner, its notes edited, then aborted so its slice rides the next train; a milestone landing needs the engine\'s git', async () => {
+    const e = await engine(project({ s1: 'docs' }));
+    e.conn.prepare("UPDATE project_settings SET release_policy = 'manual' WHERE id = 1").run();
+    await e.connect();
+    await expect(rpc(e, 'release.cut', {})).rejects.toThrow('No completed slice is ready');
+
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed', true);
+    expect(releaseState(e)).toBeUndefined();
+
+    const { releaseId } = await rpc(e, 'release.cut', { title: 'Train' });
+    await expect(rpc(e, 'release.cut', {})).rejects.toThrow('No completed slice is ready');
+    await until(() => releaseState(e) === 'awaiting_gate', true);
+    await rpc(e, 'release.editNotes', { releaseId, notes: 'Mine' });
+    expect(e.conn.prepare('SELECT notes FROM releases WHERE id = ?').get(releaseId)).toEqual({ notes: 'Mine' });
+    await expect(rpc(e, 'release.decide', { releaseId, decision: 'retry' })).rejects.toThrow('not held');
+    await expect(rpc(e, 'release.decide', { decision: 'go' })).rejects.toThrow('needs a releaseId or a milestoneId');
+
+    await rpc(e, 'release.decide', { releaseId, decision: 'abort' });
+    expect(releaseState(e)).toBeUndefined();
+    expect(e.conn.prepare('SELECT release_id AS releaseId FROM slices WHERE id = ?').get(ids.s1)).toEqual({ releaseId: null });
+    expect((await rpc(e, 'release.cut', {})).releaseId).not.toBe(releaseId);
+    await expect(rpc(e, 'release.landMilestone', { milestoneId: M1 as never })).rejects.toThrow('cannot land milestone branches');
+  });
+
   test('a slice waiting on unfinished dependencies is refused alone; building its milestone queues every wave, each starting once its dependencies merge', async () => {
     const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'research' }, [['s2', 's1'], ['s3', 's2']]));
 

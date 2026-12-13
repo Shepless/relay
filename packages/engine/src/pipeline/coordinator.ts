@@ -2,6 +2,7 @@
 import type { ReviewVerdict, RpcHandlerMap, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
+import { landMilestoneBranch } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
 import { preflight } from '../routing/router';
@@ -27,6 +28,8 @@ export interface CoordinatorOptions {
   readonly mergeQueue: Pick<MergeQueue, 'on' | 'resume'>;
   readonly worktrees: Pick<Worktrees, 'recover' | 'removeForRun' | 'buildFor' | 'mergedBuildOf'>;
   readonly release: ReleaseAdapters;
+  /** What landing a milestone's own branch needs (its worktrees, git and a retest); without it `release.landMilestone` is refused. */
+  readonly milestoneLanding?: Parameters<typeof landMilestoneBranch>[0];
   settled(key?: string): Promise<void>;
   readonly snapshots: () => Snapshots;
   /** Where a large Lead mail body is kept (main.ts always gives it). */
@@ -52,7 +55,9 @@ type OutcomeRow = { title: string; code: string | null; message: string | null; 
 type OnUsage = { id: string; detail: string | null; slug: string };
 type Availability = NonNullable<ReturnType<typeof availabilityOf>>;
 type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert' | 'pipeline.resolve'
-  | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'release.decide'>;
+  | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.landMilestone'>;
+
+const MILESTONE_MERGE_MODE = 'SELECT milestone_merge_mode AS mode FROM project_settings WHERE id = 1';
 
 const BUILDING_AT_ONCE = 4; // slices built at once, as the host's default agent lease cap; more wait queued
 const WATCHDOG_INTERVAL_MS = 15_000;
@@ -171,6 +176,8 @@ export class PipelineCoordinator {
   private watchdog: NodeJS.Timeout | null = null;
   private recovering = false;
   private closed = false;
+  /** Aborted on close, so a milestone landing in flight stops with the engine. */
+  private readonly landing = new AbortController();
 
   constructor(private readonly options: CoordinatorOptions) {
     const { conn } = options;
@@ -225,10 +232,31 @@ export class PipelineCoordinator {
         else await this.putBack(input.sliceId, 'The owner put it back');
         return DONE;
       },
-      'release.decide': ({ milestoneId, decision, note }) => {
-        const releaseId = this.releases.decide(milestoneId, decision, note);
-        if (releaseId) this.driveRelease(releaseId);
-        return Promise.resolve(DONE);
+      'release.decide': async ({ releaseId, milestoneId, decision, note }) => {
+        const ref = releaseId ?? milestoneId;
+        if (ref === undefined) throw new Error('release.decide needs a releaseId or a milestoneId');
+        if (decision === 'abort') await this.abortRelease(ref);
+        else {
+          const drive = decision === 'retry' ? this.releases.retryHeld(ref) : this.releases.decide(ref, decision, note);
+          if (decision === 'retry' && drive === null) throw new Error(`Release ${ref} is not held`);
+          if (drive) this.driveRelease(drive);
+        }
+        return DONE;
+      },
+      'release.cut': ({ title }) => {
+        const releaseId = this.releases.cutTrain(title ?? 'Release');
+        if (releaseId === null) throw new Error('No completed slice is ready to release, or a release is already open');
+        this.prepareRelease(releaseId);
+        return Promise.resolve({ releaseId });
+      },
+      'release.editNotes': ({ releaseId, notes }) => (this.releases.editNotes(releaseId, notes), Promise.resolve(DONE)),
+      'release.landMilestone': async ({ milestoneId, mode }) => {
+        if (!options.milestoneLanding) throw new Error('This engine cannot land milestone branches');
+        const how = mode ?? (conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: 'direct' | 'pull_request' }).mode;
+        const landed = await landMilestoneBranch(options.milestoneLanding, milestoneId, how, this.landing.signal);
+        if (!landed.ok) throw new Error(landed.reason);
+        const pr = landed.mode === 'pull_request' ? landed.pullRequest : null;
+        return { mode: how, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null };
       },
     };
   }
@@ -280,6 +308,7 @@ export class PipelineCoordinator {
   /** Stops driving: watchdog and retry timers are cancelled and dispatches in flight end as interrupted, then settling is awaited. */
   async close(): Promise<void> {
     this.closed = true;
+    this.landing.abort();
     this.stopWatchdog();
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
@@ -566,6 +595,14 @@ export class PipelineCoordinator {
 
   private drive(sliceId: string): void {
     if (!this.halting.has(sliceId)) this.run(sliceId, () => this.advance(sliceId));
+  }
+
+  /** Aborts the open release `ref`, then waits for its driver and any step in flight to settle, so its worktree is gone when this answers. */
+  private async abortRelease(ref: string): Promise<void> {
+    const releaseId = this.releases.abortRelease(ref);
+    const key = `release:${releaseId}`;
+    for (let work = this.driving.get(key); work; work = this.driving.get(key)) await work;
+    await this.options.settled(key);
   }
 
   private driveRelease(releaseId: string): void { this.run(`release:${releaseId}`, () => this.releases.advance(releaseId, () => !this.closed)); }

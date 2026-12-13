@@ -434,7 +434,7 @@ test('the slice and releases views read within a fixed number of indexed stateme
   const touching: Changes = new Map<string, ReadonlySet<string | number>>([['runs', new Set([RUN])], ['step_dispatches', new Set(['d1'])], ['check_runs', new Set([1])]]);
   await withinBudget(conn.db, { maxQueries: 14, allowScans }, (db) => source(db).update(current, touching));
   const releaseScans = { ...allowScans, r: 'the partial releases_open index holds only the open releases, all of which the list shows' };
-  await withinBudget(conn.db, { maxQueries: 3, allowScans: releaseScans }, (db) => releasesSource({ prepare: (sql) => db.prepare(sql) }).load());
+  await withinBudget(conn.db, { maxQueries: 7, allowScans: releaseScans }, (db) => releasesSource({ prepare: (sql) => db.prepare(sql) }).load());
   // A page of runs and every one of their dispatches with its worker session: the page, then one batched read, however many runs.
   const listed = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => projectHandlers(plainConnection(db), () => 1)['pipeline.runs']({ scope: 'list' }));
   expect(listed.runs.flatMap((run) => run.steps ?? []).map((step) => step.sessionId)).toEqual(['sess-build', 'sess-review-1', 'sess-review-2']);

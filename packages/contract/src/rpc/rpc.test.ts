@@ -671,6 +671,16 @@ test('releases are listed and viewed live, deployment targets bind through integ
   const decide = RPC_CATALOG['release.decide'].input;
   for (const decision of ['go', 'notYet', 'dismiss']) expect(decide.parse({ milestoneId: MILESTONE, decision }), decision).toEqual({ milestoneId: MILESTONE, decision });
   expect(decide.safeParse({ milestoneId: MILESTONE, decision: 'drop' })).toMatchObject({ ok: false, issues: [{ path: '$.decision' }] });
+  // a release is named by its own id (a train has no milestone), and can be aborted or retried
+  for (const decision of ['abort', 'retry']) expect(decide.parse({ releaseId: 'rel-1', decision }), decision).toEqual({ releaseId: 'rel-1', decision });
+  const train = { releaseId: 'rel-2', milestoneId: null, milestoneTitle: 'Release', sliceCount: 2, notesSource: 'owner', notesModel: null, milestones: [{ milestoneId: MILESTONE, code: 'M6', title: 'Screens', sliceCount: 2, released: false }] };
+  expect(list.parse({ releases: [{ ...release, ...train }] }).releases[0]).toMatchObject({ milestoneId: null, notesSource: 'owner' });
+  expect(list.safeParse({ releases: [{ ...release, notesSource: 'llm' }] })).toMatchObject({ ok: false, issues: [{ path: '$.releases[0].notesSource' }] });
+  expect(RPC_CATALOG['release.cut'].input.parse({ title: 'Train' })).toEqual({ title: 'Train' });
+  expect(RPC_CATALOG['release.editNotes'].input.safeParse({ releaseId: 'rel-1' })).toMatchObject({ ok: false, issues: [{ path: '$.notes' }] });
+  expect(RPC_CATALOG['release.landMilestone'].input.safeParse({ milestoneId: MILESTONE, mode: 'squash' })).toMatchObject({ ok: false, issues: [{ path: '$.mode' }] });
+  expect(validateToolArgs('release', { action: 'edit_notes', releaseId: 'rel-1', notes: 'Fixes' })).toBeNull();
+  expect(validateToolArgs('release', { action: 'edit_notes', releaseId: 'rel-1' })).not.toBeNull();
   for (const publishPhase of ['build', 'git', 'push', null]) {
     expect(list.parse({ releases: [{ ...release, publishPhase }] }), String(publishPhase)).toEqual({ releases: [{ ...release, publishPhase }] });
   }
@@ -718,8 +728,8 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
   expect(viewSub.safeParse({ type: 'view.sub', subId: 's1', view: { name: 'triggers' } })).toMatchObject({ ok: false, issues: [{ path: '$.view.projectId' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 87, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(87);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 90, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(90);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

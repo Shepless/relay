@@ -47,7 +47,7 @@ vi.mock('../views/settings-handlers', async (original) => {
  */
 const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
   ai_tools: ['global.subscriptions.list', 'global.workflows.list'], // the host's pushed snapshots
-  roadmap: ['roadmap.get'], // the plan read straight from project.db
+  roadmap: ['roadmap.get', 'release.list'], // the plan and the releases read straight from project.db
   chat_history: ['chat.transcript', 'chat.search'], // ChatReads and searchChat over project.db
   git_status: ['release.pullRequests'], // git itself
   tests_run: ['pipeline.baseline', 'pipeline.tests'], // runs the check and records it
@@ -136,7 +136,7 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
 const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
-  roadmap: ['release.list', 'pipeline.runs'],
+  roadmap: ['pipeline.runs'],
   efficiency_report: ['efficiency.runMeasures', 'efficiency.stepRankings'], // efficiency.report reads the rankings itself
 };
 
@@ -278,7 +278,7 @@ const PLAN: readonly Plan[] = [
   { tool: 'chat_history', calls: () => [{}, { query: 'milestone' }], proves: ([transcript]) => expect(JSON.stringify(transcript)).toContain('Remove milestone') },
   { tool: 'milestone', calls: one({ action: 'archive', milestoneId: M1 }), proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM milestones WHERE archived_at = 42')).toBe(1) },
   {
-    tool: 'roadmap', calls: () => [...acts('status', {}, { includeArchived: true }), { action: 'slice', sliceId: S1 }],
+    tool: 'roadmap', calls: () => [...acts('status', {}, { includeArchived: true }), { action: 'slice', sliceId: S1 }, { action: 'releases' }],
     proves: ([live, all]) => expect([live, (all as { milestones: { code: string; archivedAt?: number }[] }).milestones.map(({ code, archivedAt }) => ({ code, archivedAt }))])
       .toEqual([{ milestones: [] }, [{ code: 'M1', archivedAt: 42 }]]),
   },
@@ -320,6 +320,21 @@ const PLAN: readonly Plan[] = [
   },
   { tool: 'slice_run', calls: () => [{ action: 'revert', sliceId: S1 }, { action: 'settle', decision: 'switch', sliceId: S1 }] },
   { tool: 'milestone', calls: one({ action: 'release', milestoneId: M1 }) },
+  {
+    // a train has no milestone: its release is named by its own id, and only "go" waits for the owner's click
+    tool: 'release',
+    calls: (p) => {
+      p.conn.db.exec("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('rel-train', NULL, 'train:1', 'Train', 'none', 'awaiting_gate', 1, 1)");
+      return [
+        { action: 'cut', title: 'Train' }, { action: 'edit_notes', releaseId: 'rel-train', notes: 'What shipped' },
+        { action: 'decide', releaseId: 'rel-train', decision: 'go' }, { action: 'land_milestone', milestoneId: M1, mode: 'direct' },
+      ];
+    },
+    proves: async (_, p) => {
+      expect(reached.filter(({ name }) => name === 'release.decide').map(({ input }) => input)).toContainEqual({ releaseId: 'rel-train', decision: 'go' });
+      await expect(p.call('release', { action: 'decide', releaseId: 'rel-missing', decision: 'go' })).rejects.toThrow('No open release rel-missing');
+    },
+  },
   { tool: 'tests_run', calls: one(), proves: ([run]) => expect((run as { results: { passed: boolean }[] }).results.map((r) => r.passed)).toEqual([true]) },
   {
     tool: 'project',

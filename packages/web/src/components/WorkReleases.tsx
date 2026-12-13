@@ -68,7 +68,7 @@ function useSlicesByRelease(projectId: string): ((release: Release) => readonly 
   }, [plan]);
   // A combined release spans milestones and a reused milestone spans releases, so the slices that carry the release's id
   // are its own; only a release none has shipped yet (still in flight) falls back to its milestone's slices.
-  return useMemo(() => (grouped === null ? null : (release: Release) => grouped.byRelease.get(release.releaseId) ?? grouped.byMilestone.get(release.milestoneId) ?? null), [grouped]);
+  return useMemo(() => (grouped === null ? null : (release: Release) => grouped.byRelease.get(release.releaseId) ?? (release.milestoneId === null ? undefined : grouped.byMilestone.get(release.milestoneId)) ?? null), [grouped]);
 }
 
 /** Keyed on the project, so nothing read for one project (its releases, its pull requests) shows under another. */
@@ -139,8 +139,11 @@ function useReleaseCalls(projectId: string, release: Release) {
   const socket = useTransport();
   const { busy, error, run } = useReleaseAction();
   const decide = (decision: 'go' | 'notYet' | 'dismiss', note = '') =>
-    void run(() => socket.call('release.decide', { milestoneId: release.milestoneId, decision, ...(note === '' ? {} : { note }) }, projectId));
-  const retry = () => void run(() => socket.call('pipeline.retry', { target: 'milestone', milestoneId: release.milestoneId }, projectId));
+    void run(() => socket.call('release.decide', { ...(release.milestoneId === null ? { releaseId: release.releaseId } : { milestoneId: release.milestoneId }), decision, ...(note === '' ? {} : { note }) }, projectId));
+  // Retrying a milestone's release also retries its held slices; a train (no milestone) retries the release alone.
+  const retry = () => void run(() => (release.milestoneId === null
+    ? socket.call('release.decide', { releaseId: release.releaseId, decision: 'retry' }, projectId)
+    : socket.call('pipeline.retry', { target: 'milestone', milestoneId: release.milestoneId }, projectId)));
   return { busy, error, decide, retry };
 }
 

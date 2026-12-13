@@ -174,6 +174,8 @@ function GateActions({ release, actions }: { readonly release: Release; readonly
   const { busy, error, run } = useReleaseAction();
   const [asking, setAsking] = useState(false);
   const { milestoneId } = release;
+  // A train spans milestones: these cards answer one milestone's release only.
+  if (milestoneId === null) return null;
   const decide = (decision: 'go' | 'notYet' | 'dismiss', note = '') => void run(() => actions.decide(milestoneId, decision, note === '' ? undefined : note));
   const atGate = release.state === 'awaiting_gate';
   return (

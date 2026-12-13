@@ -3,6 +3,7 @@
 import type { DispatchId, RpcHandlerMap, RpcInput, RpcOutput, SessionId, SliceId, Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { efficiencyReport } from '../efficiency/report';
+import { readySlice } from '../release/store';
 import { assertSavedRecord } from '../tools/records';
 import type { Changes, ViewSource } from './hub';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
@@ -395,10 +396,11 @@ type ReleaseStep = Release['steps'][number];
 /** A release's extra data, read only when it is JSON (migrated rows may hold anything). */
 const releaseData = (path: string): string => `CASE WHEN json_valid(r.data_json) THEN json_extract(r.data_json, '${path}') END`;
 const RELEASE_COLUMNS = `SELECT r.id AS releaseId, r.milestone_id AS milestoneId, nullif(m.code, '') AS milestoneCode,
-    m.title AS milestoneTitle, nullif(r.version, '') AS version, r.state, r.notes, coalesce(${releaseData('$.notYet')}, 0) AS notYet,
-    ${releaseData('$.notYetNote')} AS notYetNote, ${releaseData('$.publishPhase')} AS publishPhase, r.commit_id AS commitId, r.released_at AS releasedAt, r.updated_at AS updatedAt, u.id AS runId, u.pipeline_json AS workflow, (SELECT d.last_error FROM step_dispatches AS d
+    coalesce(m.title, r.title) AS milestoneTitle, nullif(r.version, '') AS version, r.state, r.notes, coalesce(${releaseData('$.notYet')}, 0) AS notYet,
+    ${releaseData('$.notYetNote')} AS notYetNote, ${releaseData('$.publishPhase')} AS publishPhase,
+    ${releaseData('$.notesSource')} AS notesSource, ${releaseData('$.notesModel')} AS notesModel, (SELECT count(*) FROM slices AS p WHERE p.release_id = r.id) AS sliceCount, r.commit_id AS commitId, r.released_at AS releasedAt, r.updated_at AS updatedAt, u.id AS runId, u.pipeline_json AS workflow, (SELECT d.last_error FROM step_dispatches AS d
     WHERE d.run_id = u.id AND d.ended_at IS NOT NULL AND d.outcome NOT IN ('succeeded', 'interrupted') ORDER BY d.ended_at DESC, d.rowid DESC LIMIT 1) AS lastError
-  FROM releases AS r JOIN milestones AS m ON m.id = r.milestone_id
+  FROM releases AS r LEFT JOIN milestones AS m ON m.id = r.milestone_id
   LEFT JOIN runs AS u ON u.release_id = r.id AND u.ended_at IS NULL`;
 /** Open releases through `releases_open`, then the newest shipped ones through `releases_recent`. */
 export const RELEASES = {
@@ -409,10 +411,41 @@ export const RELEASES = {
 const RELEASE_ATTEMPTS = `SELECT run_id AS runId, step_name AS name, ${statusSql()} AS status, max(attempt) AS attempt
   FROM step_dispatches WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id, step_name`;
 
+/** The milestones each listed release (`?`, a JSON array of ids) carries slices of; `released` once all its slices there are out. */
+const RELEASE_MILESTONES = `SELECT s.release_id AS releaseId, m.id AS milestoneId, nullif(m.code, '') AS code, m.title, count(*) AS sliceCount,
+    min(s.state = 'released') AS released
+  FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.release_id IN (SELECT value FROM json_each(?)) GROUP BY s.release_id, m.id ORDER BY m.position`;
+/** What the next train would carry: the completed slices on no release that are ready, then (for their milestones) how far each is. */
+const TRAIN = {
+  slices: `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, nullif(m.code, '') AS milestoneCode, m.title AS milestoneTitle, s.title, s.landed_to AS commitId
+    FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id
+    WHERE s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')} ORDER BY m.position, s.position`,
+  milestones: `SELECT m.id AS milestoneId, nullif(m.code, '') AS code, m.title,
+      count(*) FILTER (WHERE s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')}) AS readyCount, count(*) AS totalCount,
+      count(*) FILTER (WHERE s.state NOT IN ('completed', 'released')) = 0 AS complete
+    FROM milestones AS m JOIN slices AS s ON s.milestone_id = m.id WHERE m.id IN (SELECT value FROM json_each(?)) GROUP BY m.id ORDER BY m.position`,
+  target: 'SELECT target_branch AS targetBranch FROM project_settings WHERE id = 1',
+} as const;
+
 /** A release's publish phase as it was recorded; anything else is none. */
 const PUBLISH_PHASES = new Set<string>(['build', 'git', 'push']);
+/** Who wrote a release's notes, as recorded (older rows say `llm`, which is no one of these). */
+const NOTES_SOURCES = new Set<string>(['agent', 'deterministic', 'owner']);
 
-type ReleaseRow = Omit<Release, 'notYet' | 'steps' | 'publishPhase'> & { notYet: number; publishPhase: string | null; runId: string | null; workflow: string | null };
+type ReleaseRow = Omit<Release, 'notYet' | 'steps' | 'publishPhase' | 'notesSource' | 'milestones'> & {
+  notYet: number; publishPhase: string | null; notesSource: string | null; runId: string | null; workflow: string | null;
+};
+type MilestoneRow = Omit<NonNullable<Release['milestones']>[number], 'released'> & { releaseId: string; released: number };
+
+/** The `train` of the `releases` view. */
+function readTrain(conn: Pick<SqlConnection, 'prepare'>): NonNullable<Releases['train']> {
+  const slices = conn.prepare(TRAIN.slices).all() as unknown as NonNullable<Releases['train']>['slices'];
+  const ids = [...new Set(slices.map((slice) => slice.milestoneId))];
+  const milestones = ids.length === 0 ? [] : (conn.prepare(TRAIN.milestones).all(JSON.stringify(ids)) as unknown as { complete: number }[])
+    .map((row) => ({ ...row, complete: row.complete === 1 }));
+  const { targetBranch } = conn.prepare(TRAIN.target).get() as { targetBranch: string | null };
+  return { targetBranch, slices, milestones: milestones as unknown as NonNullable<Releases['train']>['milestones'] };
+}
 
 /** The `releases` view (what `release.list` answers): open releases, then the newest shipped ones, at most three reads. */
 export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<Releases> {
@@ -420,19 +453,30 @@ export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
     const rows = [...conn.prepare(RELEASES.open).all(), ...conn.prepare(RELEASES.shipped).all()] as unknown as ReleaseRow[];
     const runIds = rows.flatMap((row) => (row.runId === null ? [] : [row.runId]));
     const attempts = runIds.length === 0 ? [] : conn.prepare(RELEASE_ATTEMPTS).all(JSON.stringify(runIds)) as { runId: string; name: string; status: string }[];
+    const releaseIds = rows.map((row) => row.releaseId);
+    const tags = new Map<string, MilestoneRow[]>();
+    if (releaseIds.length > 0) {
+      for (const tag of conn.prepare(RELEASE_MILESTONES).all(JSON.stringify(releaseIds)) as unknown as MilestoneRow[]) tags.set(tag.releaseId, [...(tags.get(tag.releaseId) ?? []), tag]);
+    }
     const byRun = new Map<string, Map<string, string>>();
     for (const { runId, name, status } of attempts) byRun.set(runId, (byRun.get(runId) ?? new Map<string, string>()).set(name, status));
     // `releases.state` is the one truth (migration 014 healed every v2 state): it is shown as it is stored.
-    return { releases: rows.map(({ runId, workflow, publishPhase, ...row }) => {
+    return { train: readTrain(conn), releases: rows.map(({ runId, workflow, publishPhase, notesSource, ...row }) => {
       const steps = workflow === null ? [] : releaseSteps(JSON.parse(workflow) as Workflow, byRun.get(runId ?? '') ?? new Map(), row.state);
       const phase = publishPhase !== null && PUBLISH_PHASES.has(publishPhase) ? publishPhase as NonNullable<Release['publishPhase']> : null;
-      return { ...row, notYet: row.notYet === 1, publishPhase: phase, steps };
+      const milestones = (tags.get(row.releaseId) ?? []).map(({ releaseId: _, released, ...tag }) => ({ ...tag, released: released === 1 }));
+      return {
+        ...row, notYet: row.notYet === 1, publishPhase: phase, steps, milestones,
+        notesSource: notesSource !== null && NOTES_SOURCES.has(notesSource) ? notesSource as NonNullable<Release['notesSource']> : null,
+      };
     }) };
   };
-  // A new release arrives as a `releases` change; a milestone change matters only to a release shown.
-  const shown = ({ releases }: Releases, changes: Changes): boolean => changes.has('releases')
-    || [...(changes.get('milestones') ?? [])].some((id) => releases.some((release) => release.milestoneId === id));
-  return { tables: new Set(['releases', 'milestones']), load, update: (current, changes) => (shown(current, changes) ? same(current, load()) : current) };
+  // A new release arrives as a `releases` change; a slice change moves the train and a release's slice count, and the target branch
+  // sits in the settings; a milestone change matters only to a release or the train shown.
+  const shown = ({ releases, train }: Releases, changes: Changes): boolean => changes.has('releases') || changes.has('slices') || changes.has('project_settings')
+    || [...(changes.get('milestones') ?? [])].some((id) => releases.some((release) => release.milestones?.some((tag) => tag.milestoneId === id) || release.milestoneId === id)
+      || train?.milestones.some((tag) => tag.milestoneId === id));
+  return { tables: new Set(['releases', 'milestones', 'slices', 'project_settings']), load, update: (current, changes) => (shown(current, changes) ? same(current, load()) : current) };
 }
 
 /** Each enabled step of the release's workflow: as its latest attempt stands, the gate it waits at, or still to come. */
