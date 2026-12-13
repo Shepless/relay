@@ -285,9 +285,12 @@ test('workflow remove checks the workflow can be removed, asks the owner on a ca
 test('workflow run starts a playbook from Lead\'s own chat as Lead\'s, and stop stops its run as Lead, never over the bridge', async () => {
   const { call, procedures } = lead();
   expect((await call('workflow', { action: 'run', slug: 'research', objective: 'Why is it slow?' })).value).toEqual({ runId: RUN });
+  const model = { runner: 'codex', model: 'gpt-5', effort: 'high' };
+  await call('workflow', { action: 'run', slug: 'research', objective: 'Again', model });
   expect((await call('workflow', { action: 'stop', runId: RUN })).sent).toEqual([]);
   expect(procedures).toEqual([
     { name: 'pipeline.runWorkflow', input: { slug: 'research', objective: 'Why is it slow?', sessionId: LEAD_CHAT, initiatedBy: 'lead' } },
+    { name: 'pipeline.runWorkflow', input: { slug: 'research', objective: 'Again', sessionId: LEAD_CHAT, initiatedBy: 'lead', model } },
     { name: 'pipeline.stop', input: { target: 'run', runId: RUN, actor: 'lead' } },
   ]);
 });

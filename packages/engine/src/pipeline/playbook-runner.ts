@@ -17,7 +17,8 @@ import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
 import type { PromptAssembler } from '../files/prompt';
-import { preflight, routeStep } from '../routing/router';
+import { overrideProblem, preflight, routeStep } from '../routing/router';
+import { effortProblem } from '../tools/host-tools';
 import { keepRecord } from '../tools/records';
 import { ChatReads } from '../views/chat-reads';
 import type { NotifyEvent } from '../views/chat-writes';
@@ -181,6 +182,22 @@ function playbookProblem(workflow: Workflow, snapshots: Snapshots, now: number):
   return hold === null ? null : `No model can run workflow "${slug}" now (${hold.code}: ${hold.reason})`;
 }
 
+/**
+ * `workflow` for one run on `model` alone: every enabled model step's models become that one route, so spill routing
+ * has nothing else to pick. Only the run's snapshot takes it; the saved workflow is never written. An effort of
+ * `default` is the runner's own, stored as none.
+ */
+function withOverride(workflow: Workflow, { effort, ...route }: StepSlotConfig): Workflow {
+  const slot = effort === undefined || effort === 'default' ? route : { ...route, effort };
+  return { ...workflow, steps: workflow.steps.map((step) => (step.enabled && step.models.length > 0 ? { ...step, models: [slot] } : step)) };
+}
+
+/** Why a one-off `model` cannot run now (unknown to the host, signed out, over quota, or an effort its runner lacks), or null. */
+function overrideRejection(model: StepSlotConfig, snapshots: Snapshots, now: number): string | null {
+  const availability = availabilityOf(snapshots, now);
+  return availability && (overrideProblem(model, availability) ?? effortProblem(model, availability.subscriptions));
+}
+
 /** The artifact a `turn_artifact` notice names, when it is a kept report, design or Visual QA screenshot. */
 function artifactOf(update: Readonly<Record<string, unknown>>): Artifact | null {
   if (update.sessionUpdate !== 'notice' || update.noticeKind !== 'turn_artifact' || typeof update.text !== 'string') return null;
@@ -259,11 +276,11 @@ export class PlaybookRunner {
   }
 
   /** Starts a playbook run of workflow `slug` on `objective`, its card in chat `sessionId`; answers its id at once and runs it in the background. */
-  run({ slug, objective, sessionId, initiatedBy }: RpcInput<'pipeline.runWorkflow'>): { runId: RunId } {
+  run({ slug, objective, sessionId, initiatedBy, model }: RpcInput<'pipeline.runWorkflow'>): { runId: RunId } {
     return this.launch(slug, objective, initiatedBy, () => {
       if (!this.conn.prepare(OPEN_CHAT).get(sessionId)) throw new Error(`No open chat ${sessionId}`);
       return sessionId;
-    });
+    }, undefined, model);
   }
 
   /**
@@ -286,13 +303,15 @@ export class PlaybookRunner {
   private launch(
     slug: string, objective: string, initiatedBy: Starter, chatOf: () => string | null,
     trigger?: { readonly triggerId: TriggerId; readonly onInserted: (runId: RunId, at: number) => void },
+    override?: StepSlotConfig,
   ): { runId: RunId } {
     if (this.closed) throw new Error('The engine is draining: nothing new is started');
     if (objective.length > OBJECTIVE_MAX_CHARS) throw new Error(`objective must be at most ${OBJECTIVE_MAX_CHARS} characters`);
     const snapshots = this.options.snapshots();
-    const workflow = snapshots.workflows?.workflows.find((each) => each.slug === slug);
-    if (!workflow) throw new Error(`This project has no workflow "${slug}"`);
-    const problem = playbookProblem(workflow, snapshots, this.now());
+    const saved = snapshots.workflows?.workflows.find((each) => each.slug === slug);
+    if (!saved) throw new Error(`This project has no workflow "${slug}"`);
+    const workflow = override ? withOverride(saved, override) : saved;
+    const problem = (override && overrideRejection(override, snapshots, this.now())) || playbookProblem(workflow, snapshots, this.now());
     if (problem) throw new Error(problem);
     const runId = randomUUID();
     if (!isId('run', runId)) throw new Error(`randomUUID gave a non-canonical id ${runId}`);

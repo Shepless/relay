@@ -68,6 +68,15 @@ function standingOf(route: StepSlotConfig, availability: Availability): Standing
   return usedPercent >= FULL ? { usable: false, blocker: 'over_quota' } : { usable: true, usedPercent };
 }
 
+/**
+ * Why a one-off `slot` cannot run now (its model unknown to the host, its runner signed out, or over quota), or null when
+ * it can: the same standing a workflow's own slot is held to, worded for the owner who picked it.
+ */
+export function overrideProblem(slot: StepSlotConfig, availability: Availability): string | null {
+  const standing = standingOf(slot, availability);
+  return standing.usable ? null : `${slot.runner}/${slot.model} cannot run now (${standing.blocker})`;
+}
+
 /** The soonest a full window limiting one of `routes` resets, or null when none says. */
 function earliestReset(routes: readonly StepSlotConfig[], { subscriptions, now }: Availability): number | null {
   const resets = routes.flatMap((route) => {

@@ -415,6 +415,7 @@ const ACTION_SETS = {
       revise: bool('"settle_gate": with approve false and a note, sends the step before the gate back to be redone with the note as feedback, instead of stopping the playbook.'),
       note: str('"settle_gate": steering the owner\'s approval hands to the steps after the gate (or why it is stopped), at most 4000 characters.'),
       stepName: choice(ABTEST_STEPS, 'The delivery step replayed: "build" rebuilds each slice from the commit it started at; "review" reviews what it landed.'),
+      model: { ...stepModel, description: '"run": a one-off route for every model step of this run only (replaces their models; the saved workflow is unchanged).' },
       challenger: { ...stepModel, description: 'The route replayed against the step\'s recorded one (the Control).' },
       sliceIds: { ...texts('Completed slices to replay, from abtest_candidates (default: the latest).'), minItems: 1, maxItems: ABTEST_MAX_SLICES },
       count: int('How many of the latest completed slices to replay when sliceIds names none (default 3).', 1, ABTEST_MAX_SLICES),
@@ -433,7 +434,7 @@ const ACTION_SETS = {
       remove: { does: 'Ask the owner to remove a custom workflow, or this project\'s override of one.', needs: ['slug'], takes: ['projectScoped'] },
       run: {
         does: 'Run a thinking workflow (a playbook) once on an objective: its steps run in order, each handed what the ones before left; you are mailed its outcome.',
-        needs: ['slug', 'objective'],
+        needs: ['slug', 'objective'], takes: ['model'],
       },
       stop: { does: 'Stop a playbook run or an A/B test.', needs: ['runId'] },
       settle_gate: {

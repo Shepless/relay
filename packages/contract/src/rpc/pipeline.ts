@@ -17,6 +17,7 @@ import {
   sliceHold,
   sliceId,
   standing,
+  stepSlotConfig,
   timestamp,
   toMilestone,
   toSlice,
@@ -105,10 +106,10 @@ export const PIPELINE_PROCEDURES = {
   /**
    * Runs a thinking workflow (a playbook) once on `objective`, outside any slice: its steps in order, each handed what
    * the ones before left, its progress kept as one card in chat `sessionId`. A run Lead started (`initiatedBy: 'lead'`)
-   * mails Lead its outcome; one the owner started does not. Stopped with `pipeline.stop` `run`.
+   * mails Lead its outcome; one the owner started does not. A `model` runs every enabled model step of this one run on that route alone; the saved workflow is untouched. Stopped with `pipeline.stop` `run`.
    */
   'pipeline.runWorkflow': procedure(
-    object({ slug: name, objective: name, sessionId, initiatedBy: oneOf(['owner', 'lead']) }),
+    object({ slug: name, objective: name, sessionId, initiatedBy: oneOf(['owner', 'lead']), model: optional(stepSlotConfig) }),
     object({ runId }),
   ),
   /**

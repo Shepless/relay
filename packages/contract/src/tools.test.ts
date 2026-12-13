@@ -149,6 +149,11 @@ test('workflow save_trigger takes an event kind or a cron, a name and a cooldown
   for (const action of ['remove_trigger', 'toggle_trigger', 'test_trigger', 'trigger_runs', 'mark_trigger_read']) expect(issues('workflow', { action, enabled: true })?.[0], action).toContain('triggerId');
 });
 
+test('workflow run takes an optional one-off model held to the step model\'s fields', () => {
+  expect(issues('workflow', { action: 'run', slug: 'r', objective: 'Go', model: { runner: 'codex', model: 'gpt-5', effort: 'high' } })).toBeNull();
+  expect(issues('workflow', { action: 'run', slug: 'r', objective: 'Go', model: { runner: 'codex', model: 'gpt-5', effort: 'ultra' } })).toEqual(['model.effort: expected one of default, low, medium, high, xhigh, max, got "ultra"']);
+});
+
 test('workflow settle_gate needs the run and a yes or no, and may carry a note', () => {
   expect(issues('workflow', { action: 'settle_gate', runId: 'r-1', approve: true, note: 'Use option B' })).toBeNull();
   expect(issues('workflow', { action: 'settle_gate', runId: 'r-1' })?.[0]).toContain('approve');

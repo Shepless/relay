@@ -277,7 +277,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       },
       /** Runs a playbook on the objective, its card in the caller's chat; Lead started it, so Lead is mailed how it ends. */
       run: (args, caller) => places.pipeline['pipeline.runWorkflow'](RPC_CATALOG['pipeline.runWorkflow'].input.parse({
-        slug: text(args, 'slug'), objective: text(args, 'objective'), sessionId: caller.sessionId, initiatedBy: 'lead',
+        slug: text(args, 'slug'), objective: text(args, 'objective'), sessionId: caller.sessionId, initiatedBy: 'lead', model: args.model,
       })),
       stop: (args) => places.pipeline['pipeline.stop'](RPC_CATALOG['pipeline.stop'].input.parse({ target: 'run', runId: text(args, 'runId'), actor: 'lead' })),
       ...abTestActions(places.pipeline['pipeline.abTest']),

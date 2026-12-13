@@ -273,6 +273,23 @@ test('only a thinking workflow of agent, review, command and gate steps runs as 
   expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
 });
 
+test('a one-off model replaces the models of the run\'s enabled model steps in its snapshot only, normalizing effort default, and an unrunnable one starts nothing', async () => {
+  const saved = playbook([step('think', 'agent', { output: 'none' }), step('off', 'agent', { enabled: false }), gate('ok')]);
+  const h = harness([saved], { think: [{ say: 'One.' }] });
+  const runner = h.start();
+  const start = (model: { runner: string; model: string; effort?: 'default' }) => () => runner.run({ slug: 'pb', objective: 'Go', sessionId: LEAD as never, initiatedBy: 'lead', model: model as never });
+
+  expect(start({ runner: 'codex', model: 'nope' })).toThrow('codex/nope cannot run now (unconfigured)');
+  expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
+
+  const { runId } = start({ ...GPT, effort: 'default' })();
+  await waitUntil(() => h.prompts.length === 1);
+  const plan = JSON.parse((h.conn.prepare('SELECT pipeline_json AS plan FROM runs WHERE id = ?').get(runId) as { plan: string }).plan) as Workflow;
+  expect(plan.steps.map((each) => each.models)).toEqual([[GPT], [OPUS], []]);
+  expect(saved.steps[0]?.models).toEqual([OPUS]);
+  await runner.stop(runId, 'owner');
+});
+
 test('a triggered run is stamped with its trigger as it is added, and posts its card in the most recently updated open Lead chat, not the older chat still flagged primary', async () => {
   const NEWER = '00000000-0000-4000-8000-0000000000bb';
   const TRIGGER = '00000000-0000-4000-8000-0000000000cc' as TriggerId;

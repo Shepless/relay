@@ -390,7 +390,7 @@ const PLAN: readonly Plan[] = [
     calls: () => [
       ...acts('save', { workflow: CUSTOM }, { workflow: CUSTOM, projectScoped: true }), { action: 'reset', slug: 'feature' },
       ...acts('remove', { slug: 'custom' }, { slug: 'custom', projectScoped: true }),
-      { action: 'run', slug: 'research', objective: 'Why is the build slow?' }, { action: 'stop', runId: PLAYBOOK_RUN },
+      { action: 'run', slug: 'research', objective: 'Why is the build slow?' }, { action: 'run', slug: 'research', objective: 'Again', model: SLOT }, { action: 'stop', runId: PLAYBOOK_RUN },
       ...acts('settle_gate', { runId: PLAYBOOK_RUN, approve: true, note: 'Use option B' }, { runId: PLAYBOOK_RUN, approve: false }, { runId: PLAYBOOK_RUN, approve: false, revise: true, note: 'Cover the rollback path' }),
       { action: 'abtest_candidates', slug: 'feature', stepName: 'build' },
       ...acts('abtest_start', { slug: 'feature', stepName: 'review', challenger: SLOT, sliceIds: [S1] }, { slug: 'feature', stepName: 'build', challenger: { ...SLOT, effort: 'high', speed: 'fast' }, count: 2 }),
