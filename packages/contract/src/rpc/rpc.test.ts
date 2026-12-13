@@ -125,6 +125,7 @@ const GOVERNOR = {
 };
 
 const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; bad: unknown; badPath: string }[] = [
+  { name: 'global.projects.add', input: { op: 'clone', url: 'https://github.com/o/r.git', folder: 'r', branch: 'dev' }, output: { projectId: 'p1', said: null }, bad: { op: 'clone', url: 'https://github.com/o/r.git', branch: 1 }, badPath: '$.branch' },
   { name: 'global.projects.add', input: { op: 'init', path: '/w/new', name: 'New' }, output: { projectId: 'p1', said: null }, bad: { op: 'init', name: 'New' }, badPath: '$.path' },
   { name: 'roadmap.tick', input: { sliceId: SLICE, task: 2, done: true }, output: { ok: true }, bad: { sliceId: 'S-1', task: 2, done: true }, badPath: '$.sliceId' },
   {
@@ -223,7 +224,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   {
     name: 'global.server.status',
     input: {},
-    output: { version: '3.0.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1, governor: GOVERNOR },
+    output: { version: '3.0.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1, projectsDir: '/home/relay/projects', governor: GOVERNOR },
     bad: { verbose: true },
     badPath: '$.verbose',
   },

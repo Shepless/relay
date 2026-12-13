@@ -1,8 +1,8 @@
 // The project folders the control plane makes, reads and checks: plain fs and git, run asynchronously so a slow disk
 // never stalls the server's event loop.
 import { execFile } from 'node:child_process';
-import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { isAbsolute, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -65,4 +65,58 @@ async function fallback(path: string, key: string, value: string): Promise<strin
     if ((error as { code?: unknown }).code !== 1) throw error;
   }
   return ['-c', `${key}=${value}`];
+}
+
+const CLONE_TIMEOUT_MS = 300_000;
+/** Only these remotes are cloned: never `file://`, `ext::`, a local path or anything git would read as an option. */
+const CLONE_URL = /^(?:https:\/\/[^\s/@]+(?::[^\s/@]*@|@)?[^\s/@]*\/\S+|ssh:\/\/\S+\/\S+|git@[\w.-]+:\S+)$/;
+const FOLDER_NAME = /^[A-Za-z0-9_][\w.-]*$/;
+const BRANCH_NAME = /^[A-Za-z0-9_][\w./-]*$/;
+
+/** The URL with any `user:password@` removed, so git's messages can be shown without leaking a token. */
+const redact = (text: string): string => text.replace(/(\w+:\/\/)[^/\s@]+@/g, '$1');
+
+/** The folder a clone lands in when the owner names none: the URL's last path segment without `.git`. */
+function defaultFolder(url: string): string {
+  return url.replace(/\/+$/, '').split(/[/:]/).at(-1)?.replace(/\.git$/, '') ?? '';
+}
+
+function cloneFailure(error: unknown): Error {
+  const failure = error as { stderr?: unknown; killed?: unknown; message?: unknown };
+  if (failure.killed === true) return new Error(`Cloning timed out after ${CLONE_TIMEOUT_MS / 60_000} minutes: check the URL and the network, then try again`);
+  const detail = redact(typeof failure.stderr === 'string' && failure.stderr.trim() !== '' ? failure.stderr.trim() : String(failure.message));
+  if (/Authentication failed|could not read Username|Permission denied|Host key verification failed|terminal prompts disabled/i.test(detail)) {
+    return new Error(`Git could not sign in to that repository (${detail}). Relay cannot prompt: use a URL that works non-interactively, such as an SSH URL with a key the host has, or an HTTPS URL with a token`);
+  }
+  return new Error(`Cloning failed: ${detail}`);
+}
+
+/**
+ * Clones `url` into `projectsRoot/<folder>` (the URL's own name when no folder is given) and returns the real path.
+ * Only https, ssh and `git@` remotes are accepted, the folder must be a single new name inside the root, and git
+ * never prompts and gives up after 5 minutes; whatever a failed clone leaves behind is removed.
+ */
+export async function cloneRepository(request: { url: string; projectsRoot: string; folder?: string | undefined; branch?: string | undefined }): Promise<string> {
+  const { url, projectsRoot, branch } = request;
+  if (!CLONE_URL.test(url)) throw new Error('Clone URL must start with https://, ssh:// or git@ (local paths and other transports are not allowed)');
+  const folder = request.folder ?? defaultFolder(url);
+  if (!FOLDER_NAME.test(folder) || folder === '..') throw new Error(`"${folder}" is not a valid folder name: use one plain name without slashes`);
+  if (branch !== undefined && (!BRANCH_NAME.test(branch) || branch.includes('..'))) throw new Error(`"${branch}" is not a valid branch name`);
+  await mkdir(absolute(projectsRoot), { recursive: true });
+  const root = await realpath(projectsRoot);
+  const destination = join(root, folder);
+  if (!destination.startsWith(root + sep)) throw new Error(`${folder} would be outside the projects folder`);
+  const taken = await stat(destination).then(() => true, () => false);
+  if (taken) throw new Error(`${destination} already exists: choose another folder name`);
+  const sshCommand = `${process.env['GIT_SSH_COMMAND'] ?? 'ssh'} -o BatchMode=yes`;
+  try {
+    await run('git', ['clone', '--quiet', ...(branch === undefined ? [] : ['--branch', branch]), '--', url, destination], {
+      cwd: root, timeout: CLONE_TIMEOUT_MS, killSignal: 'SIGKILL', encoding: 'utf8',
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand },
+    });
+  } catch (error) {
+    await rm(destination, { recursive: true, force: true });
+    throw cloneFailure(error);
+  }
+  return realpath(destination);
 }

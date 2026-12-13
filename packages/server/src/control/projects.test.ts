@@ -1,0 +1,73 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import { cloneRepository } from './projects';
+
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+
+let dir: string;
+let root: string;
+let origin: string;
+const saved = { ...process.env };
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'clone-'));
+  root = join(dir, 'projects');
+  origin = join(dir, 'origin');
+  mkdirSync(origin);
+  git(origin, 'init', '--quiet', '-b', 'main');
+  writeFileSync(join(origin, 'a.txt'), 'a');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '--quiet', '-m', 'one');
+  git(origin, 'branch', 'dev');
+  // the allowed remotes are mapped onto the local repository, so no network is touched
+  Object.assign(process.env, {
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://example.test/o/r.git',
+    GIT_CONFIG_KEY_1: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_1: 'git@example.test:o/r.git',
+  });
+});
+
+afterEach(() => {
+  process.env = { ...saved };
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('clones https and git@ remotes into projectsRoot/<folder>, on the named branch when given', async () => {
+  const https = await cloneRepository({ url: 'https://example.test/o/r.git', projectsRoot: root, branch: 'dev' });
+  expect(https).toBe(join(root, 'r'));
+  expect(git(https, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('dev');
+  const ssh = await cloneRepository({ url: 'git@example.test:o/r.git', projectsRoot: root, folder: 'second' });
+  expect(existsSync(join(ssh, 'a.txt'))).toBe(true);
+});
+
+test.each([
+  ['file:///etc/passwd', undefined],
+  ['ext::sh -c touch% /tmp/x', undefined],
+  ['--upload-pack=touch /tmp/x', undefined],
+  ['/local/path', undefined],
+  ['https://example.test/o/r.git', '../escape'],
+  ['https://example.test/o/r.git', 'a/b'],
+])('refuses %s with folder %s and leaves nothing behind', async (url, folder) => {
+  await expect(cloneRepository({ url, projectsRoot: root, folder })).rejects.toThrow();
+  expect(readdirSync(dir)).toEqual(['origin']);
+});
+
+test('refuses an option-like branch and an existing destination', async () => {
+  const url = 'https://example.test/o/r.git';
+  await expect(cloneRepository({ url, projectsRoot: root, branch: '--upload-pack=x' })).rejects.toThrow('not a valid branch');
+  await cloneRepository({ url, projectsRoot: root });
+  await expect(cloneRepository({ url, projectsRoot: root })).rejects.toThrow('already exists');
+  expect(existsSync(join(root, 'r', 'a.txt'))).toBe(true);
+});
+
+test('a failed clone removes its folder and never shows credentials', async () => {
+  process.env['GIT_CONFIG_COUNT'] = '0';
+  const error = await cloneRepository({ url: 'https://user:secret@127.0.0.1:1/o/r.git', projectsRoot: root }).catch((e: Error) => e);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).not.toContain('secret');
+  expect(readdirSync(root)).toEqual([]);
+});

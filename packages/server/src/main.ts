@@ -143,6 +143,8 @@ export function resolveServerEnv(vars: EnvVars) {
     previewIdleMs: positiveOr(Number(vars['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
     version: or('RELAY_VERSION', VERSION),
     localRegistry: localRegistryOf(vars['RELAY_REGISTRY']),
+    // the compose default, so a host that never set it still has one folder clones may land in
+    projectsDir: vars['RELAY_PROJECTS_DIR'] || vars['RELAY_PROJECTS_ROOT'] || join(homedir(), 'projects'),
   };
 }
 
@@ -351,9 +353,10 @@ const hostPlane = {
   updateAuth: () => integrations.resolveUpdateAuth(store.settings.get().updateConnectionId),
   version: env.version,
   localRegistry: env.localRegistry,
+  projectsDir: env.projectsDir,
 };
 const handlers = {
-  ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases }),
+  ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases, projectsDir: env.projectsDir }),
   ...serverHandlers({
     store,
     engines: supervisor,

@@ -106,7 +106,7 @@ export const GLOBAL_PROCEDURES = {
     discriminated(
       'op',
       object({ op: literal('folder'), path: name }),
-      object({ op: literal('clone'), url: name, folder: optional(name) }),
+      object({ op: literal('clone'), url: name, folder: optional(name), branch: optional(name) }),
       object({ op: literal('init'), path: name, name: optional(name) }),
       object({ op: literal('act'), action: addingAction, start: addingText, stop: addingText, url: addingText, command: addingText }),
     ),
@@ -144,6 +144,8 @@ export const GLOBAL_PROCEDURES = {
       governor: optional(governor),
       /** The host's configured local Docker registry (`RELAY_REGISTRY`) as `host[:port]`; omitted when none is set. */
       localRegistry: optional(name),
+      /** The folder new clones land in (`RELAY_PROJECTS_DIR`); omitted when the host has none. */
+      projectsDir: optional(name),
     }),
   ),
   /** The host-wide house rules every project's agents follow (`<home>/rules.md`), read or replaced; none yet reads as empty. */

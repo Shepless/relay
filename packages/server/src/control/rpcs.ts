@@ -9,7 +9,7 @@ import { integrationsListing } from '../ws/system-views';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
 import { pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import type { IntegrationsService } from './integrations';
-import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
+import { checkRepository, cloneRepository, initRepository, listFolder, makeFolder } from './projects';
 import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
 
@@ -36,6 +36,8 @@ interface ControlPlane {
   readonly subscriptions: SubscriptionService;
   /** The live resource governor (the `LeaseArbiter`), re-partitioned the moment a governor setting is saved. */
   readonly governor?: { reconfigure(overrides: CoreOverrides): void };
+  /** The folder `clone` puts repositories in; without it the host refuses to clone. */
+  readonly projectsDir?: string | undefined;
 }
 
 const DONE = { ok: true } as const;
@@ -62,6 +64,8 @@ interface ServerPlane {
   readonly version: string;
   /** The host's local Docker registry as `host[:port]` (normalized `RELAY_REGISTRY`); undefined when none is configured. */
   readonly localRegistry?: string | undefined;
+  /** The folder new clones land in (`RELAY_PROJECTS_DIR`); undefined when none is configured. */
+  readonly projectsDir?: string | undefined;
   /** This process's `/api/health` boot id: what a tab compares to know the restarted server is a new one. */
   readonly bootId: string;
   readonly now: () => number;
@@ -116,7 +120,7 @@ function resetWorkflow(store: GlobalStore, slug: string, projectId: string | und
   store.workflows.save(template);
 }
 
-function projectHandlers({ store }: ControlPlane) {
+function projectHandlers({ store, projectsDir }: ControlPlane) {
   const register = (path: string, name: string): RpcOutput<'global.projects.add'> => {
     const projects = store.projects.list();
     const existing = projects.find((project) => project.path === path);
@@ -136,6 +140,16 @@ function projectHandlers({ store }: ControlPlane) {
       if (input.op === 'init') {
         const real = await initRepository(input.path);
         return register(real, input.name ?? basename(real));
+      }
+      if (input.op === 'clone') {
+        if (projectsDir === undefined) throw new Error('This host has no projects folder to clone into: set RELAY_PROJECTS_DIR');
+        const cloned = await cloneRepository({ url: input.url, projectsRoot: projectsDir, folder: input.folder, branch: input.branch });
+        try {
+          return register(cloned, basename(cloned));
+        } catch (error) {
+          await rm(cloned, { recursive: true, force: true });
+          throw error;
+        }
       }
       throw new Error(`Adding a project by ${input.op} is not served yet`);
     },
@@ -170,7 +184,7 @@ type HostInfo = Extract<ViewPatch['view'], { name: 'host' }>['value'];
  * What seldom changes about the host (its version, an update to install, its local registry), read without any
  * telemetry. The update check still answers when the update connection cannot be used: none is offered, saying why in the log.
  */
-export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth' | 'version' | 'localRegistry'>): () => Promise<HostInfo> {
+export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth' | 'version' | 'localRegistry' | 'projectsDir'>): () => Promise<HostInfo> {
   const sidecarStatus = (): Promise<UpdaterStatus | null> => {
     let source: UpdateSource | undefined;
     try {
@@ -187,6 +201,7 @@ export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth'
       version: plane.version,
       updateAvailable: sidecar?.updateAvailable && isNewerVersion(sidecar.latestVersion, plane.version, true) ? targetOf(sidecar) || sidecar.image || null : null,
       ...(plane.localRegistry === undefined ? {} : { localRegistry: plane.localRegistry }),
+      ...(plane.projectsDir === undefined ? {} : { projectsDir: plane.projectsDir }),
     };
   };
 }
