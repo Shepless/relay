@@ -439,7 +439,7 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
       {status.surface === 'web' ? <ViewportSwitch value={mode} onValueChange={onMode} /> : null}
       <ReloadButton {...tools} />
       {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Annotate (preview not running)'} onClick={tools.onAnnotate}>Annotate</Button> : null}
-      {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="maximize" aria-pressed={tools.fullscreen} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Fullscreen (preview not running)'} onClick={tools.onFullscreen}>Fullscreen</Button> : null}
+      {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="scan" aria-pressed={tools.fullscreen} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Fullscreen (preview not running)'} onClick={tools.onFullscreen}>Fullscreen</Button> : null}
       <OpenLink url={openableUrl(status.url)} touch={false} />
       <RouteText route={route} />
     </Toolbar>
@@ -460,7 +460,7 @@ function FullscreenBar({ mode, onMode, route, onExit, ...tools }: Tools & { read
       <LogsButton phone={false} errors={tools.errors} onClick={tools.onLogs} />
       <OpenLink url={openableUrl(tools.status.url)} touch={false} />
       <RouteText route={route} />
-      <Button size="sm" icon="minimize" className="ml-auto" onClick={onExit}>Exit fullscreen</Button>
+      <Button size="sm" icon="x" className="ml-auto" onClick={onExit}>Exit fullscreen</Button>
     </>
   );
 }
