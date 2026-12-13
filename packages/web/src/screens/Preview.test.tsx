@@ -612,13 +612,15 @@ test('web-process: start and restart do not double-remount the iframe or preview
   expect(frame2).not.toBe(frame1);
   expect(logSubs()).toBe(2);
 
-  // Start from stopped: RPC answer does not add an extra previewLog resubscription before startedAt arrives.
+  // Start from stopped: RPC answer and starting (without startedAt) do not add an extra previewLog resubscription before startedAt arrives.
   screen.show(web('stopped'), 3);
   expect(logSubs()).toBe(3);
   click(control('Start'));
   await screen.answer('preview.control', { ok: true });
   expect(logSubs()).toBe(3);
-  screen.show(web('running', { startedAt: 300 }), 4);
+  screen.show(web('starting'), 4);
+  expect(logSubs()).toBe(3);
+  screen.show(web('running', { startedAt: 300 }), 5);
   const frame3 = find('iframe');
   expect(logSubs()).toBe(4);
 

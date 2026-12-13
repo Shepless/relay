@@ -613,10 +613,10 @@ const failureOf = ({ lastError, services }: AdapterStatus): string => {
 
 const isActive = (state: Status['state']): boolean => state === 'starting' || state === 'running';
 
-/** When this live run started: the adapter's own timestamp when it tracks runs, else the manager's start timestamp. */
+/** When this live run started: the adapter's own timestamp when it tracks runs, else the manager's start timestamp once no longer starting. */
 function startedAtOf(status: AdapterStatus, shown: Shown | undefined, adapter: ServedAdapter, state: Status['state']): number | undefined {
   if (status.startedAt != null) return status.startedAt;
-  return shown?.adapter === adapter && shown.live && state !== 'stopped' ? shown.startedAt : undefined;
+  return shown?.adapter === adapter && shown.live && state !== 'stopped' && state !== 'starting' ? shown.startedAt : undefined;
 }
 
 /**
