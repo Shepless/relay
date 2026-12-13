@@ -145,10 +145,13 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
   expect(row(conn, 'SELECT state FROM sessions WHERE id = ?', LEAD)).toEqual({ state: 'idle' });
 });
 
+/** What `git.diff` answers the ops tools: the call it was given. */
+const diff = vi.fn((input: unknown) => Promise.resolve({ asked: input } as never));
+
 test('the ops tools read and tidy real git, advise from the rollups and report Relay\'s health', async () => {
   const { conn, repo, root, worktrees } = project();
   const { call: hostCall } = host();
-  const tools = composeTools(opsTools({ conn, repoDir: repo, worktrees, host: hostCall, now: () => 100 * 86_400_000 }));
+  const tools = composeTools(opsTools({ conn, repoDir: repo, worktrees, host: hostCall, procedures: { 'git.diff': diff }, now: () => 100 * 86_400_000 }));
 
   // git: what it holds, a stash dropped by name only, a copy Relay made removed (row, folder and branch), a first commit only where none is.
   writeFileSync(join(repo, 'shared.txt'), 'changed\n');
@@ -159,6 +162,13 @@ test('the ops tools read and tidy real git, advise from the rollups and report R
   const git = await call(tools, 'git_status') as { branch: string; hasCommit: boolean; stashes: string[]; copies: { id: string }[] };
   expect([git.branch, git.hasCommit, git.stashes.length, git.copies.map((each) => each.id)]).toEqual(['main', true, 1, [copy.id]]);
   expect(await call(tools, 'git_status', { sliceId: S1 })).toMatchObject({ copy: { id: copy.id, branch: 'relay/one' }, status: [], commits: [expect.stringContaining('one')] });
+  // a diff is the owner's own `git.diff`, asked as the window asks it
+  const REL = 'rel-1';
+  expect(await call(tools, 'git_status', { sliceId: S1, includeDiff: true, path: 'one.txt' })).toEqual({ asked: { target: 'slice', sliceId: S1, path: 'one.txt' } });
+  expect(await call(tools, 'git_status', { releaseId: REL })).toEqual({ asked: { target: 'release', releaseId: REL } });
+  await expect(call(tools, 'git_status', { sliceId: S1, releaseId: REL })).rejects.toThrow('not both');
+  await expect(call(tools, 'git_status', { includeDiff: true })).rejects.toThrow('needs a sliceId');
+  expect(diff).toHaveBeenCalledTimes(2);
   await expect(call(tools, 'git_tidy', { action: 'drop_stash', stash: 'HEAD; rm -rf /' })).rejects.toThrow('stash@{0}');
   await call(tools, 'git_tidy', { action: 'drop_stash', stash: 'stash@{0}' });
   await expect(call(tools, 'git_tidy', { action: 'remove_copy', copyId: 'not-a-copy' })).rejects.toThrow('copy Relay made');
@@ -170,7 +180,7 @@ test('the ops tools read and tidy real git, advise from the rollups and report R
   execFileSync('git', ['init', '--quiet', '-b', 'main'], { cwd: fresh });
   for (const [key, value] of [['user.name', 'Relay Test'], ['user.email', 'test@relay.invalid'], ['commit.gpgsign', 'false']]) sh(fresh, 'config', key as string, value as string);
   writeFileSync(join(fresh, 'a.txt'), 'a\n');
-  const freshTools = composeTools(opsTools({ conn, repoDir: fresh, worktrees, host: hostCall }));
+  const freshTools = composeTools(opsTools({ conn, repoDir: fresh, worktrees, host: hostCall, procedures: { 'git.diff': diff } }));
   expect(await call(freshTools, 'git_tidy', { action: 'commit_first', message: 'Start' })).toEqual({ commit: sh(fresh, 'rev-parse', 'HEAD') });
 
   // Efficiency: the steps ranked with the slowest step in the window (up to and including now), both narrowed by the same filter;
@@ -239,7 +249,7 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
   const at = 100 * 86_400_000;
   const mediaTools = { ffmpeg: true, ffprobe: false, transcriber: 'whisper' };
   const hostCall: HostCall = async () => ({ version: '3.0.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1, mediaTools });
-  const tools = composeTools(opsTools({ conn, repoDir: repo, worktrees, host: hostCall, now: () => at }));
+  const tools = composeTools(opsTools({ conn, repoDir: repo, worktrees, host: hostCall, procedures: { 'git.diff': diff }, now: () => at }));
 
   conn.db.exec(`
     UPDATE slices SET title = 'Scheduled active', state = 'active', current_step = 'build' WHERE id = '${S1}';

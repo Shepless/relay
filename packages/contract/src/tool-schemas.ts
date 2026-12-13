@@ -615,7 +615,12 @@ export const TOOL_SCHEMAS = {
     cwd: str('The folder it runs in, from the project\'s top folder.'),
   }),
   // Git, health and efficiency
-  git_status: tool('Git status', 'What git holds, for the project or one slice.', {}, { sliceId: text('Only this slice\'s worktree.') }),
+  git_status: tool('Git status', 'What git holds, for the project or one slice; with includeDiff or a releaseId, what changed.', {}, {
+    sliceId: text('Only this slice\'s worktree.'),
+    releaseId: text('Read the combined diff for this release.'),
+    includeDiff: bool('When true with sliceId, returns the structured diff (changed files, stats and hunks).'),
+    path: text('With includeDiff or releaseId: return only this relative file path\'s diff.'),
+  }),
   git_tidy: actionTool('Tidy git', 'Tidy git: drop a stash, remove a copy, or commit first.', ACTION_SETS.git_tidy),
   relay_health: tool('Relay health', 'What Relay noticed going wrong with itself.', {}, { dismiss: bool('Dismiss what it shows now.') }),
   efficiency_report: tool('Efficiency report', 'What the steps cost, ranked by model, how each check command ran by phase, where the money and time went, how dispatches failed and were judged, each model\'s cache use, the newest releases, and suggestions for spending less; the last 30 days by default. With `releaseId`, that release\'s slices instead; with `sliceId`, that slice\'s step waterfall.', {}, {

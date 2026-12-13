@@ -135,7 +135,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   integration: destroy(LEAD, ['integrations.connections', 'integrations.bindings'], OUTSIDE, { remove: OWNER }),
   command_run: card(LEAD, [], true, OUTSIDE),
   // Git, health and efficiency
-  git_status: look(ANY, ['release.pullRequests']),
+  git_status: look(ANY, ['release.pullRequests', 'git.diff']),
   git_tidy: destroy(LEAD),
   relay_health: change(CHAT, ['global.server.status'], SAME),
   efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.releaseSlices', 'efficiency.sliceWaterfall', 'efficiency.runMeasures', 'efficiency.stepRankings']),

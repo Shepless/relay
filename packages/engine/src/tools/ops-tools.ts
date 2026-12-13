@@ -1,7 +1,7 @@
 // Lead's tools over git and Relay's own health: what git holds and tidying it
 // (only copies Relay made, only stashes by name, a first commit only where there is none), what the steps cost with
 // suggestions for spending less from the efficiency rollups, and what Relay noticed going wrong.
-import { RPC_CATALOG, type RpcInput } from '@relay-v3/contract';
+import { RPC_CATALOG, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync } from 'node:fs';
 import { currentBranch, gitTest, runGit } from '../git/git';
@@ -18,6 +18,8 @@ interface OpsToolPlaces {
   /** The project's copies: `git_tidy` removes one only through them, so its row and branch go too. */
   readonly worktrees: Pick<Worktrees, 'remove'>;
   readonly host: HostCall;
+  /** The owner's own `git.diff`, which `git_status` reads a diff through. */
+  readonly procedures: Pick<RpcHandlerMap, 'git.diff'>;
   readonly now?: () => number;
 }
 
@@ -76,8 +78,18 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
   const now = places.now ?? Date.now;
   const efficiency = projectHandlers(conn, now);
 
+  /** The slice's or release's diff, asked of `git.diff` as the owner's window asks it. */
+  const diffOf = (sliceId: string | undefined, releaseId: string | undefined, path: string | undefined) => {
+    if (releaseId === undefined && sliceId === undefined) throw new Error('includeDiff needs a sliceId');
+    const target = releaseId === undefined ? { target: 'slice', sliceId } : { target: 'release', releaseId };
+    return places.procedures['git.diff'](RPC_CATALOG['git.diff'].input.parse({ ...target, ...(path === undefined ? {} : { path }) }) as RpcInput<'git.diff'>);
+  };
+
   const gitStatus: ToolHandler = async (args) => {
     const sliceId = optionalId(args, 'sliceId', 'slice');
+    const releaseId = optionalText(args, 'releaseId');
+    if (sliceId !== undefined && releaseId !== undefined) throw new Error('Give a sliceId or a releaseId, not both');
+    if (releaseId !== undefined || args.includeDiff === true) return diffOf(sliceId, releaseId, optionalText(args, 'path'));
     if (sliceId !== undefined) {
       const copy = conn.prepare(SLICE_COPY).get(sliceId) as Worktree | undefined;
       if (!copy) return { sliceId, copy: null };

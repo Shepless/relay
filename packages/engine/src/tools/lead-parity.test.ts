@@ -466,7 +466,7 @@ const PLAN: readonly Plan[] = [
     ]),
   },
   { tool: 'project', calls: one({ action: 'remove', work: 'later', data: 'keep' }) },
-  { tool: 'git_status', calls: one(), proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },
+  { tool: 'git_status', calls: () => [{}, { sliceId: S1, includeDiff: true, path: 'a.ts' }, { releaseId: 'rel-1', path: 'a.ts' }], proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },
   { tool: 'relay_health', calls: one() },
   {
     tool: 'efficiency_report',

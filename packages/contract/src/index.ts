@@ -13,6 +13,7 @@ export { SchemaError } from './schema';
 export { ANNOTATE_LIMITS } from './rpc/preview';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 export { CARD_BINDING_KINDS, type CardBinding } from './rpc/chat';
+export { DIFF_LIMITS } from './rpc/git';
 export { CLEANUP_BUCKETS, FILES_DELETE_MAX } from './rpc/files';
 export { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX, type TriggerEventKind, type TriggerRunStatus } from './rpc/triggers';
 export { HTTP_ROUTES, type HttpRoute } from './rpc/http';

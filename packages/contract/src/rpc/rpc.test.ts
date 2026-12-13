@@ -7,7 +7,7 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
@@ -326,6 +326,20 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     },
     bad: { op: 'run', buckets: ['docs'] },
     badPath: '$.buckets[0]',
+  },
+  {
+    name: 'git.diff',
+    input: { target: 'slice', sliceId: SLICE, path: 'src/a.ts' },
+    output: {
+      source: 'worktree', baseCommit: 'abc', headCommit: null, worktree: { path: '/w/build/1', branch: 'relay/one' }, totalFiles: 1, truncatedFiles: false,
+      totalAdditions: 1, totalDeletions: 0, slices: [],
+      files: [{
+        path: 'src/a.ts', oldPath: null, status: 'added', binary: false, additions: 1, deletions: 0, truncated: false, truncatedReason: null, slices: [{ sliceId: SLICE, code: '01', title: 'One' }],
+        hunks: [{ header: '@@ -0,0 +1 @@', oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, lines: [{ kind: 'add', oldLine: null, newLine: 1, text: 'x' }] }],
+      }],
+    },
+    bad: { target: 'release', releaseId: '' },
+    badPath: '$.releaseId',
   },
   {
     name: 'files.settings',
@@ -728,8 +742,8 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
   expect(viewSub.safeParse({ type: 'view.sub', subId: 's1', view: { name: 'triggers' } })).toMatchObject({ ok: false, issues: [{ path: '$.view.projectId' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 90, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(90);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 91, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(91);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

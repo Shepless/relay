@@ -910,7 +910,7 @@ describe('liveAdapters', () => {
     `);
     const tools = composeTools(opsTools({
       conn: e.conn, repoDir: e.repo,
-      worktrees: { remove: () => Promise.resolve() }, host: () => Promise.resolve({}),
+      worktrees: { remove: () => Promise.resolve() }, host: () => Promise.resolve({}), procedures: { 'git.diff': () => Promise.reject(new Error('not asked')) },
       now: () => now,
     }));
     const caller = { role: 'lead' as const, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };

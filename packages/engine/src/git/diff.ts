@@ -1,0 +1,260 @@
+// `git.diff`: what a slice changed (its live copy with uncommitted and untracked files, or the commits it landed) or what a
+// release ships, read from git and held to `DIFF_LIMITS`. Every command goes through `runGit` (so the safe git config, no
+// external diff, and the worktree back-link proof) with a hard timeout, and the owner's `path` only ever follows `--`, as a
+// literal pathspec, after it is proven a relative path inside the repository.
+import { DIFF_LIMITS, type RpcOutput } from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
+import { existsSync } from 'node:fs';
+import { lstat, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { gitTest, runGit } from './git';
+import { addedFile, BudgetSpender, listChanges, oversizedFile, parseDiff, wantsPatch, type DiffBudget, type DiffFile } from './diff-parser';
+import type { Worktrees } from './worktrees';
+
+type Diff = RpcOutput<'git.diff'>;
+type SliceTag = Diff['slices'][number];
+type Changes = Pick<Diff, 'files' | 'totalFiles' | 'truncatedFiles' | 'totalAdditions' | 'totalDeletions'>;
+
+export interface DiffPlaces {
+  readonly conn: SqlConnection;
+  readonly repoDir: string;
+  readonly worktrees: Pick<Worktrees, 'buildFor'>;
+  /** Aborted when the engine drains, ending any git command still running. */
+  readonly signal: AbortSignal;
+}
+
+interface Git {
+  run(cwd: string, args: readonly string[]): Promise<string>;
+  test(cwd: string, args: readonly string[]): Promise<boolean>;
+}
+
+const SHA = /^[0-9a-f]{7,64}$/i;
+/** A file is told binary by a NUL in its first bytes, as git does. */
+const BINARY_SAMPLE = 8192;
+const INVALID_PATH = 'Invalid diff path: must be a relative path inside the repository';
+
+const SLICE = 'SELECT state, landed_from AS landedFrom, landed_to AS landedTo FROM slices WHERE id = ?';
+const LATEST_RUN = 'SELECT id FROM runs WHERE slice_id = ? ORDER BY created_at DESC, id DESC LIMIT 1';
+const RUN_BASE = "SELECT base_commit AS sha FROM worktrees WHERE run_id = ? AND kind = 'build' ORDER BY created_at DESC LIMIT 1";
+const RUN_HEAD = 'SELECT head_commit AS sha FROM step_dispatches WHERE run_id = ? AND head_commit IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1';
+const RELEASE = 'SELECT milestone_id AS milestoneId, commit_id AS commitId, released_at AS releasedAt FROM releases WHERE id = ?';
+const RELEASE_SLICE_COLUMNS = `s.id, s.title, s.milestone_id AS milestoneId, s.position, s.landed_from AS landedFrom, s.landed_to AS landedTo,
+  s.landed_paths_json AS paths, m.code AS milestoneCode FROM slices AS s LEFT JOIN milestones AS m ON m.id = s.milestone_id`;
+const SLICES_OF_RELEASE = `SELECT ${RELEASE_SLICE_COLUMNS} WHERE s.release_id = ? ORDER BY s.position, s.id`;
+// An open release of a milestone that is not stamped on its slices yet (made before releases were trains): its milestone's finished slices.
+const SLICES_OF_MILESTONE = `SELECT ${RELEASE_SLICE_COLUMNS}
+  WHERE s.milestone_id = ?1 AND (s.state = 'completed' OR (?2 = 1 AND s.state = 'released')) ORDER BY s.position, s.id`;
+const PREVIOUS_RELEASE = `SELECT commit_id AS commitId FROM releases WHERE released_at IS NOT NULL AND id <> ? AND commit_id IS NOT NULL
+  AND released_at <= coalesce(?, 9223372036854775807) ORDER BY released_at DESC, id DESC LIMIT 1`;
+
+interface SliceRow { state: string; landedFrom: string | null; landedTo: string | null }
+interface ReleaseRow { milestoneId: string | null; commitId: string | null; releasedAt: number | null }
+interface ReleaseSlice {
+  id: SliceTag['sliceId']; title: string; milestoneId: string; milestoneCode: string | null; position: number;
+  landedFrom: string | null; landedTo: string | null; paths: string | null;
+}
+
+/** A path the owner named, proven relative and inside the repository, or undefined when none was named. */
+function checkedPath(path: string | undefined): string | undefined {
+  if (path === undefined) return undefined;
+  const bad = path === '' || path.startsWith('/') || path.includes('\0') || path.includes('\\') || path.split('/').some((part) => part === '..' || part === '.');
+  if (bad) throw new Error(INVALID_PATH);
+  return path;
+}
+
+/** Git as this read runs it: a literal-pathspec call that ends at the engine's drain or after the timeout, whichever is first. */
+function gitOf({ signal }: DiffPlaces): Git {
+  const limited = (args: readonly string[]): [string[], AbortSignal] => [['--literal-pathspecs', ...args], AbortSignal.any([signal, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs)])];
+  return {
+    run: (cwd, args) => runGit(cwd, ...limited(args)),
+    test: (cwd, args) => gitTest(cwd, ...limited(args)),
+  };
+}
+
+const emptyDiff = (source: Diff['source'], baseCommit: string | null, headCommit: string | null, slices: readonly SliceTag[] = []): Diff =>
+  ({ source, baseCommit, headCommit, worktree: null, totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0, slices, files: [] });
+
+/** The bounds of an answer: a file asked for by `path` may be bigger than one of many. */
+const budgetFor = (path: string | undefined): DiffBudget => path === undefined
+  ? { maxFileBytes: DIFF_LIMITS.maxFileBytes, maxFileLines: DIFF_LIMITS.maxFileLines, maxTotalBytes: DIFF_LIMITS.maxTotalBytes }
+  : { maxFileBytes: DIFF_LIMITS.maxSingleFileBytes, maxFileLines: DIFF_LIMITS.maxSingleFileLines, maxTotalBytes: DIFF_LIMITS.maxTotalBytes };
+
+/** A file git does not track yet, as wholly added; null for anything but a regular file (a symlink is never followed). */
+async function untrackedFile(cwd: string, path: string, spender: BudgetSpender): Promise<DiffFile | null> {
+  const full = join(cwd, path);
+  const info = await lstat(full).catch(() => null);
+  if (!info?.isFile()) return null;
+  if (info.size > DIFF_LIMITS.maxSingleFileBytes) return oversizedFile(path);
+  const bytes = await readFile(full);
+  return addedFile(path, bytes.subarray(0, BINARY_SAMPLE).includes(0) ? null : bytes.toString('utf8'), info.size, spender);
+}
+
+/**
+ * The files of `git diff <revs>` in `cwd` (with the untracked files of a live copy), the first `maxFiles` of them in full and every
+ * file counted. Only the shown text files whose counts fit the line bound are patched, so a huge or binary file never reaches
+ * the output buffer; a rename names both its paths so `-M` still pairs them.
+ */
+async function readChanges(git: Git, cwd: string, revs: readonly string[], path: string | undefined, untracked: boolean): Promise<Changes> {
+  const budget = budgetFor(path);
+  const spender = new BudgetSpender(budget);
+  const range = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-M'];
+  const spec = [...revs, '--', ...(path === undefined ? [] : [path])];
+  const [numstat, nameStatus] = await Promise.all([git.run(cwd, [...range, '--numstat', '-z', ...spec]), git.run(cwd, [...range, '--name-status', '-z', ...spec])]);
+  const tracked = listChanges({ numstat, nameStatus });
+  const shown = tracked.changes.slice(0, DIFF_LIMITS.maxFiles);
+  const patched = shown.filter((change) => wantsPatch(change, budget.maxFileLines)).flatMap((change) => change.oldPath === null ? [change.path] : [change.oldPath, change.path]);
+  // Fixed prefixes and unquoted paths, whatever the user's git config, so the patch's headers name files as `-z` does.
+  const patch = patched.length === 0 ? ''
+    : await git.run(cwd, ['-c', 'core.quotePath=false', ...range, '--unified=3', '--src-prefix=a/', '--dst-prefix=b/', ...revs, '--', ...patched]);
+  const files = parseDiff(shown, patch, spender);
+  let totalFiles = tracked.changes.length;
+  let totalAdditions = tracked.additions;
+  if (untracked) {
+    const names = (await git.run(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', ...(path === undefined ? [] : [path])])).split('\0').filter(Boolean);
+    totalFiles += names.length;
+    for (const name of names.slice(0, Math.max(0, DIFF_LIMITS.maxFiles - files.length))) {
+      const file = await untrackedFile(cwd, name, spender);
+      if (file === null) {
+        totalFiles -= 1; // not a file to show: a symlink, or gone
+        continue;
+      }
+      files.push(file);
+      totalAdditions += file.additions;
+    }
+  }
+  return { files, totalFiles, truncatedFiles: totalFiles > files.length, totalAdditions, totalDeletions: tracked.deletions };
+}
+
+/** Which of `shas` are commits in the repository, and them in full: one command, whatever their number. */
+async function knownCommits(git: Git, repoDir: string, shas: readonly (string | null | undefined)[]): Promise<{ has(sha: string | null | undefined): boolean; full(sha: string): string }> {
+  const wanted = [...new Set(shas.filter((sha): sha is string => typeof sha === 'string' && SHA.test(sha)))];
+  const found = wanted.length === 0 ? [] : (await git.run(repoDir, ['rev-list', '--no-walk', '--ignore-missing', ...wanted, '--'])).split('\n').filter(Boolean);
+  const match = (sha: string): string | undefined => found.find((each) => each.startsWith(sha.toLowerCase()));
+  return { has: (sha) => typeof sha === 'string' && SHA.test(sha) && match(sha) !== undefined, full: (sha) => match(sha) ?? sha };
+}
+
+/** The first parent of `commit`, or null for a root commit. */
+async function parentOf(git: Git, repoDir: string, commit: string): Promise<string | null> {
+  return (await git.run(repoDir, ['rev-list', '--parents', '-n', '1', commit])).trim().split(' ')[1] ?? null;
+}
+
+/** A commit range of the repository: its changes, with the untracked files of none. */
+async function commitDiff(git: Git, repoDir: string, source: Diff['source'], base: string | null, head: string, path: string | undefined, slices: readonly SliceTag[] = []): Promise<Diff> {
+  // A root commit is diffed against the empty tree, which git has no name for but can compute.
+  const from = base ?? (await git.run(repoDir, ['hash-object', '-t', 'tree', '/dev/null'])).trim();
+  const changes = await readChanges(git, repoDir, [from, head], path, false);
+  return { source, baseCommit: base, headCommit: head, worktree: null, slices, ...changes };
+}
+
+/** A slice built in a copy still on disk: everything it changed since its base, committed or not, and the files git does not track yet. */
+async function liveSliceDiff(git: Git, build: { path: string; branch: string | null; baseCommit: string }, path: string | undefined): Promise<Diff> {
+  const head = await git.run(build.path, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).then((out) => out.trim(), () => null);
+  const changes = await readChanges(git, build.path, [build.baseCommit], path, true);
+  return { source: 'worktree', baseCommit: build.baseCommit, headCommit: head, worktree: { path: build.path, branch: build.branch }, slices: [], ...changes };
+}
+
+/** What a slice landed, as far as git still knows it: its recorded range, else its landing commit alone, else its last run's own commits. */
+async function landedRange(git: Git, places: DiffPlaces, slice: SliceRow, runId: string | undefined): Promise<{ base: string | null; head: string } | null> {
+  const { conn, repoDir } = places;
+  const runBase = runId === undefined ? undefined : (conn.prepare(RUN_BASE).get(runId) as { sha: string } | undefined)?.sha;
+  const runHead = runId === undefined ? undefined : (conn.prepare(RUN_HEAD).get(runId) as { sha: string } | undefined)?.sha;
+  const known = await knownCommits(git, repoDir, [slice.landedFrom, slice.landedTo, runBase, runHead]);
+  if (known.has(slice.landedTo)) {
+    const head = known.full(slice.landedTo as string);
+    return { base: known.has(slice.landedFrom) ? known.full(slice.landedFrom as string) : await parentOf(git, repoDir, head), head };
+  }
+  return known.has(runBase) && known.has(runHead) ? { base: known.full(runBase as string), head: known.full(runHead as string) } : null;
+}
+
+export async function readSliceDiff(places: DiffPlaces, sliceId: string, rawPath?: string): Promise<Diff> {
+  const path = checkedPath(rawPath);
+  const git = gitOf(places);
+  const slice = places.conn.prepare(SLICE).get(sliceId) as SliceRow | undefined;
+  if (!slice) throw new Error(`No slice ${sliceId}`);
+  const runId = (places.conn.prepare(LATEST_RUN).get(sliceId) as { id: string } | undefined)?.id;
+  const build = runId === undefined ? undefined : places.worktrees.buildFor(runId);
+  if (build && existsSync(build.path)) return liveSliceDiff(git, build, path);
+  const landed = await landedRange(git, places, slice, runId);
+  if (landed) return commitDiff(git, places.repoDir, 'merged', landed.base, landed.head, path);
+  if (slice.state === 'planned' || slice.state === 'queued') return emptyDiff('none', null, null);
+  throw new Error('Worktree and merge commits for this slice are no longer available in git.');
+}
+
+/** Each slice's code: its two-digit place in its milestone, led by the milestone's code only when the slices come from several. */
+function tagsOf(slices: readonly ReleaseSlice[]): SliceTag[] {
+  const several = new Set(slices.map((slice) => slice.milestoneId)).size > 1;
+  return slices.map((slice) => {
+    const place = String(slice.position).padStart(2, '0');
+    return { sliceId: slice.id, code: several && slice.milestoneCode ? `${slice.milestoneCode}/${place}` : place, title: slice.title };
+  });
+}
+
+/** The paths each slice recorded as landed, as the slices that touched them. */
+function slicesByPath(slices: readonly ReleaseSlice[], tags: readonly SliceTag[]): Map<string, SliceTag[]> {
+  const byPath = new Map<string, SliceTag[]>();
+  slices.forEach((slice, at) => {
+    const tag = tags[at] as SliceTag;
+    let paths: unknown;
+    try {
+      paths = slice.paths === null ? [] : JSON.parse(slice.paths);
+    } catch {
+      paths = []; // a record this reader cannot use tags nothing
+    }
+    for (const path of Array.isArray(paths) ? paths : []) if (typeof path === 'string') byPath.set(path, [...(byPath.get(path) ?? []), tag]);
+  });
+  return byPath;
+}
+
+function tagFiles(files: readonly DiffFile[], byPath: ReadonlyMap<string, readonly SliceTag[]>): DiffFile[] {
+  return files.map((file) => {
+    const tags = [...(byPath.get(file.path) ?? []), ...(file.oldPath === null ? [] : (byPath.get(file.oldPath) ?? []))];
+    return tags.length === 0 ? file : { ...file, slices: tags.filter((tag, at) => tags.findIndex((other) => other.sliceId === tag.sliceId) === at) };
+  });
+}
+
+/** The slices a release carries: those stamped with it, else (an open release of a milestone, made before trains) its milestone's finished ones. */
+function releaseSlices(conn: SqlConnection, releaseId: string, release: ReleaseRow): ReleaseSlice[] {
+  const stamped = conn.prepare(SLICES_OF_RELEASE).all(releaseId) as unknown as ReleaseSlice[];
+  if (stamped.length > 0 || release.milestoneId === null) return stamped;
+  return conn.prepare(SLICES_OF_MILESTONE).all(release.milestoneId, release.releasedAt === null ? 0 : 1) as unknown as ReleaseSlice[];
+}
+
+/** The latest of the commits slices landed, by ancestry (timestamps tie within a second): the first `--topo-order` lists, a child before its parents. */
+async function landedTip(git: Git, repoDir: string, landed: readonly string[]): Promise<string | null> {
+  const unique = [...new Set(landed)];
+  if (unique.length < 2) return unique[0] ?? null;
+  return (await git.run(repoDir, ['rev-list', '--topo-order', '-n', '1', ...unique, '--'])).trim() || null;
+}
+
+/** The commits a release spans: its own commit (else the newest its slices landed) back to the last release it follows (else where its slices began). */
+async function releaseRange(git: Git, places: DiffPlaces, releaseId: string, release: ReleaseRow, slices: readonly ReleaseSlice[]): Promise<{ base: string | null; head: string | null }> {
+  const { conn, repoDir } = places;
+  const previous = (conn.prepare(PREVIOUS_RELEASE).get(releaseId, release.releasedAt) as { commitId: string } | undefined)?.commitId;
+  const tos = slices.map((slice) => slice.landedTo);
+  const froms = slices.map((slice) => slice.landedFrom);
+  const known = await knownCommits(git, repoDir, [release.commitId, previous, ...froms, ...tos]);
+  const head = known.has(release.commitId) ? known.full(release.commitId as string) : await landedTip(git, repoDir, tos.filter((to) => known.has(to)).map((to) => known.full(to as string)));
+  if (head === null) return { base: null, head: null };
+  if (known.has(previous) && await git.test(repoDir, ['merge-base', '--is-ancestor', previous as string, head])) return { base: known.full(previous as string), head };
+  const starts = [...new Set(froms.filter((from): from is string => known.has(from)).map((from) => known.full(from)))];
+  if (starts.length === 1) return { base: starts[0] as string, head };
+  const merged = starts.length < 2 ? null : (await git.run(repoDir, ['merge-base', '--octopus', ...starts]).catch(() => '')).trim();
+  return { base: merged || await parentOf(git, repoDir, head), head };
+}
+
+export async function readReleaseDiff(places: DiffPlaces, releaseId: string, rawPath?: string): Promise<Diff> {
+  const path = checkedPath(rawPath);
+  const git = gitOf(places);
+  const release = places.conn.prepare(RELEASE).get(releaseId) as ReleaseRow | undefined;
+  if (!release) throw new Error(`No release ${releaseId}`);
+  const slices = releaseSlices(places.conn, releaseId, release);
+  const tags = tagsOf(slices);
+  const { base, head } = await releaseRange(git, places, releaseId, release, slices);
+  if (head === null) {
+    if (release.commitId === null && slices.every((slice) => slice.landedTo === null)) return emptyDiff('none', null, null, tags);
+    throw new Error('Release commits are no longer available in git.');
+  }
+  if (base === head) return emptyDiff('release', base, head, tags);
+  const diff = await commitDiff(git, places.repoDir, 'release', base, head, path, tags);
+  return { ...diff, files: tagFiles(diff.files, slicesByPath(slices, tags)) };
+}

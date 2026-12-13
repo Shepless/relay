@@ -13,6 +13,7 @@ import { ChatReads, OWNER_HELD, searchChat } from './chat-reads';
 import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
+import { gitHandlers } from './git-handlers';
 import { ViewHub, type ViewSources } from './hub';
 import type { Worktrees } from '../git/worktrees';
 import { planSource, roadmapPlan } from './plan';
@@ -248,6 +249,7 @@ export class EngineSession {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
       }, process.env, options.worktrees),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
+      ...(options.repoDir && options.worktrees ? gitHandlers({ conn, repoDir: options.repoDir, worktrees: options.worktrees, signal: this.stopCalls.signal }) : {}),
       ...recordsHandlers(options, this.now, onDeleted, chat),
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
