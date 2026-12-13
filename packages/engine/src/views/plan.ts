@@ -12,6 +12,7 @@ type Plan = RpcOutput<'roadmap.get'>;
 type MilestoneView = Plan['milestones'][number];
 type SliceView = MilestoneView['slices'][number];
 type Attachment = NonNullable<MilestoneView['attachments']>[number];
+type PrState = NonNullable<SliceView['prState']>;
 type Archived = NonNullable<RpcInput<'roadmap.get'>['archived']>;
 
 /** A slice's unified hold and due retry as stored: its hold columns and its `pipeline_runtime` row's `next_retry_at`. */
@@ -49,6 +50,11 @@ interface SliceRow extends HoldColumns {
   readonly checksTotal: number;
   readonly tasksDone: number;
   readonly tasksTotal: number;
+  readonly deliveryBranch: string | null;
+  readonly prNumber: number | null;
+  readonly prUrl: string | null;
+  readonly prState: PrState | null;
+  readonly landedBranch: string | null;
 }
 
 /** One milestone with one of its slices (all slice columns null for a milestone with none), in plan order. */
@@ -61,6 +67,10 @@ type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRo
   readonly archivedAt: number | null;
   /** The milestone's attached records as the JSON array SQLite built, in path order. */
   readonly attachmentsJson: string;
+  readonly branchName: string | null;
+  readonly milestonePrNumber: number | null;
+  readonly milestonePrUrl: string | null;
+  readonly milestonePrState: PrState | null;
 };
 
 /**
@@ -74,9 +84,11 @@ const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${HOLD_COLUMNS}, s.cur
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id AND met = 1) AS checksMet,
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id) AS checksTotal,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id AND done = 1) AS tasksDone,
-    (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id) AS tasksTotal`;
+    (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id) AS tasksTotal,
+    s.delivery_branch AS deliveryBranch, s.pr_number AS prNumber, s.pr_url AS prUrl, s.pr_state AS prState, s.landed_branch AS landedBranch`;
 const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, m.archived_at AS archivedAt,
     (SELECT json_group_array(json_object('path', path, 'note', note) ORDER BY path) FROM record_attachments WHERE milestone_id = m.id) AS attachmentsJson,
+    m.branch_name AS branchName, m.pr_number AS milestonePrNumber, m.pr_url AS milestonePrUrl, m.pr_state AS milestonePrState,
     ${SLICE_COLUMNS}
   FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id ${RUNTIME_JOIN}`;
 const PLAN_ORDER = 'ORDER BY m.position, m.id, s.position, s.id';
@@ -94,6 +106,11 @@ const ARCHIVED = `${PLAN_COLUMNS} WHERE m.archived_at IS NOT NULL ORDER BY m.arc
 /** One milestone by id, whether live or archived, with its slices in plan order. */
 const ONE_MILESTONE = `${PLAN_COLUMNS} WHERE m.id = ? ORDER BY s.position, s.id`;
 const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s ${RUNTIME_JOIN} WHERE s.id IN (SELECT value FROM json_each(?))`;
+
+/** The fields of `values` that are set: a slice or milestone never delivered by branch or pull request carries none of them. */
+function present<T extends Record<string, string | number | null>>(values: T): { [K in keyof T]?: Exclude<T[K], null> } {
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null)) as { [K in keyof T]?: Exclude<T[K], null> };
+}
 
 /** A slice's checks and tasks as stored; a slice with none stored counts its plan's, none of them yet met or done. */
 function sliceView(row: SliceRow): SliceView {
@@ -113,6 +130,7 @@ function sliceView(row: SliceRow): SliceView {
     tasks: row.tasksTotal > 0 ? { done: row.tasksDone, total: row.tasksTotal } : { done: 0, total: plan.tasks.length },
     updatedAt: row.updatedAt,
     queuedSeq: row.queuedSeq,
+    ...present({ deliveryBranch: row.deliveryBranch, prNumber: row.prNumber, prUrl: row.prUrl, prState: row.prState, landedBranch: row.landedBranch }),
   };
 }
 
@@ -125,7 +143,8 @@ const sameCounts = (a: Counts, b: Counts): boolean =>
   a === b || (a !== undefined && b !== undefined && Object.keys(a).every((key) => a[key] === b[key]));
 
 const sameSummary = (a: SliceView, b: SliceView): boolean =>
-  a.outcome === b.outcome && a.updatedAt === b.updatedAt && a.queuedSeq === b.queuedSeq && a.releaseId === b.releaseId && sameCounts(a.checks, b.checks) && sameCounts(a.tasks, b.tasks);
+  a.outcome === b.outcome && a.updatedAt === b.updatedAt && a.queuedSeq === b.queuedSeq && a.releaseId === b.releaseId
+  && a.deliveryBranch === b.deliveryBranch && a.prNumber === b.prNumber && a.prUrl === b.prUrl && a.prState === b.prState && a.landedBranch === b.landedBranch && sameCounts(a.checks, b.checks) && sameCounts(a.tasks, b.tasks);
 
 const sameHold = (a: SliceView['hold'], b: SliceView['hold']): boolean =>
   a === b || (a !== null && b !== null && a.code === b.code && a.reason === b.reason && a.since === b.since);
@@ -158,7 +177,8 @@ const sameAttachments = (a: readonly Attachment[] = [], b: readonly Attachment[]
 
 function keepMilestone(old: MilestoneView | undefined, next: MilestoneView): MilestoneView {
   const same = old !== undefined && old.code === next.code && old.title === next.title && old.purpose === next.purpose
-    && old.status === next.status && sameAttachments(old.attachments, next.attachments) && old.slices.length === next.slices.length
+    && old.status === next.status && old.branchName === next.branchName && old.prNumber === next.prNumber && old.prUrl === next.prUrl
+    && old.prState === next.prState && sameAttachments(old.attachments, next.attachments) && old.slices.length === next.slices.length
     && old.slices.every((slice, i) => slice === next.slices[i]);
   return same ? old : next;
 }
@@ -277,7 +297,8 @@ class PlanSource implements ViewSource<Plan> {
     const built = new Map<string, MilestoneView>();
     for (const [id, { row, attachments, slices }] of groups) {
       const next: MilestoneView = {
-        milestoneId: id as MilestoneId, code: row.code, title: row.milestoneTitle, purpose: row.purpose, status: milestoneStatus(slices), ...attachments, slices,
+        milestoneId: id as MilestoneId, code: row.code, title: row.milestoneTitle, purpose: row.purpose, status: milestoneStatus(slices), ...attachments,
+        ...present({ branchName: row.branchName, prNumber: row.milestonePrNumber, prUrl: row.milestonePrUrl, prState: row.milestonePrState }), slices,
         ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }), // a live milestone's view carries no archive time
       };
       built.set(id, keepMilestone(old.get(id), next));

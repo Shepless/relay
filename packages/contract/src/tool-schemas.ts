@@ -184,7 +184,8 @@ const launch: JsonSchema = { description: 'How its tool is started ("add" and "e
 
 /** The project's own settings, then the host's: the names `project` `set_setting` takes. */
 const PROJECT_SETTINGS = [
-  'check_command', 'release_by_itself', 'merge_pull_requests', 'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days', 'file_retention_days',
+  'check_command', 'release_by_itself', 'merge_pull_requests', 'target_branch', 'delivery_mode', 'pr_merge_mode', 'milestone_merge_mode', 'release_policy',
+  'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days', 'file_retention_days',
   'inline_payload_max_bytes', 'theme', 'notify', 'spillWatermarkPercent', 'leadDefault', 'governorReservedCores',
   'governorTestSlots', 'governorCoresPerTest', 'updateConnectionId', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
   'notifyEvents.releaseReady', 'notifyEvents.milestoneReleased', 'notifyEvents.sliceCompleted', 'notifyEvents.updateAvailable',

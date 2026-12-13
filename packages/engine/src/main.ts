@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { BtwRunner } from './acp/btw-runner';
 import { migrateKnowledgePacksToDocs } from './files/migrate';
 import { promptAssembler } from './files/prompt';
-import { currentBranch } from './git/git';
+import { resolveTargetBranch } from './git/target-branch';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
 import { ProjectIntegrationsStore } from './integrations/registry';
 import { AbTestRunner } from './pipeline/abtest-runner';
@@ -90,13 +90,17 @@ const scheduler = new WakeScheduler(conn, {
   busy: (sessionId) => runner.busy(sessionId),
   deliver: wakeDelivery(conn, new ChatQueue(conn, blobs, Date.now), runner),
 }, blobs);
-// Slices build in worktrees made from the branch the repository is on; a folder that is no git repository has none
-// (said in the log), and a build there fails at its worktree with git's own error.
-const head = await currentBranch(repoDir).catch((error: unknown) => {
-  fail('reading the repository branch')(error);
+// Slices build in worktrees made from the project's target branch, persisted on the first wake and read live, so a repository
+// later left on another branch never moves it. A folder that is no git repository has none (said in the log), and a
+// build there fails at its worktree with git's own error.
+const target = await resolveTargetBranch(conn, repoDir).catch((error: unknown) => {
+  fail('resolving the target branch')(error);
   return null;
 });
-const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs/heads/', '') ?? 'main', worktreeRoot: join(projectDir, 'worktrees') }, Date.now, {
+const worktrees = new Worktrees(conn, {
+  repoDir, worktreeRoot: join(projectDir, 'worktrees'),
+  get mainBranch(): string { return target?.mainBranch ?? 'main'; },
+}, Date.now, {
   // A build recipe's installs run under a `test` lease, contained by its budget, as the project check does.
   lease: leasedBy(leases, 'test'),
 });
@@ -162,6 +166,7 @@ const session: EngineSession = new EngineSession({
     triggers.start();
   },
   repoDir,
+  worktrees,
   recordsDir,
   send,
   bridge,

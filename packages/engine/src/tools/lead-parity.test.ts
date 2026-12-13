@@ -128,7 +128,6 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'pipeline.retry#target=land': 'Retrying a run\'s landing on main.',
   'pipeline.retry#target=land.runId': 'Retrying a run\'s landing on main.',
   'release.decide#note': 'milestone release\'s go card carries no note for the release.',
-  'release.settings#op=get': 'Reading the project\'s release settings (release_by_itself, merge_pull_requests).',
   'global.subscriptions.registry#refresh': 'ai_tools reads the cached presets and registry; the window can refetch them.',
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
@@ -352,6 +351,7 @@ const PLAN: readonly Plan[] = [
       notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'carbon', 'notifyEvents.failures': 'off',
       leadDefault: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2',
       updateConnectionId: 'c1', file_retention_days: '14',
+      target_branch: 'main', delivery_mode: 'milestone_branch', pr_merge_mode: 'auto', milestone_merge_mode: 'direct', release_policy: 'auto_on_milestone',
     }).map(([setting, value]) => ({ action: 'set_setting', setting, value })),
   },
   {

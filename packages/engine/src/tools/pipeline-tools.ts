@@ -228,6 +228,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     const said = new Map((conn.prepare(SETUP_CONSENTS).all() as { key: string; value: string }[]).map((row) => [row.key.slice('setup:'.length), JSON.parse(row.value) as { state?: string; note?: string }]));
     const tests = await settings['pipeline.tests']({ op: 'get' });
     const { deployment } = await settings['integrations.bindings']({ op: 'get' });
+    const delivery = await settings['release.settings']({ op: 'get' });
     const done: Record<SetupId, boolean> = {
       check: tests.command !== null,
       release: !('mode' in deployment.target && deployment.target.mode === 'none'),
@@ -237,7 +238,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     /** What the repository suggests for the check, and where the deployment target came from and what is wrong with it: advice, never acted on. */
     const advice: Partial<Record<SetupId, object>> = {
       check: { detected: tests.detectedCommand ?? null },
-      release: { source: deployment.source, problem: deployment.problem },
+      release: { source: deployment.source, problem: deployment.problem, delivery: delivery.settings, ...(delivery.status ? { deliveryStatus: delivery.status } : {}) },
     };
     return (Object.keys(SETUP_ITEMS) as SetupId[]).map((id) => ({ id, title: SETUP_ITEMS[id], done: done[id], state: said.get(id)?.state ?? null, note: said.get(id)?.note ?? null, ...advice[id] }));
   };

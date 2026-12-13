@@ -1,11 +1,14 @@
-// The project's settings procedures (house rules, the project check, the deployment binding and release settings, pull
+// The project's settings procedures (house rules, the project check, the deployment binding, the delivery and release settings, pull
 // requests, probed through `git/github`, and the files' auto-clean window) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
 // every read is one primary-key lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
-import type { DeploymentTarget, RpcHandlerMap, RpcOutput } from '@relay-v3/contract';
+import type { DeploymentTarget, RpcHandlerMap, RpcInput, RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { probeGitHub, refused, runCommand, type RunCommand } from '../git/github';
+import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
+import { syncOpenPrStates } from '../git/milestone-branch';
+import { checkoutMismatch, validateTargetBranch } from '../git/target-branch';
+import type { Worktrees } from '../git/worktrees';
 import { retentionDaysOf } from '../files/store';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import type { Leased } from '../pipeline/containment';
@@ -16,6 +19,8 @@ import { resultOf } from './project-handlers';
 
 type Baseline = RpcOutput<'pipeline.baseline'>;
 type ReleaseSettings = RpcOutput<'release.settings'>['settings'];
+type ReleaseChanges = Extract<RpcInput<'release.settings'>, { op: 'set' }>['changes'];
+type DeliveryStatus = NonNullable<RpcOutput<'release.settings'>['status']>;
 
 /** The house rules a repository carries itself, read (never written) while the owner has set none. */
 const RULES_FILE = join('.relay', 'rules.md');
@@ -25,11 +30,20 @@ const SETTING = {
   rules: `SELECT house_rules AS value, (SELECT CAST(value AS INTEGER) FROM standing_consents WHERE key = 'import:v2') AS importedAt
     FROM project_settings WHERE id = 1`,
   check: 'SELECT check_command AS value FROM project_settings WHERE id = 1',
-  release: 'SELECT release_by_itself AS byItself, merge_pull_requests AS pullRequests FROM project_settings WHERE id = 1',
+  release: `SELECT target_branch AS targetBranch, delivery_mode AS deliveryMode, pr_merge_mode AS prMergeMode,
+    milestone_merge_mode AS milestoneMergeMode, release_policy AS releasePolicy FROM project_settings WHERE id = 1`,
+  /** A slice in the merge queue is landing on the branch the target names now. */
+  merging: 'SELECT EXISTS (SELECT 1 FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL) AS busy',
 } as const;
-/** Both release settings in one statement; a setting left out keeps its value. */
-const SET_RELEASE = `UPDATE project_settings SET release_by_itself = coalesce(?, release_by_itself),
-  merge_pull_requests = coalesce(?, merge_pull_requests) WHERE id = 1`;
+/**
+ * The five delivery and release settings in one statement, a setting left out keeping its value; the two older columns
+ * (`release_by_itself`, `merge_pull_requests`) are then re-derived from the policy and the mode, so they never disagree.
+ */
+const SET_RELEASE = `UPDATE project_settings SET target_branch = coalesce(?, target_branch), delivery_mode = coalesce(?, delivery_mode),
+  pr_merge_mode = coalesce(?, pr_merge_mode), milestone_merge_mode = coalesce(?, milestone_merge_mode),
+  release_policy = coalesce(?, release_policy) WHERE id = 1`;
+const SYNC_LEGACY = `UPDATE project_settings SET release_by_itself = release_policy = 'auto_on_milestone',
+  merge_pull_requests = delivery_mode = 'pull_request' WHERE id = 1`;
 /** The newest baseline, through the primary key read backwards. */
 const BASELINE = 'SELECT outcome, created_at AS checkedAt FROM baselines ORDER BY id DESC LIMIT 1';
 
@@ -40,20 +54,56 @@ type SettingsProcedures = Pick<RpcHandlerMap,
  * The settings procedures. `repoDir`: the project's repository, where its own rules file, a release's Dockerfile and
  * its GitHub remote are; without it, none of those can be found. `check`: where a run of the project check keeps its
  * output, what stops it (the session's drain), the clock its outcome is kept by, and the `test` lease it runs under
- * (contained by the lease's budget); without it, the check cannot run.
+ * (contained by the lease's budget); without it, the check cannot run. `worktrees`: with them, reading the pull requests
+ * also settles the open ones GitHub has merged or closed.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
   check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased },
-  env: Readonly<Record<string, string | undefined>> = process.env): SettingsProcedures {
+  env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees): SettingsProcedures {
   const read = (sql: string): string | null => (conn.prepare(sql).get() as { value: string | null }).value;
   const write = (column: 'house_rules' | 'check_command', value: string | null): void => {
     conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(value);
   };
-  const pullRequests = (): Promise<RpcOutput<'release.pullRequests'>> =>
-    repoDir === undefined ? Promise.resolve(refused('This engine was not told where the repository is')) : probeGitHub(repoDir, run);
+  const pullRequests = async (): Promise<RpcOutput<'release.pullRequests'>> => {
+    if (repoDir === undefined) return refused('This engine was not told where the repository is');
+    const standing = await probeGitHub(repoDir, run);
+    if (!standing.canOpen || worktrees === undefined) return standing;
+    const synced = await syncOpenPrStates({ conn, worktrees, run });
+    return synced.ok ? standing : { ...standing, reason: synced.reason };
+  };
   const releaseSettings = (): ReleaseSettings => {
-    const row = conn.prepare(SETTING.release).get() as { byItself: number; pullRequests: number };
-    return { byItself: row.byItself === 1, pullRequests: row.pullRequests === 1 };
+    const row = conn.prepare(SETTING.release).get() as {
+      targetBranch: string | null; deliveryMode: 'direct' | 'pull_request' | 'milestone_branch'; prMergeMode: 'manual' | 'auto';
+      milestoneMergeMode: 'direct' | 'pull_request'; releasePolicy: 'manual' | 'auto_on_milestone';
+    };
+    const { targetBranch, ...modes } = row;
+    return {
+      ...(targetBranch === null ? {} : { targetBranch }), ...modes,
+      byItself: row.releasePolicy === 'auto_on_milestone', pullRequests: row.deliveryMode === 'pull_request',
+    };
+  };
+  /** Where the repository stands against the settings; none without a repository or a target branch. */
+  const deliveryStatus = async (targetBranch: string | undefined): Promise<DeliveryStatus | undefined> => {
+    if (repoDir === undefined || targetBranch === undefined) return undefined;
+    const github = await probeGitHub(repoDir, run);
+    const repo = github.canOpen ? await repoOf(repoDir, run) : null;
+    return {
+      ...(await checkoutMismatch(repoDir, targetBranch)),
+      github: { connected: github.canOpen, repo: repo?.ok === true ? repo.value.repo : null, reason: github.reason },
+    };
+  };
+  /** Refuses a change that cannot be carried out, before any of it is kept. */
+  const checkRelease = async (changes: ReleaseChanges): Promise<void> => {
+    const { targetBranch, deliveryMode, milestoneMergeMode, pullRequests: viaPullRequests } = changes;
+    if (targetBranch !== undefined) {
+      if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the target branch cannot be checked');
+      await validateTargetBranch(repoDir, targetBranch);
+      if ((conn.prepare(SETTING.merging).get() as { busy: number }).busy === 1) throw new Error('A slice is being merged: change the target branch once it has landed');
+    }
+    if (deliveryMode === 'pull_request' || milestoneMergeMode === 'pull_request' || viaPullRequests === true) {
+      const standing = await pullRequests();
+      if (!standing.canOpen) throw new Error(standing.reason ?? 'Pull requests cannot be opened');
+    }
   };
   return {
     'roadmap.rules': (input) => {
@@ -91,15 +141,22 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     },
     'release.settings': async (input) => {
       if (input.op === 'set') {
-        const { byItself, pullRequests: viaPullRequests } = input.changes;
-        if (viaPullRequests === true) {
-          const standing = await pullRequests();
-          if (!standing.canOpen) throw new Error(standing.reason ?? 'Pull requests cannot be opened');
-        }
-        const flag = (value: boolean | undefined): number | null => (value === undefined ? null : Number(value));
-        conn.prepare(SET_RELEASE).run(flag(byItself), flag(viaPullRequests));
+        const changes = input.changes;
+        await checkRelease(changes);
+        // The older names are aliases: a mode or policy given beside them wins. Turning pull requests off only leaves the mode when it was that one.
+        const current = releaseSettings();
+        const mode = changes.deliveryMode ?? (changes.pullRequests === undefined ? null
+          : changes.pullRequests ? 'pull_request' : current.deliveryMode === 'pull_request' ? 'direct' : null);
+        const policy = changes.releasePolicy ?? (changes.byItself === undefined ? null : changes.byItself ? 'auto_on_milestone' : 'manual');
+        conn.transaction(() => {
+          conn.prepare(SET_RELEASE).run(changes.targetBranch ?? null, mode, changes.prMergeMode ?? null, changes.milestoneMergeMode ?? null, policy);
+          conn.prepare(SYNC_LEGACY).run();
+          conn.changed('project_settings', 1);
+        });
       }
-      return { settings: releaseSettings() };
+      const settings = releaseSettings();
+      const status = await deliveryStatus(settings.targetBranch);
+      return { settings, ...(status === undefined ? {} : { status }) };
     },
     'release.pullRequests': () => pullRequests(),
     'files.settings': (input) => {

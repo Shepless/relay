@@ -1,4 +1,4 @@
-import type { EngineToServer, RpcOutput, SliceId } from '@relay-v3/contract';
+import type { EngineToServer, RpcInput, RpcOutput, SliceId } from '@relay-v3/contract';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -227,8 +227,9 @@ test('settings procedures keep house rules, the check and release settings on pr
 
   expect(await rpc(engine, 'integrations.bindings', { op: 'get' })).toMatchObject({ deployment: { target: { integrationKey: 'relay', mode: 'none' }, source: 'detected', problem: null } });
 
-  expect(await rpc(engine, 'release.settings', { op: 'set', changes: { byItself: true } })).toEqual({ settings: { byItself: true, pullRequests: false } });
-  expect(await rpc(engine, 'release.settings', { op: 'get' })).toEqual({ settings: { byItself: true, pullRequests: false } });
+  const settings = { byItself: true, pullRequests: false, deliveryMode: 'direct', prMergeMode: 'manual', milestoneMergeMode: 'direct', releasePolicy: 'auto_on_milestone' };
+  expect(await rpc(engine, 'release.settings', { op: 'set', changes: { byItself: true } })).toEqual({ settings });
+  expect(await rpc(engine, 'release.settings', { op: 'get' })).toEqual({ settings });
 });
 
 test('integrations.bindings answers every Area, binds and resets them, and refuses what the catalog or the repository does not allow', async () => {
@@ -293,7 +294,34 @@ test('pull requests can be opened only once the GitHub CLI is signed in, and the
     { number: 14, title: 'Relay 0.6.0: the new engine and the redesigned panel', url: 'https://github.com/Shepless/relay/pull/14' },
     { number: 13, title: 'feat(team): add Reset Agent to Default and retire stale-runner processes', url: 'https://github.com/Shepless/relay/pull/13' },
   ] });
-  expect(await handlers['release.settings']({ op: 'set', changes: { pullRequests: true } })).toEqual({ settings: { byItself: false, pullRequests: true } });
+  expect(await handlers['release.settings']({ op: 'set', changes: { pullRequests: true } })).toMatchObject({ settings: { byItself: false, pullRequests: true, deliveryMode: 'pull_request' } });
+});
+
+test('release.settings validates the target branch, keeps all five delivery settings with the older two in step, and reports whether the checkout is on the target', async () => {
+  const { repo, cleanup } = tempRepo();
+  const engine = engineOf();
+  made.push({ remove: cleanup });
+  const offline = (): Promise<{ ok: false; reason: string }> => Promise.resolve({ ok: false, reason: 'no GitHub' });
+  const handlers = settingsHandlers(engine.conn, repo, offline);
+  const set = (changes: Extract<RpcInput<'release.settings'>, { op: 'set' }>['changes']) => handlers['release.settings']({ op: 'set', changes });
+  sh(repo, 'branch', 'staging');
+
+  await expect(set({ targetBranch: '-x' })).rejects.toThrow('not a valid branch name');
+  await expect(set({ targetBranch: 'nowhere' })).rejects.toThrow('does not exist');
+  await expect(set({ deliveryMode: 'pull_request' })).rejects.toThrow('no GitHub remote');
+  await expect(set({ milestoneMergeMode: 'pull_request' })).rejects.toThrow('no GitHub remote');
+  expect(await set({ targetBranch: 'main' })).toMatchObject({ settings: { targetBranch: 'main' }, status: { checkoutBranch: 'main', checkoutMatchesTarget: true, github: { connected: false, reason: 'The repository has no GitHub remote named origin' } } });
+
+  const kept = await set({ targetBranch: 'staging', deliveryMode: 'milestone_branch', prMergeMode: 'auto', milestoneMergeMode: 'direct', releasePolicy: 'auto_on_milestone' });
+  expect(kept).toMatchObject({
+    settings: { targetBranch: 'staging', deliveryMode: 'milestone_branch', prMergeMode: 'auto', milestoneMergeMode: 'direct', releasePolicy: 'auto_on_milestone', byItself: true, pullRequests: false },
+    status: { checkoutBranch: 'main', checkoutMatchesTarget: false },
+  });
+  expect(engine.conn.db.prepare('SELECT release_by_itself AS a, merge_pull_requests AS b FROM project_settings').get()).toEqual({ a: 1, b: 0 });
+  expect((await set({ byItself: false })).settings).toMatchObject({ releasePolicy: 'manual', byItself: false, targetBranch: 'staging' });
+
+  engine.conn.db.exec(`${SEED}; UPDATE pipeline_runtime SET merge_queue_seq = 1`);
+  await expect(set({ targetBranch: 'main' })).rejects.toThrow('being merged');
 });
 
 test('pipeline.tests run checks the repository, keeps each run\'s exit, classification and output, keeps HEAD\'s baseline and pushes it to the baseline view; unconfigured, it refuses', async () => {

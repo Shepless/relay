@@ -11,6 +11,9 @@ export const mentionCandidate = discriminated(
   object({ kind: literal('slice'), sliceId, milestoneId, code: nullable(name), title: string() }),
 );
 
+/** Where a pull request Relay raised stands. */
+const prState = oneOf(['open', 'merged', 'closed']);
+
 /** The roadmap as a plan: milestones, slices, their plans and set-up. */
 export const ROADMAP_PROCEDURES = {
   /**
@@ -32,6 +35,11 @@ export const ROADMAP_PROCEDURES = {
           archivedAt: optional(timestamp),
           /** Records attached to the milestone (each reaches all its slices), in path order; absent when it has none. */
           attachments: optional(array(recordAttachment)),
+          /** The milestone's own branch and the combined pull request that lands it, in a milestone-branch delivery. */
+          branchName: optional(nullable(name)),
+          prNumber: optional(nullable(count)),
+          prUrl: optional(nullable(name)),
+          prState: optional(nullable(prState)),
           slices: array(
             object({
               sliceId,
@@ -51,6 +59,12 @@ export const ROADMAP_PROCEDURES = {
               updatedAt: optional(timestamp),
               /** Its place in the build queue while it is queued. */
               queuedSeq: optional(nullable(count)),
+              /** The branch and pull request it was delivered by, and the branch it landed on, once it has. */
+              deliveryBranch: optional(nullable(name)),
+              prNumber: optional(nullable(count)),
+              prUrl: optional(nullable(name)),
+              prState: optional(nullable(prState)),
+              landedBranch: optional(nullable(name)),
             }),
           ),
         }),

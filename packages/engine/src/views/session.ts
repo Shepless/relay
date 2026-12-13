@@ -14,6 +14,7 @@ import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
 import { ViewHub, type ViewSources } from './hub';
+import type { Worktrees } from '../git/worktrees';
 import { planSource, roadmapPlan } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
 import { previewHandlers } from './preview-handlers';
@@ -129,6 +130,8 @@ export interface EngineSessionOptions {
   readonly send: (message: EngineToServer) => void;
   /** The project's repository: without it, `chat.files` stays unanswered, and the repository's own rules file, Dockerfiles and pull requests are not found. */
   readonly repoDir?: string;
+  /** The project's worktrees: with them, reading the pull requests settles the open ones GitHub has merged or closed. */
+  readonly worktrees?: Worktrees;
   /** The project's kept records (`records/`): what `roadmap.attach` attaches must be a file there; without it, attaching is refused. */
   readonly recordsDir?: string;
   /** Procedures this engine answers beyond its chat, roadmap, pipeline and efficiency ones. */
@@ -243,7 +246,7 @@ export class EngineSession {
       ...projectHandlers(conn, this.now, options.blobs, options.recordsDir),
       ...settingsHandlers(conn, options.repoDir, undefined, {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
-      }),
+      }, process.env, options.worktrees),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
       ...recordsHandlers(options, this.now, onDeleted, chat),
       ...(triggers ? triggerHandlers(triggers) : {}),

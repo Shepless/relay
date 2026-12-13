@@ -1,7 +1,7 @@
 // Lead's tools whose data the host owns: the preview and running product, its run and build
 // recipes, its settings (the project's own in `project.db`, the host's over the bridge), and the host's AI tools and
 // workflows. Reads of what the host last pushed come from the snapshots at once; everything else goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
-import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type RpcHandlerMap } from '@relay-v3/contract';
+import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport } from '../visual-qa/preview-inspect';
 import { settingsHandlers } from '../views/settings-handlers';
@@ -13,6 +13,7 @@ import type { ToolHandler } from './server';
 type Args = Readonly<Record<string, unknown>>;
 const fail = (message: string): never => { throw new Error(message); };
 type PreviewStatus = { services: { name: string }[]; targets: { branch: string | null; path: string }[] } & Record<string, unknown>;
+type ReleaseChanges = Extract<RpcInput<'release.settings'>, { op: 'set' }>['changes'];
 type SettingsChanges = HostInput<'global.settings.set'>['changes'];
 type Workflow = Extract<HostInput<'global.workflows.change'>, { op: 'save' }>['workflow'];
 type WorkflowStep = Workflow['steps'][number];
@@ -62,8 +63,16 @@ const HOST_SETTINGS: Readonly<Record<string, (value: string) => SettingsChanges>
   governorCoresPerTest: (value) => ({ governorCoresPerTest: autoOr(value, 1) }),
   updateConnectionId: (value) => ({ updateConnectionId: orNone(value) }),
 };
+/** The delivery and release settings, each answered by `release.settings` (which checks the branch and GitHub). */
+const DELIVERY_SETTINGS: Readonly<Record<string, (value: string) => ReleaseChanges>> = {
+  target_branch: (value) => ({ targetBranch: value.trim() }),
+  delivery_mode: (value) => ({ deliveryMode: oneOf(value, ['direct', 'pull_request', 'milestone_branch']) }),
+  pr_merge_mode: (value) => ({ prMergeMode: oneOf(value, ['manual', 'auto']) }),
+  milestone_merge_mode: (value) => ({ milestoneMergeMode: oneOf(value, ['direct', 'pull_request']) }),
+  release_policy: (value) => ({ releasePolicy: oneOf(value, ['manual', 'auto_on_milestone']) }),
+};
 /** Every setting the project keeps in `project_settings`. */
-const PROJECT_SETTINGS = new Set(['check_command', 'release_by_itself', 'merge_pull_requests', 'file_retention_days', ...Object.keys(PROJECT_COLUMNS)]);
+const PROJECT_SETTINGS = new Set(['check_command', 'release_by_itself', 'merge_pull_requests', 'file_retention_days', ...Object.keys(DELIVERY_SETTINGS), ...Object.keys(PROJECT_COLUMNS)]);
 const NOTIFY_EVENT = /^notifyEvents\.(\w+)$/;
 
 function text(args: Args, key: string): string {
@@ -80,6 +89,13 @@ function onOff(value: string): boolean {
   if (/^(on|yes|true|1)$/i.test(value.trim())) return true;
   if (/^(off|no|false|0)$/i.test(value.trim())) return false;
   throw new Error(`"${value}" is not on or off`);
+}
+
+/** `value` as one of `allowed`, the way `set_setting` is given it. */
+function oneOf<T extends string>(value: string, allowed: readonly T[]): T {
+  const found = allowed.find((each) => each === value.trim());
+  if (found === undefined) throw new Error(`"${value}" is not one of ${allowed.join(', ')}`);
+  return found;
 }
 
 function wholeNumber(value: string, least: number): number {
@@ -125,6 +141,8 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     if (setting === 'check_command') return settings['pipeline.tests']({ op: 'set', command: text({ value }, 'value') });
     if (setting === 'release_by_itself') return settings['release.settings']({ op: 'set', changes: { byItself: onOff(value) } });
     if (setting === 'merge_pull_requests') return settings['release.settings']({ op: 'set', changes: { pullRequests: onOff(value) } });
+    const delivery = DELIVERY_SETTINGS[setting];
+    if (delivery) return settings['release.settings']({ op: 'set', changes: delivery(value) });
     if (setting === 'file_retention_days') return settings['files.settings']({ op: 'set', retentionDays: /^(off|none)$/i.test(value.trim()) ? null : wholeNumber(value, 1) });
     const read = PROJECT_COLUMNS[setting] as (typeof PROJECT_COLUMNS)[string];
     const next = read(value);
