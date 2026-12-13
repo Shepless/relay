@@ -140,9 +140,8 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   }, [rewound]);
   const files = useFilePicker(attachments.add);
   const drop = useFileDrop(attachments.add);
-  // files or diff comments alone are a message too, so Stop gives way to Queue once one is attached
   const hasChips = diffChips.chips.length > 0;
-  const hasMessage = text.trim() !== '' || attachments.paths.length > 0 || hasChips;
+  const hasMessage = isMessage(text, attachments.paths, diffChips.chips);
   const canSend = hasMessage && !attachments.uploading && !sending;
   const submit = (steer: boolean) => {
     if (!canSend) return;
@@ -238,6 +237,11 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       <ComposerFooter error={commandError} text={text} commands={slash !== undefined} running={running} provider={provider} canSteer={canSteer} />
     </div>
   );
+}
+
+/** Files or diff comments alone are a message too, so Stop gives way to Queue once one is attached. */
+function isMessage(text: string, files: readonly string[], chips: readonly Draft[]): boolean {
+  return text.trim() !== '' || files.length > 0 || chips.length > 0;
 }
 
 /** The handed-over diff comments as removable `file:L84–85` chips, the comment on hover. */
