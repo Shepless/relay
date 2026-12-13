@@ -45,32 +45,33 @@ interface Sealed {
   readonly hint: string;
 }
 
-/** Binds a sealed secret to one connection and key version: moved to another row, it no longer opens. */
-const aadOf = (id: string, keyVersion: number): Buffer => Buffer.from(`integration_connection:${id}:v${keyVersion}`, 'utf8');
+/** Binds a sealed secret to one namespace, row id and key version: moved elsewhere, it no longer opens. */
+const aadOf = (namespace: string, id: string, keyVersion: number): Buffer => Buffer.from(`${namespace}:${id}:v${keyVersion}`, 'utf8');
 
-/** Seals and opens connection secrets with the host key. */
+/** Seals and opens secrets with the host key, isolated per `namespace` via GCM AAD. */
 export class SecretBox {
   constructor(
     private readonly key: Buffer,
     private readonly keyVersion = 1,
+    private readonly namespace = 'integration_connection',
   ) {}
 
   seal(id: string, secret: string): Sealed {
     const iv = randomBytes(IV_BYTES);
-    const cipher = createCipheriv(ALGORITHM, this.key, iv).setAAD(aadOf(id, this.keyVersion));
+    const cipher = createCipheriv(ALGORITHM, this.key, iv).setAAD(aadOf(this.namespace, id, this.keyVersion));
     const body = Buffer.concat([cipher.update(JSON.stringify({ secret }), 'utf8'), cipher.final()]);
     return { blob: Buffer.concat([iv, cipher.getAuthTag(), body]), keyVersion: this.keyVersion, hint: maskSecretHint(secret) };
   }
 
   /**
-   * The secret sealed for connection `id`, or null when it cannot be opened: sealed under another host's key, for
-   * another row, or tampered with. Never throws, so an unreadable secret never takes the caller down with it.
+   * The secret sealed for `id` in this namespace, or null when it cannot be opened: sealed under another host's key,
+   * another namespace, another row, or tampered with. Never throws, so an unreadable secret never takes the caller down.
    */
   open(id: string, blob: Uint8Array, keyVersion: number): string | null {
     const bytes = Buffer.from(blob);
     if (bytes.length <= IV_BYTES + TAG_BYTES) return null;
     try {
-      const decipher = createDecipheriv(ALGORITHM, this.key, bytes.subarray(0, IV_BYTES)).setAAD(aadOf(id, keyVersion));
+      const decipher = createDecipheriv(ALGORITHM, this.key, bytes.subarray(0, IV_BYTES)).setAAD(aadOf(this.namespace, id, keyVersion));
       decipher.setAuthTag(bytes.subarray(IV_BYTES, IV_BYTES + TAG_BYTES));
       const text = Buffer.concat([decipher.update(bytes.subarray(IV_BYTES + TAG_BYTES)), decipher.final()]).toString('utf8');
       const { secret } = JSON.parse(text) as { secret?: unknown };

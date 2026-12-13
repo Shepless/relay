@@ -37,12 +37,20 @@ export interface AcpAuthMethod {
   readonly description: string | null;
 }
 
+/** Masked metadata for one sealed secret stored in `subscription_secrets`; plaintext never crosses contract boundaries. */
+export interface SubscriptionSecretHint {
+  readonly envKey: string;
+  readonly hint: string;
+  readonly updatedAt: number;
+}
+
 interface SubscriptionAuth {
   readonly signedIn: boolean;
   readonly account: SubscriptionAccount | null;
   /** The terminal command that signs in when the tool cannot sign in over ACP; null when none is known. */
   readonly signInCommand: string | null;
   readonly authMethods: readonly AcpAuthMethod[];
+  readonly secretHints?: readonly SubscriptionSecretHint[];
 }
 
 /** What the tool said it can do in its ACP `initialize` answer; anything it did not say is false. */
@@ -156,6 +164,7 @@ const BLOCKED_LAUNCH_ENV_KEYS: ReadonlySet<string> = new Set([
 const MAX_COMMAND = 256;
 const MAX_ARGS = 64;
 const MAX_ARG = 1024;
+const MAX_ENV_KEY = 128;
 const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
 const SHELL_METACHARS = /[;&|`$<>\\'"()\r\n]/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -181,11 +190,17 @@ function argProblems(args: readonly string[]): string[] {
   ];
 }
 
+/** Why `envKey` may not be stored as a subscription secret or launch env var, or `[]` when it is safe. */
+export function subscriptionSecretKeyProblems(envKey: string): string[] {
+  if (!ENV_KEY.test(envKey)) return [`environment variable ${JSON.stringify(envKey)} is not a valid name`];
+  return [
+    ...(envKey.length > MAX_ENV_KEY ? [`environment variable ${envKey} is longer than ${MAX_ENV_KEY} characters`] : []),
+    ...(BLOCKED_LAUNCH_ENV_KEYS.has(envKey) || envKey.startsWith('DYLD_') ? [`environment variable ${envKey} may not be set`] : []),
+  ];
+}
+
 function envProblems(env: Readonly<Record<string, string>>): string[] {
-  return Object.keys(env).flatMap((key) => {
-    if (!ENV_KEY.test(key)) return [`environment variable ${JSON.stringify(key)} is not a valid name`];
-    return BLOCKED_LAUNCH_ENV_KEYS.has(key) ? [`environment variable ${key} may not be set`] : [];
-  });
+  return Object.keys(env).flatMap(subscriptionSecretKeyProblems);
 }
 
 /** Why `launch` is unsafe to start, or `[]` when it is safe: it is run without a shell, but is refused shell syntax all the same. */

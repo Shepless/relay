@@ -47,3 +47,21 @@ test('the hint shows the last 4 characters only of a secret long enough to spare
   expect(maskSecretHint('12345678')).toBe('••••5678');
   expect(maskSecretHint('1234567')).toBe('••••');
 });
+
+test('namespaces isolate AAD across tables while preserving default integration_connection decryption', async () => {
+  const key = await loadIntegrationKey(home());
+  const defaultBox = new SecretBox(key);
+  const explicitIntegrationBox = new SecretBox(key, 1, 'integration_connection');
+  const subscriptionBox = new SecretBox(key, 1, 'subscription_secret');
+
+  const integrationSealed = defaultBox.seal('conn-a', SECRET);
+  expect(explicitIntegrationBox.open('conn-a', integrationSealed.blob, 1)).toBe(SECRET);
+  expect(subscriptionBox.open('conn-a', integrationSealed.blob, 1)).toBeNull();
+
+  const subSealed = subscriptionBox.seal('claude:CLAUDE_CODE_OAUTH_TOKEN', SECRET);
+  expect(subscriptionBox.open('claude:CLAUDE_CODE_OAUTH_TOKEN', subSealed.blob, 1)).toBe(SECRET);
+  // Cross-namespace and cross-row AAD mismatches are rejected.
+  expect(defaultBox.open('claude:CLAUDE_CODE_OAUTH_TOKEN', subSealed.blob, 1)).toBeNull();
+  expect(subscriptionBox.open('codex:CLAUDE_CODE_OAUTH_TOKEN', subSealed.blob, 1)).toBeNull();
+  expect(subscriptionBox.open('claude:ANTHROPIC_API_KEY', subSealed.blob, 1)).toBeNull();
+});

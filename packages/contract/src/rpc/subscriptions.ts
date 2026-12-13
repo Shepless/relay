@@ -9,7 +9,7 @@ import {
   type Subscription,
   type SubscriptionPreset,
 } from '../subscriptions';
-import { array, boolean, nullable, number, object, oneOf, record, string, type Schema } from '../schema';
+import { array, boolean, nullable, number, object, oneOf, optional, record, string, type Schema } from '../schema';
 import { name, runner, timestamp } from './common';
 
 const text = nullable(string());
@@ -29,6 +29,12 @@ const quotaWindow = object({
   polledAt: timestamp,
 });
 
+const subscriptionSecretHint = object({
+  envKey: name,
+  hint: name,
+  updatedAt: timestamp,
+});
+
 // `id` stays any name until migration `004` gives migrated `<runner>:<label>` rows a slug id
 export const subscriptionSchema: Schema<Subscription> = object({
   id: name,
@@ -43,6 +49,7 @@ export const subscriptionSchema: Schema<Subscription> = object({
     account: nullable(object({ label: text, email: text, plan: text })),
     signInCommand: text,
     authMethods: array(object({ id: name, name: string(), description: text })),
+    secretHints: optional(array(subscriptionSecretHint)),
   }),
   capabilities: object({
     loadSession: boolean(),

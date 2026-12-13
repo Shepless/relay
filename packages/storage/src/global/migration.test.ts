@@ -40,6 +40,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 19, name: 'retire_midnight_and_highlight' },
     { version: 20, name: 'preview_config' },
     { version: 21, name: 'parallel_reviewers' },
+    { version: 22, name: 'subscription_secrets' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -50,7 +51,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   expect(tables).toEqual(
     [
       'agents', 'concurrency_leases', 'integration_connections', 'previews', 'projects', 'push_subscriptions', 'schema_migrations', 'settings',
-      'subscription_quota_windows', 'subscriptions', 'workflow_step_models', 'workflow_steps', 'workflows',
+      'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
   expect(db.prepare('SELECT count(*) AS rows FROM settings').get()).toEqual({ rows: 1 });
@@ -112,19 +113,25 @@ test('004 turns each runner\'s usage_limits rows into one subscription with a ch
 
   expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 4))).toBe(1);
 
-  const store = storeAt(db, { now: 3_000 });
-  expect(store.subscriptions.list()).toMatchObject([
+  // read as stored: the subscriptions store queries `subscription_secrets` added in 022
+  expect(db.prepare(`SELECT id, label, provider_key AS providerKey, status, launch_command AS command, launch_args_json AS argsJson,
+    signed_in AS signedIn, sign_in_command AS signInCommand, version_package_name AS packageName, version_update_kind AS updateKind
+    FROM subscriptions ORDER BY id`).all()).toEqual([
     {
-      id: 'claude', label: 'Claude Code', providerKey: 'claude', status: 'ready',
-      launch: { command: 'npx', args: ['-y', '@agentclientprotocol/claude-agent-acp'], env: {} },
-      auth: { signedIn: true, signInCommand: 'claude' },
-      version: { packageName: '@agentclientprotocol/claude-agent-acp', updateKind: 'npm' },
-      quotaWindows: [
-        { id: 'Claude & GPT · 5-hour limit', scope: 'Claude & GPT', usedPercent: 30, resetsAt: null, polledAt: 1500 },
-        { id: 'Weekly limit', label: 'Weekly limit', scope: null, usedPercent: 60, resetsAt: 9000, polledAt: 2000 },
-      ],
+      id: 'claude', label: 'Claude Code', providerKey: 'claude', status: 'ready', command: 'npx',
+      argsJson: '["-y","@agentclientprotocol/claude-agent-acp"]', signedIn: 1, signInCommand: 'claude',
+      packageName: '@agentclientprotocol/claude-agent-acp', updateKind: 'npm',
     },
-    { id: 'codex', label: 'Codex', auth: { signedIn: false, signInCommand: 'codex login' }, quotaWindows: [] },
+    {
+      id: 'codex', label: 'Codex', providerKey: 'codex', status: 'ready', command: 'npx',
+      argsJson: '["-y","@zed-industries/codex-acp"]', signedIn: 0, signInCommand: 'codex login',
+      packageName: '@zed-industries/codex-acp', updateKind: 'npm',
+    },
+  ]);
+  expect(db.prepare(`SELECT subscription_id AS subscriptionId, window_key AS id, label, scope, used_percent AS usedPercent,
+    resets_at AS resetsAt, polled_at AS polledAt FROM subscription_quota_windows ORDER BY subscription_id, label, window_key`).all()).toEqual([
+    { subscriptionId: 'claude', id: 'Claude & GPT · 5-hour limit', label: 'Claude & GPT · 5-hour limit', scope: 'Claude & GPT', usedPercent: 30, resetsAt: null, polledAt: 1500 },
+    { subscriptionId: 'claude', id: 'Weekly limit', label: 'Weekly limit', scope: null, usedPercent: 60, resetsAt: 9000, polledAt: 2000 },
   ]);
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'usage_limits'").all()).toEqual([]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
@@ -460,4 +467,35 @@ test('020 backfills each saved recipe into the config the contract reads it as, 
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const plan = db.prepare("EXPLAIN QUERY PLAN SELECT project_id, config_json FROM previews WHERE project_id = 'dev'").all() as { detail: string }[];
   expect(plan.map(({ detail }) => detail)).toEqual([expect.stringMatching(/^SEARCH previews USING (INDEX sqlite_autoindex_previews_1|PRIMARY KEY)/)]);
+});
+
+test('022 adds subscription_secrets with an indexed primary key and refreshes untouched built-in sign-in commands', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 21));
+  const insert = db.prepare(
+    `INSERT INTO subscriptions (id, label, provider_key, launch_command, sign_in_command, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 1, 1)`,
+  );
+  insert.run('claude', 'Claude Code', 'claude', 'npx', 'claude');
+  insert.run('agy', 'Antigravity', 'agy', 'agy', 'agy');
+  insert.run('codex', 'Codex', 'codex', 'npx', 'codex login');
+  insert.run('claude-work', 'Claude Work', 'claude', 'npx', 'claude --profile work');
+  insert.run('opencode', 'OpenCode', 'acp', 'opencode', 'opencode auth login');
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 22))).toBe(1);
+
+  expect(db.prepare('SELECT id, sign_in_command AS signInCommand FROM subscriptions ORDER BY id').all()).toEqual([
+    { id: 'agy', signInCommand: 'agy acp --login' },
+    { id: 'claude', signInCommand: 'claude auth login' },
+    { id: 'claude-work', signInCommand: 'claude --profile work' },
+    { id: 'codex', signInCommand: 'codex login --device-auth' },
+    { id: 'opencode', signInCommand: 'opencode auth login' },
+  ]);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const plan = db
+    .prepare("EXPLAIN QUERY PLAN SELECT env_key, secret_hint, updated_at FROM subscription_secrets WHERE subscription_id = 'claude'")
+    .all() as { detail: string }[];
+  expect(plan.map(({ detail }) => detail)).toEqual([
+    expect.stringMatching(/^SEARCH subscription_secrets USING (INDEX sqlite_autoindex_subscription_secrets_1|PRIMARY KEY) \(subscription_id=\?\)/),
+  ]);
 });

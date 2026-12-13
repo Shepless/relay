@@ -176,7 +176,7 @@ test('sign-in authenticates over ACP when the tool advertises a method, else ans
   const tools = fakeTools();
   const { store, rpc } = plane([], tools);
   await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'codex', label: 'Codex' });
-  expect(await rpc['global.subscriptions.signIn']({ id: 'codex' })).toEqual({ status: 'command_required', command: 'codex login', message: expect.any(String) });
+  expect(await rpc['global.subscriptions.signIn']({ id: 'codex' })).toEqual({ status: 'command_required', command: 'codex login --device-auth', message: expect.any(String) });
 
   store.subscriptions.recordProbe('codex', { ...probeRecordOf(store.subscriptions.get('codex')!), auth: { signedIn: false, account: null, signInCommand: 'codex login', authMethods: [{ id: 'chatgpt', name: 'ChatGPT', description: null }] } });
   expect(await rpc['global.subscriptions.signIn']({ id: 'codex' })).toMatchObject({ status: 'signed_in' });

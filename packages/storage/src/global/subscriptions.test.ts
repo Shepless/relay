@@ -3,13 +3,13 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import { expect, test } from 'vitest';
 import { migratedGlobalDb, storeAt } from './fixture';
 
-const LIST = 'the subscriptions list returns every subscription and every window';
+const LIST = 'the subscriptions list returns every subscription, window and secret hint';
 const launch = (command: string) => ({ command, args: ['acp'], env: { MODE: 'x' } });
 const window = (id: string, usedPercent: number, scope: string | null = 'Gemini') => ({ id, label: id, scope, usedPercent, resetsAt: 9_000, status: null });
 const MODEL_OPTION = { id: 'model', category: 'model', label: 'Model', current: 'opus', values: [{ id: 'opus', label: 'Opus' }] } as const;
 const NPM = { packageName: 'opencode-ai', updateKind: 'npm' } as const;
 
-test('subscriptions read in two queries, single ones by index, and their windows change in one transaction with one event', async () => {
+test('subscriptions read in three queries, single ones by index, and their windows change in one transaction with one event', async () => {
   const db = migratedGlobalDb();
   const announced: (readonly [string, string | number])[] = [];
   const store = storeAt(db, { now: 1_000 }, announced);
@@ -49,17 +49,17 @@ test('subscriptions read in two queries, single ones by index, and their windows
   // Editing keeps the probe and the windows; an explicit custom binary clears the package it was updated from.
   store.subscriptions.save({ id: 'opencode', label: 'Open Code', providerKey: 'acp', launch: launch('oc'), version: { packageName: null, updateKind: 'own' } });
 
-  await withinBudget(db, { maxQueries: 2, allowScans: { subscriptions: LIST, subscription_quota_windows: LIST } }, (counted) => {
+  await withinBudget(db, { maxQueries: 3, allowScans: { subscriptions: LIST, subscription_quota_windows: LIST, subscription_secrets: LIST } }, (counted) => {
     expect(counting(counted).list()).toMatchObject([
-      { id: 'agy', auth: { signedIn: true }, quotaWindows: [{ id: 'weekly', usedPercent: 55, polledAt: 1_600 }] },
-      { id: 'codex' },
+      { id: 'agy', auth: { signedIn: true, secretHints: [] }, quotaWindows: [{ id: 'weekly', usedPercent: 55, polledAt: 1_600 }] },
+      { id: 'codex', auth: { secretHints: [] } },
       {
-        id: 'opencode', label: 'Open Code', launch: launch('oc'), status: 'probing', auth: { signedIn: true }, models: [{ id: 'opus', label: 'Opus' }],
+        id: 'opencode', label: 'Open Code', launch: launch('oc'), status: 'probing', auth: { signedIn: true, secretHints: [] }, models: [{ id: 'opus', label: 'Opus' }],
         version: { current: '1.3.0', available: '1.3.0', packageName: null, updateKind: 'own' }, quotaWindows: [{ id: '5h', usedPercent: 25, polledAt: 1_800 }],
       },
     ]);
   });
-  await withinBudget(db, { maxQueries: 2 }, (counted) => {
+  await withinBudget(db, { maxQueries: 3 }, (counted) => {
     expect(counting(counted).get('agy')?.quotaWindows).toHaveLength(1);
   });
 
@@ -84,4 +84,91 @@ test('subscriptions read in two queries, single ones by index, and their windows
   });
   expect(db.prepare('SELECT subscription_id AS owner FROM subscription_quota_windows').all()).toEqual([{ owner: 'opencode' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('subscription secrets store sealed blobs, project masked hints only, reject blocked keys, cascade on delete, and sync auth_required status', () => {
+  const db = migratedGlobalDb();
+  const clock = { now: 1_000 };
+  const announced: (readonly [string, string | number])[] = [];
+  const store = storeAt(db, clock, announced);
+  store.subscriptions.save({ id: 'claude', label: 'Claude Code', providerKey: 'claude', launch: launch('claude') });
+  store.subscriptions.save({ id: 'codex', label: 'Codex', providerKey: 'codex', launch: launch('codex') });
+  announced.length = 0;
+
+  const blobA = Uint8Array.from(Buffer.from('CIPHERTEXT_SENTINEL_A'));
+  const blobB = Uint8Array.from(Buffer.from('CIPHERTEXT_SENTINEL_B'));
+  const blobC = Uint8Array.from(Buffer.from('CIPHERTEXT_SENTINEL_C'));
+
+  expect(() => store.subscriptions.setSecret('claude', 'LD_PRELOAD', { blob: blobA, keyVersion: 1, hint: '••••1111' })).toThrow(/LD_PRELOAD/);
+  expect(() => store.subscriptions.setSecret('claude', 'NODE_OPTIONS', { blob: blobA, keyVersion: 1, hint: '••••1111' })).toThrow(/NODE_OPTIONS/);
+  expect(() => store.subscriptions.setSecret('claude', 'BAD KEY', { blob: blobA, keyVersion: 1, hint: '••••1111' })).toThrow(/not a valid name/);
+  expect(store.subscriptions.setSecret('missing', 'OPENAI_API_KEY', { blob: blobA, keyVersion: 1, hint: '••••1111' })).toBe(false);
+
+  clock.now = 1_100;
+  expect(store.subscriptions.setSecret('claude', 'CLAUDE_CODE_OAUTH_TOKEN', { blob: blobA, keyVersion: 1, hint: '••••1111' })).toBe(true);
+  clock.now = 1_200;
+  expect(store.subscriptions.setSecret('claude', 'ANTHROPIC_API_KEY', { blob: blobB, keyVersion: 1, hint: '••••2222' })).toBe(true);
+  clock.now = 1_300;
+  expect(store.subscriptions.setSecret('codex', 'OPENAI_API_KEY', { blob: blobC, keyVersion: 2, hint: '••••3333' })).toBe(true);
+  // Overwriting an existing key updates blob, hint, keyVersion, and updatedAt in place.
+  clock.now = 1_400;
+  expect(store.subscriptions.setSecret('claude', 'CLAUDE_CODE_OAUTH_TOKEN', { blob: blobB, keyVersion: 2, hint: '••••9999' })).toBe(true);
+
+  const claude = store.subscriptions.get('claude')!;
+  const all = store.subscriptions.list();
+  expect(claude.auth.secretHints).toEqual([
+    { envKey: 'ANTHROPIC_API_KEY', hint: '••••2222', updatedAt: 1_200 },
+    { envKey: 'CLAUDE_CODE_OAUTH_TOKEN', hint: '••••9999', updatedAt: 1_400 },
+  ]);
+  expect(all.find((s) => s.id === 'codex')!.auth.secretHints).toEqual([
+    { envKey: 'OPENAI_API_KEY', hint: '••••3333', updatedAt: 1_300 },
+  ]);
+  // Zero ciphertext ever leaks through `get()` or `list()`.
+  expect(JSON.stringify(claude)).not.toContain('CIPHERTEXT_SENTINEL');
+  expect(JSON.stringify(all)).not.toContain('CIPHERTEXT_SENTINEL');
+
+  expect(store.subscriptions.listSecretRows('claude')).toEqual([
+    { subscriptionId: 'claude', envKey: 'ANTHROPIC_API_KEY', secretBlob: blobB, keyVersion: 1 },
+    { subscriptionId: 'claude', envKey: 'CLAUDE_CODE_OAUTH_TOKEN', secretBlob: blobB, keyVersion: 2 },
+  ]);
+  expect(store.subscriptions.listSecretRows()).toHaveLength(3);
+
+  expect(store.subscriptions.clearSecret('claude', 'ANTHROPIC_API_KEY')).toBe(true);
+  expect(store.subscriptions.clearSecret('claude', 'ANTHROPIC_API_KEY')).toBe(false);
+  expect(store.subscriptions.get('claude')!.auth.secretHints).toEqual([
+    { envKey: 'CLAUDE_CODE_OAUTH_TOKEN', hint: '••••9999', updatedAt: 1_400 },
+  ]);
+
+  expect(store.subscriptions.clearAllSecrets('claude')).toBe(1);
+  expect(store.subscriptions.clearAllSecrets('claude')).toBe(0);
+  expect(store.subscriptions.listSecretRows('claude')).toEqual([]);
+
+  // Removing a subscription cascades to its secrets and leaves every other subscription's intact.
+  expect(store.subscriptions.setSecret('claude', 'CLAUDE_CODE_OAUTH_TOKEN', { blob: blobA, keyVersion: 1, hint: '••••1111' })).toBe(true);
+  expect(store.subscriptions.remove('claude')).toBe(true);
+  expect(store.subscriptions.listSecretRows()).toEqual([
+    { subscriptionId: 'codex', envKey: 'OPENAI_API_KEY', secretBlob: blobC, keyVersion: 2 },
+  ]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  // `markAuthRequired` and `replaceQuotaWindows(..., signedIn)` keep `status` and `signed_in` in sync.
+  expect(store.subscriptions.markAuthRequired('missing', 'expired')).toBe(false);
+  expect(store.subscriptions.replaceQuotaWindows('codex', [window('5h', 10, null)], 2_000, true)).toBe(true);
+  expect(store.subscriptions.get('codex')).toMatchObject({ status: 'ready', auth: { signedIn: true } });
+
+  expect(store.subscriptions.markAuthRequired('codex', 'session expired')).toBe(true);
+  expect(store.subscriptions.get('codex')).toMatchObject({ status: 'auth_required', lastError: 'session expired', auth: { signedIn: false } });
+
+  expect(store.subscriptions.replaceQuotaWindows('codex', [window('5h', 15, null)], 2_100, true)).toBe(true);
+  expect(store.subscriptions.get('codex')).toMatchObject({ status: 'ready', auth: { signedIn: true } });
+
+  expect(store.subscriptions.replaceQuotaWindows('codex', [], 2_200, false)).toBe(true);
+  expect(store.subscriptions.get('codex')).toMatchObject({ status: 'auth_required', auth: { signedIn: false } });
+
+  // An unrelated `error` status is not cleared to `ready` by a quota poll.
+  expect(store.subscriptions.setStatus('codex', 'error', 'probe failed')).toBe(true);
+  expect(store.subscriptions.replaceQuotaWindows('codex', [window('5h', 20, null)], 2_300, true)).toBe(true);
+  expect(store.subscriptions.get('codex')).toMatchObject({ status: 'error', auth: { signedIn: true } });
+
+  expect(announced.filter(([table]) => table === 'subscriptions').length).toBeGreaterThan(0);
 });

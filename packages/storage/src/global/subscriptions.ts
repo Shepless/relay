@@ -1,4 +1,12 @@
-import { modelsFromOptions, quotaWindowsFor, type LaunchConfig, type QuotaWindow, type Subscription } from '@relay-v3/contract';
+import {
+  modelsFromOptions,
+  quotaWindowsFor,
+  subscriptionSecretKeyProblems,
+  type LaunchConfig,
+  type QuotaWindow,
+  type Subscription,
+  type SubscriptionSecretHint,
+} from '@relay-v3/contract';
 import { groupBy } from '../group-by';
 import type { SqlConnection } from '../migrations/runner';
 import { flag, writeOne } from './write';
@@ -32,20 +40,35 @@ export interface ProbeRecord {
  */
 export type QuotaWindowInput = Omit<QuotaWindow, 'polledAt'> & { readonly polledAt?: number };
 
+/** A secret as the server sealed it with the host key: the bytes, the key's version and a masked hint for display. */
+interface SealedSecret {
+  readonly blob: Uint8Array;
+  readonly keyVersion: number;
+  readonly hint: string;
+}
+
+/** One sealed secret row: only the server, about to unseal it, reads this. */
+interface SubscriptionSecretRow {
+  readonly subscriptionId: string;
+  readonly envKey: string;
+  readonly secretBlob: Uint8Array;
+  readonly keyVersion: number;
+}
+
 /** The built-in subscriptions, by runner: the one place what each is (its launch, sign-in and update path) is said. */
 const BUILT_IN_SUBSCRIPTIONS: Readonly<Record<string, Omit<SubscriptionInput, 'id'>>> = {
   claude: {
-    label: 'Claude Code', providerKey: 'claude', signInCommand: 'claude',
+    label: 'Claude Code', providerKey: 'claude', signInCommand: 'claude auth login',
     launch: { command: 'npx', args: ['-y', '@agentclientprotocol/claude-agent-acp'], env: {} },
     version: { packageName: '@agentclientprotocol/claude-agent-acp', updateKind: 'npm' },
   },
   agy: {
-    label: 'Antigravity', providerKey: 'agy', signInCommand: 'agy',
+    label: 'Antigravity', providerKey: 'agy', signInCommand: 'agy acp --login',
     launch: { command: 'agy', args: ['acp'], env: {} },
     version: { packageName: 'agy', updateKind: 'cli' },
   },
   codex: {
-    label: 'Codex', providerKey: 'codex', signInCommand: 'codex login',
+    label: 'Codex', providerKey: 'codex', signInCommand: 'codex login --device-auth',
     launch: { command: 'npx', args: ['-y', '@zed-industries/codex-acp'], env: {} },
     version: { packageName: '@zed-industries/codex-acp', updateKind: 'npm' },
   },
@@ -85,6 +108,10 @@ interface WindowRow extends QuotaWindow {
   subscriptionId: string;
 }
 
+interface SecretHintRow extends SubscriptionSecretHint {
+  subscriptionId: string;
+}
+
 const SELECT = `SELECT id, label, provider_key AS providerKey, launch_command AS command, launch_args_json AS argsJson,
   launch_env_json AS envJson, status, last_error AS lastError, last_probed_at AS lastProbedAt, signed_in AS signedIn,
   account_json AS accountJson, sign_in_command AS signInCommand, auth_methods_json AS authMethodsJson,
@@ -94,6 +121,19 @@ const SELECT = `SELECT id, label, provider_key AS providerKey, launch_command AS
 
 const SELECT_WINDOWS = `SELECT subscription_id AS subscriptionId, window_key AS id, label, scope, used_percent AS usedPercent,
   resets_at AS resetsAt, status, polled_at AS polledAt FROM subscription_quota_windows`;
+
+// Never selects `secret_blob`: readers learn only which keys are stored and their masked hints.
+const SELECT_SECRET_HINTS = `SELECT subscription_id AS subscriptionId, env_key AS envKey, secret_hint AS hint,
+  updated_at AS updatedAt FROM subscription_secrets`;
+
+const SELECT_SECRET_ROWS = `SELECT subscription_id AS subscriptionId, env_key AS envKey, secret_blob AS secretBlob,
+  key_version AS keyVersion FROM subscription_secrets`;
+
+const UPSERT_SECRET = `INSERT INTO subscription_secrets
+  (subscription_id, env_key, secret_blob, secret_hint, key_version, created_at, updated_at)
+  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE EXISTS (SELECT 1 FROM subscriptions WHERE id = ?1)
+  ON CONFLICT (subscription_id, env_key) DO UPDATE SET secret_blob = excluded.secret_blob,
+    secret_hint = excluded.secret_hint, key_version = excluded.key_version, updated_at = excluded.updated_at`;
 
 const INSERT_WINDOW = `INSERT INTO subscription_quota_windows
   (subscription_id, window_key, label, scope, used_percent, resets_at, status, polled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
@@ -112,7 +152,12 @@ function windowOf(row: WindowRow): QuotaWindow {
   return { id, label, scope, usedPercent, resetsAt, status, polledAt };
 }
 
-function subscriptionOf(row: SubscriptionRow, windows: readonly WindowRow[]): Subscription {
+function secretHintOf(row: SecretHintRow): SubscriptionSecretHint {
+  const { envKey, hint, updatedAt } = row;
+  return { envKey, hint, updatedAt };
+}
+
+function subscriptionOf(row: SubscriptionRow, windows: readonly WindowRow[], secretHints: readonly SecretHintRow[]): Subscription {
   const options = parse<Subscription['options']>(row.optionsJson);
   return {
     id: row.id,
@@ -127,6 +172,7 @@ function subscriptionOf(row: SubscriptionRow, windows: readonly WindowRow[]): Su
       account: row.accountJson === null ? null : parse(row.accountJson),
       signInCommand: row.signInCommand,
       authMethods: parse(row.authMethodsJson),
+      secretHints: secretHints.map(secretHintOf),
     },
     capabilities: parse(row.capabilitiesJson),
     options,
@@ -153,20 +199,23 @@ export class SubscriptionsStore {
     private readonly now: () => number,
   ) {}
 
-  /** Every subscription with its windows, in label order: two queries however many there are. */
+  /** Every subscription with its windows and masked secret hints, in label order: three queries however many there are. */
   list(): Subscription[] {
     const rows = this.conn.prepare(`${SELECT} ORDER BY label, id`).all() as unknown as SubscriptionRow[];
     const windows = this.conn.prepare(`${SELECT_WINDOWS} ORDER BY subscription_id, label, window_key`).all() as unknown as WindowRow[];
-    const byOwner = groupBy(windows, (window) => window.subscriptionId);
-    return rows.map((row) => subscriptionOf(row, byOwner.get(row.id) ?? []));
+    const hints = this.conn.prepare(`${SELECT_SECRET_HINTS} ORDER BY subscription_id, env_key`).all() as unknown as SecretHintRow[];
+    const windowsByOwner = groupBy(windows, (window) => window.subscriptionId);
+    const hintsByOwner = groupBy(hints, (hint) => hint.subscriptionId);
+    return rows.map((row) => subscriptionOf(row, windowsByOwner.get(row.id) ?? [], hintsByOwner.get(row.id) ?? []));
   }
 
-  /** The subscription `id`, found by its key and its windows' index; undefined when there is none. */
+  /** The subscription `id`, found by its key and its children's indexes; undefined when there is none. */
   get(id: string): Subscription | undefined {
     const row = this.conn.prepare(`${SELECT} WHERE id = ?`).get(id) as unknown as SubscriptionRow | undefined;
     if (!row) return undefined;
     const windows = this.conn.prepare(`${SELECT_WINDOWS} WHERE subscription_id = ? ORDER BY label, window_key`).all(id) as unknown as WindowRow[];
-    return subscriptionOf(row, windows);
+    const hints = this.conn.prepare(`${SELECT_SECRET_HINTS} WHERE subscription_id = ? ORDER BY env_key`).all(id) as unknown as SecretHintRow[];
+    return subscriptionOf(row, windows, hints);
   }
 
   /** The built-in subscription of `providerKey`, as a new one of that provider starts; undefined for any other provider. */
@@ -276,6 +325,66 @@ export class SubscriptionsStore {
     );
   }
 
+  /** Marks `id` as needing authentication and clears `signed_in`; false when the subscription does not exist. */
+  markAuthRequired(id: string, lastError: string | null): boolean {
+    return writeOne(
+      this.conn,
+      TABLE,
+      id,
+      "UPDATE subscriptions SET status = 'auth_required', signed_in = 0, last_error = ?, updated_at = ? WHERE id = ?",
+      lastError,
+      this.now(),
+      id,
+    );
+  }
+
+  /** Stores or replaces one sealed secret for `subscriptionId`; throws on an unsafe env key, false when absent. */
+  setSecret(subscriptionId: string, envKey: string, sealed: SealedSecret): boolean {
+    const problems = subscriptionSecretKeyProblems(envKey);
+    if (problems.length > 0) throw new Error(problems[0]);
+    return writeOne(
+      this.conn,
+      TABLE,
+      subscriptionId,
+      UPSERT_SECRET,
+      subscriptionId,
+      envKey,
+      sealed.blob,
+      sealed.hint,
+      sealed.keyVersion,
+      this.now(),
+    );
+  }
+
+  /** Removes one sealed secret from `subscriptionId`; false when none was stored. */
+  clearSecret(subscriptionId: string, envKey: string): boolean {
+    return writeOne(
+      this.conn,
+      TABLE,
+      subscriptionId,
+      'DELETE FROM subscription_secrets WHERE subscription_id = ? AND env_key = ?',
+      subscriptionId,
+      envKey,
+    );
+  }
+
+  /** Removes every sealed secret of `subscriptionId`, returning how many were deleted. */
+  clearAllSecrets(subscriptionId: string): number {
+    return this.conn.transaction(() => {
+      const removed = Number(this.conn.prepare('DELETE FROM subscription_secrets WHERE subscription_id = ?').run(subscriptionId).changes);
+      if (removed > 0) this.conn.changed(TABLE, subscriptionId);
+      return removed;
+    });
+  }
+
+  /** Sealed secret rows for the server to unseal (all subscriptions, or one when `subscriptionId` is given). */
+  listSecretRows(subscriptionId?: string): SubscriptionSecretRow[] {
+    if (subscriptionId === undefined) {
+      return this.conn.prepare(`${SELECT_SECRET_ROWS} ORDER BY subscription_id, env_key`).all() as unknown as SubscriptionSecretRow[];
+    }
+    return this.conn.prepare(`${SELECT_SECRET_ROWS} WHERE subscription_id = ? ORDER BY env_key`).all(subscriptionId) as unknown as SubscriptionSecretRow[];
+  }
+
   /**
    * Puts `windows` (those its provider counts) in place of every window the subscription had, and its sign-in when given, in one transaction with
    * one change. False (and nothing written) when there is no such subscription.
@@ -283,7 +392,9 @@ export class SubscriptionsStore {
   replaceQuotaWindows(id: string, windows: readonly QuotaWindowInput[], polledAt: number, signedIn?: boolean): boolean {
     return this.conn.transaction(() => {
       const touched = this.conn
-        .prepare('UPDATE subscriptions SET signed_in = COALESCE(?, signed_in), updated_at = ? WHERE id = ? RETURNING provider_key AS providerKey')
+        .prepare(`UPDATE subscriptions SET signed_in = COALESCE(?1, signed_in),
+          status = CASE WHEN ?1 = 0 THEN 'auth_required' WHEN ?1 = 1 AND status = 'auth_required' THEN 'ready' ELSE status END,
+          updated_at = ?2 WHERE id = ?3 RETURNING provider_key AS providerKey`)
         .get(signedIn === undefined ? null : flag(signedIn), this.now(), id) as { providerKey: string } | undefined;
       if (!touched) return false;
       this.conn.prepare('DELETE FROM subscription_quota_windows WHERE subscription_id = ?').run(id);

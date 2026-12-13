@@ -2,7 +2,17 @@ import { expect, test } from 'vitest';
 import { LEGACY_MODEL_OPTION_ID, modelsFromOptions, parseAcpAgentVersion, parseAcpAuthMethods, parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues } from './acp-options';
 import { DEFAULT_WORKFLOW_TEMPLATES, workflowProblems } from './pipeline';
 import { RPC_CATALOG } from './rpc/catalog';
-import { DEFAULT_VERSION, EMPTY_CAPABILITIES, earliestQuotaReset, effectiveUsagePercent, launchConfigProblems, type QuotaWindow, type Subscription } from './subscriptions';
+import {
+  DEFAULT_VERSION,
+  EMPTY_CAPABILITIES,
+  earliestQuotaReset,
+  effectiveUsagePercent,
+  launchConfigProblems,
+  subscriptionSecretKeyProblems,
+  type QuotaWindow,
+  type Subscription,
+  type SubscriptionSecretHint,
+} from './subscriptions';
 
 const window = (id: string, usedPercent: number, resetsAt: number | null, scope: string | null = null): QuotaWindow =>
   ({ id, label: id, scope, usedPercent, resetsAt, status: null, polledAt: 1 });
@@ -47,6 +57,21 @@ test('a Subscription and its child QuotaWindows pass the schema only with every 
   expect(launchConfigProblems({ ...launch, env: { LD_PRELOAD: '/tmp/x.so', NODE_OPTIONS: '--require x', 'BAD KEY': '1' } })).toEqual([
     'environment variable LD_PRELOAD may not be set', 'environment variable NODE_OPTIONS may not be set', 'environment variable "BAD KEY" is not a valid name',
   ]);
+
+  const hint: SubscriptionSecretHint = { envKey: 'CLAUDE_CODE_OAUTH_TOKEN', hint: '••••1234', updatedAt: 10 };
+  const withHints: Subscription = { ...subscription, auth: { ...subscription.auth, secretHints: [hint] } };
+  expect(list.parse({ subscriptions: [withHints] })).toEqual({ subscriptions: [withHints] });
+  expect(list.safeParse({ subscriptions: [{ ...subscription, auth: { ...subscription.auth, secretHints: [{ ...hint, secret: 'raw' }] } }] }).ok).toBe(false);
+  expect(list.safeParse({ subscriptions: [{ ...subscription, auth: { ...subscription.auth, secretHints: [{ ...hint, hint: '' }] } }] }).ok).toBe(false);
+
+  expect(subscriptionSecretKeyProblems('CLAUDE_CODE_OAUTH_TOKEN')).toEqual([]);
+  expect(subscriptionSecretKeyProblems('OPENAI_API_KEY')).toEqual([]);
+  expect(subscriptionSecretKeyProblems('1BAD')).toEqual(['environment variable "1BAD" is not a valid name']);
+  expect(subscriptionSecretKeyProblems('A:B')).toEqual(['environment variable "A:B" is not a valid name']);
+  expect(subscriptionSecretKeyProblems('A'.repeat(129))).toEqual([`environment variable ${'A'.repeat(129)} is longer than 128 characters`]);
+  expect(subscriptionSecretKeyProblems('LD_PRELOAD')).toEqual(['environment variable LD_PRELOAD may not be set']);
+  expect(subscriptionSecretKeyProblems('NODE_OPTIONS')).toEqual(['environment variable NODE_OPTIONS may not be set']);
+  expect(subscriptionSecretKeyProblems('DYLD_CUSTOM_FLAG')).toEqual(['environment variable DYLD_CUSTOM_FLAG may not be set']);
 });
 
 test('ACP answers are read by category first, legacy model and mode lists stand in, and extraConfig only adds advertised non-standard options', () => {
