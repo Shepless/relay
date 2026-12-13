@@ -23,6 +23,13 @@ const REQUEST = {
 /** Lets every pending job step run. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
+/**
+ * A build prepares and removes its source on disk before and after Docker runs, which a fixed delay cannot cover on a
+ * loaded host: these wait for the observable outcome instead.
+ */
+const spawned = (spawn: { processes: unknown[] }, count = 1) => vi.waitFor(() => expect(spawn.processes).toHaveLength(count));
+const ended = (releases: ReleaseJobs, projectId: string, id: string) => vi.waitFor(() => expect(releases.get(projectId, id).state).not.toBe('running'));
+
 /** A project checkout with a Dockerfile, and a symlink escaping it. */
 function checkout(): string {
   const root = scratch();
@@ -114,11 +121,11 @@ describe('input validation', () => {
     const { status, job } = await releases.start('p-a', { ...REQUEST, version: 'v3.1.0', idempotencyKey: 'release-v3.1.0' });
     expect(status).toBe(202);
     expect(job.image).toBe('localhost:5000/relay/app:v3.1.0');
-    await settle();
+    await spawned(spawn);
     expect(spawn.processes[0]?.line).toContain('--build-arg RELAY_VERSION=v3.1.0');
     expect(spawn.processes[0]?.line).toContain('-t localhost:5000/relay/app:v3.1.0');
     spawn.processes[0]?.exit(0);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(releases.get('p-a', job.id).state).toBe('succeeded');
   });
 
@@ -138,7 +145,7 @@ describe('build', () => {
     expect(status).toBe(202);
     const [src = ''] = sources;
     expect(job).toMatchObject({ state: 'running', phase: 'build', image: 'localhost:5000/relay/app:1.4.0', id: releaseJobId('p-a', REQUEST) });
-    await settle();
+    await spawned(spawn);
 
     expect(spawn.processes.map((p) => p.line)).toEqual([[
       'docker build', `-f ${join(src, 'Dockerfile')}`,
@@ -152,14 +159,14 @@ describe('build', () => {
     spawn.processes[0]?.write('#1 DONE\n');
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'running', output: '#1 DONE\n' });
     spawn.processes[0]?.exit(0);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', skipped: false, output: '#1 DONE\n', message: null });
   });
 
   test('a build context inside the checkout is passed as its real path', async () => {
     const { releases, spawn, sources } = jobs();
     await releases.start('p-a', { ...REQUEST, context: 'app', dockerfile: './Dockerfile' });
-    await settle();
+    await spawned(spawn);
     expect(spawn.processes[0]?.line.endsWith(` ${join(sources[0] ?? '', 'app')}`)).toBe(true);
   });
 
@@ -168,7 +175,7 @@ describe('build', () => {
     const scripted = docker({ labels });
     const { releases, spawn } = jobs(checkout(), scripted.run);
     const { job } = await releases.start('p-a', REQUEST);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(spawn.processes).toEqual([]);
     expect(scripted.calls).toContain('docker tag localhost:5000/relay/app:1.4.0 localhost:5000/relay/app:latest'); // :latest re-pointed at this version
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', skipped: true });
@@ -176,21 +183,20 @@ describe('build', () => {
     // the same tag built from another commit is rebuilt
     const other = jobs(checkout(), docker({ labels }).run);
     await other.releases.start('p-a', { ...REQUEST, commitId: 'fff0000' });
-    await settle();
-    expect(other.spawn.processes).toHaveLength(1);
+    await spawned(other.spawn);
   });
 
   test('a second start of the same job attaches to it instead of building again', async () => {
     const { releases, spawn } = jobs();
     const first = await releases.start('p-a', REQUEST);
-    await settle();
+    await spawned(spawn);
     const second = await releases.start('p-a', { ...REQUEST });
     expect(second.status).toBe(200);
     expect(second.job.id).toBe(first.job.id);
     expect(spawn.processes).toHaveLength(1);
 
     spawn.processes[0]?.exit(0);
-    await settle();
+    await ended(releases, 'p-a', first.job.id);
     // a finished success is answered, not redone
     expect(await releases.start('p-a', REQUEST)).toMatchObject({ status: 200, job: { state: 'succeeded' } });
     expect(spawn.processes).toHaveLength(1);
@@ -199,24 +205,23 @@ describe('build', () => {
   test('a failed build is reported and runs again when started again', async () => {
     const { releases, spawn } = jobs();
     const { job } = await releases.start('p-a', REQUEST);
-    await settle();
+    await spawned(spawn);
     spawn.processes[0]?.write('ERROR: failed to solve\n');
     spawn.processes[0]?.exit(1);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'docker build failed (1)', output: 'ERROR: failed to solve\n' });
 
     expect((await releases.start('p-a', REQUEST)).status).toBe(202);
-    await settle();
-    expect(spawn.processes).toHaveLength(2);
+    await spawned(spawn, 2);
   });
 
   test('cancel sends the running build SIGTERM and the job ends cancelled', async () => {
     const { releases, spawn } = jobs();
     const { job } = await releases.start('p-a', REQUEST);
-    await settle();
+    await spawned(spawn);
     expect(releases.cancel('p-a', job.id).state).toBe('running');
     expect(spawn.processes[0]?.cancelled()).toBe(true);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'cancelled', message: 'Cancelled' });
     // cancelling a finished job changes nothing
     expect(releases.cancel('p-a', job.id).state).toBe('cancelled');
@@ -227,21 +232,21 @@ describe('build', () => {
     const { releases, spawn } = jobs();
     const { job } = await releases.start('p-a', REQUEST);
     releases.cancel('p-a', job.id);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(spawn.processes).toEqual([]);
     expect(releases.get('p-a', job.id).state).toBe('cancelled');
   });
 
   test('another release job of the same project is refused with 409 while one runs; other projects are not held', async () => {
     const { releases, spawn } = jobs();
-    await releases.start('p-a', REQUEST);
-    await settle();
+    const { job } = await releases.start('p-a', REQUEST);
+    await spawned(spawn);
     await expect(releases.start('p-a', { ...REQUEST, idempotencyKey: 'release-1.5.0', version: '1.5.0' })).rejects.toMatchObject({ status: 409 });
     await expect(releases.start('p-a', { ...REQUEST, phase: 'push' })).rejects.toMatchObject({ status: 409 });
     expect((await releases.start('p-b', REQUEST)).status).toBe(202);
 
     spawn.processes[0]?.exit(0);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect((await releases.start('p-a', { ...REQUEST, idempotencyKey: 'release-1.5.0', version: '1.5.0' })).status).toBe(202);
   });
 });
@@ -284,29 +289,29 @@ describe('clean source', () => {
   test('without a worktree the build reads a git archive of the commit, never the dirty checkout, and the temp dir goes when the job ends', async () => {
     const { releases, spawn, commitId } = repo();
     const { job } = await releases.start('p-a', { ...REQUEST, commitId });
-    await settle();
+    await spawned(spawn);
     const built = builtFrom(spawn.processes[0]?.line);
     expect(built).toMatchObject({ dockerfile: 'FROM scratch\n', secret: false });
     spawn.processes[0]?.exit(0);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(releases.get('p-a', job.id).state).toBe('succeeded');
     expect(existsSync(built.context)).toBe(false);
   });
 
   test('the temp archive is also deleted when the build fails or is cancelled, or the commit is unknown', async () => {
     const { releases, spawn, commitId } = repo();
-    await releases.start('p-a', { ...REQUEST, commitId });
-    await settle();
+    const first = await releases.start('p-a', { ...REQUEST, commitId });
+    await spawned(spawn);
     const failed = builtFrom(spawn.processes[0]?.line).context;
     spawn.processes[0]?.exit(1);
-    await settle();
+    await ended(releases, 'p-a', first.job.id);
     expect(existsSync(failed)).toBe(false);
 
     const { job } = await releases.start('p-a', { ...REQUEST, commitId, idempotencyKey: 'again' });
-    await settle();
+    await spawned(spawn, 2);
     const cancelled = builtFrom(spawn.processes[1]?.line).context;
     releases.cancel('p-a', job.id);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(existsSync(cancelled)).toBe(false);
 
     await expect(releases.start('p-a', { ...REQUEST, commitId: 'deadbeef', idempotencyKey: 'bad' })).rejects.toMatchObject({ status: 400 });
@@ -315,11 +320,11 @@ describe('clean source', () => {
 
   test('a vetted worktree at the commit is built in place; an escaped one is 403 and one at another commit is 400', async () => {
     const { releases, spawn, commitId, worktree, root } = repo();
-    await releases.start('p-a', { ...REQUEST, commitId, worktreePath: worktree });
-    await settle();
+    const { job } = await releases.start('p-a', { ...REQUEST, commitId, worktreePath: worktree });
+    await spawned(spawn);
     expect(builtFrom(spawn.processes[0]?.line)).toMatchObject({ context: worktree, dockerfile: 'FROM scratch\n', secret: false });
     spawn.processes[0]?.exit(0);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(existsSync(worktree)).toBe(true);
 
     await expect(releases.start('p-a', { ...REQUEST, commitId, worktreePath: root, idempotencyKey: 'x1' })).rejects.toMatchObject({ status: 403 });
@@ -489,8 +494,9 @@ describe('bounds', () => {
     const { releases } = jobs(checkout(), docker().run, scriptedSpawn(() => ({ code: 0, output: '' })));
     const ids: string[] = [];
     for (let i = 0; i < MAX_JOBS + 6; i++) {
-      ids.push((await releases.start('p-a', { ...REQUEST, idempotencyKey: `k-${i}` })).job.id);
-      await settle();
+      const { job } = await releases.start('p-a', { ...REQUEST, idempotencyKey: `k-${i}` });
+      ids.push(job.id);
+      await ended(releases, 'p-a', job.id);
       if (i === MAX_JOBS - 1) releases.get('p-a', ids[0] ?? ''); // job 0 read again before the cap is reached: it outlives 1..6
     }
     expect(releases.get('p-a', ids[0] ?? '').state).toBe('succeeded');
@@ -501,11 +507,11 @@ describe('bounds', () => {
   test('a job keeps only the last 8 KB of its output', async () => {
     const { releases, spawn } = jobs();
     const { job } = await releases.start('p-a', REQUEST);
-    await settle();
+    await spawned(spawn);
     spawn.processes[0]?.write(`${'x'.repeat(20_000)}THE END`);
     expect(Buffer.byteLength(releases.get('p-a', job.id).output)).toBeLessThanOrEqual(TAIL_BYTES);
     spawn.processes[0]?.exit(0);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     const output = releases.get('p-a', job.id).output;
     expect(Buffer.byteLength(output)).toBe(TAIL_BYTES);
     expect(output.endsWith('THE END')).toBe(true);
@@ -513,10 +519,10 @@ describe('bounds', () => {
     // Multi-byte UTF-8 never splits a character or exceeds 8 KB after decoding
     const utf8 = jobs();
     const { job: uJob } = await utf8.releases.start('p-a', REQUEST);
-    await settle();
+    await spawned(utf8.spawn);
     utf8.spawn.processes[0]?.write(`a${'é'.repeat(5_000)}`);
     utf8.spawn.processes[0]?.exit(0);
-    await settle();
+    await ended(utf8.releases, 'p-a', uJob.id);
     const uOut = utf8.releases.get('p-a', uJob.id).output;
     expect(Buffer.byteLength(uOut)).toBeLessThanOrEqual(TAIL_BYTES);
     expect(uOut.includes('\uFFFD')).toBe(false);
@@ -562,6 +568,7 @@ describe('HTTP', () => {
     const started = await call('POST', '/releases/p-a/jobs', REQUEST);
     expect(started.status).toBe(202);
     const { job } = (await started.json()) as { job: { id: string } };
+    await spawned(spawn);
     // Release jobs are independent of Updater.busy
     expect(await (await call('GET', '/status')).json()).toMatchObject({ ok: true, busy: false });
     expect((await call('POST', '/releases/p-a/jobs', REQUEST)).status).toBe(200);
@@ -572,15 +579,16 @@ describe('HTTP', () => {
     const authed = await call('POST', '/releases/p-b/jobs', { ...REQUEST, auth: { username: 'robot', password: 'pw' } });
     expect(authed.status).toBe(202);
     await vi.waitFor(() => expect(spawn.processes.at(-1)?.extraEnv?.['DOCKER_CONFIG']).toEqual(expect.stringContaining('relay-docker-cfg-')));
-    releases.cancel('p-b', ((await authed.json()) as { job: { id: string } }).job.id);
-    await settle();
+    const authedId = ((await authed.json()) as { job: { id: string } }).job.id;
+    releases.cancel('p-b', authedId);
+    await ended(releases, 'p-b', authedId);
 
     expect(await (await call('GET', `/releases/p-a/jobs/${job.id}`)).json()).toMatchObject({ ok: true, job: { id: job.id, state: 'running' } });
     expect((await call('GET', `/releases/p-b/jobs/${job.id}`)).status).toBe(404);
     expect((await call('GET', '/releases/p-a/jobs/nope')).status).toBe(400);
 
     expect((await call('POST', `/releases/p-a/jobs/${job.id}/cancel`)).status).toBe(200);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(await (await call('GET', `/releases/p-a/jobs/${job.id}`)).json()).toMatchObject({ job: { state: 'cancelled' } });
   });
 });
