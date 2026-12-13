@@ -432,8 +432,9 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
     run();
     expect(controls().at(-1)).toEqual({ action });
     await screen.answer('preview.control', { ok: true });
-    // The same address after a refresh is a new page: the frame loads it again.
-    if (action !== 'stop') expect(find('iframe')).not.toBe(shown);
+    // Only refresh increments reloads immediately; restart waits for server status.startedAt so it never double-remounts.
+    if (action === 'refresh') expect(find('iframe')).not.toBe(shown);
+    else expect(find('iframe')).toBe(shown);
   }
   screen.show(web('stopped', { target: FEATURE }), 3);
   click(control('Start'));
@@ -589,5 +590,54 @@ test('MobileControlsSheet at 390px: branch, address, services, actions, Keep run
   expect(control('Start').hasAttribute('disabled')).toBe(true);
   click(control('Configure'));
   expect(textOf('[role="dialog"]')).toContain('Configure preview');
+  act(() => screen.root.unmount());
+});
+
+test('start/restart/rebuild do not double-remount the iframe or previewLog stream; refresh remounts even when startedAt is unchanged', async () => {
+  const screen = renderPreview();
+  const compose = (state: string, extra: object = {}) => web(state, { adapter: 'web-compose', ...extra });
+  const logSubs = () => screen.sent.filter((message) => message.type === 'stream.sub').length;
+
+  screen.show(compose('running', { startedAt: 100 }), 1);
+  click(control('Logs'));
+  expect(logSubs()).toBe(1);
+
+  // Restart: RPC answer does not remount; server startedAt update remounts iframe and previewLog once.
+  const frame1 = find('iframe');
+  click(menu('Restart'));
+  await screen.answer('preview.control', { ok: true });
+  expect(find('iframe')).toBe(frame1);
+  expect(logSubs()).toBe(1);
+  screen.show(compose('running', { startedAt: 200 }), 2);
+  const frame2 = find('iframe');
+  expect(frame2).not.toBe(frame1);
+  expect(logSubs()).toBe(2);
+
+  // Rebuild: same single remount driven by server startedAt.
+  click(menu('Rebuild'));
+  await screen.answer('preview.control', { ok: true });
+  expect(find('iframe')).toBe(frame2);
+  expect(logSubs()).toBe(2);
+  screen.show(compose('running', { startedAt: 300 }), 3);
+  const frame3 = find('iframe');
+  expect(frame3).not.toBe(frame2);
+  expect(logSubs()).toBe(3);
+
+  // Start from stopped: RPC answer does not add an extra previewLog resubscription before startedAt arrives.
+  screen.show(compose('stopped'), 4);
+  expect(logSubs()).toBe(4);
+  click(control('Start'));
+  await screen.answer('preview.control', { ok: true });
+  expect(logSubs()).toBe(4);
+  screen.show(compose('running', { startedAt: 400 }), 5);
+  const frame4 = find('iframe');
+  expect(logSubs()).toBe(5);
+
+  // Refresh: increments reloads so iframe and previewLog remount even though startedAt stays 400.
+  click(control('Reload'));
+  await screen.answer('preview.control', { ok: true });
+  expect(find('iframe')).not.toBe(frame4);
+  expect(logSubs()).toBe(6);
+
   act(() => screen.root.unmount());
 });

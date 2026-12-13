@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { ADAPTER_CAPABILITIES, type PreviewConfig } from '@relay-v3/contract';
-import { act } from 'react';
+import { act, Profiler } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { AppShell } from '../../layouts/AppShell';
@@ -21,7 +21,7 @@ type Sent = { readonly type: string; readonly subId?: string; readonly callId?: 
 
 const ORIGIN = 'http://p-a.preview.test';
 const CONFIG: PreviewConfig = { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }], devBridge: true };
-const status = (state: string) => ({
+const status = (state: string, extra: object = {}) => ({
   state,
   url: state === 'running' ? `${ORIGIN}/` : null,
   pinned: false,
@@ -32,29 +32,31 @@ const status = (state: string) => ({
   adapter: 'web-process',
   target: null,
   targets: [{ branch: 'main', path: '/work/p-a' }],
+  ...extra,
 });
 
 /** The Preview page on a socket over a fake wire; `show` answers its view as the server, `answer` the last call of a name. */
-function renderPreview(phone: boolean) {
+function renderPreview(phone: boolean, onRender?: () => void) {
   if (phone) (window as { matchMedia?: unknown }).matchMedia = (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} });
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
   const frames: FrameScheduler = { request: () => 1, cancel: () => undefined };
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), { frames, timer: () => () => undefined });
   act(() => events?.opened());
+  const screen = <Preview projectId="p-a" />;
   act(() =>
     createRoot(document.body.appendChild(document.createElement('div'))).render(
       <TransportProvider socket={socket}>
         <AppShell location={parseHash('#/p/p-a/preview')} contextSwitcher={null} version={null} updateTo={null} settingsCloseHref="#/home">
-          <Preview projectId="p-a" />
+          {onRender ? <Profiler id="preview" onRender={onRender}>{screen}</Profiler> : screen}
         </AppShell>
       </TransportProvider>,
     ),
   );
   let rev = 0;
-  const show = (state: string) => {
+  const show = (state: string, extra: object = {}) => {
     const subId = sent.findLast((message) => message.view?.name === 'preview')?.subId;
-    act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: ++rev, view: { name: 'preview', value: status(state) } })));
+    act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: ++rev, view: { name: 'preview', value: status(state, extra) } })));
   };
   const calls = (name: string) => sent.filter((message) => message.call?.name === name);
   const answer = async (name: string) => {
@@ -219,4 +221,32 @@ test('phone: Annotate takes the screen with one 48px bar; a dropped box opens th
   click(control('Annotate'));
   act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
   expect(document.querySelector('[role="dialog"][aria-label="Annotate"]')).toBeNull(); // Escape leaves the stage
+});
+
+test('Dev Bridge scroll updates do not re-render PreviewScreen, propagate lazily on send, and reset to 0 on a new pageKey', async () => {
+  const onRender = vi.fn();
+  const screen = renderPreview(false, onRender);
+  screen.show('running', { startedAt: 1 });
+  const rendersBeforeScroll = onRender.mock.calls.length;
+
+  bridge({ type: 'scroll', scrollY: 120.4 });
+  bridge({ type: 'scroll', scrollY: 340.6 });
+  expect(onRender).toHaveBeenCalledTimes(rendersBeforeScroll);
+
+  click(control('Annotate'));
+  drag([10, 20], [110, 80]);
+  const rendersWhileAnnotating = onRender.mock.calls.length;
+  bridge({ type: 'scroll', scrollY: 412.7 });
+  expect(onRender).toHaveBeenCalledTimes(rendersWhileAnnotating);
+
+  click(control('Send to Lead Chat'));
+  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', scrollY: 413 });
+  await screen.answer('preview.annotate');
+
+  // A new pageKey (new startedAt) resets scrollY back to 0.
+  screen.show('running', { startedAt: 2 });
+  click(control('Annotate'));
+  drag([10, 20], [110, 80]);
+  click(control('Send to Lead Chat'));
+  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', scrollY: 0 });
 });

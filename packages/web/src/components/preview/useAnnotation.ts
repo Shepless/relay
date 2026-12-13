@@ -97,8 +97,8 @@ export interface AnnotateSession {
   /** The page's Dev Bridge has spoken, so it can pick elements and report errors. */
   readonly connected: boolean;
   readonly route: string | null;
-  /** How far the page is scrolled, so the screenshot shows what the viewport-relative pins were drawn over. */
-  readonly scrollY: number;
+  /** Reads how far the page is scrolled on send, so scroll events never re-render the screen. */
+  readonly getScrollY: () => number;
   readonly consoleErrors: readonly string[];
   readonly networkErrors: readonly string[];
   readonly target: string | null;
@@ -134,7 +134,7 @@ export function useSendAnnotation(session: AnnotateSession | null): Sender {
     const input: WebAnnotation = {
       kind: 'web',
       route: session.route ?? '/',
-      scrollY: session.scrollY,
+      scrollY: session.getScrollY(),
       viewport: { width: clampSize(page?.width ?? 0), height: clampSize(page?.height ?? 0) },
       target: session.target,
       pins: [...session.annotation.pins],

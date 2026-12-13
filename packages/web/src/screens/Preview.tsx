@@ -31,8 +31,8 @@ export function Preview({ projectId }: { readonly projectId: string }) {
   return <ProjectPreview key={`${projectId}#${attempt}`} projectId={projectId} onRetry={() => setAttempt((count) => count + 1)} />;
 }
 
-/** Control actions after which the page shown is a fresh one, so the frame loads it again. */
-const RELOADS: ReadonlySet<Control['action']> = new Set(['start', 'refresh', 'restart', 'rebuild']);
+/** Control actions that renew the page without necessarily changing `status.startedAt` (e.g. Compose/external refresh). */
+const RELOADS: ReadonlySet<Control['action']> = new Set(['refresh']);
 
 /** One control call in flight; several may overlap, so each is removed by its own entry when it settles. */
 interface Pending {
@@ -41,7 +41,7 @@ interface Pending {
 
 /**
  * The preview's control calls: what is in flight (calls may overlap), the last failure, how many times the page shown
- * was renewed by a refresh, restart or rebuild, and how many times the output was cleared.
+ * was renewed by a refresh, and how many times the output was cleared.
  */
 function usePreviewControl(projectId: string) {
   const socket = useTransport();
@@ -94,7 +94,6 @@ interface Tools {
 interface Bridge {
   readonly key: string;
   readonly route: string | null;
-  readonly scrollY: number;
   readonly errors: number;
   /** The newest of those errors, with what each said. */
   readonly entries: readonly BrowserEntry[];
@@ -109,15 +108,26 @@ const KEEP_ENTRIES = 200;
 /** The most errors of each kind an annotation carries. */
 const KEEP_ANNOTATED = 10;
 
-const freshBridge = (key: string): Bridge => ({ key, route: null, scrollY: 0, errors: 0, entries: [], consoleErrors: [], networkErrors: [] });
+const freshBridge = (key: string): Bridge => ({ key, route: null, errors: 0, entries: [], consoleErrors: [], networkErrors: [] });
 
 /** What the Dev Bridge reports for the page shown, which starts again with each new page (`pageKey`), and how to ask it for picks. */
-function useBridgeReport(frame: RefObject<HTMLIFrameElement | null>, status: Status, pageKey: string, onPick: (pick: BridgePick) => void): Bridge & { readonly setPicker: (enabled: boolean) => void } {
+function useBridgeReport(
+  frame: RefObject<HTMLIFrameElement | null>,
+  status: Status,
+  pageKey: string,
+  onPick: (pick: BridgePick) => void,
+): Bridge & { readonly getScrollY: () => number; readonly setPicker: (enabled: boolean) => void } {
   const [reported, setReported] = useState<Bridge>(freshBridge(pageKey));
+  // Scroll events arrive at 60–120 Hz and are never rendered; keep scrollY in a ref read lazily on annotate submit.
+  const scrollRef = useRef({ key: pageKey, value: 0 });
+  if (scrollRef.current.key !== pageKey) scrollRef.current = { key: pageKey, value: 0 };
+  const getScrollY = useCallback(() => scrollRef.current.value, []);
   const { setPicker } = useDevBridge(frame, status.surface === 'web' && status.state === 'running' ? status.url : null, {
     // functional updates: several bridge messages can land before the next render
     onRoute: (route) => setReported((prev) => ({ ...(prev.key === pageKey ? prev : freshBridge(pageKey)), route })),
-    onScroll: (scrollY) => setReported((prev) => ({ ...(prev.key === pageKey ? prev : freshBridge(pageKey)), scrollY })),
+    onScroll: (scrollY) => {
+      scrollRef.current = { key: pageKey, value: scrollY };
+    },
     onError: (text, source) =>
       setReported((prev) => {
         const now = prev.key === pageKey ? prev : freshBridge(pageKey);
@@ -126,11 +136,18 @@ function useBridgeReport(frame: RefObject<HTMLIFrameElement | null>, status: Sta
       }),
     onPick,
   });
-  return { ...(reported.key === pageKey ? reported : freshBridge(pageKey)), setPicker };
+  return { ...(reported.key === pageKey ? reported : freshBridge(pageKey)), getScrollY, setPicker };
 }
 
 /** The annotate session for the page shown: on only while the owner chose it for this very page, so a reload or new target ends it. */
-function useAnnotateSession(projectId: string, status: Status, pageKey: string, phone: boolean, annotation: Annotation, bridge: Bridge & { readonly setPicker: (enabled: boolean) => void }) {
+function useAnnotateSession(
+  projectId: string,
+  status: Status,
+  pageKey: string,
+  phone: boolean,
+  annotation: Annotation,
+  bridge: Bridge & { readonly getScrollY: () => number; readonly setPicker: (enabled: boolean) => void },
+) {
   const [chosen, setChosen] = useState<string | null>(null);
   const canAnnotate = status.surface === 'web' && status.state === 'running' && status.url !== null;
   const annotating = canAnnotate && chosen === pageKey;
@@ -141,7 +158,7 @@ function useAnnotateSession(projectId: string, status: Status, pageKey: string, 
     setChosen(pageKey);
   };
   const session: AnnotateSession | null = annotating
-    ? { projectId, annotation, phone, connected: bridge.route !== null, route: bridge.route, scrollY: bridge.scrollY, consoleErrors: bridge.consoleErrors, networkErrors: bridge.networkErrors, target: status.target?.branch ?? null, setPicker: bridge.setPicker, onExit }
+    ? { projectId, annotation, phone, connected: bridge.route !== null, route: bridge.route, getScrollY: bridge.getScrollY, consoleErrors: bridge.consoleErrors, networkErrors: bridge.networkErrors, target: status.target?.branch ?? null, setPicker: bridge.setPicker, onExit }
     : null;
   return { session, canAnnotate, annotating, onAnnotate };
 }
