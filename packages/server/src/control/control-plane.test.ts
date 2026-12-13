@@ -728,3 +728,83 @@ test('a saved governor setting persists and re-partitions the live governor at o
   // three 6-core slots take every work core: the agent pool falls back to sharing them
   expect(leases.status()).toMatchObject({ testSlots: 3, coresPerTestSlot: 6, agentPoolCores: 18 });
 });
+
+test('SubscriptionService injects opened SecretBox env into probes, auth, usage and updates while list and snapshot.quota expose only masked hints', async () => {
+  const store = controlStore({ now: 1_000 });
+  const engines = fakeEngines(['p-a']);
+  const tools = fakeTools({
+    probe: vi.fn(async () => probeAnswer(['opus'], { agentVersion: '1.5.0', transcript: 'Current week (all models)\n12% used\n' })),
+  });
+  const box = new SecretBox(Buffer.alloc(32, 7), 1, 'subscription_secret');
+  const subscriptions = new SubscriptionService(store, engines, tools, () => 1_000, box);
+  const rpc = globalHandlers({ store, engines, subscriptions });
+
+  await rpc['global.subscriptions.change']({
+    op: 'add',
+    id: 'claude',
+    providerKey: 'claude',
+    label: 'Claude',
+    launch: { command: 'npx', args: ['-y', '@agentclientprotocol/claude-agent-acp@1.0.0'], env: { BASE: '1', ANTHROPIC_API_KEY: 'from-launch' } },
+  });
+  store.subscriptions.setSecret('claude', 'ANTHROPIC_API_KEY', box.seal('claude:ANTHROPIC_API_KEY', 'sk-ant-secret-9999'));
+  engines.sent.length = 0;
+
+  // probe, usage read, ACP authenticate and package update all receive merged env where SecretBox overrides launch.env
+  await subscriptions.probe('claude', true);
+  expect(tools.probe.mock.lastCall?.[0].env).toEqual({ BASE: '1', ANTHROPIC_API_KEY: 'sk-ant-secret-9999' });
+
+  await subscriptions.refreshUsage('claude', true);
+  expect(tools.probe.mock.lastCall?.[0].env).toEqual({ BASE: '1', ANTHROPIC_API_KEY: 'sk-ant-secret-9999' });
+
+  store.subscriptions.recordProbe('claude', {
+    ...probeRecordOf(store.subscriptions.get('claude')!),
+    auth: { signedIn: false, account: null, signInCommand: 'claude auth login', authMethods: [{ id: 'oauth', name: 'OAuth', description: null }] },
+  });
+  await rpc['global.subscriptions.signIn']({ id: 'claude' });
+  expect(tools.probe.mock.lastCall?.[0].env).toEqual({ BASE: '1', ANTHROPIC_API_KEY: 'sk-ant-secret-9999' });
+
+  await subscriptions.update('claude', '1.5.0');
+  expect(tools.probe.mock.lastCall?.[0].env).toEqual({ BASE: '1', ANTHROPIC_API_KEY: 'sk-ant-secret-9999' });
+  // persisted launch config never stores plaintext SecretBox values
+  expect(store.subscriptions.get('claude')!.launch.env).toEqual({ BASE: '1', ANTHROPIC_API_KEY: 'from-launch' });
+
+  // global.subscriptions.list and snapshot.quota expose only masked secretHints, never plaintext
+  const listed = await rpc['global.subscriptions.list']({});
+  expect(listed.subscriptions[0]!.auth.secretHints).toEqual([{ envKey: 'ANTHROPIC_API_KEY', hint: '••••9999', updatedAt: 1_000 }]);
+  expect(JSON.stringify(listed)).not.toContain('sk-ant-secret-9999');
+  const quotaFrames = engines.sent.filter(([, message]) => message.type === 'snapshot.quota');
+  expect(quotaFrames.length).toBeGreaterThan(0);
+  expect(JSON.stringify(quotaFrames)).not.toContain('sk-ant-secret-9999');
+
+  // removing a subscription with secrets pushes updated snapshot.secrets before snapshot.quota
+  engines.sent.length = 0;
+  await rpc['global.subscriptions.change']({ op: 'remove', id: 'claude' });
+  expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.secrets'], ['p-a', 'snapshot.quota'], ['p-a', 'snapshot.workflows']]);
+  expect(engines.sent[0]![1]).toEqual({ type: 'snapshot.secrets', secrets: {} });
+});
+
+test('unreadable SecretBox ciphertext degrades gracefully during wake and probe without throwing or leaking secrets', async () => {
+  const store = controlStore({ now: 1_000 });
+  const engines = fakeEngines([]);
+  const tools = fakeTools();
+  const hostBox = new SecretBox(Buffer.alloc(32, 1), 1, 'subscription_secret');
+  const foreignBox = new SecretBox(Buffer.alloc(32, 2), 1, 'subscription_secret');
+  const subscriptions = new SubscriptionService(store, engines, tools, () => 1_000, hostBox);
+
+  subscriptions.add({ op: 'add', id: 'claude', providerKey: 'claude', label: 'Claude' });
+  store.subscriptions.setSecret('claude', 'GOOD_KEY', hostBox.seal('claude:GOOD_KEY', 'good-secret-1234'));
+  store.subscriptions.setSecret('claude', 'BAD_KEY', foreignBox.seal('claude:BAD_KEY', 'foreign-secret-5678'));
+
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  onTestFinished(() => warn.mockRestore());
+
+  // wake path (`resolveAllSecrets`) omits the unreadable key, keeps the readable key, logs a sanitized warning and sets lastError
+  expect(subscriptions.resolveAllSecrets()).toEqual({ claude: { GOOD_KEY: 'good-secret-1234' } });
+  expect(store.subscriptions.get('claude')!.lastError).toBe('Stored credential could not be decrypted with this host key; re-enter it in Subscriptions');
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('BAD_KEY'));
+  expect(warn.mock.calls.flat().join(' ')).not.toContain('foreign-secret-5678');
+
+  // probe path still succeeds with the readable key and never throws on the unreadable row
+  await expect(subscriptions.probe('claude', true)).resolves.toMatchObject({ models: ['opus'] });
+  expect(tools.probe.mock.lastCall?.[0].env).toEqual({ GOOD_KEY: 'good-secret-1234' });
+});

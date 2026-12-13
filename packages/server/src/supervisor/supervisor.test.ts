@@ -16,7 +16,7 @@ function fakeChild() {
   return { child: child as unknown as EngineChild, sent, exit, say: (message: EngineToServer) => void emitter.emit('message', message) };
 }
 
-function host(checkInFull = true) {
+function host(checkInFull = true, secrets?: () => Record<string, Record<string, string>>) {
   const clock = { now: 1_000 };
   const store = controlStore(clock);
   const children = new Map<string, ReturnType<typeof fakeChild>[]>();
@@ -32,7 +32,7 @@ function host(checkInFull = true) {
     now: () => clock.now,
   });
   const route = vi.fn();
-  const supervisor = new EngineSupervisor({ store, leases, spawn, route, catalog: () => [], idleMs: IDLE_MS, checkInFull });
+  const supervisor = new EngineSupervisor({ store, leases, spawn, route, catalog: () => [], ...(secrets ? { secrets } : {}), idleMs: IDLE_MS, checkInFull });
   /** The latest engine spawned for `projectId`. */
   const engine = (projectId: string) => children.get(projectId)!.at(-1)!;
   /** Holds `projectId` and lets its newest engine say it is ready. */
@@ -81,7 +81,7 @@ test('checked by type alone, a relayed frame is passed on as it came, while a ho
 });
 
 test('concurrent wakes spawn one engine, which gets every snapshot on wake and again on a mutation', async () => {
-  const { store, spawn, supervisor, engine } = host();
+  const { store, spawn, supervisor, engine } = host(true, () => ({ claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } }));
   const holds = [supervisor.hold('p-a'), supervisor.hold('p-a'), supervisor.wake('p-a')];
   expect(supervisor.state('p-a')).toBe('starting');
   engine('p-a').say({ type: 'lifecycle.ready', version: '3.0.0' });
@@ -89,7 +89,8 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
 
   expect(spawn).toHaveBeenCalledTimes(1);
   const types = () => engine('p-a').sent.map((message) => serverToEngine.parse(message).type);
-  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.quota']);
+  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.secrets', 'snapshot.quota']);
+  expect(engine('p-a').sent[2]).toEqual({ type: 'snapshot.secrets', secrets: { claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } } });
 
   const subscriptions = new SubscriptionService(store, supervisor, fakeTools());
   const rpc = globalHandlers({ store, engines: supervisor, subscriptions });
@@ -98,7 +99,7 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
   await rpc['global.workflows.change']({ op: 'save', projectId: 'p-a', workflow: { ...feature, title: 'A feature' } });
   await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'claude', label: 'Claude' });
 
-  expect(types().slice(3)).toEqual(['snapshot.workflows', 'snapshot.quota']);
+  expect(types().slice(4)).toEqual(['snapshot.workflows', 'snapshot.quota']);
   expect(supervisor.state('p-b')).toBe('cold');
 });
 

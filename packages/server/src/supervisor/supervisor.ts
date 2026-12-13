@@ -1,5 +1,5 @@
 import type { ServerToEngine } from '@relay-v3/contract';
-import type { ActiveEngines, Catalog } from '../control/engines';
+import type { ActiveEngines, Catalog, SecretsSnapshot } from '../control/engines';
 import { EngineLink, pushSnapshots, type BridgeOptions, type EngineChild } from './ipc-bridge';
 import { EngineLifecycles, type EngineState } from './lifecycle';
 
@@ -18,6 +18,8 @@ interface SupervisorOptions extends BridgeOptions {
   readonly spawn: (project: { id: string; path: string }) => EngineChild;
   /** The host's model catalog, sent with the workflows on wake. */
   readonly catalog: () => Catalog;
+  /** The host's decrypted subscription secrets, sent before quota on wake. */
+  readonly secrets?: () => SecretsSnapshot;
   readonly idleMs?: number;
 }
 
@@ -151,7 +153,7 @@ export class EngineSupervisor implements ActiveEngines {
           if (this.running.get(projectId) !== run || this.state(projectId) !== 'starting') return;
           // pushed and made active in one step, so no mutation between them goes unsent
           try {
-            pushSnapshots(this.options.store, this.options.catalog(), projectId, (message) => void link.send(message));
+            pushSnapshots(this.options.store, this.options.catalog(), this.options.secrets?.() ?? {}, projectId, (message) => void link.send(message));
           } catch (error) {
             this.stopped(projectId, run);
             child.kill();

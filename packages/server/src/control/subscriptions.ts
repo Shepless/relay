@@ -4,13 +4,14 @@
 import { launchConfigProblems, quotaWindowsFor, type LaunchConfig, type RpcInput, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { messageOf } from '../providers/json';
-import { validateLaunch } from '../providers/launch';
+import { validateLaunch, withSecretEnv } from '../providers/launch';
 import { ProviderRegistry } from '../providers/registry';
 import { RegistryClient } from '../providers/registry-client';
 import type { AcpProbe, ProviderTools } from '../providers/types';
 import { ConnectorUpdater, probeRecord } from '../providers/updater';
 import { parsePackageSpec } from '../providers/version';
-import { pushQuota, pushTo, pushWorkflows, type ActiveEngines, type Catalog } from './engines';
+import { pushQuota, pushSecrets, pushTo, pushWorkflows, type ActiveEngines, type Catalog, type SecretsSnapshot } from './engines';
+import type { SecretBox } from './secret-box';
 
 /** How long a probe's models are served before the tool is asked again (unless forced). */
 const PROBE_FRESH_MS = 5 * 60_000;
@@ -18,6 +19,8 @@ const PROBE_FRESH_MS = 5 * 60_000;
 const RESET_APPROACH_MS = 2 * 60_000;
 /** The most tool processes (probes, usage reads, updates) running at once, however many subscriptions there are. */
 const MAX_TOOL_PROCESSES = 4;
+/** Actionable message stored on a subscription when a sealed secret cannot be opened under this host's key. */
+const UNREADABLE_SECRET_ERROR = 'Stored credential could not be decrypted with this host key; re-enter it in Subscriptions';
 
 type Change<Op extends string> = Extract<RpcInput<'global.subscriptions.change'>, { op: Op }>;
 type BuiltIn = ReturnType<GlobalStore['subscriptions']['builtIn']>;
@@ -37,7 +40,11 @@ function limitTools(tools: ProviderTools, max: number): ProviderTools {
       else running -= 1;
     }
   };
-  return { ...tools, probe: (launch, options) => gated(() => tools.probe(launch, options)), run: (command, args, timeoutMs) => gated(() => tools.run(command, args, timeoutMs)) };
+  return {
+    ...tools,
+    probe: (launch, options) => gated(() => tools.probe(launch, options)),
+    run: (...args) => gated(() => tools.run(...args)),
+  };
 }
 
 /** The version facts a launch implies: its package's, else the built-in's when it runs the built-in's program, else the owner's. */
@@ -91,6 +98,7 @@ export class SubscriptionService {
     private readonly engines: ActiveEngines,
     tools: ProviderTools,
     private readonly now: () => number = Date.now,
+    private readonly secrets?: SecretBox,
   ) {
     // a probe or update the last run was in the middle of when it stopped will never finish: settle it before anyone reads it
     store.subscriptions.resetTransientStates();
@@ -110,6 +118,11 @@ export class SubscriptionService {
 
   list(): Subscription[] {
     return this.store.subscriptions.list();
+  }
+
+  /** Decrypted per-subscription environment secrets for engine IPC; unreadable rows are omitted and logged without throwing. */
+  resolveAllSecrets(): SecretsSnapshot {
+    return this.openSecrets();
   }
 
   /** Every model each subscription offers, available while it is signed in and not failing. Read from `global.db`, so it survives a restart. */
@@ -155,7 +168,9 @@ export class SubscriptionService {
   }
 
   remove(id: string): void {
+    const hadSecrets = this.secrets !== undefined && this.store.subscriptions.listSecretRows(id).length > 0;
     if (!this.store.subscriptions.remove(id)) throw new Error(`No subscription ${id}`);
+    if (hadSecrets) pushSecrets(this.resolveAllSecrets(), this.engines);
     this.publish();
   }
 
@@ -203,7 +218,7 @@ export class SubscriptionService {
     const priorProbe = this.probing.get(id); // taken now: a probe asked for later waits for this update instead
     const running = (async () => {
       await priorProbe;
-      await this.updater.update(this.require(id), targetVersion);
+      await this.updater.update(this.require(id), targetVersion, this.resolveSecrets(id));
     })().finally(() => this.updating.delete(id));
     this.updating.set(id, running);
     await running;
@@ -239,7 +254,8 @@ export class SubscriptionService {
       const current = this.store.subscriptions.get(subscription.id);
       if (!current) return `${subscription.label} was removed.`;
       try {
-        const probe = await this.tools.probe(this.providers.get(current.providerKey).resolveLaunch(current), { methodId: method });
+        const launch = withSecretEnv(this.providers.get(current.providerKey).resolveLaunch(current), this.resolveSecrets(current.id));
+        const probe = await this.tools.probe(launch, { methodId: method });
         this.recordProbe(current, probe);
         return probe.signedIn ? undefined : `${current.label} is still not signed in.`;
       } catch (error) {
@@ -299,13 +315,14 @@ export class SubscriptionService {
 
   /** Probes the tool; a failure is recorded on the subscription, its options and windows kept. An answer for a launch edited meanwhile is dropped. */
   private async probeNow(id: string): Promise<void> {
+    const secretEnv = this.resolveSecrets(id);
     const subscription = this.store.subscriptions.get(id);
     if (!subscription) return; // removed meanwhile
     const plugin = this.providers.get(subscription.providerKey);
     this.store.subscriptions.setStatus(id, 'probing', subscription.lastError);
     let outcome: { probe: AcpProbe } | { error: unknown };
     try {
-      outcome = { probe: await this.tools.probe(plugin.resolveLaunch(subscription)) };
+      outcome = { probe: await this.tools.probe(withSecretEnv(plugin.resolveLaunch(subscription), secretEnv)) };
     } catch (error) {
       outcome = { error };
     }
@@ -332,9 +349,40 @@ export class SubscriptionService {
   }
 
   private async readUsageNow(subscription: Subscription): Promise<void> {
-    const usage = await this.providers.get(subscription.providerKey).readUsage(subscription);
+    const secretEnv = this.resolveSecrets(subscription.id);
+    const launch = withSecretEnv(subscription.launch, secretEnv);
+    const merged = launch === subscription.launch ? subscription : { ...subscription, launch };
+    const usage = await this.providers.get(subscription.providerKey).readUsage(merged, merged.launch.env);
     if (!usage.supported) return;
     this.store.subscriptions.replaceQuotaWindows(subscription.id, quotaWindowsFor(subscription.providerKey, usage.windows), this.now(), usage.signedIn);
+  }
+
+  /** Decrypted environment secrets for one subscription; unreadable rows are omitted and logged without throwing. */
+  private resolveSecrets(subscriptionId: string): Readonly<Record<string, string>> {
+    return this.openSecrets(subscriptionId)[subscriptionId] ?? {};
+  }
+
+  /** Opens sealed secret rows from `global.db`, omitting unreadable blobs and recording an actionable error without throwing. */
+  private openSecrets(subscriptionId?: string): Record<string, Record<string, string>> {
+    if (!this.secrets) return {};
+    const opened: Record<string, Record<string, string>> = {};
+    const unreadable = new Set<string>();
+    for (const row of this.store.subscriptions.listSecretRows(subscriptionId)) {
+      const value = this.secrets.open(`${row.subscriptionId}:${row.envKey}`, row.secretBlob, row.keyVersion);
+      if (value === null) {
+        console.warn(`relay-server: could not decrypt secret ${row.envKey} for subscription ${row.subscriptionId}`);
+        unreadable.add(row.subscriptionId);
+        continue;
+      }
+      (opened[row.subscriptionId] ??= {})[row.envKey] = value;
+    }
+    for (const id of unreadable) {
+      const current = this.store.subscriptions.get(id);
+      if (current && current.lastError !== UNREADABLE_SECRET_ERROR) {
+        this.store.subscriptions.setStatus(id, current.status, UNREADABLE_SECRET_ERROR, current.version.trying);
+      }
+    }
+    return opened;
   }
 
   /** Pushes running engines the subscriptions, and their workflows when the model catalog changed. */

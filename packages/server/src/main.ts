@@ -202,8 +202,10 @@ const cpuTimes = () => {
   return { idleMs: sum((t) => t.idle), totalMs: sum((t) => t.user + t.nice + t.sys + t.idle + t.irq), cores: cores.length, load1m: loadavg()[0] ?? 0 };
 };
 const updater = new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, now: Date.now, statusTtlMs: 300_000 });
-// integration secrets are sealed with this host-local key, which backups never copy
-const integrations = new IntegrationsService(store, new SecretBox(await loadIntegrationKey(home)));
+// integration and subscription secrets are sealed with this host-local key, which backups never copy
+const hostKey = await loadIntegrationKey(home);
+const integrations = new IntegrationsService(store, new SecretBox(hostKey));
+const subscriptionSecrets = new SecretBox(hostKey, 1, 'subscription_secret');
 
 // one governor for every hosted project: live host pressure sizes each kind's cap and each grant's budget
 const hostCpus = usableCpus();
@@ -231,6 +233,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   // Frames only relayed to browsers are checked by type alone in production; dev and tests check them in full.
   checkInFull: process.env['NODE_ENV'] !== 'production',
   catalog: () => subscriptions.catalog(),
+  secrets: () => subscriptions.resolveAllSecrets(),
   spawn: (project) => {
     const dataDir = projectDataDir(home, project.id);
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -299,7 +302,7 @@ const previewSweep = setInterval(() => {
 }, PREVIEW_SWEEP_MS);
 previewSweep.unref();
 
-const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools());
+const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools(), Date.now, subscriptionSecrets);
 const bootId = randomUUID();
 let announcedStop = false;
 /** Tells every open tab the server is stopping, once; the multiplexer is built below, before any call can run this. */

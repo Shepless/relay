@@ -5,7 +5,7 @@
 import type { Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { messageOf } from './json';
-import { validateLaunch } from './launch';
+import { validateLaunch, withSecretEnv } from './launch';
 import type { ProviderRegistry } from './registry';
 import type { AcpProbe, ProviderPlugin, ProviderTools, StaticCommand } from './types';
 import { isLaterVersion, isValidVersion, parsePackageSpec, readCliVersion, withPackageVersion, type PackageSpec } from './version';
@@ -53,25 +53,25 @@ export class ConnectorUpdater {
    * Updates the connector to `targetVersion` (else the newest known): a package by probe-before-switch, a CLI by its
    * static self-update. Throws, changing nothing, for an invalid version or a connector Relay does not update.
    */
-  async update(subscription: Subscription, targetVersion?: string): Promise<void> {
+  async update(subscription: Subscription, targetVersion?: string, secretEnv: Readonly<Record<string, string>> = {}): Promise<void> {
     const target = targetVersion ?? subscription.version.available ?? 'latest';
     if (!isValidVersion(target)) throw new Error(`${JSON.stringify(target)} is not a version`);
     const spec = parsePackageSpec(subscription.launch);
-    if (spec) return this.switchPackage(subscription, spec, target);
+    if (spec) return this.switchPackage(subscription, spec, target, secretEnv);
     const plugin = this.providers.get(subscription.providerKey);
     const command = plugin.cliUpdateCommand?.(subscription) ?? null;
-    if (command) return this.selfUpdate(subscription, plugin, command, target);
+    if (command) return this.selfUpdate(subscription, plugin, command, target, secretEnv);
     throw new Error(`${subscription.label} runs its own program (${subscription.launch.command}): update it yourself, then probe it`);
   }
 
-  private async switchPackage(subscription: Subscription, spec: PackageSpec, target: string): Promise<void> {
+  private async switchPackage(subscription: Subscription, spec: PackageSpec, target: string, secretEnv: Readonly<Record<string, string>>): Promise<void> {
     const before = [spec.version, subscription.version.current].find((version) => typeof version === 'string' && isValidVersion(version)) ?? 'latest';
     const candidate = withPackageVersion(subscription.launch, target);
     validateLaunch(candidate);
     this.begin(subscription, target);
     let probe: AcpProbe;
     try {
-      probe = await this.tools.probe(candidate, { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS });
+      probe = await this.tools.probe(withSecretEnv(candidate, secretEnv), { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS });
     } catch (error) {
       return this.fail(subscription, `${spec.packageName}@${target} did not start: ${messageOf(error)}. Nothing was changed.`);
     }
@@ -83,13 +83,16 @@ export class ConnectorUpdater {
     this.store.recordProbe(subscription.id, probeRecord(switched, this.providers.get(subscription.providerKey), probe));
   }
 
-  private async selfUpdate(subscription: Subscription, plugin: ProviderPlugin, command: StaticCommand, target: string): Promise<void> {
+  private async selfUpdate(subscription: Subscription, plugin: ProviderPlugin, command: StaticCommand, target: string, secretEnv: Readonly<Record<string, string>>): Promise<void> {
     this.begin(subscription, target);
     let probe: AcpProbe;
+    const launch = withSecretEnv(plugin.resolveLaunch(subscription), secretEnv);
     try {
-      const { code } = await this.tools.run(command.command, command.args, CLI_UPDATE_TIMEOUT_MS);
+      const { code } = Object.keys(launch.env).length === 0
+        ? await this.tools.run(command.command, command.args, CLI_UPDATE_TIMEOUT_MS)
+        : await this.tools.run(command.command, command.args, CLI_UPDATE_TIMEOUT_MS, launch.env);
       if (code !== 0) throw new Error(`${command.command} ${command.args.join(' ')} exited ${code}`);
-      probe = await this.tools.probe(plugin.resolveLaunch(subscription), { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS });
+      probe = await this.tools.probe(launch, { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS });
     } catch (error) {
       return this.fail(subscription, `The ${subscription.label} update did not finish: ${messageOf(error)}. Its launch was not changed.`);
     }

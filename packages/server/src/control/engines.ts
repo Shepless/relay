@@ -3,6 +3,8 @@ import type { GlobalStore } from '@relay-v3/storage';
 
 /** The model catalog `snapshot.workflows` carries for an engine's pre-dispatch preflight. */
 export type Catalog = Extract<ServerToEngine, { type: 'snapshot.workflows' }>['catalog'];
+/** Decrypted per-subscription environment secrets pushed to active engines over private IPC. */
+export type SecretsSnapshot = Extract<ServerToEngine, { type: 'snapshot.secrets' }>['secrets'];
 
 /**
  * The running engines, as the supervisor knows them: the control plane pushes the host's snapshots to these only, so
@@ -22,6 +24,11 @@ export function pushTo(engines: ActiveEngines, projectId: string | undefined, me
 /** Pushes each targeted engine its project's effective workflows: one read per active engine, none for a cold one. */
 export function pushWorkflows(store: GlobalStore, engines: ActiveEngines, catalog: Catalog, projectId?: string): void {
   pushTo(engines, projectId, (target) => ({ type: 'snapshot.workflows', workflows: store.workflows.resolveEffective(target), catalog }));
+}
+
+/** Pushes each targeted active engine the host's decrypted subscription secrets. */
+export function pushSecrets(secrets: SecretsSnapshot, engines: ActiveEngines, projectId?: string): void {
+  pushTo(engines, projectId, () => ({ type: 'snapshot.secrets', secrets }));
 }
 
 /** Pushes every active engine the host's subscriptions and their usage. */

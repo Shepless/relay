@@ -36,16 +36,36 @@ export function resolveBinaryOnPath(program: string, pathEnv: string): boolean {
   });
 }
 
+/** `launch` with `secretEnv` overlaid on `launch.env` (secrets win); returns `launch` unchanged when `secretEnv` is empty. */
+export function withSecretEnv(launch: LaunchConfig, secretEnv: Readonly<Record<string, string>>): LaunchConfig {
+  return Object.keys(secretEnv).length === 0 ? launch : { ...launch, env: { ...launch.env, ...secretEnv } };
+}
+
 /** Runs `command` in a fresh temporary folder, without a shell, for at most `timeoutMs`; the folder is removed after. */
-export function runProgram(command: string, args: readonly string[], timeoutMs: number): Promise<RunResult> {
-  validateLaunch({ command, args, env: {} });
+export function runProgram(
+  command: string,
+  args: readonly string[],
+  timeoutMs: number,
+  env: Readonly<Record<string, string>> = {},
+  stdin?: string,
+): Promise<RunResult> {
+  validateLaunch({ command, args, env });
   const cwd = mkdtempSync(join(tmpdir(), 'relay-run-'));
   return new Promise<RunResult>((resolve, reject) => {
-    execFile(command, [...args], { cwd, shell: false, timeout: timeoutMs, killSignal: 'SIGKILL', env: sanitizeEnv(process.env), maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-      rmSync(cwd, { recursive: true, force: true });
-      const code = error && typeof error.code === 'number' ? error.code : error ? null : 0;
-      if (error && code === null) reject(error);
-      else resolve({ code, stdout: String(stdout) });
-    });
+    const child = execFile(
+      command,
+      [...args],
+      { cwd, shell: false, timeout: timeoutMs, killSignal: 'SIGKILL', env: sanitizeEnv(process.env, env), maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        rmSync(cwd, { recursive: true, force: true });
+        const code = error && typeof error.code === 'number' ? error.code : error ? null : 0;
+        if (error && code === null) reject(error);
+        else resolve({ code, stdout: String(stdout), stderr: String(stderr) });
+      },
+    );
+    if (stdin !== undefined && child.stdin) {
+      child.stdin.on('error', () => undefined);
+      child.stdin.end(stdin);
+    }
   });
 }

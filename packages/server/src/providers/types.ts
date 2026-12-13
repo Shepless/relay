@@ -25,6 +25,7 @@ export interface ProbeOptions {
 export interface RunResult {
   readonly code: number | null;
   readonly stdout: string;
+  readonly stderr?: string;
 }
 
 /**
@@ -33,7 +34,7 @@ export interface RunResult {
  */
 export interface ProviderTools {
   probe(launch: LaunchConfig, options?: ProbeOptions): Promise<AcpProbe>;
-  run(command: string, args: readonly string[], timeoutMs: number): Promise<RunResult>;
+  run(command: string, args: readonly string[], timeoutMs: number, env?: Readonly<Record<string, string>>, stdin?: string): Promise<RunResult>;
   fetchJson(url: string, timeoutMs: number): Promise<unknown>;
   readonly pathEnv: string;
   readonly homeDir: string;
@@ -62,7 +63,7 @@ export interface ProviderPlugin {
   /** The terminal command that signs the tool in when ACP `authenticate` cannot; null when none is known. */
   signInCommand(subscription: Subscription): string | null;
   /** Reads usage without a model call; the generic plugin is `{ supported: false, windows: [] }`. */
-  readUsage(subscription: Subscription): Promise<UsageReadResult>;
+  readUsage(subscription: Subscription, env?: Readonly<Record<string, string>>): Promise<UsageReadResult>;
   /** The current and available connector versions, `listedVersions` being the ACP Registry's (by package and agent id). */
   checkUpdate(subscription: Subscription, listedVersions: ReadonlyMap<string, string>): Promise<UpdateCheckResult>;
   /** The CLI's own self-update, when it has one Relay may run. */
