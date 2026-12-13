@@ -209,12 +209,17 @@ function playbookGateCard(conn: SqlConnection, args: Args): CardSpec {
     : { title: `Stop playbook "${run.title}" at its gate?`, approveLabel: 'Stop playbook', bindings, gate };
 }
 
+/** A settle's note goes with a gate's answer or a switch, and `request_changes` needs one saying what to change. */
+function assertSettleNote(action: SettleAction, note: unknown): void {
+  if (note !== undefined && !GATE_ANSWERS.has(action) && action !== 'switch') throw new Error('a note goes with a gate\'s answer (approve or request_changes) or a switch');
+  if (action === 'request_changes' && (typeof note !== 'string' || !note.trim())) throw new Error('request_changes needs a note saying what to change');
+}
+
 /** A `slice_run` `settle` card: one slice held on a failure or waiting at a gate, or a milestone to try again. */
 function failureCard(conn: SqlConnection, args: Args): CardSpec {
   const action = args.decision as SettleAction;
   const gate = GATE_ANSWERS.has(action);
-  if (args.note !== undefined && !gate && action !== 'switch') throw new Error('a note goes with a gate\'s answer (approve or request_changes) or a switch');
-  if (action === 'request_changes' && (typeof args.note !== 'string' || !args.note.trim())) throw new Error('request_changes needs a note saying what to change');
+  assertSettleNote(action, args.note);
   if (settlesMilestone(args)) {
     const milestoneId = milestoneIdOf(args);
     if (action !== 'switch') throw new Error(`${action} settles one slice: give its sliceId`);

@@ -54,6 +54,17 @@ type OutcomeRow = { title: string; code: string | null; message: string | null; 
 
 type OnUsage = { id: string; detail: string | null; slug: string };
 type Availability = NonNullable<ReturnType<typeof availabilityOf>>;
+/** Where a retry restarts and why; `note` is the owner's feedback when the restart carries it. */
+type RestartPlan = { step: string; reason: string; kind: 'rebuild' | 'rebaseRepair' | 'repair'; note?: string };
+
+/** The event a retry is recorded as: a plain `retry` (with where it restarts, if anywhere), or `owner_feedback` with the owner's note. */
+function restartMove(from: string | null, plan: RestartPlan | null): { event: string; step?: string; data?: unknown } {
+  if (plan === null) return { event: 'retry' };
+  const { step, reason, note } = plan;
+  return note === undefined
+    ? { event: 'retry', step, data: { restartAt: step, from, reason } }
+    : { event: 'owner_feedback', step, data: { restartAt: step, from, reason, note } };
+}
 type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert' | 'pipeline.resolve'
   | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.landMilestone'>;
 
@@ -434,8 +445,7 @@ export class PipelineCoordinator {
       const at = this.now();
       if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
       const rt = this.refreshModels(this.building(sliceId));
-      const feedback = note?.trim() && rt.hold?.code === 'needs_decision' ? this.ownerFeedbackPlan(rt, note) : null;
-      const plan = feedback ?? this.retryRestart(rt);
+      const plan = this.ownerFeedbackPlan(rt, note) ?? this.retryRestart(rt);
       const kind = plan ? plan.kind : null;
       const restartAt = plan ? plan.step : null;
       const resumedStep = restartAt ?? rt.currentStep;
@@ -453,8 +463,7 @@ export class PipelineCoordinator {
       };
       this.runtime.saveCounters(sliceId, counters, at);
       this.runtime.reopenRun(rt.runId, at);
-      const restart = plan === null ? {} : { step: plan.step, data: { restartAt: plan.step, from: rt.currentStep, reason: plan.reason, ...(feedback ? { note } : {}) } };
-      writeMove(this.conn, { sliceId, event: feedback ? 'owner_feedback' : 'retry', at, runId: rt.runId, hold: null, ...restart });
+      writeMove(this.conn, { sliceId, at, runId: rt.runId, hold: null, ...restartMove(rt.currentStep, plan) });
       return leavesQueue ? 'requeued' : 'active';
     });
     if (state === 'queued') return this.pump();
@@ -463,14 +472,19 @@ export class PipelineCoordinator {
     this.drive(sliceId);
   }
 
-  /** Which recovery step a retry restarts at, if any, and why; null when it resumes where it stands. */
-  /** The owner's feedback on a slice held for a decision restarts it at its repair step; null when the workflow has none (a plain retry). */
-  private ownerFeedbackPlan(rt: SliceRuntime, note: string): { step: string; reason: string; kind: 'repair' } | null {
+  /**
+   * The owner's feedback (`note`) on a slice held for a decision restarts it at its repair step; null without a note,
+   * on any other hold, or when the workflow has no repair step (a plain retry).
+   */
+  private ownerFeedbackPlan(rt: SliceRuntime, note: string | undefined): RestartPlan | null {
+    const feedback = note?.trim();
+    if (!feedback || rt.hold?.code !== 'needs_decision') return null;
     const repair = repairStep(rt.workflow);
-    return repair ? { step: repair.step_name, reason: `The owner's feedback: ${note.trim().slice(0, 200)}`, kind: 'repair' } : null;
+    return repair ? { step: repair.step_name, reason: `The owner's feedback: ${feedback.slice(0, 200)}`, kind: 'repair', note: feedback } : null;
   }
 
-  private retryRestart(rt: SliceRuntime): { step: string; reason: string; kind: 'rebuild' | 'rebaseRepair' | 'repair' } | null {
+  /** Which recovery step a retry restarts at, if any, and why; null when it resumes where it stands. */
+  private retryRestart(rt: SliceRuntime): RestartPlan | null {
     const rebuild = this.rebuildFrom(rt);
     if (rebuild !== null) return { step: rebuild, reason: REBUILD_REASON, kind: 'rebuild' };
     const rebaseRepair = this.rebaseRepairFrom(rt);

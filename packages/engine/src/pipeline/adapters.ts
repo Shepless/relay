@@ -619,8 +619,7 @@ export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepCo
   const replanned = (conn.prepare(REPLAN_NOTES).get(context.runId) as { summary: string | null } | undefined)?.summary;
   const notes = replanned ? `\n\nA first attempt failed and the slice was replanned. Follow the revised approach:\n${replanned}` : '';
   const boundary = builds ? checkBoundary(conn) : '';
-  const owner = ownerFeedback(conn, context.runId);
-  const asked = owner ? `\n\nThe owner reviewed this slice and asked for these changes. Make them:\n${owner}` : '';
+  const asked = ownerAsk(conn, context.runId);
   if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${brief}${asked}${notes}${boundary}\n\n${done}`;
   const { why, findings } = lastFailure(deps, context.runId);
   const apply = findings.length > 0 ? `\n\nApply each of the reviewer's findings:\n${findings.map((finding) => `- ${finding}`).join('\n')}` : '';
@@ -634,6 +633,12 @@ export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepCo
 
 /** The owner's pending feedback for the run's next build or repair ('' when none). */
 const ownerFeedback = (conn: SqlConnection, runId: string): string => (conn.prepare(OWNER_FEEDBACK).get(runId) as { note: string } | undefined)?.note ?? '';
+
+/** The owner's pending feedback as the step prompt's paragraph asking for it ('' when none). */
+function ownerAsk(conn: SqlConnection, runId: string): string {
+  const owner = ownerFeedback(conn, runId);
+  return owner ? `\n\nThe owner reviewed this slice and asked for these changes. Make them:\n${owner}` : '';
+}
 
 /**
  * Why the run's latest step failed, and the reviewer's findings when it was a review. A failed check's `last_error` keeps
