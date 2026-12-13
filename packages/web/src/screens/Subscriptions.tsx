@@ -5,8 +5,8 @@ import { Banner, Skeleton } from '../components/relay/Extras';
 import { Grid } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
 import { EmptyState } from '../components/relay/Panel';
-import { HOST_SCOPE_NOTE } from './SystemSettings';
 import { PageHeader } from '../components/relay/Shell';
+import { withHostScope } from '../components/SettingsPanel';
 import { Page } from '../components/relay/Templates';
 import { SubscriptionAuthSheet, type AuthSheetTab } from '../components/SubscriptionAuthSheet';
 import { SubscriptionCard, type SubscriptionAction } from '../components/SubscriptionCard';
@@ -89,7 +89,7 @@ export function Subscriptions() {
     <>
       <PageHeader
         title="Subscriptions"
-        meta={phone ? undefined : <span>{HOST_SCOPE_NOTE}</span>}
+        meta={phone ? undefined : withHostScope()}
         actions={
           <ButtonGroup>
             {phone ? <IconButton icon="plus" label="Add subscription" size="touch" onClick={add} /> : <Button variant="primary" icon="plus" onClick={add}>Add subscription</Button>}

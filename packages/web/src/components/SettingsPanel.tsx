@@ -1,6 +1,15 @@
 // The hooks every settings form is built on: read a value from the server and keep the owner's unsaved edit of it.
-import { useCallback, useEffect, useRef, useState } from 'react';
+// Also the host-wide settings screens' shared scope note, so each says once that it is not one project's.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
+
+/** Says a screen's settings are the host's, not one project's. */
+export const HOST_SCOPE_NOTE = 'Applies to all projects on this host';
+
+/** The header meta for a host-wide screen on a desktop: the scope, then the screen's own status when it has one. */
+export const withHostScope = (status?: ReactNode): ReactNode => (
+  <><span>{HOST_SCOPE_NOTE}</span>{status != null && <><span aria-hidden>·</span><span>{status}</span></>}</>
+);
 
 export const filled = (text: string | undefined): boolean => (text ?? '').trim() !== '';
 

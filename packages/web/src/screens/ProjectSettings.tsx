@@ -39,8 +39,7 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
   const asked = useLocation().params.get('tab');
   const tab = isTab(asked) ? asked : 'general';
   const choose = (next: string) => isTab(next) && navigate(projectHref(projectId, 'settings', { tab: next }));
-  const name = useLastReady(useView({ name: 'projects' }))?.projects.find((project) => project.projectId === projectId);
-  const scope = `Applies to ${name === undefined ? 'this project' : name.summary.title || name.projectId} only`;
+  const scope = useProjectScope(projectId);
   const tabs = <Tabs items={TABS} value={tab} onValueChange={choose} variant={phone ? 'equal' : 'bar'} />;
   return (
     <>
@@ -54,6 +53,12 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
       </Page>
     </>
   );
+}
+
+/** Says these settings are this one project's, named from the host's projects view once it has arrived. */
+function useProjectScope(projectId: string): string {
+  const project = useLastReady(useView({ name: 'projects' }))?.projects.find((entry) => entry.projectId === projectId);
+  return `Applies to ${project === undefined ? 'this project' : project.summary.title || project.projectId} only`;
 }
 
 /** House rules are edited once, in Documents; this only points there. */

@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Di
 import { useProviders } from '../components/lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { EmptyState } from '../components/relay/Panel';
-import { HOST_SCOPE_NOTE } from './SystemSettings';
 import { PageHeader } from '../components/relay/Shell';
+import { withHostScope } from '../components/SettingsPanel';
 import { StatusDot } from '../components/relay/Status';
 import { CanvasPage } from '../components/relay/Templates';
 import { WorkflowCanvas } from '../components/workflow-canvas/WorkflowCanvas';
@@ -356,7 +356,7 @@ function EditorHeader({ phone, unsaved, hostScope, canSave, onSave, onNew }: Edi
   return (
     <PageHeader
       title="Workflows"
-      meta={unsaved ? <><StatusDot tone="needs_user" /><span className="max-md:sr-only">Unsaved</span></> : hostScope && !phone && <span>{HOST_SCOPE_NOTE}</span>}
+      meta={unsaved ? <><StatusDot tone="needs_user" /><span className="max-md:sr-only">Unsaved</span></> : hostScope && !phone && withHostScope()}
       actions={
         <ButtonGroup className="gap-1 md:gap-2">
           <Button variant="primary" size={phone ? 'touch' : 'md'} disabled={!canSave} onClick={onSave}>Save</Button>

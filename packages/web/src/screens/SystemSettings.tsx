@@ -12,7 +12,7 @@ import { Panel, PanelRow, SettingRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusBadge, type StatusTone } from '../components/relay/Status';
 import { Page } from '../components/relay/Templates';
-import { useDraft, useRemote } from '../components/SettingsPanel';
+import { HOST_SCOPE_NOTE, useDraft, useRemote, withHostScope } from '../components/SettingsPanel';
 import { ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
 import { useLocation } from '../layouts/nav';
@@ -47,14 +47,6 @@ const CONFIRM: Readonly<Record<Exclude<ServerAction, 'backup'>, { readonly title
 const OUTCOME: Readonly<Record<ServerAction, { readonly done: string; readonly name: string }>> = {
   backup: { done: 'Backup taken', name: 'Backup' }, dockerPrune: { done: 'Docker pruned', name: 'Prune' }, restart: { done: 'Restarting…', name: 'Restart' }, update: { done: 'Updating…', name: 'Update' },
 };
-
-/** Says the screen's settings are the host's, not one project's; the other host-wide screens use it too. */
-export const HOST_SCOPE_NOTE = 'Applies to all projects on this host';
-
-/** The header meta for a host-wide screen on a desktop: the scope, then the screen's own status. */
-const withHostScope = (status?: ReactNode): ReactNode => (
-  <><span>{HOST_SCOPE_NOTE}</span>{status != null && <><span aria-hidden>·</span><span>{status}</span></>}</>
-);
 
 const clampPercent = (value: number): number => Math.min(100, Math.max(1, Math.round(Number.isFinite(value) ? value : 1)));
 
