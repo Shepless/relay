@@ -131,11 +131,79 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
   expect(screen.calls('global.subscriptions.probe').at(-1)).toEqual({ force: true });
 
   click(card('ChatGPT Pro'), 'Sign in');
-  expect(screen.calls('global.subscriptions.signIn')).toEqual([{ op: 'start', id: 'codex' }]);
-  await screen.answer('global.subscriptions.signIn', { status: 'command_required', flow: null, command: 'codex login', message: 'Run codex login in a terminal on this host, then probe ChatGPT Pro again.' });
-  expect(card('ChatGPT Pro').querySelector('[role="status"]')?.textContent).toContain('Run codex login');
-  await pick('ChatGPT Pro actions', 'Probe');
-  expect(card('ChatGPT Pro').querySelector('[role="status"]')).toBeNull(); // a new action clears what the last sign-in said
+  expect(drawer().textContent).toContain('Subscriptions · codex');
+  expect(drawer().textContent).toContain('Manage token / API key');
+  act(() => screen.root.unmount());
+});
+
+test('signed-in cards show secretHints badges, Re-authenticate, Manage token / API key, confirmed Sign out, and Continue sign-in for active flows', async () => {
+  const screen = renderSubscriptions();
+  screen.show([
+    subscription('claude', 'Claude Code', {
+      providerKey: 'claude',
+      auth: {
+        signedIn: true,
+        account: { label: null, email: 'owner@example.test', plan: 'Pro' },
+        signInCommand: 'claude auth login',
+        authMethods: [],
+        secretHints: [{ envKey: 'CLAUDE_CODE_OAUTH_TOKEN', hint: '••••1234', updatedAt: Date.UTC(2026, 11, 1) }],
+        authFlow: null,
+      },
+    }),
+    subscription('codex', 'Codex', {
+      providerKey: 'codex',
+      status: 'auth_required',
+      auth: {
+        signedIn: false,
+        account: null,
+        signInCommand: 'codex login --device-auth',
+        authMethods: [],
+        secretHints: [],
+        authFlow: {
+          phase: 'waiting',
+          methodId: 'device',
+          interaction: {
+            kind: 'device_code',
+            url: 'https://auth.openai.com/codex/device',
+            code: 'ABCD-1234',
+            prompt: 'Enter this code.',
+            expiresAt: Date.now() + 300_000,
+          },
+          message: null,
+          startedAt: Date.now(),
+          expiresAt: Date.now() + 300_000,
+        },
+      },
+    }),
+  ]);
+
+  // Masked secretHint badge on signed-in card
+  const claude = card('Claude Code');
+  expect(claude.querySelector('[aria-label="Stored credentials"]')?.textContent).toContain('CLAUDE_CODE_OAUTH_TOKEN·••••1234');
+
+  // Re-authenticate opens SubscriptionAuthSheet on interactive tab
+  await pick('Claude Code actions', 'Re-authenticate');
+  expect(drawer().textContent).toContain('Re-authenticate Claude Code');
+  expect(drawer().textContent).toContain('Claude.ai account');
+  click(drawer(), 'Close');
+
+  // Manage token / API key opens SubscriptionAuthSheet on secret tab
+  await pick('Claude Code actions', 'Manage token / API key');
+  expect(drawer().textContent).toContain('Manage token / API key');
+  expect(drawer().textContent).toContain('Saved credentials');
+  click(drawer(), 'Close');
+
+  // Sign out… requires confirmation and calls op: 'logout'
+  await pick('Claude Code actions', 'Sign out…');
+  expect(drawer().textContent).toContain('Sign out of Claude Code?');
+  click(drawer(), 'Confirm sign out');
+  expect(screen.calls('global.subscriptions.signIn')).toEqual([{ op: 'logout', id: 'claude' }]);
+  await screen.answer('global.subscriptions.signIn', { status: 'signed_out', flow: null, command: null, message: 'Signed out.' });
+
+  // Active flow on Codex card shows Continue sign-in and resumes directly to the device code
+  const codex = card('Codex');
+  click(codex, 'Continue sign-in');
+  expect(drawer().textContent).toContain('ABCD-1234');
   act(() => screen.root.unmount());
 });
 

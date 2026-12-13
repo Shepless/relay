@@ -6,10 +6,12 @@ import { brandOfProvider } from './relay/brands';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Progress } from './relay/Form';
+import { Icon } from './relay/Icon';
 import { Column, Divider, Row, Text } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
 import { Card } from './relay/Panel';
 import { StatusBadge, type StatusTone } from './relay/Status';
+import { isActiveAuthFlow, type AuthSheetTab } from './SubscriptionAuthSheet';
 
 /** What a card asks the screen to do with its subscription. */
 export type SubscriptionAction =
@@ -17,7 +19,8 @@ export type SubscriptionAction =
   | { readonly op: 'refreshUsage' }
   | { readonly op: 'carryOn' }
   | { readonly op: 'update'; readonly targetVersion: string }
-  | { readonly op: 'signIn'; readonly methodId?: string }
+  | { readonly op: 'auth'; readonly tab?: AuthSheetTab }
+  | { readonly op: 'signOut' }
   | { readonly op: 'edit' }
   | { readonly op: 'remove' };
 
@@ -25,8 +28,6 @@ interface SubscriptionCardProps {
   readonly subscription: Subscription;
   /** A call this card made is still under way, so its actions wait. */
   readonly busy: boolean;
-  /** What its last sign-in or call said, such as the terminal command that signs it in; null when nothing. */
-  readonly notice: string | null;
   readonly onAction: (action: SubscriptionAction) => void;
 }
 
@@ -53,9 +54,10 @@ const CAPABILITIES: Readonly<Record<keyof AcpCapabilities, string>> = {
 const versionText = (version: string): string => (/^\d/.test(version) ? `v${version}` : version);
 
 /** One configured AI tool: its state, usage windows, models and connector version, with one action and a menu for the rest. */
-export function SubscriptionCard({ subscription, busy, notice, onAction }: SubscriptionCardProps) {
+export function SubscriptionCard({ subscription, busy, onAction }: SubscriptionCardProps) {
   const status = STATUS[subscription.status];
-  const [confirming, setConfirming] = useState(false);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const [confirmingSignOut, setConfirmingSignOut] = useState(false);
   return (
     <Card aria-label={subscription.label}>
       <Row gap={3}>
@@ -65,11 +67,37 @@ export function SubscriptionCard({ subscription, busy, notice, onAction }: Subsc
           <Text variant="small" muted truncate>{accountText(subscription)}</Text>
         </Column>
         <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-        <ActionMenu label={`${subscription.label} actions`} variant="ghost" size="sm" items={menuItems(subscription, busy, onAction, () => setConfirming(true))} />
+        <ActionMenu
+          label={`${subscription.label} actions`}
+          variant="ghost"
+          size="sm"
+          items={menuItems(subscription, busy, onAction, () => setConfirmingSignOut(true), () => setConfirmingRemove(true))}
+        />
       </Row>
-      <Body subscription={subscription} notice={notice} busy={busy} onAction={onAction} />
+      <Body subscription={subscription} busy={busy} onAction={onAction} />
       <CardFooter subscription={subscription} busy={busy} onAction={onAction} />
-      {confirming && <ConfirmRemove label={subscription.label} busy={busy} onConfirm={() => onAction({ op: 'remove' })} onClose={() => setConfirming(false)} />}
+      {confirmingSignOut && (
+        <ConfirmSignOut
+          label={subscription.label}
+          busy={busy}
+          onConfirm={() => {
+            setConfirmingSignOut(false);
+            onAction({ op: 'signOut' });
+          }}
+          onClose={() => setConfirmingSignOut(false)}
+        />
+      )}
+      {confirmingRemove && (
+        <ConfirmRemove
+          label={subscription.label}
+          busy={busy}
+          onConfirm={() => {
+            setConfirmingRemove(false);
+            onAction({ op: 'remove' });
+          }}
+          onClose={() => setConfirmingRemove(false)}
+        />
+      )}
     </Card>
   );
 }
@@ -81,29 +109,60 @@ function accountText({ id, auth }: Subscription): string {
   return [id, ...account].join(' · ');
 }
 
-/** What the ⋯ menu holds: the rarer actions, and Remove last. */
-function menuItems({ version, auth }: Subscription, busy: boolean, onAction: OnAction, onRemove: () => void): ComponentProps<typeof ActionMenu>['items'] {
+/** What the ⋯ menu holds: auth/credential controls, maintenance actions, and destructive items last. */
+function menuItems(
+  { version, auth }: Subscription,
+  busy: boolean,
+  onAction: OnAction,
+  onSignOut: () => void,
+  onRemove: () => void,
+): ComponentProps<typeof ActionMenu>['items'] {
   const newer = version.available !== null && version.available !== version.current && version.trying === null ? version.available : null;
   const undo = version.note?.undo ?? null;
   return [
+    ...(auth.signedIn
+      ? [
+          { id: 'reauth', label: 'Re-authenticate', icon: 'key-round' as const, disabled: busy, onSelect: () => onAction({ op: 'auth', tab: 'interactive' }) },
+          { id: 'secret', label: 'Manage token / API key', icon: 'shield' as const, disabled: busy, onSelect: () => onAction({ op: 'auth', tab: 'secret' }) },
+          'separator' as const,
+        ]
+      : [
+          { id: 'secret', label: 'Manage token / API key', icon: 'shield' as const, disabled: busy, onSelect: () => onAction({ op: 'auth', tab: 'secret' }) },
+          // a signed-out card's own action is Sign in, so Probe (to check again once signed in) moves here
+          { id: 'probe', label: 'Probe', icon: 'refresh-cw' as const, disabled: busy, onSelect: () => onAction({ op: 'probe' }) },
+          'separator' as const,
+        ]),
     { id: 'edit', label: 'Edit', icon: 'pen-line', onSelect: () => onAction({ op: 'edit' }) },
-    // a signed-out card's own action is Sign in, so Probe (to check again once signed in) moves here
-    ...(auth.signedIn ? [] : [{ id: 'probe', label: 'Probe', icon: 'refresh-cw' as const, disabled: busy, onSelect: () => onAction({ op: 'probe' }) }]),
     { id: 'usage', label: 'Refresh usage', icon: 'refresh-cw', disabled: busy, onSelect: () => onAction({ op: 'refreshUsage' }) },
     ...(newer === null ? [] : [{ id: 'update', label: `Update to ${versionText(newer)}`, icon: 'arrow-up' as const, disabled: busy, onSelect: () => onAction({ op: 'update', targetVersion: newer }) }]),
     ...(undo === null ? [] : [{ id: 'undo', label: `Undo to ${versionText(undo)}`, icon: 'undo-2' as const, disabled: busy, onSelect: () => onAction({ op: 'update', targetVersion: undo }) }]),
     'separator',
+    ...(auth.signedIn ? [{ id: 'signOut', label: 'Sign out…', icon: 'eraser' as const, destructive: true, disabled: busy, onSelect: onSignOut }] : []),
     { id: 'remove', label: 'Remove…', icon: 'trash-2', destructive: true, onSelect: onRemove },
   ];
 }
 
-function Body({ subscription, notice, busy, onAction }: { readonly subscription: Subscription; readonly notice: string | null; readonly busy: boolean; readonly onAction: OnAction }) {
+function Body({ subscription, busy, onAction }: { readonly subscription: Subscription; readonly busy: boolean; readonly onAction: OnAction }) {
   const { auth, lastError, version } = subscription;
+  const hints = auth.secretHints ?? [];
   return (
     <Column gap={2}>
       {!auth.signedIn && <Text variant="small" muted>Relay cannot reach this tool. Work that would use it spills to another subscription.</Text>}
       {lastError !== null && <Text variant="small" className="break-words text-destructive">{lastError}</Text>}
-      {notice !== null && <p role="status" className="small m-0 break-words rounded-md bg-secondary px-2 py-1">{notice}</p>}
+      {hints.length > 0 && (
+        <ul aria-label="Stored credentials" className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+          {hints.map((item) => (
+            <li key={item.envKey} className="min-w-0 max-w-full">
+              <Badge variant="outline" className="max-w-full font-mono">
+                <Icon name="shield" size={12} />
+                <span className="truncate">{item.envKey}</span>
+                <span>·</span>
+                <span>{item.hint}</span>
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
       {auth.signedIn && <QuotaWindows windows={quotaWindowsFor(subscription.providerKey, subscription.quotaWindows)} busy={busy} onCarryOn={() => onAction({ op: 'carryOn' })} />}
       <CapabilityChips capabilities={subscription.capabilities} />
       {version.note !== null && <Text variant="small" className={version.note.bad ? 'break-words text-destructive' : 'break-words text-muted-foreground'}>{version.note.text}</Text>}
@@ -160,7 +219,7 @@ function CapabilityChips({ capabilities }: { readonly capabilities: AcpCapabilit
 /** The models it offers as one line, opening to their names, and the connector's version. */
 function CardFooter({ subscription, busy, onAction }: { readonly subscription: Subscription; readonly busy: boolean; readonly onAction: OnAction }) {
   const { auth } = subscription;
-  const methods = auth.authMethods.length > 1 ? auth.authMethods : [null];
+  const activeFlow = isActiveAuthFlow(auth.authFlow);
   return (
     <>
       <Divider />
@@ -169,14 +228,16 @@ function CardFooter({ subscription, busy, onAction }: { readonly subscription: S
           <ModelList subscription={subscription} />
           <ConnectorLine version={subscription.version} />
         </Column>
-        {auth.signedIn ? (
+        {activeFlow ? (
+          <Button variant="primary" size="sm" icon="key-round" disabled={busy} onClick={() => onAction({ op: 'auth', tab: 'interactive' })}>
+            Continue sign-in
+          </Button>
+        ) : auth.signedIn ? (
           <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => onAction({ op: 'probe' })}>Probe</Button>
         ) : (
-          methods.map((method) => (
-            <Button key={method?.id ?? 'sign-in'} size="sm" icon="key-round" disabled={busy} onClick={() => onAction(method === null ? { op: 'signIn' } : { op: 'signIn', methodId: method.id })}>
-              {method === null ? 'Sign in' : `Sign in with ${method.name}`}
-            </Button>
-          ))
+          <Button variant="primary" size="sm" icon="key-round" disabled={busy} onClick={() => onAction({ op: 'auth', tab: 'interactive' })}>
+            Sign in
+          </Button>
         )}
       </Row>
     </>
@@ -207,6 +268,21 @@ function ConnectorLine({ version }: { readonly version: Subscription['version'] 
       Connector {version.current === null ? 'version unknown' : versionText(version.current)}
       {version.trying !== null && ` · trying ${versionText(version.trying)}…`}
     </Text>
+  );
+}
+
+/** Signing out asks once more before clearing stored credentials and logging out the host CLI. */
+function ConfirmSignOut({ label, busy, onConfirm, onClose }: { readonly label: string; readonly busy: boolean; readonly onConfirm: () => void; readonly onClose: () => void }) {
+  return (
+    <Modal size="dialog" open onOpenChange={(open) => !open && onClose()} title={`Sign out of ${label}?`} description="Relay will clear stored credentials and sign out this tool on this host.">
+      <div className="flex flex-col gap-3 px-4 py-3">
+        <Text variant="body">Relay will clear stored credentials and sign out this tool on this host. You can sign in again at any time.</Text>
+        <Row justify="end">
+          <Button variant="ghost" autoFocus onClick={onClose}>Cancel</Button>
+          <Button variant="danger" disabled={busy} onClick={onConfirm}>Confirm sign out</Button>
+        </Row>
+      </div>
+    </Modal>
   );
 }
 
