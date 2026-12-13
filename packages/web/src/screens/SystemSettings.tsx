@@ -354,7 +354,7 @@ function useServerStatus(): ServerStatus | 'loading' | 'unreachable' {
 /** The words for an update's state, in the page header and the Updates panel alike. */
 const updateText = (version: string | null): string => (version === null ? 'Up to date' : `Update available · v${version.replace(/^v/, '')}`);
 
-/** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-updater`; risky actions ask first. */
+/** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-docker`; risky actions ask first. */
 function Server({ settings }: { readonly settings: SettingsState }) {
   const socket = useTransport();
   const title = useSettingsHeaderTitle('Server & Updates');
@@ -625,7 +625,7 @@ function UpdateConnectionRow({ settings: state }: { readonly settings: SettingsS
   // a saved connection since removed stays shown as such, so the owner sees why updates fail
   const removed = saved !== null && registries !== null && !registries.some((connection) => connection.id === saved);
   const options = [
-    { value: ANONYMOUS, label: 'None (anonymous / local registry)' },
+    { value: ANONYMOUS, label: 'None (anonymous / default registry)' },
     ...(registries ?? []).map((connection) => ({ value: connection.id, label: connection.label })),
     ...(removed ? [{ value: saved, label: 'Removed connection' }] : []),
   ];

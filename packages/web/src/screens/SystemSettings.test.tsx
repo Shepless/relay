@@ -381,7 +381,7 @@ test('Server & Updates picks the registry connection Relay updates through: None
 
   const options = () => Array.from(document.querySelectorAll('[role="option"]'));
   act(() => void picker()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
-  expect(options().map((option) => option.textContent)).toEqual(['None (anonymous / local registry)', 'Docker Hub · me', 'GHCR · ci', 'Removed connection']);
+  expect(options().map((option) => option.textContent)).toEqual(['None (anonymous / default registry)', 'Docker Hub · me', 'GHCR · ci', 'Removed connection']);
   act(() => (options().find((option) => option.textContent === 'GHCR · ci') as HTMLElement).click());
   expect(picker()?.textContent).toBe('GHCR · ci');
   act(() => void picker()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));

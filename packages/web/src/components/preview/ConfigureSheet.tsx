@@ -13,7 +13,7 @@ import { configOf, draftOf, portProblems, type Draft } from './config-form';
 
 const SURFACES: readonly { readonly kind: PreviewAdapterKind; readonly title: string; readonly note: string; readonly icon: IconName }[] = [
   { kind: 'web-process', title: 'Web · Local Processes', note: 'Run commands in the worktree', icon: 'globe' },
-  { kind: 'web-compose', title: 'Web · Docker Compose', note: 'Via relay-updater', icon: 'package' },
+  { kind: 'web-compose', title: 'Web · Docker Compose', note: 'Via relay-docker', icon: 'package' },
   { kind: 'console', title: 'Console / CLI', note: 'Worker, script or API', icon: 'terminal' },
   { kind: 'external', title: 'External Integration', note: 'An integration’s hosted page', icon: 'external-link' },
 ];

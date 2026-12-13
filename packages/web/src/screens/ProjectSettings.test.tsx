@@ -247,7 +247,7 @@ test.each([
 });
 
 test('Deployment keeps typed build paths across providers, saves a local registry binding trimmed without blank paths, and resets to detected', async () => {
-  const screen = await openIntegrations({ integrationKey: 'local-docker', registry: '10.99.0.1:5000', image: 'owner/app', context: 'docker' });
+  const screen = await openIntegrations({ integrationKey: 'local-docker', registry: 'localhost:5000', image: 'owner/app', context: 'docker' });
   expect([field('Build context').value, field('Build context').getAttribute('placeholder')]).toEqual(['docker', '.']);
   const save = button('Save', region('Deployment') as HTMLElement);
   expect(save.disabled).toBe(true); // nothing changed yet
@@ -260,7 +260,7 @@ test('Deployment keeps typed build paths across providers, saves a local registr
   type('Build context', ' ');
   type('Dockerfile', ' deploy/Dockerfile ');
   act(() => save.click());
-  const local = { integrationKey: 'local-docker', registry: '10.99.0.1:5000', image: 'owner/app', dockerfile: 'deploy/Dockerfile' };
+  const local = { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'owner/app', dockerfile: 'deploy/Dockerfile' };
   await screen.answer('integrations.bindings', bindings(local));
 
   click('Reset to detected');
@@ -318,7 +318,7 @@ test('Deploy with Local Docker starts from the host registry, never a connection
   const bare = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'hub', registry: 'docker.io', image: 'me/app' });
   await bare.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')] });
   pick('Local Docker');
-  expect(field('Registry').value).toBe('10.99.0.1:5000');
+  expect(field('Registry').value).toBe('localhost:5000');
 
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';

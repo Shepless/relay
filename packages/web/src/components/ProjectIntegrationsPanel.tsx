@@ -38,7 +38,7 @@ const NONE = 'none';
 /** The Select's last entry, which opens System → Integrations rather than choosing anything. */
 const MANAGE = 'manage';
 /** Where Local Docker pushes when the host names no registry of its own. */
-const DEFAULT_LOCAL_REGISTRY = '10.99.0.1:5000';
+const DEFAULT_LOCAL_REGISTRY = 'localhost:5000';
 
 /** One entry of Deploy with: how it reads, and the part of the binding it decides. */
 interface Choice {
