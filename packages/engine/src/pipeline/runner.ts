@@ -3,7 +3,7 @@
 import type { DispatchId, ReviewVerdict, StepSlotConfig, Workflow, WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { approves, DUAL_REVIEWERS, hasFallbackSlot, keptApprovers, mergeCheckRulings, mergeRulings } from './dual-review';
+import { approves, DUAL_REVIEWERS, hasFallbackSlot, keptApprovers, mergeCheckRulings, mergeLookClosely, mergeRulings } from './dual-review';
 import { holdOf, writeMove, type HoldDetail, type UnifiedHold } from './fsm';
 import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
@@ -445,6 +445,8 @@ export class WorkflowRunner {
     this.store.writeMergedRuling(primary.id, merged.verdict, merged.findings, result.summary ?? null, at);
     const checks = mergeCheckRulings(this.store.checkRulings(ruled.map(({ id }) => id)));
     if (checks.length > 0) this.store.applyCheckRulings(sliceId, stepName, checks, at);
+    const looks = mergeLookClosely(this.store.laneLookClosely(ruled.map(({ id }) => id)));
+    if (looks.length > 0) this.store.writeLookClosely(primary.id, looks);
     return result;
   }
 

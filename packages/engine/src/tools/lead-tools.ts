@@ -64,6 +64,8 @@ const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM mileston
 /** The next `M<n>` code: one past the highest `M`-number in use, read through the code's unique index. */
 const NEXT_CODE = "SELECT coalesce(max(CAST(substr(code, 2) AS INTEGER)), 0) + 1 AS n FROM milestones WHERE code GLOB 'M[0-9]*'";
 const CURRENT = { slice: 'SELECT state, milestone_id AS milestoneId FROM slices WHERE id = ?', milestone: 'SELECT revision, code FROM milestones WHERE id = ?' } as const;
+/** The slice the dispatch's run builds (none for a run Lead coordinates itself), through the dispatch's primary key. */
+const DISPATCH_SLICE = 'SELECT r.slice_id AS sliceId FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ? AND r.slice_id IS NOT NULL';
 interface Current { slice: { state: string; milestoneId: string }; milestone: { revision: number; code: string | null } }
 /** A slice's plan with its workflow (`?7`: null keeps it, '' clears it), acceptance checks (kept by `check_key`, so their runs stay theirs), tasks (one whose
  * text changed starts undone) and dependencies, written in one transaction: `?1` the slice, `?2` its parts as JSON. Each part statement returns the rows it wrote. */
@@ -141,6 +143,7 @@ function questionsOf(args: Args): Update[] {
 function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesProcedure>): ToolParts {
   const { conn } = places;
   const now = places.now ?? Date.now;
+  const attachments = new RoadmapStore(conn, now);
   const reads = new ChatReads(conn, (hash) => places.blobs.read(hash));
   /** Adds `artifact` to the card of the caller's turn in flight; false when it has none (a worker outside any chat turn). */
   const showArtifact = (caller: ToolCaller, artifact: TurnArtifact, extra: Readonly<Record<string, unknown>> = {}): boolean =>
@@ -151,6 +154,16 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
     const path = await keepRecord(places.recordsDir, type, title, text(args, type === 'report' ? 'markdown' : 'html'));
     showArtifact(caller, { type, title, path });
     return { path };
+  };
+  /** A worker's screenshots become evidence on the slice it builds: attached, they show at the gate and the retention cleanup keeps them. Nothing for a session outside a slice's run. */
+  const attachToSlice = ({ dispatchId }: ToolCaller, paths: readonly string[]): void => {
+    if (dispatchId === null) return;
+    const slice = conn.prepare(DISPATCH_SLICE).get(dispatchId) as { sliceId: string } | undefined;
+    if (!slice) return;
+    for (const path of paths) {
+      const { revision } = conn.prepare('SELECT revision FROM slices WHERE id = ?').get(slice.sliceId) as { revision: number };
+      attachments.attachRecord('slices', slice.sliceId, revision, path, 'Visual QA');
+    }
   };
   /** Checks and screenshots `target` in a real browser; each capture is kept in the records' `qa/` folder and shown on the turn's card (nowhere outside a chat turn, the run standing). */
   const visualQa: ToolHandler = async (args, caller) => {
@@ -173,6 +186,7 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
     if (!result.ok) return result;
     const captures = result.captures.map(({ viewport, tint, file }) => ({ viewport, tint, path: `${QA_DIR}/${basename(file)}` }));
     for (const { path } of captures) showArtifact(caller, { type: 'screenshot', title: recordTitleOf(path), path });
+    attachToSlice(caller, captures.map(({ path }) => path));
     return { ok: true, captures, issues: result.issues };
   };
   const roadmap = roadmapTools(conn, places.blobs, places.recordsDir, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows);

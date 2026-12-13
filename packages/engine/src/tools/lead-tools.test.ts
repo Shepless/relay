@@ -977,3 +977,29 @@ test('artifact visual_qa answers browser_unavailable as a result when no browser
   writeFileSync(join(engine.dir, 'page.html'), '<main>hi</main>');
   await expect(asLead(engine, 'artifact', { action: 'visual_qa', target: 'page.html' })).resolves.toEqual({ ok: false, error: 'browser_unavailable', detail: 'No Chromium is installed' });
 });
+
+test('a worker\'s visual_qa captures attach to the slice its dispatch builds (once, however often it runs); a chat\'s attach to none', async () => {
+  const driver: BrowserDriver = {
+    open: () => Promise.resolve({
+      setViewport: () => Promise.resolve(), load: () => Promise.resolve(), evaluate: () => Promise.resolve([]), screenshot: () => Promise.resolve(Buffer.from('png')),
+      drainErrors: () => [], close: () => Promise.resolve(),
+    }),
+  };
+  const engine = await leadEngine(async () => undefined, driver);
+  const roadmap = new RoadmapStore(engine.conn, () => 1);
+  roadmap.addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
+  roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
+  engine.conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r1', '${SLICE}', 'Build', '[]', 'active', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d1', 'r1', 'build', 'agent', 'running', 1, 1)`);
+  writeFileSync(join(engine.dir, 'page.html'), '<main>hi</main>');
+  const tools = engine.tools();
+  const shoot = (caller: Parameters<typeof tools.grant>[0]) =>
+    tools.call(tools.grant(caller), 'artifact', { action: 'visual_qa', target: 'page.html', title: 'Home', viewports: ['mobile'], tints: ['dark'] });
+  const attached = () => engine.conn.prepare('SELECT path, note FROM record_attachments WHERE slice_id = ?').all(SLICE);
+
+  await shoot({ role: 'lead', sessionId: engine.lead, dispatchId: null });
+  expect(attached()).toEqual([]);
+  await shoot({ role: 'worker', sessionId: 'w', dispatchId: 'd1' as never });
+  await shoot({ role: 'worker', sessionId: 'w', dispatchId: 'd1' as never });
+  expect(attached()).toEqual([{ path: 'qa/home-mobile-dark.png', note: 'Visual QA' }]);
+});

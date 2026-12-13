@@ -57,7 +57,7 @@ const int = (description: string, minimum?: number, maximum?: number): JsonSchem
 const num = (description: string): JsonSchema => ({ type: 'number', description });
 const bool = (description: string): JsonSchema => ({ type: 'boolean', description });
 const choice = (values: readonly string[], description: string): JsonSchema => ({ type: 'string', enum: values, description });
-const list = (items: JsonSchema, description: string): JsonSchema => ({ type: 'array', items, description });
+const list = (items: JsonSchema, description: string, maxItems?: number): JsonSchema => ({ type: 'array', items, description, ...(maxItems === undefined ? {} : { maxItems }) });
 const texts = (description: string): JsonSchema => list({ type: 'string' }, description);
 
 /** A strict object of `required` fields and `optional` ones. */
@@ -127,6 +127,7 @@ const finding = obj({ text: text('What is wrong and what to do about it.') }, {
   file: str('The file it is in, from the project\'s top folder.'), line: int('The line it is at.', 1),
 });
 const findings = list(finding, 'What you found, one entry per issue.');
+const lookClosely = list(obj({ file: text('The file, from the project\'s top folder.'), note: text('Why the owner should look at this hunk.') }, { line: int('The line it starts at.', 1) }), 'Up to 5 hunks of the diff the owner should read closely (most important first).', 5);
 
 /** One ordered fallback model of a workflow step, as `global.workflows.change` takes it. */
 const stepModel = obj({ runner: text('The subscription it runs on.'), model: text('The model id.') }, {
@@ -636,7 +637,7 @@ export const TOOL_SCHEMAS = {
   }),
   // A worker's own: its verdict and ticks (the step and dispatch are known from its session: it never names them)
   verdict: tool('Give verdict', 'Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS, '"approve": every acceptance check met and no "must" finding (optional "small" notes are fine). "changes_needed": any "must" finding or unmet check. "needs_decision": a product question only the owner can answer.') }, {
-    summary: str('Your review in a few lines.'), findings,
+    summary: str('Your review in a few lines.'), findings, lookClosely,
     checks: list(obj({ checkId: text('The acceptance check\'s id, as the plan gives it.'), met: bool('Whether the work meets it.') }, {
       reason: str('Why it is met or not.'),
     }), 'Your ruling on each of the slice\'s acceptance checks, with why.'),

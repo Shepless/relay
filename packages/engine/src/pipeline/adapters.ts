@@ -613,7 +613,7 @@ export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepCo
     const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
     return `Review the change in this folder against the slice's plan and the milestone's decisions:\n${decisions}${brief}\n\n${reviewContext(conn, context.sliceId, reviewed)}\n\n`
       + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision, '
-      + 'with your `summary`, each of your `findings` (text, file, line, severity) and your ruling on each acceptance check in `checks` (checkId, met, reason).';
+      + 'with your `summary`, each of your `findings` (text, file, line, severity) and your ruling on each acceptance check in `checks` (checkId, met, reason). Optionally add up to 5 `lookClosely` hunks (file, line, note) the owner should read closely.';
   }
   const done = doneLine(step.output, builds);
   if (step.step_name === REPLAN) {

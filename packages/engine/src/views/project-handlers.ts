@@ -2,6 +2,7 @@
 // through indexed, bounded reads.
 import type { DispatchId, RpcHandlerMap, RpcInput, RpcOutput, SessionId, SliceId, Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { MOST_LOOK_CLOSELY, type LookClosely } from '../pipeline/dual-review';
 import { efficiencyReport } from '../efficiency/report';
 import { readySlice } from '../release/store';
 import { assertSavedRecord } from '../tools/records';
@@ -183,7 +184,7 @@ const TESTS = `SELECT c.id * 2 AS id, a.check_key AS checkId, c.outcome, c.comma
   LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id WHERE c.slice_id = ? ORDER BY c.id DESC LIMIT ${EVIDENCE_PAGE}`;
 /** The slice's newest finished or ruled reviews, through `runs_slice` and the dispatch key; odd ids, never colliding with check runs' even ones. */
 const REVIEWS = `SELECT d.rowid * 2 + 1 AS id, d.verdict, d.outcome, d.step_name AS step, d.summary, d.findings_json AS findings,
-    coalesce(d.ended_at, d.updated_at) AS at, d.run_id AS runId
+    json_extract(d.config_json, '$.lookClosely') AS looks, coalesce(d.ended_at, d.updated_at) AS at, d.run_id AS runId
   FROM runs AS r JOIN step_dispatches AS d ON d.run_id = r.id
   WHERE r.slice_id = ? AND d.step_type = 'review' AND (d.ended_at IS NOT NULL OR d.verdict IS NOT NULL)
   ORDER BY at DESC, d.rowid DESC LIMIT ${EVIDENCE_PAGE}`;
@@ -280,23 +281,47 @@ function testText(row: Test, blobs: Blobs): string {
   return output ? `${ended}\n${output}` : ended;
 }
 
+/** A finding line as `verdict` writes it: an optional `[severity]`, a `file` with an optional `:line`, then what is wrong. */
+const PLACED_FINDING = /^(?:\[(\w+)\]\s+)?([^\s:]+\.\w+)(?::(\d+))?\s+(\S.*)$/;
+
+/** A review's hunks to read closely: its own callouts, else (deterministically) its findings that name a file, `[must]` ones first, at most 5. */
+function lookCloselyOf(looks: string | null, findings: readonly string[] | null): LookClosely[] {
+  const own = looks === null ? [] : JSON.parse(looks) as LookClosely[];
+  if (own.length > 0) return own;
+  const placed = (findings ?? []).flatMap((line) => {
+    const [, severity, file, at, note] = PLACED_FINDING.exec(line) ?? [];
+    return file === undefined || note === undefined ? [] : [{ must: severity === 'must', item: { file, ...(at === undefined ? {} : { line: Number(at) }), note } }];
+  });
+  return [...placed.filter((p) => p.must), ...placed.filter((p) => !p.must)].slice(0, MOST_LOOK_CLOSELY).map((p) => p.item);
+}
+
+/** The `lookClosely` field of a review's evidence: absent when it has no hunks to show. */
+function lookCloselyField(looks: string | null, findings: readonly string[] | null): { lookClosely?: LookClosely[] } {
+  const items = lookCloselyOf(looks, findings);
+  return items.length > 0 ? { lookClosely: items } : {};
+}
+
 /** The slice's newest check runs and reviews, newest first; those of its latest run are current. */
 function sliceEvidence(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, latest: string | null, blobs: Blobs): Evidence[] {
-  type Review = { id: number; verdict: string | null; outcome: string | null; step: string; summary: string | null; findings: string | null;
+  type Review = { id: number; verdict: string | null; outcome: string | null; step: string; summary: string | null; findings: string | null; looks: string | null;
     at: number; runId: string };
   const tests = (conn.prepare(TESTS).all(sliceId) as Test[]).map((row): Evidence => ({
     id: row.id, checkId: row.checkId, kind: 'tests', result: resultOf(row.outcome),
     text: testText(row, blobs), files: [], by: row.step ?? 'tests', at: row.at,
     current: row.runId !== null && row.runId === latest,
   }));
-  const reviews = (conn.prepare(REVIEWS).all(sliceId) as Review[]).map((row): Evidence => ({
+  const reviews = (conn.prepare(REVIEWS).all(sliceId) as Review[]).map((row): Evidence => {
+    const findings = row.findings === null ? null : JSON.parse(row.findings) as string[];
+    return {
     id: row.id, checkId: null, kind: 'review',
     result: row.verdict === null ? resultOf(row.outcome) : VERDICT_RESULT[row.verdict] ?? 'unknown',
     text: [`${row.step}: ${row.verdict === null ? row.outcome ?? 'ended' : REVIEW_OUTCOME[row.verdict] ?? row.verdict}`, text(row.summary)]
       .filter(Boolean).join('\n'),
     files: [], by: row.step, at: row.at, current: row.runId === latest,
-    ...(row.findings === null ? {} : { findings: JSON.parse(row.findings) as string[] }),
-  }));
+    ...(findings === null ? {} : { findings }),
+    ...lookCloselyField(row.looks, findings),
+    };
+  });
   return [...tests, ...reviews].sort((a, b) => b.at - a.at || b.id - a.id).slice(0, EVIDENCE_PAGE);
 }
 

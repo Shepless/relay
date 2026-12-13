@@ -4,7 +4,7 @@
 import { isId, type DispatchId, type HoldCode, type StoredDispatchCostSource, type LifecycleState, type ReviewVerdict, type SliceHold, type StepFailureKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { approves, type CheckRuling } from './dual-review';
+import { approves, type CheckRuling, type LookClosely } from './dual-review';
 import { REBASE_REPAIR, RESOLVE_CONFLICT, type RepairLane } from './policy';
 
 /**
@@ -186,6 +186,9 @@ const ROUND_LANES = `SELECT DISTINCT lane.id FROM step_dispatches AS orphan
   WHERE orphan.id IN (SELECT value FROM json_each(?)) AND json_extract(orphan.config_json, '$.round') IS NOT NULL`;
 
 const CHECK_RULINGS = `SELECT id, json_extract(config_json, '$.checkRulings') AS rulings FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
+
+const LANE_LOOK_CLOSELY = `SELECT id, model_id AS model, json_extract(config_json, '$.lookClosely') AS looks FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
+const SET_LOOK_CLOSELY = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.lookClosely', json(?)) WHERE id = ?`;
 
 const APPLY_CHECK_RULING = `UPDATE acceptance_checks SET met = ?, ruled_reason = ?, ruled_at = ?, ruled_by = ?
   WHERE slice_id = ? AND check_key = ? RETURNING id`;
@@ -428,6 +431,20 @@ export class RuntimeStore {
     const rows = this.conn.prepare(CHECK_RULINGS).all(JSON.stringify(ids)) as { id: string; rulings: string | null }[];
     const byId = new Map(rows.map((row) => [row.id, row.rulings ? JSON.parse(row.rulings) as CheckRuling[] : []]));
     return ids.map((id) => byId.get(id) ?? []);
+  }
+
+  /** The `lookClosely` callouts the `ids` lanes' reviewers recorded, each lane with its model's name, in the caller's `ids` order. */
+  laneLookClosely(ids: readonly string[]): { by: string; items: LookClosely[] }[] {
+    if (ids.length === 0) return [];
+    const rows = this.conn.prepare(LANE_LOOK_CLOSELY).all(JSON.stringify(ids)) as { id: string; model: string | null; looks: string | null }[];
+    const byId = new Map(rows.map((row) => [row.id, { by: row.model ?? 'reviewer', items: row.looks ? JSON.parse(row.looks) as LookClosely[] : [] }]));
+    return ids.flatMap((id) => byId.get(id) ?? []);
+  }
+
+  /** Keeps a dual review's merged callouts on its primary dispatch (inside the caller's transaction). */
+  writeLookClosely(id: string, items: readonly LookClosely[]): void {
+    this.conn.prepare(SET_LOOK_CLOSELY).run(JSON.stringify(items), id);
+    this.conn.changed('step_dispatches', id);
   }
 
   /** Writes merged acceptance-check rulings for a settled dual review (inside the caller's transaction). */

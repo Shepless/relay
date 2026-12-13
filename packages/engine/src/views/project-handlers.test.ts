@@ -621,3 +621,18 @@ test('the releases view tags a partial milestone on a released train as not rele
   conn.db.exec("UPDATE slices SET state = 'released', release_id = 't1' WHERE id = 'b'");
   expect(releasesSource(conn).load().releases[0]?.milestones?.map(({ released }) => released)).toEqual([true, false]);
 });
+
+test('pipeline.slice surfaces a review\'s explicit lookClosely, else hunks derived from its placed findings ([must] first), in the same queries', () => {
+  const engine = engineOf();
+  engine.conn.db.exec(SEED);
+  const slice = () => (rpc(engine, 'pipeline.slice', { sliceId: SLICE }) as Promise<RpcOutput<'pipeline.slice'>>).then((out) => out.evidence.filter((e) => e.kind === 'review'));
+  const set = (id: string, findings: string[] | null, looks: unknown) => engine.conn.prepare('UPDATE step_dispatches SET findings_json = ?, config_json = ? WHERE id = ?')
+    .run(findings && JSON.stringify(findings), looks ? JSON.stringify({ lookClosely: looks }) : null, id);
+  set('d0', ['[small] src/a.ts:4 nit', 'Acceptance check c1 is not met', '[must] src/b.ts:9 wrong'], null);
+  set('d2', null, [{ file: 'x.ts', line: 1, note: 'look', by: 'opus' }]);
+  return slice().then((reviews) => {
+    const byStep = reviews.map((review) => review.lookClosely);
+    expect(byStep).toContainEqual([{ file: 'x.ts', line: 1, note: 'look', by: 'opus' }]);
+    expect(byStep).toContainEqual([{ file: 'src/b.ts', line: 9, note: 'wrong' }, { file: 'src/a.ts', line: 4, note: 'nit' }]);
+  });
+});

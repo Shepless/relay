@@ -12,6 +12,17 @@ export interface CheckRuling {
   readonly reason?: string;
 }
 
+/** The most hunks a review (merged or not) asks the owner to look at closely. */
+export const MOST_LOOK_CLOSELY = 5;
+
+/** One hunk a reviewer asks the owner to read closely; `by` names the reviewer once two reviews are merged. */
+export interface LookClosely {
+  readonly file: string;
+  readonly line?: number;
+  readonly note: string;
+  readonly by?: string;
+}
+
 /** One reviewer's ruling this round. */
 interface Ruling {
   readonly verdict: ReviewVerdict;
@@ -67,6 +78,26 @@ export function mergeCheckRulings(perLane: readonly (readonly CheckRuling[])[]):
     const reasons = unique(rulings.filter((ruling) => ruling.met === met && ruling.reason).map((ruling) => ruling.reason as string));
     return { checkId, met, ...(reasons.length > 0 ? { reason: reasons.join('; ') } : {}) };
   });
+}
+
+/**
+ * The lanes' callouts as one list capped at MOST_LOOK_CLOSELY, each attributed to its lane's reviewer: taken in turn from
+ * each lane (so one reviewer cannot crowd the other out), a hunk two reviewers both flagged kept once.
+ */
+export function mergeLookClosely(perLane: readonly { readonly by: string; readonly items: readonly LookClosely[] }[]): LookClosely[] {
+  const merged: LookClosely[] = [];
+  const seen = new Set<string>();
+  const rounds = Math.max(0, ...perLane.map(({ items }) => items.length));
+  for (let at = 0; at < rounds && merged.length < MOST_LOOK_CLOSELY; at++) {
+    for (const { by, items } of perLane) {
+      const item = items[at];
+      const key = item && `${item.file}:${item.line ?? ''}`;
+      if (!item || seen.has(key as string) || merged.length >= MOST_LOOK_CLOSELY) continue;
+      seen.add(key as string);
+      merged.push({ ...item, by });
+    }
+  }
+  return merged;
 }
 
 const sameSlot = (a: StepSlotConfig, b: StepSlotConfig): boolean => withoutRepeatedSlots([a, b]).length === 1;

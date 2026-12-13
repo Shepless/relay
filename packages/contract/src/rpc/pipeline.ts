@@ -66,6 +66,8 @@ const evidence = object({
   current: boolean(),
   /** A review's findings, one line each. */
   findings: optional(array(string())),
+  /** A review's hunks to read closely (at most 5): explicit callouts, else derived from its findings. `by` names the reviewer of a dual review. */
+  lookClosely: optional(array(object({ file: string(), line: optional(count), note: string(), by: optional(name) }))),
 });
 
 /** One revision of a slice's work put up for its checks, with the owner's review of it. */

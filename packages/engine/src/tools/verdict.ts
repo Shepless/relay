@@ -4,7 +4,7 @@
 // for the owner); anything else is refused, as is an approval that contradicts a `must` finding or a check ruled not met. Everything is written in one transaction: a ruling on a check the slice does not have refuses the whole verdict, and a review of a run with no slice rules none.
 import { REVIEW_VERDICTS, type ReviewVerdict } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import type { CheckRuling } from '../pipeline/dual-review';
+import { MOST_LOOK_CLOSELY, type CheckRuling, type LookClosely } from '../pipeline/dual-review';
 import type { ToolCaller, ToolHandler } from './server';
 
 interface Finding { readonly text: string; readonly file?: string; readonly line?: number; readonly severity?: string }
@@ -13,9 +13,8 @@ interface Finding { readonly text: string; readonly file?: string; readonly line
 const IS_REVIEW = "SELECT 1 AS yes FROM step_dispatches WHERE id = ? AND step_type = 'review'";
 const SET_VERDICT = `UPDATE step_dispatches SET verdict = ?1, summary = ?2, findings_json = ?3,
     config_json = CASE
-      WHEN ?4 IS NOT NULL THEN json_set(coalesce(config_json, '{}'), '$.checkRulings', json(?4))
-      WHEN config_json IS NOT NULL THEN json_remove(config_json, '$.checkRulings')
-      ELSE NULL
+      WHEN ?4 IS NULL AND ?7 IS NULL AND config_json IS NULL THEN NULL
+      ELSE json_patch(coalesce(config_json, '{}'), json_object('checkRulings', json(?4), 'lookClosely', json(?7))) -- a null clears the key (RFC 7396)
     END,
     updated_at = ?5
   WHERE id = ?6 AND step_type = 'review' AND ended_at IS NULL
@@ -30,6 +29,18 @@ const RULE_CHECK = `UPDATE acceptance_checks SET met = ?1, ruled_reason = ?2, ru
     ruled_by = (SELECT step_name FROM step_dispatches WHERE id = ?4)
   WHERE check_key = ?5 AND slice_id = (SELECT r.slice_id FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?4)
   RETURNING id, slice_id AS sliceId`;
+
+/** The callouts as given: at most MOST_LOOK_CLOSELY, each naming a file and why, and its line when it has one. */
+function lookClosely(raw: unknown): readonly LookClosely[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > MOST_LOOK_CLOSELY) throw new Error(`lookClosely is at most ${MOST_LOOK_CLOSELY} hunks`);
+  return raw.map((item: Partial<LookClosely> | null, at) => {
+    const { file, note, line } = item ?? {};
+    if (typeof file !== 'string' || file === '' || typeof note !== 'string' || note === '') throw new Error(`lookClosely[${at}] needs a file and a note`);
+    if (line !== undefined && !(Number.isInteger(line) && line >= 1)) throw new Error(`lookClosely[${at}].line must be a positive integer`);
+    return { file, note, ...(line === undefined ? {} : { line }) };
+  });
+}
 
 function isVerdict(value: unknown): value is ReviewVerdict {
   return (REVIEW_VERDICTS as readonly unknown[]).includes(value);
@@ -75,6 +86,7 @@ export function verdictTool(conn: SqlConnection, now: () => number = Date.now): 
     const summary = typeof args.summary === 'string' ? args.summary : null;
     const rulings = (args.checks ?? []) as readonly CheckRuling[];
     const raw = (args.findings ?? []) as readonly Finding[];
+    const looks = lookClosely(args.lookClosely);
     const refused = contradiction(verdict, raw, rulings);
     if (refused) throw new Error(refused);
     const findings = [...raw.map(findingLine), ...rulings.flatMap(unmet)];
@@ -83,6 +95,7 @@ export function verdictTool(conn: SqlConnection, now: () => number = Date.now): 
       const at = now();
       const row = conn.prepare(SET_VERDICT).get(
         verdict, summary, findings.length > 0 ? JSON.stringify(findings) : null, rulings.length > 0 ? JSON.stringify(rulings) : null, at, dispatchId,
+        looks.length > 0 ? JSON.stringify(looks) : null,
       ) as { parallel: number } | undefined;
       if (!row) return false;
       // Without a slice there are no checks: an unmet ruling still reaches the findings above, and nothing else is written.
