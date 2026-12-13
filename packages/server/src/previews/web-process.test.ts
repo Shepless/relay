@@ -148,7 +148,7 @@ test('a service runs in its own folder under the checkout and with its own envir
 });
 
 /** A web app answering with what the server gave it: the `HOST` and `PORT` it must listen on, a leaked `RELAY_*` or `UPDATER_*`, its `NODE_ENV` and its PID. */
-const ENV_APP = `${NODE} "console.log('up ' + process.env.PORT); require('http').createServer((q, s) => s.end(JSON.stringify({ host: process.env.HOST, port: process.env.PORT, secret: process.env.RELAY_TEST_SECRET ?? null, updater: process.env.UPDATER_TOKEN ?? null, nodeEnv: process.env.NODE_ENV ?? null, pid: process.pid }))).listen(process.env.PORT, '127.0.0.1')"`;
+const ENV_APP = `${NODE} "console.log('up ' + process.env.PORT); require('http').createServer((q, s) => s.end(JSON.stringify({ host: process.env.HOST, port: process.env.PORT, secret: process.env.RELAY_TEST_SECRET ?? null, updater: process.env.UPDATER_TOKEN ?? null, docker: process.env.RELAY_DOCKER_TOKEN ?? null, nodeEnv: process.env.NODE_ENV ?? null, pid: process.pid }))).listen(process.env.PORT, '127.0.0.1')"`;
 /** A process that starts a child of its own which outlives it, in the same process group, and tells its PID. */
 const SPAWNER = `${NODE} "const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); c.unref(); console.log('grandchild ' + c.pid)"`;
 
@@ -162,7 +162,7 @@ const alive = (pid: number): boolean => {
     return false;
   }
 };
-const answer = async (url: string | null) => (await fetch(url ?? 'http://unreachable.invalid')).json() as Promise<{ host: string; port: string; secret: string | null; updater: string | null; nodeEnv: string | null; pid: number }>;
+const answer = async (url: string | null) => (await fetch(url ?? 'http://unreachable.invalid')).json() as Promise<{ host: string; port: string; secret: string | null; updater: string | null; docker: string | null; nodeEnv: string | null; pid: number }>;
 
 test('up to eight services run side by side on their own ports, the entry is shown, and none sees the server\'s RELAY_ settings', async () => {
   vi.stubEnv('RELAY_TEST_SECRET', 'leaked');
@@ -191,13 +191,14 @@ test('up to eight services run side by side on their own ports, the entry is sho
 
 test('a service never sees the updater\'s secrets or the container\'s NODE_ENV=production, unless its own config sets NODE_ENV', async () => {
   vi.stubEnv('UPDATER_TOKEN', 'leaked');
+  vi.stubEnv('RELAY_DOCKER_TOKEN', 'leaked');
   vi.stubEnv('NODE_ENV', 'production');
   const status = await adapter.start('p', run(services({ name: 'plain', command: ENV_APP, entry: true }, { name: 'explicit', command: ENV_APP, env: { NODE_ENV: 'development' } })));
   const [plain, explicit] = status.services ?? [];
 
-  expect(await answer(await adapter.upstream('p'))).toMatchObject({ updater: null, nodeEnv: null });
+  expect(await answer(await adapter.upstream('p'))).toMatchObject({ updater: null, docker: null, nodeEnv: null });
   const own = await answer(`http://127.0.0.1:${explicit?.port}/`);
-  expect(own).toMatchObject({ updater: null, nodeEnv: 'development' });
+  expect(own).toMatchObject({ updater: null, docker: null, nodeEnv: 'development' });
   expect(plain?.port).not.toBe(explicit?.port);
 });
 

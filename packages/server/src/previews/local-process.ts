@@ -83,7 +83,7 @@ export async function stopEach(projects: Iterable<string>, stop: (projectId: str
 }
 
 /**
- * The server's environment as a product should see it: without its own `RELAY_*` and `UPDATER_*` settings (tokens among
+ * The server's environment as a product should see it: without its own `RELAY_*` (incl. `RELAY_DOCKER_TOKEN`) and `UPDATER_*` settings (tokens among
  * them), and without the container's `NODE_ENV=production`, which would turn off a dev server's dev mode and make
  * `npm install` skip devDependencies. A `NODE_ENV` the preview config sets itself is spread over this by the caller.
  */

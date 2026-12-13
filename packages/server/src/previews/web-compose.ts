@@ -1,5 +1,5 @@
 // The v3.0 Web/Compose preview adapter. The server never touches Docker: every Compose and `preview` `exec` operation is
-// asked of the `relay-updater` sidecar (the only holder of the Docker socket) over its token-authenticated HTTP API,
+// asked of the `relay-docker` sidecar (the only holder of the Docker socket) over its token-authenticated HTTP API,
 // and every container it reports is checked to be this project's own preview container before it is shown or used.
 import { ADAPTER_CAPABILITIES, type PreviewAdapter, type PreviewStart, type RpcOutput } from '@relay-v3/contract';
 import { PreviewError } from './errors';
@@ -33,7 +33,7 @@ interface SidecarPreview {
 const RUN_STATES: readonly string[] = ['stopped', 'starting', 'running', 'failed'];
 const CONTAINER_ID = /^[a-f0-9]{12,64}$/;
 
-/** The sidecar's base URL (e.g. `http://127.0.0.1:4179`) and the `X-Updater-Token` it requires. */
+/** The sidecar's base URL (e.g. `http://127.0.0.1:4179`) and the `X-Docker-Token` it requires. */
 export interface SidecarOptions {
   readonly baseUrl: string;
   readonly token: string;
@@ -145,16 +145,16 @@ export class WebComposeAdapter implements PreviewAdapter {
 
   private async call(method: 'GET' | 'POST', projectId: string, path: string, body?: object): Promise<unknown> {
     const url = `${this.baseUrl}/previews/${encodeURIComponent(projectId)}${path}`;
-    const headers: Record<string, string> = { 'x-updater-token': this.sidecar.token };
+    const headers: Record<string, string> = { 'x-docker-token': this.sidecar.token };
     if (body) headers['content-type'] = 'application/json';
     let answer: Response;
     try {
       answer = await fetch(url, { method, headers, ...(body && { body: JSON.stringify(body) }) });
     } catch (error) {
-      throw new PreviewError('failed', `relay-updater could not be reached: ${message(error)}`);
+      throw new PreviewError('failed', `relay-docker could not be reached: ${message(error)}`);
     }
     const text = await answer.text();
-    if (!answer.ok) throw new PreviewError(answer.status === 404 ? 'notFound' : 'failed', `relay-updater refused: ${answer.status} ${text}`);
+    if (!answer.ok) throw new PreviewError(answer.status === 404 ? 'notFound' : 'failed', `relay-docker refused: ${answer.status} ${text}`);
     try {
       return JSON.parse(text) as unknown;
     } catch {
@@ -187,6 +187,6 @@ function isContainer(value: unknown): value is SidecarContainer {
 
 const isState = (value: unknown): value is RunState => typeof value === 'string' && RUN_STATES.includes(value);
 
-const sidecarBroke = (what: string): PreviewError => new PreviewError('failed', `relay-updater answered ${what} outside its contract`);
+const sidecarBroke = (what: string): PreviewError => new PreviewError('failed', `relay-docker answered ${what} outside its contract`);
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));

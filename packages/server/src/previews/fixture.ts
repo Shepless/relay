@@ -1,4 +1,4 @@
-// Test-only: never imported by a program. A mock `relay-updater` sidecar, stand-in preview web apps, and a manager
+// Test-only: never imported by a program. A mock `relay-docker` sidecar, stand-in preview web apps, and a manager
 // wired to them (and to real local web-process and console adapters) over loopback HTTP with a fake clock.
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -65,7 +65,7 @@ async function mockSidecar(opened: Server[]): Promise<Sidecar> {
       const url = new URL(req.url ?? '/', 'http://sidecar');
       const [, , rawId, action = ''] = url.pathname.split('/');
       const projectId = decodeURIComponent(rawId ?? '');
-      const token = req.headers['x-updater-token'] as string | undefined;
+      const token = (req.headers['x-docker-token'] ?? req.headers['x-updater-token']) as string | undefined;
       const body = await bodyOf(req);
       sidecar.calls.push({ method: req.method ?? 'GET', path: url.pathname, token, body });
       if (token !== TOKEN) return json(res, 401, { error: 'Bad token' });
