@@ -177,9 +177,10 @@ function useFallbackRun(status: Status): number {
   return prev.count;
 }
 
-/** Only a running web page on a desktop can be full screen; otherwise the choice rests until it can. */
+/** Only a running web page on a desktop can be full screen; leaving the running state clears the choice so a later restart does not snap back. */
 function useFullscreen(phone: boolean, canShow: boolean) {
   const [chosen, setChosen] = useState(false);
+  if (chosen && !canShow) setChosen(false);
   const onFullscreen = useCallback(() => setChosen((now) => !now), []);
   const exit = useCallback(() => setChosen(false), []);
   return { fullscreen: chosen && !phone && canShow, onFullscreen, exit };

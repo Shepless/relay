@@ -702,7 +702,7 @@ const within = (root: HTMLElement, label: string) => {
   return found;
 };
 
-test('Fullscreen fills the window around the same frame, keeps the page tools and Escape leaves it', () => {
+test('Fullscreen fills the window around the same frame, keeps the page tools and Escape leaves it', async () => {
   const screen = renderPreview();
   screen.show(web('running'), 1);
   const frame = find('iframe');
@@ -724,9 +724,27 @@ test('Fullscreen fills the window around the same frame, keeps the page tools an
   expect(document.querySelector('aside[aria-label="Annotations"]')).not.toBeNull();
   expect(find('iframe')).toBe(frame);
 
+  // in-place Reload keeps fullscreen open, whereas stopping or failing clears fullscreen so a later restart does not snap back
   click(control('Fullscreen'));
+  click(within(find('[role="dialog"]'), 'Reload'));
+  await screen.answer('preview.control', { ok: true });
+  expect(find('[role="dialog"]').getAttribute('aria-label')).toBe('Fullscreen preview');
+
+  screen.show(web('stopped'), 2);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  screen.show(web('running'), 3);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  click(control('Fullscreen'));
+  screen.show(web('failed', { lastExitCode: 1 }), 4);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  screen.show(web('running'), 5);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  click(control('Fullscreen'));
+  const reloadedFrame = find('iframe');
   click(within(find('[role="dialog"]'), 'Exit fullscreen'));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(find('iframe')).toBe(frame);
+  expect(find('iframe')).toBe(reloadedFrame);
   act(() => screen.root.unmount());
 });
