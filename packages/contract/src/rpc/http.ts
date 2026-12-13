@@ -40,7 +40,7 @@ export const HTTP_ROUTES = {
     object({ importId: name }),
     object({ state: oneOf(['idle', 'receiving', 'importing', 'done', 'failed']), projectId: optional(name), error: nullable(string()) }),
   ),
-  '/api/push/key': json('GET', none, object({ publicKey: name })),
+  '/api/push/key': json('GET', none, object({ publicKey: name, subjectWarning: optional(boolean()) })),
   '/api/push/subscribe': json('POST', object({ endpoint: name, keys: object({ p256dh: name, auth: name }) }), done),
   '/api/push/unsubscribe': json('POST', object({ endpoint: name }), done),
   '/api/push/test': json('POST', none, done),

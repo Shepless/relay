@@ -1,5 +1,5 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-import { count, modelAvailability, name, none, pressureLevel, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
+import { count, modelAvailability, name, none, pressureLevel, runId, sessionId, sliceId, timestamp, workflowSchema } from './rpc/common';
 import { previewSurface } from './preview-config';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
@@ -238,9 +238,13 @@ export const engineToServer = discriminated(
    */
   object({
     type: literal('notify.event'),
-    event: oneOf(['leadReplied', 'questions']),
+    event: oneOf(['leadReplied', 'questions', 'failures', 'usageLimit', 'releaseReady', 'milestoneReleased', 'sliceCompleted']),
     eventId: name,
-    sessionId,
+    /** The chat the event came from; null when none did (a slice or release event with no Lead behind it). */
+    sessionId: nullable(sessionId),
+    /** Which screen a tap opens (the server builds the URL); absent means Lead's chat. */
+    route: optional(oneOf(['lead', 'work', 'releases'])),
+    sliceId: optional(sliceId),
     title: string(),
     body: string(),
   }),

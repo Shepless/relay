@@ -30,7 +30,7 @@ export class NotificationService {
     const key = `${projectId}\0${event.eventId}`;
     if (this.seen.has(key)) return false;
     this.remember(key);
-    if (this.options.isWatched(projectId, event.sessionId)) return false;
+    if (event.sessionId !== null && this.options.isWatched(projectId, event.sessionId)) return false;
     const settings = this.options.settings();
     if (settings.notify === false || settings.notifyEvents?.[event.event] === false) return false;
     await this.options.push.dispatch({ title: event.title, body: event.body, tag: event.eventId, url: leadUrl(projectId) });

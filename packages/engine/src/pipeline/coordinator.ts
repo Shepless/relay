@@ -16,6 +16,8 @@ import { laneOf, REBASE_REPAIR, repairStep, RESOLVE_CONFLICT, stepNamed } from '
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { keepMail } from './mail';
+import type { NotifyEvent } from '../views/chat-writes';
+import { releaseStateEvent, sliceCompletedEvent, sliceHeldEvent, type SliceOutcome } from './notify-events';
 import { addRevertSlice, recordLanded } from './revert';
 import { reconcileAfterRestart, RuntimeStore, type SliceRuntime } from './runtime';
 import { reapActiveProcesses, sweepStaleDispatches } from './watchdog';
@@ -37,6 +39,8 @@ export interface CoordinatorOptions {
   readonly abTests?: Pick<AbTestRunner, 'handle' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
   /** Told once each milestone release is released, right after that commits (the `release_shipped` triggers fire on it). */
   readonly onReleased?: (release: ReleaseRow) => void;
+  /** Told of what the owner should hear of: slices held or completed, releases at their gate or held. */
+  readonly onNotify?: (event: NotifyEvent) => void;
   readonly now?: () => number;
   readonly watchdogIntervalMs?: number;
 }
@@ -44,7 +48,7 @@ export interface CoordinatorOptions {
 type StopActor = 'owner' | 'lead' | 'relay';
 type SideRuns = Pick<PlaybookRunner, 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
 const STOP_REASON: Record<StopActor, string> = { owner: 'Stopped by the owner', lead: 'Stopped by Lead', relay: 'Stopped by Relay' };
-type OutcomeRow = { title: string; code: string | null; message: string | null; landedTo: string | null; runId: string | null; leadSessionId: string | null; runCreatedAt: number | null };
+type OutcomeRow = { title: string; code: string | null; message: string | null; holdSince: number | null; landedTo: string | null; runId: string | null; leadSessionId: string | null; runCreatedAt: number | null };
 
 type OnUsage = { id: string; detail: string | null; slug: string };
 type Availability = NonNullable<ReturnType<typeof availabilityOf>>;
@@ -91,7 +95,7 @@ const LAST_STEP_DISPATCH = `SELECT rowid, outcome, verdict FROM step_dispatches
 const LAST_PASSING_REPAIR = `SELECT max(rowid) AS rowid FROM step_dispatches WHERE run_id = ? AND step_name = ? AND outcome = 'succeeded'`;
 const STOP_RUN = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL";
 const SLICE_OUTCOME = `SELECT s.title, s.hold_code AS code, s.hold_message AS message, s.landed_to AS landedTo,
-    r.id AS runId, coalesce(r.lead_session_id, s.queued_by_session_id) AS leadSessionId, r.created_at AS runCreatedAt
+    s.hold_since AS holdSince, r.id AS runId, coalesce(r.lead_session_id, s.queued_by_session_id) AS leadSessionId, r.created_at AS runCreatedAt
   FROM slices AS s LEFT JOIN pipeline_runtime AS p ON p.slice_id = s.id LEFT JOIN runs AS r ON r.id = p.run_id
   WHERE s.id = ?`;
 const FORGET_RUNTIME = 'DELETE FROM pipeline_runtime WHERE slice_id = ?';
@@ -178,6 +182,7 @@ export class PipelineCoordinator {
     this.releases = new Releases({
       conn, adapters: options.release, now: this.now, workflows: () => options.snapshots().workflows?.workflows,
       ...(options.onReleased ? { onReleased: options.onReleased } : {}),
+      onStateChange: (release, state, at) => options.onNotify?.(releaseStateEvent(release, state === 'held', at)),
     });
     this.runtime = new RuntimeStore(conn);
     this.sideRuns = [options.playbooks, options.abTests].filter((side) => side !== undefined);
@@ -632,11 +637,15 @@ export class PipelineCoordinator {
     if (releaseId) this.prepareRelease(releaseId);
   }
 
-  /** Mails the Lead session that queued `sliceId` a concise report of its outcome, and wakes it via `onMail`. */
+  /** Tells the owner of `sliceId`'s outcome (`onNotify`), and mails the Lead session that queued it a concise report, waking it via `onMail`. */
   private notifyLead(sliceId: string, outcome: 'completed' | 'held'): void {
     const row = this.conn.prepare(SLICE_OUTCOME).get(sliceId) as OutcomeRow | undefined;
-    const to = row?.leadSessionId;
-    if (!row || !to) return;
+    if (!row) return;
+    const slice: SliceOutcome = { sliceId, title: row.title, code: row.code, message: row.message, holdSince: row.holdSince, runId: row.runId, sessionId: row.leadSessionId };
+    const event = outcome === 'completed' ? sliceCompletedEvent(slice) : sliceHeldEvent(slice);
+    if (event) this.options.onNotify?.(event);
+    const to = row.leadSessionId;
+    if (!to) return;
     const at = this.now();
     const body = outcomeNote(row, outcome, at);
     this.conn.transaction(() => keepMail(this.conn, { runId: row.runId, from: null, to, kind: 'report', body, at }, this.options.blobs));

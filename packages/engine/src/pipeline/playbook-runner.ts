@@ -159,6 +159,8 @@ const reasonOf = (error: unknown): string => (error instanceof Error ? error.mes
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
 const bytes = (text: string): number => Buffer.byteLength(text);
 /** `text` cut to at most `max` bytes (UTF-8), marked with an ellipsis where it was cut. */
+const NOTIFY_BODY_CHARS = 300;
+
 function clip(text: string, max: number): string {
   if (bytes(text) <= max) return text;
   return `${Buffer.from(text).subarray(0, Math.max(0, max - 3)).toString('utf8').replace(/�$/, '')}…`;
@@ -423,12 +425,14 @@ export class PlaybookRunner {
       }
       return true;
     });
-    if (!parked || sessionId === null || !isId('session', sessionId)) return;
-    if (run.playbook.initiatedBy === 'lead') this.options.onMail(sessionId);
+    if (!parked) return;
+    // A triggered run has no chat, yet its gate still waits on the owner: they are told with no session to open.
+    const chat = sessionId !== null && isId('session', sessionId) ? sessionId : null;
+    if (chat !== null && run.playbook.initiatedBy === 'lead') this.options.onMail(chat);
     // Notifications dedupe by event id, so a gate parked at again after a revise needs its own; the first visit keeps the plain one.
     const n = gateRevisions(this.conn, run.runId, step.step_name);
     this.options.onNotify?.({
-      event: 'questions', eventId: `playbook-gate:${run.runId}:${step.step_name}${n > 0 ? `:r${n}` : ''}`, sessionId, title: run.playbook.title, body: `Waiting for your approval at ${step.step_name}`,
+      event: 'questions', eventId: `playbook-gate:${run.runId}:${step.step_name}${n > 0 ? `:r${n}` : ''}`, sessionId: chat, title: run.playbook.title, body: `Waiting for your approval at ${step.step_name}`,
     });
   }
 
@@ -701,6 +705,13 @@ export class PlaybookRunner {
       return sessionId;
     });
     if (mailedTo !== null) this.options.onMail(mailedTo);
+    if (state === 'failed') {
+      const chat = this.sessionOf(run.runId);
+      this.options.onNotify?.({
+        event: 'failures', eventId: `playbook-failed:${run.runId}`, sessionId: chat !== null && isId('session', chat) ? chat : null,
+        title: run.playbook.title, body: clip(error ?? 'The run failed', NOTIFY_BODY_CHARS),
+      });
+    }
   }
 
   private outcomeNote(run: Run, state: RunState, error: string | null): string {

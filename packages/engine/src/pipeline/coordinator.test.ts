@@ -11,6 +11,7 @@ import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
 import { opsTools } from '../tools/ops-tools';
 import { pipelineTools } from '../tools/pipeline-tools';
+import type { NotifyEvent } from '../views/chat-writes';
 import { rpc } from '../views/fixture';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
@@ -185,7 +186,8 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
     },
   };
   const mailed: string[] = [];
-  const pipeline = new PipelineCoordinator({ conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), ...wired });
+  const notified: NotifyEvent[] = [];
+  const pipeline = new PipelineCoordinator({ conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), onNotify: (event) => notified.push(event), ...wired });
   await pipeline.recover();
   const sent: EngineToServer[] = [];
   const session: EngineSession = new EngineSession({
@@ -212,7 +214,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
     sessions.splice(sessions.indexOf(session), 1);
     crashed.push(conn);
   };
-  return { conn, blobs, session, pipeline, sent, calls, published, mailed, connect, view, crash, repo: wired.repo, heard: wired.heard };
+  return { conn, blobs, session, pipeline, sent, calls, published, mailed, notified, connect, view, crash, repo: wired.repo, heard: wired.heard };
 }
 
 /**
@@ -1009,5 +1011,37 @@ describe('pipeline.resolve of a playbook gate', () => {
     expect(answered).toEqual([
       [input.runId, true, 'Use option B', undefined, 'owner', undefined], [input.runId, false, 'Use option B', true, 'owner', { gateStep: 'gate_2', revision: 1 }],
     ]);
+  });
+});
+
+describe('the owner is notified of what needs or concerns them', () => {
+  const kinds = (e: Engine): string[] => e.notified.map((event) => event.event);
+
+  test('a gate asks, its approval completes the slice, and the finished milestone waits at its release gate, each once with its deep link', async () => {
+    const e = await engine(project({ s1: 'gated' }));
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'waiting_owner');
+    await rpc(e, 'pipeline.resolve', { of: 'gate', sliceId: ids.s1 as never, approve: true });
+    await until(() => releaseState(e) === 'awaiting_gate', true);
+
+    expect(kinds(e)).toEqual(['questions', 'sliceCompleted', 'releaseReady']);
+    expect(e.notified.map((event) => [event.route, event.sliceId ?? null])).toEqual([['work', ids.s1], ['work', ids.s1], ['releases', null]]);
+    expect(new Set(e.notified.map((event) => event.eventId)).size).toBe(3);
+  });
+
+  test("a quota hold is a usage limit, a hold with no workflow to run a failure, and the owner's own stop nothing", async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'empty', s3: 'docs' }), { build: ['hang'] });
+    await e.connect(100);
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    expect(kinds(e)).toEqual(['usageLimit']);
+
+    await e.connect(0);
+    await until(() => running(e, 'build'));
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => kinds(e).includes('failures'));
+
+    expect(kinds(e)).toEqual(['usageLimit', 'failures']);
   });
 });

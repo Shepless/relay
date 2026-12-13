@@ -347,6 +347,7 @@ test('schemas round-trip valid payloads and reject malformed ones in all twelve 
   const answers = (route: HttpRoute, body: unknown): boolean => route.kind === 'json' && route.response.safeParse(body).ok;
   expect(answers(HTTP_ROUTES['/api/health'], { ok: true, version: '3.0.0', bootId: 'boot-1' })).toBe(true);
   expect(answers(HTTP_ROUTES['/api/push/key'], { publicKey: '' })).toBe(false);
+  expect(answers(HTTP_ROUTES['/api/push/key'], { publicKey: 'k', subjectWarning: true })).toBe(true);
 
   const parsed = RPC_CATALOG['chat.send'].input.parse(JSON.parse(`{"kind":"answer","sessionId":"${SESSION}","answers":{"__proto__":"yes"}}`));
   const answersGiven = parsed.kind === 'answer' ? parsed.answers : {};
@@ -633,6 +634,9 @@ test('the engine sends notify events to the server, a browser says which chat it
   const event = { type: 'notify.event', event: 'leadReplied', eventId: 'e1', sessionId: SESSION, title: 'Lead replied', body: 'Done.' };
   expect(engineToServer.parse(event)).toEqual(event);
   expect(engineToServer.safeParse({ ...event, event: 'sliceMerged' })).toMatchObject({ ok: false, issues: [{ path: '$.event' }] });
+  const slice = { ...event, event: 'sliceCompleted', eventId: 'slice-completed:s1', sessionId: null, route: 'work', sliceId: SLICE };
+  expect(engineToServer.parse(slice)).toEqual(slice);
+  expect(engineToServer.safeParse({ ...slice, route: 'settings' })).toMatchObject({ ok: false, issues: [{ path: '$.route' }] });
   expect(clientWatching.parse({ type: 'client.watching', projectId: null, sessionId: null })).toEqual({ type: 'client.watching', projectId: null, sessionId: null });
   expect(clientWatching.safeParse({ type: 'client.watching', projectId: 'p1', sessionId: 'S-1' })).toMatchObject({ ok: false, issues: [{ path: '$.sessionId' }] });
   expect(TOOL_REGISTRY.chat_history?.rpc).toContain('chat.search');

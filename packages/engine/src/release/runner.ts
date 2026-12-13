@@ -39,6 +39,8 @@ export interface ReleaseRunnerOptions {
   readonly now?: () => number;
   /** Told once, right after the transaction that releases a release commits, with the release as released. */
   readonly onReleased?: (release: ReleaseRow) => void;
+  /** Told once, right after the transaction that brings a release to its gate or holds it commits, with when that was. */
+  readonly onStateChange?: (release: ReleaseRow, state: 'awaiting_gate' | 'held', at: number) => void;
 }
 
 /** Where a release stands after one `advance`. `waiting`: at its gate, for the owner's go. */
@@ -173,7 +175,11 @@ export class ReleaseRunner {
   }
 
   private enterGate(release: ReleaseRow): ReleaseAdvance {
-    if (release.state !== 'awaiting_gate') this.conn.transaction(() => this.store.setState(release.id, 'awaiting_gate', this.now()));
+    if (release.state !== 'awaiting_gate') {
+      const at = this.now();
+      this.conn.transaction(() => this.store.setState(release.id, 'awaiting_gate', at));
+      this.options.onStateChange?.(this.load(release.id), 'awaiting_gate', at);
+    }
     return { status: 'waiting' };
   }
 
@@ -198,7 +204,8 @@ export class ReleaseRunner {
         });
         return false;
       }
-      this.conn.transaction(() => this.settle(release.id, step, dispatchId, latest?.failures ?? 0, result));
+      const held = this.conn.transaction(() => this.settle(release.id, step, dispatchId, latest?.failures ?? 0, result));
+      if (held !== null) this.options.onStateChange?.(this.load(release.id), 'held', held);
       return true;
     } finally {
       this.interrupting.delete(dispatchId);
@@ -236,16 +243,19 @@ export class ReleaseRunner {
    * Records the attempt. A success the watchdog already reaped counts as the failure it recorded; a failure that spends
    * the step's budget (1 + its retries, of `failures` before this one, restarts not counted) holds the release for the
    * owner (`pause_owner`). Each owner retry opens a fresh budget, so the hold falls on every full budget spent.
+   * Answers when it held the release, else null.
    */
-  private settle(releaseId: string, step: WorkflowStep, dispatchId: string, failures: number, result: { done: ReleasePatch } | { error: string }): void {
+  private settle(releaseId: string, step: WorkflowStep, dispatchId: string, failures: number, result: { done: ReleasePatch } | { error: string }): number | null {
     const at = this.now();
     const recorded = 'done' in result
       ? this.store.finishDispatch(releaseId, dispatchId, 'succeeded', null, at)
       : this.store.finishDispatch(releaseId, dispatchId, 'failed', result.error, at);
     if (recorded && 'done' in result) {
       this.store.setState(releaseId, 'running', at, result.done);
-      return;
+      return null;
     }
-    if ((failures + 1) % (step.max_retries + 1) === 0) this.store.setState(releaseId, 'held', at);
+    if ((failures + 1) % (step.max_retries + 1) !== 0) return null;
+    this.store.setState(releaseId, 'held', at);
+    return at;
   }
 }

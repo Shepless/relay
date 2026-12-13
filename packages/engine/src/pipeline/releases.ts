@@ -4,7 +4,7 @@
 import type { Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { ProjectIntegrationsStore } from '../integrations/registry';
-import { ReleaseRunner, type ReleaseAdapters } from '../release/runner';
+import { ReleaseRunner, type ReleaseAdapters, type ReleaseRunnerOptions } from '../release/runner';
 import { ReleaseStore, type ReleaseRow } from '../release/store';
 
 const OPEN_RELEASES = 'SELECT id, state FROM releases WHERE released_at IS NULL';
@@ -22,6 +22,8 @@ interface ReleasesOptions {
   readonly now: () => number;
   /** Told once each release is released, right after that commits. */
   readonly onReleased?: (release: ReleaseRow) => void;
+  /** Told once each release reaches its gate or is held. */
+  readonly onStateChange?: ReleaseRunnerOptions['onStateChange'];
 }
 
 export class Releases {
@@ -31,8 +33,8 @@ export class Releases {
 
   constructor(private readonly options: ReleasesOptions) {
     this.conn = options.conn;
-    const { conn, adapters, now, onReleased } = options;
-    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}) });
+    const { conn, adapters, now, onReleased, onStateChange } = options;
+    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}), ...(onStateChange ? { onStateChange } : {}) });
     this.store = new ReleaseStore(options.conn);
   }
 

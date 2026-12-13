@@ -17,6 +17,7 @@ import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { PlaybookRunner } from './pipeline/playbook-runner';
 import { TriggerEngine } from './pipeline/triggers';
+import { milestoneReleasedEvent } from './pipeline/notify-events';
 import { acquireProjectLock } from './pipeline/watchdog';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
@@ -118,7 +119,11 @@ const pipeline = new PipelineCoordinator({
   onMail: (sessionId) => scheduler.notify(sessionId),
   playbooks,
   abTests,
-  onReleased: (release) => triggers.onEvent('release_shipped', { releaseId: release.id, milestoneId: release.milestoneId, version: release.version }),
+  onNotify: (event) => send({ type: 'notify.event', ...event }),
+  onReleased: (release) => {
+    send({ type: 'notify.event', ...milestoneReleasedEvent(release) });
+    triggers.onEvent('release_shipped', { releaseId: release.id, milestoneId: release.milestoneId, version: release.version });
+  },
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
     deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, bridge, onAuthFailed,
