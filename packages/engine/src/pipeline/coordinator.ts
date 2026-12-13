@@ -445,7 +445,7 @@ export class PipelineCoordinator {
       const at = this.now();
       if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
       const rt = this.refreshModels(this.building(sliceId));
-      const plan = this.ownerFeedbackPlan(rt, note) ?? this.retryRestart(rt);
+      const plan = this.retryRestart(rt, note);
       const kind = plan ? plan.kind : null;
       const restartAt = plan ? plan.step : null;
       const resumedStep = restartAt ?? rt.currentStep;
@@ -473,20 +473,22 @@ export class PipelineCoordinator {
   }
 
   /**
-   * The owner's feedback (`note`) on a slice held for a decision restarts it at its repair step; null without a note,
-   * on any other hold, or when the workflow has no repair step (a plain retry).
+   * The owner's feedback on a slice held for a decision restarts it at its repair step; null without feedback,
+   * or when the workflow has no repair step (a plain retry).
    */
-  private ownerFeedbackPlan(rt: SliceRuntime, note: string | undefined): RestartPlan | null {
-    const feedback = note?.trim();
-    if (!feedback || rt.hold?.code !== 'needs_decision') return null;
+  private ownerFeedbackPlan(rt: SliceRuntime, feedback: string | undefined): RestartPlan | null {
+    if (!feedback) return null;
     const repair = repairStep(rt.workflow);
     return repair ? { step: repair.step_name, reason: `The owner's feedback: ${feedback.slice(0, 200)}`, kind: 'repair', note: feedback } : null;
   }
 
   /** Which recovery step a retry restarts at, if any, and why; null when it resumes where it stands. */
-  private retryRestart(rt: SliceRuntime): RestartPlan | null {
+  private retryRestart(rt: SliceRuntime, note?: string): RestartPlan | null {
+    const feedback = rt.hold?.code === 'needs_decision' ? note?.trim() || undefined : undefined;
     const rebuild = this.rebuildFrom(rt);
-    if (rebuild !== null) return { step: rebuild, reason: REBUILD_REASON, kind: 'rebuild' };
+    if (rebuild !== null) return { step: rebuild, reason: REBUILD_REASON, kind: 'rebuild', ...(feedback ? { note: feedback } : {}) };
+    const owner = this.ownerFeedbackPlan(rt, feedback);
+    if (owner !== null) return owner;
     const rebaseRepair = this.rebaseRepairFrom(rt);
     if (rebaseRepair !== null) return { step: rebaseRepair, reason: REBASE_REPAIR_REASON, kind: 'rebaseRepair' };
     const repair = this.repairFrom(rt);

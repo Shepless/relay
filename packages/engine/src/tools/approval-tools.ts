@@ -223,6 +223,7 @@ function failureCard(conn: SqlConnection, args: Args): CardSpec {
   if (settlesMilestone(args)) {
     const milestoneId = milestoneIdOf(args);
     if (action !== 'switch') throw new Error(`${action} settles one slice: give its sliceId`);
+    if (args.note !== undefined) throw new Error('a note settles one slice: give its sliceId');
     const milestone = conn.prepare(MILESTONE).get(milestoneId) as { title: string } | undefined;
     if (!milestone) throw new Error(`No milestone ${milestoneId}`);
     return { title: `Try the failed slices of "${milestone.title}" again?`, approveLabel: 'Try again', bindings: [{ kind: 'milestone', id: milestoneId }] };

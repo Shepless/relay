@@ -37,7 +37,7 @@ import { runCommand, type CommandResult } from './run-command';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { RuntimeStore, type SliceRuntime } from './runtime';
-import { checkRepairScope, pathsIn } from './scope-guard';
+import { checkRepairScope, pathsIn, type ScopeInput } from './scope-guard';
 import { stepIdentity } from './step-prompts';
 import { buildSliceTask } from './slice-prompt';
 
@@ -115,10 +115,14 @@ const FAILING_LINE = /\bFAIL(?:ED)?\b|\bnot ok\b|\berror TS\d+|AssertionError/;
 /** What the slice's one replan said to do instead, for each step of the run it restarted in. */
 const REPLAN_NOTES = `SELECT d.summary FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.id = p.replan_dispatch_id
   WHERE p.run_id = ? AND d.outcome = 'succeeded'`;
-/** The owner's latest change request or feedback on the run that no later step has acted on (a succeeded build or repair after it). */
-const OWNER_FEEDBACK = `SELECT json_extract(e.data_json, '$.note') AS note FROM pipeline_events AS e
+/** The owner's latest change request or feedback on the run that no later build or repair has succeeded on (ordered by event id, never by clock). */
+const OWNER_FEEDBACK = `SELECT e.kind, json_extract(e.data_json, '$.note') AS note FROM pipeline_events AS e
   WHERE e.run_id = ? AND e.kind IN ('gate_changes_requested', 'owner_feedback')
-    AND NOT EXISTS (SELECT 1 FROM step_dispatches AS d WHERE d.run_id = e.run_id AND d.step_type IN ('agent', 'repair') AND d.outcome = 'succeeded' AND d.ended_at > e.at)
+    AND NOT EXISTS (
+      SELECT 1 FROM pipeline_events AS ev JOIN step_dispatches AS d ON d.id = ev.dispatch_id
+      WHERE ev.run_id = e.run_id AND ev.kind = 'dispatch' AND ev.id > e.id
+        AND d.step_type IN ('agent', 'repair') AND d.outcome = 'succeeded'
+    )
   ORDER BY e.id DESC LIMIT 1`;
 const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const LATEST_PASSING_CHECK = `SELECT command, counts_known AS countsKnown, passed, failed FROM check_runs
@@ -619,26 +623,40 @@ export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepCo
   const replanned = (conn.prepare(REPLAN_NOTES).get(context.runId) as { summary: string | null } | undefined)?.summary;
   const notes = replanned ? `\n\nA first attempt failed and the slice was replanned. Follow the revised approach:\n${replanned}` : '';
   const boundary = builds ? checkBoundary(conn) : '';
-  const asked = ownerAsk(conn, context.runId);
+  const feedback = ownerFeedback(conn, context.runId);
+  const asked = ownerAsk(feedback);
   if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${brief}${asked}${notes}${boundary}\n\n${done}`;
-  const { why, findings } = lastFailure(deps, context.runId);
+  return repairTask(deps, context, feedback, buildFiles, { brief, asked, notes, boundary, done });
+}
+
+type OwnerFeedback = { kind: 'gate_changes_requested' | 'owner_feedback'; note: string };
+
+/** Prompt for a repair step: gate change requests stand on the owner's note alone, without stale pre-gate failure context. */
+function repairTask(
+  deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepContext, feedback: OwnerFeedback | null, buildFiles: readonly string[],
+  sections: { brief: string; asked: string; notes: string; boundary: string; done: string },
+): string {
+  const { why, findings } = feedback?.kind === 'gate_changes_requested' ? { why: '', findings: [] } : lastFailure(deps, context.runId);
   const apply = findings.length > 0 ? `\n\nApply each of the reviewer's findings:\n${findings.map((finding) => `- ${finding}`).join('\n')}` : '';
   const scope = buildFiles.length > 0
     ? `\n\nThis slice's build changed these files:\n${buildFiles.map((file) => `- ${file}`).join('\n')}\nKeep the repair to them, the paths the plan names and the paths the failure or the owner's feedback names. `
       + 'Do not edit unrelated tests to make them pass: a repair that does is reverted.'
     : '';
-  const rebased = step.step_name === REBASE_REPAIR ? 'It was replayed onto the latest main branch, where its tests now fail: fix it there. ' : '';
-  return `Repair this slice's work in this folder. ${rebased}${why}${brief}${apply}${asked}${scope}${notes}${boundary}\n\n${done}`;
+  const rebased = context.step.step_name === REBASE_REPAIR ? 'It was replayed onto the latest main branch, where its tests now fail: fix it there. ' : '';
+  const lead = `${rebased}${why}`.trimEnd();
+  const { brief, asked, notes, boundary, done } = sections;
+  return `Repair this slice's work in this folder.${lead ? ` ${lead}` : ''}${brief}${apply}${asked}${scope}${notes}${boundary}\n\n${done}`;
 }
 
-/** The owner's pending feedback for the run's next build or repair ('' when none). */
-const ownerFeedback = (conn: SqlConnection, runId: string): string => (conn.prepare(OWNER_FEEDBACK).get(runId) as { note: string } | undefined)?.note ?? '';
+/** The owner's pending feedback for the run's next build or repair (null when none). */
+function ownerFeedback(conn: SqlConnection, runId: string): OwnerFeedback | null {
+  const row = conn.prepare(OWNER_FEEDBACK).get(runId) as { kind: OwnerFeedback['kind']; note: string | null } | undefined;
+  return row?.note ? { kind: row.kind, note: row.note } : null;
+}
 
 /** The owner's pending feedback as the step prompt's paragraph asking for it ('' when none). */
-function ownerAsk(conn: SqlConnection, runId: string): string {
-  const owner = ownerFeedback(conn, runId);
-  return owner ? `\n\nThe owner reviewed this slice and asked for these changes. Make them:\n${owner}` : '';
-}
+const ownerAsk = (feedback: OwnerFeedback | null): string =>
+  (feedback ? `\n\nThe owner reviewed this slice and asked for these changes. Make them:\n${feedback.note}` : '');
 
 /**
  * Why the run's latest step failed, and the reviewer's findings when it was a review. A failed check's `last_error` keeps
@@ -728,6 +746,18 @@ async function uncommittedFiles(build: Worktree): Promise<string[]> {
   return [...new Set([...tracked, ...untracked].filter(Boolean))].sort();
 }
 
+/** Failure context passed to `checkRepairScope`: gate change requests use only paths from the owner's note and never inherit stale pre-gate check failures. */
+function repairScopeFailure(
+  deps: Pick<LiveDeps, 'conn' | 'blobs'>, runId: string, feedback: OwnerFeedback | null,
+): Pick<ScopeInput, 'failurePaths' | 'failureKind' | 'failureText'> {
+  if (feedback?.kind === 'gate_changes_requested') {
+    return { failurePaths: pathsIn(feedback.note), failureKind: null, failureText: '' };
+  }
+  const failure = lastFailure(deps, runId);
+  const feedbackPaths = feedback ? pathsIn(feedback.note) : [];
+  return { failurePaths: [...failure.failurePaths, ...feedbackPaths], failureKind: failure.failureKind, failureText: failure.why };
+}
+
 /**
  * A delivery build or repair's end. A repair's uncommitted changes are checked against the slice's scope first
  * (`checkRepairScope`): a repair out of scope has its edits reverted and fails as `scope_violation`; one that touched
@@ -735,10 +765,9 @@ async function uncommittedFiles(build: Worktree): Promise<string[]> {
  */
 async function finishBuild(deps: LiveDeps, build: Worktree, context: StepContext, source: StepSource, buildFiles: readonly string[]): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
   if (context.step.step_type !== 'repair') return commitBuild(deps.worktrees, build, context, source.title);
-  const failure = lastFailure(deps, context.runId);
   const ruling = checkRepairScope({
     changed: await uncommittedFiles(build), buildFiles, planPaths: pathsIn(source.plan),
-    failurePaths: [...failure.failurePaths, ...pathsIn(ownerFeedback(deps.conn, context.runId))], failureKind: failure.failureKind, failureText: failure.why,
+    ...repairScopeFailure(deps, context.runId, ownerFeedback(deps.conn, context.runId)),
   });
   if (ruling.kind === 'block') {
     await runGit(build.path, ['reset', '--hard', '--quiet', 'HEAD']);

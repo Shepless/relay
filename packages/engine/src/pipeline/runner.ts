@@ -222,8 +222,9 @@ export class WorkflowRunner {
     const target = repairStep(rt.workflow) ?? rt.workflow.steps.find((step) => step.enabled && step.step_type === 'agent');
     if (!target) throw new Error(`Workflow "${rt.workflow.slug}" has no repair or build step to send the changes to`);
     this.conn.transaction(() => {
-      // A fresh window on the target: the owner's request is not a failure, so no retry or repair already spent counts against it.
-      this.store.saveCounters(rt.sliceId, { ...rt, retryCount: 0, nextRetryAt: null, checkRepairs: 0, reviewRepairs: 0, repairLane: null }, at);
+      // A fresh window on the target: the owner's request is not a failure, so no retry, route or repair already spent counts against it.
+      const triedRoutes = rt.triedRoutes.filter((tried) => tried.step !== target.step_name);
+      this.store.saveCounters(rt.sliceId, { ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, checkRepairs: 0, reviewRepairs: 0, repairLane: null, mergeQueueSeq: null }, at);
       writeMove(this.conn, { sliceId: rt.sliceId, event: 'gate_changes_requested', step: target.step_name, runId: rt.runId, at, hold: null, data: { note, from: rt.currentStep } });
     });
   }

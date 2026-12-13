@@ -127,8 +127,35 @@ describe('workflow shapes', () => {
     const repair = contexts.find((context) => context.step.step_type === 'repair') as StepContext;
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain('asked for these changes. Make them:\nRename foo in src/foo.ts');
+    expect(prompts[0]).not.toContain('Its last check failed.');
     // Once the repair has run, the request is spent: a later repair is not told it again.
     expect(stepTask({ conn, blobs }, repair, true)).not.toContain('Rename foo');
+  });
+
+  test('requesting changes at a gate starts a fresh repair window: clears repair triedRoutes, mergeQueueSeq, and budget cap spend', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const costly = { outcome: 'succeeded' as const, route: { runner: 'claude', model: 'opus' }, usage: { inputTokens: 10, outputTokens: 10, costUsd: 1.5 } };
+    const { adapters, calls } = scriptedAdapters({ review: ['changes_needed', 'approve', 'approve'], repair: [costly, 'ok'] });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature', {}, { human_gate: { enabled: true }, repair: { token_or_cost_cap: 1 } }));
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'waiting_owner' } });
+    // Simulate a prior route recorded for repair and a lingering merge queue position.
+    conn.prepare('UPDATE pipeline_runtime SET tried_routes_json = ?, merge_queue_seq = 4 WHERE slice_id = ?')
+      .run(JSON.stringify([{ step: 'repair', runner: 'claude', model: 'opus' }, { step: 'build', runner: 'claude', model: 'opus' }]), 's1');
+
+    runner.resolveGate('s1', false, 'Tighten wording', true);
+    expect(runtimeRow(conn, 's1')).toMatchObject({
+      merge_queue_seq: null,
+      tried_routes_json: JSON.stringify([{ step: 'build', runner: 'claude', model: 'opus' }]),
+    });
+
+    // Repair's prior 1.5 spend does not breach its cap of 1 after gate_changes_requested.
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'waiting_owner' } });
+    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'review', 'repair', 'test', 'review']);
   });
 
   test('a stopped slice cannot be answered at its gate', async () => {
@@ -289,6 +316,61 @@ describe('live delivery steps', () => {
       ]);
       const build = worktrees.buildFor(String(runtimeRow(conn, 's1').run_id));
       expect(build === undefined || !existsSync(join(build.path, 'unrelated-0.ts'))).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('gate change request allows paths cited in owner feedback through scope-guard without inheriting stale pre-gate test failures', async () => {
+    const { conn, root, repo, worktrees, cleanup } = deliveryProject();
+    try {
+      conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run("printf ' Tests  2 passed (2)\\n'; grep -q '^ok$' built.txt");
+      const clock = testClock();
+      const flow = workflow('feature', {}, { review: { models: [REVIEWER_SLOT] }, human_gate: { enabled: true } });
+      const repairPrompts: string[] = [];
+      const onPrompt = (cwd: string, prompt: string): void => {
+        // First build writes failing `built.txt` so the pre-gate check fails with `tests_failed`.
+        if (prompt.includes('Do step \\"build\\"')) writeFileSync(join(cwd, 'built.txt'), 'broken\n');
+        if (prompt.includes('Review the change')) {
+          conn.prepare("UPDATE step_dispatches SET verdict = 'approve' WHERE step_type = 'review' AND ended_at IS NULL").run();
+        }
+        if (!prompt.includes('Repair this slice')) return;
+        repairPrompts.push(prompt);
+        if (repairPrompts.length === 1) writeFileSync(join(cwd, 'built.txt'), 'ok\n');
+        else {
+          // `extra.test.ts` is cited in the owner's feedback (in scope); `helper.test.ts` is an uncited test file
+          // that would be blocked as `scope_violation` if the stale pre-gate `tests_failed` failureKind leaked.
+          writeFileSync(join(cwd, 'extra.test.ts'), 'export const ok = true;\n');
+          writeFileSync(join(cwd, 'helper.test.ts'), 'export const helper = true;\n');
+        }
+      };
+      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
+      runner.start('s1', flow);
+
+      expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+      expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'waiting_owner' } });
+      expect(conn.prepare("SELECT failure_kind AS kind FROM step_dispatches WHERE step_name = 'test' AND outcome = 'failed'").all())
+        .toEqual([{ kind: 'tests_failed' }]);
+
+      runner.resolveGate('s1', false, 'Update extra.test.ts', true);
+      expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+      expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'waiting_owner' } });
+
+      expect(repairPrompts).toHaveLength(2);
+      expect(repairPrompts[0]).toContain('Step test failed');
+      expect(repairPrompts[1]).toContain('asked for these changes. Make them:\\nUpdate extra.test.ts');
+      expect(repairPrompts[1]).not.toContain('Step test failed');
+      expect(repairPrompts[1]).not.toContain('Its last check failed.');
+      expect(conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
+        .toEqual([{ outcome: 'succeeded', kind: null }, { outcome: 'succeeded', kind: null }]);
+      // Only the uncited test file triggers a warning (not a block); `extra.test.ts` was allowed in scope by the owner's feedback.
+      const warnings = conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE kind = 'repair_scope_warning'").all() as { data: string }[];
+      expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'repair', files: ['helper.test.ts'] }]);
+
+      runner.resolveGate('s1', true);
+      expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+      const landed = sh(repo, 'ls-tree', '-r', '--name-only', 'main').split('\n');
+      expect(landed).toEqual(expect.arrayContaining(['built.txt', 'extra.test.ts', 'helper.test.ts']));
     } finally {
       cleanup();
     }

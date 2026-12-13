@@ -345,19 +345,24 @@ test('milestone release puts a release off or dismisses it at once, with no card
   await expect(p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE, decision: 'dismiss', note: 'No' }, LEAD)).rejects.toThrow('a note goes with notYet');
   expect(p.cards()).toEqual([]);
 
-  // a slice held on a failure is not at a gate, and a gate's answer settles one slice, never a milestone
+  // a slice held on a failure is not at a gate, and a gate's answer or note settles one slice, never a milestone
   await expect(p.tools.slice_run?.({ action: 'settle', decision: 'approve', sliceId: SLICE }, LEAD)).rejects.toThrow('is not waiting at a gate');
   await expect(p.tools.slice_run?.({ action: 'settle', decision: 'approve', milestoneId: MILESTONE }, LEAD)).rejects.toThrow('give its sliceId');
+  await expect(p.tools.slice_run?.({ action: 'settle', decision: 'switch', milestoneId: MILESTONE, note: 'Use option B' }, LEAD)).rejects.toThrow('a note settles one slice: give its sliceId');
   await expect(p.tools.slice_run?.({ action: 'settle', decision: 'retry', sliceId: SLICE, milestoneId: MILESTONE }, LEAD)).rejects.toThrow('not both');
+  const { card: retryCard } = (await p.tools.slice_run?.({ action: 'settle', decision: 'switch', sliceId: SLICE, note: 'Use option B' }, LEAD)) as { card: string };
+  p.answer({ [retryCard]: 'Try again' });
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('slice_run settle: trying again');
   p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting for approval at gate' WHERE id = '${SLICE}'`);
   const { card } = (await p.tools.slice_run?.({ action: 'settle', decision: 'request_changes', sliceId: SLICE, note: 'Tighten the copy' }, LEAD)) as { card: string };
-  expect(p.pipelineCalls).toHaveLength(2);
+  expect(p.pipelineCalls).toHaveLength(3);
   p.answer({ [card]: 'Request changes' });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('slice_run settle: changes requested');
 
   expect(p.pipelineCalls).toEqual([
     { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'notYet', note: 'After QA' } },
     { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'dismiss' } },
+    { name: 'pipeline.resolve', input: { of: 'failure', sliceId: SLICE, settle: 'retry', note: 'Use option B' } },
     { name: 'pipeline.resolve', input: { of: 'gate', sliceId: SLICE, approve: false, revise: true, note: 'Tighten the copy' } },
   ]);
 });

@@ -431,18 +431,42 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls.slice(5)).toEqual(['rebase_repair', 'rebase_repair', 'test', 'merge']);
   });
 
-  test('retrying a needs_decision hold with a note records the owner feedback and repairs, while a bare retry reviews again', async () => {
-    const e = await engine(project({ s1: 'reviewing' }), { review: ['needs_decision', 'approve'], test: ['ok', 'ok', 'ok'] });
+  test('retrying a needs_decision hold with a note records the owner feedback and repairs (or rebuilds without a commit), while a bare retry reviews again', async () => {
+    const e = await engine(project({ s1: 'reviewing', s2: 'bugfix' }), {
+      review: ['needs_decision', 'needs_decision', 'approve', 'needs_decision', 'approve'],
+      test: ['ok', 'ok', 'ok', 'ok', 'ok'],
+    });
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'needs_decision');
-    const held = e.calls.length;
+    const afterFirstHold = e.calls.length;
 
+    // A bare retry (no note) resumes at review without recording owner_feedback.
+    await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'retry' });
+    await until(() => e.calls.length > afterFirstHold && sliceRow(e.conn, ids.s1).hold?.code === 'needs_decision');
+    expect(e.calls.slice(afterFirstHold)).toEqual(['review']);
+    expect(e.conn.prepare("SELECT data_json FROM pipeline_events WHERE kind = 'owner_feedback'").all()).toHaveLength(0);
+
+    // Retrying with a note records owner_feedback and routes straight into repair.
+    const afterSecondHold = e.calls.length;
     await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'retry', note: 'Go with option B' });
     await until(() => state(e, 's1') === 'completed');
 
-    expect(e.calls.slice(held)).toEqual(['repair', 'test', 'review', 'merge']);
-    expect(e.conn.prepare("SELECT data_json FROM pipeline_events WHERE kind = 'owner_feedback'").all()).toHaveLength(1);
+    expect(e.calls.slice(afterSecondHold)).toEqual(['repair', 'test', 'review', 'merge']);
+    expect(e.conn.prepare("SELECT data_json FROM pipeline_events WHERE slice_id = ? AND kind = 'owner_feedback'").all(ids.s1)).toHaveLength(1);
+
+    // On a worktree delivery slice with no committed build, retrying needs_decision with a note rebuilds first while keeping the owner's note.
+    const beforeS2 = e.calls.length;
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'needs_decision');
+    const s2Held = e.calls.length;
+    await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'retry', note: 'Use option C' });
+    await until(() => state(e, 's2') === 'completed');
+
+    expect(e.calls.slice(beforeS2, s2Held)).toEqual(['build', 'test', 'review']);
+    expect(e.calls.slice(s2Held)).toEqual(['build', 'test', 'review', 'merge']);
+    const s2Feedback = e.conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = ? AND kind = 'owner_feedback'").get(ids.s2) as { data: string };
+    expect(JSON.parse(s2Feedback.data)).toMatchObject({ restartAt: 'build', note: 'Use option C' });
   });
 
   test('accepting a held repair re-runs test and review before merging, and accepting a replan is refused', async () => {

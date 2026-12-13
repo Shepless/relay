@@ -210,11 +210,12 @@ const STAMPED_ROUTE = 'SELECT runner_kind AS runner, model_id AS model, effort, 
 const DEADLINES = `SELECT id, config_json AS config FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
 
 /**
- * Dispatch `d` of run `?1` was opened since the owner last retried the run: a retry starts a fresh repair and budget
- * window. Ordered by event id, never by clock, so a dispatch at the very moment of the retry falls on the right side.
+ * Dispatch `d` of run `?1` was opened since the owner last retried the run (including retrying with feedback or
+ * requesting changes at a gate): each starts a fresh repair and budget window. Ordered by event id, never by clock,
+ * so a dispatch at the very moment of the retry falls on the right side.
  */
 const SINCE_RETRY = `EXISTS (SELECT 1 FROM pipeline_events AS e WHERE e.dispatch_id = d.id AND e.kind = 'dispatch'
-  AND e.id > (SELECT coalesce(max(r.id), 0) FROM pipeline_events AS r WHERE r.run_id = ?1 AND r.kind = 'retry'))`;
+  AND e.id > (SELECT coalesce(max(r.id), 0) FROM pipeline_events AS r WHERE r.run_id = ?1 AND r.kind IN ('retry', 'owner_feedback', 'gate_changes_requested')))`;
 
 const SPENT = `SELECT count(*) AS dispatches, total(d.input_tokens + d.output_tokens) AS tokens, total(d.cost_usd) AS costUsd
   FROM step_dispatches AS d WHERE d.run_id = ?1 AND d.step_name = ?2 AND ${SINCE_RETRY}`;
