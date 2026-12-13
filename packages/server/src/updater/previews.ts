@@ -117,7 +117,8 @@ export class Previews {
     const compose = insideCheckout(checkout, request.composeFile);
     const name = composeName(projectId);
     const listed = await must(this.deps.run, 'docker', ['compose', '-p', name, '-f', compose, 'config', '--services'], CMD_MS);
-    const serviceNames = listed.split('\n').map((line) => line.trim()).filter(Boolean);
+    // The run's output carries Compose's stderr too (obsolete `version`, unset variables); only service-name lines are services
+    const serviceNames = listed.split('\n').map((line) => line.trim()).filter((line) => SERVICE.test(line));
     if (primary !== undefined && !serviceNames.includes(primary)) throw new Refusal(400, `The recipe has no service ${primary}`);
     // Always set, so a recipe's own primary label can never steer `upstream()`; '' reads as unset there
     const labels = { [LABEL]: 'true', [PROJECT_LABEL]: projectId, [PRIMARY_LABEL]: primary ?? '' };

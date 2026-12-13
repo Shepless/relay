@@ -48,11 +48,13 @@ function composeDocker(services: () => string[], rows: () => string[] = () => []
   return { docker, seen };
 }
 
-test("a recipe with out-of-repo mounts, cap_add and security_opt starts unmodified, its services labelled as this project's preview", async () => {
+test("a recipe with out-of-repo mounts, cap_add and security_opt starts unmodified despite Compose warnings, its services labelled as this project's preview", async () => {
   const checkout = scratch();
   // The recipe is handed to Compose as written; nothing in it is vetted or rewritten
   writeFileSync(join(checkout, 'compose.yml'), 'services:\n  web:\n    image: nginx\n    cap_add: [NET_ADMIN]\n    security_opt: ["no-new-privileges:true"]\n    volumes: ["/home/relay/.tiktok-native:/native"]\n');
-  const { docker, seen } = composeDocker(() => ['web', 'worker']);
+  // Compose's stderr warnings arrive in the same output as the service list and are not services
+  const warnings = ['time="2026-12-13T01:30:42Z" level=warning msg="/checkout/compose.yml: the attribute `version` is obsolete, it will be ignored, please remove it to avoid potential confusion"', 'WARN[0000] The "FOO" variable is not set. Defaulting to a blank string.'];
+  const { docker, seen } = composeDocker(() => [...warnings, 'web', 'worker']);
   const previews = new Previews({ run: docker.run, projectPath: () => checkout, worktreesRoot: () => '/relay/worktrees', host: '127.0.0.1' });
 
   await previews.start('p-a', { composeFile: 'compose.yml' });
