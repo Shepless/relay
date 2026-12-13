@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
-import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
+import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
 import { DUAL_REVIEWERS, keptApprovers } from './dual-review';
@@ -428,7 +428,8 @@ const recovered = (prepared: Prepared, headCommit: string, turn: StepResult | nu
 function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext): Routed | StepResult {
   const source = conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined;
   if (!source) return failed(`Run ${context.runId} has no slice to work on`);
-  const availability = availabilityOf(snapshots(), now());
+  const snap = snapshots();
+  const availability = availabilityOf(snap, now());
   if (!availability) return failed('The host has not said yet which models it can run');
   const { step } = context;
   const routed = routeStep({ workflowSlug: source.workflowSlug, step: withoutSlots(step, context.reserved ?? []), tried: context.triedRoutes, excluded: context.failedRoutes }, availability);
@@ -439,7 +440,7 @@ function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext
   }
   // Stamped as soon as it is chosen: a dual review's other reviewer reads it to pick a different model even when launch fails.
   context.routed(routed.route);
-  const launch = runnerLaunch(routed.route.runner, availability.subscriptions);
+  const launch = runnerLaunch(routed.route.runner, availability.subscriptions, secretEnvFor(snap.secrets, routed.route.runner));
   if (typeof launch === 'string') return failed(launch, routed.route, abortKind(context, 'runner_error'));
   return { source, route: routed.route, launch };
 }

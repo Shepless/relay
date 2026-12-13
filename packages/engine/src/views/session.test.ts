@@ -30,7 +30,7 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
   if (renew?.type !== 'lease.renew') throw new Error('expected a lease.renew');
   await session.receive({ type: 'lease.deny', requestId: renew.requestId, reason: 'expired' });
 
-  expect(session.snapshots).toEqual({ workflows: { workflows: [], catalog: [] }, quota: { subscriptions: [] }, config: { settings: {} } });
+  expect(session.snapshots).toEqual({ workflows: { workflows: [], catalog: [] }, quota: { subscriptions: [] }, config: { settings: {} }, secrets: {} });
   expect(await renewed).toBe('expired');
   expect(sent.slice(0, 4)).toEqual([
     { type: 'lifecycle.ready', version: '3.0.0' },

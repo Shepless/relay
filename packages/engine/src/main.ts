@@ -68,6 +68,7 @@ const runner = new ChatRunner({
   conn, blobs, spawn: spawnRunner, cwd: repoDir,
   // Each chat's runner starts on its subscription's launch, as the host last pushed them.
   subscriptions: () => session.snapshots.quota?.subscriptions ?? null,
+  secrets: () => session.snapshots.secrets ?? {},
   tools: mcp,
   // A chat with no model yet runs on the owner's default Lead route, else the host's first available model.
   defaultRoute: () => defaultLeadRoute(session.snapshots),
@@ -140,7 +141,7 @@ const session: EngineSession = new EngineSession({
   blobs,
   runner,
   // The owner's `/btw` side questions to Lead: hidden one-shot sessions on the Lead chat's route, with no Relay tools.
-  btw: new BtwRunner({ conn, blobs, spawn: spawnRunner, cwd: repoDir, subscriptions: () => session.snapshots.quota?.subscriptions ?? null, leases }),
+  btw: new BtwRunner({ conn, blobs, spawn: spawnRunner, cwd: repoDir, subscriptions: () => session.snapshots.quota?.subscriptions ?? null, secrets: () => session.snapshots.secrets ?? {}, leases }),
   pipeline,
   wakes: scheduler,
   triggers,

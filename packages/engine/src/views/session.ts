@@ -118,6 +118,8 @@ export interface Snapshots {
   workflows: Snapshot<'snapshot.workflows'> | null;
   quota: Snapshot<'snapshot.quota'>['quota'] | null;
   config: Snapshot<'snapshot.config'>['config'] | null;
+  /** Decrypted per-subscription env secrets held in engine memory only; never persisted or exposed to views or tools. */
+  secrets?: Snapshot<'snapshot.secrets'>['secrets'];
 }
 
 export interface EngineSessionOptions {
@@ -181,7 +183,7 @@ const SUMMARY = `SELECT
   (SELECT count(*) FROM releases WHERE released_at IS NULL) AS releaseReady`;
 
 export class EngineSession {
-  readonly snapshots: Snapshots = { workflows: null, quota: null, config: null };
+  readonly snapshots: Snapshots = { workflows: null, quota: null, config: null, secrets: {} };
   private readonly hub: ViewHub;
   private readonly streams: ChatStreams;
   /** Settles the chats' approval cards whose targets were settled elsewhere. */
@@ -275,6 +277,7 @@ export class EngineSession {
       this.options.onQuota?.();
     },
     'snapshot.config': ({ config }) => void (this.snapshots.config = config),
+    'snapshot.secrets': ({ secrets }) => void (this.snapshots.secrets = secrets),
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
     'lease.grant': ({ requestId, leaseId, resourceBudget }) => this.answerLease(requestId, { granted: true, leaseId, resourceBudget }),
     'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, { granted: false, reason }),

@@ -12,7 +12,7 @@ import { ChatQueue, INTERRUPTED, type Ending } from '../views/chat-queue';
 import { withLease, type LeaseClient } from '../views/session';
 import { isLead, routeOf, type ChatRoute } from './chat-runner';
 import { AcpSession, type AcpSessionOptions } from './session';
-import { runnerLaunch } from './spawn';
+import { runnerLaunch, secretEnvFor } from './spawn';
 
 interface BtwRunnerOptions {
   readonly conn: SqlConnection;
@@ -20,6 +20,8 @@ interface BtwRunnerOptions {
   readonly spawn: AcpSessionOptions['spawn'];
   /** The host's subscriptions (`snapshot.quota`): a side question starts on its chat's runner's launch. */
   readonly subscriptions: () => readonly Subscription[] | null;
+  /** Decrypted per-subscription env secrets (`snapshot.secrets`), held in memory only and merged into the runner's launch env. */
+  readonly secrets?: () => Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** The project's folder, where the runner starts. */
   readonly cwd: string;
   readonly leases?: LeaseClient;
@@ -114,7 +116,7 @@ export class BtwRunner {
     try {
       await withLease(this.options.leases, 'chat', id, async () => {
         signal.throwIfAborted();
-        const runner = runnerLaunch(route.runner, this.options.subscriptions());
+        const runner = runnerLaunch(route.runner, this.options.subscriptions(), secretEnvFor(this.options.secrets?.(), route.runner));
         if (typeof runner === 'string') throw new Error(runner);
         const { conn, blobs, spawn, cwd } = this.options;
         const acp = await AcpSession.start({

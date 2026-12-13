@@ -13,7 +13,7 @@ import { enabledSteps, isId, playbookCardKey, stepOutputOf, type DispatchId, typ
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
-import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
+import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
 import type { PromptAssembler } from '../files/prompt';
@@ -568,12 +568,13 @@ export class PlaybookRunner {
     run: Run, step: WorkflowStep, dispatchId: DispatchId, prior: readonly Handed[], tried: readonly StepSlotConfig[], signal: AbortSignal,
     onSession: (sessionId: string) => void,
   ): Promise<Ran> {
-    const availability = availabilityOf(this.options.snapshots(), this.now());
+    const snap = this.options.snapshots();
+    const availability = availabilityOf(snap, this.now());
     if (!availability) return { ...failed('The host has not said yet which models it can run'), final: true };
     const routed = routeStep({ workflowSlug: run.playbook.slug, step, tried }, availability);
     if (routed.kind === 'hold') return { ...failed(`No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`), final: true };
     const { route } = routed;
-    const launch = runnerLaunch(route.runner, availability.subscriptions);
+    const launch = runnerLaunch(route.runner, availability.subscriptions, secretEnvFor(snap.secrets, route.runner));
     if (typeof launch === 'string') return failed(launch, route);
     this.store.stampRoute(dispatchId, route);
     try {

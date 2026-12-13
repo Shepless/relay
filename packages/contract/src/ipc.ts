@@ -1,7 +1,7 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 import { count, modelAvailability, name, none, pressureLevel, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
 import { previewSurface } from './preview-config';
-import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
 
@@ -178,6 +178,11 @@ export const serverToEngine = discriminated(
   object({ type: literal('lifecycle.drain'), reason: oneOf(['idle', 'restart', 'update']) }),
   object({ type: literal('lifecycle.shutdown') }),
   object({ type: literal('snapshot.config'), config: RPC_CATALOG['global.settings.get'].output }),
+  /**
+   * Decrypted per-subscription environment secrets pushed over private server→engine IPC.
+   * Held ONLY in engine memory; never persisted to `project.db`, never exposed via views or Lead tools.
+   */
+  object({ type: literal('snapshot.secrets'), secrets: record(record(string())) }),
   object({ type: literal('snapshot.quota'), quota: RPC_CATALOG['global.subscriptions.list'].output }),
   /** Wakes work held on usage for `subscriptionId` (or for every subscription) at once: the owner chose to carry on. */
   object({ type: literal('quota.carryOn'), subscriptionId: optional(name) }),

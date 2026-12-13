@@ -7,6 +7,7 @@
 // the turn in flight: sent with its prompt while its runner is still starting, given to it when its runner offers steering, else that turn is cancelled, its partial
 // reply kept and marked "Interrupted", and the steer runs next. A chat the owner stopped keeps its queue until they write again. A move shows as a pending switch until
 // a turn runs on it; compacting runs `/compact`, else a fresh-session hand-over.
+import { createHash } from 'node:crypto';
 import { EFFORTS, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
@@ -18,7 +19,7 @@ import { settleQuestions } from '../tools/lead-tools';
 import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
 import { withLease, type LeaseClient } from '../views/session';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
-import { runnerLaunch } from './spawn';
+import { runnerLaunch, secretEnvFor } from './spawn';
 
 interface ChatRunnerOptions {
   readonly conn: SqlConnection;
@@ -26,6 +27,8 @@ interface ChatRunnerOptions {
   readonly spawn: AcpSessionOptions['spawn'];
   /** The host's subscriptions (`snapshot.quota`), each chat's runner started on its launch; null until sent, when only a built-in tool starts, on its default launch. */
   readonly subscriptions: () => readonly Subscription[] | null;
+  /** Decrypted per-subscription env secrets (`snapshot.secrets`), held in memory only and merged into the runner's launch env. */
+  readonly secrets?: () => Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** The folder every chat's runner works in: the project's own. */
   readonly cwd: string;
   readonly tools: RelayMcp;
@@ -368,12 +371,16 @@ export class ChatRunner {
   /** The chat's runner on `route`, started (carrying on its conversation) when it has none or one on another route or launch; a chat whose tool can no longer
    * be started has its runner ended, and this fails. A stop or drain while it starts ends it, and this fails too. A chat whose thread was cleared (a retry) gets a new one. */
   private async sessionFor(sessionId: string, chat: ChatRoute, route: StepSlotConfig, deferThreadSave = false): Promise<AcpSession> {
-    const runner = runnerLaunch(route.runner, this.options.subscriptions());
+    const secretEnv = secretEnvFor(this.options.secrets?.(), route.runner);
+    const runner = runnerLaunch(route.runner, this.options.subscriptions(), secretEnv);
     const live = this.live.get(sessionId);
     if (typeof runner === 'string') { if (live) await this.retire(sessionId, live.acp); throw new Error(runner); }
     const { launch, providerKey } = runner;
-    const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
-    const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, env]);
+    // Omit secret keys from the plaintext env portion of the route key; secret rotation is detected via SHA-256 fingerprint.
+    const baseEnv = Object.entries(launch.env)
+      .filter(([envKey]) => !(secretEnv && Object.hasOwn(secretEnv, envKey)))
+      .sort(([a], [b]) => a.localeCompare(b));
+    const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv)]);
     if (live?.route === key && chat.thread !== null) return live.acp;
     const starting = new AbortController();
     this.starting.set(sessionId, starting);
@@ -403,6 +410,11 @@ export class ChatRunner {
   }
 }
 
+/** SHA-256 fingerprint of a runner's secret env, so route keys detect secret rotation without holding plaintext. */
+function secretFingerprint(secretEnv: Readonly<Record<string, string>> | undefined): string {
+  const entries = secretEnv ? Object.entries(secretEnv).sort(([a], [b]) => a.localeCompare(b)) : [];
+  return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+}
 async function holding(barriers: Map<string, Promise<void>>, sessionId: string, barrier: Promise<void>): Promise<void> {
   barriers.set(sessionId, barrier);
   await barrier.finally(() => barriers.get(sessionId) === barrier && barriers.delete(sessionId));

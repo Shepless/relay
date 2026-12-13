@@ -13,7 +13,7 @@ import {
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
-import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
+import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths } from '../git/git';
 import type { Worktree, Worktrees } from '../git/worktrees';
@@ -303,9 +303,10 @@ export class AbTestRunner {
 
   /** Refuses a challenger that cannot run now: no such subscription, no model of it available, or an effort its subscription does not offer. */
   private refuseChallenger(workflow: Workflow, step: WorkflowStep, challenger: StepSlotConfig): void {
-    const availability = availabilityOf(this.options.snapshots(), this.now());
+    const snap = this.options.snapshots();
+    const availability = availabilityOf(snap, this.now());
     if (!availability) throw new Error('The host has not said yet which models it can run');
-    const launch = runnerLaunch(challenger.runner, availability.subscriptions);
+    const launch = runnerLaunch(challenger.runner, availability.subscriptions, secretEnvFor(snap.secrets, challenger.runner));
     if (typeof launch === 'string') throw new Error(launch);
     const effort = effortProblem(challenger, availability.subscriptions);
     if (effort !== null) throw new Error(`The challenger cannot run: ${effort}`);
@@ -477,9 +478,10 @@ export class AbTestRunner {
     const { card } = run.stored;
     const slice = this.slice(trial.sliceId);
     if (!slice) return notRun(`Slice ${trial.sliceId} is gone`);
-    const availability = availabilityOf(this.options.snapshots(), this.now());
+    const snap = this.options.snapshots();
+    const availability = availabilityOf(snap, this.now());
     if (!availability) return notRun('The host has not said yet which models it can run');
-    const launch = runnerLaunch(card.challenger.runner, availability.subscriptions);
+    const launch = runnerLaunch(card.challenger.runner, availability.subscriptions, secretEnvFor(snap.secrets, card.challenger.runner));
     if (typeof launch === 'string') return notRun(launch);
     this.store.stampRoute(dispatchId, card.challenger);
     const builds = card.stepName === 'build';

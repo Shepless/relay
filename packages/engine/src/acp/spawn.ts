@@ -47,15 +47,30 @@ function defaultLaunchFor(runner: RunnerKind, path = process.env.PATH ?? ''): La
   return { command, args, env: {} };
 }
 
+/** Returns the decrypted secret env map for `runner` from a `snapshot.secrets` map, or undefined when none is set. */
+export function secretEnvFor(
+  secrets: Readonly<Record<string, Readonly<Record<string, string>>>> | undefined,
+  runner: string,
+): Readonly<Record<string, string>> | undefined {
+  return secrets && Object.hasOwn(secrets, runner) ? secrets[runner] : undefined;
+}
+
 /**
  * How `runner` is started: its subscription's launch and provider when the host has sent its subscriptions, else its
- * built-in default. A string says why it cannot be: an invalid id, no such subscription, or an unsafe launch.
+ * built-in default, with any decrypted `secretEnv` merged over `launch.env` and checked through `launchConfigProblems`.
+ * A string says why it cannot be: an invalid id, no such subscription, or an unsafe launch.
  */
-export function runnerLaunch(runner: string, subscriptions: readonly Subscription[] | null, path?: string): RunnerLaunch | string {
+export function runnerLaunch(
+  runner: string,
+  subscriptions: readonly Subscription[] | null,
+  secretEnv?: Readonly<Record<string, string>>,
+  path?: string,
+): RunnerLaunch | string {
   if (!isValidRunnerId(runner)) return `This chat's AI tool "${runner}" is not one Relay runs`;
   const subscription = subscriptions?.find((candidate) => candidate.id === runner);
-  const launch = subscriptions ? subscription?.launch : defaultLaunchFor(runner, path);
-  if (!launch) return `The AI tool "${runner}" is not set up: add it under Subscriptions`;
+  const base = subscriptions ? subscription?.launch : defaultLaunchFor(runner, path);
+  if (!base) return `The AI tool "${runner}" is not set up: add it under Subscriptions`;
+  const launch = secretEnv && Object.keys(secretEnv).length > 0 ? { ...base, env: { ...base.env, ...secretEnv } } : base;
   const problems = launchConfigProblems(launch);
   if (problems.length > 0) return `The AI tool "${runner}" cannot be started safely: ${problems.join('; ')}`;
   return { launch, providerKey: subscription?.providerKey ?? runner };

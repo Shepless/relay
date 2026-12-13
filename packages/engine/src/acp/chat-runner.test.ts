@@ -7,6 +7,7 @@ import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { promptAssembler } from '../files/prompt';
 import { executeApproval } from '../tools/approval-tools';
+import { hostTools } from '../tools/host-tools';
 import { HostBridge } from '../tools/preview';
 import { rpc, testEngine } from '../views/fixture';
 import type { LeaseClient } from '../views/session';
@@ -103,6 +104,7 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
     ...(leases ? { leases } : {}),
     ...(recordsDir ? { assemble: promptAssembler(conn, { recordsDir, globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }) } : {}),
     conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
+    secrets: () => engine().session.snapshots.secrets ?? {},
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     defaultRoute: () => defaultLeadRoute(engine().session.snapshots),
   });
@@ -769,4 +771,64 @@ test('stopping a chat cancels a pending chat lease wait without spawning and a c
   await engine.runner.sent(lead);
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
   expect(await switches(engine, lead)).toEqual([]);
+});
+
+test('updating snapshot.secrets retires and respawns a live chat runner without storing plaintext secrets in route keys, and ai_tools never exposes snapshots.secrets', async () => {
+  const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }));
+  const engine = await liveEngine(live.spawn, 'opus');
+  const { lead } = engine;
+  const claude: Subscription = {
+    id: 'claude', label: 'Claude', providerKey: 'claude',
+    launch: { command: 'claude-agent-acp', args: [], env: { CLAUDE_CONFIG_DIR: '/srv/claude', ANTHROPIC_API_KEY: 'stale-plain' } },
+    status: 'ready', lastError: null, lastProbedAt: null,
+    auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },
+    capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [],
+  };
+  await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [claude] } });
+  await engine.session.receive({ type: 'snapshot.secrets', secrets: { claude: { ANTHROPIC_API_KEY: 'sk-secret-v1' } } });
+
+  const say = async (text: string): Promise<void> => {
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text });
+    await engine.runner.sent(lead);
+  };
+  const routeKey = (): string | undefined =>
+    (engine.runner as unknown as { live: Map<string, { route: string }> }).live.get(lead)?.route;
+
+  await say('First');
+  expect(live.launched[0]?.[3]).toEqual({ CLAUDE_CONFIG_DIR: '/srv/claude', ANTHROPIC_API_KEY: 'sk-secret-v1' });
+  const key1 = routeKey();
+  expect(key1).toContain('/srv/claude');
+  expect(key1).not.toContain('sk-secret-v1');
+
+  // Unchanged secrets reuse the live runner.
+  await say('Second');
+  expect(live.launched).toHaveLength(1);
+  expect(live.ended.size).toBe(0);
+
+  // Rotating a secret retires the live runner and spawns a fresh one on the next turn.
+  await engine.session.receive({ type: 'snapshot.secrets', secrets: { claude: { ANTHROPIC_API_KEY: 'sk-secret-v2' } } });
+  await say('Third');
+  expect(live.ended).toEqual(new Set([1]));
+  expect(live.launched[1]?.[3]).toEqual({ CLAUDE_CONFIG_DIR: '/srv/claude', ANTHROPIC_API_KEY: 'sk-secret-v2' });
+  expect(live.calls[1]).toEqual(['initialize', 'session/load', 'session/set_config_option', 'session/prompt']);
+  const key2 = routeKey();
+  expect(key2).not.toBe(key1);
+  expect(key2).not.toContain('sk-secret-v2');
+
+  // Clearing secrets retires the runner again and falls back to launch.env.
+  await engine.session.receive({ type: 'snapshot.secrets', secrets: {} });
+  await say('Fourth');
+  expect(live.ended).toEqual(new Set([1, 2]));
+  expect(live.launched[2]?.[3]).toEqual({ CLAUDE_CONFIG_DIR: '/srv/claude', ANTHROPIC_API_KEY: 'stale-plain' });
+
+  // `ai_tools` must never expose `snapshots.secrets`, even if requested by name.
+  await engine.session.receive({ type: 'snapshot.secrets', secrets: { claude: { ANTHROPIC_API_KEY: 'sk-secret-v2' } } });
+  const tools = hostTools({
+    conn: engine.conn, bridge: new HostBridge(() => undefined), projectId: 'p1', recordsDir: join(engine.dir, 'records'),
+    snapshots: () => engine.session.snapshots, pipeline: {} as never, triggers: {} as never,
+  });
+  const aiTools = tools.ai_tools as (args: Readonly<Record<string, unknown>>) => Promise<Record<string, unknown>>;
+  const out = await aiTools({ include: ['subscriptions', 'workflows', 'secrets'] });
+  expect(out.secrets).toBeUndefined();
+  expect(JSON.stringify(out)).not.toContain('sk-secret-v2');
 });

@@ -230,13 +230,19 @@ test('a runner starts on its subscription launch, or before the host sends any, 
   const bin = mkdtempSync(join(tmpdir(), 'bin-'));
   writeFileSync(join(bin, 'claude-agent-acp'), '');
   chmodSync(join(bin, 'claude-agent-acp'), 0o755);
-  expect(runnerLaunch('claude', null, bin)).toEqual({ launch: { command: 'claude-agent-acp', args: [], env: {} }, providerKey: 'claude' });
-  expect(runnerLaunch('codex', null, bin)).toMatchObject({ launch: { command: 'npx', args: ['-y', '@zed-industries/codex-acp'] } });
-  expect(runnerLaunch('opencode', null, bin)).toMatch(/not set up/);
+  expect(runnerLaunch('claude', null, undefined, bin)).toEqual({ launch: { command: 'claude-agent-acp', args: [], env: {} }, providerKey: 'claude' });
+  expect(runnerLaunch('codex', null, undefined, bin)).toMatchObject({ launch: { command: 'npx', args: ['-y', '@zed-industries/codex-acp'] } });
+  expect(runnerLaunch('opencode', null, undefined, bin)).toMatch(/not set up/);
 
-  const launch = { command: 'opencode', args: ['acp'], env: { OPENCODE_PROFILE: 'work' } };
+  const launch = { command: 'opencode', args: ['acp'], env: { OPENCODE_PROFILE: 'work', KEEP: '1' } };
   const subscriptions = [subscription('opencode', 'acp', launch), subscription('evil', 'acp', { ...launch, env: { LD_PRELOAD: '/x.so' } })];
   expect(runnerLaunch('opencode', subscriptions)).toEqual({ launch, providerKey: 'acp' });
+  expect(runnerLaunch('opencode', subscriptions, { OPENCODE_PROFILE: 'secret', API_KEY: 'sk-live' })).toEqual({
+    launch: { ...launch, env: { OPENCODE_PROFILE: 'secret', KEEP: '1', API_KEY: 'sk-live' } },
+    providerKey: 'acp',
+  });
+  expect(runnerLaunch('opencode', subscriptions, { LD_PRELOAD: '/evil.so' })).toMatch(/cannot be started safely: environment variable LD_PRELOAD/);
+  expect(runnerLaunch('opencode', subscriptions, { NODE_OPTIONS: '--require /evil.js' })).toMatch(/cannot be started safely: environment variable NODE_OPTIONS/);
   expect(runnerLaunch('claude', subscriptions)).toMatch(/not set up/);
   expect(runnerLaunch('evil', subscriptions)).toMatch(/cannot be started safely: environment variable LD_PRELOAD/);
   expect(runnerLaunch('Bad Id', subscriptions)).toMatch(/not one Relay runs/);
