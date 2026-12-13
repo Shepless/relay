@@ -71,7 +71,7 @@ function useRuns(projectId: string, shown: Shown | null): { readonly runs: reado
   const socket = useTransport();
   const [state, setState] = useState<{ runs: readonly Run[] | null; error: string | null }>({ runs: null, error: null });
   const sliceId = shown?.detail.sliceId;
-  const moved = shown === null ? null : movedKey(shown);
+  const moved = movedKey(shown);
   useEffect(() => {
     if (sliceId === undefined || moved === null) return undefined;
     let live = true;
@@ -85,9 +85,10 @@ function useRuns(projectId: string, shown: Shown | null): { readonly runs: reado
 /** The slice and its status, once the view has it. */
 interface Shown { readonly detail: Detail; readonly status: SliceStatus }
 
-/** What changes as the slice moves: its status and hold, its step, and each step's state. */
-const movedKey = ({ detail, status }: Shown): string =>
-  [status.kind, 'code' in status ? status.code : '', detail.currentStep, detail.steps.map((step) => step.status).join()].join('|');
+/** What changes as the slice moves: its status and hold, its step, and each step's state; null until it loads. */
+const movedKey = (shown: Shown | null): string | null =>
+  shown === null ? null
+    : [shown.status.kind, 'code' in shown.status ? shown.status.code : '', shown.detail.currentStep, shown.detail.steps.map((step) => step.status).join()].join('|');
 
 /** `M6 · 07k` as its milestone and the slice's code; the code never holds the separator, so the last one splits them. */
 function crumbsOf(place: string): readonly [string, string] {
@@ -112,7 +113,7 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
   const item = useRead(() => socket.call('roadmap.item', { target: 'slice', sliceId }, projectId));
   const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
   const runs = useRuns(projectId, shown);
-  const changes = useSliceDiff(projectId, sliceId, shown === null ? '' : movedKey(shown));
+  const changes = useSliceDiff(projectId, sliceId, movedKey(shown));
   const pr = usePlanSlice(projectId, sliceId);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
   const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);

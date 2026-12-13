@@ -18,7 +18,7 @@ export interface SliceDiff {
 }
 
 /** The slice's diff, read when it opens and again whenever it moves (`moved`); a failed re-read keeps the diff already shown. */
-export function useSliceDiff(projectId: string, sliceId: SliceId, moved: string): SliceDiff {
+export function useSliceDiff(projectId: string, sliceId: SliceId, moved: string | null): SliceDiff {
   const socket = useTransport();
   const [state, setState] = useState<{ diff: Diff | null; error: string | null }>({ diff: null, error: null });
   const [attempt, setAttempt] = useState(0);
