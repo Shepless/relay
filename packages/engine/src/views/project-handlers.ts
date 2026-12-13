@@ -454,9 +454,11 @@ export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
     const runIds = rows.flatMap((row) => (row.runId === null ? [] : [row.runId]));
     const attempts = runIds.length === 0 ? [] : conn.prepare(RELEASE_ATTEMPTS).all(JSON.stringify(runIds)) as { runId: string; name: string; status: string }[];
     const releaseIds = rows.map((row) => row.releaseId);
-    const tags = new Map<string, MilestoneRow[]>();
+    const tags = new Map<string, NonNullable<Release['milestones']>>();
     if (releaseIds.length > 0) {
-      for (const tag of conn.prepare(RELEASE_MILESTONES).all(JSON.stringify(releaseIds)) as unknown as MilestoneRow[]) tags.set(tag.releaseId, [...(tags.get(tag.releaseId) ?? []), tag]);
+      for (const { releaseId, released, ...tag } of conn.prepare(RELEASE_MILESTONES).all(JSON.stringify(releaseIds)) as unknown as MilestoneRow[]) {
+        tags.set(releaseId, [...(tags.get(releaseId) ?? []), { ...tag, released: released === 1 }]);
+      }
     }
     const byRun = new Map<string, Map<string, string>>();
     for (const { runId, name, status } of attempts) byRun.set(runId, (byRun.get(runId) ?? new Map<string, string>()).set(name, status));
@@ -464,7 +466,7 @@ export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
     return { train: readTrain(conn), releases: rows.map(({ runId, workflow, publishPhase, notesSource, ...row }) => {
       const steps = workflow === null ? [] : releaseSteps(JSON.parse(workflow) as Workflow, byRun.get(runId ?? '') ?? new Map(), row.state);
       const phase = publishPhase !== null && PUBLISH_PHASES.has(publishPhase) ? publishPhase as NonNullable<Release['publishPhase']> : null;
-      const milestones = (tags.get(row.releaseId) ?? []).map(({ releaseId: _, released, ...tag }) => ({ ...tag, released: released === 1 }));
+      const milestones = tags.get(row.releaseId) ?? [];
       return {
         ...row, notYet: row.notYet === 1, publishPhase: phase, steps, milestones,
         notesSource: notesSource !== null && NOTES_SOURCES.has(notesSource) ? notesSource as NonNullable<Release['notesSource']> : null,
