@@ -830,7 +830,7 @@ test('reportAuthFailure flips status to auth_required, marks catalog unavailable
   const store = controlStore(clock);
   const engines = fakeEngines(['p-a']);
   const tools = fakeTools();
-  const subscriptions = new SubscriptionService(store, engines, tools, () => clock.now);
+  const subscriptions = new SubscriptionService(store, engines, tools, () => clock.now, undefined, new AuthFlowManager({ now: () => clock.now, drivers: new Map() }));
 
   // IPC contract accepts subscription.authFailed from an engine
   const ipcFrame = engineToServer.parse({ type: 'subscription.authFailed', subscriptionId: 'claude', reason: '401 Unauthorized Bearer sk-live-1234567890' });
