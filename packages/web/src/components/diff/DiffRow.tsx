@@ -17,8 +17,8 @@ const SIGN = { add: '+', del: '−', context: ' ' } as const;
 export function DiffRow({ line, selected, onComment }: DiffRowProps) {
   const anchor = lineAnchor(line);
   return (
-    <div className={cn('group grid min-w-max grid-cols-[3rem_3rem_2rem_1fr] items-center font-mono text-[11px] leading-5', TONE[line.kind], selected && 'bg-primary/15')}>
-      <span className="pr-2 text-right text-muted-foreground tabular-nums select-none">{line.oldLine}</span>
+    <div className={cn('group grid min-w-max grid-cols-[3rem_3rem_2rem_1fr] items-center font-mono text-[11px] leading-5 max-md:grid-cols-[2.25rem_2rem_1fr]', TONE[line.kind], selected && 'bg-primary/15')}>
+      <span className="pr-2 text-right text-muted-foreground tabular-nums select-none max-md:hidden">{line.oldLine}</span>
       <span className="pr-2 text-right text-muted-foreground tabular-nums select-none">{line.newLine}</span>
       {anchor !== null && onComment !== undefined ? (
         <button type="button" aria-label={`Comment on ${line.kind === 'del' ? 'removed ' : ''}line ${anchor.n}`} onClick={() => onComment(anchor.side, anchor.n)}

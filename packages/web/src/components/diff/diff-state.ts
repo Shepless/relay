@@ -25,7 +25,7 @@ export interface Draft extends Anchor {
 /** The open composer: a new comment, or the edit of one (`editId`, whose draft stays untouched until it is submitted). */
 export interface Composer extends Anchor {
   readonly editId?: string;
-  readonly initial: string;
+  readonly text: string;
 }
 
 /** The line a row stands for, or null for a row with no number on its own side. */
@@ -91,7 +91,7 @@ const nextId = (): string => `draft-${Date.now().toString(36)}-${(counter += 1)}
 export interface Drafts {
   readonly drafts: readonly Draft[];
   readonly add: (anchor: Anchor, text: string) => void;
-  readonly edit: (id: string, text: string) => void;
+  readonly edit: (id: string, anchor: Anchor, text: string) => void;
   readonly remove: (id: string) => void;
   readonly clear: () => void;
 }
@@ -106,11 +106,17 @@ export function useDrafts(sliceId: SliceId): Drafts {
       return next;
     });
   }, [sliceId]);
+  // Write storage eagerly so an async resolve that settles after unmount still clears sent drafts.
+  const clear = useCallback(() => {
+    writeDrafts(sliceId, []);
+    setDrafts([]);
+  }, [sliceId]);
   return {
     drafts,
     add: (anchor, text) => update((now) => [...now, { path: anchor.path, side: anchor.side, from: anchor.from, to: anchor.to, id: nextId(), text }]),
-    edit: (id, text) => update((now) => now.map((draft) => (draft.id === id ? { ...draft, text } : draft))),
+    edit: (id, anchor, text) => update((now) => now.map((draft) =>
+      (draft.id === id ? { ...draft, path: anchor.path, side: anchor.side, from: anchor.from, to: anchor.to, text } : draft))),
     remove: (id) => update((now) => now.filter((draft) => draft.id !== id)),
-    clear: useCallback(() => update(() => []), [update]),
+    clear,
   };
 }

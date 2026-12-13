@@ -46,6 +46,7 @@ const roots: Root[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
+  sessionStorage.clear();
   delete (window as { matchMedia?: unknown }).matchMedia;
   vi.unstubAllGlobals();
 });
@@ -504,4 +505,47 @@ test('the header links the slice\'s pull request from the plan, toned by where i
   await screen.showPlan({ prNumber: 42, prUrl: 'https://gh/pull/42', prState: 'merged' });
   const link = document.querySelector<HTMLAnchorElement>('[role="dialog"] header a[data-pr-state]');
   expect([link?.textContent, link?.getAttribute('data-pr-state'), link?.getAttribute('href')]).toEqual(['PR #42', 'merged', 'https://gh/pull/42']);
+});
+
+test('Changes waits for the slice view before diffing, stays read-only on non-gate holds, keeps the sheet open on composer Esc, and clears drafts on resolve even after unmounting', async () => {
+  const screen = await open();
+  expect(screen.calls('git.diff')).toEqual([]); // waits until the slice view arrives
+  await screen.show(detail({ ...held('owner_requested', 'Changes asked for at the gate') }));
+  expect(screen.calls('git.diff')).toEqual([{ target: 'slice', sliceId: SLICE }]);
+  const diff = {
+    source: 'worktree', baseCommit: null, headCommit: null, worktree: null, totalFiles: 1, truncatedFiles: false, totalAdditions: 1, totalDeletions: 0, slices: [],
+    files: [{
+      path: 'src/a.ts', oldPath: null, status: 'modified', binary: false, additions: 1, deletions: 0, truncated: false, truncatedReason: null, slices: [],
+      hunks: [{ header: '@@ -1,1 +1,2 @@', oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, lines: [{ kind: 'add', oldLine: null, newLine: 2, text: 'next();' }] }],
+    }],
+  };
+  await screen.answer('git.diff', diff);
+  tab('Changes');
+  expect(document.querySelector('[role="toolbar"][aria-label="Review"]')).toBeNull();
+  expect(document.querySelector('button[aria-label^="Comment on"]')).toBeNull();
+
+  await screen.show(detail({ ...held('no_model', 'No model available') }));
+  await screen.answer('git.diff', diff);
+  expect(document.querySelector('[role="toolbar"][aria-label="Review"]')).toBeNull();
+
+  await screen.show(detail({ ...held('waiting_owner', 'Waiting at the review gate') }));
+  await screen.answer('git.diff', diff);
+  expect(document.querySelector('[role="toolbar"][aria-label="Review"]')).not.toBeNull();
+  act(() => (document.querySelector('button[aria-label="Comment on line 2"]') as HTMLButtonElement).click());
+  expect(document.querySelector('textarea[aria-label="Comment"]')).not.toBeNull();
+  act(() => void document.querySelector('textarea[aria-label="Comment"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  expect(document.querySelector('textarea[aria-label="Comment"]')).toBeNull();
+  expect(screen.closed()).toBe(0); // Esc dismissed the composer, not the slide-over
+
+  act(() => (document.querySelector('button[aria-label="Comment on line 2"]') as HTMLButtonElement).click());
+  type('Comment', 'Guard this');
+  click('Add comment');
+  expect(sessionStorage.getItem(`relay:diff-drafts:${SLICE}`)).toContain('Guard this');
+  click('Request changes (1)');
+  tab('Overview'); // unmount Changes before the resolve RPC returns
+  await screen.answer('pipeline.resolve', { ok: true });
+  expect(sessionStorage.getItem(`relay:diff-drafts:${SLICE}`)).toBeNull();
+
+  act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  expect(screen.closed()).toBe(1); // with no open composer, Esc closes the slide-over
 });

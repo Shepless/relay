@@ -76,9 +76,10 @@ function Truncated({ file, loaded, load }: { readonly file: DiffFileData; readon
 
 /** One changed file: its path, stats and Viewed box, then its unified diff (collapsed once Viewed). */
 export function DiffFile({ id, file: listed, controls, onLine, load }: DiffFileProps) {
-  const [full, setFull] = useState<DiffFileData | null>(null);
+  const [full, setFull] = useState<{ readonly basis: DiffFileData; readonly data: DiffFileData } | null>(null);
   const [viewed, setViewed] = useState(false);
-  const file = full ?? listed;
+  const expanded = full?.basis === listed ? full.data : null;
+  const file = expanded ?? listed;
   return (
     <section id={id} aria-label={file.path} className="shrink-0 overflow-hidden rounded-lg border border-border bg-card">
       <header className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
@@ -89,7 +90,7 @@ export function DiffFile({ id, file: listed, controls, onLine, load }: DiffFileP
       {!viewed && (
         <div className="border-t border-border">
           {file.binary ? <EmptyState size="inline" description="Binary file, not shown." /> : <Hunks file={file} controls={controls} onLine={onLine} />}
-          {file.truncated && <Truncated file={file} loaded={full !== null} load={async () => setFull((await load(file.path)))} />}
+          {file.truncated && <Truncated file={file} loaded={expanded !== null} load={async () => setFull({ basis: listed, data: await load(file.path) })} />}
         </div>
       )}
     </section>

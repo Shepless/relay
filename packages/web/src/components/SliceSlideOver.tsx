@@ -183,7 +183,7 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, onTab, phone, n
       {tab === 'overview' && <HoldCard {...shown} projectId={projectId} actions={actions} touch={phone} />}
       {tab === 'changes' && (
         <SliceChangesTab projectId={projectId} sliceId={sliceId} changes={changes} review={reviewOf(shown.status)} busy={actions.busy}
-          onReview={(approve, note) => void actions.resolve(resolveReview(shown.status, approve, note))} />
+          onReview={(approve, note) => actions.resolve(resolveReview(shown.status, approve, note))} />
       )}
       <SliceTabPanel projectId={projectId} tab={tab} onTab={onTab} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} onOpenTranscript={onOpenTranscript}
         place={place} milestoneLabel={place === undefined ? undefined : crumbsOf(place)[0]} />
@@ -245,11 +245,16 @@ function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: 
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState<string | null>(null);
-  const run = useCallback(async (change: () => Promise<unknown>) => {
+  const run = useCallback(async (change: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true);
     fail(null);
-    await change().catch((failure: unknown) => fail(messageOf(failure)));
+    let ok = true;
+    await change().catch((failure: unknown) => {
+      ok = false;
+      fail(messageOf(failure));
+    });
     setBusy(false);
+    return ok;
   }, []);
   return {
     busy, error, fail,
@@ -270,7 +275,9 @@ type Actions = ReturnType<typeof useActions>;
 
 /** What the Changes tab can answer: the owner gate, or a decision the slice is held for. */
 const reviewOf = (status: SliceStatus): ReviewKind | null =>
-  status.kind === 'waiting_owner' ? (status.code === 'needs_decision' ? 'needs_decision' : 'gate') : null;
+  status.kind !== 'waiting_owner' ? null
+    : status.code === 'waiting_owner' ? 'gate'
+      : status.code === 'needs_decision' ? 'needs_decision' : null;
 
 /** The review's answer as a resolve: approving (or accepting) as is, or sending the comments to the repair step. */
 function resolveReview(status: SliceStatus, approve: boolean, note: string): Resolve {
@@ -315,7 +322,7 @@ function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) 
   const acts = allowed(status);
   // only a slice that never ran can be deleted; anything with a run keeps its history
   const deletable = status.kind === 'planned';
-  const run: Readonly<Record<Exclude<Act, 'Put back'>, () => Promise<void>>> = {
+  const run: Readonly<Record<Exclude<Act, 'Put back'>, () => Promise<boolean>>> = {
     Build: actions.build, Unqueue: () => actions.stop(true), Stop: () => actions.stop(false), Retry: actions.retry, Revert: actions.revert,
   };
   const forward = acts.find((act): act is Exclude<Act, 'Put back'> => FORWARD.has(act));

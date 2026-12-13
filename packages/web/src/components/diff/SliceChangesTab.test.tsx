@@ -37,10 +37,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-interface Mount { readonly diff?: Diff | null; readonly error?: string | null; readonly review?: ReviewKind | null; readonly retry?: () => void }
+interface Mount {
+  readonly diff?: Diff | null;
+  readonly error?: string | null;
+  readonly review?: ReviewKind | null;
+  readonly retry?: () => void;
+  readonly onReview?: (approve: boolean, note: string) => Promise<boolean>;
+}
 
 /** The tab on a fake wire; `reviews` collects what the footer answers. */
-function mount({ diff = READY, error = null, review = 'gate', retry = () => undefined }: Mount = {}) {
+function mount(initial: Mount = {}) {
   const sent: { callId?: number; call?: { name: string; input: unknown } }[] = [];
   const reviews: [boolean, string][] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
@@ -51,16 +57,21 @@ function mount({ diff = READY, error = null, review = 'gate', retry = () => unde
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  const state: SliceDiff = { diff, error, retry };
-  act(() => root.render(
-    <TransportProvider socket={socket}>
-      <TooltipProvider>
-        <SliceChangesTab projectId="p1" sliceId={SLICE} changes={state} review={review} busy={false} onReview={(approve, note) => void reviews.push([approve, note])} />
-      </TooltipProvider>
-    </TransportProvider>,
-  ));
+  const render = ({ diff = READY, error = null, review = 'gate', retry = () => undefined, onReview }: Mount) => {
+    const state: SliceDiff = { diff, error, retry };
+    const handleReview = onReview ?? (async (approve: boolean, note: string) => { reviews.push([approve, note]); return true; });
+    act(() => root.render(
+      <TransportProvider socket={socket}>
+        <TooltipProvider>
+          <SliceChangesTab projectId="p1" sliceId={SLICE} changes={state} review={review} busy={false} onReview={handleReview} />
+        </TooltipProvider>
+      </TransportProvider>,
+    ));
+  };
+  render(initial);
   return {
     reviews,
+    rerender: (next: Mount) => render({ ...initial, ...next }),
     unmount: () => act(() => root.unmount()),
     calls: () => sent.filter((message) => message.call?.name === 'git.diff').map((message) => message.call?.input),
     answer: (output: Diff) => act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: sent.at(-1)?.callId, answer: { name: 'git.diff', output } }))),
@@ -105,31 +116,65 @@ test('files show their stats, a binary file is not drawn, and a cut file is read
   await screen.answer(diffOf([file({ path: 'big.ts', hunks: [{ ...HUNK, lines: [{ kind: 'add', oldLine: null, newLine: 1, text: 'whole();' }] }] })]));
   expect(text()).toContain('whole();');
   expect(text()).not.toContain('Load full file');
+  // a new revision replaces the previously expanded truncated file
+  screen.rerender({ diff: diffOf([file({ path: 'big.ts', truncated: true, truncatedReason: 'file_too_large' })]) });
+  expect(text()).not.toContain('whole();');
+  expect(text()).toContain('Load full file');
+  screen.rerender({ diff: READY });
   act(() => (document.querySelectorAll<HTMLElement>('[role="checkbox"]')[0] as HTMLElement).click()); // Viewed folds the first file
   expect(text()).not.toContain('first();');
 });
 
-test('a line range is drafted as one comment, kept across a reload, and sent back from the footer', () => {
+test('a line range is drafted as one comment, keeps typed text when widened, stays across a reload, and clears on resolve success only', async () => {
   const screen = mount();
   expect(button('Request changes (0)').disabled).toBe(true);
   click('Comment on line 84');
-  click('Comment on line 85');
+  write('Cover both');
+  click('Comment on line 85'); // widening after typing keeps the text
   expect(document.querySelector('[role="group"][aria-label="New comment on lines 84 to 85"]')).not.toBeNull();
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe('Cover both');
   expect(text()).toContain('Add or discard your open comment first.');
   expect(button('Approve').disabled).toBe(true); // the open composer guards the footer
-  write('Cover both');
   act(() => void document.querySelector('textarea')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true })));
   expect(text()).toContain('Draft · L84–85');
   expect(button('Request changes (1)').disabled).toBe(false);
 
   screen.unmount();
+  const failing = mount({ onReview: async () => false });
+  expect(text()).toContain('Draft · L84–85');
+  await act(async () => button('Request changes (1)').click());
+  expect(sessionStorage.getItem(`relay:diff-drafts:${SLICE}`)).toContain('Cover both'); // failed resolve keeps drafts
+
+  failing.unmount();
   const again = mount();
   expect(text()).toContain('Draft · L84–85');
-  click('Request changes (1)');
+  await act(async () => button('Request changes (1)').click());
   expect(again.reviews).toEqual([[false, 'Review comments on the diff:\n\nsrc/a.ts\n- L84–85: Cover both']]);
+  expect(sessionStorage.getItem(`relay:diff-drafts:${SLICE}`)).toBeNull();
 });
 
-test('Esc discards an open comment, a single line is labelled L84, and approving over drafts asks first', () => {
+test('editing a draft and widening its range keeps the text and saves the new range; losing review clears the composer', () => {
+  const screen = mount();
+  click('Comment on line 84');
+  write('Rename');
+  click('Add comment');
+  expect(text()).toContain('Draft · L84');
+  click('Edit');
+  write('Rename both');
+  click('Comment on line 85');
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe('Rename both');
+  click('Save comment');
+  expect(text()).toContain('Draft · L84–85');
+  expect(text()).toContain('Rename both');
+
+  click('Comment on line 83');
+  expect(document.querySelector('textarea[aria-label="Comment"]')).not.toBeNull();
+  screen.rerender({ review: null });
+  expect(document.querySelector('textarea[aria-label="Comment"]')).toBeNull();
+  expect(sessionStorage.getItem(`relay:diff-drafts:${SLICE}`)).toBeNull();
+});
+
+test('Esc discards an open comment, a single line is labelled L84, and approving over drafts asks first', async () => {
   const screen = mount({ review: 'needs_decision' });
   click('Comment on removed line 84');
   act(() => void document.querySelector('textarea')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
@@ -140,12 +185,15 @@ test('Esc discards an open comment, a single line is labelled L84, and approving
   click('Accept as is');
   expect(document.body.textContent).toContain('1 draft comment has not been sent');
   expect(screen.reviews).toEqual([]);
-  click('Accept as is anyway');
+  await act(async () => button('Accept as is anyway').click());
   expect(screen.reviews).toEqual([[true, '']]);
 });
 
-test('the diff scrolls inside its file and the footer wraps, so a 390px sheet never overflows', () => {
+test('the diff scrolls inside its file, hides the old line gutter below md, and the footer wraps, so a 390px sheet never overflows', () => {
   mount();
   expect(document.querySelector('section[aria-label="src/a.ts"] .overflow-x-auto')).not.toBeNull();
+  const row = document.querySelector('section[aria-label="src/a.ts"] .group');
+  expect(row?.className).toContain('max-md:grid-cols-[2.25rem_2rem_1fr]');
+  expect(row?.firstElementChild?.className).toContain('max-md:hidden');
   expect(document.querySelector('[role="toolbar"]')?.className).toContain('flex-wrap');
 });

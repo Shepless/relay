@@ -6,7 +6,7 @@ import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { DiffFile, DiffStat } from './DiffFile';
-import { diffTotals, extend, formatDrafts, useDrafts, type Composer, type Diff, type DiffFileData, type Draft, type Side } from './diff-state';
+import { diffTotals, extend, formatDrafts, useDrafts, type Composer, type Diff, type DiffFileData, type Draft, type Drafts, type Side } from './diff-state';
 import type { ThreadControls } from './LineThread';
 import { ReviewFooter, type ReviewKind } from './ReviewFooter';
 
@@ -17,12 +17,13 @@ export interface SliceDiff {
   readonly retry: () => void;
 }
 
-/** The slice's diff, read when it opens and again whenever it moves (`moved`); a failed re-read keeps the diff already shown. */
+/** The slice's diff, read once the slice view arrives (`moved`) and again whenever it moves; a failed re-read keeps the diff already shown. */
 export function useSliceDiff(projectId: string, sliceId: SliceId, moved: string | null): SliceDiff {
   const socket = useTransport();
   const [state, setState] = useState<{ diff: Diff | null; error: string | null }>({ diff: null, error: null });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    if (moved === null) return undefined;
     let live = true;
     socket.call('git.diff', { target: 'slice', sliceId }, projectId)
       .then((diff) => live && setState({ diff, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: messageOf(error) })));
@@ -44,8 +45,8 @@ interface SliceChangesTabProps {
   /** What the slice is held for, when the owner can answer it from here; null leaves the diff read-only. */
   readonly review: ReviewKind | null;
   readonly busy: boolean;
-  /** Answers the hold: approve it, or send `note` (the drafts) back. */
-  readonly onReview: (approve: boolean, note: string) => void;
+  /** Answers the hold: approve it, or send `note` (the drafts) back; resolves true when accepted. */
+  readonly onReview: (approve: boolean, note: string) => Promise<boolean>;
 }
 
 export function SliceChangesTab({ changes, ...rest }: SliceChangesTabProps) {
@@ -94,26 +95,46 @@ const fileId = (at: number): string => `changes-file-${at}`;
 const countByPath = (drafts: readonly Draft[]): ReadonlyMap<string, number> =>
   drafts.reduce((counts, draft) => counts.set(draft.path, (counts.get(draft.path) ?? 0) + 1), new Map<string, number>());
 
+const pickLine = (now: Composer | null, path: string, side: Side, n: number): Composer =>
+  now === null ? { path, side, from: n, to: n, text: '' } : { ...now, ...extend(now, path, side, n) };
+
+function saveComposer(composer: Composer | null, store: Pick<Drafts, 'add' | 'edit'>): boolean {
+  const trimmed = composer?.text.trim() ?? '';
+  if (composer === null || trimmed === '') return false;
+  if (composer.editId === undefined) store.add(composer, trimmed);
+  else store.edit(composer.editId, composer, trimmed);
+  return true;
+}
+
 function Changes({ projectId, sliceId, diff, review, busy, onReview }: Omit<SliceChangesTabProps, 'changes'> & { readonly diff: Diff }) {
   const socket = useTransport();
-  const { drafts, add, edit, remove, clear } = useDrafts(sliceId);
+  const store = useDrafts(sliceId);
+  const { drafts, clear } = store;
   const [composer, setComposer] = useState<Composer | null>(null);
+  const onCancel = useCallback(() => setComposer(null), []);
   // once the slice is no longer held for the owner (answered, or stopped), what was written is stale
-  useEffect(() => { if (review === null) clear(); }, [review, clear]);
+  useEffect(() => {
+    if (review === null) {
+      clear();
+      setComposer(null);
+    }
+  }, [review, clear]);
   const load = async (path: string): Promise<DiffFileData> => {
     const file = (await socket.call('git.diff', { target: 'slice', sliceId, path }, projectId)).files[0];
     if (file === undefined) throw new Error('The file is no longer in the diff.');
     return file;
   };
-  const controls: ThreadControls | null = review === null ? null : {
-    drafts, composer,
-    onSubmit: (text) => { if (composer?.editId === undefined) { if (composer !== null) add(composer, text); } else edit(composer.editId, text); setComposer(null); },
-    onCancel: () => setComposer(null),
-    onEdit: (draft) => setComposer({ path: draft.path, side: draft.side, from: draft.from, to: draft.to, editId: draft.id, initial: draft.text }),
-    onDelete: (draft) => remove(draft.id),
+  const send = async (approve: boolean, note: string) => {
+    if (await onReview(approve, note)) clear();
   };
-  const onLine = (path: string, side: Side, n: number) =>
-    setComposer((now) => (now === null ? { path, side, from: n, to: n, initial: '' } : { ...extend(now, path, side, n), initial: now.initial, ...(now.editId === undefined ? {} : { editId: now.editId }) }));
+  const controls: ThreadControls | null = review === null ? null : {
+    drafts, composer, onCancel,
+    onChange: (text) => setComposer((now) => (now === null ? null : { ...now, text })),
+    onSubmit: () => { if (saveComposer(composer, store)) setComposer(null); },
+    onEdit: (draft) => setComposer({ path: draft.path, side: draft.side, from: draft.from, to: draft.to, editId: draft.id, text: draft.text }),
+    onDelete: (draft) => store.remove(draft.id),
+  };
+  const onLine = (path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n));
   return (
     <>
       {diff.truncatedFiles && <p className="text-xs text-muted-foreground">{`Showing ${diff.files.length} of ${diff.totalFiles} files.`}</p>}
@@ -121,7 +142,7 @@ function Changes({ projectId, sliceId, diff, review, busy, onReview }: Omit<Slic
       {diff.files.map((file, at) => <DiffFile key={file.path} id={fileId(at)} file={file} controls={controls} onLine={onLine} load={load} />)}
       {review !== null && (
         <ReviewFooter review={review} count={drafts.length} composing={composer !== null} busy={busy}
-          onRequest={() => onReview(false, formatDrafts(drafts))} onApprove={() => onReview(true, '')} />
+          onRequest={() => void send(false, formatDrafts(drafts))} onApprove={() => void send(true, '')} />
       )}
     </>
   );

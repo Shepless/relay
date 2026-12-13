@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { Button } from '../relay/Button';
 import { Textarea } from '../relay/Form';
 import { Badge } from '../relay/Badge';
@@ -8,7 +8,8 @@ import { lineLabel, type Anchor, type Composer, type Draft } from './diff-state'
 export interface ThreadControls {
   readonly drafts: readonly Draft[];
   readonly composer: Composer | null;
-  readonly onSubmit: (text: string) => void;
+  readonly onChange: (text: string) => void;
+  readonly onSubmit: () => void;
   readonly onCancel: () => void;
   readonly onEdit: (draft: Draft) => void;
   readonly onDelete: (draft: Draft) => void;
@@ -16,23 +17,46 @@ export interface ThreadControls {
 
 const describe = (anchor: Anchor): string => (anchor.from === anchor.to ? `line ${anchor.from}` : `lines ${anchor.from} to ${anchor.to}`);
 
-/** The box a comment is written in: Cmd/Ctrl+Enter adds it, Esc discards it. */
-function LineComposer({ composer, onSubmit, onCancel }: Pick<ThreadControls, 'onSubmit' | 'onCancel'> & { readonly composer: Composer }) {
-  const [text, setText] = useState(composer.initial);
-  const ready = text.trim() !== '';
+/** True when a key event comes from a higher overlay (a menu or another dialog) that owns Esc first. */
+const inOtherOverlay = (group: HTMLElement | null, target: EventTarget | null): boolean => {
+  const overlay = target instanceof Element ? target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') : null;
+  return overlay !== null && overlay !== group?.closest('[role="dialog"]');
+};
+
+/** The box a comment is written in: Cmd/Ctrl+Enter adds it, Esc discards it without closing the enclosing sheet. */
+function LineComposer({ composer, onChange, onSubmit, onCancel }: Pick<ThreadControls, 'onChange' | 'onSubmit' | 'onCancel'> & { readonly composer: Composer }) {
+  const groupRef = useRef<HTMLDivElement>(null);
+  // Radix DismissableLayer listens on document in capture phase, so intercept Escape on window capture first.
+  useEffect(() => {
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || inOtherOverlay(groupRef.current, event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
+    };
+    window.addEventListener('keydown', onEscape, { capture: true });
+    return () => window.removeEventListener('keydown', onEscape, { capture: true });
+  }, [onCancel]);
+  const ready = composer.text.trim() !== '';
   const keys = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') onCancel();
-    else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && ready) onSubmit(text.trim());
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
+    } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && ready) {
+      event.preventDefault();
+      onSubmit();
+    }
   };
   return (
-    <div role="group" aria-label={`New comment on ${describe(composer)}`} className="m-2 flex max-w-2xl min-w-0 flex-col gap-2 rounded-lg border border-primary bg-background p-2 max-md:max-w-none">
+    <div ref={groupRef} role="group" aria-label={`New comment on ${describe(composer)}`} className="m-2 flex max-w-2xl min-w-0 flex-col gap-2 rounded-lg border border-primary bg-background p-2 max-md:max-w-none">
       <div className="flex flex-wrap items-center gap-2 text-xs"><b>{composer.editId === undefined ? 'New comment' : 'Edit comment'}</b><Badge>{lineLabel(composer)}</Badge></div>
-      <Textarea aria-label="Comment" autoFocus rows={3} value={text} onChange={(event) => setText(event.target.value)} onKeyDown={keys}
+      <Textarea aria-label="Comment" autoFocus rows={3} value={composer.text} onChange={(event) => onChange(event.target.value)} onKeyDown={keys}
         placeholder="What should change on these lines?" className="max-md:text-base" />
       <div className="flex flex-wrap items-center gap-2">
         <span className="flex-1 text-xs text-muted-foreground">⌘/Ctrl+Enter to add · Esc to discard</span>
         <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
-        <Button size="sm" variant="primary" disabled={!ready} onClick={() => onSubmit(text.trim())}>{composer.editId === undefined ? 'Add comment' : 'Save comment'}</Button>
+        <Button size="sm" variant="primary" disabled={!ready} onClick={onSubmit}>{composer.editId === undefined ? 'Add comment' : 'Save comment'}</Button>
       </div>
     </div>
   );
@@ -52,7 +76,7 @@ export function LineThread({ controls, drafts, composer }: { readonly controls: 
           <p className="break-words whitespace-pre-wrap">{draft.text}</p>
         </div>
       ))}
-      {composer !== null && <LineComposer key={composer.editId ?? 'new'} composer={composer} onSubmit={controls.onSubmit} onCancel={controls.onCancel} />}
+      {composer !== null && <LineComposer key={composer.editId ?? 'new'} composer={composer} onChange={controls.onChange} onSubmit={controls.onSubmit} onCancel={controls.onCancel} />}
     </div>
   );
 }
