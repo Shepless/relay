@@ -117,10 +117,22 @@ test('a failed publish reads as failed and a release held back at the gate as he
   expect(document.body.textContent).toContain('Held back: After the demo');
   expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Preview', 'Edit', 'Release 3.6.0', '', 'View details']);
 
-  // one being published has no decision to make: notes are locked, abort is disabled while git or the push run
+  // one being published has no decision to make: notes are locked, verifying line is hidden, abort is disabled while git or push run
   await screen.show('releases', { releases: [RUNNING()] });
+  expect(document.body.textContent).not.toContain('Verifying in a clean worktree');
   expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Abort release', 'View details']);
   expect(button('Abort release').disabled).toBe(true);
+
+  // a publish failure at build still allows notes edits and dismiss; once at git/push both are locked and the copy never claims nothing was published
+  await screen.show('releases', { releases: [release({ state: 'held', publishPhase: 'build', lastError: 'docker build: failed' })] });
+  expect(document.body.textContent).toContain('Publish faileddocker build: failed. Nothing was pushed.');
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Preview', 'Edit', 'Retry', '', 'View details']);
+
+  await screen.show('releases', { releases: [release({ state: 'held', publishPhase: 'push', lastError: 'registry timeout' })] });
+  expect(document.body.textContent).toContain('Publish failedregistry timeout. Fix it and retry to finish publishing.');
+  expect(document.body.textContent).not.toContain('Verify failed');
+  expect(document.body.textContent).not.toContain('Nothing was published');
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Retry', 'View details']);
 });
 
 test('details open inline one release at a time: commit, step track, included slices by type, formatted notes and open pull requests', async () => {
@@ -189,6 +201,11 @@ test('the gate goes, holds back with a note, or dismisses from the menu, and a f
   await screen.show('releases', { releases: [release({ state: 'held', lastError: 'docker push: denied' })] });
   await click(button('Retry'));
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'milestone', milestoneId: M6 }]);
+  await screen.answer('pipeline.retry', { ok: true });
+
+  await screen.show('releases', { releases: [release({ releaseId: 'rel-train', milestoneId: null, state: 'held', lastError: 'check failed' })] });
+  await click(button('Retry'));
+  expect(screen.calls('release.decide').at(-1)).toEqual({ releaseId: 'rel-train', decision: 'retry' });
 });
 
 test('a release with nothing recorded says so quietly instead of opening an empty panel', async () => {
@@ -271,6 +288,8 @@ test('once a release is open the next train is a strip with Cut release disabled
   const screen = render();
   await screen.show('releases', { train: TRAIN, releases: [RUNNING({ publishPhase: null })] });
   expect(document.body.textContent).toContain('Ready to release · 2 more slices');
+  expect(document.body.textContent).toContain('Verifying in a clean worktree');
+  expect(buttons().some((each) => each.textContent?.trim() === 'Edit')).toBe(false); // notes stay locked while running
   expect(button('Cut release').disabled).toBe(true);
   expect(button('Abort release').disabled).toBe(false); // still verifying: nothing pushed yet
 
@@ -287,7 +306,9 @@ test('the notes editor previews, saves an edit for a train release and says who 
   const screen = render();
   await screen.show('releases', { releases: [release({ milestoneId: null, notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
   expect(document.body.textContent).toContain('drafted by claude-sonnet-5-5 · editable until you publish');
+  await screen.show('releases', { releases: [release({ milestoneId: null, notes: '## Updated externally', notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
   await click(button('Edit'));
+  expect((document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLTextAreaElement).value).toBe('## Updated externally');
   expect(button('Save notes').disabled).toBe(true); // nothing changed yet
   change(document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLElement, '## Mine');
   await click(button('Save notes'));
@@ -308,9 +329,13 @@ test('a shipped train shows its SHA, slice count and only the milestones it fini
   const screen = render();
   await screen.show('releases', { releases: [release({
     releaseId: 'rel-9', milestoneId: null, milestoneCode: null, milestoneTitle: 'Train', version: '3.9.0', state: 'released', releasedAt: Date.now(), sliceCount: 9,
-    milestones: [{ milestoneId: M6, code: 'M6', title: 'Work screen', sliceCount: 7, released: true }, { milestoneId: M7, code: 'M7', title: 'Next', sliceCount: 2, released: false }],
+    milestones: [
+      { milestoneId: M6, code: 'M6', title: 'Work screen', sliceCount: 5, released: true },
+      { milestoneId: M5, code: null, title: 'Settings', sliceCount: 2, released: true },
+      { milestoneId: M7, code: 'M7', title: 'Next', sliceCount: 2, released: false },
+    ],
   })] });
-  expect(rows()[0]?.textContent).toContain('abcdef1M6');
+  expect(rows()[0]?.textContent).toContain('abcdef1M6Settings');
   expect(rows()[0]?.textContent).not.toContain('M7');
   expect(rows()[0]?.textContent).toContain('9 slices');
 });

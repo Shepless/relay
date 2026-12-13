@@ -20,7 +20,7 @@ export type Train = NonNullable<RpcOutput<'release.list'>['train']>;
 type Bump = 'patch' | 'minor' | 'major' | 'custom';
 
 export const slicesWord = (count: number): string => `${count} ${count === 1 ? 'slice' : 'slices'}`;
-const milestoneLabel = (milestone: { readonly code: string | null; readonly title: string }): string => milestone.code ?? milestone.title;
+export const milestoneLabel = (milestone: { readonly code: string | null; readonly title: string }): string => milestone.code ?? milestone.title;
 
 /** The tag each bump would give, from the newest shipped version (a project with none starts from v0.0.0). */
 function bumpedVersions(latest: string | null): Readonly<Record<Exclude<Bump, 'custom'>, string>> {
@@ -95,19 +95,21 @@ export function TrainCard({ projectId, train, latest, blocked, phone }: TrainCar
       <PanelRow top className="flex-col items-start gap-3">
         <span className="flex flex-wrap items-center gap-1.5 text-[13px] text-muted-foreground">{`${slicesWord(train.slices.length)} across`}<MilestoneBadges train={train} /></span>
         <TrainSlices train={train} />
-        <Column gap={2}>
-          <SegmentedControl
-            aria-label="Version bump"
-            size={phone ? 'touch' : 'md'}
-            value={bump}
-            onValueChange={(next) => setBump(next as Bump)}
-            items={[
-              { value: 'patch', label: `Patch ${versions.patch}` },
-              { value: 'minor', label: `Minor ${versions.minor}` },
-              { value: 'major', label: `Major ${versions.major}` },
-              { value: 'custom', label: 'Custom' },
-            ]}
-          />
+        <Column gap={2} className="w-full min-w-0">
+          <div className="max-w-full overflow-x-auto">
+            <SegmentedControl
+              aria-label="Version bump"
+              size={phone ? 'touch' : 'md'}
+              value={bump}
+              onValueChange={(next) => setBump(next as Bump)}
+              items={[
+                { value: 'patch', label: `Patch ${versions.patch}` },
+                { value: 'minor', label: `Minor ${versions.minor}` },
+                { value: 'major', label: `Major ${versions.major}` },
+                { value: 'custom', label: 'Custom' },
+              ]}
+            />
+          </div>
           {bump === 'custom' && <Input aria-label="Custom tag" placeholder={versions.minor} value={custom} onChange={(event) => setCustom(event.target.value)} />}
         </Column>
         {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
@@ -126,8 +128,11 @@ const sourceNote = (release: Release): string => {
   return release.notesModel == null ? 'drafted by Relay' : `drafted by ${release.notesModel}`;
 };
 
-/** Notes stay the owner's to change until the release is publishing. */
-const notesEditable = (release: Release): boolean => release.state !== 'released' && release.publishPhase == null;
+/** Notes stay the owner's to change while the release is safe to refresh (not running, released, or at git/push). */
+const notesEditable = (release: Release): boolean =>
+  (release.state === 'pending' || release.state === 'awaiting_gate' || release.state === 'held')
+  && release.publishPhase !== 'git'
+  && release.publishPhase !== 'push';
 
 /** The release notes as `Preview | Edit`; saving keeps the owner's text over what later steps write. */
 export function ReleaseNotesEditor({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
@@ -142,7 +147,19 @@ export function ReleaseNotesEditor({ projectId, release }: { readonly projectId:
       <div className="flex flex-wrap items-center gap-2">
         <span className="label">Release notes <small className="text-muted-foreground">{`· ${sourceNote(release)}${editable ? ' · editable until you publish' : ''}`}</small></span>
         <span className="flex-1" />
-        {editable && <SegmentedControl aria-label="Notes mode" size="sm" value={mode} onValueChange={(next) => setMode(next as 'preview' | 'edit')} items={[{ value: 'preview', label: 'Preview' }, { value: 'edit', label: 'Edit' }]} />}
+        {editable && (
+          <SegmentedControl
+            aria-label="Notes mode"
+            size="sm"
+            value={mode}
+            onValueChange={(next) => {
+              const nextMode = next as 'preview' | 'edit';
+              if (nextMode === 'edit') setDraft(release.notes);
+              setMode(nextMode);
+            }}
+            items={[{ value: 'preview', label: 'Preview' }, { value: 'edit', label: 'Edit' }]}
+          />
+        )}
       </div>
       {showing === 'preview'
         ? <div className="min-w-0 rounded-md border border-border px-3 py-2 text-[13px]">{release.notes.trim() === '' ? <span className="text-muted-foreground">No notes yet.</span> : <ChatMarkdown text={release.notes} streaming={false} renderCard={() => null} />}</div>

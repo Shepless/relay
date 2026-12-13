@@ -15,7 +15,7 @@ import { StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
-import { ReleaseNotesEditor, TrainCard, slicesWord, type Train } from './release-train';
+import { ReleaseNotesEditor, TrainCard, milestoneLabel, slicesWord, type Train } from './release-train';
 import { NoteForm, ReleaseNotices, hasReleaseNotice, milestoneName, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
 /**
@@ -202,11 +202,22 @@ function DetailsToggle({ release, open, size, onToggle }: Pick<DisclosureProps, 
   );
 }
 
+/** Once git tagging or the push has started, the cut can no longer be aborted or dismissed. */
+const pastPublishPoint = (release: Release): boolean => release.publishPhase === 'git' || release.publishPhase === 'push';
+
+/** Still in the pre-publish verify phase (not yet building, tagging, or pushing). */
+const isVerifying = (release: Release): boolean => (release.state === 'pending' || release.state === 'running') && release.publishPhase == null;
+
 /** The step the clean-worktree check is on, said once under the track. */
 const verifyingLine = (release: Release): string => `Verifying in a clean worktree${release.commitId === null ? '' : ` of ${release.commitId.slice(0, 7)}`} · your checkout is untouched`;
 
-function VerifyFailed({ reason, phone }: { readonly reason: string | null | undefined; readonly phone: boolean }) {
-  return <Callout tone="destructive" icon="circle-alert" stacked={phone} title="Verify failed in the clean worktree" description={`${reason?.trim() || 'No reason was recorded'}. Nothing was published. Fix it and retry, or dismiss this cut.`} />;
+function ReleaseFailed({ release, phone }: { readonly release: Release; readonly phone: boolean }) {
+  const detail = release.lastError?.trim() || 'No reason was recorded';
+  if (release.publishPhase == null) {
+    return <Callout tone="destructive" icon="circle-alert" stacked={phone} title="Verify failed in the clean worktree" description={`${detail}. Nothing was published. Fix it and retry, or dismiss this cut.`} />;
+  }
+  const suffix = pastPublishPoint(release) ? 'Fix it and retry to finish publishing.' : 'Nothing was pushed. Fix it and retry, or dismiss this cut.';
+  return <Callout tone="destructive" icon="circle-alert" stacked={phone} title="Publish failed" description={`${detail}. ${suffix}`} />;
 }
 
 const Failure = ({ message }: { readonly message: string }) => <p role="alert" className="small text-destructive">{message}</p>;
@@ -276,9 +287,9 @@ function FlightCard({ projectId, release, slices, pulls, open, phone, onToggle }
         </PanelRow>
       )}
       {release.state === 'held'
-        ? <PanelRow top><VerifyFailed reason={release.lastError} phone={phone} /></PanelRow>
+        ? <PanelRow top><ReleaseFailed release={release} phone={phone} /></PanelRow>
         : hasReleaseNotice(release) && <PanelRow top className="flex-col items-start gap-1 text-[13px]"><ReleaseNotices release={release} /></PanelRow>}
-      {(release.state === 'pending' || release.state === 'running') && <PanelRow top className="text-xs text-muted-foreground">{verifyingLine(release)}</PanelRow>}
+      {isVerifying(release) && <PanelRow top className="text-xs text-muted-foreground">{verifyingLine(release)}</PanelRow>}
       <PanelRow top><ReleaseNotesEditor projectId={projectId} release={release} /></PanelRow>
       <FlightActions release={release} busy={busy} size={size} open={open} onRetry={retry} onGo={() => decide('go')} onDismiss={() => decide('dismiss')} onAbort={() => decide('abort')} onToggle={onToggle} />
       {error !== null && <PanelRow top><Failure message={error} /></PanelRow>}
@@ -301,14 +312,13 @@ function FlightActions({ release, busy, size, open, onRetry, onGo, onDismiss, on
   const failed = release.state === 'held';
   const heldBack = release.state === 'awaiting_gate';
   const preparing = release.state === 'pending' || release.state === 'running';
-  // once the tag is being pushed there is nothing safe to stop
-  const publishing = release.publishPhase === 'git' || release.publishPhase === 'push';
+  const publishing = pastPublishPoint(release);
   return (
     <PanelRow className="flex-wrap">
       {failed && <Button variant="primary" size={size} disabled={busy} onClick={onRetry}>Retry</Button>}
       {preparing && <Button variant="danger" size={size} disabled={busy || publishing} onClick={onAbort}>Abort release</Button>}
       {heldBack && <Button variant="primary" icon="rocket" size={size} disabled={busy} onClick={onGo}>{`Release ${release.version ?? 'it'}`}</Button>}
-      {(failed || heldBack) && <DismissMenu release={release} busy={busy} size={size} phone={false} onDismiss={onDismiss} />}
+      {(failed || heldBack) && !publishing && <DismissMenu release={release} busy={busy} size={size} phone={false} onDismiss={onDismiss} />}
       <Spacer />
       <DetailsToggle release={release} open={open} size={size} onToggle={onToggle} />
     </PanelRow>
@@ -323,9 +333,9 @@ function shippedCue(release: Release, slices: readonly PlanSlice[] | null): stri
 }
 
 /** The milestones this release finished, closed automatically; a train that finished none shows none. */
-function closedMilestones(release: Release): readonly { readonly milestoneId: string | null; readonly code: string | null }[] {
+function closedMilestones(release: Release): readonly { readonly milestoneId: string | null; readonly code: string | null; readonly title: string }[] {
   if (release.milestones !== undefined) return release.milestones.filter((milestone) => milestone.released);
-  return release.milestoneCode === null ? [] : [{ milestoneId: release.milestoneId, code: release.milestoneCode }];
+  return release.milestoneCode === null ? [] : [{ milestoneId: release.milestoneId, code: release.milestoneCode, title: release.milestoneTitle }];
 }
 
 /** A shipped row's short SHA and the milestone badges it closed. */
@@ -333,7 +343,7 @@ function ShippedMeta({ release }: { readonly release: Release }) {
   return (
     <>
       {release.commitId !== null && <code title={release.commitId} className="font-mono">{release.commitId.slice(0, 7)}</code>}
-      {closedMilestones(release).map((milestone) => <Badge key={milestone.milestoneId} className="ml-1.5">{milestone.code}</Badge>)}
+      {closedMilestones(release).map((milestone) => <Badge key={milestone.milestoneId} className="ml-1.5">{milestoneLabel(milestone)}</Badge>)}
     </>
   );
 }
