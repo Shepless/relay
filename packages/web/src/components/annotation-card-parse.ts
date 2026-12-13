@@ -55,18 +55,40 @@ function pinOf(block: string): AnnotationPin | null {
   return { n: Number(n), category: category as PinCategory, selector: selector ?? null, box: box ?? null, note };
 }
 
+function pinsOf(body: string): AnnotationPin[] | null {
+  const pins = body.split(/\n(?=\d+\. \*\*\[)/).map(pinOf);
+  return pins.length === 0 || pins.some((pin) => pin === null) ? null : (pins as AnnotationPin[]);
+}
+
+/** The `Console errors` / `Failed requests` lists, from the alternating heading/body parts the SECTION split leaves. */
+function sectionLists(parts: readonly string[]): Record<'Console errors' | 'Failed requests', string[]> {
+  const lists = { 'Console errors': [] as string[], 'Failed requests': [] as string[] };
+  for (let at = 1; at < parts.length; at += 2) {
+    const heading = parts[at];
+    if (heading === 'Console errors' || heading === 'Failed requests') lists[heading].push(...(parts[at + 1] ?? '').split('\n').map(unquote));
+  }
+  return lists;
+}
+
 function parseWeb(header: RegExpExecArray, rest: string): WebAnnotationView | null {
   const [, route = '', viewport = '', branch] = header;
   const skipped = NO_SCREENSHOT.exec(rest);
-  const body = skipped === null ? rest : rest.slice(0, skipped.index);
-  const parts = body.split(SECTION);
-  const pins = (parts[0] ?? '').split(/\n(?=\d+\. \*\*\[)/).map(pinOf);
-  if (pins.length === 0 || pins.some((pin) => pin === null)) return null;
-  const lists: Record<string, string[]> = { 'Console errors': [], 'Failed requests': [] };
-  for (let at = 1; at < parts.length; at += 2) lists[parts[at] ?? '']?.push(...(parts[at + 1] ?? '').split('\n').map(unquote));
+  const parts = (skipped === null ? rest : rest.slice(0, skipped.index)).split(SECTION);
+  const pins = pinsOf(parts[0] ?? '');
+  if (pins === null) return null;
+  const lists = sectionLists(parts);
   return {
-    kind: 'web', route, viewport, branch: branch ?? null, pins: pins as AnnotationPin[],
-    consoleErrors: lists['Console errors'] ?? [], networkErrors: lists['Failed requests'] ?? [], noScreenshot: skipped?.[1] ?? null,
+    kind: 'web', route, viewport, branch: branch ?? null, pins,
+    consoleErrors: lists['Console errors'], networkErrors: lists['Failed requests'], noScreenshot: skipped?.[1] ?? null,
+  };
+}
+
+/** The optional `command … · branch … · exit …` tail of a console header. */
+function consoleMeta(meta: string): Pick<ConsoleAnnotationView, 'command' | 'branch' | 'exit'> {
+  return {
+    command: /command `(.+?)`(?= · branch `| · exit |$)/.exec(meta)?.[1] ?? null,
+    branch: /branch `([^`]*)`/.exec(meta)?.[1] ?? null,
+    exit: /exit (\S+)$/.exec(meta)?.[1] ?? null,
   };
 }
 
@@ -77,9 +99,7 @@ function parseConsole(header: RegExpExecArray, rest: string): ConsoleAnnotationV
   if (!rest.endsWith('\n```') || open < 0) return null;
   return {
     kind: 'console', tag, fromLine: Number(from), toLine: Number(to),
-    command: /command `(.+?)`(?= · branch `| · exit |$)/.exec(meta)?.[1] ?? null,
-    branch: /branch `([^`]*)`/.exec(meta)?.[1] ?? null,
-    exit: /exit (\S+)$/.exec(meta)?.[1] ?? null,
+    ...consoleMeta(meta),
     note: rest.slice(0, open).trim(),
     lines: rest.slice(open + 5, -4).split('\n'),
   };

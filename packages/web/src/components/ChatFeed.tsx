@@ -616,11 +616,7 @@ function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachmen
   return (
     <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
       {annotation === null ? (
-        <div className={cn('max-w-[85%] min-w-0 rounded-lg rounded-br-sm bg-secondary px-4 py-2.5 body whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>
-          {mentions === undefined || mentions.length === 0
-            ? text
-            : mentionSpans(text, mentions).map((span, index) => (typeof span === 'string' ? span : <MentionPill key={index} mention={span.mention} label={span.label} roadmap={roadmap} />))}
-        </div>
+        <PromptBubble text={text} mentions={mentions} roadmap={roadmap} highlighted={highlighted} />
       ) : (
         <div className={cn('flex w-full min-w-0 justify-end rounded-lg', highlighted && HIGHLIGHT)}>
           <AnnotationCard annotation={annotation} screenshot={docked} fileUrl={fileUrl} onOpenAttachment={onOpenAttachment} />
@@ -634,6 +630,17 @@ function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachmen
         </span>
       )}
       {onEdit !== null && <QuietAction label="Edit" icon="pen-line" onClick={onEdit} />}
+    </div>
+  );
+}
+
+/** The owner's plain message bubble, its `@` labels drawn as pills. */
+function PromptBubble({ text, mentions, roadmap, highlighted }: Pick<PromptProps, 'text' | 'mentions' | 'roadmap' | 'highlighted'>) {
+  return (
+    <div className={cn('max-w-[85%] min-w-0 rounded-lg rounded-br-sm bg-secondary px-4 py-2.5 body whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>
+      {mentions === undefined || mentions.length === 0
+        ? text
+        : mentionSpans(text, mentions).map((span, index) => (typeof span === 'string' ? span : <MentionPill key={index} mention={span.mention} label={span.label} roadmap={roadmap} />))}
     </div>
   );
 }
