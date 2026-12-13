@@ -106,12 +106,12 @@ const healthyStack = () => ({
 test('--staging passes a healthy stack after two health answers a soak apart, asking the updater with its token', async () => {
   const transport = fakeTransport(healthyStack(), { ffmpeg: true, ffprobe: true, transcriber: null });
   const slept = [];
-  const result = await verifyStaging({ url: STAGING, updaterUrl: UPDATER, updaterToken: 't0ken', previewUrl: 'http://p-a.preview.test/',
+  const result = await verifyStaging({ url: STAGING, updaterUrl: UPDATER, dockerToken: 't0ken', previewUrl: 'http://p-a.preview.test/',
     soakMs: 500, transport, sleep: async (ms) => slept.push(ms) });
   assert.deepEqual(result.problems, []);
   assert.deepEqual(result.checks.map((check) => check.name), ['health soak', 'updater status', 'media tools', 'web push', 'preview']);
   assert.deepEqual(slept, [500]);
-  assert.deepEqual(transport.sent.find((call) => call.url === `${UPDATER}/status`).headers, { 'x-updater-token': 't0ken' });
+  assert.deepEqual(transport.sent.find((call) => call.url === `${UPDATER}/status`).headers, { 'x-docker-token': 't0ken' });
   assert.deepEqual(transport.sent.find((call) => call.name), { url: 'ws://staging.test:8080/ws', name: 'global.server.status' });
 });
 
@@ -121,7 +121,7 @@ test('--staging fails a stack that falls over in the soak, has no updater, lacks
   routes[`${UPDATER}/status`] = [{ status: 200, body: '<html>not the updater</html>' }];
   delete routes[`${STAGING}/api/push/key`];
   delete routes['http://p-a.preview.test/'];
-  const result = await verifyStaging({ url: STAGING, updaterUrl: UPDATER, updaterToken: 't0ken', previewUrl: 'http://p-a.preview.test/',
+  const result = await verifyStaging({ url: STAGING, updaterUrl: UPDATER, dockerToken: 't0ken', previewUrl: 'http://p-a.preview.test/',
     transport: fakeTransport(routes, { ffmpeg: true, ffprobe: false, transcriber: null }), sleep: async () => {} });
   assert.deepEqual(result.problems, [
     'health soak: /api/health answered 503 after 10000ms',
@@ -133,10 +133,10 @@ test('--staging fails a stack that falls over in the soak, has no updater, lacks
 
   const tokenless = await verifyStaging({ url: STAGING, updaterUrl: UPDATER, transport: fakeTransport(healthyStack(), { ffmpeg: true, ffprobe: true }),
     sleep: async () => {} });
-  assert.deepEqual(tokenless.problems, ['updater status: no RELAY_UPDATER_TOKEN to ask the updater with']);
+  assert.deepEqual(tokenless.problems, ['updater status: no RELAY_DOCKER_TOKEN to ask relay-docker with']);
 
   const v2 = fakeTransport({}, {});
-  const refused = await verifyStaging({ url: 'http://127.0.0.1:4170', updaterUrl: UPDATER, updaterToken: 't', transport: v2 });
+  const refused = await verifyStaging({ url: 'http://127.0.0.1:4170', updaterUrl: UPDATER, dockerToken: 't', transport: v2 });
   assert.deepEqual(refused.problems, ['refusing http://127.0.0.1:4170: port 4170 is live v2']);
   assert.deepEqual(v2.sent, []);
 });

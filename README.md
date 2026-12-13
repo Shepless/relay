@@ -19,13 +19,14 @@ install it as an app.
 
 ## Quick Start
 
-You need Docker with the Compose plugin. From the repository root:
+You need a Linux host with Docker and the Compose plugin. From the repository root:
 
 ```bash
+cp .env.example .env    # set RELAY_DOCKER_TOKEN and DOCKER_GID, check the paths
 docker compose up -d
 ```
 
-This starts Relay from the root [`docker-compose.yml`](docker-compose.yml). Open <http://localhost:8080>, then:
+This starts `relay` and `relay-docker` from the root [`docker-compose.yml`](docker-compose.yml). Open <http://localhost:8080>, then:
 
 1. Open **Subscriptions** and check your AI tools are connected and signed in.
 2. Add your project, then press **New chat**, pick an agent, and say what you need.
@@ -42,7 +43,7 @@ Four runtime roles, five packages under [`packages/`](packages):
 | `relay-server` | One per host. Sign-in, the web app, the `/ws` connection, `global.db`, resource limits, project previews. Never opens a project's database. |
 | `relay-engine` | One process per project, running only while the project has work. Owns `project.db`, worktrees, the pipeline, merges and releases. |
 | `relay-mcp` | A small stdio bridge that gives each agent session the Relay tools. |
-| `relay-updater` | A sidecar, and the only container with the Docker socket. Pulls updates, swaps the container, backs up, rolls back. |
+| `relay-docker` | A sidecar, and the only container with the Docker socket. Pulls updates, swaps the container, backs up, rolls back, runs Compose previews. |
 
 | Package | Holds |
 | --- | --- |
@@ -86,30 +87,25 @@ Then sign each tool in once, and open **Subscriptions** in Relay. It shows what 
 offers, and how much of its allowance is used. Models and effort levels are discovered from the agent itself; any
 other ACP agent can be added there with its command and arguments.
 
-## Deploying on a homeserver (KVM VM)
+## Deploying on a Linux host (Docker Compose)
 
-[`scripts/install-server.sh`](scripts/install-server.sh) sets up a 24/7 Relay on a Linux host with Incus and KVM
-(ZFS optional). It is safe to run again, and it creates:
+Relay runs directly on a Linux host as two Compose services from [`docker-compose.yml`](docker-compose.yml):
+`relay` (server and engines) and `relay-docker` (the only service that mounts `/var/run/docker.sock`).
 
-- an isolated network bridge with firewall rules that keep the VM off your LAN and host services,
-- a local Docker registry that only the bridge can reach,
-- an Ubuntu 24.04 VM running `relay-server` and the `relay-updater` sidecar.
+1. Copy [`.env.example`](.env.example) to `.env`. Set `RELAY_DOCKER_TOKEN` (`openssl rand -hex 32`), `DOCKER_GID`
+   (`stat -c '%g' /var/run/docker.sock`) and the absolute host paths. Chown the data directories to `1000:1000`.
+2. Run `docker compose up -d`.
+3. Optional sign-in by Cloudflare Zero Trust Access: set `RELAY_CF_TEAM_DOMAIN`, `RELAY_CF_AUDIENCE` and
+   `RELAY_CF_ALLOWED_EMAILS`. Set `RELAY_PREVIEW_DOMAIN` to serve project previews.
 
-Sign-in is by Cloudflare Zero Trust Access:
+**Self-updates.** Images come from Docker Hub by default, or GHCR with `RELAY_REGISTRY=ghcr.io`. When a new image
+is published, **System Settings** offers an update. Only when you press it does `relay-docker` take a cold backup
+into `RELAY_BACKUP_DIR`, swap the container, check health, and roll back if the new one is unhealthy.
 
-```bash
-sudo ./scripts/install-server.sh \
-  --cf-team-domain myteam.cloudflareaccess.com \
-  --cf-audience <cf-access-aud-tag> \
-  --cf-emails you@example.com \
-  --preview-host preview.yourdomain.com
-```
+**Previews.** Projects with a Compose file get live Compose previews, run through `relay-docker`.
 
-Try it first with `./scripts/install-server.sh --dry-run`, which renders every config without touching the host.
-Run `./scripts/install-server.sh --help` for the rest (VM size, ZFS, port, `--allow-insecure` for LAN testing).
-
-When a new image reaches the registry, **System Settings** offers an update. Only when you press it does the
-updater back up, swap the container, check health, and roll back if the new one is unhealthy.
+[`scripts/cutover-verify.mjs`](scripts/cutover-verify.mjs) checks a staging stack before you switch to it; it reads
+`RELAY_DOCKER_TOKEN`.
 
 ## More
 

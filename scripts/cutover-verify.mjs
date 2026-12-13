@@ -9,7 +9,7 @@
 //
 // Usage: node relay-v3/scripts/cutover-verify.mjs [--home <v3 home>] [--v2-home <v2 home>]
 //          [--staging <url> [--updater-url <url>] [--preview-url <url>] [--soak-ms <ms>]]
-//        The updater's token is read from $RELAY_UPDATER_TOKEN. Exits non-zero on any problem.
+//        The relay-docker token is read from $RELAY_DOCKER_TOKEN (fallback $RELAY_UPDATER_TOKEN). Exits non-zero on any problem.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -152,7 +152,7 @@ async function probe(name, run) {
  * Probes the staging stack at `url`. Every request goes through `transport` and every wait through `sleep`, so it is
  * tested with neither. Refuses live v2's port without sending anything.
  */
-export async function verifyStaging({ url, updaterUrl, updaterToken, previewUrl, soakMs = 10_000, transport = networkTransport, sleep = realSleep }) {
+export async function verifyStaging({ url, updaterUrl, dockerToken, previewUrl, soakMs = 10_000, transport = networkTransport, sleep = realSleep }) {
   const targets = [url, updaterUrl, previewUrl].filter(Boolean).map((target) => new URL(target));
   const live = targets.filter((target) => target.port === LIVE_V2_PORT);
   if (live.length) return { checks: [], problems: live.map((target) => `refusing ${target.origin}: port ${LIVE_V2_PORT} is live v2`) };
@@ -167,8 +167,8 @@ export async function verifyStaging({ url, updaterUrl, updaterToken, previewUrl,
       return healthy(second) ? undefined : `/api/health answered ${second.status} after ${soakMs}ms`;
     }),
     await probe('updater status', async () => {
-      if (!updaterToken) return 'no RELAY_UPDATER_TOKEN to ask the updater with';
-      const answer = await transport.get(new URL('/status', updaterUrl).href, { 'x-updater-token': updaterToken });
+      if (!dockerToken) return 'no RELAY_DOCKER_TOKEN to ask relay-docker with';
+      const answer = await transport.get(new URL('/status', updaterUrl).href, { 'x-docker-token': dockerToken });
       return healthy(answer) ? undefined : `/status answered ${answer.status}${answer.status === 200 ? ' without ok' : ''}`;
     }),
     await probe('media tools', async () => {
@@ -212,7 +212,7 @@ async function main() {
     const staging = await verifyStaging({
       url: values.staging,
       updaterUrl: values['updater-url'],
-      updaterToken: process.env.RELAY_UPDATER_TOKEN,
+      dockerToken: process.env.RELAY_DOCKER_TOKEN || process.env.RELAY_UPDATER_TOKEN,
       previewUrl: values['preview-url'],
       soakMs,
     });
