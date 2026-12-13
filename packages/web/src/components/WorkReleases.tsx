@@ -15,6 +15,7 @@ import { StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
+import { ReleaseNotesEditor, TrainCard, slicesWord } from './release-train';
 import { NoteForm, ReleaseNotices, hasReleaseNotice, milestoneName, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
 /**
@@ -32,8 +33,6 @@ type Pulls = { readonly open: readonly PullRequest[]; readonly error: string | n
 /** How many included slices the details list before folding the rest into `+ N more`. */
 const INCLUDED_SHOWN = 8;
 const NO_PULLS: Pulls = { open: [], error: null };
-
-const slicesWord = (count: number): string => `${count} ${count === 1 ? 'slice' : 'slices'}`;
 
 /** The open pull requests, read once and only when the project releases through them. */
 function useOpenPullRequests(projectId: string): Pulls {
@@ -92,8 +91,9 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
   }
   const prepared = value.releases.filter((release) => release.state !== 'released');
   const shipped = value.releases.filter((release) => release.state === 'released');
-  if (prepared.length === 0 && shipped.length === 0) {
-    return <EmptyState size="page" icon="rocket" title="No releases yet" description="When every slice in a milestone has merged, its release waits here for your go-ahead." />;
+  const train = value.train !== undefined && value.train.slices.length > 0 ? value.train : null;
+  if (prepared.length === 0 && shipped.length === 0 && train === null) {
+    return <EmptyState size="page" icon="rocket" title="Nothing unreleased" description="Completed slices collect here once they land. Cut a release whenever the train is worth shipping; milestones don't have to finish first." />;
   }
   // the open pull requests belong to the newest release still in flight
   const disclosure = (release: Release, newest: boolean): DisclosureProps => ({
@@ -108,11 +108,13 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
   const inFlight = preparedProps.filter((props) => !awaitsOwner(props.release));
   return (
     <>
+      {train !== null && prepared.length === 0 && <TrainCard projectId={projectId} train={train} latest={shipped[0]?.version ?? null} blocked={false} phone={phone} />}
       {gates.length > 0 && <GroupLabel>{`Awaiting you · ${gates.length}`}</GroupLabel>}
       {gates.map((props) => <GateCard key={props.release.releaseId} {...props} />)}
       {inFlight.length > 0 && <GroupLabel>{`In flight · ${inFlight.length}`}</GroupLabel>}
       {/* keyed on the state too, so an action begun at one state (and its note or refusal) never carries into the next */}
       {inFlight.map((props) => <FlightCard key={`${props.release.releaseId}:${props.release.state}`} {...props} />)}
+      {train !== null && prepared.length > 0 && <TrainCard projectId={projectId} train={train} latest={shipped[0]?.version ?? null} blocked phone={phone} />}
       {shipped.length > 0 && <GroupLabel>{`Shipped · ${shipped.length}`}</GroupLabel>}
       {shipped.length > 0 && <Panel>{shipped.map((release) => <ShippedRow key={release.releaseId} {...disclosure(release, false)} />)}</Panel>}
     </>
@@ -138,7 +140,7 @@ const summaryOf = (release: Release, slices: readonly PlanSlice[] | null): strin
 function useReleaseCalls(projectId: string, release: Release) {
   const socket = useTransport();
   const { busy, error, run } = useReleaseAction();
-  const decide = (decision: 'go' | 'notYet' | 'dismiss', note = '') =>
+  const decide = (decision: 'go' | 'notYet' | 'dismiss' | 'abort', note = '') =>
     void run(() => socket.call('release.decide', { ...(release.milestoneId === null ? { releaseId: release.releaseId } : { milestoneId: release.milestoneId }), decision, ...(note === '' ? {} : { note }) }, projectId));
   // Retrying a milestone's release also retries its held slices; a train (no milestone) retries the release alone.
   const retry = () => void run(() => (release.milestoneId === null
@@ -170,6 +172,13 @@ function DetailsToggle({ release, open, size, onToggle }: Pick<DisclosureProps, 
   );
 }
 
+/** The step the clean-worktree check is on, said once under the track. */
+const verifyingLine = (release: Release): string => `Verifying in a clean worktree${release.commitId === null ? '' : ` of ${release.commitId.slice(0, 7)}`} · your checkout is untouched`;
+
+function VerifyFailed({ reason, phone }: { readonly reason: string | null | undefined; readonly phone: boolean }) {
+  return <Callout tone="destructive" icon="circle-alert" stacked={phone} title="Verify failed in the clean worktree" description={`${reason?.trim() || 'No reason was recorded'}. Nothing was published. Fix it and retry, or dismiss this cut.`} />;
+}
+
 const Failure = ({ message }: { readonly message: string }) => <p role="alert" className="small text-destructive">{message}</p>;
 
 /** A release waiting on the owner: the one attention card, with the go-ahead, `Not yet` and a `⋯` for dismissing it. */
@@ -196,7 +205,12 @@ function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: 
           </>
         }
         aside={toggle}
-      />
+      >
+        <Column gap={3}>
+          {release.steps.length > 0 && <div className="overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>}
+          <ReleaseNotesEditor projectId={projectId} release={release} />
+        </Column>
+      </Callout>
       {phone && toggle}
       {asking && (
         <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={busy} touch={phone} onCancel={() => setAsking(false)} onSend={(note) => {
@@ -205,7 +219,7 @@ function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: 
         }} />
       )}
       {error !== null && <Failure message={error} />}
-      {open && <Panel><PanelRow top><ReleaseDetails release={release} slices={slices} pulls={pulls} /></PanelRow></Panel>}
+      {open && <Panel><PanelRow top><ReleaseDetails release={release} slices={slices} pulls={pulls} inCard /></PanelRow></Panel>}
     </Column>
   );
 }
@@ -231,10 +245,14 @@ function FlightCard({ projectId, release, slices, pulls, open, phone, onToggle }
           <div className="min-w-0 flex-1 overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>
         </PanelRow>
       )}
-      {hasReleaseNotice(release) && <PanelRow top className="flex-col items-start gap-1 text-[13px]"><ReleaseNotices release={release} /></PanelRow>}
-      <FlightActions release={release} busy={busy} size={size} open={open} onRetry={retry} onGo={() => decide('go')} onDismiss={() => decide('dismiss')} onToggle={onToggle} />
+      {release.state === 'held'
+        ? <PanelRow top><VerifyFailed reason={release.lastError} phone={phone} /></PanelRow>
+        : hasReleaseNotice(release) && <PanelRow top className="flex-col items-start gap-1 text-[13px]"><ReleaseNotices release={release} /></PanelRow>}
+      {(release.state === 'pending' || release.state === 'running') && <PanelRow top className="text-xs text-muted-foreground">{verifyingLine(release)}</PanelRow>}
+      <PanelRow top><ReleaseNotesEditor projectId={projectId} release={release} /></PanelRow>
+      <FlightActions release={release} busy={busy} size={size} open={open} onRetry={retry} onGo={() => decide('go')} onDismiss={() => decide('dismiss')} onAbort={() => decide('abort')} onToggle={onToggle} />
       {error !== null && <PanelRow top><Failure message={error} /></PanelRow>}
-      {open && <PanelRow top><ReleaseDetails release={release} slices={slices} pulls={pulls} stepsShown /></PanelRow>}
+      {open && <PanelRow top><ReleaseDetails release={release} slices={slices} pulls={pulls} inCard /></PanelRow>}
     </Panel>
   );
 }
@@ -245,15 +263,20 @@ interface FlightActionsProps extends Pick<DisclosureProps, 'release' | 'open' | 
   readonly onRetry: () => void;
   readonly onGo: () => void;
   readonly onDismiss: () => void;
+  readonly onAbort: () => void;
 }
 
-/** What the owner can do about a release in flight: retry a failed one, release one held back, dismiss either; details for all. */
-function FlightActions({ release, busy, size, open, onRetry, onGo, onDismiss, onToggle }: FlightActionsProps) {
+/** What the owner can do about a release in flight: retry a failed one, abort one still being prepared, release one held back, dismiss either; details for all. */
+function FlightActions({ release, busy, size, open, onRetry, onGo, onDismiss, onAbort, onToggle }: FlightActionsProps) {
   const failed = release.state === 'held';
   const heldBack = release.state === 'awaiting_gate';
+  const preparing = release.state === 'pending' || release.state === 'running';
+  // once the tag is being pushed there is nothing safe to stop
+  const publishing = release.publishPhase === 'git' || release.publishPhase === 'push';
   return (
     <PanelRow className="flex-wrap">
-      {failed && <Button variant="primary" size={size} disabled={busy} onClick={onRetry}>Retry release</Button>}
+      {failed && <Button variant="primary" size={size} disabled={busy} onClick={onRetry}>Retry</Button>}
+      {preparing && <Button variant="danger" size={size} disabled={busy || publishing} onClick={onAbort}>Abort release</Button>}
       {heldBack && <Button variant="primary" icon="rocket" size={size} disabled={busy} onClick={onGo}>{`Release ${release.version ?? 'it'}`}</Button>}
       {(failed || heldBack) && <DismissMenu release={release} busy={busy} size={size} phone={false} onDismiss={onDismiss} />}
       <Spacer />
@@ -265,7 +288,10 @@ function FlightActions({ release, busy, size, open, onRetry, onGo, onDismiss, on
 /** A shipped release as one row of the shipped panel, its details opening under it. */
 function ShippedRow({ release, slices, pulls, open, phone, onToggle }: DisclosureProps) {
   const age = release.releasedAt === null ? null : ago(release.releasedAt);
-  const cue = [slices === null ? null : slicesWord(slices.length), age].filter((part) => part !== null).join(' · ');
+  const count = release.sliceCount ?? slices?.length;
+  const cue = [count === undefined ? null : slicesWord(count), age].filter((part) => part !== null).join(' · ');
+  // the milestones this release finished, closed automatically; a train that finished none shows none
+  const closed = release.milestones?.filter((milestone) => milestone.released) ?? (release.milestoneCode === null ? [] : [{ milestoneId: release.milestoneId, code: release.milestoneCode }]);
   return (
     <div className="min-w-0">
       <StatusRow
@@ -273,6 +299,7 @@ function ShippedRow({ release, slices, pulls, open, phone, onToggle }: Disclosur
         tone="released"
         code={release.version ?? '—'}
         title={milestoneName(release)}
+        meta={<>{release.commitId !== null && <code title={release.commitId} className="font-mono">{release.commitId.slice(0, 7)}</code>}{closed.map((milestone) => <Badge key={milestone.milestoneId} className="ml-1.5">{milestone.code}</Badge>)}</>}
         cue={cue}
         {...(phone ? { badge: <StatusBadge tone="released" icon={false}>Released</StatusBadge> } : {})}
         actions={<Icon name="chevron-right" className={cn('text-muted-foreground transition-transform', open && 'rotate-90')} />}
@@ -287,8 +314,8 @@ interface ReleaseDetailsProps {
   readonly release: Release;
   readonly slices: readonly PlanSlice[] | null;
   readonly pulls: Pulls;
-  /** The release's step track is already in its card. */
-  readonly stepsShown?: boolean;
+  /** The release's step track and notes are already in its card. */
+  readonly inCard?: boolean;
 }
 
 /** The open pull requests, or why they could not be read. */
@@ -313,9 +340,9 @@ function PullRequests({ pulls }: { readonly pulls: Pulls }) {
 }
 
 /** Everything the summary leaves out: the commit, the step track, the included slices, the full notes and any open pull requests. */
-function ReleaseDetails({ release, slices, pulls, stepsShown = false }: ReleaseDetailsProps) {
-  const notes = release.notes.trim();
-  const track = !stepsShown && release.steps.length > 0;
+function ReleaseDetails({ release, slices, pulls, inCard = false }: ReleaseDetailsProps) {
+  const notes = inCard ? '' : release.notes.trim();
+  const track = !inCard && release.steps.length > 0;
   const included = slices !== null && slices.length > 0;
   const parts = [release.commitId !== null, track, included, notes !== '', pulls.error !== null, pulls.open.length > 0];
   return (

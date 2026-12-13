@@ -87,7 +87,7 @@ test('releases fall into three groups: the gate first as an attention card, then
   const screen = render();
   expect(document.body.textContent).toBe('Loading releases…');
   await screen.show('releases', { releases: [] });
-  expect(document.body.textContent).toContain('No releases yet');
+  expect(document.body.textContent).toContain('Nothing unreleased');
 
   await screen.show('releases', { releases: [release(), RUNNING(), SHIPPED] });
   await screen.show('plan', PLAN);
@@ -95,10 +95,10 @@ test('releases fall into three groups: the gate first as an attention card, then
   const [gate, flight, shipped] = sections();
   expect(gate?.className).toContain('border-warning/35');
   expect(gate?.textContent).toContain('M6 · Work screen2 slices · ready to ship');
-  expect(Array.from(gate?.querySelectorAll('button') ?? []).map((each) => each.textContent?.trim())).toEqual(['Release 3.6.0', 'Not yet', '', 'View details']);
+  expect(Array.from(gate?.querySelectorAll('button') ?? []).map((each) => each.textContent?.trim()).filter((text) => text !== 'Preview' && text !== 'Edit')).toEqual(['Release 3.6.0', 'Not yet', '', 'View details']);
   expect(flight?.textContent).toContain('3.7.0M7 · Nextpublishing2h agoReleasingNotesGatePublishPushing image…');
   expect(flight?.querySelector('[data-tone="needs_user"]')).not.toBeNull(); // the waiting gate step keeps its own glyph in the track
-  expect(shipped?.textContent).toContain('3.5.0M5 · Settings1 slice · 1h ago');
+  expect(shipped?.textContent).toContain('3.5.0M5 · SettingsM51 slice · 1h ago');
   expect(regions()).toEqual([]); // no commit, slices or notes until asked for
 });
 
@@ -108,18 +108,19 @@ test('a failed publish reads as failed and a release held back at the gate as he
   expect([groups(), badges().filter((each) => each.endsWith(':failed') && !each.startsWith(':'))]).toEqual([['In flight · 1'], ['Failed:failed']]);
   const failed = sections()[0] as HTMLElement;
   expect(failed.className).toContain('border-destructive/35');
-  expect(failed.textContent).toContain('Release failed: docker push: denied');
-  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Retry release', '', 'View details']);
+  expect(failed.textContent).toContain('Verify failed in the clean worktreedocker push: denied. Nothing was published.');
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Preview', 'Edit', 'Retry', '', 'View details']);
 
   await screen.show('releases', { releases: [release({ notYet: true, notYetNote: 'After the demo' })] });
   expect([groups(), badges().find((each) => each.startsWith('Held'))]).toEqual([['In flight · 1'], 'Held:held']);
   expect((sections()[0] as HTMLElement).className).not.toContain('border-destructive');
   expect(document.body.textContent).toContain('Held back: After the demo');
-  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Release 3.6.0', '', 'View details']);
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Preview', 'Edit', 'Release 3.6.0', '', 'View details']);
 
-  // one being published has no decision to make
+  // one being published has no decision to make: notes are locked, abort is disabled while git or the push run
   await screen.show('releases', { releases: [RUNNING()] });
-  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['View details']);
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Abort release', 'View details']);
+  expect(button('Abort release').disabled).toBe(true);
 });
 
 test('details open inline one release at a time: commit, step track, included slices by type, formatted notes and open pull requests', async () => {
@@ -135,7 +136,6 @@ test('details open inline one release at a time: commit, step track, included sl
   await click(button('View details'));
   expect([regions(), button('View details').getAttribute('aria-expanded')]).toEqual([['M6 · Work screen details'], 'true']);
   const details = document.querySelector('[role="region"]') as HTMLElement;
-  expect(Array.from(details.querySelectorAll('[data-tone]')).map((each) => each.getAttribute('data-tone'))).toEqual(['completed', 'needs_user', 'planned']);
   const included = Array.from(details.querySelectorAll('ul[aria-label="Included slices"] > li'));
   expect(included.map((each) => [each.querySelector('[data-work-type]')?.getAttribute('data-work-type'), each.textContent])).toEqual([
     ['feature', 'BoardFeature'], ['bugfix', 'ClippingBug fix'],
@@ -147,7 +147,7 @@ test('details open inline one release at a time: commit, step track, included sl
     await Promise.resolve();
   });
   expect(writeText).toHaveBeenCalledWith('abcdef1234567890');
-  expect(details.querySelector('h2')?.textContent).toBe('Highlights'); // the notes render as Markdown
+  expect(document.querySelector('h2')?.textContent).toBe('Highlights'); // the notes render as Markdown, in the card's own editor
   expect(details.querySelector('a[href="https://example.test/pr/42"]')?.textContent).toBe('#42');
 
   // opening the shipped row closes the gate's details, and it folds again on a second click
@@ -187,7 +187,7 @@ test('the gate goes, holds back with a note, or dismisses from the menu, and a f
   await screen.answer('release.decide', { ok: true });
 
   await screen.show('releases', { releases: [release({ state: 'held', lastError: 'docker push: denied' })] });
-  await click(button('Retry release'));
+  await click(button('Retry'));
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'milestone', milestoneId: M6 }]);
 });
 
@@ -223,4 +223,94 @@ test('on a phone the gate stacks with 44px buttons and its details toggle under 
   expect(rows()[0]?.textContent).toContain('Released');
   await click(button('Not yet'));
   expect(button('Hold it back').className).toContain('h-11');
+});
+
+const change = (field: HTMLElement, value: string) => act(() => {
+  const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+});
+const TRAIN = {
+  targetBranch: 'main',
+  slices: [
+    { sliceId: id(1) as SliceId, milestoneId: M6, milestoneCode: 'M6', milestoneTitle: 'Work screen', title: 'Board', commitId: 'b4780de1111' },
+    { sliceId: id(2) as SliceId, milestoneId: M7, milestoneCode: 'M7', milestoneTitle: 'Next', title: 'Usage card', commitId: null },
+  ],
+  milestones: [
+    { milestoneId: M6, code: 'M6', title: 'Work screen', readyCount: 1, totalCount: 1, complete: true },
+    { milestoneId: M7, code: 'M7', title: 'Next', readyCount: 1, totalCount: 3, complete: false },
+  ],
+};
+
+test('a train ready to cut lists its slices by milestone and cuts with the chosen version; a refusal shows', async () => {
+  const screen = render();
+  await screen.show('releases', { train: TRAIN, releases: [SHIPPED] });
+  const card = sections()[0] as HTMLElement;
+  expect(card.textContent).toContain('Ready to release');
+  expect(card.textContent).toContain('2 slices acrossM6 · 1M7 · 1');
+  expect(card.textContent).toContain('Minor v3.6.0'); // counted up from the newest shipped 3.5.0
+  await click(button('Show 2 slices'));
+  expect(card.textContent).toContain('M7 · Next — 1 of 3 slices');
+  expect(card.querySelector('code')?.textContent).toBe('b4780de');
+
+  await click(button('Cut release'));
+  expect(screen.calls('release.cut')).toEqual([{ title: 'v3.6.0' }]);
+  await screen.fail('release.cut', 'a release is already open');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('a release is already open');
+
+  await click(button('Patch v3.5.1'));
+  await click(button('Major v4.0.0'));
+  await click(button('Custom'));
+  expect(button('Cut release').disabled).toBe(true); // a custom tag must be written
+  change(document.querySelector('input[aria-label="Custom tag"]') as HTMLElement, ' v3.6.0-rc.1 ');
+  await click(button('Cut release'));
+  expect(screen.calls('release.cut').at(-1)).toEqual({ title: 'v3.6.0-rc.1' });
+});
+
+test('once a release is open the next train is a strip with Cut release disabled, and an empty train shows no card', async () => {
+  const screen = render();
+  await screen.show('releases', { train: TRAIN, releases: [RUNNING({ publishPhase: null })] });
+  expect(document.body.textContent).toContain('Ready to release · 2 more slices');
+  expect(button('Cut release').disabled).toBe(true);
+  expect(button('Abort release').disabled).toBe(false); // still verifying: nothing pushed yet
+
+  await click(button('Abort release'));
+  expect(screen.calls('release.decide')).toEqual([{ milestoneId: M7, decision: 'abort' }]);
+  expect(button('Abort release').disabled).toBe(true);
+  await screen.answer('release.decide', { ok: true });
+
+  await screen.show('releases', { train: { ...TRAIN, slices: [], milestones: [] }, releases: [SHIPPED] });
+  expect(document.body.textContent).not.toContain('Ready to release');
+});
+
+test('the notes editor previews, saves an edit for a train release and says who wrote the notes', async () => {
+  const screen = render();
+  await screen.show('releases', { releases: [release({ milestoneId: null, notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
+  expect(document.body.textContent).toContain('drafted by claude-sonnet-5-5 · editable until you publish');
+  await click(button('Edit'));
+  expect(button('Save notes').disabled).toBe(true); // nothing changed yet
+  change(document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLElement, '## Mine');
+  await click(button('Save notes'));
+  expect(screen.calls('release.editNotes')).toEqual([{ releaseId: 'rel-6', notes: '## Mine' }]);
+  await screen.fail('release.editNotes', 'release already published');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('release already published');
+
+  await screen.show('releases', { releases: [release({ milestoneId: null, notes: '## Mine', notesSource: 'owner' })] });
+  expect(document.body.textContent).toContain('edited by you');
+  await click(button('Not yet'));
+  await click(button('Hold it back'));
+  await screen.answer('release.decide', { ok: true });
+  await click(button('Release 3.6.0'));
+  expect(screen.calls('release.decide')).toEqual([{ releaseId: 'rel-6', decision: 'notYet' }, { releaseId: 'rel-6', decision: 'go' }]);
+});
+
+test('a shipped train shows its SHA, slice count and only the milestones it finished', async () => {
+  const screen = render();
+  await screen.show('releases', { releases: [release({
+    releaseId: 'rel-9', milestoneId: null, milestoneCode: null, milestoneTitle: 'Train', version: '3.9.0', state: 'released', releasedAt: Date.now(), sliceCount: 9,
+    milestones: [{ milestoneId: M6, code: 'M6', title: 'Work screen', sliceCount: 7, released: true }, { milestoneId: M7, code: 'M7', title: 'Next', sliceCount: 2, released: false }],
+  })] });
+  expect(rows()[0]?.textContent).toContain('abcdef1M6');
+  expect(rows()[0]?.textContent).not.toContain('M7');
+  expect(rows()[0]?.textContent).toContain('9 slices');
 });
