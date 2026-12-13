@@ -6,7 +6,7 @@ import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
 import { Skeleton, Stat, StatGrid } from '../components/relay/Extras';
-import { Checkbox, Input, Progress, Select, Switch, Textarea } from '../components/relay/Form';
+import { Checkbox, Input, Select, Switch, Textarea } from '../components/relay/Form';
 import { Panel, PanelRow, SettingRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusBadge, type StatusTone } from '../components/relay/Status';
