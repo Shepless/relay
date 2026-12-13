@@ -304,3 +304,16 @@ test('a milestone worktree is made on its branch, survives recover, is revived w
 
   expect((await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base)).state).toBe('ready');
 });
+
+test('recover drops a milestone worktree a crash left in creating, but keeps its branch and commits', async () => {
+  const { conn, worktrees } = setup();
+  const made = await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', sh(repo.repo, 'rev-parse', 'main'));
+  const landed = commit(made.path, { 'milestone.txt': 'work' });
+  conn.prepare("UPDATE worktrees SET state = 'creating' WHERE id = 'milestone-m1'").run();
+
+  await worktrees.recover();
+
+  expect(existsSync(made.path)).toBe(false);
+  expect(sh(repo.repo, 'rev-parse', 'relay/milestone-m1')).toBe(landed);
+  expect(conn.prepare("SELECT state FROM worktrees WHERE id = 'milestone-m1'").get()).toEqual({ state: 'removed' });
+});

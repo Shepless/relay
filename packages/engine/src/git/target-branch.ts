@@ -37,8 +37,8 @@ async function firstWakeBranch(repoDir: string): Promise<string | null> {
 
 /**
  * The project's target branch: the persisted one, or on the first wake the first of the checked-out branch, `origin/HEAD`,
- * `main` and `master` that exists, persisted so it never drifts. A repository with no branch yet gets `main`, unpersisted
- * until it exists.
+ * `main` and `master` that exists, persisted so it never drifts. A repository with no branch yet gets `main`, persisted
+ * too, so the target is always set once the project has woken.
  */
 export async function resolveTargetBranch(conn: SqlConnection, repoDir: string): Promise<TargetBranchRef> {
   const ref = new TargetBranchRef(conn);

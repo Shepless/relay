@@ -49,7 +49,8 @@ const COUNT_LIVE = 'SELECT count(*) AS n FROM worktrees WHERE kind = ? AND remov
 const LIVE_IDS = 'SELECT id FROM worktrees WHERE kind = ? AND removed_at IS NULL';
 const FREE_LOOKS = "UPDATE worktrees SET state = 'idle' WHERE kind = 'look' AND state = 'busy' AND removed_at IS NULL";
 
-const milestoneWorktreeId = (milestoneId: string): string => `milestone-${milestoneId}`;
+const MILESTONE_PREFIX = 'milestone-';
+const milestoneWorktreeId = (milestoneId: string): string => `${MILESTONE_PREFIX}${milestoneId}`;
 
 /** What a new worktree is: its kind, the run it serves, and the branch a build commits to. */
 interface WorktreeSpec {
@@ -110,15 +111,11 @@ export class Worktrees {
     });
     const repo = this.project.repoDir;
     try {
-      await rm(worktree.path, { recursive: true, force: true });
-      await runGit(repo, ['worktree', 'prune']);
+      await this.dropFolder(worktree);
       const exists = await gitTest(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
       await runGit(repo, ['worktree', 'add', ...(exists ? [worktree.path, branch] : ['-b', branch, worktree.path, baseCommit])]);
     } catch (error) {
-      // The branch may hold the milestone's commits, so only the folder and the row go.
-      await rm(worktree.path, { recursive: true, force: true });
-      await runGit(repo, ['worktree', 'prune']);
-      this.markRemoved(worktree, 'removed');
+      await this.discardKeepingBranch(worktree);
       throw error;
     }
     this.setState(worktree, 'ready');
@@ -227,13 +224,23 @@ export class Worktrees {
    */
   async remove(worktree: Worktree, final: 'removed' | 'merged' = 'removed'): Promise<void> {
     const repo = this.project.repoDir;
-    await rm(worktree.path, { recursive: true, force: true });
-    await runGit(repo, ['worktree', 'prune']);
+    await this.dropFolder(worktree);
     const ref = worktree.branch && `refs/heads/${worktree.branch}`;
     if (ref && !(await runGit(repo, ['worktree', 'list', '--porcelain'])).split('\n').includes(`branch ${ref}`)) {
       await runGit(repo, ['update-ref', '-d', ref]);
     }
     this.markRemoved(worktree, final);
+  }
+
+  /** Deletes the worktree's folder and closes its row, leaving its branch: a milestone branch may hold merged slice commits. */
+  private async discardKeepingBranch(worktree: Worktree): Promise<void> {
+    await this.dropFolder(worktree);
+    this.markRemoved(worktree, 'removed');
+  }
+
+  private async dropFolder(worktree: Worktree): Promise<void> {
+    await rm(worktree.path, { recursive: true, force: true });
+    await runGit(this.project.repoDir, ['worktree', 'prune']);
   }
 
   /** Moves every live worktree of `kind` in state `from` to `to` at once, so no other caller can claim them; returns them. */
@@ -271,13 +278,15 @@ export class Worktrees {
   }
 
   /**
-   * Run once when the engine starts: a worktree a crash left half made, or a clone left half pruned, is removed, and a
-   * look clone the dead engine had lent out is idle again (it is reset before anyone reads it), and a folder no live
-   * row owns is deleted.
+   * Run once when the engine starts: a worktree a crash left half made, or a clone left half pruned, is removed (a
+   * milestone worktree's branch is kept, as it may hold the milestone's commits), and a look clone the dead engine had
+   * lent out is idle again (it is reset before anyone reads it), and a folder no live row owns is deleted.
    */
   async recover(): Promise<void> {
     for (const kind of ['build', 'look'] as const) {
-      for (const worktree of this.live(kind, 'creating')) await this.remove(worktree);
+      for (const worktree of this.live(kind, 'creating')) {
+        await (worktree.id.startsWith(MILESTONE_PREFIX) ? this.discardKeepingBranch(worktree) : this.remove(worktree));
+      }
     }
     for (const clone of this.live('look', 'removing')) await this.remove(clone);
     this.conn.transaction(() => this.conn.prepare(FREE_LOOKS).run());

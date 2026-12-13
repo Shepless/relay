@@ -50,7 +50,14 @@ test('upsertPullRequest creates a pull request with its body on stdin and reads 
 test('upsertPullRequest edits the open pull request from the same branch', async () => {
   const { run, calls } = fake(out('[{"number":42,"url":"https://github.com/octo/widgets/pull/42"}]'), out('https://github.com/octo/widgets/pull/42\n'));
   expect(await upsertPullRequest('/r', run, { head: 'b', base: 'main', title: 'T', body: 'new body' })).toEqual({ ok: true, value: { number: 42, url: 'https://github.com/octo/widgets/pull/42' } });
+  expect(calls[0]!.args).toEqual(['pr', 'list', '--head', 'b', '--base', 'main', '--state', 'open', '--json', 'number,url', '--limit', '1']);
   expect(calls[1]).toEqual({ command: 'gh', args: ['pr', 'edit', '42', '--title', 'T', '--body-file', '-'], input: 'new body' });
+});
+
+test('upsertPullRequest refuses an open-PR listing it cannot read instead of creating a duplicate', async () => {
+  const { run, calls } = fake(out('not json'));
+  expect(await upsertPullRequest('/r', run, { head: 'b', base: 'main', title: 'T', body: '' })).toEqual({ ok: false, reason: 'The GitHub CLI listed open pull requests in a form Relay cannot read' });
+  expect(calls).toHaveLength(1);
 });
 
 test('upsertPullRequest reports a create that fails or prints no URL', async () => {

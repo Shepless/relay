@@ -115,16 +115,17 @@ const numberOfUrl = (url: string): number | null => {
   return match ? Number(match[1]) : null;
 };
 
-/** Opens a pull request from `head` into `base`, or edits the open one from `head`; its body goes in on stdin. */
+/** Opens a pull request from `head` into `base`, or edits the open one from `head` into `base`; its body goes in on stdin. */
 export async function upsertPullRequest(
   repoDir: string,
   run: RunCommand,
   pr: { readonly head: string; readonly base: string; readonly title: string; readonly body: string },
 ): Promise<Outcome<PullRequestRef>> {
-  const open = await run('gh', ['pr', 'list', '--head', pr.head, '--state', 'open', '--json', 'number,url', '--limit', '1'], repoDir);
+  const open = await run('gh', ['pr', 'list', '--head', pr.head, '--base', pr.base, '--state', 'open', '--json', 'number,url', '--limit', '1'], repoDir);
   if (!open.ok) return open;
   const existing = parseJson(open.stdout);
-  const found = Array.isArray(existing) && isRecord(existing[0]) ? existing[0] : null;
+  if (!Array.isArray(existing)) return failed('The GitHub CLI listed open pull requests in a form Relay cannot read');
+  const found = isRecord(existing[0]) ? existing[0] : null;
   if (found) {
     if (typeof found.number !== 'number' || typeof found.url !== 'string') return failed('The GitHub CLI listed a pull request in a form Relay cannot read');
     const edited = await run('gh', ['pr', 'edit', String(found.number), '--title', pr.title, '--body-file', '-'], repoDir, pr.body);
