@@ -24,7 +24,7 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
   await session.receive({ type: 'snapshot.config', config: { settings: {} } });
   await session.receive({ type: 'view.sub', subId: 'v1', view: { name: 'plan', projectId: 'p1' } });
   await session.receive({ type: 'rpc.call', callId: 1, call: { name: 'roadmap.get', input: {} } });
-  await session.receive({ type: 'rpc.call', callId: 2, call: { name: 'global.projects.status', input: {} } });
+  await session.receive({ type: 'rpc.call', callId: 2, call: { name: 'global.server.status', input: {} } });
   const renewed = session.renewLease('lease-1', 'agent');
   const renew = sent.at(-1);
   if (renew?.type !== 'lease.renew') throw new Error('expected a lease.renew');
@@ -36,7 +36,7 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
     { type: 'lifecycle.ready', version: '3.0.0' },
     { type: 'view.patch', subId: 'v1', rev: 1, view: { name: 'plan', value: { milestones: [] } } },
     { type: 'rpc.answer', callId: 1, answer: { name: 'roadmap.get', output: { milestones: [] } } },
-    { type: 'rpc.error', callId: 2, error: { code: 'notFound', message: 'This engine does not answer global.projects.status' } },
+    { type: 'rpc.error', callId: 2, error: { code: 'notFound', message: 'This engine does not answer global.server.status' } },
   ]);
   await expect(session.receive({ type: 'snapshot.quota' } as never)).rejects.toThrow();
 });

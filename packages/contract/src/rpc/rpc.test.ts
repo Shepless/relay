@@ -7,7 +7,7 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'efficiency', 'triggers', 'files', 'health', 'integrations'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
@@ -44,7 +44,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
   // @ts-expect-error an answer missing a field the output schema requires
   const broken: RpcHandler<'global.workflows.list'> = async () => ({ workflows: [{ scope: 'global' }] });
   // @ts-expect-error an input field the procedure does not take
-  const wrongInput: RpcHandler<'git.remove'> = async (input) => ({ ok: input.index });
+  const wrongInput: RpcHandler<'roadmap.tick'> = async (input) => ({ ok: input.index });
   expect([listWorkflows, broken, wrongInput]).toHaveLength(3);
 });
 
@@ -155,7 +155,6 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     bad: { op: 'exists', paths: ['src/a.ts', ''] },
     badPath: '$.paths[1]',
   },
-  { name: 'git.changes', input: { of: 'stash', stash: 'stash@{0}' }, output: { files: [{ path: 'a.ts', status: 'added', additions: 3, deletions: 0 }], patch: null }, bad: { of: 'stash', stash: '' }, badPath: '$.stash' },
   {
     name: 'preview.control',
     input: { action: 'start', target: { branch: 'feat', path: '/w/p-feat' }, args: ['--fast'] },
@@ -228,7 +227,6 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     bad: { verbose: true },
     badPath: '$.verbose',
   },
-  { name: 'health.logs', input: { source: 'project', projectId: 'relay' }, output: { lines: ['up'] }, bad: { source: 'ops', lines: 1.5 }, badPath: '$.lines' },
   {
     name: 'triggers.list',
     input: {},
@@ -715,8 +713,8 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
   expect(viewSub.safeParse({ type: 'view.sub', subId: 's1', view: { name: 'triggers' } })).toMatchObject({ ok: false, issues: [{ path: '$.view.projectId' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 104, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(104);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 87, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(87);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

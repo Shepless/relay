@@ -1,5 +1,5 @@
 // The project's roadmap, pipeline and efficiency procedures and its `slice` and `releases` views, answered from `project.db`
-// through indexed, bounded reads; `roadmap.answers`, `roadmap.setup` and `roadmap.sliceFollowUp` stay unanswered.
+// through indexed, bounded reads.
 import type { DispatchId, RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { efficiencyReport } from '../efficiency/report';

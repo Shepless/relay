@@ -55,7 +55,7 @@ test('typed RPC checks input before sending and answers against the contract; vi
   const saved = socket.call('global.settings.set', { changes: { theme: 'carbon' } });
   const broken = socket.call('global.settings.get', {});
   const refused = socket.call('global.workflows.list', {}, 'p-a');
-  const lost = socket.call('health.get', {});
+  const lost = socket.call('global.server.status', {});
   expect(sent.map((message) => message['callId'])).toEqual([1, 2, 3, 4]);
   expect(sent[2]).toMatchObject({ type: 'rpc.call', projectId: 'p-a', call: { name: 'global.workflows.list' } });
   say({ type: 'rpc.answer', callId: 1, answer: { name: 'global.settings.set', output: { ok: true } } });
@@ -101,7 +101,7 @@ test('once closed on purpose, nothing reconnects: a call fails, a view or stream
   expect(opens()).toBe(1);
   expect(socket.connection.get()).toBe('closed');
   const before = sent.length;
-  await expect(socket.call('health.get', {})).rejects.toMatchObject({ code: 'failed' });
+  await expect(socket.call('global.server.status', {})).rejects.toMatchObject({ code: 'failed' });
   const subId = socket.subscribeView({ name: 'projects' });
   expect(socket.views.get()[subId]).toMatchObject({ status: 'error' });
   const ended: string[] = [];
@@ -148,7 +148,7 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   say({ type: 'stream.delta', subId: chatId, seq: 2, stream: { name: 'chat', chunk: { items: [], appends: [{ id: 8, from: 2, append: ' there', at: 3, streaming: false }], more: false } } });
   const logEnds: string[] = [];
   socket.subscribeStream(CHECK_LOG, { onChunks: () => undefined, onEnd: (message) => void logEnds.push(message) });
-  const call = socket.call('health.get', {});
+  const call = socket.call('global.server.status', {});
 
   lose();
   await expect(call).rejects.toMatchObject({ code: 'failed' });

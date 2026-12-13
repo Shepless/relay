@@ -88,14 +88,6 @@ export const recordAttachment = object({ path: recordPath, kind: oneOf(['doc', '
 /** A record a slice is built from: its own, or inherited from its milestone (`source`). */
 export const sliceAttachment = object({ ...recordAttachment.shape, source: oneOf(['slice', 'milestone']) });
 
-/** One changed file in a diff. */
-export const fileChange = shared(object({
-  path: name,
-  status: oneOf(['added', 'modified', 'deleted', 'renamed']),
-  additions: count,
-  deletions: count,
-}));
-
 /** One ordered fallback model of a workflow step. */
 export const stepSlotConfig: Schema<StepSlotConfig> = object({ runner, model: name, effort: optional(effort), speed: optional(speed) });
 

@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { sh, tempRepo } from '../git/fixture';
+import { tempRepo } from '../git/fixture';
 import type { Snapshots } from '../views/session';
 import { assembleLeadTools } from './lead-tools';
 import { HostBridge } from './preview';
@@ -48,13 +48,10 @@ vi.mock('../views/settings-handlers', async (original) => {
 const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
   ai_tools: ['global.subscriptions.list', 'global.workflows.list'], // the host's pushed snapshots
   roadmap: ['roadmap.get'], // the plan read straight from project.db
-  slice: ['roadmap.sliceFollowUp'], // RoadmapStore writes the slice itself
   chat_history: ['chat.transcript', 'chat.search'], // ChatReads and searchChat over project.db
-  git_status: ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests'], // git itself
-  git_tidy: ['git.commit', 'git.remove'], // git and the project's copies
+  git_status: ['release.pullRequests'], // git itself
   tests_run: ['pipeline.baseline', 'pipeline.tests'], // runs the check and records it
   worker_read: ['pipeline.runs'], // the worker's own session transcript
-  project: ['roadmap.setup'], // the set-up items over the settings procedures
 };
 
 /** Why the owner alone sends a connection's access token, and tests an unsaved draft (which carries one). */
@@ -142,7 +139,6 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
 const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
   roadmap: ['release.list', 'pipeline.runs'],
   efficiency_report: ['efficiency.runMeasures', 'efficiency.stepRankings'], // efficiency.report reads the rankings itself
-  relay_health: ['health.get', 'health.act', 'health.logs'],
 };
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
@@ -456,7 +452,6 @@ const PLAN: readonly Plan[] = [
   },
   { tool: 'project', calls: one({ action: 'remove', work: 'later', data: 'keep' }) },
   { tool: 'git_status', calls: one(), proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },
-  { tool: 'git_tidy', calls: one({ action: 'drop_stash', stash: 'stash@{0}' }), proves: (_, p) => expect(sh(p.repo, 'stash', 'list')).toBe('') },
   { tool: 'relay_health', calls: one() },
   {
     tool: 'efficiency_report',
@@ -488,7 +483,7 @@ function made(parity: Parity): void {
       VALUES ('${DISPATCH}', '${WORKER_RUN}', 'task', 'agent', 'coder', 1, 'claude', 'opus', NULL, 'running', 1, 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, parent_session_id, state, created_at, updated_at)
       VALUES ('${WORKER}', 'Coder', 'claude', 'opus', '${DISPATCH}', '${LEAD}', 'open', 1, 1);`);
-  // a stash for git_status to list and git_tidy to drop
+  // a stash for git_status to list
   writeFileSync(join(parity.repo, 'shared.txt'), 'changed\n');
   execFileSync('git', ['stash', '--quiet'], { cwd: parity.repo });
 }

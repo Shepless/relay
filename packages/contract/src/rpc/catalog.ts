@@ -2,9 +2,7 @@ import type { Infer } from '../schema';
 import { CHAT_PROCEDURES } from './chat';
 import { EFFICIENCY_PROCEDURES } from './efficiency';
 import { FILES_PROCEDURES } from './files';
-import { GIT_PROCEDURES } from './git';
 import { GLOBAL_PROCEDURES } from './global';
-import { HEALTH_PROCEDURES } from './health';
 import { INTEGRATION_PROCEDURES } from './integrations';
 import { PIPELINE_PROCEDURES } from './pipeline';
 import { PREVIEW_PROCEDURES } from './preview';
@@ -18,13 +16,11 @@ export const RPC_CATALOG = {
   ...ROADMAP_PROCEDURES,
   ...PIPELINE_PROCEDURES,
   ...CHAT_PROCEDURES,
-  ...GIT_PROCEDURES,
   ...PREVIEW_PROCEDURES,
   ...RELEASE_PROCEDURES,
   ...EFFICIENCY_PROCEDURES,
   ...TRIGGER_PROCEDURES,
   ...FILES_PROCEDURES,
-  ...HEALTH_PROCEDURES,
   ...INTEGRATION_PROCEDURES,
 } as const;
 

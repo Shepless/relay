@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer } from '../schema';
-import { count, done, fileChange, limit, milestoneId, name, page, procedure, runner, sessionId, sliceId, timestamp } from './common';
+import { count, done, limit, milestoneId, name, page, procedure, runner, sessionId, sliceId, timestamp } from './common';
 import { mentionCandidate } from './roadmap';
 
 const chatSummary = object({
@@ -188,16 +188,6 @@ export const CHAT_PROCEDURES = {
   ),
   /** The full text of one chat item kept in `blobs/` (a long tool output named by `outputBlobHash`), read when opened. */
   'chat.itemBlob': procedure(object({ sessionId, itemId: count }), object({ text: string() })),
-  /** The files a chat changed since its base: listed, kept (one, or all without a path) or one undone back to the base. */
-  'chat.changes': procedure(
-    discriminated(
-      'op',
-      object({ op: literal('list'), sessionId }),
-      object({ op: literal('keep'), sessionId, path: optional(name) }),
-      object({ op: literal('undo'), sessionId, path: name }),
-    ),
-    object({ files: array(fileChange) }),
-  ),
   /**
    * The project's files, by path from its root: which of `paths` exist (each answered with no content), one file read,
    * or the paths whose name holds `query`. Version control, dependencies and build output are never read.

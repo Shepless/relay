@@ -69,7 +69,6 @@ const settings = object({
 const addingAction = oneOf(['run-ok', 'run-save', 'test-save', 'plan-in', 'plan-out', 'add', 'cancel', 'retry', 'fix-slice', 'no-tests', 'output']);
 const addingText = optional(string());
 
-const progress = nullable(object({ projectId: name, step: string(), error: nullable(string()) }));
 
 /** Where a workflow is defined: `global` for the host's own, `project` for one project's override of it. */
 const scope = { projectId: optional(name) };
@@ -99,7 +98,6 @@ export const GLOBAL_PROCEDURES = {
     object({ from: object({ runner, model: name }), to: stepSlotConfig, ...scope }),
     object({ updatedSlots: count, affectedWorkflows: array(name) }),
   ),
-  'global.projects.status': procedure(none, object({ adding: progress, removal: progress })),
   /**
    * Starts adding a project from a folder, a clone or a new blank repository (`init`), then carries it through with
    * the owner's actions; `said` is Relay's answer to one.

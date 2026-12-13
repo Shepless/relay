@@ -34,14 +34,12 @@ const plan = projectView('plan', {}, RPC_CATALOG['roadmap.get'].output);
 const slice = projectView('slice', { sliceId }, RPC_CATALOG['pipeline.slice'].output);
 const chats = projectView('chats', {}, RPC_CATALOG['chat.list'].output);
 const needs = projectView('needs', {}, RPC_CATALOG['chat.inbox'].output);
-const git = projectView('git', {}, RPC_CATALOG['git.view'].output);
 const baseline = projectView('baseline', {}, RPC_CATALOG['pipeline.baseline'].output);
 const releases = projectView('releases', {}, RPC_CATALOG['release.list'].output);
 const triggers = projectView('triggers', {}, RPC_CATALOG['triggers.list'].output);
 const all = systemView('projects', projects);
 const workflows = systemView('workflows', RPC_CATALOG['global.workflows.list'].output);
 const subscriptions = systemView('subscriptions', RPC_CATALOG['global.subscriptions.list'].output);
-const health = systemView('health', RPC_CATALOG['health.get'].output);
 /** The host's live telemetry (CPU, memory, disk, engines, governor): re-read every few seconds while followed. */
 const server = systemView('server', RPC_CATALOG['global.server.status'].output);
 /** What seldom changes about the host (its version, an update to install, its local registry): re-read every few minutes. */
@@ -110,17 +108,17 @@ const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global
 /** Which view a subscription asks for, with what it is scoped to. */
 const viewRef = discriminated(
   'name',
-  plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, git.ref, baseline.ref, releases.ref, preview.ref,
+  plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, baseline.ref, releases.ref, preview.ref,
   projectWorkflows.ref, triggers.ref,
-  all.ref, workflows.ref, subscriptions.ref, health.ref, server.ref, host.ref, integrations.ref,
+  all.ref, workflows.ref, subscriptions.ref, server.ref, host.ref, integrations.ref,
 );
 
 /** A view's name with its current value. */
 const viewValue = discriminated(
   'name',
-  plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, git.value, baseline.value, releases.value,
+  plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, baseline.value, releases.value,
   preview.value, projectWorkflows.value, triggers.value,
-  all.value, workflows.value, subscriptions.value, health.value, server.value, host.value, integrations.value,
+  all.value, workflows.value, subscriptions.value, server.value, host.value, integrations.value,
 );
 
 /** Names one subscription on one socket; the client picks it and every later message about it carries it. */

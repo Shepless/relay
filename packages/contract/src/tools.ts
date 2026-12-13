@@ -107,7 +107,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   // The roadmap as a plan, and slices in execution
   roadmap: look(ANY, ['roadmap.get', 'release.list', 'roadmap.item', 'pipeline.slice', 'pipeline.runs']),
   milestone: destroy(CHAT, ['roadmap.remove', 'roadmap.archiveMilestone', 'release.decide', 'roadmap.attach', 'roadmap.detach'], OUTSIDE, { remove: OWNER, release: LEAD_CARD }),
-  slice: destroy(CHAT, ['roadmap.sliceFollowUp', 'roadmap.remove', 'roadmap.attach', 'roadmap.detach'], {}, { remove: OWNER, move: LEAD_ONLY }),
+  slice: destroy(CHAT, ['roadmap.remove', 'roadmap.attach', 'roadmap.detach'], {}, { remove: OWNER, move: LEAD_ONLY }),
   slice_run: destroy(CHAT, ['pipeline.build', 'pipeline.retry', 'pipeline.putBack', 'pipeline.stop', 'pipeline.revert', 'pipeline.resolve'], {}, {
     stop: LEAD_ONLY, revert: LEAD_ONLY, settle: LEAD_CARD,
   }),
@@ -127,16 +127,16 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
     Object.fromEntries(['start', 'restart', 'rebuild', 'stop', 'refresh', 'pin', 'unpin', 'restart_service', 'stdin', 'clear_logs', 'configure'].map((action) => [action, { audiences: CHAT }]))),
   recipe: change(LEAD, ['preview.configure'], SAME),
   // Settings, set-up and the host's AI tools
-  project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'files.settings', 'roadmap.setup', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
+  project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'files.settings', 'roadmap.rules', 'global.projects.remove'], {}, { remove: OWNER }),
   ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get']),
   workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.resolve', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead'], {}, { remove: OWNER, settle_gate: OWNER }),
   subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE),
   integration: destroy(LEAD, ['integrations.connections', 'integrations.bindings'], OUTSIDE, { remove: OWNER }),
   command_run: card(LEAD, [], true, OUTSIDE),
   // Git, health and efficiency
-  git_status: look(ANY, ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests']),
-  git_tidy: destroy(LEAD, ['git.commit', 'git.remove']),
-  relay_health: change(CHAT, ['health.get', 'health.act', 'health.logs', 'global.server.status'], SAME),
+  git_status: look(ANY, ['release.pullRequests']),
+  git_tidy: destroy(LEAD),
+  relay_health: change(CHAT, ['global.server.status'], SAME),
   efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.releaseSlices', 'efficiency.sliceWaterfall', 'efficiency.runMeasures', 'efficiency.stepRankings']),
   // A worker's own
   verdict: change(WORKER, [], SAME),
@@ -155,18 +155,15 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = Object.fr
 export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   { rpc: 'global.projects.add', reason: 'Adding a project is the owner\'s: it chooses a folder or clone on their host.' },
   { rpc: 'global.projects.browse', reason: 'The folder picker of adding a project, a window-only helper.' },
-  { rpc: 'global.projects.status', reason: 'The progress of the owner\'s own adding or removal, shown in the window that started it.' },
   { rpc: 'global.projects.restartEngine', reason: 'Restarting a project\'s engine is a server restart: it would end the Lead\'s own session.' },
   {
     rpc: 'global.projects.backups',
     reason: 'Snapshots of Relay\'s own records (project.db) are the owner\'s: a restore replaces the database under the running engine.',
   },
   { rpc: 'global.server.act', reason: 'Server restart, update, backup and Docker prune are the owner\'s, on their host.' },
-  { rpc: 'roadmap.answers', reason: 'The owner\'s own answers to questions: an agent never edits or removes them.' },
   { rpc: 'roadmap.search', reason: 'The message box\'s `@` picker: Lead reads the roadmap, with every id, through roadmap.' },
   { rpc: 'roadmap.tick', reason: 'The owner\'s tick on a plan\'s task list; the agent building the slice ticks through task_done.' },
   { rpc: 'chat.item', reason: 'One chat\'s header in the window; Lead lists chats with chat list.' },
-  { rpc: 'chat.changes', reason: 'A chat\'s own changes are kept or undone by the owner from its copy on the Work screen.' },
   { rpc: 'chat.open', reason: 'Opening, resuming or starting a chat afresh is the owner\'s, from the window.' },
   { rpc: 'preview.annotate', reason: 'The owner\'s own visual annotations or console selection sent to Lead Chat, a window-only helper; Lead inspects the preview directly with `preview_read` `snapshot` and `screenshot`.' },
   { rpc: 'chat.queue', reason: 'The owner\'s own queued messages in the message box, a window-only helper.' },
