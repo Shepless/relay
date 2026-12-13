@@ -15,7 +15,7 @@ import { StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
-import { ReleaseNotesEditor, TrainCard, slicesWord } from './release-train';
+import { ReleaseNotesEditor, TrainCard, slicesWord, type Train } from './release-train';
 import { NoteForm, ReleaseNotices, hasReleaseNotice, milestoneName, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
 /**
@@ -78,6 +78,13 @@ export function WorkReleases({ projectId }: { readonly projectId: string }) {
 /** A release the owner has not yet decided on: at the gate and not held back. */
 const awaitsOwner = (release: Release): boolean => release.state === 'awaiting_gate' && !release.notYet;
 
+/** The next train, only once it carries a slice. */
+const trainOf = (train: Train | undefined): Train | null => (train !== undefined && train.slices.length > 0 ? train : null);
+
+function ReleasesPending({ error }: { readonly error: string | null }) {
+  return error === null ? <p role="status" className="small text-muted-foreground">Loading releases…</p> : <p role="alert" className="small text-destructive">{error}</p>;
+}
+
 /** The groups of the Releases screen, to go inside its `Page`. */
 function ProjectReleases({ projectId }: { readonly projectId: string }) {
   const entry = useView({ name: 'releases', projectId });
@@ -86,12 +93,10 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
   const slicesOf = useSlicesByRelease(projectId);
   const phone = useMediaQuery(BELOW_MD);
   const [openId, setOpenId] = useState<string | null>(null);
-  if (value === null) {
-    return entry.status === 'error' ? <p role="alert" className="small text-destructive">{entry.message}</p> : <p role="status" className="small text-muted-foreground">Loading releases…</p>;
-  }
+  if (value === null) return <ReleasesPending error={entry.status === 'error' ? entry.message : null} />;
   const prepared = value.releases.filter((release) => release.state !== 'released');
   const shipped = value.releases.filter((release) => release.state === 'released');
-  const train = value.train !== undefined && value.train.slices.length > 0 ? value.train : null;
+  const train = trainOf(value.train);
   if (prepared.length === 0 && shipped.length === 0 && train === null) {
     return <EmptyState size="page" icon="rocket" title="Nothing unreleased" description="Completed slices collect here once they land. Cut a release whenever the train is worth shipping; milestones don't have to finish first." />;
   }
@@ -103,20 +108,45 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
     open: openId === release.releaseId,
     onToggle: () => setOpenId((current) => (current === release.releaseId ? null : release.releaseId)),
   });
-  const preparedProps = prepared.map((release, at) => disclosure(release, at === 0));
-  const gates = preparedProps.filter((props) => awaitsOwner(props.release));
-  const inFlight = preparedProps.filter((props) => !awaitsOwner(props.release));
+  return (
+    <ReleaseGroups
+      projectId={projectId}
+      train={train}
+      latest={shipped[0]?.version ?? null}
+      phone={phone}
+      prepared={prepared.map((release, at) => disclosure(release, at === 0))}
+      shipped={shipped.map((release) => disclosure(release, false))}
+    />
+  );
+}
+
+interface ReleaseGroupsProps {
+  readonly projectId: string;
+  readonly train: Train | null;
+  /** The newest shipped version, the base the train's version picker bumps from. */
+  readonly latest: string | null;
+  readonly phone: boolean;
+  readonly prepared: readonly DisclosureProps[];
+  readonly shipped: readonly DisclosureProps[];
+}
+
+/** Gates first, then releases in flight, the next train (on top while nothing is prepared), then shipped history. */
+function ReleaseGroups({ projectId, train, latest, phone, prepared, shipped }: ReleaseGroupsProps) {
+  const gates = prepared.filter((props) => awaitsOwner(props.release));
+  const inFlight = prepared.filter((props) => !awaitsOwner(props.release));
+  const blocked = prepared.length > 0;
+  const trainCard = train === null ? null : <TrainCard projectId={projectId} train={train} latest={latest} blocked={blocked} phone={phone} />;
   return (
     <>
-      {train !== null && prepared.length === 0 && <TrainCard projectId={projectId} train={train} latest={shipped[0]?.version ?? null} blocked={false} phone={phone} />}
+      {!blocked && trainCard}
       {gates.length > 0 && <GroupLabel>{`Awaiting you · ${gates.length}`}</GroupLabel>}
       {gates.map((props) => <GateCard key={props.release.releaseId} {...props} />)}
       {inFlight.length > 0 && <GroupLabel>{`In flight · ${inFlight.length}`}</GroupLabel>}
       {/* keyed on the state too, so an action begun at one state (and its note or refusal) never carries into the next */}
       {inFlight.map((props) => <FlightCard key={`${props.release.releaseId}:${props.release.state}`} {...props} />)}
-      {train !== null && prepared.length > 0 && <TrainCard projectId={projectId} train={train} latest={shipped[0]?.version ?? null} blocked phone={phone} />}
+      {blocked && trainCard}
       {shipped.length > 0 && <GroupLabel>{`Shipped · ${shipped.length}`}</GroupLabel>}
-      {shipped.length > 0 && <Panel>{shipped.map((release) => <ShippedRow key={release.releaseId} {...disclosure(release, false)} />)}</Panel>}
+      {shipped.length > 0 && <Panel>{shipped.map((props) => <ShippedRow key={props.release.releaseId} {...props} />)}</Panel>}
     </>
   );
 }
@@ -285,13 +315,31 @@ function FlightActions({ release, busy, size, open, onRetry, onGo, onDismiss, on
   );
 }
 
+/** The slice count and age a shipped row ends with. */
+function shippedCue(release: Release, slices: readonly PlanSlice[] | null): string {
+  const count = release.sliceCount ?? slices?.length;
+  const age = release.releasedAt === null ? null : ago(release.releasedAt);
+  return [count === undefined ? null : slicesWord(count), age].filter((part) => part !== null).join(' · ');
+}
+
+/** The milestones this release finished, closed automatically; a train that finished none shows none. */
+function closedMilestones(release: Release): readonly { readonly milestoneId: string | null; readonly code: string | null }[] {
+  if (release.milestones !== undefined) return release.milestones.filter((milestone) => milestone.released);
+  return release.milestoneCode === null ? [] : [{ milestoneId: release.milestoneId, code: release.milestoneCode }];
+}
+
+/** A shipped row's short SHA and the milestone badges it closed. */
+function ShippedMeta({ release }: { readonly release: Release }) {
+  return (
+    <>
+      {release.commitId !== null && <code title={release.commitId} className="font-mono">{release.commitId.slice(0, 7)}</code>}
+      {closedMilestones(release).map((milestone) => <Badge key={milestone.milestoneId} className="ml-1.5">{milestone.code}</Badge>)}
+    </>
+  );
+}
+
 /** A shipped release as one row of the shipped panel, its details opening under it. */
 function ShippedRow({ release, slices, pulls, open, phone, onToggle }: DisclosureProps) {
-  const age = release.releasedAt === null ? null : ago(release.releasedAt);
-  const count = release.sliceCount ?? slices?.length;
-  const cue = [count === undefined ? null : slicesWord(count), age].filter((part) => part !== null).join(' · ');
-  // the milestones this release finished, closed automatically; a train that finished none shows none
-  const closed = release.milestones?.filter((milestone) => milestone.released) ?? (release.milestoneCode === null ? [] : [{ milestoneId: release.milestoneId, code: release.milestoneCode }]);
   return (
     <div className="min-w-0">
       <StatusRow
@@ -299,8 +347,8 @@ function ShippedRow({ release, slices, pulls, open, phone, onToggle }: Disclosur
         tone="released"
         code={release.version ?? '—'}
         title={milestoneName(release)}
-        meta={<>{release.commitId !== null && <code title={release.commitId} className="font-mono">{release.commitId.slice(0, 7)}</code>}{closed.map((milestone) => <Badge key={milestone.milestoneId} className="ml-1.5">{milestone.code}</Badge>)}</>}
-        cue={cue}
+        meta={<ShippedMeta release={release} />}
+        cue={shippedCue(release, slices)}
         {...(phone ? { badge: <StatusBadge tone="released" icon={false}>Released</StatusBadge> } : {})}
         actions={<Icon name="chevron-right" className={cn('text-muted-foreground transition-transform', open && 'rotate-90')} />}
         onClick={onToggle}
