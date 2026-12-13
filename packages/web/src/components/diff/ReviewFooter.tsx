@@ -4,11 +4,12 @@ import { cn } from '../../ui/cn';
 import { Button } from '../relay/Button';
 
 /** The two holds a review answers: an owner gate, or a failure needing a decision. */
-export type ReviewKind = 'gate' | 'needs_decision';
+type ReviewKind = 'gate' | 'needs_decision';
+/** What a diff's comments are for: answering a hold, or (`lead`, nothing held: a finished slice, a release) handing them to Lead Chat. */
+export type ReviewMode = ReviewKind | 'lead';
 
 interface ReviewFooterProps {
-  /** What the hold asks; null where nothing is held (a finished slice, a release) and the comments can only go to Lead. */
-  readonly review: ReviewKind | null;
+  readonly review: ReviewMode;
   /** Drafts written, none yet sent. */
   readonly count: number;
   /** A comment is open: it has to be added or discarded before the owner answers. */
@@ -39,8 +40,8 @@ export function ReviewFooter({ review, count, composing, busy, flush = false, on
   const [confirming, setConfirming] = useState(false);
   return (
     <div role="toolbar" aria-label="Review" className={cn('flex flex-wrap items-center gap-2 bg-card px-4 py-3', flush ? 'md:px-6' : 'sticky bottom-0 z-10 -mx-4 -mb-4 border-t border-border md:-mx-6 md:-mb-4 md:px-6')}>
-      <span className="min-w-0 flex-1 text-xs text-muted-foreground">{hint(count, composing, review === null)}</span>
-      {review === null ? (
+      <span className="min-w-0 flex-1 text-xs text-muted-foreground">{hint(count, composing, review === 'lead')}</span>
+      {review === 'lead' ? (
         <>
           {count > 0 && <Button variant="ghost" disabled={composing} onClick={onDiscard}>Discard drafts</Button>}
           <Button variant="primary" disabled={composing || count === 0} onClick={onSendToLead}>{`Send to Lead (${count})`}</Button>

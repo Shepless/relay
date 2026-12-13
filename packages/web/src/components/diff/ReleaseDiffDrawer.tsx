@@ -91,7 +91,7 @@ function Drawer({ projectId, releaseId, diff }: { readonly projectId: string; re
   };
   const onLine = (path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n));
   const footer = (
-    <ReviewFooter review={null} count={drafts.length} composing={composer !== null} busy={false} flush={expanded}
+    <ReviewFooter review="lead" count={drafts.length} composing={composer !== null} busy={false} flush={expanded}
       onDiscard={clear} onSendToLead={() => { enqueueLeadDiffHandoff(projectId, drafts); clear(); }} />
   );
   return (

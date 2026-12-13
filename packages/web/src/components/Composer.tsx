@@ -61,7 +61,7 @@ interface ComposerProps {
 }
 
 /** The diff comments waiting in the box, with their removal. */
-export interface DiffChips {
+interface DiffChips {
   readonly chips: readonly Draft[];
   readonly onRemove: (id: string) => void;
   readonly onClear: () => void;

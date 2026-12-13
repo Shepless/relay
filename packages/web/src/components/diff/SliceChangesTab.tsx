@@ -12,7 +12,7 @@ import type { ThreadControls } from './LineThread';
 import { enqueueLeadDiffHandoff } from './lead-handoff';
 import { LookClosely, type Focus, type LookItem } from './LookClosely';
 import { PreviewSliceButton, QaProofStrip } from './QaProofStrip';
-import { ReviewFooter, type ReviewKind } from './ReviewFooter';
+import { ReviewFooter, type ReviewMode } from './ReviewFooter';
 
 /** A slice's diff as the tab and its tab-row count both read it. */
 export interface SliceDiff {
@@ -46,8 +46,8 @@ interface SliceChangesTabProps {
   readonly projectId: string;
   readonly sliceId: SliceId;
   readonly changes: SliceDiff;
-  /** What the slice is held for, when the owner can answer it from here; null leaves the diff read-only. */
-  readonly review: ReviewKind | null;
+  /** What the slice is held for when the owner can answer it from here, `lead` once it is finished; null leaves the diff read-only. */
+  readonly review: ReviewMode | null;
   readonly busy: boolean;
   /** The reviewer's numbered callouts; none leaves the strip out. */
   readonly looks: readonly LookItem[];
@@ -130,14 +130,15 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
   }), []);
   const onCancel = useCallback(() => setComposer(null), []);
   // once a hold the owner was answering ends (answered, or stopped), what was written for it is stale
-  const held = useRef(review !== null);
+  const answering = review !== null && review !== 'lead';
+  const held = useRef(answering);
   useEffect(() => {
-    if (review === null && held.current) {
+    if (!answering && held.current) {
       clear();
       setComposer(null);
     }
-    held.current = review !== null;
-  }, [review, clear]);
+    held.current = answering;
+  }, [answering, clear]);
   const load = async (path: string): Promise<DiffFileData> => {
     const file = (await socket.call('git.diff', { target: 'slice', sliceId, path }, projectId)).files[0];
     if (file === undefined) throw new Error('The file is no longer in the diff.');
@@ -146,7 +147,7 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
   const send = async (approve: boolean, note: string) => {
     if (await onReview(approve, note)) clear();
   };
-  const controls: ThreadControls = {
+  const controls: ThreadControls | null = review === null ? null : {
     drafts, composer, onCancel,
     onChange: (text) => setComposer((now) => (now === null ? null : { ...now, text })),
     onSubmit: () => { if (saveComposer(composer, store)) setComposer(null); },
@@ -154,7 +155,7 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
     onDelete: (draft) => store.remove(draft.id),
   };
   const onLine = (path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n));
-  const footer = (
+  const footer = review === null ? null : (
     <ReviewFooter review={review} count={drafts.length} composing={composer !== null} busy={busy} flush={expanded}
       onRequest={() => void send(false, formatDrafts(drafts))} onApprove={() => void send(true, '')}
       onDiscard={clear} onSendToLead={() => { enqueueLeadDiffHandoff(projectId, drafts); clear(); }} />

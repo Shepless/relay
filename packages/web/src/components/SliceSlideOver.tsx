@@ -1,4 +1,4 @@
-import { sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { isDone, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { settingsHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -17,7 +17,7 @@ import { Tabs } from './relay/Tabs';
 import { PrBadge } from './PrBadge';
 import { NoteForm } from './release-parts';
 import { SliceChangesTab, useSliceDiff, type SliceDiff } from './diff/SliceChangesTab';
-import type { ReviewKind } from './diff/ReviewFooter';
+import type { ReviewMode } from './diff/ReviewFooter';
 import { lookItemsOf } from './diff/LookClosely';
 import { PreviewSliceButton, QaProofStrip } from './diff/QaProofStrip';
 import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
@@ -276,8 +276,9 @@ type Resolve = { of: 'gate'; approve: boolean; note?: string; revise?: boolean }
 type Actions = ReturnType<typeof useActions>;
 
 /** What the Changes tab can answer: the owner gate, or a decision the slice is held for. */
-const reviewOf = (status: SliceStatus): ReviewKind | null =>
-  status.kind !== 'waiting_owner' ? null
+/** Finished slices hand comments to Lead; other holds than the gate and a failure decision leave the diff read-only. */
+const reviewOf = (status: SliceStatus): ReviewMode | null =>
+  isDone(status) ? 'lead' : status.kind !== 'waiting_owner' ? null
     : status.code === 'waiting_owner' ? 'gate'
       : status.code === 'needs_decision' ? 'needs_decision' : null;
 
