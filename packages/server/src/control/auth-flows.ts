@@ -21,7 +21,6 @@ const MAX_CODE_LENGTH = 4_096;
 const MAX_TAIL_CHARS = 1_024;
 
 // CSI and OSC terminal escape sequences stripped from CLI output before parsing or displaying.
-// eslint-disable-next-line no-control-regex
 const ANSI_PATTERN = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
 const SECRET_PATTERNS: readonly RegExp[] = [/sk-[A-Za-z0-9_-]{10,}/g, /AIza[A-Za-z0-9_-]{10,}/g, /Bearer\s+\S+/gi];
 
@@ -71,18 +70,33 @@ export interface AuthDriver {
   onSecretCleared?(ctx: AuthDriverContext, envKey: string): Promise<void>;
 }
 
-interface AuthFlowManagerOptions {
+interface AuthFlowLimits {
+  readonly maxConcurrentFlows: number;
+  readonly initialPromptTimeoutMs: number;
+  readonly codeFlowTtlMs: number;
+  readonly deviceFlowTtlMs: number;
+  readonly verifyTimeoutMs: number;
+  readonly terminalRetainMs: number;
+  readonly killGraceMs: number;
+}
+
+interface AuthFlowManagerOptions extends Partial<AuthFlowLimits> {
   readonly now?: () => number;
   readonly onChange?: () => void;
   readonly drivers?: ReadonlyMap<string, AuthDriver>;
   readonly spawnAuth?: AuthProcessSpawner;
-  readonly maxConcurrentFlows?: number;
-  readonly initialPromptTimeoutMs?: number;
-  readonly codeFlowTtlMs?: number;
-  readonly deviceFlowTtlMs?: number;
-  readonly verifyTimeoutMs?: number;
-  readonly terminalRetainMs?: number;
-  readonly killGraceMs?: number;
+}
+
+function resolveLimits(options: Partial<AuthFlowLimits>): AuthFlowLimits {
+  return {
+    maxConcurrentFlows: options.maxConcurrentFlows ?? MAX_CONCURRENT_FLOWS,
+    initialPromptTimeoutMs: options.initialPromptTimeoutMs ?? INITIAL_PROMPT_TIMEOUT_MS,
+    codeFlowTtlMs: options.codeFlowTtlMs ?? CODE_FLOW_TTL_MS,
+    deviceFlowTtlMs: options.deviceFlowTtlMs ?? DEVICE_FLOW_TTL_MS,
+    verifyTimeoutMs: options.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS,
+    terminalRetainMs: options.terminalRetainMs ?? TERMINAL_RETAIN_MS,
+    killGraceMs: options.killGraceMs ?? KILL_GRACE_MS,
+  };
 }
 
 /** Strips ANSI color/cursor escape sequences from CLI output. */
@@ -235,26 +249,14 @@ export class AuthFlowManager {
   private readonly onChange: () => void;
   private readonly drivers: ReadonlyMap<string, AuthDriver>;
   private readonly spawnAuth: AuthProcessSpawner;
-  private readonly maxConcurrentFlows: number;
-  private readonly initialPromptTimeoutMs: number;
-  private readonly codeFlowTtlMs: number;
-  private readonly deviceFlowTtlMs: number;
-  private readonly verifyTimeoutMs: number;
-  private readonly terminalRetainMs: number;
-  private readonly killGraceMs: number;
+  private readonly limits: AuthFlowLimits;
 
   constructor(options: AuthFlowManagerOptions = {}) {
     this.now = options.now ?? Date.now;
     this.onChange = options.onChange ?? (() => undefined);
     this.drivers = options.drivers ?? new Map();
     this.spawnAuth = options.spawnAuth ?? spawnAuthProcess;
-    this.maxConcurrentFlows = options.maxConcurrentFlows ?? MAX_CONCURRENT_FLOWS;
-    this.initialPromptTimeoutMs = options.initialPromptTimeoutMs ?? INITIAL_PROMPT_TIMEOUT_MS;
-    this.codeFlowTtlMs = options.codeFlowTtlMs ?? CODE_FLOW_TTL_MS;
-    this.deviceFlowTtlMs = options.deviceFlowTtlMs ?? DEVICE_FLOW_TTL_MS;
-    this.verifyTimeoutMs = options.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS;
-    this.terminalRetainMs = options.terminalRetainMs ?? TERMINAL_RETAIN_MS;
-    this.killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
+    this.limits = resolveLimits(options);
   }
 
   get(subscriptionId: string): SubscriptionAuthFlow | null {
@@ -334,13 +336,13 @@ export class AuthFlowManager {
     else if (existing) this.clearTimer(existing);
 
     const otherActive = [...this.flows.values()].filter((entry) => entry.id !== id && entry.active).length;
-    if (otherActive >= this.maxConcurrentFlows) {
+    if (otherActive >= this.limits.maxConcurrentFlows) {
       throw new CodedError('conflict', 'Too many sign-in flows running at once; cancel one and try again');
     }
 
     const entry = this.createEntry(id, ctx.methodId ?? 'default');
     this.flows.set(id, entry);
-    this.armTimer(entry, this.initialPromptTimeoutMs, () => {
+    this.armTimer(entry, this.limits.initialPromptTimeoutMs, () => {
       void this.timeoutEntry(entry, 'Sign-in timed out waiting for the provider to respond.');
     });
     this.onChange();
@@ -371,7 +373,7 @@ export class AuthFlowManager {
     });
     return {
       id,
-      flow: { phase: 'starting', methodId, interaction: null, message: null, startedAt, expiresAt: startedAt + this.initialPromptTimeoutMs },
+      flow: { phase: 'starting', methodId, interaction: null, message: null, startedAt, expiresAt: startedAt + this.limits.initialPromptTimeoutMs },
       handle: null,
       active: true,
       commandRequired: false,
@@ -387,7 +389,7 @@ export class AuthFlowManager {
     return {
       setWaiting: (interaction, message = null, ttlMs) => {
         if (!entry.active) return;
-        const ttl = ttlMs ?? (interaction.kind === 'device_code' ? this.deviceFlowTtlMs : this.codeFlowTtlMs);
+        const ttl = ttlMs ?? (interaction.kind === 'device_code' ? this.limits.deviceFlowTtlMs : this.limits.codeFlowTtlMs);
         entry.commandRequired = interaction.kind === 'command';
         entry.flow = { ...entry.flow, phase: 'waiting', interaction, message, expiresAt: this.now() + ttl };
         this.armTimer(entry, ttl, () => void this.timeoutEntry(entry, 'Sign-in flow expired; start again.'));
@@ -413,9 +415,9 @@ export class AuthFlowManager {
           phase: 'waiting',
           interaction: { kind: 'command', command, prompt: message },
           message,
-          expiresAt: this.now() + this.codeFlowTtlMs,
+          expiresAt: this.now() + this.limits.codeFlowTtlMs,
         };
-        this.armTimer(entry, this.codeFlowTtlMs, () => {
+        this.armTimer(entry, this.limits.codeFlowTtlMs, () => {
           if (this.flows.get(entry.id) === entry) {
             this.flows.delete(entry.id);
             this.onChange();
@@ -434,8 +436,8 @@ export class AuthFlowManager {
   }
 
   private transitionToVerifying(entry: FlowEntry, message: string | null): void {
-    entry.flow = { ...entry.flow, phase: 'verifying', message, expiresAt: this.now() + this.verifyTimeoutMs };
-    this.armTimer(entry, this.verifyTimeoutMs, () => void this.timeoutEntry(entry, 'Sign-in verification timed out.'));
+    entry.flow = { ...entry.flow, phase: 'verifying', message, expiresAt: this.now() + this.limits.verifyTimeoutMs };
+    this.armTimer(entry, this.limits.verifyTimeoutMs, () => void this.timeoutEntry(entry, 'Sign-in verification timed out.'));
     this.releaseFirst(entry);
     this.onChange();
   }
@@ -453,8 +455,8 @@ export class AuthFlowManager {
   private finish(entry: FlowEntry, phase: 'succeeded' | 'failed' | 'cancelled', message: string | null): void {
     if (!entry.active && isTerminalPhase(entry.flow.phase)) return;
     entry.active = false;
-    entry.flow = { ...entry.flow, phase, interaction: null, message, expiresAt: this.now() + this.terminalRetainMs };
-    this.armTimer(entry, this.terminalRetainMs, () => {
+    entry.flow = { ...entry.flow, phase, interaction: null, message, expiresAt: this.now() + this.limits.terminalRetainMs };
+    this.armTimer(entry, this.limits.terminalRetainMs, () => {
       if (this.flows.get(entry.id) === entry) {
         this.flows.delete(entry.id);
         this.onChange();
@@ -480,7 +482,7 @@ export class AuthFlowManager {
     if (!handle) return;
     const tasks: Promise<unknown>[] = [];
     if (handle.cancel) tasks.push(Promise.resolve().then(() => handle.cancel!()));
-    if (handle.process) tasks.push(killAuthProcess(handle.process, this.killGraceMs));
+    if (handle.process) tasks.push(killAuthProcess(handle.process, this.limits.killGraceMs));
     await Promise.allSettled(tasks);
   }
 

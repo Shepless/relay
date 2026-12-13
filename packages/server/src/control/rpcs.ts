@@ -368,6 +368,18 @@ export async function answerHostCall(routes: HostRoutes, projectId: string, { ca
   }
 }
 
+function assertOwnWorkflowScope(projectId: string, targetProjectId: string | undefined): void {
+  if (targetProjectId !== undefined && targetProjectId !== projectId) {
+    throw new CodedError('invalid', `An engine may only reach its own project's workflows, not ${targetProjectId}`);
+  }
+}
+
+function assertEngineSignInOp(op: RpcInput<'global.subscriptions.signIn'>['op']): void {
+  if (op === 'submit' || op === 'setSecret') {
+    throw new CodedError('invalid', 'Raw auth codes and secrets may only be submitted by the owner in Subscriptions');
+  }
+}
+
 async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
   switch (call.name) {
     case 'host.release.job':
@@ -380,16 +392,12 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.workflows.list':
     case 'global.workflows.change':
-      if (call.input.projectId !== undefined && call.input.projectId !== projectId) {
-        throw new CodedError('invalid', `An engine may only reach its own project's workflows, not ${call.input.projectId}`);
-      }
+      assertOwnWorkflowScope(projectId, call.input.projectId);
       return answerGlobal(routes, call);
     case 'global.server.status':
       return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
     case 'global.subscriptions.signIn':
-      if (call.input.op === 'submit' || call.input.op === 'setSecret') {
-        throw new CodedError('invalid', 'Raw auth codes and secrets may only be submitted by the owner in Subscriptions');
-      }
+      assertEngineSignInOp(call.input.op);
       return answerGlobal(routes, call);
     default:
       return answerGlobal(routes, call);
