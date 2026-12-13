@@ -269,6 +269,8 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => releaseState(e) === 'released', true);
 
     expect(e.published).toEqual(['1.0.0']);
+    // a gate passed by itself never waits on the owner, so they are not told it is ready
+    expect(e.notified.map((event) => event.event)).toEqual(['sliceCompleted']);
   });
 
   test('release.decide dismiss removes an open release at its gate while keeping completed slices and stopped runs', async () => {
@@ -1026,7 +1028,7 @@ describe('the owner is notified of what needs or concerns them', () => {
     await until(() => releaseState(e) === 'awaiting_gate', true);
 
     expect(kinds(e)).toEqual(['questions', 'sliceCompleted', 'releaseReady']);
-    expect(e.notified.map((event) => [event.route, event.sliceId ?? null])).toEqual([['work', ids.s1], ['work', ids.s1], ['releases', null]]);
+    expect(e.notified.map((event) => [event.route, event.sliceId ?? null, event.sessionId])).toEqual([['work', ids.s1, null], ['work', ids.s1, null], ['releases', null, null]]);
     expect(new Set(e.notified.map((event) => event.eventId)).size).toBe(3);
   });
 

@@ -695,18 +695,20 @@ export class PlaybookRunner {
       ...card, state, error: error === null ? null : clip(error, CARD_TEXT_BYTES),
       steps: card.steps.map((each) => (each.status === 'running' || each.status === 'waiting' ? { ...each, status: state === 'stopped' ? 'stopped' : 'failed', endedAt: at } : each)),
     };
-    const mailedTo = this.conn.transaction((): string | null => {
+    const ended = this.conn.transaction((): { chat: string | null; mailedTo: string | null } | null => {
       if (Number(this.conn.prepare(END_RUN).run(state, at, run.runId).changes) === 0) return null;
       this.conn.changed('runs', run.runId);
       const sessionId = this.sessionOf(run.runId);
       this.saveCard(sessionId, settled, at);
-      if (!notify || run.playbook.initiatedBy !== 'lead' || sessionId === null) return null;
+      if (!notify || run.playbook.initiatedBy !== 'lead' || sessionId === null) return { chat: sessionId, mailedTo: null };
       keepMail(this.conn, { runId: run.runId, from: null, to: sessionId, kind: 'report', body: this.outcomeNote(run, state, error), at }, this.options.blobs);
-      return sessionId;
+      return { chat: sessionId, mailedTo: sessionId };
     });
-    if (mailedTo !== null) this.options.onMail(mailedTo);
+    // A run already ended (stopped, say, before a step in flight failed) is no news: only the call that ends it tells anyone.
+    if (ended === null) return;
+    if (ended.mailedTo !== null) this.options.onMail(ended.mailedTo);
     if (state === 'failed') {
-      const chat = this.sessionOf(run.runId);
+      const { chat } = ended;
       this.options.onNotify?.({
         event: 'failures', eventId: `playbook-failed:${run.runId}`, sessionId: chat !== null && isId('session', chat) ? chat : null,
         title: run.playbook.title, body: clip(error ?? 'The run failed', NOTIFY_BODY_CHARS),

@@ -641,7 +641,7 @@ export class PipelineCoordinator {
   private notifyLead(sliceId: string, outcome: 'completed' | 'held'): void {
     const row = this.conn.prepare(SLICE_OUTCOME).get(sliceId) as OutcomeRow | undefined;
     if (!row) return;
-    const slice: SliceOutcome = { sliceId, title: row.title, code: row.code, message: row.message, holdSince: row.holdSince, runId: row.runId, sessionId: row.leadSessionId };
+    const slice: SliceOutcome = { sliceId, title: row.title, code: row.code, message: row.message, holdSince: row.holdSince, runId: row.runId };
     const event = outcome === 'completed' ? sliceCompletedEvent(slice) : sliceHeldEvent(slice);
     if (event) this.options.onNotify?.(event);
     const to = row.leadSessionId;

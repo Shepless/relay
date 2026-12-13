@@ -34,7 +34,12 @@ export class Releases {
   constructor(private readonly options: ReleasesOptions) {
     this.conn = options.conn;
     const { conn, adapters, now, onReleased, onStateChange } = options;
-    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}), ...(onStateChange ? { onStateChange } : {}) });
+    // A gate this release passes by itself (`advance` says go at once) is no news to the owner: only a gate that waits on them is.
+    const told: ReleaseRunnerOptions['onStateChange'] = onStateChange && ((release, state, at) => {
+      if (state === 'awaiting_gate' && this.byItself(release.id)) return;
+      onStateChange(release, state, at);
+    });
+    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}), ...(told ? { onStateChange: told } : {}) });
     this.store = new ReleaseStore(options.conn);
   }
 

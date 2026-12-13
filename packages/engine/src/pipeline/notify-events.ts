@@ -1,6 +1,6 @@
 // What the owner is told of a slice or release, as `notify.event`s: ids are stable per occurrence so the server's dedupe
 // drops a repeat, and nothing here knows a URL (the server turns `route` and `sliceId` into the page a tap opens).
-import type { SessionId, SliceId } from '@relay-v3/contract';
+import type { SliceId } from '@relay-v3/contract';
 import type { ReleaseRow } from '../release/store';
 import type { NotifyEvent } from '../views/chat-writes';
 
@@ -12,28 +12,27 @@ export interface SliceOutcome {
   readonly message: string | null;
   readonly holdSince: number | null;
   readonly runId: string | null;
-  readonly sessionId: string | null;
 }
 
 const BODY_CHARS = 300;
 /** Holds that wait on the owner's answer rather than report a fault. */
 const QUESTION_HOLDS: ReadonlySet<string | null> = new Set(['waiting_owner', 'needs_decision']);
 
-const sessionOf = (id: string | null): SessionId | null => id as SessionId | null;
+// Slice events carry no session: they open /work, so an open Lead chat (the server's watched-session suppression) must not swallow them.
 
 /** The event for a slice that was just held; null for the owner's own stop, which is no news to them. */
 export function sliceHeldEvent(row: SliceOutcome): NotifyEvent | null {
   if (row.code === 'stopped') return null;
   const event = row.code === 'quota' ? 'usageLimit' : QUESTION_HOLDS.has(row.code) ? 'questions' : 'failures';
   return {
-    event, eventId: `slice-held:${row.sliceId}:${row.code}:${row.holdSince ?? 0}`, sessionId: sessionOf(row.sessionId),
+    event, eventId: `slice-held:${row.sliceId}:${row.code}:${row.holdSince ?? 0}`, sessionId: null,
     title: row.title, body: (row.message ?? row.code ?? 'held').slice(0, BODY_CHARS), route: 'work', sliceId: row.sliceId as SliceId,
   };
 }
 
 export function sliceCompletedEvent(row: SliceOutcome): NotifyEvent {
   return {
-    event: 'sliceCompleted', eventId: `slice-completed:${row.sliceId}:${row.runId ?? ''}`, sessionId: sessionOf(row.sessionId),
+    event: 'sliceCompleted', eventId: `slice-completed:${row.sliceId}:${row.runId ?? ''}`, sessionId: null,
     title: row.title, body: 'Slice completed', route: 'work', sliceId: row.sliceId as SliceId,
   };
 }

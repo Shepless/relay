@@ -309,6 +309,8 @@ test('pipeline.stop of a playbook run ends its step interrupted, removes its cop
   expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'stopped', error: 'Stopped by the owner', steps: [{ status: 'stopped' }, { status: 'pending' }] });
   expect([runRow(h.conn, runId), h.removed, mailTo(h.conn)]).toEqual([{ state: 'stopped', kind: 'thinking' }, [runId], [`Playbook "Probe" (run ${runId}) stopped: Stopped by the owner`]]);
   await expect(coordinator.handlers['pipeline.stop']({ target: 'run', runId, actor: 'owner' })).rejects.toThrow('is no open playbook run');
+  // the owner's own stop, and the interrupted step settling after it, are no failure to tell them of
+  expect(h.notified).toEqual([]);
 });
 
 test('after a crash, a playbook run is not taken for Lead\'s worker and resumes at its first step not yet succeeded', async () => {
@@ -587,4 +589,23 @@ test('a gate approved the moment the run parks, before its driver has unwound, s
   await waitUntil(ended(h.conn, runId));
 
   expect([runRow(h.conn, runId), h.prompts.map((each) => each.step)]).toEqual([{ state: 'completed', kind: 'thinking' }, ['after']]);
+});
+
+test('a triggered run with no open Lead chat still tells the owner of its gate and of its failure, once each, with no session to open', async () => {
+  const h = harness([playbook([gate('human_gate'), step('check', 'agent', { output: 'report' })])], { check: [{}] });
+  h.conn.prepare('UPDATE sessions SET archived_at = 1 WHERE id = ?').run(LEAD);
+  const TRIGGER = '00000000-0000-4000-8000-0000000000cc' as TriggerId;
+  h.conn.prepare("INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at) VALUES (?, 'pb', 'Fired', 'release_shipped', 1, 1)").run(TRIGGER);
+  const runner = h.start();
+
+  const { runId } = runner.runTriggered({ slug: 'pb', objective: 'Fired', triggerId: TRIGGER, onInserted: () => undefined });
+  await waitUntil(parked(h.conn, runId));
+  await runner.resolveGate(runId, true);
+  await waitUntil(ended(h.conn, runId));
+
+  expect(h.notified).toEqual([
+    { event: 'questions', eventId: `playbook-gate:${runId}:human_gate`, sessionId: null, title: 'Probe', body: 'Waiting for your approval at human_gate' },
+    { event: 'failures', eventId: `playbook-failed:${runId}`, sessionId: null, title: 'Probe', body: 'Step check failed: The step kept no report and said nothing to keep as one' },
+  ]);
+  expect(h.mailed).toEqual([]);
 });
