@@ -174,8 +174,11 @@ test('an unmetered route that reads $0.00 is never recommended over, or blamed a
   // Unknown-cost route (zero or not) as the "cheaper" alternative: no over_provisioned.
   expect(kinds([route('opus', 3, 1, 'reported'), route('codex', 0, 1, 'unknown')])).toEqual([]);
   expect(kinds([route('opus', 3, 1, 'reported'), route('codex', 0.5, 1, 'unknown')])).toEqual([]);
-  // Unmetered route with a poor first-pass rate is not a false economy against a priced one.
-  expect(kinds([route('opus', 3, 0.9, 'reported'), route('codex', 0, 0.3, 'unknown')])).toEqual([]);
+  // Unmetered routes whose cost per first pass exceeds the priced one's are not a false economy against it.
+  expect(kinds([route('opus', 3, 0.9, 'reported'), route('codex', 0, 0, 'unknown')])).toEqual([]);
+  expect(kinds([route('opus', 3, 0.9, 'reported'), route('codex', 1.5, 0.3, 'unknown')])).toEqual([]);
+  expect(kinds([route('opus', 3, 0.9, 'reported'), route('haiku', 1.5, 0.3, 'estimated')]))
+    .toEqual([{ kind: 'false_economy', route: 'claude/haiku', instead: 'claude/opus' }]);
   // Control: the same shape with a priced cheaper route still fires.
   expect(kinds([route('opus', 3, 1, 'reported'), route('sonnet', 1, 1, 'estimated')]))
     .toEqual([{ kind: 'over_provisioned', route: 'claude/opus', instead: 'claude/sonnet' }]);
