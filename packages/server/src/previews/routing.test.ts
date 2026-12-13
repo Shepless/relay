@@ -14,10 +14,10 @@ test('two projects run concurrent previews, each on its own wildcard origin with
   await manager.control('p-a', { action: 'start' });
   await manager.control('p-b', { action: 'start' });
 
-  expect(await manager.status('p-a')).toMatchObject({ state: 'running', url: 'https://preview-p-a.example.test/' });
-  expect(await manager.status('p-b')).toMatchObject({ state: 'running', url: 'https://preview-p-b.example.test/' });
-  expect(store.previews.get('p-a')).toMatchObject({ state: 'running', url: 'https://preview-p-a.example.test/' });
-  expect(store.previews.get('p-b')).toMatchObject({ state: 'running', url: 'https://preview-p-b.example.test/' });
+  expect(await manager.status('p-a')).toMatchObject({ state: 'running', url: 'https://preview-a.example.test/' });
+  expect(await manager.status('p-b')).toMatchObject({ state: 'running', url: 'https://preview-b.example.test/' });
+  expect(store.previews.get('p-a')).toMatchObject({ state: 'running', url: 'https://preview-a.example.test/' });
+  expect(store.previews.get('p-b')).toMatchObject({ state: 'running', url: 'https://preview-b.example.test/' });
 
   expect(await visit(url, '/page?x=1', 'preview-p-a.example.test')).toMatch(/^A \/page\?x=1 127\.0\.0\.1:\d+$/);
   expect(await visit(url, '/page?x=1', 'PREVIEW-P-B.example.test:443')).toMatch(/^B \/page\?x=1 /);
@@ -33,12 +33,35 @@ test('two projects run concurrent previews, each on its own wildcard origin with
   expect(host.sidecar.calls.length).toBe(sidecarCalls);
 });
 
+test('a project is served on its readable name slug, colliding names are told apart by ID, and the project ID still routes', async () => {
+  host = await previewHost();
+  const { store, sidecar, manager, url } = host;
+  const add = async (id: string, name: string, app: string) => {
+    store.projects.add({ id, name, path: `/projects/${id}`, position: 5 });
+    manager.configure(id, { kind: 'web-compose', composeFile: 'docker-compose.yml' });
+    sidecar.upstreams.set(id, sidecar.upstreams.get(app) ?? '');
+    await manager.control(id, { action: 'start' });
+  };
+  await add('abcd1111', 'TikTok', 'p-a');
+  expect(await manager.status('abcd1111')).toMatchObject({ url: 'https://preview-tiktok.example.test/' });
+  expect(await visit(url, '/x', 'preview-tiktok.example.test')).toMatch(/^A \/x /);
+  expect(await visit(url, '/x', 'preview-abcd1111.example.test')).toMatch(/^A \/x /);
+
+  await add('wxyz2222', '  TikTok! ', 'p-b');
+  expect(await manager.status('abcd1111')).toMatchObject({ url: 'https://preview-tiktok-abcd.example.test/' });
+  expect(await manager.status('wxyz2222')).toMatchObject({ url: 'https://preview-tiktok-wxyz.example.test/' });
+  expect(await visit(url, '/', 'preview-tiktok-abcd.example.test')).toMatch(/^A /);
+  expect(await visit(url, '/', 'preview-tiktok-wxyz.example.test')).toMatch(/^B /);
+  // the shared slug names neither project
+  expect(await visit(url, '/', 'preview-tiktok.example.test')).toContain('not running');
+});
+
 test('a project whose host label would pass 63 characters, or a host with no domain, is served only at its path', async () => {
   host = await previewHost();
   const { store, sidecar, manager } = host;
   const long = 'a'.repeat(56);
   expect(`preview-${long}`).toHaveLength(64);
-  store.projects.add({ id: long, name: 'Long', path: '/projects/long', position: 2 });
+  store.projects.add({ id: long, name: '長い', path: '/projects/long', position: 2 });
   manager.configure(long, { kind: 'web-compose', composeFile: 'docker-compose.yml' });
   sidecar.upstreams.set(long, sidecar.upstreams.get('p-a') ?? '');
   await manager.control(long, { action: 'start' });

@@ -43,7 +43,7 @@ test('a web-process preview runs the chosen worktree by its own child process, s
     surface: 'web',
     capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities,
     config: legacyRecipeToConfig(APP),
-    url: 'https://preview-p-a.example.test/',
+    url: 'https://preview-a.example.test/',
     pinned: false,
     services: [{ name: 'web', state: 'running', entry: true }],
     adapter: 'web-process',

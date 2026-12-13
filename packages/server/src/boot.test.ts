@@ -44,6 +44,10 @@ test('a v2 host\'s RELAY_SERVER_PORT and RELAY_PREVIEW_HOST are read when PORT a
     .toMatchObject({ port: 9090, previewDomain: 'v2.example', version: '3.1.4' });
   expect(resolveServerEnv({ PORT: '7070', RELAY_SERVER_PORT: '9090', RELAY_PREVIEW_DOMAIN: 'v3.example', RELAY_PREVIEW_HOST: 'v2.example' }))
     .toMatchObject({ port: 7070, previewDomain: 'v3.example' });
+  // a legacy `preview.<domain>` host drops its `preview.` label; an explicit domain is kept as is, and a single label after it is not stripped
+  expect(resolveServerEnv({ RELAY_PREVIEW_HOST: 'preview.shepless.uk' }).previewDomain).toBe('shepless.uk');
+  expect(resolveServerEnv({ RELAY_PREVIEW_DOMAIN: 'preview.shepless.uk', RELAY_PREVIEW_HOST: 'preview.other.uk' }).previewDomain).toBe('preview.shepless.uk');
+  expect(resolveServerEnv({ RELAY_PREVIEW_HOST: 'preview.localhost' }).previewDomain).toBe('preview.localhost');
   // the image stamps an empty RELAY_VERSION when built without one
   expect(resolveServerEnv({ RELAY_VERSION: '' }).version).toBe(resolveServerEnv({}).version);
   expect(resolveServerEnv({}).version).not.toBe('');

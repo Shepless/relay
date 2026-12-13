@@ -101,11 +101,22 @@ export function resolveServerEnv(vars: EnvVars) {
     webDir: or('RELAY_WEB_DIR', join(dirname(fileURLToPath(import.meta.url)), 'web')),
     updaterUrl: or('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
     updaterToken: vars['RELAY_UPDATER_TOKEN'] ?? '',
-    previewDomain: vars['RELAY_PREVIEW_DOMAIN']?.trim() || vars['RELAY_PREVIEW_HOST']?.trim() || null,
+    previewDomain: vars['RELAY_PREVIEW_DOMAIN']?.trim() || legacyPreviewDomain(vars['RELAY_PREVIEW_HOST']) || null,
     previewIdleMs: positiveOr(Number(vars['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
     version: or('RELAY_VERSION', VERSION),
     localRegistry: localRegistryOf(vars['RELAY_REGISTRY']),
   };
+}
+
+/**
+ * A v2 `RELAY_PREVIEW_HOST` is `preview.<domain>` and its previews were `<id>.preview.<domain>`; v3 serves
+ * `preview-<app>.<domain>`, one label under the domain, so the leading `preview.` goes. A single label after it
+ * (`preview.localhost`) is the domain itself and stays.
+ */
+function legacyPreviewDomain(host: string | undefined): string {
+  const trimmed = host?.trim() ?? '';
+  const rest = trimmed.slice('preview.'.length);
+  return trimmed.toLowerCase().startsWith('preview.') && rest.includes('.') ? rest : trimmed;
 }
 
 /** `RELAY_REGISTRY` as `host[:port]`; unset or blank is none, and one that is no registry is logged and left out. */

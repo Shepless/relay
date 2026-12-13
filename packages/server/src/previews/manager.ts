@@ -11,6 +11,7 @@ import { detectProjectStack } from './detect';
 import { PreviewError } from './errors';
 import { externalAvailable } from './external';
 import { forward, forwardUpgrade, refuseUpgrade } from './proxy';
+import { labelsOf } from './slug';
 
 type Status = RpcOutput<'preview.status'>;
 type AdapterStatus = Awaited<ReturnType<PreviewAdapter['status']>>;
@@ -67,7 +68,7 @@ interface PreviewManagerOptions {
 
 /** A preview's activity is written at most this often (or twice per idle window), so a busy page does not write `global.db` per request. */
 const TOUCH_EVERY_MS = 60_000;
-/** A preview's host is `preview-<project>` under the domain; the whole label must be a DNS label (at most 63 characters), or the preview is served only at its path. */
+/** A preview's host is `preview-<slug or project ID>` under the domain; the whole label must be a DNS label (at most 63 characters), or the preview is served only at its path. */
 const HOST_PREFIX = 'preview-';
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PATH_PREFIX = '/preview/';
@@ -510,13 +511,21 @@ export class PreviewManager {
     if (now - (written ?? -Infinity) >= this.touchEveryMs) this.save(projectId, { lastActiveAt: now });
   }
 
+  /** The project a `preview-<label>.<domain>` host is for: the one whose slug is the label, else the one the label names by ID (also one not registered, so it is told it is not running). */
   private projectOfHost(host: string | undefined): string | null {
     if (this.hostSuffix === null || host === undefined) return null;
     const name = host.toLowerCase().replace(/:\d+$/, '');
     if (!name.endsWith(this.hostSuffix)) return null;
     const label = name.slice(0, -this.hostSuffix.length);
-    const projectId = label.slice(HOST_PREFIX.length);
-    return label.startsWith(HOST_PREFIX) && projectId !== '' && DNS_LABEL.test(label) ? projectId : null;
+    const slug = label.slice(HOST_PREFIX.length);
+    if (!label.startsWith(HOST_PREFIX) || slug === '' || !DNS_LABEL.test(label)) return null;
+    const bySlug = [...this.labels()].find(([, own]) => own === slug);
+    return bySlug?.[0] ?? slug;
+  }
+
+  /** Every registered project's slug label, by project ID. */
+  private labels(): Map<string, string> {
+    return labelsOf(this.options.store.projects.list(), HOST_PREFIX);
   }
 
   /** The project and path an upgrade is for: its preview host's, else the one named in a `/preview/<project>/…` path. */
@@ -528,9 +537,10 @@ export class PreviewManager {
     return route === null || route.projectId === '' ? null : route;
   }
 
-  /** The preview's own origin when its project ID makes a DNS label under the domain, else its path on this server. */
+  /** The preview's own origin when its project's slug (else its ID) makes a DNS label under the domain, else its path on this server. */
   private urlOf(projectId: string): string {
-    if (this.hostSuffix !== null && DNS_LABEL.test(HOST_PREFIX + projectId)) return `https://${HOST_PREFIX}${projectId}${this.hostSuffix}/`;
+    const label = this.hostSuffix === null ? projectId : (this.labels().get(projectId) ?? projectId);
+    if (this.hostSuffix !== null && DNS_LABEL.test(HOST_PREFIX + label)) return `https://${HOST_PREFIX}${label}${this.hostSuffix}/`;
     return `${PATH_PREFIX}${encodeURIComponent(projectId)}/`;
   }
 

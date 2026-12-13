@@ -127,6 +127,8 @@ test('an upgrade needs the sign-in and this server’s own page, and only previe
   // a path that names another host is refused
   expect((await upgrade(port, '/preview/p-a//evil.example/hmr', { host: 'relay.example.test' })).status).toBe(400);
   expect(seen).toHaveLength(1);
+  // a project's name slug is its host too, upgrades included
+  expect((await upgrade(port, '/hmr', { host: 'preview-a.example.test', origin: 'https://preview-a.example.test' })).status).toBe(101);
 });
 
 test('an upstream that drops, or a client that leaves, ends both sockets', async () => {
