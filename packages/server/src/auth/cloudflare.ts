@@ -6,8 +6,10 @@ import type { AuthProvider, AuthRequest, Identity } from './provider';
 interface CloudflareAccessOptions {
   /** The team's Access domain, e.g. `myteam.cloudflareaccess.com`: the issuer, and where its keys are published. */
   readonly teamDomain: string;
-  /** The Access application's audience tag. */
-  readonly audience: string;
+  /** The Access application's audience tag, or several when wildcard preview applications carry distinct `aud` tags. */
+  readonly audience: string | readonly string[];
+  /** When non-empty, only these emails (compared case-insensitively) are let in; a token without a listed `email` is refused. */
+  readonly allowedEmails?: readonly string[];
   /** The team's signing keys; by default fetched from the team's `/cdn-cgi/access/certs`. */
   readonly loadKeys?: () => Promise<readonly JsonWebKey[]>;
   /** Epoch milliseconds. */
@@ -35,6 +37,9 @@ interface Claims {
 
 export function cloudflareAccessProvider(options: CloudflareAccessOptions): AuthProvider {
   const issuer = `https://${options.teamDomain}`;
+  const audiences = new Set([options.audience].flat().map((tag) => tag.trim()).filter((tag) => tag !== ''));
+  if (audiences.size === 0) throw new Error('Cloudflare Access needs at least one audience tag');
+  const allowedEmails = new Set((options.allowedEmails ?? []).map((email) => email.trim().toLowerCase()).filter((email) => email !== ''));
   const now = options.now ?? Date.now;
   const keys = new KeyCache(options.loadKeys ?? (() => fetchKeys(`${issuer}/cdn-cgi/access/certs`)), now);
   const verified = new VerifiedTokens(VERIFIED_CAPACITY);
@@ -52,7 +57,7 @@ export function cloudflareAccessProvider(options: CloudflareAccessOptions): Auth
       const key = await keys.get(header.kid);
       if (!key || !verify('sha256', Buffer.from(`${head}.${body}`), key, Buffer.from(signature, 'base64url'))) return null;
       const claims = decode(body) as Claims | null;
-      if (!claims || !claimsValid(claims, issuer, options.audience, now() / 1000)) return null;
+      if (!claims || !claimsValid(claims, { issuer, audiences, allowedEmails }, now() / 1000)) return null;
       const identity = identityOf(claims);
       verified.set(token, identity, claims.exp as number);
       return identity;
@@ -74,17 +79,28 @@ function decode(part: string): unknown {
   }
 }
 
-function claimsValid(claims: Claims, issuer: string, audience: string, nowSeconds: number): boolean {
-  const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+interface Policy {
+  readonly issuer: string;
+  readonly audiences: ReadonlySet<string>;
+  /** Lower-cased; empty admits any verified identity. */
+  readonly allowedEmails: ReadonlySet<string>;
+}
+
+function claimsValid(claims: Claims, policy: Policy, nowSeconds: number): boolean {
+  const tokenAudiences: unknown[] = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   return (
-    claims.iss === issuer &&
-    audiences.includes(audience) &&
+    claims.iss === policy.issuer &&
+    tokenAudiences.some((tag) => typeof tag === 'string' && policy.audiences.has(tag)) &&
+    emailAllowed(claims.email, policy.allowedEmails) &&
     typeof claims.exp === 'number' &&
     claims.exp > nowSeconds &&
     (claims.nbf === undefined || (typeof claims.nbf === 'number' && claims.nbf <= nowSeconds)) &&
     typeof claims.sub === 'string'
   );
 }
+
+const emailAllowed = (email: unknown, allowed: ReadonlySet<string>): boolean =>
+  allowed.size === 0 || (typeof email === 'string' && allowed.has(email.toLowerCase()));
 
 const identityOf = (claims: Claims): Identity => ({
   subject: claims.sub as string,

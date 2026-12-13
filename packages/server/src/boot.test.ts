@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { bootRecover, createSweepRunner, engineEnv, resolveServerEnv } from './main';
+import { bootRecover, createSweepRunner, engineEnv, parseCsv, resolveAuthProvider, resolveServerEnv } from './main';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -118,4 +118,16 @@ test('createSweepRunner skips overlapping ticks and always resets its in-flight 
   await expect(throwingHandler()).rejects.toThrow('logger-err');
   // guard was reset in finally, so the next tick still runs instead of returning false
   await expect(throwingHandler()).rejects.toThrow('logger-err');
+});
+
+test('RELAY_CF_* settings pick Cloudflare Access only with a team domain and an audience, and comma lists are trimmed', async () => {
+  expect(parseCsv(' a, b ,,c ')).toEqual(['a', 'b', 'c']);
+  expect(parseCsv(undefined)).toEqual([]);
+  const local = { headers: {}, remoteAddress: '127.0.0.1' };
+  const remote = { headers: {}, remoteAddress: '203.0.113.9' };
+  // local sign-in admits loopback only; Cloudflare Access admits nobody without a token
+  expect(await resolveAuthProvider({}).authenticate(local)).not.toBeNull();
+  expect(await resolveAuthProvider({ RELAY_CF_TEAM_DOMAIN: 't.example', RELAY_CF_AUDIENCE: ' , ' }).authenticate(local)).not.toBeNull();
+  expect(await resolveAuthProvider({ RELAY_CF_TEAM_DOMAIN: 't.example', RELAY_CF_AUDIENCE: 'a1,a2', RELAY_CF_ALLOWED_EMAILS: 'me@x.test' }).authenticate(local)).toBeNull();
+  expect(await resolveAuthProvider({}).authenticate(remote)).toBeNull();
 });

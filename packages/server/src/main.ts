@@ -109,10 +109,17 @@ export function bootRecover(
 
 type EnvVars = Readonly<Record<string, string | undefined>>;
 
-function authProvider() {
-  const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
-  const audience = process.env['RELAY_CF_AUDIENCE'];
-  return teamDomain && audience ? cloudflareAccessProvider({ teamDomain, audience }) : localProvider();
+/** A comma-separated setting as its trimmed, non-empty items. */
+export function parseCsv(raw: string | undefined): string[] {
+  return (raw ?? '').split(',').map((item) => item.trim()).filter((item) => item !== '');
+}
+
+/** Cloudflare Access when a team domain and at least one audience are set (`RELAY_CF_ALLOWED_EMAILS` narrows it), else local. */
+export function resolveAuthProvider(vars: EnvVars) {
+  const teamDomain = vars['RELAY_CF_TEAM_DOMAIN'];
+  const audience = parseCsv(vars['RELAY_CF_AUDIENCE']);
+  if (!teamDomain || audience.length === 0) return localProvider();
+  return cloudflareAccessProvider({ teamDomain, audience, allowedEmails: parseCsv(vars['RELAY_CF_ALLOWED_EMAILS']) });
 }
 
 /**
@@ -174,7 +181,7 @@ export function engineEnv(vars: EnvVars): Record<string, string> {
 }
 
 function serverEnv() {
-  return { ...resolveServerEnv(process.env), auth: authProvider() };
+  return { ...resolveServerEnv(process.env), auth: resolveAuthProvider(process.env) };
 }
 
 function openStoreOrExit(globalDbPath: string, home: string) {
