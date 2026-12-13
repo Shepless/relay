@@ -82,9 +82,18 @@ export async function stopEach(projects: Iterable<string>, stop: (projectId: str
   if (failed.length > 0) throw new AggregateError(failed, 'Some previews could not be stopped');
 }
 
-/** The server's environment without its own `RELAY_*` settings (tokens among them): the product never sees those. */
+/**
+ * The server's environment as a product should see it: without its own `RELAY_*` and `UPDATER_*` settings (tokens among
+ * them), and without the container's `NODE_ENV=production`, which would turn off a dev server's dev mode and make
+ * `npm install` skip devDependencies. A `NODE_ENV` the preview config sets itself is spread over this by the caller.
+ */
 export function productEnv(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('RELAY_')));
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([key, value]) => {
+      const name = key.toUpperCase();
+      return !name.startsWith('RELAY_') && !name.startsWith('UPDATER_') && !(key === 'NODE_ENV' && value === 'production');
+    }),
+  );
 }
 
 const within = (root: string, path: string): boolean => {
