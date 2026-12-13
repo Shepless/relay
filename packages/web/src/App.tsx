@@ -117,9 +117,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
   const contextId = projectId ?? fromProjectId;
   return (
     <>
-      {projectId !== null && <LeadUnread key={`lead:${projectId}`} projectId={projectId} onChange={markUnread} />}
-      {projectId !== null && <TriggersUnread key={`triggers:${projectId}`} projectId={projectId} onChange={markUnread} />}
-      {projectId !== null && <ReleasesUnread key={`releases:${projectId}`} projectId={projectId} onChange={markUnread} />}
+      {projectId !== null && <UnreadWatchers key={projectId} projectId={projectId} onChange={markUnread} />}
       <AppShell
         location={location}
         sidebarHeader={<ContextSwitcher selected={contextId} />}
@@ -179,6 +177,17 @@ function useUnreadScreens(): readonly [ReadonlySet<ProjectScreen>, MarkUnread] {
 interface UnreadWatchProps {
   readonly projectId: string;
   readonly onChange: MarkUnread;
+}
+
+/** The open project's unread watchers, remounted per project so none carries state across projects. */
+function UnreadWatchers({ projectId, onChange }: UnreadWatchProps) {
+  return (
+    <>
+      <LeadUnread projectId={projectId} onChange={onChange} />
+      <TriggersUnread projectId={projectId} onChange={onChange} />
+      <ReleasesUnread projectId={projectId} onChange={onChange} />
+    </>
+  );
 }
 
 /** Says whether any of the project's Lead chats has news the owner has not read, from the `chats` view the Lead screen shares. */
