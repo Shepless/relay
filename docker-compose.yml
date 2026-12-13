@@ -1,11 +1,10 @@
-# Relay: run with `docker compose up -d`, then open http://localhost:8080. No configuration required.
-# State lives next to this file: ./relay-data (global.db, project databases) and ./projects (your repositories).
-# Both are owned by UID 1000 inside the container; run `mkdir -p relay-data projects && chown 1000:1000 relay-data projects`
-# first if your host user is not UID 1000.
+# Relay: Linux host deployment (`relay` + always-on `relay-docker` sidecar).
+# 1. Copy `.env.example` to `.env` and set `RELAY_DOCKER_TOKEN` (e.g. `openssl rand -hex 32`).
+# 2. Ensure data/project/backup dirs exist and are owned by UID 1000 (`chown 1000:1000 ...`).
+# 3. Start with `docker compose up -d`, then open http://localhost:8080.
 #
-# Optional in-app updates: `docker compose --profile updater up -d` with RELAY_UPDATER_TOKEN set to a long random
-# secret. The updater is the only service given the Docker socket. Set RELAY_DATA_DIR and RELAY_PROJECTS_DIR to
-# absolute host paths first: the updater re-runs this file from inside its own container.
+# Use absolute host paths in `.env` so Compose previews, worktrees, and in-app self-updates
+# see identical paths on the host and inside `relay-docker`.
 
 name: relay
 
@@ -18,20 +17,23 @@ services:
     init: true
     stop_grace_period: 25s
     network_mode: host
+    env_file:
+      - path: .env
+        required: false
     environment:
       HOME: /home/relay
       RELAY_GLOBAL_DB: /home/relay/.relay-v3/global.db
-      PORT: "8080"
-      RELAY_UPDATER_URL: http://127.0.0.1:4179
-      RELAY_UPDATER_TOKEN: ${RELAY_UPDATER_TOKEN:-}
+      PORT: ${PORT:-8080}
+      RELAY_DOCKER_URL: http://127.0.0.1:4179
+      RELAY_DOCKER_TOKEN: ${RELAY_DOCKER_TOKEN:-${RELAY_UPDATER_TOKEN:?Set RELAY_DOCKER_TOKEN in .env (e.g. openssl rand -hex 32)}}
     volumes:
-      - ${RELAY_DATA_DIR:-./relay-data}:/home/relay/.relay-v3
-      - ${RELAY_PROJECTS_DIR:-./projects}:/home/relay/projects
+      - ${RELAY_HOME_DIR:-/home/relay}:/home/relay
+      - ${RELAY_DATA_DIR:-/home/relay/.relay-v3}:/home/relay/.relay-v3
+      - ${RELAY_PROJECTS_DIR:-${RELAY_PROJECTS_ROOT:-/home/relay/projects}}:${RELAY_PROJECTS_DIR:-${RELAY_PROJECTS_ROOT:-/home/relay/projects}}
 
-  relay-updater:
-    profiles: [updater]
+  relay-docker:
     image: ${RELAY_REGISTRY:-docker.io}/shepless/relay:latest
-    container_name: relay-updater
+    container_name: relay-docker
     user: "1000:1000"
     group_add:
       - "${DOCKER_GID:-999}"
@@ -39,35 +41,42 @@ services:
     init: true
     stop_grace_period: 25s
     network_mode: host
-    command: ["node", "/app/dist/relay-updater.mjs"]
+    command: ["node", "/app/dist/relay-docker.mjs"]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4179/status').then(() => process.exit(0), () => process.exit(1))"]
       interval: 30s
       timeout: 3s
       retries: 3
-    # The updater re-runs `docker compose` on this file from inside its container, so every variable the file
-    # interpolates is forwarded here; otherwise each update would recreate relay with the fallback defaults.
+    # Every interpolated Compose variable is forwarded here so in-app updates preserve the stack's exact configuration.
     environment:
-      RELAY_REGISTRY: ${RELAY_REGISTRY:-docker.io}
-      RELAY_UPDATER_TOKEN: ${RELAY_UPDATER_TOKEN:-}
-      RELAY_DATA_DIR: ${RELAY_DATA_DIR:-./relay-data}
-      RELAY_PROJECTS_DIR: ${RELAY_PROJECTS_DIR:-./projects}
-      RELAY_BACKUP_DIR: ${RELAY_BACKUP_DIR:-./relay-backups}
       DOCKER_GID: ${DOCKER_GID:-999}
-      UPDATER_HOST: 127.0.0.1
-      UPDATER_PORT: "4179"
-      UPDATER_TOKEN: ${RELAY_UPDATER_TOKEN:-}
-      UPDATER_REGISTRY: ${RELAY_REGISTRY:-docker.io}
-      UPDATER_IMAGE: shepless/relay
-      UPDATER_TAG: latest
-      UPDATER_COMPOSE_FILE: /opt/relay/docker-compose.yml
-      UPDATER_SERVICE: relay
-      UPDATER_SELF_SERVICE: relay-updater
-      UPDATER_HEALTH_URL: http://127.0.0.1:8080/api/health
-      UPDATER_RELAY_HOME: /home/relay/.relay-v3
-      UPDATER_BACKUP_DIR: /backups
+      PORT: ${PORT:-8080}
+      RELAY_REGISTRY: ${RELAY_REGISTRY:-docker.io}
+      RELAY_DOCKER_TOKEN: ${RELAY_DOCKER_TOKEN:-${RELAY_UPDATER_TOKEN:?Set RELAY_DOCKER_TOKEN in .env (e.g. openssl rand -hex 32)}}
+      RELAY_UPDATER_TOKEN: ${RELAY_UPDATER_TOKEN:-}
+      RELAY_HOME_DIR: ${RELAY_HOME_DIR:-/home/relay}
+      RELAY_DATA_DIR: ${RELAY_DATA_DIR:-/home/relay/.relay-v3}
+      RELAY_PROJECTS_DIR: ${RELAY_PROJECTS_DIR:-${RELAY_PROJECTS_ROOT:-/home/relay/projects}}
+      RELAY_PROJECTS_ROOT: ${RELAY_PROJECTS_ROOT:-}
+      RELAY_BACKUP_DIR: ${RELAY_BACKUP_DIR:-/home/relay/relay-backups}
+      RELAY_COMPOSE_DIR: ${RELAY_COMPOSE_DIR:-/opt/relay}
+      RELAY_DOCKER_HOST: 127.0.0.1
+      RELAY_DOCKER_PORT: "4179"
+      RELAY_DOCKER_REGISTRY: ${RELAY_REGISTRY:-docker.io}
+      RELAY_DOCKER_IMAGE: shepless/relay
+      RELAY_DOCKER_TAG: latest
+      RELAY_DOCKER_COMPOSE_FILE: ${RELAY_COMPOSE_DIR:-/opt/relay}/docker-compose.yml
+      RELAY_DOCKER_SERVICE: relay
+      RELAY_DOCKER_SELF_SERVICE: relay-docker
+      RELAY_DOCKER_HEALTH_URL: http://127.0.0.1:${PORT:-8080}/api/health
+      RELAY_DOCKER_RELAY_HOME: /home/relay/.relay-v3
+      RELAY_DOCKER_BACKUP_DIR: /backups
+      RELAY_DOCKER_BACKUP_KEEP: "10"
+      RELAY_DOCKER_DRILL_HOURS: "24"
+      RELAY_DOCKER_PREVIEW_HOST: 127.0.0.1
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - .:/opt/relay:ro
-      - ${RELAY_DATA_DIR:-./relay-data}:/home/relay/.relay-v3
-      - ${RELAY_BACKUP_DIR:-./relay-backups}:/backups
+      - ${RELAY_COMPOSE_DIR:-/opt/relay}:${RELAY_COMPOSE_DIR:-/opt/relay}:ro
+      - ${RELAY_DATA_DIR:-/home/relay/.relay-v3}:/home/relay/.relay-v3
+      - ${RELAY_PROJECTS_DIR:-${RELAY_PROJECTS_ROOT:-/home/relay/projects}}:${RELAY_PROJECTS_DIR:-${RELAY_PROJECTS_ROOT:-/home/relay/projects}}:ro
+      - ${RELAY_BACKUP_DIR:-/home/relay/relay-backups}:/backups

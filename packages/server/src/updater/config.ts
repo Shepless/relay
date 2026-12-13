@@ -41,7 +41,19 @@ export interface SoakConfig {
  * The variables `docker-compose.yml` interpolates. Compose runs inside this sidecar on every update, so each one is
  * handed to it with the value the stack was first started with; one missing would quietly fall back to its default.
  */
-export const COMPOSE_VARS = ['RELAY_REGISTRY', 'RELAY_PROJECTS_ROOT', 'DOCKER_GID', 'RELAY_UPDATER_TOKEN'] as const;
+export const COMPOSE_VARS = [
+  'DOCKER_GID',
+  'PORT',
+  'RELAY_BACKUP_DIR',
+  'RELAY_COMPOSE_DIR',
+  'RELAY_DATA_DIR',
+  'RELAY_DOCKER_TOKEN',
+  'RELAY_HOME_DIR',
+  'RELAY_PROJECTS_DIR',
+  'RELAY_PROJECTS_ROOT',
+  'RELAY_REGISTRY',
+  'RELAY_UPDATER_TOKEN',
+] as const;
 
 type Env = Readonly<Record<string, string | undefined>>;
 

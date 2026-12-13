@@ -44,7 +44,7 @@ test('an export nothing imports fails knip', () => {
   assert.match(run.stdout, /Unused exports \(1\)\s+neverImported\s/);
 });
 
-test('relay-updater code may import node:* modules and its own files only', async () => {
+test('relay-docker code may import node:* modules and its own files only', async () => {
   const eslint = new ESLint({ cwd: ROOT });
   const filePath = join(ROOT, 'packages', 'server', 'src', 'updater', 'fixture.ts');
   const code = [
@@ -60,7 +60,7 @@ test('relay-updater code may import node:* modules and its own files only', asyn
   assert.deepEqual(result.messages.map((m) => `${m.line}:${m.ruleId}`), ['3:no-restricted-imports', '4:no-restricted-imports', '5:no-restricted-imports', '6:no-restricted-imports']);
 });
 
-test('the relay-updater bundle is built from its own folder alone and imports only node:* modules', async () => {
+test('the relay-docker bundle is built from its own folder alone and imports only node:* modules', async () => {
   const { metafile } = await build({
     absWorkingDir: ROOT,
     entryPoints: ['packages/server/src/updater/main.ts'],
@@ -69,7 +69,7 @@ test('the relay-updater bundle is built from its own folder alone and imports on
     format: 'esm',
     target: 'node22',
     write: false,
-    outfile: 'relay-updater.mjs',
+    outfile: 'relay-docker.mjs',
     metafile: true,
     logLevel: 'silent',
   });

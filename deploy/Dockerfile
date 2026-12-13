@@ -2,7 +2,7 @@
 # Relay v3 image, with ffmpeg/ffprobe for video keyframes on upload. Build from repo root: docker build -f deploy/Dockerfile -t <registry>/shepless/relay .
 # One image runs both containers of deploy/docker-compose.yml:
 # - `relay` (UID 1000) runs relay-server and its engines and owns ~/.relay-v3 (mode 0700). It has no Docker socket.
-# - `relay-updater` (dist/relay-updater.mjs, zero dependencies) is the only container given /var/run/docker.sock.
+# - `relay-docker` (dist/relay-docker.mjs, zero dependencies) is the only container given /var/run/docker.sock.
 
 FROM node:22-bookworm AS builder
 WORKDIR /build
@@ -44,10 +44,11 @@ RUN usermod -l relay -d /home/relay -m node \
 
 WORKDIR /app
 COPY --from=builder /build/dist ./dist
-# v2 hosts' compose files and relay-updater start these paths: each points at the v3 bundle, so the image drops in.
+# v2 hosts' compose files and the former relay-updater start these paths: each points at the v3 bundle, so the image drops in.
 RUN ln -s /app/dist/relay-server.mjs /app/dist/relay-server.js \
   && mkdir -p /app/scripts/server \
-  && ln -s /app/dist/relay-updater.mjs /app/scripts/server/app-updater.mjs
+  && ln -s /app/dist/relay-docker.mjs /app/dist/relay-updater.mjs \
+  && ln -s /app/dist/relay-docker.mjs /app/scripts/server/app-updater.mjs
 
 # The release the image was built for (docker build --build-arg RELAY_VERSION=...); empty means the package version.
 ARG RELAY_VERSION=""
