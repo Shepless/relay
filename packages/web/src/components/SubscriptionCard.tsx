@@ -117,7 +117,7 @@ function menuItems(
   onSignOut: () => void,
   onRemove: () => void,
 ): ComponentProps<typeof ActionMenu>['items'] {
-  const newer = version.available !== null && version.available !== version.current && version.trying === null ? version.available : null;
+  const newer = version.updateKind !== 'own' && version.available !== null && version.available !== version.current && version.trying === null ? version.available : null;
   const undo = version.note?.undo ?? null;
   return [
     ...(auth.signedIn

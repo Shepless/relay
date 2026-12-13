@@ -55,10 +55,10 @@ test('a probe checks for updates at once, an installed built-in adapter against 
   service.add({ op: 'add', id: 'cx', providerKey: 'codex', label: 'Codex', launch: { command: '/usr/local/bin/codex-acp', args: [], env: {} } });
 
   await service.probe('cl', true);
-  expect(store.subscriptions.get('cl')!.version).toMatchObject({ current: '0.115.0', available: '0.115.1', packageName: '@agentclientprotocol/claude-agent-acp', updateKind: 'own' });
+  expect(store.subscriptions.get('cl')!.version).toMatchObject({ current: '0.115.0', available: '0.115.1', packageName: '@agentclientprotocol/claude-agent-acp', updateKind: 'cli' });
 
   await service.probe('cx', true);
-  expect(store.subscriptions.get('cx')!.version).toMatchObject({ current: '0.115.0', available: null, packageName: '@zed-industries/codex-acp', updateKind: 'own' });
+  expect(store.subscriptions.get('cx')!.version).toMatchObject({ current: '0.115.0', available: null, packageName: '@zed-industries/codex-acp', updateKind: 'cli' });
   expect(fetched).toContain('https://registry.npmjs.org/@zed-industries%2Fcodex-acp/latest');
 });
 
@@ -104,6 +104,20 @@ test('an invalid version and an own binary are refused with nothing changed; a C
   tools.run.mockResolvedValueOnce({ code: 1, stdout: '' });
   await service.update('agy');
   expect(store.subscriptions.get('agy')!.version.note).toMatchObject({ bad: true, text: expect.stringContaining('exited 1') });
+});
+
+test('an installed built-in adapter updates by npm into ~/.npm-global, then is probed, and never asks npm for its version', async () => {
+  const tools = fakeTools({ homeDir: '/home/relay' });
+  tools.probe.mockResolvedValue(probeAnswer(['opus'], { agentVersion: '0.115.0' }));
+  const { store, service } = updating(tools);
+  service.add({ op: 'add', id: 'cl', providerKey: 'claude', label: 'Claude', launch: { command: 'claude-agent-acp', args: [], env: {} } });
+
+  tools.probe.mockResolvedValueOnce(probeAnswer(['opus'], { agentVersion: '0.117.1' }));
+  await service.update('cl', '0.117.1');
+
+  expect(tools.run.mock.calls).toEqual([['npm', ['install', '-g', '--prefix', '/home/relay/.npm-global', '--no-audit', '--no-fund', '@agentclientprotocol/claude-agent-acp@0.117.1'], 120_000]]);
+  expect(tools.probe).toHaveBeenLastCalledWith({ command: 'claude-agent-acp', args: [], env: {} }, expect.anything());
+  expect(store.subscriptions.get('cl')).toMatchObject({ launch: { command: 'claude-agent-acp' }, version: { current: '0.117.1', updateKind: 'cli', note: { bad: false } } });
 });
 
 test('an update waits for a probe under way, a second update meanwhile is refused, and a check during it writes nothing over it', async () => {

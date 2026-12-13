@@ -1,14 +1,17 @@
 // Connector versions and safe updates. An `npx`/`uvx` connector is updated by probe-before-switch: the candidate
 // version is started over ACP in a temporary folder first, and the launch is switched only when it answered, with the
-// version it came from kept for undo. A CLI runs only its plugin's static self-update, then is probed. Anything else is
-// the owner's own binary, which Relay does not update.
+// version it came from kept for undo. A CLI runs only its plugin's static self-update, then is probed. A built-in ACP
+// adapter's installed program is reinstalled into `~/.npm-global`, which the host's PATH puts ahead of `/usr/local/bin`.
+// Anything else is the owner's own binary, which Relay does not update.
+import { join } from 'node:path';
 import type { Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { messageOf } from './json';
 import { validateLaunch, withSecretEnv } from './launch';
 import type { ProviderRegistry } from './registry';
 import type { AcpProbe, ProviderPlugin, ProviderTools, StaticCommand } from './types';
-import { isLaterVersion, isValidVersion, parsePackageSpec, readCliVersion, withPackageVersion, type PackageSpec } from './version';
+import { ADAPTER_PACKAGES } from './acp';
+import { isLaterVersion, isValidVersion, parsePackageSpec, programOf, readCliVersion, withPackageVersion, type PackageSpec } from './version';
 
 const CANDIDATE_PROBE_TIMEOUT_MS = 30_000;
 const CLI_UPDATE_TIMEOUT_MS = 120_000;
@@ -59,9 +62,17 @@ export class ConnectorUpdater {
     const spec = parsePackageSpec(subscription.launch);
     if (spec) return this.switchPackage(subscription, spec, target, secretEnv);
     const plugin = this.providers.get(subscription.providerKey);
-    const command = plugin.cliUpdateCommand?.(subscription) ?? null;
+    const command = plugin.cliUpdateCommand?.(subscription) ?? this.adapterInstallCommand(subscription, target);
     if (command) return this.selfUpdate(subscription, plugin, command, target, secretEnv);
     throw new Error(`${subscription.label} runs its own program (${subscription.launch.command}): update it yourself, then probe it`);
+  }
+
+  /** Installs a built-in adapter's package into the user-level npm prefix, so it needs no root and outlives the image's copy. */
+  private adapterInstallCommand(subscription: Subscription, target: string): StaticCommand | null {
+    const program = programOf(subscription.launch.command);
+    if (!Object.hasOwn(ADAPTER_PACKAGES, program)) return null;
+    const prefix = join(this.tools.homeDir, '.npm-global');
+    return { command: 'npm', args: ['install', '-g', '--prefix', prefix, '--no-audit', '--no-fund', `${ADAPTER_PACKAGES[program]!}@${target}`] };
   }
 
   private async switchPackage(subscription: Subscription, spec: PackageSpec, target: string, secretEnv: Readonly<Record<string, string>>): Promise<void> {
@@ -96,7 +107,8 @@ export class ConnectorUpdater {
     } catch (error) {
       return this.fail(subscription, `The ${subscription.label} update did not finish: ${messageOf(error)}. Its launch was not changed.`);
     }
-    const current = probe.agentVersion ?? (await readCliVersion(this.tools, command.command)) ?? subscription.version.current;
+    // `npm --version` is npm's own, never the connector's
+    const current = probe.agentVersion ?? (command.command === 'npm' ? null : await readCliVersion(this.tools, command.command)) ?? subscription.version.current;
     const note = { text: `${subscription.label} updated${current === null ? '' : ` to ${current}`}.`, bad: false, undo: null };
     this.store.recordVersion(subscription.id, { ...subscription.version, current, available: null, updateKind: 'cli', trying: null, note });
     this.store.recordProbe(subscription.id, probeRecord(subscription, plugin, probe));

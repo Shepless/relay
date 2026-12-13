@@ -275,3 +275,13 @@ test('an Antigravity card shows only its Gemini usage, never a Claude or GPT win
   expect(usage?.querySelectorAll('li')).toHaveLength(1);
   act(() => screen.root.unmount());
 });
+
+test('a custom own binary offers no Update action even when a newer version is known', async () => {
+  const screen = renderSubscriptions();
+  screen.show([subscription('own', 'Own Tool', { version: { ...DEFAULT_VERSION, current: '1.0.0', available: '1.1.0', updateKind: 'own' } })]);
+  act(() => void buttonIn(document, 'Own Tool actions').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map((item) => item.textContent ?? '');
+  expect(items.length).toBeGreaterThan(0);
+  expect(items.some((text) => text.startsWith('Update'))).toBe(false);
+  act(() => screen.root.unmount());
+});

@@ -43,7 +43,7 @@ test('the one runtime image carries ffmpeg/ffprobe and the pinned ACP adapter, a
   expect(runtimeStage).toMatch(/^FROM node:22-bookworm-slim AS runtime$/m);
   // Debian's ffmpeg package installs both ffmpeg and ffprobe
   expect(runtimeStage).toMatch(/apt-get install -y --no-install-recommends [^\n]*\bffmpeg\b/);
-  expect(runtimeStage).toMatch(/npm install -g [^\n]*@agentclientprotocol\/claude-agent-acp@0\.115\.0\b/);
+  expect(runtimeStage).toMatch(/npm install -g [^\n]*@agentclientprotocol\/claude-agent-acp@0\.117\.1\b/);
   // declared in the runtime stage (an ARG does not cross stages) and carried into the server's environment
   expect(runtimeStage).toMatch(/^ARG RELAY_VERSION=""$/m);
   expect(runtimeStage).toMatch(/^\s*RELAY_VERSION=\$\{RELAY_VERSION\}/m);

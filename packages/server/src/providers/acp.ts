@@ -13,8 +13,8 @@ export const ADAPTER_PACKAGES: Readonly<Record<string, string>> = {
 
 /**
  * The versions of a launch's `npx`/`uvx` package: the pinned (else last probed) one, and the newest the ACP Registry
- * lists, else npm's or PyPI's. A launch running no package is the owner's to update (`own`), its probed version shown,
- * with the newest of its npm package when it runs a built-in adapter's installed program.
+ * lists, else npm's or PyPI's. A launch running no package shows its probed version: a built-in adapter's installed program (`cli`)
+ * also the newest of its npm package, any other program is the owner's to update (`own`).
  */
 export async function packageUpdateCheck(tools: ProviderTools, subscription: Subscription, listed: ReadonlyMap<string, string>): Promise<UpdateCheckResult> {
   const spec = parsePackageSpec(subscription.launch);
@@ -23,7 +23,7 @@ export async function packageUpdateCheck(tools: ProviderTools, subscription: Sub
     const program = programOf(subscription.launch.command);
     const adapter = Object.hasOwn(ADAPTER_PACKAGES, program) ? ADAPTER_PACKAGES[program]! : null;
     const available = adapter === null ? null : (listed.get(adapter) ?? (await latestPublished(tools, 'npm', adapter)));
-    return { current: probed, available, packageName: adapter, updateKind: 'own' };
+    return { current: probed, available, packageName: adapter, updateKind: adapter === null ? 'own' : 'cli' };
   }
   const available = listed.get(spec.packageName) ?? (await latestPublished(tools, spec.kind, spec.packageName));
   return { current: spec.version ?? probed, available, packageName: spec.packageName, updateKind: spec.kind };
