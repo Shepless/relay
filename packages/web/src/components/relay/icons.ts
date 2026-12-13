@@ -9,7 +9,7 @@ import {
   PanelRight, Paperclip, PenLine, Pin, Play, Plug, Plus, RefreshCw, Rocket, RotateCcw, RotateCw, Scan, ScrollText, Search, Server,
   Settings, Shield, SlidersHorizontal, Smartphone, SquarePlus, Sparkles, Square, SquareCheck, SquareKanban, SquareTerminal, Tablet, Terminal,
   Trash2, TriangleAlert, Undo2, Upload, Webhook, Workflow, Wrench, X, Zap,
-  BoxSelect, CornerDownLeft, Cpu, Link2, MousePointer, Pause, Send, Tag,
+  BoxSelect, CornerDownLeft, Cpu, Link2, Maximize2, MousePointer, Pause, Send, Tag,
 } from 'lucide-react';
 
 export const ICONS = {
@@ -67,6 +67,7 @@ export const ICONS = {
   'list-filter': ListFilter,
   'list-x': ListX,
   'loader-circle': LoaderCircle,
+  'maximize-2': Maximize2,
   'menu': Menu,
   'message-square': MessageSquare,
   'messages-square': MessagesSquare,

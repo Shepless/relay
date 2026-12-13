@@ -6,6 +6,7 @@ import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { DiffFile, DiffStat } from './DiffFile';
+import { FullScreenDiffModal } from './FullScreenDiffModal';
 import { diffTotals, extend, formatDrafts, useDrafts, type Composer, type Diff, type DiffFileData, type Draft, type Drafts, type Side } from './diff-state';
 import type { ThreadControls } from './LineThread';
 import { LookClosely, type Focus, type LookItem } from './LookClosely';
@@ -119,6 +120,13 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
   const [composer, setComposer] = useState<Composer | null>(null);
   const [looking, setLooking] = useState(true);
   const [focus, setFocus] = useState<Focus | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [viewed, setViewed] = useState<ReadonlySet<string>>(new Set());
+  const onViewed = useCallback((path: string, on: boolean) => setViewed((now) => {
+    const next = new Set(now);
+    if (on) next.add(path); else next.delete(path);
+    return next;
+  }), []);
   const onCancel = useCallback(() => setComposer(null), []);
   // once the slice is no longer held for the owner (answered, or stopped), what was written is stale
   useEffect(() => {
@@ -143,18 +151,27 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
     onDelete: (draft) => store.remove(draft.id),
   };
   const onLine = (path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n));
+  const footer = review === null ? null : (
+    <ReviewFooter review={review} count={drafts.length} composing={composer !== null} busy={busy} flush={expanded}
+      onRequest={() => void send(false, formatDrafts(drafts))} onApprove={() => void send(true, '')} />
+  );
   return (
     <>
       {diff.truncatedFiles && <p className="text-xs text-muted-foreground">{`Showing ${diff.files.length} of ${diff.totalFiles} files.`}</p>}
       {diff.worktree !== null && <div className="flex justify-end"><PreviewSliceButton projectId={projectId} worktree={diff.worktree} /></div>}
       <QaProofStrip projectId={projectId} attachments={attachments} />
       <LookClosely items={looks} open={looking} onToggle={() => setLooking((now) => !now)} onJump={(item) => setFocus({ path: item.file, line: item.line })} />
-      <JumpList diff={diff} comments={countByPath(drafts)} />
-      {diff.files.map((file, at) => <DiffFile key={file.path} id={fileId(at)} file={file} controls={controls} onLine={onLine} load={load} looks={looking ? looks : []} focus={focus} />)}
-      {review !== null && (
-        <ReviewFooter review={review} count={drafts.length} composing={composer !== null} busy={busy}
-          onRequest={() => void send(false, formatDrafts(drafts))} onApprove={() => void send(true, '')} />
-      )}
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1"><JumpList diff={diff} comments={countByPath(drafts)} /></div>
+        <Button icon="maximize-2" onClick={() => setExpanded(true)}>Full screen</Button>
+      </div>
+      {diff.files.map((file, at) => (
+        <DiffFile key={file.path} id={fileId(at)} file={file} controls={controls} onLine={onLine} load={load} looks={looking ? looks : []} focus={focus}
+          viewed={viewed.has(file.path)} onViewed={(on) => onViewed(file.path, on)} />
+      ))}
+      {!expanded && footer}
+      <FullScreenDiffModal open={expanded} onClose={() => setExpanded(false)} diff={diff} controls={controls} onLine={onLine} load={load} looks={looks} looking={looking} onLooking={setLooking}
+        viewed={viewed} onViewed={onViewed} footer={footer} />
     </>
   );
 }

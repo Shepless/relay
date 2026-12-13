@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import type { DiffLineData, Side } from './diff-state';
 import { lineAnchor } from './diff-state';
@@ -10,13 +11,35 @@ interface DiffRowProps {
   readonly onComment?: ((side: Side, n: number) => void) | undefined;
   /** The reviewer's numbered callouts on this line. */
   readonly marks?: readonly number[] | undefined;
+  /** Search hits in this line's text. */
+  readonly highlights?: readonly Highlight[] | undefined;
+}
+
+/** A search hit inside one line's text; `current` is the one the search bar is stopped on. */
+export interface Highlight {
+  readonly start: number;
+  readonly end: number;
+  readonly current: boolean;
+}
+
+/** The text with each hit wrapped in a `<mark>`; the current one is flagged for scrolling to. */
+function withHighlights(text: string, highlights: readonly Highlight[]): ReactNode {
+  if (highlights.length === 0) return text;
+  const parts: ReactNode[] = [];
+  let from = 0;
+  for (const { start, end, current } of highlights) {
+    parts.push(text.slice(from, start), <mark key={start} data-current-match={current || undefined} className={cn('rounded-sm text-foreground', current ? 'bg-primary/60' : 'bg-warning/40')}>{text.slice(start, end)}</mark>);
+    from = end;
+  }
+  parts.push(text.slice(from));
+  return parts;
 }
 
 const TONE = { add: 'bg-success/10', del: 'bg-destructive/10', context: '' } as const;
 const SIGN = { add: '+', del: '−', context: ' ' } as const;
 
 /** One unified-diff line: both line numbers, the `+` that comments on it, the sign and the code. */
-export function DiffRow({ line, selected, onComment, marks = [] }: DiffRowProps) {
+export function DiffRow({ line, selected, onComment, marks = [], highlights = [] }: DiffRowProps) {
   const anchor = lineAnchor(line);
   return (
     <div className={cn('group grid min-w-max grid-cols-[3rem_3rem_2rem_1fr] items-center font-mono text-[11px] leading-5 max-md:grid-cols-[2.25rem_2rem_1fr]', TONE[line.kind], selected && 'bg-primary/15')}>
@@ -26,7 +49,43 @@ export function DiffRow({ line, selected, onComment, marks = [] }: DiffRowProps)
         <button type="button" aria-label={`Comment on ${line.kind === 'del' ? 'removed ' : ''}line ${anchor.n}`} onClick={() => onComment(anchor.side, anchor.n)}
           className="mx-auto flex size-5 cursor-pointer items-center justify-center rounded-sm bg-primary text-primary-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:size-7 max-md:opacity-100">+</button>
       ) : <span />}
-      <code className="pr-4 whitespace-pre"><span className="text-muted-foreground select-none">{SIGN[line.kind]}</span>{line.text}{marks.map((n) => <span key={n} aria-label={`Look closely ${n}`} className="ml-2 inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground select-none">{n}</span>)}</code>
+      <code className="pr-4 whitespace-pre"><span className="text-muted-foreground select-none">{SIGN[line.kind]}</span>{withHighlights(line.text, highlights)}{marks.map((n) => <span key={n} aria-label={`Look closely ${n}`} className="ml-2 inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground select-none">{n}</span>)}</code>
+    </div>
+  );
+}
+
+/** What one half of a split row draws; a null `line` is a hatched gap where the other side has no counterpart. */
+export interface SplitSideData {
+  readonly line: DiffLineData | null;
+  readonly selected: boolean;
+  readonly marks: readonly number[];
+  readonly highlights: readonly Highlight[];
+}
+
+const HATCH = 'bg-[repeating-linear-gradient(135deg,var(--border)_0_1px,transparent_1px_6px)]';
+
+function SplitHalf({ side, comment, onComment }: { readonly side: SplitSideData; readonly comment: boolean; readonly onComment?: DiffRowProps['onComment'] }) {
+  const { line } = side;
+  if (line === null) return <div aria-hidden="true" data-gap="" className={cn('min-h-5 border-r border-border last:border-r-0', HATCH)} />;
+  const anchor = comment ? lineAnchor(line) : null;
+  return (
+    <div className={cn('group grid min-w-0 grid-cols-[3rem_2rem_1fr] items-start border-r border-border last:border-r-0', TONE[line.kind], side.selected && 'bg-primary/15')}>
+      <span className="pr-2 text-right text-muted-foreground tabular-nums select-none">{line.kind === 'del' ? line.oldLine : line.newLine}</span>
+      {anchor !== null && onComment !== undefined ? (
+        <button type="button" aria-label={`Comment on ${line.kind === 'del' ? 'removed ' : ''}line ${anchor.n}`} onClick={() => onComment(anchor.side, anchor.n)}
+          className="mx-auto flex size-5 cursor-pointer items-center justify-center rounded-sm bg-primary text-primary-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100">+</button>
+      ) : <span />}
+      <code className="pr-2 break-all whitespace-pre-wrap"><span className="text-muted-foreground select-none">{SIGN[line.kind]}</span>{withHighlights(line.text, side.highlights)}{side.marks.map((n) => <span key={n} aria-label={`Look closely ${n}`} className="ml-2 inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground select-none">{n}</span>)}</code>
+    </div>
+  );
+}
+
+/** One side-by-side line pair: removals on the left, additions on the right, context on both. */
+export function SplitDiffRow({ left, right, onComment }: { readonly left: SplitSideData; readonly right: SplitSideData; readonly onComment?: DiffRowProps['onComment'] }) {
+  return (
+    <div className="grid grid-cols-2 font-mono text-[11px] leading-5">
+      <SplitHalf side={left} comment={left.line?.kind === 'del'} onComment={onComment} />
+      <SplitHalf side={right} comment onComment={onComment} />
     </div>
   );
 }

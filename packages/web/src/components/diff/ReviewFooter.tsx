@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ConfirmModal } from '../../ui/modal';
+import { cn } from '../../ui/cn';
 import { Button } from '../relay/Button';
 
 /** The two holds a review answers: an owner gate, or a failure needing a decision. */
@@ -12,6 +13,8 @@ interface ReviewFooterProps {
   /** A comment is open: it has to be added or discarded before the owner answers. */
   readonly composing: boolean;
   readonly busy: boolean;
+  /** Sits in a bar of its own (the full-screen modal) instead of sticking to the foot of a scrolling sheet. */
+  readonly flush?: boolean;
   readonly onRequest: () => void;
   readonly onApprove: () => void;
 }
@@ -25,11 +28,11 @@ function hint(count: number, composing: boolean): string {
 }
 
 /** The sticky bar of a review: send the drafts back (straight to the repair step), or approve (asking first if drafts would be dropped). */
-export function ReviewFooter({ review, count, composing, busy, onRequest, onApprove }: ReviewFooterProps) {
+export function ReviewFooter({ review, count, composing, busy, flush = false, onRequest, onApprove }: ReviewFooterProps) {
   const [confirming, setConfirming] = useState(false);
   const words = WORDS[review];
   return (
-    <div role="toolbar" aria-label="Review" className="sticky bottom-0 z-10 -mx-4 -mb-4 flex flex-wrap items-center gap-2 border-t border-border bg-card px-4 py-3 md:-mx-6 md:-mb-4 md:px-6">
+    <div role="toolbar" aria-label="Review" className={cn('flex flex-wrap items-center gap-2 bg-card px-4 py-3', flush ? 'md:px-6' : 'sticky bottom-0 z-10 -mx-4 -mb-4 border-t border-border md:-mx-6 md:-mb-4 md:px-6')}>
       <span className="min-w-0 flex-1 text-xs text-muted-foreground">{hint(count, composing)}</span>
       <Button disabled={composing || busy || count === 0} onClick={onRequest}>{`${words.request} (${count})`}</Button>
       <Button variant="primary" disabled={composing || busy} onClick={() => (count > 0 ? setConfirming(true) : onApprove())}>{words.approve}</Button>
