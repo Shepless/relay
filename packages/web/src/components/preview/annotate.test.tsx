@@ -139,6 +139,9 @@ test('desktop: Pick element via the Dev Bridge and Draw box fill the tray; categ
   // the page's size is the surface's at send time (jsdom lays nothing out, so give it one)
   vi.spyOn(el('[data-annotate-surface]'), 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 1024.4, height: 640 }));
   click(control('Send to Lead Chat'));
+  // the connected page is asked for a live capture first; this one has none to give
+  bridge({ type: 'captured', id: (post.mock.calls.at(-1)?.[0] as { id: string }).id, dataUrl: null });
+  await act(async () => undefined);
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({
     kind: 'web',
     route: '/billing',
@@ -249,4 +252,43 @@ test('Dev Bridge scroll updates do not re-render PreviewScreen, propagate lazily
   drag([10, 20], [110, 80]);
   click(control('Send to Lead Chat'));
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', scrollY: 0 });
+});
+
+/** A connected page, one box drawn, Send pressed: the capture request the frame was asked for. */
+function sendConnected() {
+  const screen = renderPreview(false);
+  screen.show('running', { startedAt: 1 });
+  bridge({ type: 'ready', route: '/' });
+  const post = vi.spyOn((el('iframe') as HTMLIFrameElement).contentWindow as Window, 'postMessage').mockImplementation(() => undefined);
+  click(control('Annotate'));
+  click(control('Draw box'));
+  drag([10, 20], [110, 80]);
+  click(control('Send to Lead Chat'));
+  return { screen, request: () => post.mock.calls.at(-1)?.[0] as { type: string; id: string; pins: unknown[] } };
+}
+
+test('a connected page is asked for a live capture with the pins, and the answer rides along on preview.annotate', async () => {
+  vi.useFakeTimers();
+  const { screen, request } = sendConnected();
+  expect(request()).toMatchObject({ type: 'capture', pins: [{ n: 1, rect: { x: 10, y: 20, width: 100, height: 60 } }] });
+  expect(screen.calls('preview.annotate')).toHaveLength(0);
+  bridge({ type: 'captured', id: request().id, dataUrl: 'data:image/png;base64,iVBORw0KGgo=' });
+  await act(async () => undefined);
+  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', screenshotDataUrl: 'data:image/png;base64,iVBORw0KGgo=' });
+  vi.useRealTimers();
+});
+
+test('without a usable live capture (null answer, or none within 3s) the annotation is sent without a screenshot', async () => {
+  vi.useFakeTimers();
+  const first = sendConnected();
+  bridge({ type: 'captured', id: first.request().id, dataUrl: null });
+  await act(async () => undefined);
+  expect(first.screen.calls('preview.annotate').at(-1)?.call?.input).not.toHaveProperty('screenshotDataUrl');
+  await first.screen.answer('preview.annotate');
+
+  document.body.innerHTML = '';
+  const second = sendConnected();
+  await act(async () => void vi.advanceTimersByTime(3_000));
+  expect(second.screen.calls('preview.annotate').at(-1)?.call?.input).not.toHaveProperty('screenshotDataUrl');
+  vi.useRealTimers();
 });

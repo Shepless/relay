@@ -2,7 +2,7 @@ import { ANNOTATE_LIMITS, type RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
-import type { BridgePick } from './useDevBridge';
+import type { BridgePick, CapturePin } from './useDevBridge';
 
 type WebAnnotation = Extract<RpcInput<'preview.annotate'>, { kind: 'web' }>;
 export type Pin = WebAnnotation['pins'][number];
@@ -103,6 +103,8 @@ export interface AnnotateSession {
   readonly networkErrors: readonly string[];
   readonly target: string | null;
   readonly setPicker: (enabled: boolean) => void;
+  /** Asks the page for a live screenshot with the pins drawn on; null when it cannot or is too slow. */
+  readonly capture: (pins: readonly CapturePin[]) => Promise<string | null>;
   readonly onExit: () => void;
 }
 
@@ -130,32 +132,39 @@ export function useSendAnnotation(session: AnnotateSession | null): Sender {
   }, [open]);
   const send = () => {
     if (session === null || sending || session.annotation.pins.length === 0) return;
-    const page = session.annotation.surface.current?.getBoundingClientRect();
-    const input: WebAnnotation = {
-      kind: 'web',
-      route: session.route ?? '/',
-      scrollY: session.getScrollY(),
-      viewport: { width: clampSize(page?.width ?? 0), height: clampSize(page?.height ?? 0) },
-      target: session.target,
-      pins: [...session.annotation.pins],
-      consoleErrors: [...session.consoleErrors],
-      networkErrors: [...session.networkErrors],
-    };
     const mine = ++generation.current;
     const current = () => generation.current === mine;
     setSending(true);
     setError(null);
-    socket
-      .call('preview.annotate', input, session.projectId)
-      .then(() => {
-        if (current()) session.onExit();
-      })
-      .catch((failure: unknown) => {
-        if (current()) setError(messageOf(failure));
-      })
-      .finally(() => {
-        if (current()) setSending(false);
-      });
+    const submit = (screenshotDataUrl: string | null) => {
+      if (!current()) return;
+      const page = session.annotation.surface.current?.getBoundingClientRect();
+      const input: WebAnnotation = {
+        kind: 'web',
+        route: session.route ?? '/',
+        scrollY: session.getScrollY(),
+        viewport: { width: clampSize(page?.width ?? 0), height: clampSize(page?.height ?? 0) },
+        target: session.target,
+        pins: [...session.annotation.pins],
+        consoleErrors: [...session.consoleErrors],
+        networkErrors: [...session.networkErrors],
+        ...(screenshotDataUrl === null ? {} : { screenshotDataUrl }),
+      };
+      socket
+        .call('preview.annotate', input, session.projectId)
+        .then(() => {
+          if (current()) session.onExit();
+        })
+        .catch((failure: unknown) => {
+          if (current()) setError(messageOf(failure));
+        })
+        .finally(() => {
+          if (current()) setSending(false);
+        });
+    };
+    // only a page whose bridge has spoken can capture; any other send goes straight to the engine's own capture
+    if (session.connected) void session.capture(session.annotation.pins.map(({ n, rect }) => ({ n, rect }))).then(submit);
+    else submit(null);
   };
   return { sending, error, send };
 }

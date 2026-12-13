@@ -46,6 +46,10 @@ const MAX_PINS = ANNOTATE_LIMITS.pins;
 const pageSize = number({ integer: true, min: 200, max: 4_096 });
 const rectNumber = number({ min: 0, max: 100_000 });
 
+/** The most characters a live page capture's data URL carries: 2.5 MB of image as base64, plus its prefix. */
+const SCREENSHOT_DATA_URL_MAX_CHARS = 3_500_000;
+const screenshotDataUrl = branded(`data URL of at most ${SCREENSHOT_DATA_URL_MAX_CHARS} characters`, (value: string): value is string => value.length <= SCREENSHOT_DATA_URL_MAX_CHARS);
+
 /** One numbered callout the owner drew on the page: an element or a free box, with a category and a note. */
 const pin = object({
   n: number({ integer: true, min: 1, max: MAX_PINS }),
@@ -70,6 +74,8 @@ const annotation = discriminated(
     pins: array(pin),
     consoleErrors: optional(array(string())),
     networkErrors: optional(array(string())),
+    /** The framed page as the Dev Bridge saw it live, callouts drawn on; the engine takes it ahead of its own headless capture when it is a sound PNG/JPEG. */
+    screenshotDataUrl: optional(screenshotDataUrl),
   }),
   object({
     kind: literal('console'),

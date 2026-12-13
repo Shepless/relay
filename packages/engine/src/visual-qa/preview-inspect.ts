@@ -138,6 +138,24 @@ async function keepPng(recordsDir: string, name: string, png: Buffer): Promise<{
   return { path: `${QA_DIR}/${name}`, absolute };
 }
 
+/** The largest live capture kept, in bytes. */
+const MAX_CLIENT_SHOT_BYTES = 2_500_000;
+const IMAGE_DATA_URL = /^data:image\/(png|jpeg);base64,/;
+const MAGIC = { png: [0x89, 0x50, 0x4e, 0x47], jpeg: [0xff, 0xd8, 0xff] } as const;
+
+/** A live capture the owner's browser took (a `data:image/png|jpeg;base64,` URL) kept in `<recordsDir>/qa/`; null when it is not a sound image within the size bound, so the headless capture takes over. */
+export async function saveClientAnnotatedScreenshot(
+  recordsDir: string, dataUrl: string, { now = Date.now }: Pick<InspectOptions, 'now'> = {},
+): Promise<{ screenshotPath: string; absolutePath: string } | null> {
+  const prefix = IMAGE_DATA_URL.exec(dataUrl);
+  if (prefix === null || dataUrl.length - prefix[0].length > Math.ceil((MAX_CLIENT_SHOT_BYTES * 4) / 3) + 4) return null;
+  const bytes = Buffer.from(dataUrl.slice(prefix[0].length), 'base64');
+  const kind = prefix[1] === 'png' ? 'png' : 'jpeg';
+  if (bytes.length === 0 || bytes.length > MAX_CLIENT_SHOT_BYTES || !MAGIC[kind].every((byte, index) => bytes[index] === byte)) return null;
+  const kept = await keepPng(recordsDir, `annotate-${now()}.png`, bytes);
+  return { screenshotPath: kept.path, absolutePath: kept.absolute };
+}
+
 /** A screenshot of one page of the preview, kept in `<recordsDir>/qa/`; `{ unavailable }` when no Chromium can start. */
 export async function capturePreviewScreenshot(
   upstream: string, recordsDir: string, input: { readonly path?: string; readonly viewport?: InspectViewport; readonly fullPage?: boolean },

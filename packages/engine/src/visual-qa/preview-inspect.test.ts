@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { hostTools } from '../tools/host-tools';
 import type { HostBridge } from '../tools/preview';
 import { previewHandlers } from '../views/preview-handlers';
-import { capturePreviewScreenshot, captureAnnotatedScreenshot, inspectPreviewSnapshot } from './preview-inspect';
+import { capturePreviewScreenshot, captureAnnotatedScreenshot, inspectPreviewSnapshot, saveClientAnnotatedScreenshot } from './preview-inspect';
 import type { BrowserDriver, BrowserPage, PageSource, Viewport } from './types';
 
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -129,4 +129,35 @@ test('a console selection is sent as a fenced, colour-stripped block with no scr
   const pin = { n: 1, mode: 'box', category: 'bug', note: '', rect: { x: 0, y: 0, width: 1, height: 1 } } as const;
   await expect(annotateHarness(false).annotate({ kind: 'web', route: '/', viewport: { width: 400, height: 400 }, pins: [pin] })).rejects.toThrow('not running');
   await expect(annotate({ kind: 'web', route: '/', viewport: { width: 400, height: 400 }, pins: [] })).rejects.toThrow('1 to 20');
+});
+
+const live = (type: string, bytes: Buffer) => `data:image/${type};base64,${bytes.toString('base64')}`;
+
+test('a live capture of the owner\'s page is kept as it is, ahead of the headless capture, when it is a sound PNG or JPEG', async () => {
+  const saved = await saveClientAnnotatedScreenshot(records, live('png', PNG), { now: () => 7 });
+  expect(saved).toEqual({ screenshotPath: 'qa/annotate-7.png', absolutePath: join(records, 'qa', 'annotate-7.png') });
+  expect(readFileSync(join(records, 'qa', 'annotate-7.png'))).toEqual(PNG);
+  expect(await saveClientAnnotatedScreenshot(records, live('jpeg', Buffer.from('ffd8ffe0', 'hex')), { now: () => 8 })).toMatchObject({ screenshotPath: 'qa/annotate-8.png' });
+
+  const fake = fakeDriver();
+  const chat: Pick<RpcHandlerMap, 'chat.open' | 'chat.send'> = { 'chat.open': async () => ({ sessionId: SESSION as never }), 'chat.send': async () => ({ ok: true }) };
+  const handlers = previewHandlers({ bridge: { preview: async () => ({ upstream: UPSTREAM, surface: 'web' }) }, chat, recordsDir: records, inspect: { driver: fake.driver, now: () => 9 } });
+  const web = { kind: 'web' as const, route: '/', viewport: { width: 400, height: 400 }, pins: [{ n: 1, mode: 'box' as const, category: 'bug' as const, note: '', rect: { x: 0, y: 0, width: 5, height: 5 } }] };
+  const out = await handlers['preview.annotate']({ ...web, screenshotDataUrl: live('png', PNG) });
+  expect(out.screenshotPath).toMatch(/^qa\/annotate-\d+\.png$/);
+  expect(fake.loads).toHaveLength(0);
+});
+
+test('a live capture that is not an image of the claimed type or is over 2.5 MB is refused, so the headless capture takes over', async () => {
+  expect(await saveClientAnnotatedScreenshot(records, live('png', Buffer.from('not a png')))).toBeNull();
+  expect(await saveClientAnnotatedScreenshot(records, live('jpeg', PNG))).toBeNull();
+  expect(await saveClientAnnotatedScreenshot(records, 'data:text/html;base64,AAAA')).toBeNull();
+  expect(await saveClientAnnotatedScreenshot(records, live('png', Buffer.concat([PNG, Buffer.alloc(2_500_000)])))).toBeNull();
+
+  const fake = fakeDriver();
+  const chat: Pick<RpcHandlerMap, 'chat.open' | 'chat.send'> = { 'chat.open': async () => ({ sessionId: SESSION as never }), 'chat.send': async () => ({ ok: true }) };
+  const handlers = previewHandlers({ bridge: { preview: async () => ({ upstream: UPSTREAM, surface: 'web' }) }, chat, recordsDir: records, inspect: { driver: fake.driver, now: () => 9 } });
+  const out = await handlers['preview.annotate']({ kind: 'web', route: '/', viewport: { width: 400, height: 400 }, screenshotDataUrl: 'data:image/png;base64,AAAA', pins: [{ n: 1, mode: 'box', category: 'bug', note: '', rect: { x: 0, y: 0, width: 5, height: 5 } }] });
+  expect(out.screenshotPath).toBe('qa/annotate-9.png');
+  expect(fake.loads).toHaveLength(1);
 });

@@ -2,7 +2,7 @@
 // written up as one Markdown message to the primary Lead chat. It is served here, not by the host, because the browser
 // that draws the callouts and the chat that receives them are the engine's alone; only the preview's address comes over the bridge.
 import { ANNOTATE_LIMITS, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { captureAnnotatedScreenshot, type InspectOptions } from '../visual-qa/preview-inspect';
+import { captureAnnotatedScreenshot, saveClientAnnotatedScreenshot, type InspectOptions } from '../visual-qa/preview-inspect';
 
 type Annotate = RpcInput<'preview.annotate'>;
 type WebAnnotation = Extract<Annotate, { kind: 'web' }>;
@@ -74,7 +74,8 @@ export function previewHandlers({ bridge, chat, recordsDir, inspect }: PreviewPl
       if (input.kind === 'web') {
         const { upstream, surface } = (await bridge.preview('upstream', {})) as Upstream;
         if (upstream === null || surface !== 'web') throw new Error('The preview is not running a web page to annotate');
-        const captured = await captureAnnotatedScreenshot(upstream, recordsDir, input, inspect);
+        const live = input.screenshotDataUrl === undefined ? null : await saveClientAnnotatedScreenshot(recordsDir, input.screenshotDataUrl, inspect);
+        const captured = live === null ? await captureAnnotatedScreenshot(upstream, recordsDir, input, inspect) : { ...live, fallbackReason: null };
         shot = captured;
         text = webMessage(input, branchOf(input.target), captured.fallbackReason);
       } else text = consoleMessage(input, branchOf(input.target));

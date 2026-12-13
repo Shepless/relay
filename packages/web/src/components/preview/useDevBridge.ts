@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 
+/** How long a live capture may take before the owner's send goes on without it. */
+const CAPTURE_TIMEOUT_MS = 3_000;
+
+/** One callout as the framed page draws it: its number and box in the page's viewport. */
+export interface CapturePin {
+  readonly n: number;
+  readonly rect: BridgePick['rect'];
+}
+
+interface PendingCapture {
+  readonly resolve: (dataUrl: string | null) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
 /** The page's own origin when `url` is an http(s) address, else null: a `null` or non-web origin is never trusted. */
 function originOf(url: string | null): string | null {
   if (url === null) return null;
@@ -78,13 +92,22 @@ function route(handlers: DevBridgeHandlers, message: Record<string, unknown>): v
   return undefined;
 }
 
+/** Hands a `captured` answer to the request waiting for it; anything but an image data URL counts as no capture. */
+function answerCapture(pending: ReadonlyMap<string, PendingCapture>, message: Record<string, unknown>): void {
+  const id = str(message['id']);
+  const dataUrl = str(message['dataUrl']);
+  if (id !== null) pending.get(id)?.resolve(dataUrl !== null && dataUrl.startsWith('data:image/') ? dataUrl : null);
+}
+
 /**
  * Listens to the opt-in Dev Bridge inside the preview frame. A message counts only from the frame's own `contentWindow`
  * at the preview's own origin and with the bridge's marker, so no other window or page can pose as the product.
  */
-export function useDevBridge(frame: RefObject<HTMLIFrameElement | null>, url: string | null, handlers: DevBridgeHandlers): { readonly setPicker: (enabled: boolean) => void } {
+export function useDevBridge(frame: RefObject<HTMLIFrameElement | null>, url: string | null, handlers: DevBridgeHandlers): { readonly setPicker: (enabled: boolean) => void; readonly capture: (pins: readonly CapturePin[]) => Promise<string | null> } {
   const latest = useRef(handlers);
   latest.current = handlers;
+  const pending = useRef(new Map<string, PendingCapture>());
+  const nextId = useRef(0);
   const expectedOrigin = originOf(url);
   // posts only to the preview's own origin, so no other page the frame has navigated to hears the owner's picker
   const setPicker = useCallback(
@@ -93,6 +116,27 @@ export function useDevBridge(frame: RefObject<HTMLIFrameElement | null>, url: st
     },
     [frame, expectedOrigin],
   );
+  // resolves null on a missing bridge, a null answer or the timeout, so the caller always carries on
+  const capture = useCallback(
+    (pins: readonly CapturePin[]) =>
+      new Promise<string | null>((resolve) => {
+        const target = frame.current?.contentWindow;
+        if (expectedOrigin === null || !target) return resolve(null);
+        const id = `capture-${++nextId.current}`;
+        const settle = (dataUrl: string | null) => {
+          clearTimeout(pending.current.get(id)?.timer);
+          pending.current.delete(id);
+          resolve(dataUrl);
+        };
+        pending.current.set(id, { resolve: settle, timer: setTimeout(() => settle(null), CAPTURE_TIMEOUT_MS) });
+        target.postMessage({ __relayDevBridge: 1, type: 'capture', id, pins }, expectedOrigin);
+      }),
+    [frame, expectedOrigin],
+  );
+  useEffect(() => {
+    const waiting = pending.current;
+    return () => [...waiting.values()].forEach((entry) => entry.resolve(null));
+  }, []);
   useEffect(() => {
     const expected = originOf(url);
     if (expected === null) return undefined;
@@ -100,10 +144,12 @@ export function useDevBridge(frame: RefObject<HTMLIFrameElement | null>, url: st
       if (event.origin !== expected || event.source === null || event.source !== frame.current?.contentWindow) return;
       const data = event.data;
       if (typeof data !== 'object' || data === null || (data as Record<string, unknown>)['__relayDevBridge'] !== 1) return;
-      route(latest.current, data as Record<string, unknown>);
+      const message = data as Record<string, unknown>;
+      if (message['type'] === 'captured') return answerCapture(pending.current, message);
+      route(latest.current, message);
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [frame, url]);
-  return { setPicker };
+  return { setPicker, capture };
 }

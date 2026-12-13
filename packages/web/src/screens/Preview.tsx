@@ -8,7 +8,7 @@ import { MobileControlsSheet } from '../components/preview/MobileControlsSheet';
 import { isFirstRun, isLive, openableUrl, RUN_STATE, type Control, type Status } from '../components/preview/preview-state';
 import { TargetPicker, targetKey } from '../components/preview/TargetPicker';
 import { Failed, FirstRun, Starting, Stopped } from '../components/preview/PreviewStates';
-import { useDevBridge, type BridgePick } from '../components/preview/useDevBridge';
+import { useDevBridge, type BridgePick, type CapturePin } from '../components/preview/useDevBridge';
 import { WebCanvas } from '../components/preview/WebCanvas';
 import { Badge } from '../components/relay/Badge';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
@@ -119,13 +119,13 @@ function useBridgeReport(
   status: Status,
   pageKey: string,
   onPick: (pick: BridgePick) => void,
-): Bridge & { readonly getScrollY: () => number; readonly setPicker: (enabled: boolean) => void } {
+): Bridge & { readonly getScrollY: () => number; readonly setPicker: (enabled: boolean) => void; readonly capture: (pins: readonly CapturePin[]) => Promise<string | null> } {
   const [reported, setReported] = useState<Bridge>(freshBridge(pageKey));
   // Scroll events arrive at 60–120 Hz and are never rendered; keep scrollY in a ref read lazily on annotate submit.
   const scrollRef = useRef({ key: pageKey, value: 0 });
   if (scrollRef.current.key !== pageKey) scrollRef.current = { key: pageKey, value: 0 };
   const getScrollY = useCallback(() => scrollRef.current.value, []);
-  const { setPicker } = useDevBridge(frame, status.surface === 'web' && status.state === 'running' ? status.url : null, {
+  const { setPicker, capture } = useDevBridge(frame, status.surface === 'web' && status.state === 'running' ? status.url : null, {
     // functional updates: several bridge messages can land before the next render
     onRoute: (route) => setReported((prev) => ({ ...(prev.key === pageKey ? prev : freshBridge(pageKey)), route })),
     onScroll: (scrollY) => {
@@ -139,7 +139,7 @@ function useBridgeReport(
       }),
     onPick,
   });
-  return { ...(reported.key === pageKey ? reported : freshBridge(pageKey)), getScrollY, setPicker };
+  return { ...(reported.key === pageKey ? reported : freshBridge(pageKey)), getScrollY, setPicker, capture };
 }
 
 /** The annotate session for the page shown: on only while the owner chose it for this very page, so a reload or new target ends it. */
@@ -149,7 +149,7 @@ function useAnnotateSession(
   pageKey: string,
   phone: boolean,
   annotation: Annotation,
-  bridge: Bridge & { readonly getScrollY: () => number; readonly setPicker: (enabled: boolean) => void },
+  bridge: Bridge & { readonly getScrollY: () => number; readonly setPicker: (enabled: boolean) => void; readonly capture: (pins: readonly CapturePin[]) => Promise<string | null> },
 ) {
   const [chosen, setChosen] = useState<string | null>(null);
   const canAnnotate = status.surface === 'web' && status.state === 'running' && status.url !== null;
@@ -161,7 +161,7 @@ function useAnnotateSession(
     setChosen(pageKey);
   };
   const session: AnnotateSession | null = annotating
-    ? { projectId, annotation, phone, connected: bridge.route !== null, route: bridge.route, getScrollY: bridge.getScrollY, consoleErrors: bridge.consoleErrors, networkErrors: bridge.networkErrors, target: status.target?.branch ?? null, setPicker: bridge.setPicker, onExit }
+    ? { projectId, annotation, phone, connected: bridge.route !== null, route: bridge.route, getScrollY: bridge.getScrollY, consoleErrors: bridge.consoleErrors, networkErrors: bridge.networkErrors, target: status.target?.branch ?? null, setPicker: bridge.setPicker, capture: bridge.capture, onExit }
     : null;
   return { session, canAnnotate, annotating, onAnnotate };
 }

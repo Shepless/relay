@@ -165,10 +165,109 @@ export const BRIDGE_SCRIPT = `(function () {
     if (!enabled && box) { box.remove(); box = null; }
   }
 
+  // Live capture: the visible page (open popovers, typed input, scroll) as an image, with the owner's callouts drawn on.
+  var MAX_CAPTURE_CHARS = 3400000;
+  function cssOf() {
+    var css = '';
+    for (var i = 0; i < document.styleSheets.length; i++) {
+      try {
+        var rules = document.styleSheets[i].cssRules;
+        for (var j = 0; j < rules.length; j++) css += rules[j].cssText + '\\n';
+      } catch (e) { /* a cross-origin sheet cannot be read: the page is drawn without it */ }
+    }
+    return css;
+  }
+  function wrapScrolled(clone, left, top) {
+    var inner = document.createElement('div');
+    inner.style.cssText = 'transform:translate(' + -left + 'px,' + -top + 'px)';
+    while (clone.firstChild) inner.appendChild(clone.firstChild);
+    clone.appendChild(inner);
+  }
+  function snapshot() {
+    var clone = document.documentElement.cloneNode(true);
+    var live = document.documentElement.querySelectorAll('*');
+    var copy = clone.querySelectorAll('*');
+    for (var i = 0; i < live.length; i++) {
+      var from = live[i];
+      var to = copy[i];
+      if (from.tagName === 'INPUT') {
+        if (from.type === 'checkbox' || from.type === 'radio') { if (from.checked) to.setAttribute('checked', ''); else to.removeAttribute('checked'); }
+        else to.setAttribute('value', from.value);
+      } else if (from.tagName === 'TEXTAREA') to.textContent = from.value;
+      else if (from.tagName === 'OPTION') { if (from.selected) to.setAttribute('selected', ''); else to.removeAttribute('selected'); }
+      if ((from.scrollTop || from.scrollLeft) && from !== document.body) wrapScrolled(to, from.scrollLeft, from.scrollTop);
+    }
+    var drop = clone.querySelectorAll('script,link[rel~="stylesheet"],iframe');
+    for (var k = 0; k < drop.length; k++) drop[k].remove();
+    var style = document.createElement('style');
+    style.textContent = cssOf();
+    (clone.querySelector('head') || clone).appendChild(style);
+    var body = clone.querySelector('body');
+    if (body) {
+      body.style.position = 'relative';
+      body.style.left = -window.scrollX + 'px';
+      body.style.top = -window.scrollY + 'px';
+    }
+    clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+    return new XMLSerializer().serializeToString(clone);
+  }
+  function drawPins(ctx, pins) {
+    pins.forEach(function (pin) {
+      var r = pin.rect;
+      ctx.fillStyle = 'rgba(155,133,208,0.12)';
+      ctx.fillRect(r.x, r.y, r.width, r.height);
+      ctx.strokeStyle = '#9b85d0';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(r.x, r.y, r.width, r.height);
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, 12, 0, Math.PI * 2);
+      ctx.fillStyle = '#9b85d0';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.fillStyle = '#191919';
+      ctx.font = '700 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(pin.n), r.x, r.y + 4.5);
+    });
+  }
+  function capture(pins, done) {
+    var finished = false;
+    function finish(url) { if (!finished) { finished = true; done(url); } }
+    try {
+      var width = window.innerWidth;
+      var height = window.innerHeight;
+      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '"><foreignObject width="100%" height="100%">' + snapshot() + '</foreignObject></svg>';
+      var image = new Image();
+      image.onload = function () {
+        try {
+          var canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          var ctx = canvas.getContext('2d');
+          ctx.drawImage(image, 0, 0);
+          drawPins(ctx, pins);
+          var url = canvas.toDataURL('image/png');
+          finish(url.length <= MAX_CAPTURE_CHARS ? url : null);
+        } catch (e) { finish(null); }
+      };
+      image.onerror = function () { finish(null); };
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    } catch (e) { finish(null); }
+  }
+  function isPins(value) {
+    return Array.isArray(value) && value.every(function (pin) {
+      return pin && typeof pin.n === 'number' && pin.rect && ['x', 'y', 'width', 'height'].every(function (key) { return typeof pin.rect[key] === 'number'; });
+    });
+  }
+
   window.addEventListener('message', function (event) {
     var data = event.data;
     if (event.origin !== parentOrigin || event.source !== window.parent || !data || data.__relayDevBridge !== 1) return;
     if (data.type === 'picker') setPicker(data.enabled === true);
+    if (data.type === 'capture' && typeof data.id === 'string') {
+      capture(isPins(data.pins) ? data.pins : [], function (dataUrl) { send({ type: 'captured', id: data.id, dataUrl: dataUrl }); });
+    }
   });
 
   sendRoute('ready');

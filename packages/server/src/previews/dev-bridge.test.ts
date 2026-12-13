@@ -131,7 +131,7 @@ test('a preview is let into Relay’s iframe: no x-frame-options, no frame-ances
 });
 
 /** What the bridge does in a page framed by `https://relay.example.test`, with every `postMessage` it makes and the handlers it registers. */
-async function framedBridge() {
+async function framedBridge(imageLoads = true) {
   const { body, headers } = await get('/__relay_dev_bridge.js', { accept: '*/*' });
   const posted: { message: Record<string, unknown>; origin: string }[] = [];
   const handlers: Record<string, ((event: unknown) => void)[]> = {};
@@ -139,20 +139,28 @@ async function framedBridge() {
   const listeners = (into: typeof handlers) => ({ addEventListener: (type: string, fn: (event: unknown) => void) => void (into[type] ??= []).push(fn), removeEventListener: () => undefined });
   const parent = { postMessage: (message: Record<string, unknown>, origin: string) => void posted.push({ message, origin }) };
   const errors: unknown[][] = [];
+  const drawn: string[] = [];
+  const pageClone = { querySelectorAll: () => [], querySelector: () => null, appendChild: () => undefined, setAttribute: () => undefined };
+  const ctx = new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => void drawn.push(`${name}${args.length > 0 && name === 'fillText' ? `:${String(args[0])}` : ''}`), set: () => true });
+  const canvas = { getContext: () => ctx, toDataURL: () => 'data:image/png;base64,iVBORw0KGgo=' };
   const sandbox: Record<string, unknown> = {
     parent, innerWidth: 800, innerHeight: 600, scrollY: 12, history: { pushState: () => undefined, replaceState: () => undefined },
     location: { pathname: '/p', search: '?x=1', hash: '#h' }, requestAnimationFrame: (fn: () => void) => fn(), setTimeout,
     console: { error: (...args: unknown[]) => void errors.push(args), warn: () => undefined }, performance: { getEntriesByType: () => [] },
     document: {
-      title: 'T', currentScript: { getAttribute: () => 'https://relay.example.test' }, documentElement: { appendChild: () => undefined },
-      createElement: () => ({ style: {}, remove: () => undefined }), ...listeners(documentHandlers),
+      title: 'T', currentScript: { getAttribute: () => 'https://relay.example.test' }, styleSheets: [],
+      documentElement: { appendChild: () => undefined, querySelectorAll: () => [], cloneNode: () => pageClone },
+      createElement: (tag: string) => (tag === 'canvas' ? canvas : { style: {}, remove: () => undefined }), ...listeners(documentHandlers),
     },
+    XMLSerializer: class { serializeToString() { return '<html xmlns="http://www.w3.org/1999/xhtml"></html>'; } },
+    // an image that loads (or fails) once its source is set, as a browser's does
+    Image: class { onload?: () => void; onerror?: () => void; set src(_url: string) { queueMicrotask(() => (imageLoads ? this.onload?.() : this.onerror?.())); } },
     ...listeners(handlers),
   };
   sandbox['window'] = sandbox;
   runInContext(body, createContext(sandbox));
   const send = (origin: string, data: unknown) => handlers['message']?.forEach((fn) => fn({ origin, source: parent, data }));
-  return { headers, posted, documentHandlers, errors, send, console: sandbox['console'] as { error: (...args: unknown[]) => void } };
+  return { headers, posted, documentHandlers, errors, drawn, send, console: sandbox['console'] as { error: (...args: unknown[]) => void } };
 }
 
 test('the bridge script is served uncached, talks only to its parent’s origin, and obeys only that origin', async () => {
@@ -177,4 +185,22 @@ test('the bridge script is served uncached, talks only to its parent’s origin,
   expect(prevented).toBe(true);
   expect(bridge.posted.at(-1)?.message).toMatchObject({ type: 'pick', selector: '#save', text: 'Save', rect: { x: 1, y: 2, width: 3, height: 4 }, route: '/p?x=1#h' });
   expect(bridge.posted.map(({ origin }) => origin)).not.toContain('*');
+});
+
+test('a capture request from the parent draws the page with the callouts on and answers its data URL, or null when the page cannot be drawn', async () => {
+  const pins = [{ n: 2, rect: { x: 5, y: 6, width: 30, height: 40 } }];
+  const bridge = await framedBridge();
+  bridge.send('https://evil.example', { __relayDevBridge: 1, type: 'capture', id: 'x', pins });
+  await Promise.resolve();
+  expect(bridge.posted.some(({ message }) => message['type'] === 'captured')).toBe(false);
+
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'capture', id: 'c1', pins });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(bridge.posted.at(-1)).toEqual({ origin: 'https://relay.example.test', message: { __relayDevBridge: 1, type: 'captured', id: 'c1', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' } });
+  expect(bridge.drawn).toEqual(expect.arrayContaining(['drawImage', 'strokeRect', 'fillText:2']));
+
+  const broken = await framedBridge(false);
+  broken.send('https://relay.example.test', { __relayDevBridge: 1, type: 'capture', id: 'c2', pins });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(broken.posted.at(-1)?.message).toMatchObject({ type: 'captured', id: 'c2', dataUrl: null });
 });
