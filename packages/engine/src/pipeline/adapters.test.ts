@@ -545,9 +545,10 @@ function notesRunner(prompts: string[], reply: string | null): LiveDeps['spawn']
   };
 }
 
-const notesModel = (conn: SqlConnection): unknown => (conn.prepare("SELECT data_json ->> '$.notesModel' AS model FROM releases WHERE id = 'r1'").get() as { model: unknown }).model;
+const notesMeta = (conn: SqlConnection): { source: unknown; model: unknown } =>
+  conn.prepare("SELECT data_json ->> '$.notesSource' AS source, data_json ->> '$.notesModel' AS model FROM releases WHERE id = 'r1'").get() as { source: unknown; model: unknown };
 
-test('the release notes are the configured release_notes model\'s, written from its brief and the shipped slices, with the model kept on the release', async () => {
+test('the release notes are the configured release_notes model\'s, written from its brief and the shipped slices, with source and model kept unless the owner already edited them', async () => {
   const { conn, repo, root } = registryRelease();
   commit(repo, { 'package.json': '{"name":"x"}' });
   const prompts: string[] = [];
@@ -555,23 +556,38 @@ test('the release notes are the configured release_notes model\'s, written from 
   const result = await adapters.release.notes(noteContext(undefined, { ...NOTES_STEP, brief: 'Mention upgrades.' }));
   expect(result).toEqual({ version: 'v0.1.0', notes: '## Features\n- Engine shipped' });
   expect(prompts[0]).toMatch(/release notes[\s\S]*final message is the notes themselves[\s\S]*- Slice s1[\s\S]*This step's brief:\nMention upgrades\./);
-  expect(notesModel(conn)).toBe('opus');
+  expect(notesMeta(conn)).toEqual({ source: 'agent', model: 'opus' });
+
+  // An owner edit stays marked as theirs even if the notes step runs again.
+  conn.prepare("UPDATE releases SET data_json = '{\"notesSource\":\"owner\"}' WHERE id = 'r1'").run();
+  await adapters.release.notes(noteContext());
+  expect(notesMeta(conn)).toEqual({ source: 'owner', model: null });
 });
 
-test('with no model that can run it, the release notes are the structured draft and no model is recorded; an abort is never swallowed', async () => {
+test('with no model that can run it, the release notes fall back to the structured draft as deterministic (unless owner-edited); an abort is never swallowed', async () => {
   const { conn, repo, root } = registryRelease();
   commit(repo, { 'package.json': '{"name":"x"}' });
   conn.prepare("UPDATE releases SET data_json = '{\"notesModel\":\"stale\"}' WHERE id = 'r1'").run();
   const unrouted = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, []);
   expect(await unrouted.release.notes(noteContext())).toEqual({ version: 'v0.1.0', notes: 'Engine\n\n- Slice s1' });
-  expect(notesModel(conn)).toBeNull();
+  expect(notesMeta(conn)).toEqual({ source: 'deterministic', model: null });
 
+  // An already-aborted signal on an unroutable release propagates the abort instead of falling back.
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('already aborted'));
+  await expect(unrouted.release.notes(noteContext(preAborted.signal))).rejects.toThrow(/aborted/i);
+
+  // An abort mid-turn while the model is running also propagates without clobbering metadata.
   const controller = new AbortController();
   const hanging = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, { snapshots: modelSnapshots(), spawn: notesRunner([], null) });
   const notes = hanging.release.notes(noteContext(controller.signal));
   setTimeout(() => controller.abort(new Error('reaped')), 50);
   await expect(notes).rejects.toThrow('reaped');
-  expect(notesModel(conn)).toBeNull();
+  expect(notesMeta(conn)).toEqual({ source: 'deterministic', model: null });
+
+  conn.prepare("UPDATE releases SET data_json = '{\"notesSource\":\"owner\"}' WHERE id = 'r1'").run();
+  await unrouted.release.notes(noteContext());
+  expect(notesMeta(conn)).toEqual({ source: 'owner', model: null });
 });
 
 test('the verify check runs in a clean detached worktree of the release\'s commit, never the dirty repository folder, and removes it afterwards', async () => {

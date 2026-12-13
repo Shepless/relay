@@ -749,13 +749,16 @@ function releaseAdapters(deps: LiveDeps): ReleaseAdapters {
   };
 }
 
-/** Keeps which model wrote the release's notes (`$.notesModel`), or clears it when the structured draft stands. */
+/** Keeps who wrote the release's notes (`$.notesSource` and `$.notesModel`), leaving an owner edit untouched. */
 function recordNotesModel(conn: SqlConnection, releaseId: string, model: string | null): void {
   const data = "CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END";
+  const next = model === null
+    ? `json_set(json_remove(${data}, '$.notesModel'), '$.notesSource', 'deterministic')`
+    : `json_set(${data}, '$.notesSource', 'agent', '$.notesModel', ?)`;
   conn.transaction(() => {
-    conn.prepare(`UPDATE releases SET data_json = ${model === null ? `json_remove(${data}, '$.notesModel')` : `json_set(${data}, '$.notesModel', ?)`} WHERE id = ?`)
+    const { changes } = conn.prepare(`UPDATE releases SET data_json = ${next} WHERE id = ? AND coalesce((${data}) ->> '$.notesSource', '') <> 'owner'`)
       .run(...(model === null ? [releaseId] : [model, releaseId]));
-    conn.changed('releases', releaseId);
+    if (changes !== 0) conn.changed('releases', releaseId);
   });
 }
 
@@ -765,6 +768,8 @@ function recordNotesModel(conn: SqlConnection, releaseId: string, model: string 
  * swallowed, so a reaped dispatch stays reaped.
  */
 async function agentNotes(deps: LiveDeps, context: ReleaseStepContext, draft: { notes: string; version: string }): Promise<{ notes: string; model: string } | null> {
+  const { signal } = context;
+  signal.throwIfAborted();
   const snap = deps.snapshots();
   const availability = availabilityOf(snap, deps.now());
   if (!availability) return null;
@@ -773,7 +778,6 @@ async function agentNotes(deps: LiveDeps, context: ReleaseStepContext, draft: { 
   const { route } = routed;
   const launch = runnerLaunch(route.runner, availability.subscriptions, secretEnvFor(snap.secrets, route.runner));
   if (typeof launch === 'string') return null;
-  const { signal } = context;
   const sessionId = randomUUID();
   const agent = stepIdentity(context.step);
   try {

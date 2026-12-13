@@ -46,8 +46,8 @@ export const DEPLOYMENT_HANDLERS: { readonly [K in DeploymentKey]: DeploymentHan
       if (target.mode === 'none') return { publish: async ({ version }) => ({ version, commitId: await worktrees.mainHead() }) };
       if (target.mode === 'tag') return gitTagPublisher(worktrees.project);
       // The command runs in a clean checkout of the release's commit (with its dependencies installed), not the repository folder.
-      return commandPublisher(async (command, env, signal, { commitId, runId, idempotencyKey }) =>
-        withCleanTree(worktrees, runId ?? idempotencyKey, commitId ?? await worktrees.mainHead(), true, async (tree) => {
+      return commandPublisher(async (command, env, signal, { commitId, runId }) =>
+        withCleanTree(worktrees, runId ?? null, commitId ?? await worktrees.mainHead(), true, async (tree) => {
           const ran = await runCommand({ command, cwd: tree.path, env, signal });
           return { exitCode: ran.exitCode ?? 1, output: ran.outputTail };
         }), target.command);

@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
-import { tempRepo } from '../git/fixture';
-import type { Worktree } from '../git/worktrees';
+import { sh, tempRepo, testWorktrees } from '../git/fixture';
+import type { Worktrees } from '../git/worktrees';
+import { testProject } from '../pipeline/fixture';
 import type { HostInput } from '../tools/preview';
 import { registryPublisher, type ReleaseJobs } from './publish';
 
@@ -35,26 +36,37 @@ test.each([
   }
 });
 
-test('a registry build runs in a clean detached worktree of the pinned commit that is removed after the build, even when the build fails', async () => {
+test('a registry build runs in a clean detached worktree of the pinned commit (even with runId omitted) that is removed after the build, even when the build fails', async () => {
   const repo = tempRepo();
   try {
+    const real = testWorktrees(testProject(), repo.root, repo.repo);
     const events: string[] = [];
-    const worktrees = {
-      createReplay: (_key: string, commitId: string, { install }: { install: boolean }) => { events.push(`replay:${commitId.length}:${String(install)}`); return Promise.resolve({ path: '/clean/tree' } as Worktree); },
-      remove: () => { events.push('removed'); return Promise.resolve(); },
+    const worktrees: Pick<Worktrees, 'createReplay' | 'remove'> = {
+      createReplay: (runId, commitId, options) => {
+        events.push(`replay:${String(runId)}:${commitId.length}:${String(options.install)}`);
+        return real.createReplay(runId, commitId, options);
+      },
+      remove: (tree) => { events.push('removed'); return real.remove(tree); },
     };
     const { jobs, started } = sidecar();
     const project = { repoDir: repo.repo, mainBranch: 'main', worktrees };
     await registryPublisher(jobs, project, { registry: 'ghcr.io', image: 'team/app' }, 1).publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal });
-    expect(started.map((job) => [job.phase, job.worktreePath])).toEqual([['build', '/clean/tree'], ['push', undefined]]);
-    expect(events).toEqual(['replay:40:false', 'removed']);
+    expect(started.map((job) => job.phase)).toEqual(['build', 'push']);
+    expect(started[0]?.worktreePath).toBeTruthy();
+    expect(started[0]?.worktreePath).not.toBe(repo.repo);
+    expect(started[1]?.worktreePath).toBeUndefined();
+    expect(events).toEqual(['replay:null:40:false', 'removed']);
+    expect(real.countLive('build')).toBe(0);
+    expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
 
     events.length = 0;
     const failing: ReleaseJobs = () => Promise.reject(new Error('docker is down'));
     await expect(registryPublisher(failing, project, { registry: 'ghcr.io', image: 'team/app' }, 1).publish({
       idempotencyKey: 'm1:2', version: 'v1.0.1', notes: '', signal: new AbortController().signal,
     })).rejects.toThrow('docker is down');
-    expect(events).toEqual(['replay:40:false', 'removed']);
+    expect(events).toEqual(['replay:null:40:false', 'removed']);
+    expect(real.countLive('build')).toBe(0);
+    expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
   } finally {
     repo.cleanup();
   }

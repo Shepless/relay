@@ -5,9 +5,9 @@ import type { Worktree, Worktrees } from '../git/worktrees';
  * changes there cannot leak into a release's check or build. It is removed afterwards, whether `work` settles or throws.
  */
 export async function withCleanTree<T>(
-  worktrees: Pick<Worktrees, 'createReplay' | 'remove'>, key: string, commitId: string, install: boolean, work: (tree: Worktree) => Promise<T>,
+  worktrees: Pick<Worktrees, 'createReplay' | 'remove'>, runId: string | null, commitId: string, install: boolean, work: (tree: Worktree) => Promise<T>,
 ): Promise<T> {
-  const tree = await worktrees.createReplay(key, commitId, { install });
+  const tree = await worktrees.createReplay(runId, commitId, { install });
   try {
     return await work(tree);
   } finally {

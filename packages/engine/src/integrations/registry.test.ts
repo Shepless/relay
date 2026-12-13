@@ -1,10 +1,9 @@
 import type { DeploymentTarget } from '@relay-v3/contract';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { afterEach, expect, test } from 'vitest';
 import type { Worktree } from '../git/worktrees';
-import { commit, tempRepo } from '../git/fixture';
+import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { addSlice, testProject } from '../pipeline/fixture';
 import type { HostBridge } from '../tools/preview';
 import { DEPLOYMENT_HANDLERS, handlerFor, parsePinnedDeployment, ProjectIntegrationsStore, type DeploymentDeps } from './registry';
@@ -35,7 +34,7 @@ test.each([
 function replayWorktrees(events: string[], path: string): DeploymentDeps['worktrees'] {
   return {
     project: { repoDir: '/unused', mainBranch: 'main', worktreeRoot: '/unused' }, mainHead: () => Promise.resolve('head'),
-    createReplay: (_key, commitId, { install }) => { events.push(`replay:${commitId}:${String(install)}`); return Promise.resolve({ path } as Worktree); },
+    createReplay: (runId, commitId, { install }) => { events.push(`replay:${String(runId)}:${commitId}:${String(install)}`); return Promise.resolve({ path } as Worktree); },
     remove: () => { events.push('removed'); return Promise.resolve(); },
   };
 }
@@ -80,26 +79,37 @@ test('a registry build is handed a clean detached worktree of the pinned commit,
     idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, commitId: 'pinned',
   })).rejects.toThrow('stop');
   expect(jobs).toEqual([expect.objectContaining({ phase: 'build', commitId: 'pinned', worktreePath: '/tmp/clean' })]);
-  expect(events).toEqual(['replay:pinned:false', 'removed']);
+  expect(events).toEqual(['replay:null:pinned:false', 'removed']);
 });
 
 test.each([
-  { name: 'passes', command: 'test "$PWD" = "$RELAY_EXPECTED_CWD"', outcome: 'resolves' },
+  { name: 'passes', command: 'test ! -e dirty.txt && test -e shared.txt', outcome: 'resolves' },
   { name: 'fails', command: 'exit 3', outcome: 'rejects' },
-] as const)('a release command that $name runs in a clean installed worktree of the commit (main\'s head when unpinned) that is removed either way', async ({ command, outcome }) => {
-  const tree = realpathSync(mkdtempSync(join(tmpdir(), 'relay-clean-')));
-  try {
-    const events: string[] = [];
-    const target: DeploymentTarget = { integrationKey: 'relay', mode: 'command', command: `RELAY_EXPECTED_CWD=${tree}; export RELAY_EXPECTED_CWD; ${command}` };
-    const publishing = handlerFor(target).publisher({ worktrees: replayWorktrees(events, tree) }, target).publish({
-      idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal, releaseId: 'r1',
-    });
-    if (outcome === 'resolves') await expect(publishing).resolves.toEqual({ version: 'v1', commitId: null });
-    else await expect(publishing).rejects.toThrow('Release command exited 3');
-    expect(events).toEqual(['replay:head:true', 'removed']);
-  } finally {
-    rmSync(tree, { recursive: true, force: true });
-  }
+] as const)('a release command that $name runs in a clean installed worktree of the commit (even with runId omitted) that is removed either way', async ({ command, outcome }) => {
+  const repo = tempRepo();
+  repos.push(repo);
+  writeFileSync(join(repo.repo, 'dirty.txt'), 'uncommitted');
+  const head = sh(repo.repo, 'rev-parse', 'main');
+  const real = testWorktrees(testProject(), repo.root, repo.repo);
+  const events: string[] = [];
+  const worktrees: DeploymentDeps['worktrees'] = {
+    project: real.project,
+    mainHead: () => real.mainHead(),
+    createReplay: (runId, commitId, options) => {
+      events.push(`replay:${String(runId)}:${commitId}:${String(options.install)}`);
+      return real.createReplay(runId, commitId, options);
+    },
+    remove: (tree) => { events.push('removed'); return real.remove(tree); },
+  };
+  const target: DeploymentTarget = { integrationKey: 'relay', mode: 'command', command };
+  const publishing = handlerFor(target).publisher({ worktrees }, target).publish({
+    idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal, releaseId: 'r1',
+  });
+  if (outcome === 'resolves') await expect(publishing).resolves.toEqual({ version: 'v1', commitId: null });
+  else await expect(publishing).rejects.toThrow('Release command exited 3');
+  expect(events).toEqual([`replay:null:${head}:true`, 'removed']);
+  expect(real.countLive('build')).toBe(0);
+  expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
 });
 
 const settings = (conn: ReturnType<typeof testProject>, target: string | null): void => {

@@ -86,10 +86,11 @@ export class Worktrees {
   }
 
   /**
-   * A throwaway detached worktree of `runId` at `baseCommit` (no branch is made), for replaying a run's work; with `install`
-   * its dependencies are set up by the saved build recipe. A missing commit or a failed setup removes it and throws.
+   * A throwaway detached worktree at `baseCommit` (no branch is made), optionally tied to `runId` (null outside a run),
+   * for replaying work; with `install` its dependencies are set up by the saved build recipe. A missing commit or a failed
+   * setup removes it and throws.
    */
-  async createReplay(runId: string, baseCommit: string, { install }: { readonly install: boolean }): Promise<Worktree> {
+  async createReplay(runId: string | null, baseCommit: string, { install }: { readonly install: boolean }): Promise<Worktree> {
     if ((await gitStatus(this.project.repoDir, ['cat-file', '-e', `${baseCommit}^{commit}`])).code !== 0) throw new Error(`Commit ${baseCommit} does not exist: not making a replay worktree`);
     const recipe = install ? readBuildRecipe(this.conn) : undefined;
     const worktree = this.reserve({ kind: 'build', runId, branch: null }, baseCommit);

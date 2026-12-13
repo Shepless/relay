@@ -210,7 +210,7 @@ export function registryPublisher(
       // The image is built from a clean checkout of the pinned commit, never from the repository folder's working tree;
       // without worktrees to make one, the sidecar builds from a `git archive` of the commit, which is as clean.
       await (project.worktrees
-        ? withCleanTree(project.worktrees, runId ?? idempotencyKey, commit, false, (tree) => runJob(jobs, job('build', tree.path), signal, beat, pollMs))
+        ? withCleanTree(project.worktrees, runId ?? null, commit, false, (tree) => runJob(jobs, job('build', tree.path), signal, beat, pollMs))
         : runJob(jobs, job('build'), signal, beat, pollMs));
       signal.throwIfAborted();
       onPhase?.('git');
