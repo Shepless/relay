@@ -67,12 +67,12 @@ export async function fastForwardBranch(repoDir: string, branch: string, from: s
 }
 
 /** What landing a milestone did: its commits' move on the target branch (direct), or the combined pull request (pull_request). */
-export type MilestoneLanding =
+type MilestoneLanding =
   | { readonly ok: true; readonly mode: 'direct'; readonly from: string; readonly to: string; readonly paths: readonly string[] }
   | { readonly ok: true; readonly mode: 'pull_request'; readonly pullRequest: PullRequestRef }
   | { readonly ok: false; readonly reason: string };
 
-export interface MilestoneLandingDeps {
+interface MilestoneLandingDeps {
   readonly conn: SqlConnection;
   readonly worktrees: Worktrees;
   readonly run: RunCommand;

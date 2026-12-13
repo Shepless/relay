@@ -118,7 +118,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const tip = await this.testedTip(build, build.branch, context);
     if (tip === build.baseCommit) return rebuildNeeded(`${build.branch} has no commits over ${tip.slice(0, 12)}; an empty build is not merged`);
     const repo = worktrees.project.repoDir;
-    const lane = await this.laneOf(context.sliceId, context.signal);
+    const lane = await this.laneOf(context.sliceId);
     const main = lane.base;
     // Already on the lane: a restart after landing but before the runner settled. Landing again would be a no-op.
     if (await isAncestor(repo, tip, main)) return this.finish(context, build, lane, main, false);
@@ -130,7 +130,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
    * Where this slice lands under the project's delivery mode: `main`'s target branch (`direct`), the milestone's branch,
    * made with its preview worktree on first use (`milestone_branch`), or the target branch as GitHub has it (`pull_request`).
    */
-  private async laneOf(sliceId: string, signal: AbortSignal): Promise<Lane> {
+  private async laneOf(sliceId: string): Promise<Lane> {
     const { conn, worktrees } = this.options;
     const settings = conn.prepare(SETTINGS).get() as { mode: Lane['mode']; prMergeMode: string };
     const target = worktrees.project.mainBranch;
@@ -265,7 +265,10 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       let summary = `Opened pull request #${pr.value.number}`;
       if (lane.autoMerge) {
         const auto = await enableAutoMerge(repo, run, pr.value.number);
-        if (auto.ok && auto.value.kind === 'merged') (state = 'merged', summary = `Merged pull request #${pr.value.number}`);
+        if (auto.ok && auto.value.kind === 'merged') {
+          state = 'merged';
+          summary = `Merged pull request #${pr.value.number}`;
+        }
         else if (auto.ok && auto.value.kind === 'auto') summary = `Opened pull request #${pr.value.number}, merging when its checks pass`;
         else if (!auto.ok) summary += ` (auto-merge not enabled: ${auto.reason})`;
         else if (auto.value.kind === 'unavailable') summary += ` (auto-merge not enabled: ${auto.value.reason})`;
