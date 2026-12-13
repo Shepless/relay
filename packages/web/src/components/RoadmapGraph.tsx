@@ -139,6 +139,7 @@ function SliceGraphNode({ data }: NodeProps<SliceNode>) {
 const HANDLE: CSSProperties = { minWidth: 0, minHeight: 0 };
 const NODE_TYPES = { slice: SliceGraphNode };
 const THEME = { '--xy-background-color': 'var(--background)', '--xy-node-border-radius': '8px' } as CSSProperties;
+const PRO_OPTIONS = { hideAttribution: true } as const;
 
 function subscribePhone(listener: () => void): () => void {
   if (typeof window.matchMedia !== 'function') return () => undefined;
@@ -160,6 +161,7 @@ export function RoadmapGraph({ milestone, onOpen }: RoadmapGraphProps) {
           nodes={graph.nodes}
           edges={graph.edges}
           nodeTypes={NODE_TYPES}
+          proOptions={PRO_OPTIONS}
           nodesConnectable={false}
           nodesDraggable={false}
           elementsSelectable={false}

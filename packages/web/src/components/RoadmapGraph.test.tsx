@@ -75,6 +75,7 @@ test('the graph draws one node per slice with its status and an edge per depende
   expect(document.querySelectorAll('.react-flow__edge')).toHaveLength(2); // the dependency outside the milestone draws none
   expect([dash(`${A}>${B}`), dash(`${B}>${C}`)]).toEqual([false, true]);
   expect(document.querySelector('.react-flow__node.connectable')).toBeNull();
+  expect(document.querySelector('.react-flow__attribution')).toBeNull();
 
   act(() => node(B)?.click());
   act(() => (node(C)?.querySelector('[role="button"]') as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));

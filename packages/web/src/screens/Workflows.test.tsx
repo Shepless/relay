@@ -125,6 +125,7 @@ test('loads the host workflows into the 280px rail, opens one drawer per entity 
   expect(document.querySelector('div.h-11.border-b [aria-label="On failure"]')).not.toBeNull();
   expect(document.querySelector('.react-flow')?.closest('.overflow-hidden')?.className).not.toMatch(/(^|\s)p[xy]?-\d/);
   expect(byLabel('Fit')).not.toBeNull(); // the real @xyflow/react canvas and its controls
+  expect(document.querySelector('.react-flow__attribution')).toBeNull();
   expect(all('[role="group"][aria-label]', rail()).map((each) => each.getAttribute('aria-label'))).toEqual(['Delivery', 'Thinking', 'Release']);
   expect(all('[aria-label^="Add "]', rail()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add AI step', 'Add Review', 'Add Test / Check', 'Add Human gate']);
   expect(byLabel('Merge: This workflow already has one').disabled).toBe(true);

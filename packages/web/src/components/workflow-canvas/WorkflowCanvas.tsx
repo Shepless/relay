@@ -189,6 +189,7 @@ function CanvasControls({ slug, onTidy }: { readonly slug: string; readonly onTi
 
 /** React Flow's theme variables set to ours: its `@layer xyflow` follows Tailwind's layers, so utility classes cannot override it. */
 const THEME = { '--xy-background-color': 'var(--background)', '--xy-handle-background-color': 'transparent' } as CSSProperties;
+const PRO_OPTIONS = { hideAttribution: true } as const;
 
 export function WorkflowCanvas({ workflow, selectedId, onSelect, onRemove, onToggleStep, onInsert, providers }: WorkflowCanvasProps) {
   const graph = useMemo(() => flowGraph(workflow), [workflow]);
@@ -234,6 +235,7 @@ export function WorkflowCanvas({ workflow, selectedId, onSelect, onRemove, onTog
   return (
     <CanvasActionsContext.Provider value={actions}>
       <ReactFlow<CanvasNode, CanvasEdge>
+        proOptions={PRO_OPTIONS}
         nodes={shown}
         edges={graph.edges}
         nodeTypes={NODE_TYPES}
