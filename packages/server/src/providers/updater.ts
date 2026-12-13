@@ -10,8 +10,8 @@ import { messageOf } from './json';
 import { validateLaunch, withSecretEnv } from './launch';
 import type { ProviderRegistry } from './registry';
 import type { AcpProbe, ProviderPlugin, ProviderTools, StaticCommand } from './types';
-import { ADAPTER_PACKAGES } from './acp';
-import { isLaterVersion, isValidVersion, parsePackageSpec, programOf, readCliVersion, withPackageVersion, type PackageSpec } from './version';
+import { installedAdapterOf } from './acp';
+import { isLaterVersion, isValidVersion, parsePackageSpec, readCliVersion, withPackageVersion, type PackageSpec } from './version';
 
 const CANDIDATE_PROBE_TIMEOUT_MS = 30_000;
 const CLI_UPDATE_TIMEOUT_MS = 120_000;
@@ -69,10 +69,10 @@ export class ConnectorUpdater {
 
   /** Installs a built-in adapter's package into the user-level npm prefix, so it needs no root and outlives the image's copy. */
   private adapterInstallCommand(subscription: Subscription, target: string): StaticCommand | null {
-    const program = programOf(subscription.launch.command);
-    if (!Object.hasOwn(ADAPTER_PACKAGES, program)) return null;
+    const adapter = installedAdapterOf(subscription.launch);
+    if (adapter === null) return null;
     const prefix = join(this.tools.homeDir, '.npm-global');
-    return { command: 'npm', args: ['install', '-g', '--prefix', prefix, '--no-audit', '--no-fund', `${ADAPTER_PACKAGES[program]!}@${target}`] };
+    return { command: 'npm', args: ['install', '-g', '--prefix', prefix, '--no-audit', '--no-fund', `${adapter}@${target}`] };
   }
 
   private async switchPackage(subscription: Subscription, spec: PackageSpec, target: string, secretEnv: Readonly<Record<string, string>>): Promise<void> {

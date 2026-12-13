@@ -52,7 +52,8 @@ test('a probe checks for updates at once, an installed built-in adapter against 
   tools.probe.mockResolvedValue(probeAnswer(['opus'], { agentVersion: '0.115.0' }));
   const { store, service } = updating(tools);
   service.add({ op: 'add', id: 'cl', providerKey: 'claude', label: 'Claude', launch: { command: 'claude-agent-acp', args: [], env: {} } });
-  service.add({ op: 'add', id: 'cx', providerKey: 'codex', label: 'Codex', launch: { command: '/usr/local/bin/codex-acp', args: [], env: {} } });
+  service.add({ op: 'add', id: 'cx', providerKey: 'codex', label: 'Codex', launch: { command: 'codex-acp', args: [], env: {} } });
+  service.add({ op: 'add', id: 'pinned', providerKey: 'codex', label: 'Pinned', launch: { command: '/usr/local/bin/codex-acp', args: [], env: {} } });
 
   await service.probe('cl', true);
   expect(store.subscriptions.get('cl')!.version).toMatchObject({ current: '0.115.0', available: '0.115.1', packageName: '@agentclientprotocol/claude-agent-acp', updateKind: 'cli' });
@@ -60,6 +61,11 @@ test('a probe checks for updates at once, an installed built-in adapter against 
   await service.probe('cx', true);
   expect(store.subscriptions.get('cx')!.version).toMatchObject({ current: '0.115.0', available: null, packageName: '@zed-industries/codex-acp', updateKind: 'cli' });
   expect(fetched).toContain('https://registry.npmjs.org/@zed-industries%2Fcodex-acp/latest');
+
+  // a path-pinned adapter bypasses PATH, so an install into ~/.npm-global would never run: it is the owner's
+  await service.probe('pinned', true);
+  expect(store.subscriptions.get('pinned')!.version).toMatchObject({ available: null, packageName: null, updateKind: 'own' });
+  await expect(service.update('pinned', '0.9.0')).rejects.toThrow('update it yourself');
 });
 
 test('a package update switches the launch only after the candidate version answered over ACP, and can be undone the same way', async () => {
@@ -118,6 +124,12 @@ test('an installed built-in adapter updates by npm into ~/.npm-global, then is p
   expect(tools.run.mock.calls).toEqual([['npm', ['install', '-g', '--prefix', '/home/relay/.npm-global', '--no-audit', '--no-fund', '@agentclientprotocol/claude-agent-acp@0.117.1'], 120_000]]);
   expect(tools.probe).toHaveBeenLastCalledWith({ command: 'claude-agent-acp', args: [], env: {} }, expect.anything());
   expect(store.subscriptions.get('cl')).toMatchObject({ launch: { command: 'claude-agent-acp' }, version: { current: '0.117.1', updateKind: 'cli', note: { bad: false } } });
+
+  // an adapter that reports no version keeps its last one: `npm --version` is npm's, never asked
+  tools.probe.mockResolvedValueOnce(probeAnswer(['opus'], { agentVersion: null }));
+  await service.update('cl', '0.118.0');
+  expect(tools.run.mock.calls.map(([command, args]) => [command, args[0]])).toEqual([['npm', 'install'], ['npm', 'install']]);
+  expect(store.subscriptions.get('cl')!.version).toMatchObject({ current: '0.117.1', note: { bad: false } });
 });
 
 test('an update waits for a probe under way, a second update meanwhile is refused, and a check during it writes nothing over it', async () => {

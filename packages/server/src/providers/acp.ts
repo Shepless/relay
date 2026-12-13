@@ -12,6 +12,15 @@ export const ADAPTER_PACKAGES: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The npm package of the built-in adapter a launch runs by its bare program name, else null. A path-pinned program
+ * (`/usr/local/bin/codex-acp`) is the owner's: an update into `~/.npm-global` only wins through PATH, which it bypasses.
+ */
+export function installedAdapterOf(launch: Subscription['launch']): string | null {
+  const program = programOf(launch.command);
+  return launch.command === program && Object.hasOwn(ADAPTER_PACKAGES, program) ? ADAPTER_PACKAGES[program]! : null;
+}
+
+/**
  * The versions of a launch's `npx`/`uvx` package: the pinned (else last probed) one, and the newest the ACP Registry
  * lists, else npm's or PyPI's. A launch running no package shows its probed version: a built-in adapter's installed program (`cli`)
  * also the newest of its npm package, any other program is the owner's to update (`own`).
@@ -20,8 +29,7 @@ export async function packageUpdateCheck(tools: ProviderTools, subscription: Sub
   const spec = parsePackageSpec(subscription.launch);
   const probed = subscription.version.current;
   if (!spec) {
-    const program = programOf(subscription.launch.command);
-    const adapter = Object.hasOwn(ADAPTER_PACKAGES, program) ? ADAPTER_PACKAGES[program]! : null;
+    const adapter = installedAdapterOf(subscription.launch);
     const available = adapter === null ? null : (listed.get(adapter) ?? (await latestPublished(tools, 'npm', adapter)));
     return { current: probed, available, packageName: adapter, updateKind: adapter === null ? 'own' : 'cli' };
   }
