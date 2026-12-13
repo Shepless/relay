@@ -603,3 +603,21 @@ test('pipeline.tests run waits for a test lease, runs contained by its budget, k
   await expect(refused['pipeline.tests']({ op: 'run' })).rejects.toThrow('Could not acquire test lease (wait_timeout)');
   vi.unstubAllEnvs();
 });
+
+test('the releases view tags a partial milestone on a released train as not released, and a milestone with a slice on its branch as not complete', () => {
+  const { conn } = engineOf();
+  conn.db.exec(`INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('m1', 'M1', 'Half', 1, 1, 1), ('m2', 'M2', 'Whole', 2, 1, 1);
+    UPDATE milestones SET branch_name = 'relay/milestone-M2' WHERE id = 'm2';
+    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, version, released_at, created_at, updated_at)
+      VALUES ('t1', NULL, 't1', 'Train', 't', 'released', '1.0.0', 5, 1, 5);
+    INSERT INTO slices (id, milestone_id, title, position, state, release_id, landed_branch, created_at, updated_at) VALUES
+      ('a', 'm1', 'Shipped', 1, 'released', 't1', NULL, 1, 1), ('b', 'm1', 'Ready', 2, 'completed', NULL, NULL, 1, 1),
+      ('c', 'm2', 'Shipped', 1, 'released', 't1', NULL, 1, 1), ('d', 'm2', 'Ready', 2, 'completed', NULL, NULL, 1, 1),
+      ('e', 'm2', 'On its branch', 3, 'completed', NULL, 'relay/milestone-M2', 1, 1);`);
+  const { releases, train } = releasesSource(conn).load();
+  expect(releases[0]?.milestones?.map(({ milestoneId, released }) => [milestoneId, released])).toEqual([['m1', false], ['m2', false]]);
+  expect(train?.milestones.map(({ milestoneId, readyCount, totalCount, complete }) => [milestoneId, readyCount, totalCount, complete]))
+    .toEqual([['m1', 1, 2, true], ['m2', 1, 3, false]]);
+  conn.db.exec("UPDATE slices SET state = 'released', release_id = 't1' WHERE id = 'b'");
+  expect(releasesSource(conn).load().releases[0]?.milestones?.map(({ released }) => released)).toEqual([true, false]);
+});

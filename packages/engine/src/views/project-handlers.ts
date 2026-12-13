@@ -411,9 +411,9 @@ export const RELEASES = {
 const RELEASE_ATTEMPTS = `SELECT run_id AS runId, step_name AS name, ${statusSql()} AS status, max(attempt) AS attempt
   FROM step_dispatches WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id, step_name`;
 
-/** The milestones each listed release (`?`, a JSON array of ids) carries slices of; `released` once all its slices there are out. */
+/** The milestones each listed release (`?`, a JSON array of ids) carries slices of; `released` once every slice of the milestone (on any release) is out. */
 const RELEASE_MILESTONES = `SELECT s.release_id AS releaseId, m.id AS milestoneId, nullif(m.code, '') AS code, m.title, count(*) AS sliceCount,
-    min(s.state = 'released') AS released
+    NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = m.id AND o.state <> 'released') AS released
   FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.release_id IN (SELECT value FROM json_each(?)) GROUP BY s.release_id, m.id ORDER BY m.position`;
 /** What the next train would carry: the completed slices on no release that are ready, then (for their milestones) how far each is. */
 const TRAIN = {
@@ -422,7 +422,7 @@ const TRAIN = {
     WHERE s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')} ORDER BY m.position, s.position`,
   milestones: `SELECT m.id AS milestoneId, nullif(m.code, '') AS code, m.title,
       count(*) FILTER (WHERE s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')}) AS readyCount, count(*) AS totalCount,
-      count(*) FILTER (WHERE s.state NOT IN ('completed', 'released')) = 0 AS complete
+      count(*) FILTER (WHERE s.state NOT IN ('completed', 'released') OR (s.state = 'completed' AND NOT (${readySlice('s')}))) = 0 AS complete
     FROM milestones AS m JOIN slices AS s ON s.milestone_id = m.id WHERE m.id IN (SELECT value FROM json_each(?)) GROUP BY m.id ORDER BY m.position`,
   target: 'SELECT target_branch AS targetBranch FROM project_settings WHERE id = 1',
 } as const;

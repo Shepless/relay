@@ -63,8 +63,9 @@ const OPEN = `SELECT i.id, i.session_id AS sessionId, i.created_at AS createdAt,
 const OPEN_IN = `${OPEN} AND i.session_id = ?`;
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'needs_user'";
 const MILESTONE = 'SELECT 1 AS yes FROM milestones WHERE id = ?';
-const RELEASES = `SELECT id, state, version, released_at AS releasedAt, CASE WHEN json_valid(data_json) THEN data_json END AS data
-  FROM releases WHERE milestone_id = ? ORDER BY created_at DESC`;
+const RELEASE_COLUMNS = 'SELECT id, state, version, released_at AS releasedAt, CASE WHEN json_valid(data_json) THEN data_json END AS data FROM releases';
+const RELEASES = `${RELEASE_COLUMNS} WHERE milestone_id = ? ORDER BY created_at DESC`;
+const RELEASE = `${RELEASE_COLUMNS} WHERE id = ?`;
 const SLICE = 'SELECT state, hold_code AS code, EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS hasRun FROM slices AS s WHERE id = ?';
 /** Whether milestone `?` still has a failure to try again: a slice held on one (not at a gate), or a release that failed. */
 const FAILING = `SELECT EXISTS (SELECT 1 FROM slices WHERE milestone_id = ?1 AND hold_code IS NOT NULL AND hold_code <> 'waiting_owner')
@@ -105,14 +106,26 @@ function openOutcome(open: ReleaseRow): string | null {
   return typeof data.notYetNote === 'string' && data.notYetNote !== '' ? `Held back: ${data.notYetNote}` : 'Held back';
 }
 
-function release(card: OpenCard, { conn }: Places): string | null {
+const shippedOutcome = (row: ReleaseRow): string => (row.version ? `Released ${row.version}` : 'Released');
+
+/** A card bound to its release by the release's own id (a train, which has no milestone): gone once dismissed or aborted. */
+function trainRelease(releaseId: string, { conn }: Places): string | null {
+  const row = conn.prepare(RELEASE).get(releaseId) as unknown as ReleaseRow | undefined;
+  if (!row) return 'Dismissed';
+  return row.releasedAt === null ? openOutcome(row) : shippedOutcome(row);
+}
+
+/** A release card binds to its milestone's release by the milestone's id, or (a train's) to the release it saw by that release's id. */
+function release(card: OpenCard, places: Places): string | null {
   const [milestoneId = ''] = card.ids;
+  if (milestoneId === card.approval.releaseId) return trainRelease(milestoneId, places);
+  const { conn } = places;
   if (!conn.prepare(MILESTONE).get(milestoneId)) return 'Milestone removed';
   const rows = conn.prepare(RELEASES).all(milestoneId) as unknown as ReleaseRow[];
   const open = rows.find((row) => row.releasedAt === null);
   if (open) return openOutcome(open);
   const shipped = rows.find((row) => row.releasedAt !== null && (row.releasedAt >= card.createdAt || row.id === card.approval.releaseId));
-  if (shipped) return shipped.version ? `Released ${shipped.version}` : 'Released';
+  if (shipped) return shippedOutcome(shipped);
   // The open release the card saw is gone and none shipped: it was dismissed. A card put up before any release existed
   // waits for one, as a change to another milestone's release must not settle it.
   return typeof card.approval.releaseId === 'string' ? 'Dismissed' : null;

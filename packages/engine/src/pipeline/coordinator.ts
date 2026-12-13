@@ -58,6 +58,8 @@ type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' |
   | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.landMilestone'>;
 
 const MILESTONE_MERGE_MODE = 'SELECT milestone_merge_mode AS mode FROM project_settings WHERE id = 1';
+/** A completed slice of a just-landed milestone still on no release: syncing it gives `auto_on_milestone` its milestone release. */
+const LANDED_UNPINNED = "SELECT id FROM slices WHERE milestone_id = ? AND state = 'completed' AND release_id IS NULL LIMIT 1";
 
 const BUILDING_AT_ONCE = 4; // slices built at once, as the host's default agent lease cap; more wait queued
 const WATCHDOG_INTERVAL_MS = 15_000;
@@ -255,6 +257,7 @@ export class PipelineCoordinator {
         const how = mode ?? (conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: 'direct' | 'pull_request' }).mode;
         const landed = await landMilestoneBranch(options.milestoneLanding, milestoneId, how, this.landing.signal);
         if (!landed.ok) throw new Error(landed.reason);
+        if (landed.mode === 'direct') this.milestoneLanded(milestoneId);
         const pr = landed.mode === 'pull_request' ? landed.pullRequest : null;
         return { mode: how, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null };
       },
@@ -686,6 +689,13 @@ export class PipelineCoordinator {
     const body = outcomeNote(row, outcome, at);
     this.conn.transaction(() => keepMail(this.conn, { runId: row.runId, from: null, to, kind: 'report', body, at }, this.options.blobs));
     this.options.onMail?.(to);
+  }
+
+  /** Its slices now sit on the target branch: under `auto_on_milestone` the milestone's release is prepared, as a last slice's merge would. */
+  private milestoneLanded(milestoneId: string): void {
+    const row = this.conn.prepare(LANDED_UNPINNED).get(milestoneId) as { id: string } | undefined;
+    const releaseId = row ? this.releases.sliceDone(row.id) : null;
+    if (releaseId) this.prepareRelease(releaseId);
   }
 
   private prepareRelease(releaseId: string): void { if (this.releases.prepare(releaseId)) this.driveRelease(releaseId); }

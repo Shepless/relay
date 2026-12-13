@@ -143,7 +143,7 @@ const SAFE_TO_REFRESH = `released_at IS NULL AND state IN ('pending', 'awaiting_
   AND coalesce(json_extract(${DATA}, '$.publishPhase'), '') NOT IN ('git', 'push')`;
 
 /** The owner's own notes: only while the release is safe to refresh, and they then stay theirs. */
-const EDIT_NOTES = `UPDATE releases SET notes = ?1, data_json = json_set(${DATA}, '$.notesSource', 'owner'), updated_at = ?2
+const EDIT_NOTES = `UPDATE releases SET notes = ?1, data_json = json_remove(json_set(${DATA}, '$.notesSource', 'owner'), '$.notesModel'), updated_at = ?2
   WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
 
 /** The target a release carries until the publish pins the project's recipe (`pinRecipe`): anything but a JSON object. */

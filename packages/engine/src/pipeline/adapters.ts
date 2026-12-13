@@ -23,7 +23,8 @@ import type { PublishRequest } from '../release/publish';
 import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
 import { ReleaseStore } from '../release/store';
 import { withCleanTree } from '../release/clean-tree';
-import { ensureMilestoneBranch } from '../git/milestone-branch';
+import { ensureMilestoneBranch, type landMilestoneBranch } from '../git/milestone-branch';
+import { runCommand as runGitHub } from '../git/github';
 import { routeStep, sameRoute, type Availability } from '../routing/router';
 import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
@@ -70,6 +71,8 @@ interface LiveAdapters {
   readonly steps: StepAdapters;
   readonly mergeQueue: MergeQueue;
   readonly release: ReleaseAdapters;
+  /** Landing a milestone's own branch: its rebase retested with the project check, as a merge's is. */
+  readonly milestoneLanding: Parameters<typeof landMilestoneBranch>[0];
   settled(key?: string): Promise<void>;
 }
 
@@ -204,6 +207,10 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
         const key = request.releaseId ?? request.idempotencyKey;
         return calls.track(`release:${key}`, withLease(deps.leases, 'test', key, () => release.publish.publish(request), request.signal));
       } },
+    },
+    milestoneLanding: {
+      conn: deps.conn, worktrees: deps.worktrees, run: runGitHub,
+      retest: (worktree, signal) => runCheck(deps, worktree.path, signal, () => undefined),
     },
     settled: (key) => calls.settled(key),
   };

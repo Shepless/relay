@@ -234,6 +234,25 @@ test('a release card settles as the release goes: held back, dismissed, released
   expect(payload(conn, early)).toMatchObject({ state: 'settled', answer: 'Released v3.4.0' });
 });
 
+test('a train release card, bound by the release\'s own id, settles once the train is aborted or released', async () => {
+  const { conn } = project();
+  const sessionId = chat(conn);
+  const insert = (id: string): void => change(conn, 'releases', id, `INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
+    VALUES ('${id}', NULL, '${id}', 'Train', 't', 'awaiting_gate', 5, 5)`);
+  const train = (id: string): number => card(conn, sessionId, { tool: 'release', action: 'decide', bindings: [{ kind: 'release', id }], releaseId: id });
+  insert('t1');
+  insert('t2');
+  const aborted = train('t1');
+  const shipped = train('t2');
+  change(conn, 'releases', 't1', "DELETE FROM releases WHERE id = 't1'");
+  await tick();
+  expect([payload(conn, aborted).answer, payload(conn, shipped).state]).toEqual(['Dismissed', 'open']);
+  change(conn, 'releases', 't2', "UPDATE releases SET state = 'released', version = 'v2.0.0', released_at = 20 WHERE id = 't2'");
+  await tick();
+  expect(payload(conn, shipped)).toMatchObject({ state: 'settled', answer: 'Released v2.0.0' });
+  expect(stateOf(conn, sessionId)).toBe('idle');
+});
+
 test('a chat keeps waiting while another card is open, a running chat is left to its turn, and plain or unbound cards are never settled', async () => {
   const { conn, cards, roadmap } = project();
   roadmap.addMilestone({ id: 'm1', title: 'Drop', position: 1 });

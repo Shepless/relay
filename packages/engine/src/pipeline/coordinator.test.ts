@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
+import { ensureMilestoneBranch } from '../git/milestone-branch';
 import { EngineSession, MergeQueue, ToolServer, verdictTool, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
@@ -290,7 +291,7 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => (e.view('releases') as { releases: unknown[] } | undefined)?.releases.length === 0);
   });
 
-  test('a train is cut by the owner, its notes edited, then aborted so its slice rides the next train; a milestone landing needs the engine\'s git', async () => {
+  test('a train is cut by the owner, its notes edited, then aborted so its slice rides the next train', async () => {
     const e = await engine(project({ s1: 'docs' }));
     e.conn.prepare("UPDATE project_settings SET release_policy = 'manual' WHERE id = 1").run();
     await e.connect();
@@ -303,8 +304,11 @@ describe('Work mutations run live through relay-engine', () => {
     const { releaseId } = await rpc(e, 'release.cut', { title: 'Train' });
     await expect(rpc(e, 'release.cut', {})).rejects.toThrow('No completed slice is ready');
     await until(() => releaseState(e) === 'awaiting_gate', true);
+    e.conn.prepare(`UPDATE releases SET data_json = json_set(coalesce(data_json, '{}'), '$.notesSource', 'agent', '$.notesModel', 'opus') WHERE id = ?`).run(releaseId);
     await rpc(e, 'release.editNotes', { releaseId, notes: 'Mine' });
-    expect(e.conn.prepare('SELECT notes FROM releases WHERE id = ?').get(releaseId)).toEqual({ notes: 'Mine' });
+    // the owner's notes are theirs: no model is left credited with them
+    expect(e.conn.prepare("SELECT notes, data_json ->> '$.notesSource' AS source, data_json ->> '$.notesModel' AS model FROM releases WHERE id = ?").get(releaseId))
+      .toEqual({ notes: 'Mine', source: 'owner', model: null });
     await expect(rpc(e, 'release.decide', { releaseId, decision: 'retry' })).rejects.toThrow('not held');
     await expect(rpc(e, 'release.decide', { decision: 'go' })).rejects.toThrow('needs a releaseId or a milestoneId');
 
@@ -312,7 +316,6 @@ describe('Work mutations run live through relay-engine', () => {
     expect(releaseState(e)).toBeUndefined();
     expect(e.conn.prepare('SELECT release_id AS releaseId FROM slices WHERE id = ?').get(ids.s1)).toEqual({ releaseId: null });
     expect((await rpc(e, 'release.cut', {})).releaseId).not.toBe(releaseId);
-    await expect(rpc(e, 'release.landMilestone', { milestoneId: M1 as never })).rejects.toThrow('cannot land milestone branches');
   });
 
   test('a slice waiting on unfinished dependencies is refused alone; building its milestone queues every wave, each starting once its dependencies merge', async () => {
@@ -794,6 +797,24 @@ describe('liveAdapters', () => {
     expect(e.conn.prepare("SELECT runner_kind AS runner, verdict, summary FROM step_dispatches WHERE step_name = 'review'").all())
       .toEqual([{ runner: 'codex', verdict: 'approve', summary: 'Reads well.' }]);
     expect(state(e, 's1')).toBe('completed');
+  });
+
+  test('release.landMilestone rebases a milestone branch onto a moved main, retests it with the project check, lands it, and prepares its milestone release', async () => {
+    const dir = project({ s1: 'docs' });
+    const e = await engine(dir, {}, NO_DEPLOYMENT);
+    e.conn.prepare("UPDATE project_settings SET check_command = 'test -f m.txt -a -f other.txt' WHERE id = 1").run();
+    await e.connect();
+    const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
+    const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
+    commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
+    commit(e.repo, { 'other.txt': 'o' }, 'main moved');
+    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
+
+    expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never })).toEqual({ mode: 'direct', prUrl: null, prNumber: null });
+    expect([read(e.repo, 'm.txt'), sh(e.repo, 'log', '-1', '--format=%s', 'main'), sh(e.repo, 'branch', '--list', branch)]).toEqual(['m', 'milestone work', '']);
+    expect(e.conn.prepare('SELECT landed_branch AS landed FROM slices WHERE id = ?').get(ids.s1)).toEqual({ landed: 'main' });
+    await until(() => releaseState(e) === 'awaiting_gate', true);
+    expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });
   });
 
   test('put back and drain end a live step\'s runner before its worktree is removed or the database closed', async () => {

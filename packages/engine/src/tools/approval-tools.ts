@@ -389,8 +389,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const id = new ReleaseStore(conn).openFor(ref);
         const open = id === null ? undefined : conn.prepare(OPEN_RELEASE).get(id) as { title: string; milestoneId: string | null } | undefined;
         if (id === null || !open) throw new Error(`No open release ${ref}`);
-        // The card settles with its milestone's release; a train has no milestone, so its card is about no target.
-        return { title: `Release "${open.title}"?`, approveLabel: 'Release', bindings: open.milestoneId === null ? [] : [{ kind: 'release', id: open.milestoneId }], releaseId: id };
+        // The card settles with its milestone's release; a train has no milestone, so its card binds to the release's own id.
+        return { title: `Release "${open.title}"?`, approveLabel: 'Release', bindings: [{ kind: 'release', id: open.milestoneId ?? id }], releaseId: id };
       },
       run: async (args) => {
         const decision = releaseDecision(args);
