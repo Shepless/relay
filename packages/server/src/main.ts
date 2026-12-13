@@ -48,9 +48,9 @@ import { PolledViewService } from './ws/server-view';
 import { systemViews, viewOfTable } from './ws/system-views';
 import { workflowServices } from './ws/workflows-served';
 
-/** Replaced by esbuild's `define` in scripts/build.mjs. */
-declare const __RELAY_BUILD_VERSION__: string;
-const VERSION = __RELAY_BUILD_VERSION__;
+/** Replaced by esbuild's `define` in scripts/build.mjs; undefined when run unbundled (tests). */
+declare const __RELAY_BUILD_VERSION__: string | undefined;
+const VERSION = typeof __RELAY_BUILD_VERSION__ === 'string' ? __RELAY_BUILD_VERSION__ : '0.0.0-dev';
 const GB = 1024 ** 3;
 /** `value` when it is a positive finite number (an unset or invalid setting is NaN), else `fallback`. */
 const positiveOr = (value: number, fallback: number): number => (Number.isFinite(value) && value > 0 ? value : fallback);
