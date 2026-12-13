@@ -2,6 +2,7 @@ import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { Button } from '../relay/Button';
 import { Textarea } from '../relay/Form';
 import { Badge } from '../relay/Badge';
+import type { LookItem } from './LookClosely';
 import { lineLabel, type Anchor, type Composer, type Draft } from './diff-state';
 
 /** What a diff file needs to let the owner comment: the drafts, the open composer and what each does. */
@@ -80,3 +81,11 @@ export function LineThread({ controls, drafts, composer }: { readonly controls: 
     </div>
   );
 }
+
+/** A reviewer's callout, shown under the line it points at. */
+export const ReviewerCallout = ({ item }: { readonly item: LookItem }) => (
+  <div className="flex items-start gap-2 border-y border-primary/40 bg-card px-3 py-2 font-sans text-xs">
+    <Badge className="bg-primary text-primary-foreground">{item.n}</Badge>
+    <p className="min-w-0 flex-1 break-words">{item.by !== undefined && <b>{`${item.by}: `}</b>}{item.note}</p>
+  </div>
+);

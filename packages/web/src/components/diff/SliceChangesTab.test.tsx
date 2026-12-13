@@ -7,6 +7,7 @@ import { TransportProvider } from '../../transport/react';
 import { RelaySocket } from '../../transport/ws';
 import { TooltipProvider } from '../../ui/tooltip';
 import type { Diff, DiffFileData } from './diff-state';
+import type { LookItem } from './LookClosely';
 import { SliceChangesTab, type SliceDiff } from './SliceChangesTab';
 import type { ReviewKind } from './ReviewFooter';
 
@@ -42,6 +43,8 @@ interface Mount {
   readonly error?: string | null;
   readonly review?: ReviewKind | null;
   readonly retry?: () => void;
+  readonly looks?: readonly LookItem[];
+  readonly attachments?: readonly { path: string; kind: 'screenshot' | 'doc'; note: string; source: 'slice' }[];
   readonly onReview?: (approve: boolean, note: string) => Promise<boolean>;
 }
 
@@ -57,13 +60,13 @@ function mount(initial: Mount = {}) {
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  const render = ({ diff = READY, error = null, review = 'gate', retry = () => undefined, onReview }: Mount) => {
+  const render = ({ diff = READY, error = null, review = 'gate', retry = () => undefined, looks = [], attachments, onReview }: Mount) => {
     const state: SliceDiff = { diff, error, retry };
     const handleReview = onReview ?? (async (approve: boolean, note: string) => { reviews.push([approve, note]); return true; });
     act(() => root.render(
       <TransportProvider socket={socket}>
         <TooltipProvider>
-          <SliceChangesTab projectId="p1" sliceId={SLICE} changes={state} review={review} busy={false} onReview={handleReview} />
+          <SliceChangesTab projectId="p1" sliceId={SLICE} changes={state} review={review} busy={false} looks={looks} attachments={attachments} onReview={handleReview} />
         </TooltipProvider>
       </TransportProvider>,
     ));
@@ -196,4 +199,35 @@ test('the diff scrolls inside its file, hides the old line gutter below md, and 
   expect(row?.className).toContain('max-md:grid-cols-[2.25rem_2rem_1fr]');
   expect(row?.firstElementChild?.className).toContain('max-md:hidden');
   expect(document.querySelector('[role="toolbar"]')?.className).toContain('flex-wrap');
+});
+
+test('a numbered Look closely callout unfolds a viewed file, scrolls to its line and marks it; Hide removes the markers', () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  mount({ looks: [{ n: 1, file: 'src/a.ts', line: 85, note: 'Check the retry', by: 'codex' }] });
+  expect(document.querySelector('[aria-label="Look closely 1"]')).not.toBeNull();
+  expect(text()).toContain('codex: Check the retry');
+  act(() => (document.querySelectorAll<HTMLElement>('[role="checkbox"]')[0] as HTMLElement).click());
+  expect(text()).not.toContain('second();');
+  click('Look closely 1: src/a.ts');
+  expect(text()).toContain('second();');
+  expect(scroll).toHaveBeenCalledOnce();
+  expect(scroll.mock.instances[0]).toBe(document.getElementById('changes-file-0-L85'));
+  click('Hide');
+  expect(document.querySelector('[aria-label="Look closely 1"]')).toBeNull();
+});
+
+test('Visual QA screenshots show newest first and open the lightbox; a slice with a worktree can be previewed', () => {
+  window.location.hash = '';
+  mount({ attachments: [{ path: 'qa/one.png', kind: 'screenshot', note: '', source: 'slice' }, { path: 'docs/x.md', kind: 'doc', note: '', source: 'slice' }, { path: 'qa/two.png', kind: 'screenshot', note: '', source: 'slice' }] });
+  const shots = Array.from(document.querySelectorAll('button[aria-label^="Open "]')).map((each) => each.getAttribute('aria-label'));
+  expect(shots).toEqual(['Open Two', 'Open One']);
+  const fetched = vi.fn(() => new Promise<Response>(() => undefined));
+  vi.stubGlobal('fetch', fetched);
+  click('Open Two');
+  expect(String((fetched.mock.calls as unknown[][])[0]?.[0])).toContain('qa/two.png'); // the lightbox reads the record
+  expect(Array.from(document.querySelectorAll('button')).some((each) => each.textContent === 'Preview this slice')).toBe(false);
+  mount({ diff: { ...READY, worktree: { path: '/w/build/1', branch: 'relay/one' } } });
+  click('Preview this slice');
+  expect(window.location.hash).toBe('#/p/p1/preview?target=%2Fw%2Fbuild%2F1');
 });

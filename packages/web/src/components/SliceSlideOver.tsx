@@ -18,6 +18,8 @@ import { PrBadge } from './PrBadge';
 import { NoteForm } from './release-parts';
 import { SliceChangesTab, useSliceDiff, type SliceDiff } from './diff/SliceChangesTab';
 import type { ReviewKind } from './diff/ReviewFooter';
+import { lookItemsOf } from './diff/LookClosely';
+import { PreviewSliceButton, QaProofStrip } from './diff/QaProofStrip';
 import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
 import { SliceStepTrack, stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
 import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
@@ -180,9 +182,9 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, onTab, phone, n
   return (
     <>
       {note !== null && !phone && <Panel title="Put back"><PanelRow top>{note}</PanelRow></Panel>}
-      {tab === 'overview' && <HoldCard {...shown} projectId={projectId} actions={actions} touch={phone} />}
+      {tab === 'overview' && <HoldCard {...shown} projectId={projectId} actions={actions} touch={phone} worktree={changes.diff?.worktree ?? null} />}
       {tab === 'changes' && (
-        <SliceChangesTab projectId={projectId} sliceId={sliceId} changes={changes} review={reviewOf(shown.status)} busy={actions.busy}
+        <SliceChangesTab projectId={projectId} sliceId={sliceId} changes={changes} review={reviewOf(shown.status)} busy={actions.busy} looks={lookItemsOf(shown.detail.evidence)} attachments={shown.detail.attachments}
           onReview={(approve, note) => actions.resolve(resolveReview(shown.status, approve, note))} />
       )}
       <SliceTabPanel projectId={projectId} tab={tab} onTab={onTab} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} onOpenTranscript={onOpenTranscript}
@@ -380,10 +382,10 @@ function Hold({ code, heading, children, actions, touch }: HoldProps) {
 }
 
 /** What holds the slice, with the way on that resolves it: the gate's own card, else the hold's reason and its controls. */
-function HoldCard({ projectId, detail, status, actions, touch }: { readonly projectId: string; readonly detail: Detail; readonly status: SliceStatus; readonly actions: Actions; readonly touch: boolean }) {
+function HoldCard({ projectId, detail, status, actions, touch, worktree }: { readonly projectId: string; readonly detail: Detail; readonly status: SliceStatus; readonly actions: Actions; readonly touch: boolean; readonly worktree: { readonly path: string } | null }) {
   if (!('code' in status)) return null;
   const { code } = status;
-  if (code === 'waiting_owner') return <GateCard actions={actions} touch={touch} />;
+  if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={worktree} actions={actions} touch={touch} />;
   const found = detail.holdDetail;
   return <ReasonCard projectId={projectId} code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} touch={touch} />;
 }
@@ -511,7 +513,7 @@ function ReasonCard({ projectId, code, reason, detail, actions, touch }: ReasonC
 const SLOT_REASON = { unconfigured: 'Not set up', signed_out: 'Signed out', unavailable: 'Unavailable', over_quota: 'Over quota' } as const;
 
 /** The gate: approve, or send it back with a note saying what to change (the note is then required). */
-function GateCard({ actions, touch }: { readonly actions: Actions; readonly touch: boolean }) {
+function GateCard({ projectId, attachments, worktree, actions, touch }: { readonly projectId: string; readonly attachments: Detail['attachments']; readonly worktree: { readonly path: string } | null; readonly actions: Actions; readonly touch: boolean }) {
   const [note, setNote] = useState('');
   const [missing, setMissing] = useState(false);
   const trimmed = note.trim();
@@ -522,7 +524,11 @@ function GateCard({ actions, touch }: { readonly actions: Actions; readonly touc
       <Button key="approve" variant="primary" size={size} disabled={actions.busy} onClick={() => void actions.resolve({ of: 'gate', approve: true, ...(trimmed === '' ? {} : { note: trimmed }) })}>Approve</Button>,
       <Button key="changes" size={size} disabled={actions.busy} onClick={changes}>Changes needed</Button>,
     ]}>
-      <Textarea aria-label="Note" invalid={missing && trimmed === ''} rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="What should change" />
+      <div className="flex flex-col gap-2">
+        <QaProofStrip projectId={projectId} attachments={attachments} />
+        <PreviewSliceButton projectId={projectId} worktree={worktree} size={size} />
+        <Textarea aria-label="Note" invalid={missing && trimmed === ''} rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="What should change" />
+      </div>
     </Hold>
   );
 }

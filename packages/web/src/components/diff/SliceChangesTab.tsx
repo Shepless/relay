@@ -1,4 +1,4 @@
-import type { SliceId } from '@relay-v3/contract';
+import type { SliceAttachment, SliceId } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
@@ -8,6 +8,8 @@ import { EmptyState } from '../relay/Panel';
 import { DiffFile, DiffStat } from './DiffFile';
 import { diffTotals, extend, formatDrafts, useDrafts, type Composer, type Diff, type DiffFileData, type Draft, type Drafts, type Side } from './diff-state';
 import type { ThreadControls } from './LineThread';
+import { LookClosely, type Focus, type LookItem } from './LookClosely';
+import { PreviewSliceButton, QaProofStrip } from './QaProofStrip';
 import { ReviewFooter, type ReviewKind } from './ReviewFooter';
 
 /** A slice's diff as the tab and its tab-row count both read it. */
@@ -45,6 +47,10 @@ interface SliceChangesTabProps {
   /** What the slice is held for, when the owner can answer it from here; null leaves the diff read-only. */
   readonly review: ReviewKind | null;
   readonly busy: boolean;
+  /** The reviewer's numbered callouts; none leaves the strip out. */
+  readonly looks: readonly LookItem[];
+  /** The slice's records, whose screenshots show as Visual QA proof. */
+  readonly attachments: readonly SliceAttachment[] | undefined;
   /** Answers the hold: approve it, or send `note` (the drafts) back; resolves true when accepted. */
   readonly onReview: (approve: boolean, note: string) => Promise<boolean>;
 }
@@ -106,11 +112,13 @@ function saveComposer(composer: Composer | null, store: Pick<Drafts, 'add' | 'ed
   return true;
 }
 
-function Changes({ projectId, sliceId, diff, review, busy, onReview }: Omit<SliceChangesTabProps, 'changes'> & { readonly diff: Diff }) {
+function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, onReview }: Omit<SliceChangesTabProps, 'changes'> & { readonly diff: Diff }) {
   const socket = useTransport();
   const store = useDrafts(sliceId);
   const { drafts, clear } = store;
   const [composer, setComposer] = useState<Composer | null>(null);
+  const [looking, setLooking] = useState(true);
+  const [focus, setFocus] = useState<Focus | null>(null);
   const onCancel = useCallback(() => setComposer(null), []);
   // once the slice is no longer held for the owner (answered, or stopped), what was written is stale
   useEffect(() => {
@@ -138,8 +146,11 @@ function Changes({ projectId, sliceId, diff, review, busy, onReview }: Omit<Slic
   return (
     <>
       {diff.truncatedFiles && <p className="text-xs text-muted-foreground">{`Showing ${diff.files.length} of ${diff.totalFiles} files.`}</p>}
+      <div className="flex flex-wrap items-center gap-2"><span className="flex-1" /><PreviewSliceButton projectId={projectId} worktree={diff.worktree} /></div>
+      <QaProofStrip projectId={projectId} attachments={attachments} />
+      <LookClosely items={looks} open={looking} onToggle={() => setLooking((now) => !now)} onJump={(item) => setFocus({ path: item.file, line: item.line })} />
       <JumpList diff={diff} comments={countByPath(drafts)} />
-      {diff.files.map((file, at) => <DiffFile key={file.path} id={fileId(at)} file={file} controls={controls} onLine={onLine} load={load} />)}
+      {diff.files.map((file, at) => <DiffFile key={file.path} id={fileId(at)} file={file} controls={controls} onLine={onLine} load={load} looks={looking ? looks : []} focus={focus} />)}
       {review !== null && (
         <ReviewFooter review={review} count={drafts.length} composing={composer !== null} busy={busy}
           onRequest={() => void send(false, formatDrafts(drafts))} onApprove={() => void send(true, '')} />

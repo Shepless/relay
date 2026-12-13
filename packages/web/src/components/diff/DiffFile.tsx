@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { Button } from '../relay/Button';
 import { Checkbox } from '../relay/Form';
 import { EmptyState } from '../relay/Panel';
 import { DiffRow } from './DiffRow';
 import { covers, lineAnchor, type DiffFileData, type Side } from './diff-state';
-import { LineThread, type ThreadControls } from './LineThread';
+import { LineThread, ReviewerCallout, type ThreadControls } from './LineThread';
+import type { Focus, LookItem } from './LookClosely';
 
 /** `+58 −21`, in the diff's own colours. */
 export const DiffStat = ({ additions, deletions }: { readonly additions: number; readonly deletions: number }) => (
@@ -23,11 +24,18 @@ interface DiffFileProps {
   readonly onLine: (path: string, side: Side, n: number) => void;
   /** Reads this one file alone, within the larger single-file bounds. */
   readonly load: (path: string) => Promise<DiffFileData>;
+  /** The reviewer's callouts shown on this file's lines. */
+  readonly looks?: readonly LookItem[];
+  /** The jump asked for: unfolds this file if it is the target and scrolls to its line. */
+  readonly focus?: Focus | null;
 }
+
+/** The element id of a line a reviewer callout points at. */
+export const lineId = (fileId: string, line: number | null | undefined): string => `${fileId}-L${line}`;
 
 const REASON = { file_too_large: 'This file is too large to show in the overview.', diff_budget_exceeded: 'The overview ran out of room before this file.' } as const;
 
-function Hunks({ file, controls, onLine }: Pick<DiffFileProps, 'file' | 'controls' | 'onLine'>) {
+function Hunks({ id, file, controls, onLine, looks = [] }: Pick<DiffFileProps, 'id' | 'file' | 'controls' | 'onLine' | 'looks'>) {
   const { path } = file;
   const marked = (side: Side, n: number) => controls !== null && (controls.composer !== null && covers(controls.composer, path, side, n) || controls.drafts.some((draft) => covers(draft, path, side, n)));
   const endsHere = (side: Side, n: number) => ({
@@ -42,10 +50,12 @@ function Hunks({ file, controls, onLine }: Pick<DiffFileProps, 'file' | 'control
           {hunk.lines.map((line, at) => {
             const anchor = lineAnchor(line);
             const thread = anchor === null ? null : endsHere(anchor.side, anchor.n);
+            const here = line.newLine === null ? [] : looks.filter((item) => item.file === path && item.line === line.newLine);
             return (
-              <div key={at}>
-                <DiffRow line={line} selected={anchor !== null && marked(anchor.side, anchor.n)}
+              <div key={at} id={here.length > 0 ? lineId(id, line.newLine) : undefined}>
+                <DiffRow line={line} selected={anchor !== null && marked(anchor.side, anchor.n)} marks={here.map((item) => item.n)}
                   onComment={controls === null ? undefined : (side, n) => onLine(path, side, n)} />
+                {here.map((item) => <ReviewerCallout key={item.n} item={item} />)}
                 {controls !== null && thread !== null && (thread.drafts.length > 0 || thread.composer !== null) && <LineThread controls={controls} drafts={thread.drafts} composer={thread.composer} />}
               </div>
             );
@@ -75,11 +85,19 @@ function Truncated({ file, loaded, load }: { readonly file: DiffFileData; readon
 }
 
 /** One changed file: its path, stats and Viewed box, then its unified diff (collapsed once Viewed). */
-export function DiffFile({ id, file: listed, controls, onLine, load }: DiffFileProps) {
+export function DiffFile({ id, file: listed, controls, onLine, load, looks = [], focus = null }: DiffFileProps) {
   const [full, setFull] = useState<{ readonly basis: DiffFileData; readonly data: DiffFileData } | null>(null);
   const [viewed, setViewed] = useState(false);
   const expanded = full?.basis === listed ? full.data : null;
   const file = expanded ?? listed;
+  const handled = useRef<Focus | null>(null);
+  // a jump into a folded file unfolds it first; the scroll runs on the render that shows the lines
+  useEffect(() => {
+    if (focus === null || focus.path !== listed.path || handled.current === focus) return;
+    if (viewed) { setViewed(false); return; }
+    handled.current = focus;
+    (document.getElementById(lineId(id, focus.line)) ?? document.getElementById(id))?.scrollIntoView({ block: 'center' });
+  }, [focus, viewed, listed.path, id]);
   return (
     <section id={id} aria-label={file.path} className="shrink-0 overflow-hidden rounded-lg border border-border bg-card">
       <header className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
@@ -89,7 +107,7 @@ export function DiffFile({ id, file: listed, controls, onLine, load }: DiffFileP
       </header>
       {!viewed && (
         <div className="border-t border-border">
-          {file.binary ? <EmptyState size="inline" description="Binary file, not shown." /> : <Hunks file={file} controls={controls} onLine={onLine} />}
+          {file.binary ? <EmptyState size="inline" description="Binary file, not shown." /> : <Hunks id={id} file={file} controls={controls} onLine={onLine} looks={looks} />}
           {file.truncated && <Truncated file={file} loaded={expanded !== null} load={async () => setFull({ basis: listed, data: await load(file.path) })} />}
         </div>
       )}
