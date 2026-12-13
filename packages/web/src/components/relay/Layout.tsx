@@ -63,7 +63,7 @@ const TEXT = {
   body: 'body',
   small: 'small',
   caption: 'caption',
-  overline: 'overline text-muted-foreground',
+  overline: 'relay-overline text-muted-foreground',
   code: 'code',
 } as const;
 

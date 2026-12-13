@@ -285,7 +285,7 @@ test('Layout primitives apply their spacing, alignment, type styles and tags', (
   expect(grid?.className).toEqual(expect.stringContaining('lg:grid-cols-4 gap-6'));
   expect(host.querySelector('[role="separator"]')?.className).toContain('h-px');
   const heading = one(host, 'h2');
-  expect(heading.className.split(' ')).toEqual(expect.arrayContaining(['overline', 'text-muted-foreground', 'truncate']));
+  expect(heading.className.split(' ')).toEqual(expect.arrayContaining(['relay-overline', 'text-muted-foreground', 'truncate']));
   expect(one(host, 'span.body').tagName).toBe('SPAN');
 });
 

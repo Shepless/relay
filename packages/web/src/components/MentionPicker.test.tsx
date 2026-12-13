@@ -109,7 +109,7 @@ test('typing @ searches once typing rests, lists milestones then slices with liv
   // codes are numbers, not code; a row is a finger tall on a phone, and the group labels are overlines
   expect(document.querySelector('[role="listbox"] .font-mono')).toBeNull();
   expect(Array.from(options()[0]!.classList)).toEqual(expect.arrayContaining(['min-h-11', 'sm:min-h-9']));
-  expect(document.querySelector('[role="group"] > div')?.className).toContain('overline');
+  expect(document.querySelector('[role="group"] > div')?.className).toContain('relay-overline');
 
   composer.press('ArrowDown');
   composer.press('ArrowDown');

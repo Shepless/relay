@@ -51,6 +51,10 @@ test('the popover lists Home and each project on one line, with Needs you only w
   expect(popover()?.textContent).toContain('Switch context');
   expect(rows().map((each) => each.textContent)).toEqual(['Home', 'RRelayNeeds you', 'BBilling', 'Add project']);
   expect(popover()?.textContent).not.toContain('/work');
+  // The Projects heading sits under a full-width rule, not in a row with a stretched one.
+  const heading = Array.from(popover()?.querySelectorAll('.relay-overline') ?? []).find((each) => each.textContent === 'Projects');
+  expect(heading?.previousElementSibling?.getAttribute('role')).toBe('none');
+  expect(heading?.nextElementSibling?.tagName).toBe('INPUT');
   expect(rows().filter((each) => each.getAttribute('aria-current') !== null).map((each) => each.textContent)).toEqual(['RRelayNeeds you']);
 
   type('bill');

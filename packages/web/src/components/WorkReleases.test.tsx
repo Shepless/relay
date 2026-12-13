@@ -75,7 +75,7 @@ const click = (element: Element) => act(() => (element as HTMLElement).click());
 const openMenu = () => act(() => void button('More release actions').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
 const menuItem = (text: string) => Array.from(document.querySelectorAll('[role="menuitem"]')).find((each) => each.textContent?.startsWith(text));
 const regions = () => Array.from(document.querySelectorAll('[role="region"]')).map((each) => each.getAttribute('aria-label'));
-const groups = () => Array.from(document.querySelectorAll('.overline')).map((each) => each.textContent);
+const groups = () => Array.from(document.querySelectorAll('.relay-overline')).map((each) => each.textContent);
 /** The cards of the screen in order: the gate Callout, each in-flight Panel, then the shipped Panel. */
 const sections = () => Array.from(document.querySelectorAll('section'));
 const badges = () => Array.from(document.querySelectorAll('span[data-tone]')).filter((each) => each.textContent !== '').map((each) => `${each.textContent}:${each.getAttribute('data-tone')}`);

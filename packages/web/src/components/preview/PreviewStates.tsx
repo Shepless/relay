@@ -151,7 +151,7 @@ export function FirstRun({ projectId, phone, busy, onConfigure }: FirstRunProps)
     <Centered>
       <section aria-label="Detected stack" className="overflow-hidden rounded-lg border border-border bg-card">
         <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-          <span className="overline text-muted-foreground">Detected stack</span>
+          <span className="relay-overline text-muted-foreground">Detected stack</span>
           {detection === null || detection.items.length === 0 ? null : <span className="caption text-muted-foreground">from {detection.source}</span>}
         </header>
         <StackBody found={found} retry={retry} />

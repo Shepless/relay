@@ -72,7 +72,7 @@ export function Rail({ label, count, action, header, side = 'left', 'aria-label'
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4">
         {header ?? (
           <>
-            <span className="overline text-muted-foreground">{label}</span>
+            <span className="relay-overline text-muted-foreground">{label}</span>
             {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
             <span className="flex-1" />
             {action}
@@ -86,7 +86,7 @@ export function Rail({ label, count, action, header, side = 'left', 'aria-label'
 
 /** An overline that groups items inside a Rail: "Needs you · 2". */
 export function RailLabel({ children }: { readonly children: ReactNode }) {
-  return <div className="overline px-2 pt-3 pb-1 text-muted-foreground first:pt-1">{children}</div>;
+  return <div className="relay-overline px-2 pt-3 pb-1 text-muted-foreground first:pt-1">{children}</div>;
 }
 
 interface RailItemProps {

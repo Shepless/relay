@@ -54,7 +54,7 @@ export function ProcessEditor({ draft, onPatch }: EditorProps) {
   return (
     <section aria-label="Services" className="flex flex-col gap-3">
       <div className="flex items-center">
-        <span className="overline text-muted-foreground">Services</span>
+        <span className="relay-overline text-muted-foreground">Services</span>
         <span className="flex-1" />
         <Button variant="ghost" size="sm" icon="plus" disabled={draft.services.length >= SERVICES_MAX} onClick={() => onPatch({ services: [...draft.services, BLANK_SERVICE] })}>Add service</Button>
       </div>

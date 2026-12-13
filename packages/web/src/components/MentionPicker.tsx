@@ -205,7 +205,7 @@ function MentionList({ projectId, picker, ids, onPick }: { readonly projectId: s
         if (rows.length === 0) return null;
         return (
           <div key={kind} role="group" aria-label={title}>
-            <div className="overline px-3 pt-1.5 pb-1 text-muted-foreground">{title}</div>
+            <div className="relay-overline px-3 pt-1.5 pb-1 text-muted-foreground">{title}</div>
             {rows.map(({ mention, at }) => (
               <div
                 key={mentionId(mention)}

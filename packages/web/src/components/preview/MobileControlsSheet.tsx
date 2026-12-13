@@ -21,7 +21,7 @@ interface MobileControlsSheetProps {
 function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
   return (
     <section aria-label={title} className="flex flex-col gap-2">
-      <span className="overline text-muted-foreground">{title}</span>
+      <span className="relay-overline text-muted-foreground">{title}</span>
       {children}
     </section>
   );

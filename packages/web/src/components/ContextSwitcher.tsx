@@ -81,10 +81,8 @@ function DesktopSwitcher({ chosen, shown, note, query, setQuery, go }: Choices) 
             <span className="flex-1 truncate">Home</span>
             {chosen === undefined && <Icon name="check" className="text-primary" />}
           </button>
-          <div className="flex items-center gap-2 px-2 pt-1.5">
-            <Text variant="overline">Projects</Text>
-            <Separator className="flex-1" />
-          </div>
+          <Separator />
+          <Text variant="overline" as="div" className="px-2 pt-1">Projects</Text>
           <Input aria-label="Find a project" placeholder="Find a project…" value={query} onChange={(event) => setQuery(event.target.value)} size="sm" />
           <ul aria-label="Projects" className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
             {note !== null && <Note>{note}</Note>}

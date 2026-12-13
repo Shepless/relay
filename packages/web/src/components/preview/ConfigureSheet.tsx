@@ -28,7 +28,7 @@ interface ConfigureSheetProps {
 function SurfaceGrid({ kind, externalAvailable, onPick }: { readonly kind: PreviewAdapterKind; readonly externalAvailable: boolean; readonly onPick: (kind: PreviewAdapterKind) => void }) {
   return (
     <section aria-label="Surface" className="flex flex-col gap-2">
-      <span className="overline text-muted-foreground">Surface</span>
+      <span className="relay-overline text-muted-foreground">Surface</span>
       <div role="radiogroup" aria-label="Surface" className="grid grid-cols-1 gap-2 md:grid-cols-2">
         {SURFACES.map((surface) => {
           const disabled = surface.kind === 'external' && !externalAvailable;

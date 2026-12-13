@@ -27,7 +27,7 @@ interface NavRailProps {
 export function NavRail({ items, activeId, onSelect, label, footer }: NavRailProps) {
   return (
     <nav aria-label={label ?? 'Navigation'} className="flex w-rail-nav shrink-0 flex-col gap-0.5 border-r border-border bg-sidebar p-2">
-      {label ? <div className="overline px-2.5 pt-2 pb-1.5 text-muted-foreground">{label}</div> : null}
+      {label ? <div className="relay-overline px-2.5 pt-2 pb-1.5 text-muted-foreground">{label}</div> : null}
       {items.map((item) => {
         const on = item.id === activeId;
         return (

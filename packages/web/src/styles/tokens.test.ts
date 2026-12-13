@@ -122,8 +122,8 @@ test('the theme names the three radii, the three named widths and nine type styl
   expect(css).toMatch(/@theme\s*\{[^}]*--radius-sm:\s*3px;[^}]*--radius-md:\s*4px;[^}]*--radius-lg:\s*6px;/);
   expect(css).toMatch(/--container-rail-nav:\s*14rem;[^}]*--container-rail-list:\s*17\.5rem;[^}]*--container-sheet-lg:\s*42\.5rem;/);
   expect(css).toMatch(/--font-sans:\s*'Inter Variable'/);
-  expect([...css.matchAll(/@utility ([a-z]+) \{/g)].map(([, name]) => name).filter((name) => name !== 'overlay-motion')).toEqual([
-    'display', 'title', 'heading', 'label', 'body', 'small', 'caption', 'overline', 'code',
+  expect([...css.matchAll(/@utility ([a-z-]+) \{/g)].map(([, name]) => name).filter((name) => name !== 'overlay-motion')).toEqual([
+    'display', 'title', 'heading', 'label', 'body', 'small', 'caption', 'relay-overline', 'code',
   ]);
   expect(css).not.toMatch(/midnight|--tint-|--highlight|data-highlight|--status-|--work-|--monogram|--brand-|--provider-|font-sans-face|font-mono-face/);
 });

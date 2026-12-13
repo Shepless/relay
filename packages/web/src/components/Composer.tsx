@@ -536,7 +536,7 @@ export function QueuedBar({ queued, onEdit, onRemove, onSteerNow }: QueuedBarPro
   };
   return (
     <section aria-label="Queued" className="small flex flex-col gap-1 rounded-lg border border-border bg-card p-2">
-      <h2 className="overline px-1 text-muted-foreground">Queued · {queued.length}</h2>
+      <h2 className="relay-overline px-1 text-muted-foreground">Queued · {queued.length}</h2>
       <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
         {queued.map((message) => {
           const draft = editing?.turnId === message.turnId ? editing : null;

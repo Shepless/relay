@@ -369,7 +369,7 @@
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
-@utility overline {
+@utility relay-overline {
   font-size: 11px;
   line-height: 16px;
   font-weight: 600;

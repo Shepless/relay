@@ -236,7 +236,7 @@ export function Section({ title, count, hint, children }: SectionProps) {
 
 /** An overline above a Panel or Callout on a Page: "Awaiting you · 1". */
 export function GroupLabel({ children }: { readonly children: ReactNode }) {
-  return <div className="overline -mb-2 text-muted-foreground md:-mb-3">{children}</div>;
+  return <div className="relay-overline -mb-2 text-muted-foreground md:-mb-3">{children}</div>;
 }
 
 interface TextLinkProps {
