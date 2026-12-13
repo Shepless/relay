@@ -46,10 +46,17 @@ export interface ReleasePatch {
   readonly commitId?: string | null;
 }
 
-/** A completed slice eligible to ride a train: no open/closed PR, and landed on `target_branch` (or legacy null). */
-const readySlice = (alias = ''): string => {
-  const col = (name: string): string => (alias ? `${alias}.${name}` : name);
-  return `(${col('pr_state')} IS NULL OR ${col('pr_state')} = 'merged') AND (${col('landed_branch')} IS NULL OR ${col('landed_branch')} = (SELECT target_branch FROM project_settings WHERE id = 1))`;
+/**
+ * A completed slice eligible to ride a train: no open/closed PR, and landed on the target branch, or with no branch
+ * recorded (legacy). With no `target_branch` set the target is the repository's main branch, whose name lives only in
+ * the engine's worktrees, so there a slice is ready unless it still sits on its own milestone's branch (by primary key).
+ */
+export const readySlice = (alias = 'slices'): string => {
+  const col = (name: string): string => `${alias}.${name}`;
+  const target = '(SELECT target_branch FROM project_settings WHERE id = 1)';
+  return `(${col('pr_state')} IS NULL OR ${col('pr_state')} = 'merged') AND (${col('landed_branch')} IS NULL OR CASE WHEN ${target} IS NULL
+    THEN NOT EXISTS (SELECT 1 FROM milestones AS b WHERE b.id = ${col('milestone_id')} AND b.branch_name = ${col('landed_branch')})
+    ELSE ${col('landed_branch')} = ${target} END)`;
 };
 
 /** Single Active Train invariant: no release is open (`updated_at >= 0` steers SQLite to SEARCH `releases_open`). */

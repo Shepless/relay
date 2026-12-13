@@ -6,6 +6,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTest, runGit } from '../git/git';
+import { readySlice } from './store';
 
 /** What the next version is computed from. */
 export interface VersionInputs {
@@ -70,9 +71,7 @@ function packageVersion(repoDir: string): string | null {
  */
 const TRAIN_SHIPS_FEATURE = `SELECT EXISTS (SELECT 1 FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id
   WHERE s.state = 'completed' AND s.slice_kind = 'feature' AND coalesce(m.code, '') <> 'side-requests' AND m.id <> 'side-requests'
-    AND ((?1 IS NULL AND s.release_id IS NULL AND (s.pr_state IS NULL OR s.pr_state = 'merged')
-      AND (s.landed_branch IS NULL OR s.landed_branch = (SELECT target_branch FROM project_settings WHERE id = 1)))
-      OR s.release_id = ?1)) AS feature`;
+    AND ((?1 IS NULL AND s.release_id IS NULL AND ${readySlice('s')}) OR s.release_id = ?1)) AS feature`;
 
 async function versionInputs(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, signal?: AbortSignal): Promise<Omit<VersionInputs, 'feature'>> {
   const released = (conn.prepare(RECENT_RELEASED).all() as { version: string | null }[]).map((row) => row.version);
