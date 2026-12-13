@@ -237,8 +237,7 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
       <PreviewHeader {...tools} />
       <CanvasPage toolbar={phone || firstRun ? undefined : <PreviewToolbar {...tools} mode={mode} onMode={setMode} route={bridge.route} />}>
         <div className="flex h-full min-w-0 flex-col">
-          {error !== null && <p role="alert" className="small shrink-0 border-b border-border bg-destructive/12 px-4 py-2 text-destructive">{error}</p>}
-          {notice !== null && <p role="status" className="small shrink-0 border-b border-border bg-info/12 px-4 py-2 text-info">{notice}</p>}
+          <Notices error={error} notice={notice} />
           <SourceUpdatedBanner status={status} busy={busy} control={control} />
           <div className="min-h-0 min-w-0 flex-1">
             <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={annotate} fullscreenStage={fullscreenStage} />
@@ -248,6 +247,16 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
       {sheet === 'logs' ? <LogsSheet key={logKey} projectId={projectId} services={status.services} browser={bridge.entries} count={bridge.errors} branch={status.target?.branch ?? null} onClose={() => setSheet(null)} /> : null}
       {sheet === 'configure' ? <ConfigureSheet projectId={projectId} status={status} onClose={() => setSheet(null)} /> : null}
       {sheet === 'controls' ? <MobileControlsSheet projectId={projectId} status={status} busy={busy} stopping={stopping} control={control} onLogs={tools.onLogs} onConfigure={tools.onConfigure} onClose={() => setSheet(null)} /> : null}
+    </>
+  );
+}
+
+/** The last control's error, and why a `?target=` link started nothing. */
+function Notices({ error, notice }: { readonly error: string | null; readonly notice: string | null }) {
+  return (
+    <>
+      {error !== null && <p role="alert" className="small shrink-0 border-b border-border bg-destructive/12 px-4 py-2 text-destructive">{error}</p>}
+      {notice !== null && <p role="status" className="small shrink-0 border-b border-border bg-info/12 px-4 py-2 text-info">{notice}</p>}
     </>
   );
 }
