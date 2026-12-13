@@ -115,6 +115,11 @@ const FAILING_LINE = /\bFAIL(?:ED)?\b|\bnot ok\b|\berror TS\d+|AssertionError/;
 /** What the slice's one replan said to do instead, for each step of the run it restarted in. */
 const REPLAN_NOTES = `SELECT d.summary FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.id = p.replan_dispatch_id
   WHERE p.run_id = ? AND d.outcome = 'succeeded'`;
+/** The owner's latest change request or feedback on the run that no later step has acted on (a succeeded build or repair after it). */
+const OWNER_FEEDBACK = `SELECT json_extract(e.data_json, '$.note') AS note FROM pipeline_events AS e
+  WHERE e.run_id = ? AND e.kind IN ('gate_changes_requested', 'owner_feedback')
+    AND NOT EXISTS (SELECT 1 FROM step_dispatches AS d WHERE d.run_id = e.run_id AND d.step_type IN ('agent', 'repair') AND d.outcome = 'succeeded' AND d.ended_at > e.at)
+  ORDER BY e.id DESC LIMIT 1`;
 const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const LATEST_PASSING_CHECK = `SELECT command, counts_known AS countsKnown, passed, failed FROM check_runs
   WHERE slice_id = ? AND outcome = 'passed' ORDER BY id DESC LIMIT 1`;
@@ -614,16 +619,21 @@ export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepCo
   const replanned = (conn.prepare(REPLAN_NOTES).get(context.runId) as { summary: string | null } | undefined)?.summary;
   const notes = replanned ? `\n\nA first attempt failed and the slice was replanned. Follow the revised approach:\n${replanned}` : '';
   const boundary = builds ? checkBoundary(conn) : '';
-  if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${brief}${notes}${boundary}\n\n${done}`;
+  const owner = ownerFeedback(conn, context.runId);
+  const asked = owner ? `\n\nThe owner reviewed this slice and asked for these changes. Make them:\n${owner}` : '';
+  if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${brief}${asked}${notes}${boundary}\n\n${done}`;
   const { why, findings } = lastFailure(deps, context.runId);
   const apply = findings.length > 0 ? `\n\nApply each of the reviewer's findings:\n${findings.map((finding) => `- ${finding}`).join('\n')}` : '';
   const scope = buildFiles.length > 0
-    ? `\n\nThis slice's build changed these files:\n${buildFiles.map((file) => `- ${file}`).join('\n')}\nKeep the repair to them, the paths the plan names and the paths the failure names. `
+    ? `\n\nThis slice's build changed these files:\n${buildFiles.map((file) => `- ${file}`).join('\n')}\nKeep the repair to them, the paths the plan names and the paths the failure or the owner's feedback names. `
       + 'Do not edit unrelated tests to make them pass: a repair that does is reverted.'
     : '';
   const rebased = step.step_name === REBASE_REPAIR ? 'It was replayed onto the latest main branch, where its tests now fail: fix it there. ' : '';
-  return `Repair this slice's work in this folder. ${rebased}${why}${brief}${apply}${scope}${notes}${boundary}\n\n${done}`;
+  return `Repair this slice's work in this folder. ${rebased}${why}${brief}${apply}${asked}${scope}${notes}${boundary}\n\n${done}`;
 }
+
+/** The owner's pending feedback for the run's next build or repair ('' when none). */
+const ownerFeedback = (conn: SqlConnection, runId: string): string => (conn.prepare(OWNER_FEEDBACK).get(runId) as { note: string } | undefined)?.note ?? '';
 
 /**
  * Why the run's latest step failed, and the reviewer's findings when it was a review. A failed check's `last_error` keeps
@@ -723,7 +733,7 @@ async function finishBuild(deps: LiveDeps, build: Worktree, context: StepContext
   const failure = lastFailure(deps, context.runId);
   const ruling = checkRepairScope({
     changed: await uncommittedFiles(build), buildFiles, planPaths: pathsIn(source.plan),
-    failurePaths: failure.failurePaths, failureKind: failure.failureKind, failureText: failure.why,
+    failurePaths: [...failure.failurePaths, ...pathsIn(ownerFeedback(deps.conn, context.runId))], failureKind: failure.failureKind, failureText: failure.why,
   });
   if (ruling.kind === 'block') {
     await runGit(build.path, ['reset', '--hard', '--quiet', 'HEAD']);

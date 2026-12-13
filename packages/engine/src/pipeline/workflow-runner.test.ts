@@ -103,6 +103,34 @@ describe('workflow shapes', () => {
     expect(() => runner.resolveGate('s1', true)).toThrow('not waiting at a gate');
   });
 
+  test('requesting changes at a gate sends the slice to repair with the note in its prompt, once; it needs a note and not an approval', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, contexts } = scriptedAdapters();
+    const blobs = new BlobStore('/nonexistent/relay-blobs');
+    const prompts: string[] = [];
+    const repairing = { run: (context: StepContext) => (prompts.push(stepTask({ conn, blobs }, context, true)), adapters.repair.run(context)) };
+    const runner = testRunner(conn, { ...adapters, repair: repairing }, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature', {}, { human_gate: { enabled: true } }));
+    expect(await runner.run('s1')).toEqual({ status: 'held' });
+
+    expect(() => runner.resolveGate('s1', false, '  ', true)).toThrow('needs a note');
+    expect(() => runner.resolveGate('s1', true, 'Rename it', true)).toThrow('give approve false');
+    runner.resolveGate('s1', false, 'Rename foo in src/foo.ts', true);
+
+    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'repair', hold: null });
+    expect(conn.prepare("SELECT kind FROM pipeline_events WHERE slice_id = 's1' ORDER BY id DESC LIMIT 1").get()).toEqual({ kind: 'gate_changes_requested' });
+    clock.add(10);
+    await runner.advance('s1');
+    clock.add(10);
+    const repair = contexts.find((context) => context.step.step_type === 'repair') as StepContext;
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('asked for these changes. Make them:\nRename foo in src/foo.ts');
+    // Once the repair has run, the request is spent: a later repair is not told it again.
+    expect(stepTask({ conn, blobs }, repair, true)).not.toContain('Rename foo');
+  });
+
   test('a stopped slice cannot be answered at its gate', async () => {
     const conn = testProject();
     const runner = testRunner(conn, scriptedAdapters().adapters);

@@ -358,7 +358,7 @@ test('milestone release puts a release off or dismisses it at once, with no card
   expect(p.pipelineCalls).toEqual([
     { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'notYet', note: 'After QA' } },
     { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'dismiss' } },
-    { name: 'pipeline.resolve', input: { of: 'gate', sliceId: SLICE, approve: false, note: 'Tighten the copy' } },
+    { name: 'pipeline.resolve', input: { of: 'gate', sliceId: SLICE, approve: false, revise: true, note: 'Tighten the copy' } },
   ]);
 });
 

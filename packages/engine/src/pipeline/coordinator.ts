@@ -228,8 +228,8 @@ export class PipelineCoordinator {
         if (input.of === 'playbookGate') {
           if (!options.playbooks) throw new Error('This engine runs no playbooks');
           await options.playbooks.resolveGate(input.runId, input.approve, input.note, input.revise, 'owner', input.expectedGate);
-        } else if (input.of === 'gate') { this.runner.resolveGate(input.sliceId, input.approve, input.note); this.drive(input.sliceId); }
-        else if (input.settle === 'retry') this.retry(input.sliceId);
+        } else if (input.of === 'gate') { this.runner.resolveGate(input.sliceId, input.approve, input.note, input.revise); this.drive(input.sliceId); }
+        else if (input.settle === 'retry') this.retry(input.sliceId, input.note);
         else if (input.settle === 'accept') this.accept(input.sliceId);
         else await this.putBack(input.sliceId, 'The owner put it back');
         return DONE;
@@ -429,12 +429,13 @@ export class PipelineCoordinator {
     }
   }
 
-  private retry(sliceId: string): void {
+  private retry(sliceId: string, note?: string): void {
     const state = this.conn.transaction(() => {
       const at = this.now();
       if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
       const rt = this.refreshModels(this.building(sliceId));
-      const plan = this.retryRestart(rt);
+      const feedback = note?.trim() && rt.hold?.code === 'needs_decision' ? this.ownerFeedbackPlan(rt, note) : null;
+      const plan = feedback ?? this.retryRestart(rt);
       const kind = plan ? plan.kind : null;
       const restartAt = plan ? plan.step : null;
       const resumedStep = restartAt ?? rt.currentStep;
@@ -452,8 +453,8 @@ export class PipelineCoordinator {
       };
       this.runtime.saveCounters(sliceId, counters, at);
       this.runtime.reopenRun(rt.runId, at);
-      const restart = plan === null ? {} : { step: plan.step, data: { restartAt: plan.step, from: rt.currentStep, reason: plan.reason } };
-      writeMove(this.conn, { sliceId, event: 'retry', at, runId: rt.runId, hold: null, ...restart });
+      const restart = plan === null ? {} : { step: plan.step, data: { restartAt: plan.step, from: rt.currentStep, reason: plan.reason, ...(feedback ? { note } : {}) } };
+      writeMove(this.conn, { sliceId, event: feedback ? 'owner_feedback' : 'retry', at, runId: rt.runId, hold: null, ...restart });
       return leavesQueue ? 'requeued' : 'active';
     });
     if (state === 'queued') return this.pump();
@@ -463,6 +464,12 @@ export class PipelineCoordinator {
   }
 
   /** Which recovery step a retry restarts at, if any, and why; null when it resumes where it stands. */
+  /** The owner's feedback on a slice held for a decision restarts it at its repair step; null when the workflow has none (a plain retry). */
+  private ownerFeedbackPlan(rt: SliceRuntime, note: string): { step: string; reason: string; kind: 'repair' } | null {
+    const repair = repairStep(rt.workflow);
+    return repair ? { step: repair.step_name, reason: `The owner's feedback: ${note.trim().slice(0, 200)}`, kind: 'repair' } : null;
+  }
+
   private retryRestart(rt: SliceRuntime): { step: string; reason: string; kind: 'rebuild' | 'rebaseRepair' | 'repair' } | null {
     const rebuild = this.rebuildFrom(rt);
     if (rebuild !== null) return { step: rebuild, reason: REBUILD_REASON, kind: 'rebuild' };

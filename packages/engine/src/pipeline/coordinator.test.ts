@@ -431,6 +431,20 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls.slice(5)).toEqual(['rebase_repair', 'rebase_repair', 'test', 'merge']);
   });
 
+  test('retrying a needs_decision hold with a note records the owner feedback and repairs, while a bare retry reviews again', async () => {
+    const e = await engine(project({ s1: 'reviewing' }), { review: ['needs_decision', 'approve'], test: ['ok', 'ok', 'ok'] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'needs_decision');
+    const held = e.calls.length;
+
+    await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'retry', note: 'Go with option B' });
+    await until(() => state(e, 's1') === 'completed');
+
+    expect(e.calls.slice(held)).toEqual(['repair', 'test', 'review', 'merge']);
+    expect(e.conn.prepare("SELECT data_json FROM pipeline_events WHERE kind = 'owner_feedback'").all()).toHaveLength(1);
+  });
+
   test('accepting a held repair re-runs test and review before merging, and accepting a replan is refused', async () => {
     const e = await engine(project({ s1: 'reviewing', s2: 'replanning' }), {
       review: ['changes_needed', 'approve'],

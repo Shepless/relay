@@ -69,6 +69,7 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'pipeline.resolve#of=gate.sliceId': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.approve': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.note': 'The owner\'s gate approval, above.',
+  'pipeline.resolve#of=gate.revise': 'The owner\'s gate approval, above.',
   'chat.send#kind=answer': 'Answers to a question card are the owner\'s: an agent never answers for them.',
   'chat.send#kind=answer.sessionId': 'The owner\'s answers, above.',
   'chat.send#kind=answer.answers': 'The owner\'s answers, above.',
@@ -318,7 +319,7 @@ const PLAN: readonly Plan[] = [
     calls: (p) => (p.conn.prepare("UPDATE slices SET state = 'queued' WHERE id = ?").run(S1), [{ action: 'stop', sliceId: S1 }]),
     proves: (_, p) => void p.conn.prepare("UPDATE slices SET state = 'planned' WHERE id = ?").run(S1),
   },
-  { tool: 'slice_run', calls: () => [{ action: 'revert', sliceId: S1 }, { action: 'settle', decision: 'switch', sliceId: S1 }] },
+  { tool: 'slice_run', calls: () => [{ action: 'revert', sliceId: S1 }, { action: 'settle', decision: 'switch', sliceId: S1 }, { action: 'settle', decision: 'switch', sliceId: S1, note: 'Go with option B' }] },
   { tool: 'milestone', calls: one({ action: 'release', milestoneId: M1 }) },
   {
     // a train has no milestone: its release is named by its own id, and only "go" waits for the owner's click

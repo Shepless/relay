@@ -5,7 +5,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { approves, DUAL_REVIEWERS, hasFallbackSlot, keptApprovers, mergeCheckRulings, mergeRulings } from './dual-review';
 import { holdOf, writeMove, type HoldDetail, type UnifiedHold } from './fsm';
-import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
+import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
 
 /** What a step adapter is given for one dispatch. */
@@ -201,14 +201,30 @@ export class WorkflowRunner {
     return (await this.dispatch(rt, step)) ? { status: 'progressed' } : { status: 'waiting', until: null };
   }
 
-  /** The owner's answer at a gate: approve lifts the hold and moves on (or completes); refuse holds it for the owner. */
-  resolveGate(sliceId: string, approve: boolean, note?: string): void {
+  /**
+   * The owner's answer at a gate: approve lifts the hold and moves on (or completes); refuse holds it for the owner;
+   * `revise` (approve false, a note) sends the slice to its repair step (else its first build step) with the note as feedback.
+   */
+  resolveGate(sliceId: string, approve: boolean, note?: string, revise = false): void {
     const rt = this.load(sliceId);
     if (rt.hold?.code !== 'waiting_owner') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
     const at = this.now();
+    if (revise) return this.requestChanges(rt, approve, note, at);
     this.conn.transaction(() => {
       if (approve) this.moveOn(rt, { ...rt, retryCount: 0 }, rt.currentStep, at);
       else writeMove(this.conn, { sliceId, event: 'gate_refused', runId: rt.runId, at, hold: { code: 'owner_requested', reason: note ?? 'The gate was refused' } });
+    });
+  }
+
+  private requestChanges(rt: SliceRuntime, approve: boolean, note: string | undefined, at: number): void {
+    if (approve) throw new Error('Requesting changes sends the slice back: give approve false');
+    if (!note?.trim()) throw new Error('Requesting changes needs a note saying what to change');
+    const target = repairStep(rt.workflow) ?? rt.workflow.steps.find((step) => step.enabled && step.step_type === 'agent');
+    if (!target) throw new Error(`Workflow "${rt.workflow.slug}" has no repair or build step to send the changes to`);
+    this.conn.transaction(() => {
+      // A fresh window on the target: the owner's request is not a failure, so no retry or repair already spent counts against it.
+      this.store.saveCounters(rt.sliceId, { ...rt, retryCount: 0, nextRetryAt: null, checkRepairs: 0, reviewRepairs: 0, repairLane: null }, at);
+      writeMove(this.conn, { sliceId: rt.sliceId, event: 'gate_changes_requested', step: target.step_name, runId: rt.runId, at, hold: null, data: { note, from: rt.currentStep } });
     });
   }
 

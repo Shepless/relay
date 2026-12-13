@@ -291,7 +291,7 @@ const ACTION_SETS = {
       reason: text('Why it goes back ("put_back").'),
       decision: choice(['switch', 'allow', 'approve', 'request_changes'],
         '"switch" tries another model; "allow" lets one slice carry on past its failure; "approve" or "request_changes" answers one slice\'s gate.'),
-      note: str('The note sent with a gate\'s answer ("approve" or "request_changes").'),
+      note: str('The note sent with a gate\'s answer ("approve", or "request_changes", which needs it: it goes to the slice\'s repair step as feedback), or with "switch" on one slice held for a decision: it goes to its repair step as feedback.'),
     },
     actions: {
       build: { does: 'Start building a slice (sliceId) or a milestone\'s ready slices (milestoneId); with neither, whenReady: true queues every ready slice.', takes: ['sliceId', 'milestoneId', 'whenReady'] },

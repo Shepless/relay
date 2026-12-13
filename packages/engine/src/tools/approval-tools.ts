@@ -213,7 +213,8 @@ function playbookGateCard(conn: SqlConnection, args: Args): CardSpec {
 function failureCard(conn: SqlConnection, args: Args): CardSpec {
   const action = args.decision as SettleAction;
   const gate = GATE_ANSWERS.has(action);
-  if (args.note !== undefined && !gate) throw new Error('a note goes with a gate\'s answer: approve or request_changes');
+  if (args.note !== undefined && !gate && action !== 'switch') throw new Error('a note goes with a gate\'s answer (approve or request_changes) or a switch');
+  if (action === 'request_changes' && (typeof args.note !== 'string' || !args.note.trim())) throw new Error('request_changes needs a note saying what to change');
   if (settlesMilestone(args)) {
     const milestoneId = milestoneIdOf(args);
     if (action !== 'switch') throw new Error(`${action} settles one slice: give its sliceId`);
@@ -355,12 +356,17 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const action = args.decision as SettleAction;
         if (GATE_ANSWERS.has(action)) {
           const approve = action === 'approve';
-          await pipeline['pipeline.resolve']({ of: 'gate', sliceId: sliceIdOf(args), approve, ...(typeof args.note === 'string' ? { note: args.note } : {}) });
+          await pipeline['pipeline.resolve']({
+            of: 'gate', sliceId: sliceIdOf(args), approve, ...(approve ? {} : { revise: true }), ...(typeof args.note === 'string' ? { note: args.note } : {}),
+          });
           return approve ? 'approved' : 'changes requested';
         }
         const allow = action === 'allow';
         if (settlesMilestone(args)) await pipeline['pipeline.retry']({ target: 'milestone', milestoneId: milestoneIdOf(args) });
-        else await pipeline['pipeline.resolve']({ of: 'failure', sliceId: sliceIdOf(args), settle: allow ? 'accept' : 'retry' });
+        else {
+          const note = typeof args.note === 'string' && !allow ? { note: args.note } : {};
+          await pipeline['pipeline.resolve']({ of: 'failure', sliceId: sliceIdOf(args), settle: allow ? 'accept' : 'retry', ...note });
+        }
         return allow ? 'accepted' : 'trying again';
       },
     },
