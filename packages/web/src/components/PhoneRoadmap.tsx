@@ -7,6 +7,7 @@ import { Column, Row, Text } from './relay/Layout';
 import { DrillPage, MobileBody } from './relay/Mobile';
 import { EmptyState, Panel, PanelRow } from './relay/Panel';
 import { MILESTONE_STATUS_TONE, StatusBadge } from './relay/Status';
+import { MilestoneBranch } from './MilestoneBranch';
 import { SliceRow } from './SliceRow';
 import { BuildReady, plannedIn } from './BuildReady';
 import { cleared, matches, type WorkFilter } from './WorkFilters';
@@ -92,6 +93,7 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
         {milestone.code !== null && <Text variant="caption" muted>{milestone.code}</Text>}
         <MilestoneProgress milestone={milestone} />
       </Row>
+      <MilestoneBranch projectId={projectId} milestone={milestone} touch />
       {milestone.slices.length === 0 ? <EmptyState size="panel" icon="square-kanban" title="No slices yet" description="Slices appear here once the Lead has planned this milestone." />
         : entries.length === 0 ? <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />
         : <Panel>{entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}</Panel>}

@@ -3,6 +3,7 @@ import { useState, type MouseEvent } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { HIGHLIGHT } from './MilestoneParts';
+import { PrBadge } from './PrBadge';
 import { Button } from './relay/Button';
 import { StatusRow } from './relay/Panel';
 import { SLICE_STATUS_TONE, StatusBadge, workTypeFromSlug } from './relay/Status';
@@ -63,7 +64,7 @@ export function SliceRow({ projectId, entry, index, layout, highlighted, onOpen 
         code={code}
         title={slice.title}
         workType={workTypeFromSlug(slice.workflowSlug)}
-        meta={countsOf(entry)}
+        meta={<Meta counts={countsOf(entry)} slice={slice} />}
         cue={cue === null || cue.tone === 'step' ? null : <CueText cue={cue} />}
         badge={<StatusBadge tone={SLICE_STATUS_TONE[status.kind]} icon={false}>{statusText(status, cue)}</StatusBadge>}
         actions={quick === null ? null : (
@@ -73,5 +74,16 @@ export function SliceRow({ projectId, entry, index, layout, highlighted, onOpen 
       />
       {error !== null && <p role="alert" className="small px-4 pb-2 text-destructive">{error}</p>}
     </div>
+  );
+}
+
+/** The counts, then the slice's pull request when it has one. */
+function Meta({ counts, slice }: { readonly counts: string | null; readonly slice: Entry['slice'] }) {
+  if (counts === null && !slice.prUrl) return null;
+  return (
+    <>
+      {counts}
+      {slice.prUrl ? <> {counts !== null && '· '}<PrBadge url={slice.prUrl} number={slice.prNumber} state={slice.prState} /></> : null}
+    </>
   );
 }

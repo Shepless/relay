@@ -2,6 +2,7 @@ import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BuildReady, plannedIn } from './BuildReady';
 import { ArchivedMilestones, HIGHLIGHT, MilestoneAttachments, MilestoneMenu, MilestoneProgress, type ArchivedPlan, type MilestoneArchive } from './MilestoneParts';
+import { MilestoneBranch } from './MilestoneBranch';
 import { PhoneRoadmap } from './PhoneRoadmap';
 import { Button, ButtonGroup } from './relay/Button';
 import { Row, Spacer, Text } from './relay/Layout';
@@ -147,6 +148,7 @@ function DesktopRoadmap({ projectId, plan, index, onOpen, highlightSliceIds, hig
         <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
         {highlighting && <Button size="sm" variant="ghost" onClick={onClearHighlight}>Clear highlight</Button>}
       </Row>
+      <MilestoneBranch projectId={projectId} milestone={milestone} />
     </>
   );
   return (

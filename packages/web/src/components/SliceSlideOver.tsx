@@ -14,6 +14,7 @@ import { Panel, PanelRow } from './relay/Panel';
 import { SliceStatusBadge, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { Tabs } from './relay/Tabs';
+import { PrBadge } from './PrBadge';
 import { NoteForm } from './release-parts';
 import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
 import { SliceStepTrack, stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
@@ -27,6 +28,7 @@ import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, typ
  */
 
 type Detail = RpcOutput<'pipeline.slice'>;
+type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
 type HoldDetail = NonNullable<Detail['holdDetail']>;
 /** Every hold with a reason card: all but the gate, which has its own. */
 type CardCode = Exclude<Extract<SliceStatus, { readonly code: string }>['code'], 'waiting_owner'>;
@@ -108,6 +110,7 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
   const item = useRead(() => socket.call('roadmap.item', { target: 'slice', sliceId }, projectId));
   const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
   const runs = useRuns(projectId, shown);
+  const pr = useLastReady(useView({ name: 'plan', projectId }))?.milestones.flatMap((milestone) => milestone.slices).find((each) => each.sliceId === sliceId);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
   const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);
   // a slice that moved on (put back, built) no longer offers the note it was asked for
@@ -121,7 +124,7 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
     <>
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]"
       breadcrumb={breadcrumbOf(place)} title={title}
-      badges={shown === null ? undefined : <SliceBadges {...shown} />}
+      badges={shown === null ? undefined : <SliceBadges {...shown} pr={pr} />}
       {...placeActions(phone, controls, note)}
       below={<SliceBelow failed={failed} shown={shown} phone={phone} tab={tab} onTab={setTab} onOpenTranscript={setOpened} />}>
       <div className="flex flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
@@ -172,9 +175,12 @@ function SliceContent({ projectId, shown, tab, onTab, phone, note, plan, runs, d
   );
 }
 
-/** Its work type, then its one status. */
-const SliceBadges = ({ detail, status }: Shown) => (
-  <><WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} /><SliceStatusBadge status={status} /></>
+/** Its work type, its one status, then its pull request when it has one. */
+const SliceBadges = ({ detail, status, pr }: Shown & { readonly pr: PlanSlice | undefined }) => (
+  <>
+    <WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} /><SliceStatusBadge status={status} />
+    {pr?.prUrl ? <PrBadge url={pr.prUrl} number={pr.prNumber} state={pr.prState} /> : null}
+  </>
 );
 
 /**

@@ -82,6 +82,8 @@ async function open(plan = PLAN) {
     transcripts: () => sent.filter((message) => message.type === 'stream.sub' && message.stream?.name === 'chat').map((message) => message.stream?.sessionId),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
+    /** The plan view with the slice carrying `over`. */
+    showPlan: (over: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'plan')?.subId, rev: (rev += 1), view: { name: 'plan', value: { milestones: [{ milestoneId: '33333333-3333-4333-8333-333333333333', code: 'M6', title: 'Work', purpose: '', status: 'active', slices: [{ sliceId: SLICE, title: 'Gate cards', state: 'completed', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [], ...over }] }] } } }),
     show: (value: Detail) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'slice')?.subId, rev: (rev += 1), view: { name: 'slice', value } }),
   };
   await screen.answer('roadmap.item', { title: 'Gate cards', plan });
@@ -494,4 +496,12 @@ test('a step with a session opens its transcript from the track and from each la
   click('review-2 transcript');
   expect(document.body.textContent).toContain('Gate cards · review-2');
   expect(screen.transcripts()).toEqual([S1, S2]);
+});
+
+test('the header links the slice\'s pull request from the plan, toned by where it stands', async () => {
+  const screen = await open();
+  await screen.show(detail());
+  await screen.showPlan({ prNumber: 42, prUrl: 'https://gh/pull/42', prState: 'merged' });
+  const link = document.querySelector<HTMLAnchorElement>('[role="dialog"] header a[data-pr-state]');
+  expect([link?.textContent, link?.getAttribute('data-pr-state'), link?.getAttribute('href')]).toEqual(['PR #42', 'merged', 'https://gh/pull/42']);
 });
