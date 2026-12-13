@@ -9,6 +9,7 @@ import { isFirstRun, isLive, openableUrl, RUN_STATE, type Control, type Status }
 import { TargetPicker } from './TargetPicker';
 
 interface MobileControlsSheetProps {
+  readonly projectId: string;
   readonly status: Status;
   readonly busy: boolean;
   readonly stopping: boolean;
@@ -124,7 +125,7 @@ const captionOf = (status: Status): string => (isFirstRun(status) ? 'Not configu
 
 /** The phone's one controls sheet (the top bar's `···`): what runs, its branch and address, the actions, Keep running, Stop/Start and Configure. */
 export function MobileControlsSheet(props: MobileControlsSheetProps) {
-  const { status, busy, control, onConfigure, onClose } = props;
+  const { projectId, status, busy, control, onConfigure, onClose } = props;
   const first = isFirstRun(status);
   return (
     <Sheet
@@ -142,7 +143,7 @@ export function MobileControlsSheet(props: MobileControlsSheetProps) {
       }
     >
       <div className="flex flex-col gap-4 p-4">
-        {status.capabilities.worktrees && !first ? <Section title="Branch / worktree"><TargetPicker status={status} busy={busy} control={control} size="touch" /></Section> : null}
+        {status.capabilities.worktrees && !first ? <Section title="Branch / worktree"><TargetPicker projectId={projectId} status={status} busy={busy} control={control} size="touch" /></Section> : null}
         {first ? <p className="small text-muted-foreground">No services yet. Configure how Relay runs this project to enable Start, Reload and Annotate.</p> : <><Facts status={status} /><Actions {...props} /><KeepRunning {...props} /></>}
       </div>
     </Sheet>

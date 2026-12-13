@@ -3,8 +3,11 @@ import { array, boolean, branded, discriminated, literal, nullable, number, obje
 import { count, done, limit, name, none, procedure, sessionId, timestamp } from './common';
 
 const runState = oneOf(['stopped', 'starting', 'running', 'failed']);
-/** A branch checked out in one of the project's worktree folders; `branch` is null for a detached checkout. */
-const target = object({ branch: nullable(name), path: name });
+/**
+ * A branch checked out in one of the project's worktree folders; `branch` is null for a detached checkout. A slice's
+ * worktree also names its `sliceId` (a prefix when only the branch name told) and `label`, the subject of its newest commit.
+ */
+const target = object({ branch: nullable(name), path: name, sliceId: optional(name), label: optional(name) });
 /** Starting may name the branch/worktree to run (null: the project's own checkout); omitted, the one last used. */
 const startOptions = { target: optional(nullable(target)) };
 const int = number({ integer: true });

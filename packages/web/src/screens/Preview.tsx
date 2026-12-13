@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useAnnotation, type AnnotateSession, type Annotation } from '../components/preview/useAnnotation';
 import { ConfigureSheet } from '../components/preview/ConfigureSheet';
 import { ConsoleView } from '../components/preview/ConsoleView';
@@ -23,6 +23,7 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import { Button as LinkButton } from '../ui/button';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
+import { navigate, projectHref, useLocation } from '../layouts/nav';
 
 /** The chosen project's running product, full canvas. */
 export function Preview({ projectId }: { readonly projectId: string }) {
@@ -73,6 +74,7 @@ function ProjectPreview({ projectId, onRetry }: { readonly projectId: string; re
 
 /** What the header, toolbar and menus share: the preview's status, how it lays out and how it is controlled. */
 interface Tools {
+  readonly projectId: string;
   readonly status: Status;
   readonly phone: boolean;
   readonly busy: boolean;
@@ -186,10 +188,35 @@ function useFullscreen(phone: boolean, canShow: boolean) {
   return { fullscreen: chosen && !phone && canShow, onFullscreen, exit };
 }
 
+/**
+ * One-shot `?target=<worktree path>` (a slice's "Preview this slice" link): starts, or restarts, the preview on that
+ * worktree, then drops the parameter in place so Back and a reload do not repeat it. The notice says why nothing started.
+ */
+function useTargetLink(projectId: string, status: Status, control: (input: Control) => void): string | null {
+  const path = useLocation().params.get('target');
+  const [notice, setNotice] = useState<string | null>(null);
+  const consumed = useRef<string | null>(null);
+  useEffect(() => {
+    if (path === null) consumed.current = null;
+    if (path === null || consumed.current === path) return;
+    consumed.current = path;
+    navigate(projectHref(projectId, 'preview'), { replace: true });
+    const target = status.targets.slice(1).find((each) => each.path === path) ?? null;
+    if (isFirstRun(status) || !status.capabilities.worktrees) setNotice('Set up this project’s preview to run a slice’s worktree.');
+    else if (target === null) setNotice('That slice’s worktree is gone, so there is nothing to preview.');
+    else {
+      setNotice(null);
+      if (status.target?.path !== target.path || !isLive(status.state)) control({ action: isLive(status.state) ? 'restart' : 'start', target });
+    }
+  }, [path, projectId, status, control]);
+  return notice;
+}
+
 function PreviewScreen({ projectId, status }: { readonly projectId: string; readonly status: Status }) {
   const phone = useMediaQuery(BELOW_MD);
   const [mode, setMode] = useState<ViewportMode>('desktop');
   const { control, busy, stopping, reloads, clears, error } = usePreviewControl(projectId);
+  const notice = useTargetLink(projectId, status, control);
   // Each sheet mounts only while open: the log follows the project only that long, the form starts from what is saved.
   const [sheet, setSheet] = useState<'logs' | 'configure' | 'controls' | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -202,7 +229,7 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
   const bridge = useBridgeReport(frame, status, pageKey, annotation.addPick);
   const { session: annotate, ...annotateTools } = useAnnotateSession(projectId, status, pageKey, phone, annotation, bridge);
   const { exit: exitFullscreen, ...fullscreenTools } = useFullscreen(phone, annotateTools.canAnnotate);
-  const tools: Tools = { status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors, ...annotateTools, ...fullscreenTools };
+  const tools: Tools = { projectId, status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors, ...annotateTools, ...fullscreenTools };
   const fullscreenStage = tools.fullscreen ? { bar: <FullscreenBar {...tools} mode={mode} onMode={setMode} route={bridge.route} onExit={exitFullscreen} />, onExit: exitFullscreen } : null;
   const firstRun = isFirstRun(status);
   return (
@@ -211,6 +238,7 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
       <CanvasPage toolbar={phone || firstRun ? undefined : <PreviewToolbar {...tools} mode={mode} onMode={setMode} route={bridge.route} />}>
         <div className="flex h-full min-w-0 flex-col">
           {error !== null && <p role="alert" className="small shrink-0 border-b border-border bg-destructive/12 px-4 py-2 text-destructive">{error}</p>}
+          {notice !== null && <p role="status" className="small shrink-0 border-b border-border bg-info/12 px-4 py-2 text-info">{notice}</p>}
           <SourceUpdatedBanner status={status} busy={busy} control={control} />
           <div className="min-h-0 min-w-0 flex-1">
             <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={annotate} fullscreenStage={fullscreenStage} />
@@ -219,7 +247,7 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
       </CanvasPage>
       {sheet === 'logs' ? <LogsSheet key={logKey} projectId={projectId} services={status.services} browser={bridge.entries} count={bridge.errors} branch={status.target?.branch ?? null} onClose={() => setSheet(null)} /> : null}
       {sheet === 'configure' ? <ConfigureSheet projectId={projectId} status={status} onClose={() => setSheet(null)} /> : null}
-      {sheet === 'controls' ? <MobileControlsSheet status={status} busy={busy} stopping={stopping} control={control} onLogs={tools.onLogs} onConfigure={tools.onConfigure} onClose={() => setSheet(null)} /> : null}
+      {sheet === 'controls' ? <MobileControlsSheet projectId={projectId} status={status} busy={busy} stopping={stopping} control={control} onLogs={tools.onLogs} onConfigure={tools.onConfigure} onClose={() => setSheet(null)} /> : null}
     </>
   );
 }
@@ -440,7 +468,7 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
   if (status.surface === 'console') {
     return (
       <Toolbar result={logs}>
-        {status.capabilities.worktrees ? <TargetPicker status={status} busy={busy} control={control} size="sm" /> : null}
+        {status.capabilities.worktrees ? <TargetPicker projectId={tools.projectId} status={status} busy={busy} control={control} size="sm" /> : null}
         <span className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md bg-secondary px-2">
           <Icon name="terminal" size={14} className="text-muted-foreground" />
           <span className="code truncate" title={commandOf(status)}>{commandOf(status)}</span>
@@ -452,7 +480,7 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
   }
   return (
     <Toolbar result={logs}>
-      {status.capabilities.worktrees ? <TargetPicker status={status} busy={busy} control={control} size="sm" /> : null}
+      {status.capabilities.worktrees ? <TargetPicker projectId={tools.projectId} status={status} busy={busy} control={control} size="sm" /> : null}
       {status.surface === 'web' ? <ViewportSwitch value={mode} onValueChange={onMode} /> : null}
       <ReloadButton {...tools} />
       {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Annotate (preview not running)'} onClick={tools.onAnnotate}>Annotate</Button> : null}

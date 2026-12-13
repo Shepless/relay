@@ -99,6 +99,7 @@ const press = (element: HTMLElement, key: string) => act(() => void element.disp
 
 afterEach(() => {
   document.body.innerHTML = '';
+  window.location.hash = '';
   delete (window as { matchMedia?: unknown }).matchMedia;
 });
 
@@ -758,4 +759,37 @@ test('Fullscreen fills the window around the same frame, keeps the page tools an
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(find('iframe')).toBe(reloadedFrame);
   act(() => screen.root.unmount());
+});
+
+test('?target= starts the matching worktree once, is stripped in place, and a missing worktree or unset preview shows a notice', async () => {
+  const deepLink = (path: string) => {
+    window.location.hash = `#/p/p-a/preview?target=${path}`;
+    return renderPreview();
+  };
+  const controls = (screen: ReturnType<typeof renderPreview>) => screen.calls('preview.control').map((message) => message.call?.input);
+
+  const stopped = deepLink(FEATURE.path);
+  stopped.show(web('stopped'), 1);
+  expect(controls(stopped)).toEqual([{ action: 'start', target: FEATURE }]);
+  expect(window.location.hash).toBe('#/p/p-a/preview');
+  stopped.show(web('stopped'), 2);
+  expect(controls(stopped)).toHaveLength(1);
+  act(() => stopped.root.unmount());
+
+  const running = deepLink(FEATURE.path);
+  running.show(web('running'), 1);
+  expect(controls(running)).toEqual([{ action: 'restart', target: FEATURE }]);
+  act(() => running.root.unmount());
+
+  const gone = deepLink('/work/removed');
+  gone.show(web('stopped'), 1);
+  expect(controls(gone)).toEqual([]);
+  expect(textOf('[role="status"]')).toContain('worktree is gone');
+  act(() => gone.root.unmount());
+
+  const unset = deepLink(FEATURE.path);
+  unset.show(status('stopped'), 1);
+  expect(controls(unset)).toEqual([]);
+  expect(textOf('[role="status"]')).toContain('Set up');
+  act(() => unset.root.unmount());
 });

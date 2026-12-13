@@ -1,4 +1,7 @@
 import type { PreviewTarget } from '@relay-v3/contract';
+import { useMemo } from 'react';
+import { useLastReady, useView } from '../../transport/react';
+import { indexOf, type PlanIndex } from '../WorkBoard';
 import { Select } from '../relay/Form';
 import { isLive, type Control, type Status } from './preview-state';
 
@@ -17,9 +20,19 @@ function worktreesOf(target: PreviewTarget | null, targets: readonly PreviewTarg
   return target === null || rest.some((each) => each.path === target.path) ? rest : [...rest, target];
 }
 
-const targetLabel = (target: PreviewTarget): string => target.branch ?? `Detached · ${target.path.split('/').at(-1) ?? target.path}`;
+/** A slice's worktree reads `<milestone · number> · <title>` from the live plan, so it is named before its first commit; the branch's id may be only a prefix. */
+function sliceLabel(target: PreviewTarget, entries: PlanIndex['entries']): string | null {
+  const id = target.sliceId;
+  if (id === undefined) return null;
+  const entry = [...entries.values()].find((each) => each.slice.sliceId.startsWith(id));
+  return entry === undefined ? null : `${entry.place} · ${entry.slice.title}`;
+}
+
+const targetLabel = (target: PreviewTarget, entries: PlanIndex['entries']): string =>
+  sliceLabel(target, entries) ?? target.label ?? target.branch ?? `Detached · ${target.path.split('/').at(-1) ?? target.path}`;
 
 interface TargetPickerProps {
+  readonly projectId: string;
   readonly status: Status;
   readonly busy: boolean;
   readonly control: (input: Control) => void;
@@ -27,7 +40,9 @@ interface TargetPickerProps {
 }
 
 /** Which branch/worktree the preview runs: picking one (re)starts the preview on it. */
-export function TargetPicker({ status, busy, control, size }: TargetPickerProps) {
+export function TargetPicker({ projectId, status, busy, control, size }: TargetPickerProps) {
+  const plan = useLastReady(useView({ name: 'plan', projectId }));
+  const { entries } = useMemo(() => indexOf(plan), [plan]);
   const own = status.targets[0];
   const worktrees = worktreesOf(status.target, status.targets);
   const onChange = (value: string) => {
@@ -42,7 +57,7 @@ export function TargetPicker({ status, busy, control, size }: TargetPickerProps)
       className={size === 'touch' ? 'w-full' : 'w-48'}
       value={targetKey(status)}
       onValueChange={onChange}
-      options={[{ value: OWN_CHECKOUT, label: own === undefined ? 'Project checkout' : targetLabel(own) }, ...worktrees.map((each) => ({ value: each.path, label: targetLabel(each) }))]}
+      options={[{ value: OWN_CHECKOUT, label: own === undefined ? 'Project checkout' : targetLabel(own, entries) }, ...worktrees.map((each) => ({ value: each.path, label: targetLabel(each, entries) }))]}
     />
   );
 }

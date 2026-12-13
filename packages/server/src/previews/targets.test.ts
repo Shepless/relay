@@ -41,3 +41,18 @@ test('a checkout\'s HEAD is its short commit, moving with each new commit, and n
   expect(second).not.toBe(first);
   expect(await headCommit(root)).toBeNull();
 });
+
+test('a slice worktree names its slice from its branch, and is labelled by its commit subject once the Slice trailer matches', async () => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-slice-')));
+  const repo = join(root, 'repo');
+  const sliceId = '1f5d86d6-0c3a-4b7e-8d2f-9a1b2c3d4e5f';
+  git(root, 'init', repo);
+  git(repo, 'commit', '--allow-empty', '-m', 'first');
+  git(repo, 'worktree', 'add', '-b', `relay/${sliceId}/run1`, join(root, 'fresh'));
+  git(repo, 'worktree', 'add', '-b', `relay/slice-${sliceId.slice(0, 8)}`, join(root, 'built'));
+  git(join(root, 'built'), 'commit', '--allow-empty', '-m', 'Add the thing', '-m', `Slice: ${sliceId}`);
+
+  const targets = await gitWorktrees(repo);
+  expect(targets.find((each) => each.path === join(root, 'fresh'))).toEqual({ branch: `relay/${sliceId}/run1`, path: join(root, 'fresh'), sliceId: '1f5d86d6-0c3a-4b7e-8d2f-9a1b2c3d4e5f' });
+  expect(targets.find((each) => each.path === join(root, 'built'))).toEqual({ branch: `relay/slice-1f5d86d6`, path: join(root, 'built'), sliceId, label: 'Add the thing' });
+});
