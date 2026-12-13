@@ -33,7 +33,7 @@ const DESIGN_CORE = 'Never edit the project\'s source files. Build one self-cont
   + 'a `390px` media query, and no fake phone frame, viewport or tint chrome. Save it with the relay `artifact` tool (`save_design`) and check it with `visual_qa` on desktop and mobile until it is clean.';
 
 /** The release workflow's one model step, whose result is the release's notes. */
-export const RELEASE_NOTES_STEP = 'release_notes';
+const RELEASE_NOTES_STEP = 'release_notes';
 
 const AGENT_CORE = 'Follow the task, the rules and the attached records. Ask the owner (`ask_user`) only what is theirs to decide. End as the step\'s task says.';
 

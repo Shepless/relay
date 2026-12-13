@@ -37,7 +37,7 @@ import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runne
 import { clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { RuntimeStore, type SliceRuntime } from './runtime';
 import { checkRepairScope, pathsIn } from './scope-guard';
-import { RELEASE_NOTES_STEP, stepIdentity } from './step-prompts';
+import { stepIdentity } from './step-prompts';
 import { buildSliceTask } from './slice-prompt';
 
 export interface LiveDeps {
