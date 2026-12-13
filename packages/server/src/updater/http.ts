@@ -1,4 +1,4 @@
-// `relay-updater`'s HTTP API. Every route, `/status` included, first passes the timing-safe `X-Updater-Token` check.
+// `relay-updater`'s HTTP API. Every route, `/status` included, first passes the timing-safe `X-Docker-Token` check.
 // Only `node:*` modules may be imported here.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Updater } from './apply';
@@ -128,7 +128,7 @@ function updaterApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResponse) 
     return handler({ id, jobId, query: url.searchParams, body: await bodyOf(req) });
   };
   return (req, res) => {
-    if (!tokenMatches(req.headers, deps.token)) return send(res, [401, { ok: false, message: 'A valid X-Updater-Token is required.' }]);
+    if (!tokenMatches(req.headers, deps.token)) return send(res, [401, { ok: false, message: 'A valid X-Docker-Token is required.' }]);
     // everything after the token check runs inside the promise, so a malformed request is answered, never thrown
     void answer(req).then(
       (done) => send(res, done),
@@ -139,7 +139,7 @@ function updaterApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResponse) 
 
 function parseUrl(target: string | undefined): URL {
   try {
-    return new URL(target ?? '/', 'http://relay-updater');
+    return new URL(target ?? '/', 'http://relay-docker');
   } catch {
     throw new Refusal(400, 'Malformed request target');
   }

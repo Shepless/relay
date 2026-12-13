@@ -22,7 +22,7 @@ test('POST /docker-prune runs `docker system prune -f` only behind the token, an
   let exit = 0;
   const docker = scriptedDocker(() => ({ code: exit, output: exit === 0 ? 'Total reclaimed space: 1.2GB\n' : 'daemon unreachable' }));
   const base = await sidecar(docker);
-  const prune = (token: string) => fetch(`${base}/docker-prune`, { method: 'POST', headers: { 'x-updater-token': token } });
+  const prune = (token: string) => fetch(`${base}/docker-prune`, { method: 'POST', headers: { 'x-docker-token': token } });
 
   expect((await prune('wrong')).status).toBe(401);
   expect(docker.calls).toEqual([]);
@@ -44,7 +44,7 @@ test('POST /status forwards the body scheme to the digest and version lookups, a
     latestDigest: async (_registry, _auth, scheme) => (seen.push(scheme), 'sha256:new'),
     latestVersion: async (_registry, _digest, _auth, scheme) => (seen.push(scheme), '3.13.0'),
   });
-  const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: { 'x-updater-token': TOKEN }, body: JSON.stringify(body) });
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: { 'x-docker-token': TOKEN }, body: JSON.stringify(body) });
 
   expect((await post('/status', { registry: 'reg.local:5000', scheme: 'https' })).status).toBe(200);
   expect(seen).toEqual(['https', 'https']);
