@@ -547,7 +547,7 @@ test('global.rules reads none as empty and saves atomically through a temp file 
 });
 
 test('server status names the configured local registry, and leaves it out when none is set', async () => {
-  expect(await host('10.99.0.1:5000').rpc['global.server.status']({})).toMatchObject({ localRegistry: '10.99.0.1:5000' });
+  expect(await host('localhost:5000').rpc['global.server.status']({})).toMatchObject({ localRegistry: 'localhost:5000' });
   expect(await host().rpc['global.server.status']({})).not.toHaveProperty('localRegistry');
 });
 
@@ -684,7 +684,7 @@ test("an engine's host.release.job reaches the updater for its own project only,
   // with no sidecar configured, the engine is told so as a host error, not left waiting
   const unconfigured = new UpdaterClient({ baseUrl: 'http://127.0.0.1:1', token: '', now: () => 0 });
   expect(await answerOf({ op: 'poll', jobId: 'j1' }, { ...routes, releases: unconfigured })).toMatchObject({
-    type: 'host.error', error: { code: 'failed', message: expect.stringMatching(/relay-updater is not configured/) },
+    type: 'host.error', error: { code: 'failed', message: expect.stringMatching(/relay-docker is not configured/) },
   });
 });
 

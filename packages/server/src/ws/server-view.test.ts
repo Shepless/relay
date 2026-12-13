@@ -146,14 +146,14 @@ test('the host view is read every 5 minutes from the update check alone, and re-
   let latestVersion = '3.0.0';
   const updater = { status: vi.fn(async () => ({ image: 'relay:latest', latestDigest: null, latestVersion, updateAvailable: true, busy: false })) };
   // the plane has no CPU, memory or disk to read: the host view cannot ask for telemetry
-  const read = hostInfoReader({ updater: updater as never, updateAuth: () => undefined, version: '3.0.0', localRegistry: '10.99.0.1:5000' });
+  const read = hostInfoReader({ updater: updater as never, updateAuth: () => undefined, version: '3.0.0', localRegistry: 'localhost:5000' });
   const timers: { ms: number; run: () => void }[] = [];
   const service = new PolledViewService({ name: 'host', read, intervalMs: 300_000, repeat: (ms, run) => (timers.push({ ms, run }), () => undefined) });
   const sent: { rev: number; value: PolledView<'host'> }[] = [];
   service.follow({ send: (rev, value) => sent.push({ rev, value }), fail: () => undefined });
   await settle();
   expect(timers.map(({ ms }) => ms)).toEqual([300_000]);
-  expect(sent).toEqual([{ rev: 0, value: { name: 'host', value: { version: '3.0.0', updateAvailable: null, localRegistry: '10.99.0.1:5000' } } }]);
+  expect(sent).toEqual([{ rev: 0, value: { name: 'host', value: { version: '3.0.0', updateAvailable: null, localRegistry: 'localhost:5000' } } }]);
 
   timers[0]!.run();
   await settle();
@@ -163,5 +163,5 @@ test('the host view is read every 5 minutes from the update check alone, and re-
   service.changed();
   await settle();
   expect(updater.status).toHaveBeenCalledTimes(3);
-  expect(sent.at(-1)).toEqual({ rev: 1, value: { name: 'host', value: { version: '3.0.0', updateAvailable: '3.1.0', localRegistry: '10.99.0.1:5000' } } });
+  expect(sent.at(-1)).toEqual({ rev: 1, value: { name: 'host', value: { version: '3.0.0', updateAvailable: '3.1.0', localRegistry: 'localhost:5000' } } });
 });

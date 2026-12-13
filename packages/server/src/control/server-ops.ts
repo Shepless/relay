@@ -1,4 +1,4 @@
-// The server's own operations for System and Project Settings. `UpdaterClient` asks the `relay-updater` sidecar (the
+// The server's own operations for System and Project Settings. `UpdaterClient` asks the `relay-docker` sidecar (the
 // only holder of the Docker socket) to back up, prune, update or restart, over its token-authenticated HTTP API.
 // `ProjectBackups` keeps up to 20 single-file snapshots of each project's `project.db` under
 // `<home>/project-backups/<projectId>/`, taken and checked by SQLite on a worker thread so the server's loop never blocks.
@@ -23,9 +23,9 @@ export interface UpdaterStatus {
 }
 
 export interface UpdaterOptions {
-  /** The sidecar's base URL (`RELAY_UPDATER_URL`). */
+  /** The sidecar's base URL (`RELAY_DOCKER_URL`). */
   readonly baseUrl: string;
-  /** Its `X-Updater-Token` (`RELAY_UPDATER_TOKEN`); empty when Relay runs without the sidecar. */
+  /** Its `X-Docker-Token` (`RELAY_DOCKER_TOKEN`); empty when Relay runs without the sidecar. */
   readonly token: string;
   readonly now: () => number;
   /** How long a status answer is reused (ms); defaults to 10 s. */
@@ -63,7 +63,7 @@ const statusKeyOf = (source?: UpdateSource): string =>
   source === undefined ? '' : createHash('sha256').update(`${source.registry}\0${source.scheme ?? ''}\0${source.auth.username}\0${source.auth.password}`).digest('hex');
 
 /**
- * The `relay-updater` sidecar, asked over HTTP. Its status is read at most once per `statusTtlMs` (default 10 s) per
+ * The `relay-docker` sidecar, asked over HTTP. Its status is read at most once per `statusTtlMs` (default 10 s) per
  * credential, however many ask; concurrent askers with the same credential share one request. Only answers are kept:
  * a failed read (null) is never cached, so one transient sidecar or network error does not hide updates for a whole TTL.
  */
@@ -173,8 +173,8 @@ export class UpdaterClient {
 
   /** One request; throws the sidecar's own message for any answer but 2xx, and a plain one when it cannot be reached. */
   private async call(method: 'GET' | 'POST', path: string, timeoutMs: number, json?: object): Promise<unknown> {
-    if (this.options.token === '') throw new CodedError('failed', 'relay-updater is not configured: RELAY_UPDATER_TOKEN is not set.');
-    const headers: Record<string, string> = { 'x-updater-token': this.options.token };
+    if (this.options.token === '') throw new CodedError('failed', 'relay-docker is not configured: RELAY_DOCKER_TOKEN is not set.');
+    const headers: Record<string, string> = { 'x-docker-token': this.options.token };
     if (json !== undefined) headers['content-type'] = 'application/json';
     let answer: Response;
     try {
@@ -185,11 +185,11 @@ export class UpdaterClient {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      throw new CodedError('failed', `relay-updater could not be reached: ${describe(error)}`);
+      throw new CodedError('failed', `relay-docker could not be reached: ${describe(error)}`);
     }
     const body = (await answer.json().catch(() => null)) as { message?: unknown } | null;
     if (answer.ok) return body ?? {};
-    const message = typeof body?.message === 'string' ? body.message : `relay-updater answered ${answer.status}`;
+    const message = typeof body?.message === 'string' ? body.message : `relay-docker answered ${answer.status}`;
     const code = answer.status === 409 ? 'conflict' : answer.status === 404 ? 'notFound' : answer.status === 400 ? 'invalid' : 'failed';
     throw new CodedError(code, message);
   }
@@ -225,7 +225,7 @@ function releaseJobOf(body: unknown): ReleaseJobOutput {
   const job = ((body as { job?: unknown } | null)?.job ?? {}) as Record<string, unknown>;
   const { phase, state: status } = job;
   if (text(job['id']) === '' || text(job['image']) === '' || (phase !== 'build' && phase !== 'push') || !JOB_STATES.has(status as never)) {
-    throw new CodedError('failed', 'relay-updater answered a release job it could not describe');
+    throw new CodedError('failed', 'relay-docker answered a release job it could not describe');
   }
   const ended = status === 'failed' || status === 'cancelled';
   return {

@@ -52,13 +52,18 @@ test('a v2 host\'s RELAY_SERVER_PORT and RELAY_PREVIEW_HOST are read when PORT a
   expect(resolveServerEnv({ RELAY_VERSION: '' }).version).toBe(resolveServerEnv({}).version);
   expect(resolveServerEnv({}).version).not.toBe('');
   // RELAY_REGISTRY is served as the local registry, normalized to host[:port]; one that is no registry is left out
-  expect(resolveServerEnv({ RELAY_REGISTRY: ' http://10.99.0.1:5000/ ' }).localRegistry).toBe('10.99.0.1:5000');
+  expect(resolveServerEnv({ RELAY_REGISTRY: ' http://localhost:5000/ ' }).localRegistry).toBe('localhost:5000');
+  // RELAY_DOCKER_* wins over the legacy RELAY_UPDATER_* names, which still work alone
+  const both = resolveServerEnv({ RELAY_DOCKER_URL: 'http://docker:1', RELAY_DOCKER_TOKEN: 'new', RELAY_UPDATER_URL: 'http://old:2', RELAY_UPDATER_TOKEN: 'old' });
+  expect([both.updaterUrl, both.updaterToken]).toEqual(['http://docker:1', 'new']);
+  const legacy = resolveServerEnv({ RELAY_UPDATER_URL: 'http://old:2', RELAY_UPDATER_TOKEN: 'old' });
+  expect([legacy.updaterUrl, legacy.updaterToken]).toEqual(['http://old:2', 'old']);
   expect(resolveServerEnv({ RELAY_REGISTRY: 'not a registry' }).localRegistry).toBeUndefined();
 });
 
-test('a forked engine never holds the updater token under either name, but keeps the non-secret registry settings', () => {
+test('a forked engine never holds the sidecar token under any of its four names, but keeps the non-secret registry settings', () => {
   const vars = {
-    PATH: '/usr/bin', HOME: '/home/relay', RELAY_UPDATER_TOKEN: 'secret-1', UPDATER_TOKEN: 'secret-2', RELAY_UPDATER_URL: 'http://127.0.0.1:4179',
+    PATH: '/usr/bin', HOME: '/home/relay', RELAY_UPDATER_TOKEN: 'secret-1', UPDATER_TOKEN: 'secret-2', relay_docker_token: 'secret-3', DOCKER_TOKEN: 'secret-4', RELAY_UPDATER_URL: 'http://127.0.0.1:4179',
     RELAY_REGISTRY: 'registry.local:5000', RELAY_REGISTRY_NAMESPACE: 'team', UNSET: undefined,
   };
   const env = engineEnv(vars);
@@ -67,6 +72,8 @@ test('a forked engine never holds the updater token under either name, but keeps
   });
   expect(Object.values(env)).not.toContain('secret-1');
   expect(Object.values(env)).not.toContain('secret-2');
+  expect(Object.values(env)).not.toContain('secret-3');
+  expect(Object.values(env)).not.toContain('secret-4');
   // the server's own environment is read, never changed
   expect(vars.RELAY_UPDATER_TOKEN).toBe('secret-1');
 });

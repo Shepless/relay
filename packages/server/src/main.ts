@@ -99,8 +99,8 @@ export function resolveServerEnv(vars: EnvVars) {
     home: dirname(globalDbPath),
     port: Number(vars['PORT'] || or('RELAY_SERVER_PORT', '8080')),
     webDir: or('RELAY_WEB_DIR', join(dirname(fileURLToPath(import.meta.url)), 'web')),
-    updaterUrl: or('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
-    updaterToken: vars['RELAY_UPDATER_TOKEN'] ?? '',
+    updaterUrl: vars['RELAY_DOCKER_URL'] || or('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
+    updaterToken: vars['RELAY_DOCKER_TOKEN'] || (vars['RELAY_UPDATER_TOKEN'] ?? ''),
     previewDomain: vars['RELAY_PREVIEW_DOMAIN']?.trim() || legacyPreviewDomain(vars['RELAY_PREVIEW_HOST']) || null,
     previewIdleMs: positiveOr(Number(vars['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
     version: or('RELAY_VERSION', VERSION),
@@ -131,10 +131,10 @@ function localRegistryOf(raw: string | undefined): string | undefined {
 }
 
 /** The host's secrets an engine never holds: only `relay-server` asks the sidecar, so the Docker socket stays out of agents' reach. */
-const ENGINE_WITHHELD = new Set(['RELAY_UPDATER_TOKEN', 'UPDATER_TOKEN']);
+const ENGINE_WITHHELD = new Set(['RELAY_DOCKER_TOKEN', 'DOCKER_TOKEN', 'RELAY_UPDATER_TOKEN', 'UPDATER_TOKEN']);
 
 /**
- * The environment a forked `relay-engine` runs with: the server's own, less the updater's token under either name.
+ * The environment a forked `relay-engine` runs with: the server's own, less the sidecar's token under any of its four names.
  * Non-secret settings such as `RELAY_REGISTRY` and `RELAY_REGISTRY_NAMESPACE` pass through unchanged.
  */
 export function engineEnv(vars: EnvVars): Record<string, string> {

@@ -335,7 +335,7 @@ test('release jobs are started, polled and cancelled on the sidecar under the pi
     let raw = '';
     req.on('data', (chunk: Buffer) => (raw += chunk.toString()));
     req.on('end', () => {
-      seen.push({ method: req.method ?? '', url: req.url ?? '', token: req.headers['x-updater-token'] as string | undefined, body: raw === '' ? null : JSON.parse(raw) });
+      seen.push({ method: req.method ?? '', url: req.url ?? '', token: req.headers['x-docker-token'] as string | undefined, body: raw === '' ? null : JSON.parse(raw) });
       const [status, body] = req.url?.endsWith('/cancel')
         ? [200, { ok: true, job: { ...view, state: 'cancelled', message: 'Cancelled', finishedAt: 1_250 } }]
         : req.url?.includes('/jobs/gone') ? [404, { ok: false, message: 'No release job gone' }]

@@ -233,7 +233,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
         // fresh: a cached answer may predate a newly pushed (or rolled-back) image
         const status = await updater.status(source, { fresh: true });
         // an unreachable registry still answers 200 with a null digest: nothing is known to apply
-        if (status === null || status.latestDigest === null) throw new CodedError('failed', 'relay-updater could not say what the registry holds, so nothing was applied: try again shortly.');
+        if (status === null || status.latestDigest === null) throw new CodedError('failed', 'relay-docker could not say what the registry holds, so nothing was applied: try again shortly.');
         // `:latest` can hold an older or equal release (a rollback or a re-tag): never apply it as an "update"
         if (!status.updateAvailable || !isNewerVersion(status.latestVersion, plane.version, status.updateAvailable)) throw new CodedError('conflict', `The registry's ${status.latestVersion} is not newer than the running ${plane.version}.`);
         const next = targetOf(status) || plane.version;
@@ -347,7 +347,7 @@ type ServedPreviewName = 'preview.configure' | 'preview.detect';
 export interface HostRoutes {
   readonly handlers: { readonly [N in HostGlobalName]: RpcHandler<N> };
   readonly project: ProjectServices;
-  /** The `relay-updater` sidecar's release jobs: a release image is built and pushed by it alone. */
+  /** The `relay-docker` sidecar's release jobs: a release image is built and pushed by it alone. */
   readonly releases: Pick<UpdaterClient, 'startReleaseJob' | 'pollReleaseJob' | 'cancelReleaseJob'>;
   /** Resolves a release job's `connectionId` to credentials, here alone: the engine only ever names the connection. */
   readonly integrations: Pick<IntegrationsService, 'resolveRegistryAuth'>;
