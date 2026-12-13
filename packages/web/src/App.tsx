@@ -1,6 +1,6 @@
 import type { ServerLifecycle } from '@relay-v3/contract';
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ContextSwitcher } from './components/ContextSwitcher';
+import { ContextSwitcher, ProjectSwitcherSheet } from './components/ContextSwitcher';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
@@ -12,6 +12,7 @@ import { TransportProvider, useLastReady, useView } from './transport/react';
 import { useStore } from './transport/store';
 import type { RelaySocket } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
+import { BELOW_MD, useMediaQuery } from './ui/use-media-query';
 
 // Each screen is its own chunk, fetched the first time it is shown: the shell paints without any screen's code.
 const Home = lazy(() => import('./screens/Home').then((module) => ({ default: module.Home })));
@@ -80,6 +81,16 @@ function projectTitleOf(projects: { readonly projects: readonly { readonly proje
   return project === undefined ? null : project.summary.title || project.projectId;
 }
 
+/** The phone's project switcher sheet, rendered by `switcher(selected)` and opened by `openSwitcher`; it never shows, or stays open, once the window is wider than a phone. */
+function usePhoneSwitcher(): readonly [(selected: string | null) => ReactNode, () => void] {
+  const phone = useMediaQuery(BELOW_MD);
+  const [open, setOpen] = useState(false);
+  // Its sheet unmounts on widening without reporting a close, so losing the phone closes it; else it would reopen on return.
+  if (open && !phone) setOpen(false);
+  const switcher = (selected: string | null) => (phone ? <ProjectSwitcherSheet selected={selected} open={open} onOpenChange={setOpen} /> : null);
+  return [switcher, () => setOpen(true)];
+}
+
 /** The shell and its page, both read from the location hash alone. */
 function Workspace({ themePreference }: { readonly themePreference: ThemePreference }) {
   const location = useLocation();
@@ -97,6 +108,8 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
   const [unreadScreens, markUnread] = useUnreadScreens();
   const settingsCloseHref = useSettingsCloseHref(location, projectId, fromProjectId);
   const updateTo = host?.updateAvailable ?? null;
+  const [switcher, openSwitcher] = usePhoneSwitcher();
+  const contextId = projectId ?? fromProjectId;
   return (
     <>
       {projectId !== null && <LeadUnread key={`lead:${projectId}`} projectId={projectId} onChange={markUnread} />}
@@ -104,8 +117,9 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
       {projectId !== null && <ReleasesUnread key={`releases:${projectId}`} projectId={projectId} onChange={markUnread} />}
       <AppShell
         location={location}
-        contextSwitcher={<ContextSwitcher selected={projectId ?? fromProjectId} />}
-        projectTitle={projectTitleOf(projects, projectId)}
+        sidebarHeader={<ContextSwitcher selected={contextId} />}
+        projectTitle={projectTitleOf(projects, contextId)}
+        onOpenProjectSwitcher={openSwitcher}
         unreadScreens={unreadScreens}
         version={host?.version ?? null}
         updateTo={updateTo}
@@ -113,6 +127,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
       >
         <Page location={location} projectId={projectId} fromProjectId={fromProjectId} updateAvailable={updateTo !== null} themePreference={themePreference} />
       </AppShell>
+      {switcher(contextId)}
     </>
   );
 }

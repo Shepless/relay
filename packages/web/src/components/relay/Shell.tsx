@@ -2,6 +2,8 @@ import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { useHeaderSlot } from '../../layouts/header-slot';
+import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle } from '../../ui/sheet';
+import { IconButton } from './Button';
 import { Icon, type IconName } from './Icon';
 
 interface NavItemDef {
@@ -9,123 +11,119 @@ interface NavItemDef {
   readonly label: string;
   readonly icon: IconName;
   readonly unread?: boolean;
+  /** Names the unread dot for assistive tech; "Unread" by default. */
+  readonly unreadLabel?: string;
 }
 
 const FOCUS_INSET = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary';
 
-interface NavRailProps {
-  readonly items: readonly NavItemDef[];
+interface NavBodyProps {
+  /** Space-separated groups of items, no headings. */
+  readonly groups: readonly (readonly NavItemDef[])[];
   readonly activeId: string;
-  readonly onSelect?: (id: string) => void;
-  /** Overline above the list (the Settings rail); it also names the landmark. */
+  readonly onSelect?: ((id: string) => void) | undefined;
+  /** Shown instead of the groups when there are none (Home). */
+  readonly emptyBody?: ReactNode;
+  /** Touch-sized rows with a check on the active one (the drawer). */
+  readonly touch?: boolean;
+}
+
+function NavGroups({ groups, activeId, onSelect, emptyBody, touch = false }: NavBodyProps) {
+  if (groups.length === 0) return <>{emptyBody}</>;
+  return (
+    <>
+      {groups.map((items) => (
+        <div key={items[0]?.id} className="flex flex-col gap-0.5">
+          {items.map((item) => {
+            const on = item.id === activeId;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={on ? 'page' : undefined}
+                onClick={() => onSelect?.(item.id)}
+                className={cn('flex shrink-0 items-center gap-2.5 rounded-md px-2.5 text-left text-sm font-medium transition-colors duration-100', touch ? 'min-h-12' : 'h-9', FOCUS_INSET, on ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-secondary hover:text-foreground')}
+              >
+                <Icon name={item.icon} />
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                {item.unread && !on ? <span role="img" aria-label={item.unreadLabel ?? 'Unread'} className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
+                {touch && on ? <Icon name="check" className="text-primary" /> : null}
+              </button>
+            );
+          })}
+        </div>
+      ))}
+    </>
+  );
+}
+
+interface NavRailProps extends Omit<NavBodyProps, 'touch'> {
+  /** The switcher, in the sidebar's top row. */
+  readonly header?: ReactNode;
+  /** Above the groups (Settings' "Back to …"). */
+  readonly backAction?: ReactNode;
+  /** Names the navigation landmark (the Settings sidebar). */
   readonly label?: string;
-  /** Pinned to the bottom (version and update link in the project sidebar). */
+  /** Pinned to the bottom (System settings and the version). */
   readonly footer?: ReactNode;
 }
 
-/** The flush 224px rail of the project and Settings scopes. */
-export function NavRail({ items, activeId, onSelect, label, footer }: NavRailProps) {
+/** The fixed, full-height desktop sidebar of Home, a project and Settings. It never collapses. */
+export function NavRail({ header, backAction, groups, activeId, onSelect, label, emptyBody, footer }: NavRailProps) {
   return (
-    <nav aria-label={label ?? 'Navigation'} className="flex w-rail-nav shrink-0 flex-col gap-0.5 border-r border-border bg-sidebar p-2">
-      {label ? <div className="relay-overline px-2.5 pt-2 pb-1.5 text-muted-foreground">{label}</div> : null}
-      {items.map((item) => {
-        const on = item.id === activeId;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            aria-current={on ? 'page' : undefined}
-            onClick={() => onSelect?.(item.id)}
-            className={cn('flex h-9 shrink-0 items-center gap-2.5 rounded-md px-2.5 text-left text-sm font-medium transition-colors duration-100', FOCUS_INSET, on ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-secondary hover:text-foreground')}
-          >
-            <Icon name={item.icon} />
-            <span className="min-w-0 flex-1 truncate">{item.label}</span>
-            {item.unread && !on ? <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
-          </button>
-        );
-      })}
-      {footer ? <div className="mt-auto border-t border-border px-2.5 pt-2.5 pb-1 text-xs text-muted-foreground tabular-nums">{footer}</div> : null}
-    </nav>
+    <aside aria-label="Sidebar" className="flex w-rail-nav shrink-0 flex-col border-r border-border bg-sidebar">
+      {header ? <div className="flex h-13 shrink-0 items-center px-2">{header}</div> : null}
+      <nav aria-label={label ?? 'Navigation'} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 pt-1 pb-2">
+        {backAction}
+        <NavGroups groups={groups} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} />
+      </nav>
+      {footer ? <div className="shrink-0 border-t border-border p-2">{footer}</div> : null}
+    </aside>
   );
 }
 
-interface TabBarProps {
-  /** Exactly four: Lead, Work, Releases, and More (or the current screen from More). */
-  readonly items: readonly NavItemDef[];
-  readonly activeId: string;
-  readonly onSelect?: (id: string) => void;
+interface NavDrawerProps extends Omit<NavBodyProps, 'touch'> {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  /** The switcher row, beside the close button. */
+  readonly header: ReactNode;
+  readonly footer?: ReactNode;
 }
 
-/** Mobile project navigation. Hidden while the keyboard is open. */
-export function TabBar({ items, activeId, onSelect }: TabBarProps) {
+/** The phone's sidebar: the same groups as `NavRail`, in a slide-over drawer from the left. */
+export function NavDrawer({ open, onOpenChange, header, groups, activeId, onSelect, emptyBody, footer }: NavDrawerProps) {
   return (
-    <nav aria-label="Primary navigation" className="grid h-16 shrink-0 grid-cols-4 border-t border-border bg-sidebar pb-2">
-      {items.map((item) => {
-        const on = item.id === activeId;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            aria-current={on ? 'page' : undefined}
-            onClick={() => onSelect?.(item.id)}
-            className={cn('relative flex flex-col items-center justify-center gap-0.5 text-[11px] leading-[14px] font-medium', FOCUS_INSET, on ? 'text-foreground' : 'text-muted-foreground')}
-          >
-            <Icon name={item.icon} size={20} className={on ? 'text-primary' : undefined} />
-            {item.label}
-            {item.unread && !on ? <span role="img" aria-label="Unread" className="absolute top-2.5 left-[calc(50%+10px)] size-1.5 rounded-full bg-primary" /> : null}
-          </button>
-        );
-      })}
-    </nav>
-  );
-}
-
-type BrandWidth = 'rail' | 'free' | 'compact';
-
-const BRAND_COLUMN: Readonly<Record<BrandWidth, string>> = { rail: 'w-rail-nav border-r border-border px-3', free: 'pr-1 pl-3', compact: 'pl-2' };
-const CONTENT_COLUMN: Readonly<Record<BrandWidth, string>> = { rail: 'gap-4 pr-3 pl-5', free: 'gap-4 pr-3 pl-5', compact: 'gap-1.5 px-2' };
-
-interface SettingsGearProps {
-  readonly compact: boolean;
-  readonly open?: boolean | undefined;
-  readonly updateAvailable?: boolean | undefined;
-  readonly onClick?: (() => void) | undefined;
-}
-
-function SettingsGear({ compact, open, updateAvailable, onClick }: SettingsGearProps) {
-  return (
-    <button
-      type="button"
-      aria-label="Settings"
-      aria-pressed={open}
-      onClick={onClick}
-      className={cn('relative grid shrink-0 place-items-center', FOCUS_INSET, compact ? 'w-11' : 'w-13 border-l border-border', open ? 'bg-secondary text-primary' : 'text-muted-foreground hover:text-foreground')}
-    >
-      <Icon name="settings" size={compact ? 18 : 16} />
-      {/* the compact bar's icon is 18px, so its dot sits further out than the desktop one's */}
-      {updateAvailable ? <span role="img" aria-label="Update available" className={cn('absolute size-1.5 rounded-full bg-primary', compact ? 'top-3 right-2.5' : 'top-4 right-4')} /> : null}
-    </button>
+    <UiSheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent side="left" aria-describedby={undefined} className="gap-0 bg-sidebar p-0">
+        <SheetTitle className="sr-only">Navigation</SheetTitle>
+        <div className="flex h-13 shrink-0 items-center gap-1 pr-1 pl-2">
+          <div className="min-w-0 flex-1">{header}</div>
+          <SheetClose asChild>
+            <IconButton icon="x" label="Close navigation" size="touch" />
+          </SheetClose>
+        </div>
+        <nav aria-label="Navigation" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 pt-1 pb-2">
+          <NavGroups groups={groups} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} touch />
+        </nav>
+        {footer ? <div className="shrink-0 border-t border-border p-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">{footer}</div> : null}
+      </SheetContent>
+    </UiSheet>
   );
 }
 
 interface TopBarProps {
-  /** Logo and ContextSwitcher. */
-  readonly brand: ReactNode;
-  /** rail: 224 wide with a seam (project and Settings scope). free: auto width (Home). compact: 44px context button (mobile). */
-  readonly brandWidth?: BrandWidth;
+  /** Before the page header: the phone's menu button and project chip. */
+  readonly leading?: ReactNode;
   /** A HeaderSlotOutlet (the screens' PageHeaders portal into it). */
   readonly children: ReactNode;
-  readonly settingsOpen?: boolean;
-  readonly updateAvailable?: boolean;
-  readonly onSettings?: () => void;
 }
 
-export function TopBar({ brand, brandWidth = 'rail', children, settingsOpen, updateAvailable, onSettings }: TopBarProps) {
+/** The page-level bar: no brand, no Settings; those live in the sidebar. */
+export function TopBar({ leading, children }: TopBarProps) {
   return (
-    <header className="flex h-13 min-w-0 shrink-0 items-stretch border-b border-border bg-sidebar">
-      <div className={cn('flex shrink-0 items-center gap-1.5', BRAND_COLUMN[brandWidth])}>{brand}</div>
-      <div className={cn('flex min-w-0 flex-1 items-center', CONTENT_COLUMN[brandWidth])}>{children}</div>
-      <SettingsGear compact={brandWidth === 'compact'} open={settingsOpen} updateAvailable={updateAvailable} onClick={onSettings} />
+    <header className="flex h-13 min-w-0 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2 md:gap-4 md:pr-3 md:pl-5">
+      {leading}
+      {children}
     </header>
   );
 }
@@ -152,7 +150,7 @@ export function PageHeader({ title, tabs, meta, actions }: PageHeaderProps) {
       {title != null ? typeof title === 'string' ? <h1 className="title m-0 truncate whitespace-nowrap">{title}</h1> : title : null}
       {tabs}
       <span className="min-w-0 flex-1" />
-      {meta ? <div className="small flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">{meta}</div> : null}
+      {meta ? <div className="small flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-muted-foreground">{meta}</div> : null}
       {actions}
     </>
   );

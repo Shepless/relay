@@ -4,7 +4,6 @@ import { useLastReady, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Separator } from '../ui/separator';
-import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Monogram } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Input } from './relay/Form';
@@ -22,14 +21,11 @@ const titleOf = (project: { readonly projectId: string; readonly summary: { read
 const ROW = 'flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring';
 
 /**
- * The brand column's one switcher: the Relay mark ("All projects") on Home or the project's monogram and name inside one,
- * opening a popover on a desktop and the same choices as a bottom sheet on a phone. Fed by the
- * host-wide `projects` view, so it wakes no engine.
+ * The desktop sidebar's one switcher: the Relay mark ("All projects") on Home or the project's monogram and name inside
+ * one, opening a popover. Fed by the host-wide `projects` view, so it wakes no engine.
  */
 export function ContextSwitcher({ selected }: { readonly selected: string | null }) {
-  const phone = useMediaQuery(BELOW_MD);
-  const choices = useChoices(selected);
-  return phone ? <PhoneSwitcher {...choices} /> : <DesktopSwitcher {...choices} />;
+  return <DesktopSwitcher {...useChoices(selected)} />;
 }
 
 /** The project list and the owner's place in it, shared by both forms of the switcher. */
@@ -52,7 +48,7 @@ function useChoices(selected: string | null) {
 
 type Choices = ReturnType<typeof useChoices>;
 
-/** The visible switcher button, shared by both forms: the project when inside one, else the Relay mark and "All projects". */
+/** The visible switcher button: the project when inside one, else the Relay mark and "All projects". */
 function Trigger({ chosen, ...rest }: { readonly chosen: Choices['chosen'] } & Omit<ComponentProps<typeof ContextButton>, 'label' | 'project'>) {
   const name = chosen === undefined ? null : titleOf(chosen);
   return name === null ? <ContextButton label="All projects" aria-label="Switch project" {...rest} /> : <ContextButton project={name} label={name} aria-label="Switch project" {...rest} />;
@@ -111,51 +107,55 @@ function DesktopSwitcher({ chosen, shown, note, query, setQuery, go }: Choices) 
   );
 }
 
-function PhoneSwitcher({ chosen, shown, note, query, setQuery, go }: Choices) {
-  const [open, setOpen] = useState(false);
+interface ProjectSwitcherSheetProps {
+  readonly selected: string | null;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}
+
+/** The phone's project switcher: the same choices as the desktop popover, as a bottom sheet the app opens from the header chip or the drawer. */
+export function ProjectSwitcherSheet({ selected, open, onOpenChange }: ProjectSwitcherSheetProps) {
+  const { chosen, shown, note, query, setQuery, go } = useChoices(selected);
   const pick = (href: string) => {
-    setOpen(false);
+    onOpenChange(false);
     go(href);
   };
   return (
-    <>
-      <Trigger chosen={chosen} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)} className="h-11 w-auto max-w-36" />
-      <Sheet
-        open={open}
-        onOpenChange={(next) => {
-          setOpen(next);
-          if (!next) setQuery('');
-        }}
-        kind="picker"
-        side="bottom"
-        title="Switch context"
-        footer={
-          <Button size="touch" icon="plus" block onClick={() => pick(homeHref({ add: '1' }))}>
-            Add project
-          </Button>
-        }
-      >
-        <PickRow selected={chosen === undefined} onClick={() => pick(homeHref())} leading={<Icon name="house" size={18} className="text-muted-foreground" />}>
-          Home
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        onOpenChange(next);
+        if (!next) setQuery('');
+      }}
+      kind="picker"
+      side="bottom"
+      title="Switch project"
+      footer={
+        <Button size="touch" icon="plus" block onClick={() => pick(homeHref({ add: '1' }))}>
+          Add project
+        </Button>
+      }
+    >
+      <PickRow selected={chosen === undefined} onClick={() => pick(homeHref())} leading={<Icon name="house" size={18} className="text-muted-foreground" />}>
+        Home
+      </PickRow>
+      <Column gap={2} className="px-4 py-2">
+        <Text variant="overline">Projects</Text>
+        <Input icon="search" size="touch" placeholder="Find a project…" aria-label="Find a project" value={query} onChange={(event) => setQuery(event.target.value)} />
+      </Column>
+      {note !== null && <p className="px-4 py-2 text-sm text-muted-foreground">{note}</p>}
+      {shown.map((project) => (
+        <PickRow
+          key={project.projectId}
+          selected={project.projectId === chosen?.projectId}
+          onClick={() => pick(projectHref(project.projectId, 'lead'))}
+          leading={<Monogram name={titleOf(project)} />}
+          trailing={project.summary.needs > 0 ? <StatusBadge tone="needs_user">Needs you</StatusBadge> : undefined}
+        >
+          {titleOf(project)}
         </PickRow>
-        <Column gap={2} className="px-4 py-2">
-          <Text variant="overline">Projects</Text>
-          <Input icon="search" size="touch" placeholder="Find a project…" aria-label="Find a project" value={query} onChange={(event) => setQuery(event.target.value)} />
-        </Column>
-        {note !== null && <p className="px-4 py-2 text-sm text-muted-foreground">{note}</p>}
-        {shown.map((project) => (
-          <PickRow
-            key={project.projectId}
-            selected={project.projectId === chosen?.projectId}
-            onClick={() => pick(projectHref(project.projectId, 'lead'))}
-            leading={<Monogram name={titleOf(project)} />}
-            trailing={project.summary.needs > 0 ? <StatusBadge tone="needs_user">Needs you</StatusBadge> : undefined}
-          >
-            {titleOf(project)}
-          </PickRow>
-        ))}
-      </Sheet>
-    </>
+      ))}
+    </Sheet>
   );
 }
 

@@ -68,7 +68,7 @@ function renderLeadChat(inShell = false) {
           <TooltipProvider>
             <SlideOverProvider>
               {inShell ? (
-                <AppShell location={parseHash('#/p/p-a/lead')} contextSwitcher={<div>Context switcher</div>} version={null} updateTo={null} settingsCloseHref="#/home">
+                <AppShell location={parseHash('#/p/p-a/lead')} sidebarHeader={<div>Context switcher</div>} version={null} updateTo={null} settingsCloseHref="#/home">
                   <LeadChat projectId="p-a" />
                 </AppShell>
               ) : (
@@ -535,7 +535,7 @@ test('on a phone a playbook run in the Activity sheet closes it and opens the pl
 });
 
 /** What the app's one top bar holds. */
-const inBar = (selector: string) => document.querySelector(`header[class*="bg-sidebar"] ${selector}`);
+const inBar = (selector: string) => document.querySelector(`header[class*="bg-background"] ${selector}`);
 
 test('inside the app the one top bar holds a pulsing connection dot, the ellipsized title and the chats dropdown, tightly grouped, with no desktop rail toggle (an Activity button below xl)', async () => {
   const dotOf = () => inBar('[role="img"][aria-label]:has([data-tone])');

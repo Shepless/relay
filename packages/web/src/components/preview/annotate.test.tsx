@@ -47,7 +47,7 @@ function renderPreview(phone: boolean, onRender?: () => void) {
   act(() =>
     createRoot(document.body.appendChild(document.createElement('div'))).render(
       <TransportProvider socket={socket}>
-        <AppShell location={parseHash('#/p/p-a/preview')} contextSwitcher={null} version={null} updateTo={null} settingsCloseHref="#/home">
+        <AppShell location={parseHash('#/p/p-a/preview')} sidebarHeader={null} version={null} updateTo={null} settingsCloseHref="#/home">
           {onRender ? <Profiler id="preview" onRender={onRender}>{screen}</Profiler> : screen}
         </AppShell>
       </TransportProvider>,

@@ -1,5 +1,4 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { FileText, Gauge, KeyRound, MessagesSquare, MonitorPlay, Plug, Rocket, Server, Settings, SlidersHorizontal, SquareKanban, Workflow, Zap, type LucideIcon } from 'lucide-react';
 import { useMemo, useSyncExternalStore } from 'react';
 
 /**
@@ -10,28 +9,29 @@ import { useMemo, useSyncExternalStore } from 'react';
 interface NavItem<Id extends string> {
   readonly id: Id;
   readonly label: string;
-  readonly icon: LucideIcon;
+  /** The project sidebar's space-separated group. */
+  readonly group?: 0 | 1 | 2;
 }
 
 /** The chosen project's workspace, in the sidebar's order. */
 export const PROJECT_NAV = [
-  { id: 'lead', label: 'Lead', icon: MessagesSquare },
-  { id: 'work', label: 'Work', icon: SquareKanban },
-  { id: 'releases', label: 'Releases', icon: Rocket },
-  { id: 'preview', label: 'Preview', icon: MonitorPlay },
-  { id: 'triggers', label: 'Triggers', icon: Zap },
-  { id: 'documents', label: 'Documents', icon: FileText },
-  { id: 'efficiency', label: 'Efficiency', icon: Gauge },
-  { id: 'settings', label: 'Project settings', icon: Settings },
+  { id: 'lead', label: 'Lead', group: 0 },
+  { id: 'work', label: 'Work', group: 0 },
+  { id: 'releases', label: 'Releases', group: 0 },
+  { id: 'preview', label: 'Preview', group: 0 },
+  { id: 'triggers', label: 'Triggers', group: 1 },
+  { id: 'documents', label: 'Documents', group: 1 },
+  { id: 'efficiency', label: 'Efficiency', group: 1 },
+  { id: 'settings', label: 'Project settings', group: 2 },
 ] as const satisfies readonly NavItem<string>[];
 
 /** Relay's host-wide settings, in the Settings rail's order. */
 export const SETTINGS_NAV = [
-  { id: 'general', label: 'General', icon: SlidersHorizontal },
-  { id: 'subscriptions', label: 'Subscriptions', icon: KeyRound },
-  { id: 'integrations', label: 'Integrations', icon: Plug },
-  { id: 'workflows', label: 'Workflows', icon: Workflow },
-  { id: 'server', label: 'Server & Updates', icon: Server },
+  { id: 'general', label: 'General' },
+  { id: 'subscriptions', label: 'Subscriptions' },
+  { id: 'integrations', label: 'Integrations' },
+  { id: 'workflows', label: 'Workflows' },
+  { id: 'server', label: 'Server & Updates' },
 ] as const satisfies readonly NavItem<string>[];
 
 export type ProjectScreen = (typeof PROJECT_NAV)[number]['id'];

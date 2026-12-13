@@ -9,22 +9,19 @@ interface AppShellProps {
   readonly topBar: ReactNode;
   /** NavRail on desktop. */
   readonly nav?: ReactNode;
-  /** TabBar on mobile, project scope only. */
-  readonly tabBar?: ReactNode;
   /** Exactly one template. */
   readonly children: ReactNode;
   readonly className?: string;
 }
 
-export function AppShell({ topBar, nav, tabBar, children, className }: AppShellProps) {
+export function AppShell({ topBar, nav, children, className }: AppShellProps) {
   return (
-    <div className={cn('relative flex min-h-0 flex-col overflow-hidden bg-background text-foreground', className)}>
-      {topBar}
-      <div className="flex min-h-0 min-w-0 flex-1">
-        {nav}
+    <div className={cn('relative flex min-h-0 overflow-hidden bg-background text-foreground', className)}>
+      {nav}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {topBar}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</main>
       </div>
-      {tabBar}
     </div>
   );
 }

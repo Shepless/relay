@@ -148,7 +148,7 @@ test('a server.lifecycle frame replaces the whole app with the update splash, wh
   act(() => app.events?.message(JSON.stringify(lifecycle)));
   const splashOnly = () => {
     expect(document.querySelector('h1')?.textContent).toBe('Updating Relay');
-    expect(document.querySelector('header button[aria-label="Settings"]')).toBeNull();
+    expect(document.querySelector('aside')).toBeNull();
     expect(document.body.textContent).not.toMatch(/Switch context|Reconnecting/);
   };
   splashOnly();
@@ -158,34 +158,34 @@ test('a server.lifecycle frame replaces the whole app with the update splash, wh
   act(() => app.root.unmount());
 });
 
-test('the Settings gear closes Settings back to the exact page it was opened from, else the project Lead or Home after a reload', async () => {
-  const gear = () => document.querySelector<HTMLButtonElement>('header button[aria-label="Settings"]');
-  const press = async () => {
-    act(() => gear()?.click());
+test('System settings opens Settings, and its Back returns to the exact page it was opened from, else the project Lead or Home after a reload', async () => {
+  const sidebarButton = (text: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('aside button')).find((button) => button.textContent?.startsWith(text));
+  const press = async (text: string) => {
+    act(() => sidebarButton(text)?.click());
     await settle();
   };
   let app = renderApp('#/p/p1/lead?chat=c1');
   await app.projects('p1');
   await settle();
-  expect(gear()?.getAttribute('aria-pressed')).toBe('false');
-  await press();
+  expect(document.querySelector('header button[aria-label="Settings"]')).toBeNull();
+  await press('System settings');
   expect(window.location.hash).toBe('#/settings/general?from=p1');
-  expect(gear()?.getAttribute('aria-pressed')).toBe('true');
-  await press();
+  expect(sidebarButton('System settings')?.getAttribute('aria-current')).toBe('page');
+  await press('Back to');
   expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
   act(() => app.root.unmount());
 
   app = renderApp('#/settings/workflows?from=p1');
   await app.projects('p1');
   await settle();
-  await press();
+  await press('Back to');
   expect(window.location.hash).toBe('#/p/p1/lead');
   act(() => app.root.unmount());
 
   app = renderApp('#/settings/workflows');
   await app.projects('p1');
   await settle();
-  await press();
+  await press('Back to');
   expect(window.location.hash).toBe('#/home');
   act(() => app.root.unmount());
 });

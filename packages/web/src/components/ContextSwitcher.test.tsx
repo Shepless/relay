@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { act } from 'react';
-import { afterEach, expect, test, vi } from 'vitest';
+import { act, useState } from 'react';
+import { afterEach, expect, test } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
-import { ContextSwitcher } from './ContextSwitcher';
+import { ContextSwitcher, ProjectSwitcherSheet } from './ContextSwitcher';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -14,7 +14,6 @@ const PROJECTS = { projects: [project('p1', 'Relay', 2), project('p2', 'Billing'
 afterEach(() => {
   unmountPages();
   window.location.hash = '';
-  vi.unstubAllGlobals();
 });
 
 const trigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Switch project"]') as HTMLButtonElement;
@@ -99,14 +98,24 @@ const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const sheetRows = () => Array.from(sheet()?.querySelectorAll('button') ?? []).filter((each) => each.getAttribute('aria-label') !== 'Close');
 
 
-test('on a phone a visible project chip opens the Context Switcher sheet: Home, search, projects, Add project', async () => {
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
-  await mount('p1');
-  expect(trigger().textContent).toBe('RRelay');
-  act(() => trigger().click());
-  expect(trigger().getAttribute('aria-expanded')).toBe('true');
+function SheetHarness() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" data-testid="open" onClick={() => setOpen(true)}>open</button>
+      <ProjectSwitcherSheet selected="p1" open={open} onOpenChange={setOpen} />
+    </>
+  );
+}
+
+test('on a phone the controlled Project Switcher sheet lists Home, search, projects, Add project', async () => {
+  const wire = renderOnWire(<SheetHarness />);
+  await wire.show('projects', PROJECTS);
+  const opener = () => document.querySelector<HTMLButtonElement>('[data-testid="open"]') as HTMLButtonElement;
+  expect(sheet()).toBeNull();
+  act(() => opener().click());
   expect(sheet()?.getAttribute('data-side')).toBe('bottom');
-  expect(sheet()?.textContent).toContain('Switch context');
+  expect(sheet()?.textContent).toContain('Switch project');
   expect(sheetRows().map((each) => each.textContent)).toEqual(['Home', 'RRelayNeeds you', 'BBilling', 'Add project']);
   expect(sheetRows().filter((each) => each.getAttribute('aria-current') !== null).map((each) => each.textContent)).toEqual(['RRelayNeeds you']);
 
@@ -120,7 +129,7 @@ test('on a phone a visible project chip opens the Context Switcher sheet: Home, 
   expect(window.location.hash).toBe('#/p/p2/lead');
   expect(sheet()).toBeNull();
 
-  act(() => trigger().click());
+  act(() => opener().click());
   expect((sheet()?.querySelector('input') as HTMLInputElement).value).toBe('');
   act(() => sheetRows().find((each) => each.textContent === 'Add project')?.click());
   expect(window.location.hash).toBe('#/home?add=1');

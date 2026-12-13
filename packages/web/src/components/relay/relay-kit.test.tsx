@@ -20,7 +20,7 @@ import { DrillPage, MobileBody, MobileFooter, PickerTitle, PickRow } from './Mob
 import { Card, EmptyState, IconTile, Panel, PanelRow, SettingRow, StatusRow, StepTrack } from './Panel';
 import { SegmentedControl } from './SegmentedControl';
 import { VIEWPORT_WIDTHS, ViewportSwitch } from './ViewportSwitch';
-import { NavRail, PageHeader, TabBar, Toolbar, TopBar } from './Shell';
+import { NavDrawer, NavRail, PageHeader, Toolbar, TopBar } from './Shell';
 import {
   MILESTONE_STATUS_TONE, SLICE_STATUS_TONE, SliceStatusBadge, SliceStatusDot, SliceStatusIcon, STEP_STATUS_TONE, StatusBadge, StatusDot, StatusIcon,
   workTypeFromSlug, WorkTypeLabel, type StatusTone,
@@ -134,9 +134,8 @@ test('no kit control submits its enclosing form, unless it says type="submit"', 
       <Button>Plain</Button>
       <Button loading icon="plus" iconRight="x">Busy</Button>
       <IconButton icon="plus" label="Icon" />
-      <NavRail items={[{ id: 'a', label: 'A', icon: 'house' }]} activeId="b" />
-      <TabBar items={[{ id: 'a', label: 'A', icon: 'house' }]} activeId="b" />
-      <TopBar brand="B" settingsOpen><span /></TopBar>
+      <NavRail groups={[[{ id: 'a', label: 'A', icon: 'house' }]]} activeId="b" />
+      <TopBar leading={<span />}><span /></TopBar>
       <Tabs items={[{ value: 'a', label: 'A' }]} value="a" />
       <SegmentedControl items={[{ value: 'a', label: 'A' }]} value="a" />
       <Pills items={[{ value: 'a', label: 'A' }]} value="a" />
@@ -154,7 +153,7 @@ test('no kit control submits its enclosing form, unless it says type="submit"', 
     </form>,
   );
   const buttons = all(host, 'button') as HTMLButtonElement[];
-  expect(buttons.length).toBeGreaterThanOrEqual(19);
+  expect(buttons.length).toBeGreaterThanOrEqual(18);
   const submit = buttons.pop() as HTMLButtonElement;
   for (const button of buttons) {
     expect(button.type, button.outerHTML.slice(0, 80)).toBe('button');
@@ -360,30 +359,32 @@ test('StatusRow lays out inline for desktop and stacked for touch, and EmptyStat
   expect(all(states, '.border-dashed')).toHaveLength(2);
 });
 
-test('NavRail and TabBar are named landmarks with an accessible unread dot; the top bar’s gear carries its update dot clear of the compact icon', () => {
+test('NavRail is a fixed Sidebar landmark with a header, groups, back action and pinned footer; the drawer shares its groups with touch rows', () => {
   const select = vi.fn();
-  const gearClicked = vi.fn();
-  const items = [{ id: 'lead', label: 'Lead', icon: 'messages-square' as const, unread: true }, { id: 'work', label: 'Work', icon: 'square-kanban' as const, unread: true }];
-  const host = mount(<><NavRail items={items} activeId="work" onSelect={select} footer="v3.26" /><NavRail items={items} activeId="work" label="Settings" /><TabBar items={items} activeId="lead" onSelect={select} /></>);
-  const [rail, labelled, tabBar] = all(host, 'nav') as [HTMLElement, HTMLElement, HTMLElement];
-  expect([rail.getAttribute('aria-label'), labelled.getAttribute('aria-label'), tabBar.getAttribute('aria-label')]).toEqual(['Navigation', 'Settings', 'Primary navigation']);
+  const groups = [[{ id: 'lead', label: 'Lead', icon: 'messages-square' as const, unread: true }, { id: 'work', label: 'Work', icon: 'square-kanban' as const, unread: true }], [{ id: 'docs', label: 'Docs', icon: 'file-text' as const, unread: true, unreadLabel: 'Update available' }]];
+  const host = mount(<><NavRail header="Switcher" backAction={<button type="button">Back</button>} groups={groups} activeId="work" onSelect={select} footer="v3.26" /><NavRail groups={[]} activeId="" label="Settings" emptyBody={<p>Pick a project</p>} /></>);
+  const [rail, empty] = all(host, 'aside') as [HTMLElement, HTMLElement];
   expect(rail.className).toContain('w-rail-nav');
+  expect(one(rail, 'nav').getAttribute('aria-label')).toBe('Navigation');
+  expect(one(empty, 'nav').getAttribute('aria-label')).toBe('Settings');
+  expect(empty.textContent).toBe('Pick a project');
+  expect(all(rail, 'nav > div').map((group) => group.textContent)).toEqual(['LeadWork', 'Docs']);
+  expect(all(rail, 'nav > button').map((button) => button.textContent)).toEqual(['Back']);
   expect(all(rail, '[aria-current="page"]').map((button) => button.textContent)).toEqual(['Work']);
-  expect(all(rail, '[aria-label="Unread"]')).toHaveLength(1); // the open item's dot is hidden
-  expect(all(tabBar, '[role="img"]').map((dot) => dot.getAttribute('aria-label'))).toEqual(['Unread']);
-  expect(rail.textContent).toContain('v3.26');
-  click(all(rail, 'button')[0]);
-  click(all(tabBar, 'button')[1]);
-  expect(select.mock.calls).toEqual([['lead'], ['work']]);
+  expect(all(rail, '[role="img"]').map((dot) => dot.getAttribute('aria-label'))).toEqual(['Unread', 'Update available']); // the open item's dot is hidden
+  expect([rail.firstElementChild?.textContent, rail.lastElementChild?.textContent]).toEqual(['Switcher', 'v3.26']);
+  click(all(rail, 'nav [aria-label="Unread"]')[0]?.closest('button') as HTMLElement);
+  expect(select.mock.calls).toEqual([['lead']]);
 
-  const bars = mount(<><TopBar brand="B" updateAvailable><span>middle</span></TopBar><TopBar brand="B" brandWidth="compact" updateAvailable settingsOpen onSettings={gearClicked}>m</TopBar><TopBar brand="B" brandWidth="free">m</TopBar></>);
-  const [desktop, compact, free] = all(bars, 'header') as [HTMLElement, HTMLElement, HTMLElement];
-  expect([desktop.firstElementChild?.className.includes('w-rail-nav'), free.firstElementChild?.className.includes('w-rail-nav')]).toEqual([true, false]);
-  expect([one(desktop, '[aria-label="Update available"]').className.includes('top-4 right-4'), one(compact, '[aria-label="Update available"]').className.includes('top-3 right-2.5')]).toEqual([true, true]);
-  const gear = one(compact, 'button[aria-label="Settings"]');
-  expect([gear.getAttribute('aria-pressed'), gear.className.includes('w-11'), gear.className.includes('text-primary')]).toEqual(['true', true, true]);
-  click(gear);
-  expect(gearClicked).toHaveBeenCalledOnce();
+  const drawer = mount(<NavDrawer open onOpenChange={() => undefined} header="Switcher" groups={groups} activeId="work" footer="v3.26" />);
+  const sheet = document.querySelector('[role="dialog"]') as HTMLElement;
+  expect(drawer).toBeTruthy();
+  expect(sheet.getAttribute('data-side')).toBe('left');
+  expect(sheet.textContent).toContain('Switcher');
+  expect(one(sheet, '[aria-current="page"]').className).toContain('min-h-12');
+  expect(one(sheet, '[aria-current="page"]').querySelector('svg.lucide-check')).not.toBeNull();
+  expect(one(sheet, 'button[aria-label="Close navigation"]')).not.toBeNull();
+  expect(sheet.textContent).toContain('v3.26');
 });
 
 test('PageHeader lays out inline with no outlet, and portals into the HeaderSlotOutlet on desktop and on a phone', () => {
@@ -397,8 +398,8 @@ test('PageHeader lays out inline with no outlet, and portals into the HeaderSlot
 
   for (const phone of [false, true]) {
     if (phone) stubPhone();
-    const app = mount(<HeaderSlotProvider><TopBar brand="B"><HeaderSlotOutlet /></TopBar><main>{header}</main></HeaderSlotProvider>);
-    const outlet = one(app, 'header > div:nth-child(2) > div');
+    const app = mount(<HeaderSlotProvider><TopBar><HeaderSlotOutlet /></TopBar><main>{header}</main></HeaderSlotProvider>);
+    const outlet = one(app, 'header > div');
     expect(Array.from(outlet.children).map((child) => child.textContent), `phone ${phone}`).toEqual(['Work', 'tabs', '', '5 slices', 'New']);
     expect(outlet.className).toEqual(expect.stringContaining('h-full'));
     expect(outlet.className).toEqual(expect.stringContaining('gap-1.5 md:gap-4'));
@@ -411,7 +412,7 @@ test('PageHeader lays out inline with no outlet, and portals into the HeaderSlot
 
 test('the four templates lay out; the feed sits at the bottom with mt-auto, never justify-end, so a tall one scrolls from its top', () => {
   const host = mount(
-    <AppShell className="h-full" topBar={<TopBar brand="B">m</TopBar>} nav={<NavRail items={[]} activeId="" />} tabBar={<TabBar items={[]} activeId="" />}>
+    <AppShell className="h-full" topBar={<TopBar>m</TopBar>} nav={<NavRail groups={[]} activeId="" />}>
       <WorkspaceSplit footer={<span>composer</span>} inspector={<Rail side="right" label="Work" count={2} action={<span>+</span>}>r</Rail>}>feed</WorkspaceSplit>
     </AppShell>,
   );
@@ -551,7 +552,7 @@ test('mobile primitives: PickRow, PickerTitle, a body whose end-pinned feed stil
   window.location.hash = '#/p/1/work';
   const drill = mount(
     <HeaderSlotProvider>
-      <TopBar brand="B" brandWidth="compact"><HeaderSlotOutlet /></TopBar>
+      <TopBar><HeaderSlotOutlet /></TopBar>
       <DrillPage title="Milestone 65" backLabel="Milestones" backTo="#/p/1/work?tab=roadmap" meta={<span>Active</span>} actions={<IconButton icon="ellipsis" label="More" size="touch" />} footer={<Button size="touch">Approve</Button>} overlays={<i id="overlay" />}>
         detail
       </DrillPage>

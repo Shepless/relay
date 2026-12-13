@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
-import { homeHref, navigate, parseHash, projectHref, SETTINGS_NAV, settingsHref, useLocation, workHref, type AppLocation } from './nav';
+import { homeHref, navigate, parseHash, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsHref, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -42,6 +42,10 @@ test('aliases and partial hashes resolve to their place and name the canonical h
     ['#/settings/workflows', '#/settings/workflows?from=p1', '#/settings/workflows', '#/settings/workflows?from=p1'],
   );
   expect(SETTINGS_NAV.map((item) => item.label)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Server & Updates']);
+});
+
+test('the project pages fall into three consecutive sidebar groups', () => {
+  expect(PROJECT_NAV.map((item) => item.group)).toEqual([0, 0, 0, 0, 1, 1, 1, 2]);
 });
 
 test('old project-less pages parse as legacy, their alias resolved and their parameters kept', () => {
