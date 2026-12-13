@@ -6,7 +6,7 @@ import { RelayLoader } from '../ui/relay-logo';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
 import { AnnotationCard } from './AnnotationCard';
-import { parseAnnotation } from './annotation-card-parse';
+import { parseAnnotation, type AnnotationView } from './annotation-card-parse';
 import { attachmentUrl, kindOfName, SentAttachments, type Upload } from './attachments';
 import { mentionSpans, type Mention } from './composer-trigger';
 import { groupExchanges, writingEntry, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type RoadmapItem, type TurnMeta } from './chat-exchanges';
@@ -607,13 +607,19 @@ interface PromptProps {
   readonly onEdit: (() => void) | null;
 }
 
+/** A web annotation that took a screenshot docks it (always its first file) in the card; any other file stays below. */
+function splitAnnotationFiles(annotation: AnnotationView | null, attachments: readonly string[]): { readonly docked: string | null; readonly rest: readonly string[] } {
+  const first = attachments[0];
+  if (annotation?.kind === 'web' && annotation.noScreenshot === null && first !== undefined && kindOfName(first) === 'image') {
+    return { docked: first, rest: attachments.slice(1) };
+  }
+  return { docked: null, rest: attachments };
+}
+
 /** The owner's message: right-aligned, with the files it carried, and Edit while it is the newest. */
 function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachment, edited, steered, highlighted, onEdit }: PromptProps) {
   const annotation = useMemo(() => parseAnnotation(text), [text]);
-  // A web annotation that took a screenshot docks it (always its first file) in the card; any other file stays below.
-  const first = attachments[0];
-  const docked = annotation?.kind === 'web' && annotation.noScreenshot === null && first !== undefined && kindOfName(first) === 'image' ? first : null;
-  const rest = docked === null ? attachments : attachments.slice(1);
+  const { docked, rest } = splitAnnotationFiles(annotation, attachments);
   return (
     <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
       {annotation === null ? (
