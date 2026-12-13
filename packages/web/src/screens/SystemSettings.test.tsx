@@ -221,6 +221,7 @@ test('this browser subscribes to push with the server key and unsubscribes; a di
   expect(push.subscription.unsubscribe).toHaveBeenCalled();
   expect(push.fetched).toEqual([
     ['/api/push/key', undefined],
+    ['/api/push/key', undefined],
     ['/api/push/subscribe', { endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } }],
     ['/api/push/unsubscribe', { endpoint: 'https://push.example/abc' }],
   ]);
@@ -230,16 +231,23 @@ test('this browser subscribes to push with the server key and unsubscribes; a di
   expect(pushBadge()).toBe('Blocked in browser');
 });
 
-test('an unregistered browser gets /sw.js registered, and a localhost VAPID subject shows the Apple push warning on subscribe', async () => {
+test('an unregistered browser gets /sw.js registered, and a localhost VAPID subject shows the Apple push warning on opening, before any Subscribe', async () => {
   const push = stubPush('granted', { registered: false, subjectWarning: true });
   const screen = renderSettings();
   await screen.answer('global.settings.get', { settings: SETTINGS });
   await act(async () => undefined);
   expect(push.register).toHaveBeenCalledWith('/sw.js');
   expect(pushBadge()).toBe('Not subscribed');
-  expect(document.body.textContent).not.toContain('RELAY_VAPID_SUBJECT');
-  await act(async () => button('Subscribe').click());
   expect(region('Notifications')?.textContent).toContain('RELAY_VAPID_SUBJECT');
+});
+
+test('a host with a real VAPID subject shows no Apple push warning', async () => {
+  stubPush('granted');
+  const screen = renderSettings();
+  await screen.answer('global.settings.get', { settings: SETTINGS });
+  await act(async () => undefined);
+  expect(pushBadge()).toBe('Not subscribed');
+  expect(document.body.textContent).not.toContain('RELAY_VAPID_SUBJECT');
 });
 
 test('Server & Updates shows status, takes a backup at once, and asks before an update, a Docker prune or a restart', async () => {

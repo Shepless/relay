@@ -137,7 +137,7 @@ export function resolveServerEnv(vars: EnvVars) {
     updaterUrl: vars['RELAY_DOCKER_URL'] || or('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
     updaterToken: vars['RELAY_DOCKER_TOKEN'] || (vars['RELAY_UPDATER_TOKEN'] ?? ''),
     previewDomain: vars['RELAY_PREVIEW_DOMAIN']?.trim() || legacyPreviewDomain(vars['RELAY_PREVIEW_HOST']) || null,
-    vapidSubject: vars['RELAY_VAPID_SUBJECT']?.trim() || undefined,
+    vapidSubject: vapidSubjectOf(vars['RELAY_VAPID_SUBJECT']),
     previewIdleMs: positiveOr(Number(vars['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
     version: or('RELAY_VERSION', VERSION),
     localRegistry: localRegistryOf(vars['RELAY_REGISTRY']),
@@ -164,6 +164,21 @@ function localRegistryOf(raw: string | undefined): string | undefined {
     console.error(`relay-server: ignoring RELAY_REGISTRY: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
+}
+
+/** RFC 8292's `sub` claim: a `mailto:` address or an `https:` URL. */
+const VAPID_SUBJECT = /^(?:mailto:[^\s@]+@[^\s@]+|https:\/\/\S+)$/i;
+
+/**
+ * `RELAY_VAPID_SUBJECT`; unset or blank is none. One that is no RFC 8292 subject is logged and left out, so pushes fall
+ * back to the default contact rather than signing a claim every push service refuses.
+ */
+function vapidSubjectOf(raw: string | undefined): string | undefined {
+  const subject = raw?.trim() ?? '';
+  if (subject === '') return undefined;
+  if (VAPID_SUBJECT.test(subject)) return subject;
+  console.error('relay-server: ignoring RELAY_VAPID_SUBJECT: it must be a mailto: address or an https: URL');
+  return undefined;
 }
 
 /** The host's secrets an engine never holds: only `relay-server` asks the sidecar, so the Docker socket stays out of agents' reach. */
@@ -388,13 +403,18 @@ const refreshUpdateStatus = (): void => {
   serverView.changed();
 };
 const logNotifyFailure = (error: unknown): void => console.error('relay-server: a notification could not be sent:', error);
-/** Pushes once per newly seen release; the id is the release target, so a still-pending update is not re-sent. */
+/**
+ * Pushes once per newly seen release; the id is the release target, so a still-pending update is not re-sent. The
+ * updater and registry are asked only when a push could go out: some browser subscribed and the owner wants it.
+ */
 const checkUpdateAvailable = (): void => {
+  const settings = store.settings.get();
+  if (settings.notify === false || settings.notifyEvents?.updateAvailable === false || store.pushSubscriptions.list().length === 0) return;
   void hostInfoReader(hostPlane)().then((info) => {
     if (info.updateAvailable !== null) return notifications.notifyHost('updateAvailable', info.updateAvailable, { title: 'Relay update available', body: `${info.updateAvailable} is ready to install` });
   }).catch(logNotifyFailure);
 };
-repeat(15 * 60_000, checkUpdateAvailable);
+const stopUpdateChecks = repeat(15 * 60_000, checkUpdateAvailable);
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
 conn.onChange((change) => {
   const { table, entityId } = change;
@@ -450,6 +470,7 @@ const stop = async (): Promise<void> => {
   if (stopping) return;
   stopping = true;
   clearInterval(previewSweep);
+  stopUpdateChecks();
   server.close();
   // one teardown failing never keeps the others, or the database, from being closed
   for (const result of await Promise.allSettled([supervisor.shutdown(), subscriptions.close(), webProcesses.stopAll(), consoles.stopAll()])) {

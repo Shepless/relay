@@ -531,3 +531,8 @@ test('a ?slice= deep link opens that slice and closing it clears only ?slice', a
   expect(dialog()).toBeNull();
   expect(window.location.hash).toBe('#/p/p1/work?tab=board');
 });
+
+test('a ?slice= that is no slice id opens nothing', async () => {
+  await render('#/p/p1/work?tab=board&slice=not-a-slice');
+  expect(dialog()).toBeNull();
+});

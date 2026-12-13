@@ -1,4 +1,4 @@
-import type { ViewPatch } from '@relay-v3/contract';
+import type { EngineToServer, ViewPatch } from '@relay-v3/contract';
 import { createDecipheriv, createECDH, hkdfSync, randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { controlStore } from '../control/fixture';
@@ -7,6 +7,9 @@ import { Multiplexer } from '../ws/multiplexer';
 import { scratch } from './fixture';
 import { NotificationService } from './notifications';
 import { loadVapidKeys, WebPush } from './push';
+
+type EngineEvent = Extract<EngineToServer, { type: 'notify.event' }>['event'];
+const ENGINE_EVENTS: readonly EngineEvent[] = ['leadReplied', 'questions', 'failures', 'usageLimit', 'releaseReady', 'milestoneReleased', 'sliceCompleted'];
 
 const CHAT = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9';
 const OTHER_CHAT = '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d';
@@ -45,7 +48,7 @@ async function host() {
     },
   }, { ready: () => undefined, leasesChanged: () => undefined });
   /** The engine says one event; answers whether a push went out for it. */
-  const engine = async (eventId: string, event: 'leadReplied' | 'questions' = 'leadReplied', sessionId: string | null = CHAT, extra: object = {}): Promise<boolean> => {
+  const engine = async (eventId: string, event: EngineEvent = 'leadReplied', sessionId: string | null = CHAT, extra: object = {}): Promise<boolean> => {
     sending = Promise.resolve(false);
     toLink({ type: 'notify.event', event, eventId, sessionId, title: 'Lead', body: 'Replied', ...extra });
     return sending;
@@ -96,19 +99,34 @@ test('a chat watched in a visible tab is not pushed; an unwatched one is pushed 
   expect(posted).toHaveLength(2);
 });
 
-test('the owner turning notifications off, or one event kind off, holds back its pushes', async () => {
-  const { store, posted, engine } = await host();
+test('an event with no chat behind it is pushed even while a tab watches a chat', async () => {
+  const { engine, tab } = await host();
+  tab().watch('p-a', CHAT);
+  expect(await engine('e1', 'sliceCompleted', null, { route: 'work' })).toBe(true);
+});
+
+test('the owner turning notifications off holds back every push, and each of the 9 event toggles holds back only its own', async () => {
+  const { store, engine, notifications } = await host();
   store.settings.set({ notify: false });
-  expect(await engine('e1', 'questions')).toBe(false);
+  expect(await engine('off', 'questions')).toBe(false);
+  expect(await notifications.notifyHost('updateAvailable', 'off', { title: 'U', body: 'b' })).toBe(false);
+  store.settings.set({ notify: true });
 
-  store.settings.set({ notify: true, notifyEvents: { leadReplied: false, questions: true } });
-  expect(await engine('e2', 'leadReplied')).toBe(false);
-  expect(await engine('e3', 'questions')).toBe(true);
-
-  store.settings.set({ notifyEvents: { leadReplied: true, questions: false } });
-  expect(await engine('e4', 'leadReplied')).toBe(true);
-  expect(await engine('e5', 'questions')).toBe(false);
-  expect(posted).toHaveLength(2);
+  /** Each kind's push, with that one toggle at `on` and every other kind's toggle the opposite. */
+  const sent = async (on: boolean): Promise<boolean[]> => {
+    const results: boolean[] = [];
+    for (const event of ENGINE_EVENTS) {
+      store.settings.set({ notifyEvents: Object.fromEntries([...ENGINE_EVENTS, 'updateAvailable', 'previewFailed'].map((kind) => [kind, kind === event ? on : !on])) });
+      results.push(await engine(`${event}-${String(on)}`, event, null));
+    }
+    for (const event of ['updateAvailable', 'previewFailed'] as const) {
+      store.settings.set({ notifyEvents: Object.fromEntries([...ENGINE_EVENTS, 'updateAvailable', 'previewFailed'].map((kind) => [kind, kind === event ? on : !on])) });
+      results.push(await notifications.notifyHost(event, String(on), { title: 'H', body: 'b' }, 'p-a'));
+    }
+    return results;
+  };
+  expect(await sent(false)).toEqual(Array(9).fill(false));
+  expect(await sent(true)).toEqual(Array(9).fill(true));
 });
 
 test('each notification opens its screen: Work with the slice, Releases, Lead; host events open Settings or the preview', async () => {

@@ -59,6 +59,9 @@ test('a v2 host\'s RELAY_SERVER_PORT and RELAY_PREVIEW_HOST are read when PORT a
   const legacy = resolveServerEnv({ RELAY_UPDATER_URL: 'http://old:2', RELAY_UPDATER_TOKEN: 'old' });
   expect([legacy.updaterUrl, legacy.updaterToken]).toEqual(['http://old:2', 'old']);
   expect(resolveServerEnv({ RELAY_REGISTRY: 'not a registry' }).localRegistry).toBeUndefined();
+  // RELAY_VAPID_SUBJECT is kept only as an RFC 8292 subject; anything else falls back to the default contact
+  const subjects = [' mailto:ops@relay.example ', 'https://relay.example', 'ops@relay.example', 'http://relay.example', ''];
+  expect(subjects.map((subject) => resolveServerEnv({ RELAY_VAPID_SUBJECT: subject }).vapidSubject)).toEqual(['mailto:ops@relay.example', 'https://relay.example', undefined, undefined, undefined]);
 });
 
 test('a forked engine never holds the sidecar token under any of its four names, but keeps the non-secret registry settings', () => {

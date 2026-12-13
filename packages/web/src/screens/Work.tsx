@@ -1,4 +1,4 @@
-import type { MilestoneId, SliceId } from '@relay-v3/contract';
+import { isId, type MilestoneId, type SliceId } from '@relay-v3/contract';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { BuildReady } from '../components/BuildReady';
 import { ArchiveToast, useArchivedPlan, useMilestoneArchive } from '../components/MilestoneParts';
@@ -55,13 +55,14 @@ function useWorkLocation(projectId: string) {
   const params = location.kind === 'project' ? location.params : NO_PARAMS;
   // the URL is the one source of the tab, so reload, Back and Forward and links all land on the same view
   const view: View = params.get('tab') === 'board' ? 'board' : 'roadmap';
+  const rawSlice = params.get('slice');
   const highlight = useMemo(() => ({ slices: idsOf<SliceId>(params.get('hl')), milestones: idsOf<MilestoneId>(params.get('hlm')) }), [params]);
   return {
     view,
     highlight,
     linked: params.get('milestone') as MilestoneId | null,
     /** A pushed notification's deep link opens this slice's slide-over. */
-    linkedSlice: params.get('slice') as SliceId | null,
+    linkedSlice: rawSlice !== null && isId('slice', rawSlice) ? rawSlice : null,
     onView: (next: View) => navigate(projectHref(projectId, 'work', next === 'board' ? { tab: 'board' } : undefined)),
     // clearing a highlight replaces the link's entry, so Back does not return to it
     clearHighlight: () => navigate(projectHref(projectId, 'work'), { replace: true }),

@@ -253,6 +253,12 @@ async function pushApi<T>(path: string, body?: object): Promise<T> {
   return (await response.json()) as T;
 }
 
+/** `/api/push/key`'s answer: the VAPID public key, and whether its contact is on localhost (refused by Apple's push service). */
+interface PushKey {
+  readonly publicKey: string;
+  readonly subjectWarning?: boolean;
+}
+
 /** The VAPID key the server sends (base64url) as the bytes `pushManager.subscribe` takes. */
 const keyBytes = (base64url: string): Uint8Array<ArrayBuffer> =>
   Uint8Array.from(atob(base64url.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
@@ -288,6 +294,11 @@ function BrowserPush() {
       const subscription = await registration?.pushManager.getSubscription();
       const next: PushState = registration === null ? { kind: 'unavailable' } : Notification.permission === 'denied' ? { kind: 'blocked' } : subscription ? { kind: 'on', subscription } : { kind: 'off' };
       if (live) setState(next);
+      // the warning shows before any Subscribe and after a reload while subscribed; a key that cannot be read here is
+      // left to Subscribe, which needs it and says why it failed
+      if (registration === null) return;
+      const key = await pushApi<PushKey>('key').catch(() => null);
+      if (live && key !== null) setSubjectWarning(key.subjectWarning === true);
     })().catch((failure: unknown) => {
       if (!live) return;
       setState({ kind: 'unavailable' });
@@ -309,7 +320,7 @@ function BrowserPush() {
       const permission = await Notification.requestPermission();
       // a dismissed prompt ('default') leaves Subscribe offered, so the owner can ask again
       if (permission !== 'granted') return { kind: permission === 'denied' ? 'blocked' : 'off' };
-      const { publicKey, subjectWarning } = await pushApi<{ publicKey: string; subjectWarning?: boolean }>('key');
+      const { publicKey, subjectWarning } = await pushApi<PushKey>('key');
       setSubjectWarning(subjectWarning === true);
       const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
       const { endpoint, keys } = subscription.toJSON();
