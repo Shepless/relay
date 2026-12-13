@@ -79,7 +79,7 @@ function ChangedFiles({ diff, comments, viewed, onViewed }: Pick<FullScreenDiffM
 function FilePicker({ diff, comments, viewed }: Pick<FullScreenDiffModalProps, 'diff' | 'viewed'> & { readonly comments: ReadonlyMap<string, number> }) {
   return (
     <details className="shrink-0 rounded-md border border-border/60 px-3 py-1.5 [&[open]>summary]:mb-1.5">
-      <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-xs select-none"><b>{diffTotals(diff)}</b><span className="text-muted-foreground">{`· ${viewed.size} viewed`}</span></summary>
+      <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-xs select-none"><b>{diffTotals(diff)}</b><span className="text-muted-foreground">{`· ${diff.files.filter((file) => viewed.has(file.path)).length} viewed`}</span></summary>
       <ul>
         {diff.files.map((file, at) => (
           <li key={file.path}>
@@ -111,7 +111,9 @@ export function FullScreenDiffModal({ open, onClose, diff, controls, onLine, loa
   const finder = useRef<HTMLInputElement>(null);
   const seen = useRef<DiffMatch | null>(null);
   const matches = useMemo(() => findDiffMatches(diff.files, query), [diff.files, query]);
-  const current = matches[index] ?? null;
+  // a refreshed diff can hold fewer hits than the index points past
+  const activeIndex = matches.length === 0 ? 0 : Math.min(index, matches.length - 1);
+  const current = matches[activeIndex] ?? null;
   const search = useMemo<FileSearch>(() => ({ byLine: matchesByLine(matches), current }), [matches, current]);
   const comments = useMemo(() => countByPath(controls), [controls]);
   useEffect(() => {
@@ -128,14 +130,15 @@ export function FullScreenDiffModal({ open, onClose, diff, controls, onLine, loa
   }, [open]);
   // stepping to a hit in a file marked Viewed unfolds it first; the scroll runs on the render that shows the hit
   useEffect(() => {
+    if (!open) { seen.current = null; return; }
     if (current === null) return;
     if (seen.current !== current) {
       seen.current = current;
       if (viewed.has(current.path)) { onViewed(current.path, false); return; }
     }
     document.querySelector('[data-current-match]')?.scrollIntoView?.({ block: 'center' });
-  }, [current, viewed, onViewed]);
-  const step = (by: 1 | -1) => matches.length > 0 && setIndex((now) => (now + by + matches.length) % matches.length);
+  }, [open, current, viewed, onViewed]);
+  const step = (by: 1 | -1) => matches.length > 0 && setIndex((activeIndex + by + matches.length) % matches.length);
   const split = layout === 'split' && !narrow;
   const bar = (
     <>
@@ -147,7 +150,7 @@ export function FullScreenDiffModal({ open, onClose, diff, controls, onLine, loa
       <Input ref={finder} icon="search" size="sm" aria-label="Find in diff" placeholder="Find in diff" value={query} className="w-36 md:w-56"
         onChange={(event) => { setQuery(event.target.value); setIndex(0); }}
         onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); step(event.shiftKey ? -1 : 1); } }} />
-      {query !== '' && <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums" aria-live="polite">{countLabel(query, matches, index)}</span>}
+      {query !== '' && <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums" aria-live="polite">{countLabel(query, matches, activeIndex)}</span>}
       <IconButton icon="chevron-up" label="Previous match" size="sm" disabled={matches.length === 0} onClick={() => step(-1)} />
       <IconButton icon="chevron-down" label="Next match" size="sm" disabled={matches.length === 0} onClick={() => step(1)} />
       {looks.length > 0 && !narrow && <label className="flex items-center gap-2 text-xs"><Switch aria-label="Look closely" checked={looking} onCheckedChange={onLooking} />Look closely</label>}

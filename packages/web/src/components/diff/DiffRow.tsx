@@ -64,13 +64,13 @@ export interface SplitSideData {
 
 const HATCH = 'bg-[repeating-linear-gradient(135deg,var(--border)_0_1px,transparent_1px_6px)]';
 
-function SplitHalf({ side, comment, onComment }: { readonly side: SplitSideData; readonly comment: boolean; readonly onComment?: DiffRowProps['onComment'] }) {
+function SplitHalf({ side, old = false, comment, onComment }: { readonly side: SplitSideData; readonly old?: boolean; readonly comment: boolean; readonly onComment?: DiffRowProps['onComment'] }) {
   const { line } = side;
   if (line === null) return <div aria-hidden="true" data-gap="" className={cn('min-h-5 border-r border-border last:border-r-0', HATCH)} />;
   const anchor = comment ? lineAnchor(line) : null;
   return (
     <div className={cn('group grid min-w-0 grid-cols-[3rem_2rem_1fr] items-start border-r border-border last:border-r-0', TONE[line.kind], side.selected && 'bg-primary/15')}>
-      <span className="pr-2 text-right text-muted-foreground tabular-nums select-none">{line.kind === 'del' ? line.oldLine : line.newLine}</span>
+      <span className="pr-2 text-right text-muted-foreground tabular-nums select-none">{old ? line.oldLine : line.newLine}</span>
       {anchor !== null && onComment !== undefined ? (
         <button type="button" aria-label={`Comment on ${line.kind === 'del' ? 'removed ' : ''}line ${anchor.n}`} onClick={() => onComment(anchor.side, anchor.n)}
           className="mx-auto flex size-5 cursor-pointer items-center justify-center rounded-sm bg-primary text-primary-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100">+</button>
@@ -84,7 +84,7 @@ function SplitHalf({ side, comment, onComment }: { readonly side: SplitSideData;
 export function SplitDiffRow({ left, right, onComment }: { readonly left: SplitSideData; readonly right: SplitSideData; readonly onComment?: DiffRowProps['onComment'] }) {
   return (
     <div className="grid grid-cols-2 font-mono text-[11px] leading-5">
-      <SplitHalf side={left} comment={left.line?.kind === 'del'} onComment={onComment} />
+      <SplitHalf side={left} old comment={left.line?.kind === 'del'} onComment={onComment} />
       <SplitHalf side={right} comment onComment={onComment} />
     </div>
   );

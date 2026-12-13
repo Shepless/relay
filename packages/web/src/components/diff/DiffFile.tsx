@@ -75,8 +75,8 @@ function Hunks({ id, file, controls, onLine, looks = [], layout = 'unified', sea
   const selectedOf = (line: DiffLineData) => { const anchor = lineAnchor(line); return anchor !== null && marked(anchor.side, anchor.n); };
   const sideOf = (hunk: number, cell: SplitCell | null, onRight: boolean): SplitSideData => {
     if (cell === null) return { line: null, selected: false, marks: [], highlights: [] };
-    const shared = cell.line.kind === 'context'; // context shows on both sides; only the right one is commented on and scrolled to
-    return { line: cell.line, selected: (onRight || !shared) && selectedOf(cell.line), marks: onRight ? marksOf(cell.line).map((item) => item.n) : [], highlights: hitsOf(hunk, cell.at, onRight) };
+    const shared = cell.line.kind === 'context'; // context shows on both sides; only the right one is selected, highlighted as current and scrolled to
+    return { line: cell.line, selected: (onRight || !shared) && selectedOf(cell.line), marks: onRight ? marksOf(cell.line).map((item) => item.n) : [], highlights: hitsOf(hunk, cell.at, onRight || !shared) };
   };
   return (
     <div className="overflow-x-auto">

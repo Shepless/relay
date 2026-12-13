@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 /** The modal over an open sheet (any Radix dialog stands in for the slice slide-over), with the tab's own state around it. */
-function Harness({ onClose }: { readonly onClose: () => void }) {
+function Harness({ onClose, onSheetChange }: { readonly onClose: () => void; readonly onSheetChange: (open: boolean) => void }) {
   const [composer, setComposer] = useState<Composer | null>(null);
   const [viewed, setViewed] = useState<ReadonlySet<string>>(new Set(['lib/y.ts']));
   const controls: ThreadControls = {
@@ -39,7 +39,7 @@ function Harness({ onClose }: { readonly onClose: () => void }) {
   };
   return (
     <TooltipProvider>
-      <DialogPrimitive.Root open>
+      <DialogPrimitive.Root open onOpenChange={onSheetChange}>
         <DialogPrimitive.Portal>
           <DialogPrimitive.Content aria-label="Slice" aria-describedby={undefined}>
             <DialogPrimitive.Title>Slice</DialogPrimitive.Title>
@@ -55,10 +55,11 @@ function Harness({ onClose }: { readonly onClose: () => void }) {
 
 function mount() {
   const onClose = vi.fn();
+  const onSheetChange = vi.fn();
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  act(() => root.render(<Harness onClose={onClose} />));
-  return onClose;
+  act(() => root.render(<Harness onClose={onClose} onSheetChange={onSheetChange} />));
+  return { onClose, onSheetChange };
 }
 
 const escape = (target: Element | Document) => act(() => void target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
@@ -71,7 +72,7 @@ const type = (input: HTMLInputElement, value: string) =>
 const finder = () => document.querySelector<HTMLInputElement>('input[aria-label="Find in diff"]') as HTMLInputElement;
 
 test('Escape closes an open comment box first, then the modal alone, leaving the sheet under it open', () => {
-  const onClose = mount();
+  const { onClose, onSheetChange } = mount();
   expect(document.querySelector('[role="dialog"][aria-label="Review changes"]')?.getAttribute('aria-modal')).toBe('true');
   click('button[aria-label="Comment on line 2"]');
   const box = document.querySelector('textarea[aria-label="Comment"]') as HTMLTextAreaElement;
@@ -80,6 +81,7 @@ test('Escape closes an open comment box first, then the modal alone, leaving the
   expect(onClose).not.toHaveBeenCalled();
   escape(document);
   expect(onClose).toHaveBeenCalledOnce();
+  expect(onSheetChange).not.toHaveBeenCalled();
   expect(document.querySelector('[role="dialog"][aria-label="Slice"]')).not.toBeNull();
 });
 
