@@ -27,6 +27,9 @@ async function serveBuild(): Promise<string> {
   writeFileSync(join(web, 'assets', 'vendor-7a8b.js'), SMALL_JS);
   writeFileSync(join(web, 'assets', 'huge-9c0d.js'), HUGE_JS);
   writeFileSync(join(web, 'manifest.json'), '{}');
+  writeFileSync(join(web, 'sw.js'), 'self.skipWaiting();');
+  mkdirSync(join(web, 'icons'));
+  writeFileSync(join(web, 'icons', 'icon-192.png'), 'png');
   writeFileSync(join(outside, 'secret'), 'do not serve');
   symlinkSync(join(outside, 'secret'), join(web, 'assets', 'leak.js'));
   const server = createServer(router(spaRoutes(web), spaFallback(web)));
@@ -49,7 +52,16 @@ test('built files are served with their type and caching, and paths that leave t
     expect(await res.text()).toBe(path.slice('/assets/'.length));
   }
   const manifest = await fetch(`${base}/manifest.json`);
-  expect([manifest.headers.get('content-type'), manifest.headers.get('cache-control')]).toEqual(['application/json', 'no-cache']);
+  expect([manifest.headers.get('content-type'), manifest.headers.get('cache-control')]).toEqual(['application/manifest+json', 'no-cache']);
+  const worker = await fetch(`${base}/sw.js`);
+  expect([worker.status, worker.headers.get('content-type'), worker.headers.get('cache-control'), worker.headers.get('service-worker-allowed')]).toEqual([
+    200,
+    'text/javascript; charset=utf-8',
+    'no-cache',
+    '/',
+  ]);
+  const icon = await fetch(`${base}/icons/icon-192.png`);
+  expect([icon.status, icon.headers.get('content-type'), await icon.text()]).toEqual([200, 'image/png', 'png']);
   for (const path of ['/assets/app-1a2b.js', '/manifest.json']) {
     const head = await fetch(`${base}${path}`, { method: 'HEAD' });
     expect([path, head.status, head.headers.get('content-length'), await head.text()]).toEqual([path, 200, String(path === '/manifest.json' ? 2 : 'app-1a2b.js'.length), '']);

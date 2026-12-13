@@ -50,8 +50,10 @@ export function spaRoutes(webDir: string): RouteHandlers {
   const compressed = new CompressedAssets();
   return {
     '/assets/*': async ({ req, res }) => sendAsset(req, res, await builtFile(root, req), compressed),
-    '/sw.js': async ({ req, res }) => sendFile(req, res, await builtFile(root, req), REVALIDATE),
-    '/manifest.json': async ({ req, res }) => sendFile(req, res, await builtFile(root, req), REVALIDATE),
+    // the worker may control the whole origin although it is a single file at the root
+    '/sw.js': async ({ req, res }) => sendFile(req, res, await builtFile(root, req), REVALIDATE, { 'service-worker-allowed': '/' }),
+    '/manifest.json': async ({ req, res }) =>
+      sendFile(req, res, await builtFile(root, req), REVALIDATE, { 'content-type': 'application/manifest+json' }),
   };
 }
 
@@ -161,14 +163,14 @@ async function fileAt(root: RealRoot, parts: readonly string[]): Promise<Found |
  * A file checked with the server on each load (the shell above all), tagged by its size and modification time so an
  * unchanged one is answered `304` with no body.
  */
-function sendFile(req: IncomingMessage, res: ServerResponse, file: Found, cacheControl: string): void {
+function sendFile(req: IncomingMessage, res: ServerResponse, file: Found, cacheControl: string, extra: Readonly<Record<string, string>> = {}): void {
   const etag = `W/"${file.size.toString(16)}-${Math.trunc(file.mtimeMs).toString(16)}"`;
-  const headers = { 'cache-control': cacheControl, etag, 'x-content-type-options': 'nosniff' };
+  const headers = { 'cache-control': cacheControl, etag, 'x-content-type-options': 'nosniff', ...extra };
   if (req.headers['if-none-match']?.split(',').some((tag) => tag.trim() === etag)) {
     res.writeHead(304, headers).end();
     return;
   }
-  res.writeHead(200, { ...headers, 'content-type': typeOf(file), 'content-length': String(file.size) });
+  res.writeHead(200, { 'content-type': typeOf(file), ...headers, 'content-length': String(file.size) });
   if (req.method === 'HEAD' || file.size === 0) {
     res.end();
     return;
