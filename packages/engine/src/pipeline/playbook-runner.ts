@@ -9,7 +9,7 @@
 // overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on. The owner may
 // also send the step before the gate back (`revise`): that step's succeeded dispatch becomes `outcome = 'revised'`, the gate
 // keeps their note as a `revised` dispatch of its own, and the redo is handed both, so a restart in the redo resumes the same way.
-import { enabledSteps, isId, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, isId, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
@@ -189,7 +189,7 @@ function playbookProblem(workflow: Workflow, snapshots: Snapshots, now: number):
  */
 function withOverride(workflow: Workflow, { effort, ...route }: StepSlotConfig): Workflow {
   const slot = effort === undefined || effort === 'default' ? route : { ...route, effort };
-  return { ...workflow, steps: workflow.steps.map((step) => (step.enabled && step.models.length > 0 ? { ...step, models: [slot] } : step)) };
+  return { ...workflow, steps: workflow.steps.map((step) => (step.enabled && isModelStepType(step.step_type) ? { ...step, models: [slot] } : step)) };
 }
 
 /** Why a one-off `model` cannot run now (unknown to the host, signed out, over quota, or an effort its runner lacks), or null. */

@@ -1,4 +1,4 @@
-import type { TriggerId, Workflow, WorkflowStep } from '@relay-v3/contract';
+import type { Subscription, TriggerId, Workflow, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,9 +43,9 @@ interface Turn {
 
 /**
  * A playbook runner on a fresh project with Lead's chat, whose runners answer each step's prompt as `turns` says by step
- * (in order, one per dispatch). Its `artifact` posts the record it keeps into the step's turn as Lead's tools do.
+ * (in order, one per dispatch), on `host`'s subscriptions and catalog (signed-in, unused Claude and Codex by default). Its `artifact` posts the record it keeps into the step's turn as Lead's tools do.
  */
-function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
+function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { subscriptions?: Subscription[]; catalog?: typeof catalog } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-playbook-'));
   const conn = testProject();
   conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
@@ -72,7 +72,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
     { verdict: verdictTool(conn, () => 5) }, { artifact: { write_report: keep('report'), save_design: keep('design'), visual_qa: visualQa } },
   ));
   const snapshots = () => ({
-    workflows: { workflows, catalog }, quota: { subscriptions: [subscription('claude', 0), subscription('codex', 0)] }, agents: null, config: null,
+    workflows: { workflows, catalog: host.catalog ?? catalog }, quota: { subscriptions: host.subscriptions ?? [subscription('claude', 0), subscription('codex', 0)] }, agents: null, config: null,
   });
   const spawn = () => {
     let token = '';
@@ -273,21 +273,47 @@ test('only a thinking workflow of agent, review, command and gate steps runs as 
   expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
 });
 
-test('a one-off model replaces the models of the run\'s enabled model steps in its snapshot only, normalizing effort default, and an unrunnable one starts nothing', async () => {
-  const saved = playbook([step('think', 'agent', { output: 'none' }), step('off', 'agent', { enabled: false }), gate('ok')]);
-  const h = harness([saved], { think: [{ say: 'One.' }] });
+test('a one-off model runs every enabled model step of that run alone, unconfigured ones included, normalizing effort default, and never writes the saved workflow', async () => {
+  const saved = playbook([step('think', 'agent', { output: 'none' }), step('blank', 'agent', { output: 'none', models: [] }), step('off', 'agent', { enabled: false })]);
+  const h = harness([saved], { think: [{ say: 'One.' }], blank: [{ say: 'Two.' }] });
   const runner = h.start();
-  const start = (model: { runner: string; model: string; effort?: 'default' }) => () => runner.run({ slug: 'pb', objective: 'Go', sessionId: LEAD as never, initiatedBy: 'lead', model: model as never });
+  const routes = (runId: string): unknown => h.conn.prepare('SELECT step_name AS step, runner_kind AS runner, model_id AS model, effort FROM step_dispatches WHERE run_id = ? ORDER BY created_at, step_name').all(runId);
 
-  expect(start({ runner: 'codex', model: 'nope' })).toThrow('codex/nope cannot run now (unconfigured)');
-  expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
-
-  const { runId } = start({ ...GPT, effort: 'default' })();
-  await waitUntil(() => h.prompts.length === 1);
+  const { runId } = runner.run({ slug: 'pb', objective: 'Go', sessionId: LEAD as never, initiatedBy: 'lead', model: { ...GPT, effort: 'default' } });
+  await waitUntil(ended(h.conn, runId));
   const plan = JSON.parse((h.conn.prepare('SELECT pipeline_json AS plan FROM runs WHERE id = ?').get(runId) as { plan: string }).plan) as Workflow;
-  expect(plan.steps.map((each) => each.models)).toEqual([[GPT], [OPUS], []]);
-  expect(saved.steps[0]?.models).toEqual([OPUS]);
-  await runner.stop(runId, 'owner');
+  expect(plan.steps.map((each) => each.models)).toEqual([[GPT], [GPT], [OPUS]]);
+  expect(routes(runId)).toEqual([{ step: 'blank', ...GPT, effort: null }, { step: 'think', ...GPT, effort: null }]);
+  expect([runRow(h.conn, runId), saved.steps.map((each) => each.models)]).toEqual([{ state: 'completed', kind: 'thinking' }, [[OPUS], [], [OPUS]]]);
+});
+
+test('a saved route is untouched by an earlier one-off model', async () => {
+  const saved = playbook([step('think', 'agent', { output: 'none' })]);
+  const h = harness([saved], { think: [{ say: 'One.' }, { say: 'Two.' }] });
+  const runner = h.start();
+  const route = (runId: string): unknown => h.conn.prepare('SELECT runner_kind AS runner, model_id AS model, effort FROM step_dispatches WHERE run_id = ?').get(runId);
+  const first = runner.run({ slug: 'pb', objective: 'Go', sessionId: LEAD as never, initiatedBy: 'lead', model: { ...GPT, effort: 'high' } }).runId;
+  await waitUntil(ended(h.conn, first));
+  const second = runner.run({ slug: 'pb', objective: 'Go', sessionId: LEAD as never, initiatedBy: 'lead' }).runId;
+  await waitUntil(ended(h.conn, second));
+
+  expect([route(first), route(second)]).toEqual([{ ...GPT, effort: 'high' }, { ...OPUS, effort: null }]);
+});
+
+test.each([
+  { why: 'Unknown subscription "bogus"', model: { runner: 'bogus', model: 'gpt-5' }, host: {} },
+  { why: 'codex/nope cannot run now (unconfigured)', model: { runner: 'codex', model: 'nope' }, host: {} },
+  { why: 'codex/gpt-5 cannot run now (signed_out)', model: GPT, host: { subscriptions: [subscription('claude', 0), { ...subscription('codex', 0), auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] } }] } },
+  { why: 'codex/gpt-5 cannot run now (unavailable)', model: GPT, host: { catalog: [{ ...OPUS, available: true }, { ...GPT, available: false }] } },
+  { why: 'codex/gpt-5 cannot run now (over_quota)', model: GPT, host: { subscriptions: [subscription('claude', 0), subscription('codex', 100)] } },
+  {
+    why: 'codex offers effort low, high, not max', model: { ...GPT, effort: 'max' },
+    host: { subscriptions: [subscription('claude', 0), { ...subscription('codex', 0), options: [{ id: 'effort', category: 'thought_level', label: 'Effort', current: null, values: [{ id: 'low', label: 'low' }, { id: 'high', label: 'high' }] }] }] },
+  },
+])('a one-off model that cannot run starts nothing: $why', ({ why, model, host }) => {
+  const h = harness([playbook([step('think', 'agent')])], {}, host as never);
+  expect(() => h.start().run({ slug: 'pb', objective: 'Go', sessionId: LEAD as never, initiatedBy: 'lead', model: model as never })).toThrow(why);
+  expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
 });
 
 test('a triggered run is stamped with its trigger as it is added, and posts its card in the most recently updated open Lead chat, not the older chat still flagged primary', async () => {

@@ -132,6 +132,10 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     name: 'roadmap.attach', input: { target: 'slice', sliceId: SLICE, path: 'designs/board.html', note: 'Use its header' }, output: { ok: true },
     bad: { target: 'slice', sliceId: SLICE, path: 'designs/board.html', note: 'x'.repeat(281) }, badPath: '$.note',
   },
+  ...[{}, { model: { runner: 'codex', model: 'gpt-5', effort: 'high' } }].map((model) => ({
+    name: 'pipeline.runWorkflow' as const, input: { slug: 'research', objective: 'Why?', sessionId: SESSION, initiatedBy: 'lead', ...model }, output: { runId: RUN },
+    bad: { slug: 'research', objective: 'Why?', sessionId: SESSION, initiatedBy: 'lead', model: { runner: 'codex', model: 'gpt-5', effort: 'huge' } }, badPath: '$.model.effort',
+  })),
   {
     name: 'pipeline.runs',
     input: { scope: 'one', runId: RUN },
