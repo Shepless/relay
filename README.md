@@ -79,9 +79,10 @@ npm run check                 # the full gate: typecheck, lint, tests, dead code
 
 Relay drives each AI tool through ACP, using your own signed-in subscription.
 
-- **In Docker**, the image already includes the Claude Code, Codex and Claude ACP adapter command-line tools.
+- **In Docker**, the image already includes the Claude Code and Codex command-line tools and the Claude (`claude-agent-acp`) and
+  Codex (`codex-acp`) ACP adapters, so nothing is downloaded on first use.
 - **For local development**, install the tools you use (for example `@anthropic-ai/claude-code`,
-  `@openai/codex` and `@agentclientprotocol/claude-agent-acp`) so they are on your `PATH`.
+  `@openai/codex`, `@agentclientprotocol/claude-agent-acp` and `@zed-industries/codex-acp`) so they are on your `PATH`.
 
 Then sign each tool in once, and open **Subscriptions** in Relay. It shows what each tool can do, which models it
 offers, and how much of its allowance is used. Models and effort levels are discovered from the agent itself; any
@@ -109,7 +110,5 @@ into `RELAY_BACKUP_DIR`, swap the container, check health, and roll back if the 
 
 ## More
 
-- [How Relay works](docs/how-relay-works.md), [what Relay is](docs/what-relay-is.md), and the
-  [look and feel](docs/look-and-feel.md).
 - [`CHANGELOG.md`](CHANGELOG.md) records what each release changed.
 - [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

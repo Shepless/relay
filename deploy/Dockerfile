@@ -15,7 +15,9 @@ COPY packages/web/package.json packages/web/
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --include=dev --no-audit --no-fund
 COPY . .
-RUN node scripts/build.mjs && find dist -name '*.map' -delete && rm -rf dist/tsc
+# The image has no .git, so the release comes from this build arg (empty falls back to the package version).
+ARG RELAY_VERSION=""
+RUN RELAY_VERSION="${RELAY_VERSION}" node scripts/build.mjs && find dist -name '*.map' -delete && rm -rf dist/tsc
 
 FROM node:22-bookworm-slim AS runtime
 
@@ -33,7 +35,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && apt-get update && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin gh \
   && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex @agentclientprotocol/claude-agent-acp@0.117.1 \
+RUN npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex @agentclientprotocol/claude-agent-acp@0.117.1 @zed-industries/codex-acp \
   && npm cache clean --force
 
 # Debian's UID 1000 `node` becomes `relay` so a bind-mounted /home/relay keeps its owner.

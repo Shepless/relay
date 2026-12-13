@@ -21,6 +21,8 @@ BIND_PORT="7681"
 ALLOW_CIDR=""
 DOCKER_NET="cloudflare-net"
 TMUX_SESSION="host"
+PUBLIC_HOSTNAME="relay.shepless.uk"
+SERVICE_PREFIX="homeserver-terminal"
 DRY_RUN_DIR=""
 
 usage() {
@@ -39,6 +41,8 @@ Optional:
   --allow-cidr <cidr>         Source IP CIDR allowlist (default: subnet of '$DOCKER_NET' when auto-detected)
   --docker-net <name>         Docker network where cloudflared runs (default: cloudflare-net)
   --tmux-session <name>       Persistent tmux session name (default: host)
+  --hostname <host>           Public hostname shown in the Cloudflare route hint (default: relay.shepless.uk)
+  --service-prefix <prefix>   Prefix for systemd units and the runtime dir/socket (default: homeserver-terminal)
   --dry-run <dir>             Render config & systemd units to <dir> without modifying host
 EOF
   exit 1
@@ -55,6 +59,8 @@ while [[ $# -gt 0 ]]; do
     --allow-cidr)     ALLOW_CIDR="$2"; shift 2 ;;
     --docker-net)     DOCKER_NET="$2"; shift 2 ;;
     --tmux-session)   TMUX_SESSION="$2"; shift 2 ;;
+    --hostname)       PUBLIC_HOSTNAME="$2"; shift 2 ;;
+    --service-prefix) SERVICE_PREFIX="$2"; shift 2 ;;
     --dry-run)        DRY_RUN_DIR="$2"; shift 2 ;;
     -h|--help)        usage ;;
     *)                echo "Unknown argument: $1" >&2; usage ;;
@@ -105,7 +111,7 @@ if [[ -z "$DRY_RUN_DIR" ]]; then
   TMUX_BIN="$(command -v tmux)"
 fi
 
-SOCKET_PATH="/run/homeserver-terminal/ttyd.sock"
+SOCKET_PATH="/run/${SERVICE_PREFIX}/ttyd.sock"
 ENV_CONTENT="$(cat <<EOF
 TERMINAL_BIND_HOST=${BIND_HOST}
 TERMINAL_BIND_PORT=${BIND_PORT}
@@ -129,7 +135,7 @@ Type=simple
 User=${TERM_USER}
 Group=${TERM_USER}
 WorkingDirectory=/home/${TERM_USER}
-RuntimeDirectory=homeserver-terminal
+RuntimeDirectory=${SERVICE_PREFIX}
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 ExecStartPre=/bin/rm -f ${SOCKET_PATH}
@@ -146,8 +152,8 @@ EOF
 PROXY_UNIT="$(cat <<EOF
 [Unit]
 Description=Homeserver raw-host terminal Cloudflare Access proxy
-After=network-online.target docker.service homeserver-terminal-ttyd.service
-Requires=homeserver-terminal-ttyd.service
+After=network-online.target docker.service ${SERVICE_PREFIX}-ttyd.service
+Requires=${SERVICE_PREFIX}-ttyd.service
 
 [Service]
 Type=simple
@@ -169,8 +175,8 @@ EOF
 if [[ -n "$DRY_RUN_DIR" ]]; then
   mkdir -p "$DRY_RUN_DIR"
   printf '%s\n' "$ENV_CONTENT" > "${DRY_RUN_DIR}/env"
-  printf '%s\n' "$TTYD_UNIT" > "${DRY_RUN_DIR}/homeserver-terminal-ttyd.service"
-  printf '%s\n' "$PROXY_UNIT" > "${DRY_RUN_DIR}/homeserver-terminal-proxy.service"
+  printf '%s\n' "$TTYD_UNIT" > "${DRY_RUN_DIR}/${SERVICE_PREFIX}-ttyd.service"
+  printf '%s\n' "$PROXY_UNIT" > "${DRY_RUN_DIR}/${SERVICE_PREFIX}-proxy.service"
   echo "Dry-run rendered files into ${DRY_RUN_DIR}"
   exit 0
 fi
@@ -184,12 +190,12 @@ chown "${TERM_USER}:${TERM_USER}" /etc/relay-host-terminal/env
 chmod 0640 /etc/relay-host-terminal/env
 
 echo "==> Installing and starting systemd services..."
-printf '%s\n' "$TTYD_UNIT" > /etc/systemd/system/homeserver-terminal-ttyd.service
-printf '%s\n' "$PROXY_UNIT" > /etc/systemd/system/homeserver-terminal-proxy.service
+printf '%s\n' "$TTYD_UNIT" > /etc/systemd/system/${SERVICE_PREFIX}-ttyd.service
+printf '%s\n' "$PROXY_UNIT" > /etc/systemd/system/${SERVICE_PREFIX}-proxy.service
 systemctl daemon-reload
-systemctl enable --now homeserver-terminal-ttyd.service
-systemctl enable --now homeserver-terminal-proxy.service
-systemctl restart homeserver-terminal-ttyd.service homeserver-terminal-proxy.service
+systemctl enable --now ${SERVICE_PREFIX}-ttyd.service
+systemctl enable --now ${SERVICE_PREFIX}-proxy.service
+systemctl restart ${SERVICE_PREFIX}-ttyd.service ${SERVICE_PREFIX}-proxy.service
 
 for _ in $(seq 1 15); do
   if ss -tln | grep -q "${BIND_HOST}:${BIND_PORT}"; then
@@ -204,7 +210,7 @@ echo "  - Running as non-root user: ${TERM_USER} (tmux session '${TMUX_SESSION}'
 echo "  - Protected by Cloudflare Access RS256 JWT verification (AUD: ${CF_AUDIENCE:0:12}...)"
 echo ""
 echo "Next step in Cloudflare Zero Trust -> Networks -> Tunnels -> Public Hostnames:"
-echo "  Add a route ABOVE your catch-all relay.shepless.uk rule:"
-echo "    Hostname: relay.shepless.uk"
+echo "  Add a route ABOVE your catch-all ${PUBLIC_HOSTNAME} rule:"
+echo "    Hostname: ${PUBLIC_HOSTNAME}"
 echo "    Path:     terminal"
 echo "    Service:  HTTP -> ${BIND_HOST}:${BIND_PORT}"

@@ -48,7 +48,9 @@ import { PolledViewService } from './ws/server-view';
 import { systemViews, viewOfTable } from './ws/system-views';
 import { workflowServices } from './ws/workflows-served';
 
-const VERSION = '3.0.0';
+/** Replaced by esbuild's `define` in scripts/build.mjs. */
+declare const __RELAY_BUILD_VERSION__: string;
+const VERSION = __RELAY_BUILD_VERSION__;
 const GB = 1024 ** 3;
 /** `value` when it is a positive finite number (an unset or invalid setting is NaN), else `fallback`. */
 const positiveOr = (value: number, fallback: number): number => (Number.isFinite(value) && value > 0 ? value : fallback);

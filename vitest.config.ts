@@ -9,6 +9,7 @@ process.env.NODE_ENV = 'test';
 // One runner for all five packages. Tests run in Node; fake timers come from `vi.useFakeTimers()`.
 export default defineConfig({
   esbuild: { jsx: 'automatic' },
+  define: { __RELAY_BUILD_VERSION__: JSON.stringify('0.0.0-test') },
   test: {
     include: ['packages/*/src/**/*.test.{ts,tsx}'],
     environment: 'node',
