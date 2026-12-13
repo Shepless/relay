@@ -160,15 +160,14 @@ function ReportView({ projectId, report, tab, window, onShowLonger }: {
   const [drill, setDrill] = useState<Drill>(CLOSED);
   if (isEmpty(report)) {
     return (
-      <div role="status">
-        <EmptyState
-          size="panel"
-          icon="gauge"
-          title="Nothing ran in this window yet"
-          description="Releases, spend, step comparisons and check telemetry appear once work does."
-          action={window !== '30d' && window !== '90d' ? <Button onClick={onShowLonger}>Show 30 days</Button> : undefined}
-        />
-      </div>
+      <EmptyState
+        role="status"
+        size="page"
+        icon="gauge"
+        title="Nothing ran in this window yet"
+        description="Releases, spend, step comparisons and check telemetry appear once work does."
+        action={window !== '30d' && window !== '90d' ? <Button onClick={onShowLonger}>Show 30 days</Button> : undefined}
+      />
     );
   }
   return (

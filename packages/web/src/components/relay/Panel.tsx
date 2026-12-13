@@ -201,12 +201,17 @@ interface EmptyStateProps {
   readonly description: string;
   /** At most one Button: the page's primary action. */
   readonly action?: ReactNode;
+  readonly role?: 'status';
 }
 
-export function EmptyState({ size = 'page', icon, title, description, action }: EmptyStateProps) {
-  if (size === 'inline') return <div className="rounded-lg border border-dashed border-input p-4 text-center text-xs text-muted-foreground">{description}</div>;
+export function EmptyState({ size = 'page', icon, title, description, action, role }: EmptyStateProps) {
+  if (size === 'inline') return <div role={role} className="w-full rounded-lg border border-dashed border-input p-4 text-center text-xs text-muted-foreground">{description}</div>;
   return (
-    <div className={cn('flex flex-col items-center gap-1 text-center', size === 'panel' ? 'rounded-lg border border-dashed border-input p-6' : 'px-6 py-8')}>
+    <div
+      role={role}
+      {...(size === 'page' ? { 'data-empty-state': 'page' } : {})}
+      className={cn('flex w-full flex-col items-center gap-1 text-center', size === 'panel' ? 'justify-center rounded-lg border border-dashed border-input p-6' : 'min-h-0 flex-1 justify-center px-6 py-8')}
+    >
       {icon ? (
         <span className="mb-2">
           <IconTile icon={icon} size="lg" />

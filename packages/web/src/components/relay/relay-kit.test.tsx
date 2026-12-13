@@ -357,6 +357,16 @@ test('StatusRow lays out inline for desktop and stacked for touch, and EmptyStat
   const states = mount(<><EmptyState icon="rocket" title="No releases" description="Approve one." action={<Button>Go</Button>} /><EmptyState size="panel" description="Panel" /><EmptyState size="inline" description="Inline" /></>);
   expect(states.textContent).toBe('No releasesApprove one.GoPanelInline');
   expect(all(states, '.border-dashed')).toHaveLength(2);
+  const [pageState, panelState, inlineState] = Array.from(states.children) as HTMLElement[];
+  expect(pageState?.getAttribute('data-empty-state')).toBe('page');
+  expect(pageState?.className).toContain('flex-1 justify-center');
+  expect([panelState, inlineState].map((each) => [each?.hasAttribute('data-empty-state'), each?.className.includes('w-full')])).toEqual([[false, true], [false, true]]);
+  expect(panelState?.className).toContain('justify-center');
+  expect(mount(<EmptyState role="status" description="Quiet" />).firstElementChild?.getAttribute('role')).toBe('status');
+
+  const alone = one(mount(<Page><EmptyState description="Nothing" /></Page>), '[data-empty-state="page"]')?.parentElement;
+  expect(alone?.className).toContain('has-[>[data-empty-state=page]:only-child]:max-w-none');
+  expect(alone?.className).toContain('min-h-full');
 });
 
 test('NavRail is a fixed Sidebar landmark with a header, groups, back action and pinned footer; the drawer shares its groups with touch rows', () => {

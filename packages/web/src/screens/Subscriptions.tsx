@@ -145,6 +145,6 @@ function SubscriptionList({ subscriptions, render }: SubscriptionListProps) {
       </div>
     );
   }
-  if (subscriptions.length === 0) return <EmptyState size="panel" icon="key-round" description="No AI tools yet. Add one to give Relay something to run on." />;
+  if (subscriptions.length === 0) return <EmptyState size="page" icon="key-round" description="No AI tools yet. Add one to give Relay something to run on." />;
   return <Grid cols={2}>{subscriptions.map(render)}</Grid>;
 }

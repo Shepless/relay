@@ -162,7 +162,7 @@ function Files({ projectId }: { readonly projectId: string }) {
       <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
       {chooser.element}
       <Page toolbar={phone ? undefined : <FilesToolbar view={view} />}>
-        <div {...drop.handlers} className={cn('flex flex-col gap-4 rounded-lg border border-transparent md:gap-6', drop.highlight)}>
+        <div {...drop.handlers} className={cn('flex min-h-0 flex-1 flex-col gap-4 rounded-lg border border-transparent md:gap-6', drop.highlight)}>
           {phone && <PhoneControls view={view} onFilters={() => setFiltering(true)} />}
           {notices.map((notice, index) => notice !== null && <Said key={index} alert={notice.failed}>{notice.text}</Said>)}
           {selecting && <BulkBar chosen={chosen} onClear={() => setPicked(new Set())} onAttach={() => setAsking({ what: 'attach', paths: chosen.map((file) => file.path) })} onDelete={() => setAsking({ what: 'delete', paths: chosen.map((file) => file.path) })} />}
@@ -344,7 +344,7 @@ function FilesBody({ files, error, shown, mode, onRetry, ...rows }: FilesBodyPro
       </div>
     );
   }
-  if (files.length === 0) return <EmptyState size="panel" icon="file-text" title="No files yet" description="Docs, reports, designs and screenshots from milestones, slices and Lead chats appear here." />;
+  if (files.length === 0) return <EmptyState size="page" icon="file-text" title="No files yet" description="Docs, reports, designs and screenshots from milestones, slices and Lead chats appear here." />;
   if (shown.length === 0) return <EmptyState size="inline" description="No files match." />;
   if (mode === 'recent') return <RecentList files={listRecent(shown)} {...rows} />;
   return <Groups groups={mode === 'work' ? groupFilesByWork(shown) : groupFilesByType(shown)} {...rows} />;

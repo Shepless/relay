@@ -44,7 +44,7 @@ export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo
   return (
     <MobileBody>
       {filter.scope === 'archived' ? <ArchivedMilestones archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} layout="stacked" />
-        : milestones.length === 0 ? <EmptyState size="panel" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />
+        : milestones.length === 0 ? <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />
         : (
           <Panel>
             {milestones.map((each) => {

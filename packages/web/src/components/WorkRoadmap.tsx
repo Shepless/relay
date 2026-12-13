@@ -91,7 +91,7 @@ export function WorkRoadmap(props: WorkRoadmapProps) {
   ) : filter.scope === 'archived' ? (
     <Page toolbar={props.toolbar}><ArchivedMilestones archived={archived} busy={changes.busy} onUnarchive={changes.unarchive} layout="inline" /></Page>
   ) : milestone === undefined ? (
-    <Page toolbar={props.toolbar}><EmptyState size="panel" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." /></Page>
+    <Page toolbar={props.toolbar}><EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." /></Page>
   ) : (
     <DesktopRoadmap {...props} milestone={milestone} onChoose={setChosen} onArchive={changes.archive} />
   );

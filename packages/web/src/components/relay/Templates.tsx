@@ -36,13 +36,16 @@ interface PageProps {
   readonly children: ReactNode;
 }
 
-/** One scrolling column that starts at the same left edge as a MasterDetail detail pane. It is not centred. */
+/**
+ * One scrolling column that starts at the same left edge as a MasterDetail detail pane. It is not centred, except
+ * that a page EmptyState fills the whole area (alone) or centres its column (beside companion content).
+ */
 export function Page({ width = 'default', gap = 6, toolbar, children }: PageProps) {
   return (
     <>
       {toolbar}
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
-        <div className={cn('flex flex-col', width === 'narrow' ? 'max-w-3xl' : 'max-w-5xl', gap === 4 ? 'gap-4' : 'gap-4 md:gap-6')}>{children}</div>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 md:p-6">
+        <div className={cn('flex min-h-full w-full flex-col has-[>[data-empty-state=page]]:mx-auto has-[>[data-empty-state=page]:only-child]:max-w-none', width === 'narrow' ? 'max-w-3xl' : 'max-w-5xl', gap === 4 ? 'gap-4' : 'gap-4 md:gap-6')}>{children}</div>
       </div>
     </>
   );

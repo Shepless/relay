@@ -190,7 +190,7 @@ function ProjectsSkeleton() {
 function NoProjects() {
   return (
     <EmptyState
-      size="panel"
+      size="page"
       icon="plus"
       title="No projects yet"
       description="Add a folder you already have, or start a new repository. Relay keeps each project’s roadmap, chats and releases."
