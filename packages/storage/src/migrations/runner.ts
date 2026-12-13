@@ -21,6 +21,12 @@ export interface Migration {
   readonly version: number;
   readonly name: string;
   readonly sql: string;
+  /**
+   * Opt in for a migration that rebuilds a table other tables reference (SQLite's 12-step ALTER). It runs alone in its
+   * own transaction with `PRAGMA foreign_keys = OFF` (a no-op inside a transaction, so set outside), and commits only if
+   * `PRAGMA foreign_key_check` then finds no violation.
+   */
+  readonly disableForeignKeys?: boolean;
 }
 
 const SCHEMA_MIGRATIONS = `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -40,28 +46,58 @@ function checkNumbering(migrations: readonly Migration[]): void {
 
 /**
  * Brings the database up to the newest of `migrations` (numbered 1 upwards, forward-only), recording each applied
- * version in `schema_migrations`. Everything pending applies in one `BEGIN IMMEDIATE` transaction, so a failure leaves
- * the database as it was and a concurrent opener sees either none or all of it. Running it again applies nothing.
- * Refuses a database whose recorded history is not exactly a prefix of `migrations` (newer than this code, a renamed
- * migration, or a gap). Returns how many migrations it applied.
+ * version in `schema_migrations`. Pending migrations apply in one `BEGIN IMMEDIATE` transaction, so a failure leaves
+ * the database as it was and a concurrent opener sees either none or all of it; a `disableForeignKeys` migration is the
+ * exception, committing the ones before it and then running alone in its own transaction. Running it again applies
+ * nothing. Refuses a database whose recorded history is not exactly a prefix of `migrations` (newer than this code, a
+ * renamed migration, or a gap). Returns how many migrations it applied.
  */
 export function migrate(conn: SqlConnection, migrations: readonly Migration[], now: () => number = Date.now): number {
   checkNumbering(migrations);
-  return conn.transaction(() => {
+  const applied = conn.transaction(() => {
     conn.db.exec(SCHEMA_MIGRATIONS);
-    const applied = conn.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all() as unknown as Migration[];
-    applied.forEach((row, index) => {
+    const rows = conn.prepare('SELECT version, name FROM schema_migrations ORDER BY version').all() as unknown as Migration[];
+    rows.forEach((row, index) => {
       const known = migrations[index];
       if (known?.version !== row.version || known.name !== row.name) {
         throw new Error(`Database has migration ${label(row)} where this program expects ${known ? label(known) : 'none'}`);
       }
     });
-    const pending = migrations.slice(applied.length);
-    const record = conn.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)');
-    for (const migration of pending) {
-      conn.db.exec(migration.sql);
-      record.run(migration.version, migration.name, now());
-    }
-    return pending.length;
+    return rows.length;
   });
+  const pending = migrations.slice(applied);
+  for (const batch of batches(pending)) applyBatch(conn, batch, now);
+  return pending.length;
+}
+
+/** Splits `pending` so each foreign-key-disabling migration is a batch of its own and the rest stay together. */
+function batches(pending: readonly Migration[]): Migration[][] {
+  const out: Migration[][] = [];
+  for (const migration of pending) {
+    const last = out[out.length - 1];
+    if (last && !migration.disableForeignKeys && !last[0]?.disableForeignKeys) last.push(migration);
+    else out.push([migration]);
+  }
+  return out;
+}
+
+function applyBatch(conn: SqlConnection, batch: readonly Migration[], now: () => number): void {
+  const rebuild = batch[0]?.disableForeignKeys === true;
+  // The pragma is ignored inside a transaction, so it brackets the transaction and is always restored.
+  if (rebuild) conn.db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    conn.transaction(() => {
+      const record = conn.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)');
+      for (const migration of batch) {
+        conn.db.exec(migration.sql);
+        record.run(migration.version, migration.name, now());
+      }
+      if (rebuild) {
+        const violations = conn.prepare('PRAGMA foreign_key_check').all();
+        if (violations.length > 0) throw new Error(`Migration ${label(batch[0] as Migration)} left ${violations.length} foreign key violations`);
+      }
+    });
+  } finally {
+    if (rebuild) conn.db.exec('PRAGMA foreign_keys = ON');
+  }
 }

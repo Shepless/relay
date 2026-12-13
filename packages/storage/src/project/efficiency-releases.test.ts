@@ -112,6 +112,8 @@ test('release rollups: a middle slice is the median of an odd count (a slice wit
   expect(costed).toMatchObject({ measuredSliceCount: 3, medianDeliveryMs: 400, avgDeliveryMs: 417 }); // 250, 400 (queued 1000, no active event), 600
   expect(readReleaseRollups(plainConnection(db), 1).map((r) => r.releaseId)).toEqual(['rel-open']);
   expect(readReleaseRollups(plainConnection(db), 0)).toHaveLength(1);
+  db.exec("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('rel-train', NULL, 'k-train', 'Train cut', 'git-tag', 'pending', 9500, 9500)");
+  expect(readReleaseRollups(plainConnection(db), 1)[0]).toMatchObject({ releaseId: 'rel-train', milestoneCode: null, milestoneTitle: 'Train cut' });
   expect(readReleaseRollups(plainConnection(migratedProjectDb()))).toEqual([]);
 });
 

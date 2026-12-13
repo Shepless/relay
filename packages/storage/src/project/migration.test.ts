@@ -16,3 +16,23 @@ test('026 carries a 025 project over: slices in flight start with no repairs spe
   db.exec("UPDATE pipeline_runtime SET review_repairs = 2, repair_lane = 'review' WHERE slice_id = 's1'");
   db.close();
 });
+
+test('027 carries a 026 project over: releases and their slice and run links survive the rebuild, and a train release needs no milestone', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 26));
+  seedProject(db);
+  db.exec("UPDATE runs SET release_id = 'rel1'; UPDATE project_settings SET merge_pull_requests = 1, release_by_itself = 1");
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 26);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
+  expect(db.prepare("SELECT id, milestone_id FROM releases").all()).toEqual([{ id: 'rel1', milestone_id: 'm1' }]);
+  expect(db.prepare("SELECT release_id FROM slices WHERE id = 's1'").get()).toEqual({ release_id: 'rel1' });
+  expect(db.prepare("SELECT release_id FROM runs WHERE id = 'r1'").get()).toEqual({ release_id: 'rel1' });
+  expect(db.prepare('SELECT delivery_mode, release_policy, pr_merge_mode, target_branch FROM project_settings').get())
+    .toEqual({ delivery_mode: 'pull_request', release_policy: 'auto_on_milestone', pr_merge_mode: 'manual', target_branch: null });
+  db.exec("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('train', NULL, 'train-1', 'Train', 'git-tag', 'pending', 2, 2)");
+  const plan = (sql: string) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
+  expect(plan("SELECT id FROM slices INDEXED BY slices_unreleased_completed WHERE state = 'completed' AND release_id IS NULL ORDER BY milestone_id, position, id")).toMatch(/USING (COVERING )?INDEX slices_unreleased_completed/);
+  expect(plan("SELECT id, pr_number, delivery_branch FROM slices INDEXED BY slices_open_pr WHERE pr_state = 'open'")).toMatch(/USING INDEX slices_open_pr/);
+  db.close();
+});

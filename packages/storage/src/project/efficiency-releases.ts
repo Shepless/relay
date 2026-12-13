@@ -105,7 +105,7 @@ interface ReleaseTotalsRow {
  */
 const SELECT_RELEASES = `SELECT r.id AS releaseId, r.version, r.title,
     (SELECT m.code FROM milestones AS m WHERE m.id = r.milestone_id) AS milestoneCode,
-    (SELECT m.title FROM milestones AS m WHERE m.id = r.milestone_id) AS milestoneTitle,
+    coalesce((SELECT m.title FROM milestones AS m WHERE m.id = r.milestone_id), r.title) AS milestoneTitle,
     r.state, r.created_at AS createdAt, r.released_at AS releasedAt
   FROM releases AS r INDEXED BY releases_timeline
   ORDER BY coalesce(r.released_at, r.created_at) DESC, r.id DESC LIMIT ?`;

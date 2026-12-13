@@ -56,6 +56,7 @@ test('project.db migrates once, idempotently, into 29 strict tables and one FTS5
     { version: 24, name: 'playbook_recent_index' },
     { version: 25, name: 'unified_files_and_retention' },
     { version: 26, name: 'pipeline_repair_lanes' },
+    { version: 27, name: 'decoupled_releases_and_delivery' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -118,9 +119,9 @@ test('foreign keys reject orphans, and deletes cascade, restrict or set null as 
   db.exec("DELETE FROM slices WHERE id IN ('s1', 's2')");
   const owned = ['slice_dependencies', 'slice_checklist', 'acceptance_checks', 'pipeline_events', 'pipeline_runtime'];
   expect(owned.map((table) => count(db, table))).toEqual([0, 0, 0, 0, 0]);
-  rejects("DELETE FROM milestones WHERE id = 'm1'"); // its release still holds it
+  db.exec("DELETE FROM milestones WHERE id = 'm1'"); // its release outlives it, as a train release
+  expect(count(db, 'releases', "id = 'rel1' AND milestone_id IS NULL")).toBe(1);
   db.exec("DELETE FROM releases WHERE id = 'rel1'");
-  db.exec("DELETE FROM milestones WHERE id = 'm1'");
   expect(count(db, 'investigations') + count(db, 'decisions')).toBe(0);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

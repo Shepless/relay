@@ -104,10 +104,11 @@ const MILESTONE_SLICES = `SELECT s.id, s.title, (s.state <> 'planned' OR EXISTS 
 /** Slices of other milestones depending on one of milestone `?1`'s: those dependencies go with it, so they change too. */
 const OUTSIDE_DEPENDENTS = `SELECT DISTINCT d.slice_id AS id FROM slices AS s JOIN slice_dependencies AS d ON d.depends_on_id = s.id
   JOIN slices AS dependent ON dependent.id = d.slice_id WHERE s.milestone_id = ?1 AND dependent.milestone_id <> ?1`;
-/** What keeps milestone `?1` from being archived: its queued or active slices, and its releases not yet shipped. */
+/** What keeps milestone `?1` from being archived: its queued or active slices, and its releases not yet shipped (its own, or a train release that pinned its slices). */
 const MILESTONE_IN_FLIGHT = `SELECT title,
   (SELECT count(*) FROM slices WHERE milestone_id = ?1 AND state IN ('queued', 'active')) AS slices,
-  (SELECT count(*) FROM releases WHERE milestone_id = ?1 AND state IN ('awaiting_gate', 'running', 'held')) AS releases
+  (SELECT count(*) FROM releases WHERE state IN ('awaiting_gate', 'running', 'held') AND id IN
+    (SELECT id FROM releases WHERE milestone_id = ?1 UNION SELECT release_id FROM slices WHERE milestone_id = ?1 AND release_id IS NOT NULL)) AS releases
   FROM milestones WHERE id = ?1`;
 /** The attachments column naming each owner. */
 const OWNER_COLUMN: Record<Revised, string> = { milestones: 'milestone_id', slices: 'slice_id' };

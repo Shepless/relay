@@ -119,6 +119,11 @@ test('archiving a milestone is refused while a slice is queued or active or a re
     release(`r${i}`, `m0${i + 3}`, state);
     expect(() => store.archiveMilestone(`m0${i + 3}`, 1, true), state).toThrow(/0 queued or active slices and 1 open releases/);
   }
+  // A train release (no milestone of its own) that is still open holds the milestone whose slices it pinned.
+  db.exec("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('train', NULL, 'train', 'T', 'main', 'running', 1, 1)");
+  db.exec("UPDATE slices SET release_id = 'train' WHERE milestone_id = 'm07'");
+  expect(() => store.archiveMilestone('m07', 1, true)).toThrow(/0 queued or active slices and 1 open releases/);
+  db.exec("UPDATE slices SET release_id = NULL WHERE milestone_id = 'm07'; DELETE FROM releases WHERE id = 'train'");
   expect(db.prepare('SELECT count(*) AS n, max(revision) AS revision FROM milestones WHERE archived_at IS NOT NULL OR revision > 1').get())
     .toEqual({ n: 0, revision: null });
 

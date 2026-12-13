@@ -25,6 +25,7 @@ import projectIntegrations from './023_project_integrations';
 import playbookRecentIndex from './024_playbook_recent_index';
 import unifiedFilesAndRetention from './025_unified_files_and_retention';
 import pipelineRepairLanes from './026_pipeline_repair_lanes';
+import decoupledReleasesAndDelivery from './027_decoupled_releases_and_delivery';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -54,4 +55,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 24, name: 'playbook_recent_index', sql: playbookRecentIndex },
   { version: 25, name: 'unified_files_and_retention', sql: unifiedFilesAndRetention },
   { version: 26, name: 'pipeline_repair_lanes', sql: pipelineRepairLanes },
+  { version: 27, name: 'decoupled_releases_and_delivery', sql: decoupledReleasesAndDelivery, disableForeignKeys: true },
 ];
