@@ -311,7 +311,7 @@ export class ChatQueue {
   }
 
   /**
-   * Chat `sessionId` is being closed with owner-input answers still queued or running, which are stopped: the cards they settled (answered or
+   * Chat `sessionId` is being stopped or closed with owner-input answers still queued or running, which are dropped: the cards they settled (answered or
    * skipped) whose approval has not been claimed to run are opened again with no answer, so none shows an approval that will never run. Each card
    * is written as `settle` writes it.
    */

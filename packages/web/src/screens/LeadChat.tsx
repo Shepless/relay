@@ -8,7 +8,7 @@ import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import type { ReleaseActions } from '../components/ChatReleaseCard';
 import { ChatSearchBar } from '../components/ChatSearchBar';
-import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
+import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage, type RewoundMessage } from '../components/Composer';
 import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
@@ -100,7 +100,8 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const artifactActions = useArtifactActions(projectId);
   const releases = useReleaseActions(socket, projectId);
   const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
-  const queue = useQueueActions(socket, projectId, opened, fail, clearError);
+  const [rewound, setRewound] = useState<RewoundMessage | null>(null);
+  const queue = useQueueActions(socket, projectId, opened, fail, clearError, setRewound);
   const slice = useSliceOpener(projectId);
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
@@ -148,7 +149,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
               onStop={stop}
               upload={actions.upload}
               picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
-              queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onSteerNow={queue.steerNow} />}
+              queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
               meter={<ContextMeter key={opened} context={context} running={running} onCompact={compact} />}
               chat={opened}
               savedDraft={savedDraft}
@@ -156,6 +157,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
               history={history.messages}
               editing={editing.shown}
               onCancelEdit={editing.cancel}
+              rewound={rewound}
               {...steeringOf(providers, picked.route.runner)}
               mentionSource={mentionSource}
               slash={slash}
@@ -720,7 +722,7 @@ function SearchBar({ search }: { readonly search: ReturnType<typeof useChatSearc
  * What the Queued bar's rows do in this chat. Each change is answered by the `chat` stream carrying the new queue, so
  * the bar is drawn from the stream alone; a failure is shown, and an edit's failure keeps its editor open.
  */
-function useQueueActions(socket: RelaySocket, projectId: string, sessionId: SessionId | null, fail: (failure: unknown) => void, clear: () => void) {
+function useQueueActions(socket: RelaySocket, projectId: string, sessionId: SessionId | null, fail: (failure: unknown) => void, clear: () => void, restore: (message: RewoundMessage) => void) {
   return useMemo(
     () => ({
       edit: async (turnId: number, text: string) => {
@@ -738,13 +740,18 @@ function useQueueActions(socket: RelaySocket, projectId: string, sessionId: Sess
         clear();
         socket.call('chat.queue', { op: 'remove', sessionId, turnId }, projectId).catch(fail);
       },
+      rewind: (turnId: number) => {
+        if (sessionId === null) return;
+        clear();
+        socket.call('chat.rewind', { sessionId, turnId }, projectId).then(({ text }) => restore({ text }), fail);
+      },
       steerNow: (turnId: number) => {
         if (sessionId === null) return;
         clear();
         socket.call('chat.queue', { op: 'steerNow', sessionId, turnId }, projectId).catch(fail);
       },
     }),
-    [socket, projectId, sessionId, fail, clear],
+    [socket, projectId, sessionId, fail, clear, restore],
   );
 }
 

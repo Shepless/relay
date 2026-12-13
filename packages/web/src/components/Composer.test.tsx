@@ -7,7 +7,7 @@ import type { RelaySocket } from '../transport/ws';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { ApprovalCard } from './ApprovalCard';
 import type { TurnMeta } from './chat-exchanges';
-import { Composer, useDraftSaver } from './Composer';
+import { Composer, QueuedBar, useDraftSaver } from './Composer';
 import { ContextMeter, latestContext, type ContextUse } from './ContextMeter';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -355,6 +355,23 @@ test('an edited message keeps its mentions, and a mention whose label was delete
   press(box, 'Enter');
   await act(async () => {});
   expect(onSend).toHaveBeenCalledWith('Is @M36/01 blocking M36?', [], false, [slice]);
+});
+
+test('Return to composer on a queued message hands its turn back, and a rewound message is put in the box after what is typed there', () => {
+  const onRewind = vi.fn();
+  const queued = [{ turnId: 7, text: 'Then the docs', attachments: [], at: 0, steer: false }];
+  const bar = render(<QueuedBar queued={queued} onEdit={async () => undefined} onRemove={() => {}} onRewind={onRewind} onSteerNow={() => {}} />);
+  act(() => bar.querySelector<HTMLButtonElement>('button[aria-label="Return to composer"]')!.click());
+  expect(onRewind).toHaveBeenCalledWith(7);
+
+  const host = render(<Composer {...BARE} onSend={async () => undefined} />);
+  const box = host.querySelector('textarea')!;
+  const rewound = { text: 'Then the docs' };
+  act(() => mounted.at(-1)!.root.render(<TooltipProvider><Composer {...BARE} onSend={async () => undefined} rewound={rewound} /></TooltipProvider>));
+  expect(box.value).toBe('Then the docs');
+  const next = { text: 'And the tests' };
+  act(() => mounted.at(-1)!.root.render(<TooltipProvider><Composer {...BARE} onSend={async () => undefined} rewound={next} /></TooltipProvider>));
+  expect(box.value).toBe('Then the docs\nAnd the tests');
 });
 
 /** A window below `md` (a phone) or not: only the below-`md` query matches. */

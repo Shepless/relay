@@ -41,6 +41,8 @@ interface ComposerProps {
   /** The owner's last message, being edited: its text is put in the box once, and a banner offers Cancel. */
   readonly editing?: EditingMessage | null;
   readonly onCancelEdit?: () => void;
+  /** A queued message taken back: its text is put in the box once (after what is typed there), a new object for each. */
+  readonly rewound?: RewoundMessage | null;
   /** The chosen model's subscription, as the owner knows it; undefined until the subscriptions are read. */
   readonly provider?: string;
   /** Its tool advertises steering: Steer joins the running reply rather than interrupting it. */
@@ -53,6 +55,11 @@ interface ComposerProps {
   readonly cards?: ReactNode;
   /** Escape in the box with no menu open: closes what `cards` shows. */
   readonly onEscape?: () => void;
+}
+
+/** A queued message taken back out of the queue to the box. */
+export interface RewoundMessage {
+  readonly text: string;
 }
 
 /** The owner's last message put back in the box to be sent edited; a new object for each Edit. */
@@ -68,7 +75,7 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, provider, canSteer = false, mentionSource, slash, cards, onEscape }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape }: ComposerProps) {
   const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
   // the text as now typed, for a command that resolves after the owner typed on
@@ -114,6 +121,11 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
     mentions.restore(editing.mentions);
     // only a new Edit puts its message in the box
   }, [editing]);
+  useEffect(() => {
+    if (rewound === null) return;
+    change(typed.current.trim() === '' ? rewound.text : `${typed.current}\n${rewound.text}`);
+    // only a new rewind puts its message in the box
+  }, [rewound]);
   const files = useFilePicker(attachments.add);
   const drop = useFileDrop(attachments.add);
   // files alone are a message too, so Stop gives way to Queue once one is attached
@@ -511,12 +523,14 @@ interface QueuedBarProps {
   /** Rewrites a queued message; its editor stays open, with what was typed, if this fails. */
   readonly onEdit: (turnId: number, text: string) => Promise<unknown>;
   readonly onRemove: (turnId: number) => void;
+  /** Takes a queued message out of the queue and back to the composer. */
+  readonly onRewind: (turnId: number) => void;
   /** Makes a queued message a steer: it interrupts the reply and is taken next. */
   readonly onSteerNow: (turnId: number) => void;
 }
 
-/** The messages waiting while Lead replies, one compact row each, with Edit, Remove and Steer now; nothing while none wait. */
-export function QueuedBar({ queued, onEdit, onRemove, onSteerNow }: QueuedBarProps) {
+/** The messages waiting while Lead replies, one compact row each, with Edit, Return to composer, Remove and Steer now; nothing while none wait. */
+export function QueuedBar({ queued, onEdit, onRemove, onRewind, onSteerNow }: QueuedBarProps) {
   const size = useMediaQuery(BELOW_MD) ? 'touch' : 'sm';
   const [editing, setEditing] = useState<{ readonly turnId: number; readonly text: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -574,6 +588,7 @@ export function QueuedBar({ queued, onEdit, onRemove, onSteerNow }: QueuedBarPro
               {message.attachments.length > 0 && <span className="caption shrink-0 text-muted-foreground">+{message.attachments.length}</span>}
               <IconButton icon="pen-line" label="Edit" size={size} onClick={() => setEditing({ turnId: message.turnId, text: message.text })} />
               {!message.steer && <IconButton icon="zap" label="Steer now" size={size} onClick={() => onSteerNow(message.turnId)} />}
+              <IconButton icon="undo-2" label="Return to composer" size={size} onClick={() => onRewind(message.turnId)} />
               <IconButton icon="x" label="Remove" size={size} onClick={() => onRemove(message.turnId)} />
             </li>
           );

@@ -86,7 +86,9 @@ const HELD_BLOBS = `SELECT b.hash FROM items AS i JOIN item_blobs AS b ON b.item
   UNION SELECT body_hash FROM agent_mail WHERE recipient_session_id IN (SELECT value FROM json_each(?1)) AND body_hash IS NOT NULL`;
 /** The blobs of chats `?`'s messages still queued, through `turns_active`: read before those turns are dropped. */
 const QUEUED_BLOBS = `SELECT b.hash FROM turns AS t JOIN items AS i ON i.turn_id = t.id JOIN item_blobs AS b ON b.item_id = i.id
-  WHERE t.session_id IN (SELECT value FROM json_each(?)) AND t.state = 'queued'`;
+  WHERE t.session_id IN (SELECT value FROM json_each(?1)) AND t.state = 'queued' AND (?2 = 'all' OR t.source = 'answer')`;
+const DROP_QUEUED = `DELETE FROM turns WHERE session_id IN (SELECT value FROM json_each(?1)) AND state = 'queued'
+  AND (?2 = 'all' OR source = 'answer') RETURNING id`;
 /**
  * Chats `?` go; `ON DELETE CASCADE` takes their turns, items (and with them `item_blobs` and, by trigger, `items_fts`)
  * and the mail sent to them in the same statement.
@@ -243,12 +245,12 @@ export class ChatWrites {
 
   end(input: End): void {
     if (input.how === 'delete') return this.delete(input.sessionIds);
-    // A closed chat drops its queued card answers, so the cards they settled are opened again first (each card is its own write, as when answered).
-    if (input.how === 'close') this.queue.reopenQueuedAnswers(input.sessionId);
+    // A stopped or closed chat drops its queued card answers, so the cards they settled are opened again first (each card is its own write, as when answered).
+    this.queue.reopenQueuedAnswers(input.sessionId);
     const dropped = this.conn.transaction(() => {
       const now = this.now();
-      // A stopped chat keeps its queue, still editable, taken once the owner writes again; a closed one drops it.
-      const hashes = this.stopTurns([input.sessionId], now, input.how === 'close');
+      // A stopped chat keeps its queued messages, still editable, taken once the owner writes again; a closed one drops them all.
+      const hashes = this.stopTurns([input.sessionId], now, input.how === 'close' ? 'all' : 'answers');
       if (input.how === 'stop') {
         // Nothing wakes a chat the owner stopped, nor takes its queue, until they write to it again (`WakeScheduler`, `ChatQueue.take`).
         this.setSession(input.sessionId, "state = 'idle', stopped_by_owner = 1", []);
@@ -284,20 +286,19 @@ export class ChatWrites {
    * Ends the turns of chats `sessionIds`, about to be deleted, not yet answered, so none is taken.
    */
   halt(sessionIds: readonly string[]): void {
-    this.queue.sweepBlobs(this.conn.transaction(() => this.stopTurns(sessionIds, this.now(), true)));
+    this.queue.sweepBlobs(this.conn.transaction(() => this.stopTurns(sessionIds, this.now(), 'all')));
   }
 
   /**
-   * Marks the turn in flight of chats `sessionIds` stopped (the runner ends it); with `drop`, messages still queued go
-   * too, items and all: they were never sent, so they never reach the transcript. Gives the blobs the dropped messages
-   * held, for the caller to sweep once committed.
+   * Marks the turn in flight of chats `sessionIds` stopped (the runner ends it) and drops the messages still queued, items
+   * and all, as they were never sent and so never reach the transcript: `'all'` of them, or only the card `'answers'`,
+   * which are stale once their cards are opened again, leaving the owner's own messages to be edited and taken later.
+   * Gives the blobs the dropped messages held, for the caller to sweep once committed.
    */
-  private stopTurns(sessionIds: readonly string[], now: number, drop: boolean): string[] {
+  private stopTurns(sessionIds: readonly string[], now: number, dropQueued: 'all' | 'answers'): string[] {
     const ids = JSON.stringify(sessionIds);
-    const held = drop ? (this.conn.prepare(QUEUED_BLOBS).all(ids) as { hash: string }[]).map(({ hash }) => hash) : [];
-    const dropped = drop
-      ? this.conn.prepare(`DELETE FROM turns WHERE session_id IN (SELECT value FROM json_each(?)) AND state = 'queued' RETURNING id`).all(ids) as { id: number }[]
-      : [];
+    const held = (this.conn.prepare(QUEUED_BLOBS).all(ids, dropQueued) as { hash: string }[]).map(({ hash }) => hash);
+    const dropped = this.conn.prepare(DROP_QUEUED).all(ids, dropQueued) as { id: number }[];
     const stopped = this.conn.prepare(`UPDATE turns SET state = 'stopped', ended_at = ?
       WHERE session_id IN (SELECT value FROM json_each(?)) AND state = 'running' RETURNING id`)
       .all(now, ids) as { id: number }[];
@@ -345,10 +346,17 @@ export class ChatWrites {
     });
   }
 
-  /** Runs the owner's edited latest message as a new turn; the old message and its reply stay, marked edited. */
+  /**
+   * Runs the owner's edited latest message as a new turn; the old message and its reply stay, marked edited. Like a retry
+   * it starts a fresh runner thread: a live session would append the edit after the old reply instead of replacing it.
+   */
   edit({ sessionId, turnId, text, attachments, mentions }: Edit): { turnId: number } {
     const stored = this.queue.store({ text, attachments, mentions });
-    return this.conn.transaction(() => this.replace(sessionId, turnId, 'edited', stored));
+    return this.conn.transaction(() => {
+      const edited = this.replace(sessionId, turnId, 'edited', stored);
+      this.setSession(sessionId, 'external_thread_id = NULL', []);
+      return edited;
+    });
   }
 
   /**

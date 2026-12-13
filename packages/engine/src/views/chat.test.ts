@@ -456,12 +456,14 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
   await expect(rpc(engine, 'chat.edit', { sessionId, turnId: 2, text: 'Again', attachments: [] })).rejects.toThrow('Only the latest');
 
   // Edit runs the new text as a visible message; the retried turn stays, marked edited, and the unsent draft goes.
-  conn.prepare("UPDATE sessions SET draft_text = 'half-typed' WHERE id = ?").run(sessionId);
+  conn.prepare("UPDATE sessions SET draft_text = 'half-typed', external_thread_id = 'live-thread' WHERE id = ?").run(sessionId);
   const edited = await rpc(engine, 'chat.edit', { sessionId, turnId: retried.turnId, text: 'Plan it better', attachments: [] });
   expect(turn(retried.turnId)).toMatchObject({ replaced: 'edited' });
   expect(turn(edited.turnId)).toEqual({ source: 'owner', state: 'queued', replaced: null, supersedes: retried.turnId, messages: '[{"text":"Plan it better","hidden":0}]' });
   expect(conn.prepare('SELECT draft_text AS draft, (SELECT count(*) FROM turns WHERE session_id = s.id) AS turns FROM sessions AS s WHERE id = ?').get(sessionId))
     .toEqual({ draft: '', turns: 4 });
+  // A live runner thread would append the edit after the old reply, so the edit starts a fresh one.
+  expect(conn.prepare('SELECT external_thread_id AS thread FROM sessions WHERE id = ?').get(sessionId)).toEqual({ thread: null });
 
   // A card's answer is a hidden turn of its own: it cannot be retried or edited, and the newest message the owner sees still can.
   answered();
@@ -472,6 +474,29 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
   await expect(rpc(engine, 'chat.edit', { sessionId, turnId: edited.turnId + 1, text: 'x', attachments: [] })).rejects.toThrow('Only the latest message can be retried or edited');
   const again = await rpc(engine, 'chat.retry', { sessionId, turnId: edited.turnId });
   expect(turn(again.turnId)).toMatchObject({ source: 'retry', supersedes: edited.turnId });
+});
+
+test('stopping a chat opens again the cards its unclaimed answers settled and drops those answers, keeping the owner\'s queued messages and steers', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { conn } = engine;
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const card = (key: string, payload: object) => conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?1, ?2, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'question', ?3, 1, 1)`).run(sessionId, key, JSON.stringify(payload));
+  card('question:0', { title: 'Which view?', state: 'open', answer: null });
+  card('question:1', { title: 'Remove slice?', state: 'open', answer: null, questionKind: 'approval', approval: { tool: 'slice', action: 'remove', args: {}, approveLabel: 'Remove' } });
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { 'Which view?': 'Needs' } });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Then the docs' });
+  await rpc(engine, 'chat.send', { kind: 'steer', sessionId, text: 'Actually, tests first' });
+  const states = () => (conn.prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE kind = 'question' ORDER BY ordinal").all() as { state: string }[]).map(({ state }) => state);
+  const queued = () => (conn.prepare("SELECT source FROM turns WHERE state = 'queued' ORDER BY ordinal").all() as { source: string }[]).map(({ source }) => source);
+  expect(states()).toEqual(['answered', 'open']);
+  expect(queued()).toEqual(['answer', 'owner', 'steer']);
+
+  await rpc(engine, 'chat.end', { how: 'stop', sessionId });
+  expect(states()).toEqual(['open', 'open']);
+  expect(queued()).toEqual(['owner', 'steer']);
+  expect((await rpc(engine, 'chat.queue', { op: 'list', sessionId })).queued.map((message) => message.text)).toEqual(['Actually, tests first', 'Then the docs']);
 });
 
 test('mentions are kept beside the message text through send, queue edit and Edit, and give the agent their canonical ids', async () => {

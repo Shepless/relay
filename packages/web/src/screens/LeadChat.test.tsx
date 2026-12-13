@@ -282,7 +282,7 @@ test('a dropped connection keeps the open chat and its feed, resumes its stream 
   act(() => screen.root.unmount());
 });
 
-test('messages queued while Lead replies wait in the Queued bar above the composer, not the feed, and each can be edited, made a steer or removed', async () => {
+test('messages queued while Lead replies wait in the Queued bar above the composer, not the feed, and each can be edited, made a steer, returned to the composer or removed', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
   screen.chats('running', 2);
@@ -317,6 +317,12 @@ test('messages queued while Lead replies wait in the Queued bar above the compos
   expect(input()).toEqual({ op: 'steerNow', sessionId: CHAT, turnId: 8 });
   queued(5, [row(8, 'And the tests', true), row(7, 'Then the README')]);
   expect(bar()?.querySelectorAll('button[aria-label="Steer now"]')).toHaveLength(1); // a steer is already taken next
+
+  // Return to composer takes the message out of the queue and puts its text in the box
+  act(() => bar()!.querySelectorAll<HTMLButtonElement>('button[aria-label="Return to composer"]')[0]!.click());
+  expect(screen.callOf('chat.rewind')?.call?.input).toEqual({ sessionId: CHAT, turnId: 8 });
+  await screen.answer('chat.rewind', { text: 'And the tests' });
+  expect((document.querySelector('textarea[aria-label="Message Lead"]') as HTMLTextAreaElement).value).toBe('And the tests');
 
   act(() => bar()!.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove"]')[1]!.click());
   expect(input()).toEqual({ op: 'remove', sessionId: CHAT, turnId: 7 });
