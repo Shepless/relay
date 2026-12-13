@@ -108,7 +108,7 @@ const openIntegrations = async (target: object, source = 'saved', problem: strin
 
 test('General links house rules to Documents and saves the check command only once changed, says a refused save, and the tabs swap their panels and live in the URL', async () => {
   const screen = renderSettings();
-  expect(tabs()).toEqual(['General*', 'Integrations', 'Backups & Engine']);
+  expect(tabs()).toEqual(['General*', 'Delivery & Releases', 'Integrations', 'Backups & Engine']);
   expect(document.body.textContent).toContain('Saved');
   expect(document.body.textContent).toContain('Applies to this project only'); // before the host `projects` view names it
   await screen.answer('pipeline.tests', { command: 'npm test', standing: 'failing' });
@@ -133,6 +133,7 @@ test('General links house rules to Documents and saves the check command only on
   expect(window.location.hash).toBe(`${SETTINGS}?tab=integrations`);
   await screen.answer('integrations.bindings', bindings(TAG));
   expect([region('House rules'), region('Deployment'), region('Preview'), region('Events')].map(Boolean)).toEqual([false, true, true, true]);
+  expect([screen.calls('release.settings'), screen.calls('release.pullRequests')]).toEqual([[], []]); // delivery lives in its own tab now
   openTab('Backups & Engine');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=engine`);
   expect([region('Deployment'), region('Backups'), region('Engine'), region('Remove project')].map(Boolean)).toEqual([false, true, true, true]);
@@ -153,18 +154,18 @@ test('General keeps the auto-clean window in File retention: Off or days, saved 
 
 test('the tab in the URL opens on load, follows the location back and forward, and an unknown one falls back to General', async () => {
   renderSettings(`${SETTINGS}?tab=engine`);
-  expect(tabs()).toEqual(['General', 'Integrations', 'Backups & Engine*']);
+  expect(tabs()).toEqual(['General', 'Delivery & Releases', 'Integrations', 'Backups & Engine*']);
   openTab('General');
-  expect(tabs()).toEqual(['General*', 'Integrations', 'Backups & Engine']);
+  expect(tabs()).toEqual(['General*', 'Delivery & Releases', 'Integrations', 'Backups & Engine']);
   // Back and Forward only change the hash; jsdom would fire its event on a later task
   const go = (hash: string) => act(async () => {
     window.location.hash = hash;
     window.dispatchEvent(new HashChangeEvent('hashchange'));
   });
   await go(`${SETTINGS}?tab=engine`);
-  expect(tabs()).toEqual(['General', 'Integrations', 'Backups & Engine*']);
+  expect(tabs()).toEqual(['General', 'Delivery & Releases', 'Integrations', 'Backups & Engine*']);
   await go(`${SETTINGS}?tab=nope`);
-  expect(tabs()).toEqual(['General*', 'Integrations', 'Backups & Engine']);
+  expect(tabs()).toEqual(['General*', 'Delivery & Releases', 'Integrations', 'Backups & Engine']);
 });
 
 test('Checks accepts the detected command in one click, then runs the saved check inline', async () => {
@@ -186,10 +187,8 @@ test('Checks accepts the detected command in one click, then runs the saved chec
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'pnpm run check' }, { op: 'run' }]);
 });
 
-test('Integrations offers every deployment from the catalog and the connections in one Select, saves a connection binding, each release switch at once and the preview recipe as a config', async () => {
+test('Integrations offers every deployment from the catalog and the connections in one Select, saves a connection binding, the preview recipe as a config', async () => {
   const screen = await openIntegrations(TAG);
-  await screen.answer('release.settings', { settings: { byItself: false, pullRequests: false } });
-  await screen.answer('release.pullRequests', { canOpen: false, reason: 'No GitHub remote', open: [] });
   await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me'), connection('ghcr', 'GHCR · ci', 'error')] });
   expect(deployWith().textContent).toBe('Relay · Git Tag');
   act(() => void deployWith().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
@@ -210,12 +209,6 @@ test('Integrations offers every deployment from the catalog and the connections 
   expect(screen.calls('integrations.bindings')).toEqual([{ op: 'get' }, { op: 'save', binding: { area: 'deployment', ...saved } }]);
   expect(save.disabled).toBe(true);
 
-  const pulls = button('Merge through pull requests');
-  expect(pulls.disabled).toBe(true);
-  expect(document.getElementById(pulls.getAttribute('aria-describedby') ?? '')?.textContent).toBe('No GitHub remote');
-  click('Release when a milestone finishes');
-  await screen.answer('release.settings', { settings: { byItself: true, pullRequests: false } });
-  expect(screen.calls('release.settings')).toEqual([{ op: 'get' }, { op: 'set', changes: { byItself: true } }]);
 
   // Events and Preview name their one integration, honestly badged Built-in.
   for (const area of ['Events', 'Preview']) expect(region(area)?.querySelector('[aria-label$="built-in"]')?.textContent?.endsWith('Built-in'), area).toBe(true);
@@ -233,6 +226,65 @@ test('Integrations offers every deployment from the catalog and the connections 
     { config: { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev', port: 'auto', entry: true }], devBridge: false }, startNew: true },
   ]);
 
+});
+
+test('on a phone the four tabs use short labels so they fit 390px', () => {
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+  try {
+    renderSettings(`${SETTINGS}?tab=delivery`);
+    expect(tabs()).toEqual(['General', 'Delivery*', 'Integrations', 'Engine']);
+  } finally {
+    window.matchMedia = original;
+  }
+});
+
+test('Delivery & Releases saves each choice through release.settings, shows gh status and the HEAD mismatch, and locks the pull-request choices while gh is unsigned', async () => {
+  const screen = renderSettings(`${SETTINGS}?tab=delivery`);
+  const status = (connected: boolean) => ({ checkoutBranch: 'dev', checkoutMatchesTarget: false, github: { connected, repo: connected ? 'o/r' : null, reason: connected ? null : 'gh is not signed in' } });
+  const group = (label: string) => document.querySelector(`[role="radiogroup"][aria-label="${label}"]`) as HTMLElement;
+  /** The first radio in `label`'s group whose text starts with `text` (a card's text runs on into its badge and description). */
+  const radio = (label: string, text: string) => Array.from(group(label).querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((each) => each.textContent?.startsWith(text)) as HTMLButtonElement;
+  const settle = (settings: object, connected: boolean) => screen.answer('release.settings', { settings, status: status(connected) });
+
+  await settle({ targetBranch: 'main', deliveryMode: 'direct', releasePolicy: 'manual' }, false);
+  expect(document.body.textContent).toContain('HEAD is dev, but work lands on main.');
+  expect(radio('Delivery mode', 'Pull requests').textContent).toContain('gh is not signed in');
+  expect(radio('Delivery mode', 'Pull requests').disabled).toBe(true);
+
+  // Milestone branch while gh is unsigned: Combined PR stays locked
+  act(() => radio('Delivery mode', 'Milestone branch').click());
+  await settle({ targetBranch: 'main', deliveryMode: 'milestone_branch', releasePolicy: 'manual' }, false);
+  expect([radio('Milestone branch lands', 'Direct').getAttribute('aria-checked'), radio('Milestone branch lands', 'Combined PR').disabled]).toEqual(['true', true]);
+
+  type('Target branch', ' release ');
+  click('Save');
+  await settle({ targetBranch: 'release', deliveryMode: 'milestone_branch', releasePolicy: 'manual' }, true);
+  expect(radio('Delivery mode', 'Pull requests').textContent).toContain('Connected · o/r');
+  act(() => radio('Milestone branch lands', 'Combined PR').click());
+  await settle({ targetBranch: 'release', deliveryMode: 'milestone_branch', milestoneMergeMode: 'pull_request', releasePolicy: 'manual' }, true);
+  act(() => radio('Delivery mode', 'Pull requests').click());
+  await settle({ targetBranch: 'release', deliveryMode: 'pull_request', releasePolicy: 'manual' }, true);
+  expect(group('Milestone branch lands')).toBeNull(); // only the chosen card shows its own choices
+  act(() => radio('Pull request merge', 'Auto-merge').click());
+  await settle({ targetBranch: 'release', deliveryMode: 'pull_request', prMergeMode: 'auto' }, true);
+  act(() => radio('Release policy', 'Auto-prepare when a milestone finishes').click());
+  expect(screen.calls('release.settings')).toEqual([
+    { op: 'get' }, { op: 'set', changes: { deliveryMode: 'milestone_branch' } }, { op: 'set', changes: { targetBranch: 'release' } },
+    { op: 'set', changes: { milestoneMergeMode: 'pull_request' } }, { op: 'set', changes: { deliveryMode: 'pull_request' } },
+    { op: 'set', changes: { prMergeMode: 'auto' } }, { op: 'set', changes: { releasePolicy: 'auto_on_milestone' } },
+  ]);
+});
+
+test('Delivery & Releases reads gh as not connected when there is no status, and offers another try after a failed read', async () => {
+  const screen = renderSettings(`${SETTINGS}?tab=delivery`);
+  await screen.fail('release.settings', 'engine asleep');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Could not read: engine asleep');
+  click('Try again');
+  await screen.answer('release.settings', { settings: {} });
+  const pullRequests = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((each) => each.textContent?.startsWith('Pull requests')) as HTMLButtonElement;
+  expect([pullRequests.disabled, pullRequests.textContent?.includes('gh not connected')]).toEqual([true, true]);
+  expect(screen.calls('release.settings')).toEqual([{ op: 'get' }, { op: 'get' }]);
 });
 
 // a recipe could state only part of the Compose or service config, so saving one back would drop the rest

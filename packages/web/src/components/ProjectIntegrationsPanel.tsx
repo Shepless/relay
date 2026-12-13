@@ -7,7 +7,6 @@ import { useMemo, useState } from 'react';
 import { navigate, settingsHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from '../ui/select';
-import { Switch as SolidSwitch } from '../ui/switch';
 import { Badge } from './relay/Badge';
 import { BrandIcon } from './relay/BrandIcon';
 import { Button } from './relay/Button';
@@ -24,7 +23,6 @@ type Target = Bindings['deployment']['target'];
 type Binding = Extract<RpcInput<'integrations.bindings'>, { op: 'save' }>['binding'];
 type Area = (typeof INTEGRATION_AREAS)[number];
 type Logo = (typeof INTEGRATION_CATALOG)[number]['logo'];
-type Settings = RpcOutput<'release.settings'>['settings'];
 
 const AREAS: Readonly<Record<Area, { readonly title: string; readonly purpose: string }>> = {
   deployment: { title: 'Deployment', purpose: 'How a finished milestone is built and shipped.' },
@@ -212,7 +210,6 @@ function Deployment({ projectId, bindings, deployment }: { readonly projectId: s
       </PanelRow>
       <TargetProblem problem={problem} edited={dirty} />
       <ErrorRow text={bindings.error} />
-      <ReleaseSwitches projectId={projectId} />
     </Panel>
   );
 }
@@ -318,38 +315,6 @@ function ChoiceFields({ needs, registry, draft, onChange }: { readonly needs: Ch
         )}
       </div>
     </PanelRow>
-  );
-}
-
-/** Releasing by itself once a milestone finishes, and merging through pull requests; each saves at once. */
-function ReleaseSwitches({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const settings = useRemote(() => socket.call('release.settings', { op: 'get' }, projectId));
-  const pulls = useRemote(() => socket.call('release.pullRequests', {}, projectId));
-  const set = (changes: Settings) => void settings.run(() => socket.call('release.settings', { op: 'set', changes }, projectId));
-  return (
-    <>
-      <SettingRow
-        label="Release when a milestone finishes"
-        control={settings.value === null ? (settings.busy && <Pending />) : <Switch aria-label="Release when a milestone finishes" disabled={settings.busy} checked={settings.value.settings.byItself ?? false} onCheckedChange={(byItself) => set({ byItself })} />}
-      />
-      <PullRequestsRow on={settings.value === null ? null : (settings.value.settings.pullRequests ?? false)} reason={pulls.value === null || pulls.value.canOpen ? null : (pulls.value.reason ?? 'Pull requests cannot be opened')} loading={settings.busy} busy={settings.busy || pulls.value === null} onChange={(pullRequests) => set({ pullRequests })} />
-      <ErrorRow text={settings.error ?? pulls.error} />
-    </>
-  );
-}
-
-/** Merging through pull requests; off and explained while the project cannot open them, locked until that is known. */
-function PullRequestsRow({ on, reason, loading, busy, onChange }: { readonly on: boolean | null; readonly reason: string | null; readonly loading: boolean; readonly busy: boolean; readonly onChange: (on: boolean) => void }) {
-  return (
-    <SettingRow
-      label="Merge through pull requests"
-      description={reason === null ? undefined : <span id="pull-requests-reason" className="text-warning">{reason}</span>}
-      control={on === null ? (loading && <Pending />) : (
-        // the kit's Switch has no `aria-describedby`, which ties the switch to why it is off
-        <SolidSwitch aria-label="Merge through pull requests" aria-describedby={reason === null ? undefined : 'pull-requests-reason'} disabled={busy || reason !== null} checked={on} onCheckedChange={onChange} />
-      )}
-    />
   );
 }
 
