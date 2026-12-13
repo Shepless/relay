@@ -296,6 +296,7 @@ export class SubscriptionService {
     }
     const sealed = this.secrets.seal(`${subscription.id}:${envKey}`, value);
     this.store.subscriptions.setSecret(subscription.id, envKey, sealed);
+    await this.authFlows.cancel(subscription.id);
     await this.authFlows.onSecretSet(this.authContext(subscription), envKey, value);
     pushSecrets(this.resolveAllSecrets(), this.engines);
     await this.serialised(subscription.id, () => this.probeNow(subscription.id));
@@ -327,7 +328,7 @@ export class SubscriptionService {
       console.warn(`relay-server: logout for ${subscription.id}: ${messageOf(error)}`);
     }
     this.store.subscriptions.clearAllSecrets(subscription.id);
-    this.store.subscriptions.markAuthRequired(subscription.id, null);
+    this.store.subscriptions.markAuthRequired(subscription.id, null, true);
     pushSecrets(this.resolveAllSecrets(), this.engines);
     this.publish();
     return { status: 'signed_out', flow: null, command: null, message: `Signed out of ${subscription.label}.` };

@@ -132,11 +132,13 @@ function spawnAuthProcess(command: string, args: readonly string[], env: Readonl
     stdio: ['pipe', 'pipe', 'pipe'],
     env: sanitizeEnv(process.env, env),
   });
+  // Prevent unhandled EPIPE errors from crashing relay-server if the auth CLI closes stdin before submit() writes.
+  child.stdin?.on('error', () => undefined);
+  let hasExited = false;
   const exited = new Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>((resolve) => {
-    let done = false;
     const finish = (code: number | null, signal: NodeJS.Signals | null): void => {
-      if (done) return;
-      done = true;
+      if (hasExited) return;
+      hasExited = true;
       cleanup();
       resolve({ code, signal });
     };
@@ -150,6 +152,7 @@ function spawnAuthProcess(command: string, args: readonly string[], env: Readonl
     stderr: child.stderr,
     exited,
     kill: (signal = 'SIGTERM') => {
+      if (hasExited) return;
       try {
         if (child.pid !== undefined) process.kill(-child.pid, signal);
         else child.kill(signal);
@@ -158,6 +161,27 @@ function spawnAuthProcess(command: string, args: readonly string[], env: Readonl
       }
     },
   };
+}
+
+/** Writes one line to an auth CLI's stdin and awaits callback/error settlement so async EPIPE fails immediately. */
+function writeStdinLine(stdin: NodeJS.WritableStream, line: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const onError = (error: Error): void => done(error);
+    const done = (error?: Error | null): void => {
+      if (settled) return;
+      settled = true;
+      if (!error) stdin.off('error', onError);
+      if (error) reject(error);
+      else resolve();
+    };
+    stdin.once('error', onError);
+    try {
+      stdin.write(`${line}\n`, done);
+    } catch (error) {
+      done(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
 }
 
 /** Sends SIGTERM to a detached auth process group, escalating to SIGKILL after `graceMs`. */
@@ -205,6 +229,7 @@ interface FlowEntry {
   readonly id: string;
   flow: SubscriptionAuthFlow;
   handle: AuthDriverHandle | null;
+  teardown: Promise<void> | null;
   active: boolean;
   commandRequired: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -299,6 +324,7 @@ export class AuthFlowManager {
       await this.deliverCode(entry, cleaned);
     } catch (error) {
       this.finish(entry, 'failed', `Submitting code failed: ${redactAuthOutput(messageOf(error))}`);
+      await this.teardownEntry(entry);
     }
     await entry.terminalReady;
     return outputOf(entry);
@@ -323,6 +349,7 @@ export class AuthFlowManager {
       entries.map(async (entry) => {
         this.clearTimer(entry);
         if (entry.active) await this.cancelEntry(entry, 'Server shutting down.');
+        else await this.teardownEntry(entry);
       }),
     );
     for (const entry of entries) this.clearTimer(entry);
@@ -333,7 +360,10 @@ export class AuthFlowManager {
     const id = ctx.subscription.id;
     const existing = this.flows.get(id);
     if (existing?.active) await this.cancelEntry(existing, 'Replaced by a new sign-in attempt.');
-    else if (existing) this.clearTimer(existing);
+    else if (existing) {
+      this.clearTimer(existing);
+      await this.teardownEntry(existing);
+    }
 
     const otherActive = [...this.flows.values()].filter((entry) => entry.id !== id && entry.active).length;
     if (otherActive >= this.limits.maxConcurrentFlows) {
@@ -375,6 +405,7 @@ export class AuthFlowManager {
       id,
       flow: { phase: 'starting', methodId, interaction: null, message: null, startedAt, expiresAt: startedAt + this.limits.initialPromptTimeoutMs },
       handle: null,
+      teardown: null,
       active: true,
       commandRequired: false,
       timer: null,
@@ -426,13 +457,14 @@ export class AuthFlowManager {
         this.releaseFirst(entry);
         this.releaseTerminal(entry);
         this.onChange();
+        void this.teardownEntry(entry);
       },
     };
   }
 
   private attachHandle(entry: FlowEntry, handle: AuthDriverHandle): void {
     entry.handle = handle;
-    if (!entry.active) void this.teardownHandle(handle);
+    if (!entry.active) void this.teardownEntry(entry, entry.flow.phase !== 'succeeded');
   }
 
   private transitionToVerifying(entry: FlowEntry, message: string | null): void {
@@ -449,7 +481,7 @@ export class AuthFlowManager {
     }
     const stdin = entry.handle?.process?.stdin;
     if (!stdin) throw new Error('Active sign-in process cannot accept input');
-    stdin.write(`${cleaned}\n`);
+    await writeStdinLine(stdin, cleaned);
   }
 
   private finish(entry: FlowEntry, phase: 'succeeded' | 'failed' | 'cancelled', message: string | null): void {
@@ -465,23 +497,33 @@ export class AuthFlowManager {
     this.releaseFirst(entry);
     this.releaseTerminal(entry);
     this.onChange();
+    void this.teardownEntry(entry, phase !== 'succeeded');
   }
 
   private async cancelEntry(entry: FlowEntry, message: string): Promise<void> {
     this.finish(entry, 'cancelled', message);
-    await this.teardownHandle(entry.handle);
+    await this.teardownEntry(entry);
   }
 
   private async timeoutEntry(entry: FlowEntry, message: string): Promise<void> {
     if (!entry.active) return;
     this.finish(entry, 'failed', message);
-    await this.teardownHandle(entry.handle);
+    await this.teardownEntry(entry);
   }
 
-  private async teardownHandle(handle: AuthDriverHandle | null): Promise<void> {
-    if (!handle) return;
+  /** Idempotently detaches and tears down any driver handle/process still attached to `entry`. */
+  private teardownEntry(entry: FlowEntry, invokeCancel = true): Promise<void> {
+    if (entry.teardown) return entry.teardown;
+    const handle = entry.handle;
+    if (!handle) return Promise.resolve();
+    entry.handle = null;
+    entry.teardown = this.teardownHandle(handle, invokeCancel);
+    return entry.teardown;
+  }
+
+  private async teardownHandle(handle: AuthDriverHandle, invokeCancel: boolean): Promise<void> {
     const tasks: Promise<unknown>[] = [];
-    if (handle.cancel) tasks.push(Promise.resolve().then(() => handle.cancel!()));
+    if (invokeCancel && handle.cancel) tasks.push(Promise.resolve().then(() => handle.cancel!()));
     if (handle.process) tasks.push(killAuthProcess(handle.process, this.limits.killGraceMs));
     await Promise.allSettled(tasks);
   }

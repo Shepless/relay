@@ -145,12 +145,15 @@ test('setSecret, clearSecret and logout persist/clear SecretBox, invoke driver h
   const tools = fakeTools({ probe: vi.fn(async () => probeAnswer(['gpt-5'])) });
   const box = new SecretBox(Buffer.alloc(32, 9), 1, 'subscription_secret');
   const hooksCalled: string[] = [];
-  const child = fakeProcess();
+  let notifySubscriptions = (): void => undefined;
+  const spawnedChildren: ReturnType<typeof fakeProcess>[] = [];
   const codexDriver: AuthDriver = {
     key: 'codex',
     async start(_ctx, hooks) {
+      const proc = fakeProcess();
+      spawnedChildren.push(proc);
       hooks.setWaiting({ kind: 'device_code', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234', prompt: 'Enter code', expiresAt: 20_000 }, 'Waiting for device code');
-      return { process: child.proc };
+      return { process: proc.proc };
     },
     async onSecretSet(_ctx, envKey) {
       hooksCalled.push(`set:${envKey}`);
@@ -163,7 +166,6 @@ test('setSecret, clearSecret and logout persist/clear SecretBox, invoke driver h
     },
   };
 
-  let notifySubscriptions = (): void => undefined;
   const authFlows = new AuthFlowManager({ drivers: new Map([['codex', codexDriver]]), now: () => 1_000, onChange: () => notifySubscriptions() });
   const subscriptions = new SubscriptionService(store, engines, tools, () => 1_000, box, authFlows);
   const rpc = globalHandlers({ store, engines, subscriptions });
@@ -199,11 +201,13 @@ test('setSecret, clearSecret and logout persist/clear SecretBox, invoke driver h
   };
   expect(latestSub()?.auth.authFlow).toMatchObject({ phase: 'waiting', interaction: { kind: 'device_code', code: 'ABCD-1234' } });
 
-  // setSecret seals key, calls driver hook, pushes snapshot.secrets, probes, and rejects blocked env keys
+  // setSecret seals key, cancels the active interactive flow, calls driver hook, pushes snapshot.secrets, probes, and rejects blocked env keys
   await expect(rpc['global.subscriptions.signIn']({ op: 'setSecret', id: 'codex', envKey: 'LD_PRELOAD', value: 'x.so' })).rejects.toMatchObject({ code: 'invalid' });
   const saved = await rpc['global.subscriptions.signIn']({ op: 'setSecret', id: 'codex', envKey: 'OPENAI_API_KEY', value: 'sk-openai-1234567890' });
   await settle();
   expect(saved.status).toBe('signed_in');
+  expect(spawnedChildren[0]!.signals).toEqual(['SIGTERM']);
+  expect(latestSub()?.auth.authFlow?.phase).toBe('cancelled');
   expect(hooksCalled).toEqual(['set:OPENAI_API_KEY']);
   expect(engines.sent[0]).toEqual(['p-a', { type: 'snapshot.secrets', secrets: { codex: { OPENAI_API_KEY: 'sk-openai-1234567890' } } }]);
   expect(latestSub()?.auth.secretHints).toEqual([{ envKey: 'OPENAI_API_KEY', hint: '••••7890', updatedAt: 1_000 }]);
@@ -216,16 +220,93 @@ test('setSecret, clearSecret and logout persist/clear SecretBox, invoke driver h
   expect(hooksCalled).toEqual(['set:OPENAI_API_KEY', 'clear:OPENAI_API_KEY']);
   expect(engines.sent[0]).toEqual(['p-a', { type: 'snapshot.secrets', secrets: {} }]);
 
-  // logout cancels active flow, calls driver logout, clears all secrets, marks auth_required, and pushes snapshot.secrets
+  // logout cancels an active flow, calls driver logout, clears all secrets and stored account, marks auth_required, and pushes snapshot.secrets
+  const current = store.subscriptions.get('codex')!;
+  store.subscriptions.recordProbe('codex', {
+    status: 'ready',
+    lastError: null,
+    auth: { ...current.auth, signedIn: true, account: { label: 'Owner', email: 'owner@example.com', plan: 'Pro' } },
+    capabilities: current.capabilities,
+    options: current.options,
+    versionCurrent: null,
+  });
   store.subscriptions.setSecret('codex', 'OPENAI_API_KEY', box.seal('codex:OPENAI_API_KEY', 'sk-openai-9999999999'));
+  await rpc['global.subscriptions.signIn']({ op: 'start', id: 'codex' });
   engines.sent.length = 0;
   const loggedOut = await rpc['global.subscriptions.signIn']({ op: 'logout', id: 'codex' });
   await settle();
   expect(loggedOut.status).toBe('signed_out');
   expect(hooksCalled).toEqual(['set:OPENAI_API_KEY', 'clear:OPENAI_API_KEY', 'logout']);
-  expect(child.signals).toEqual(['SIGTERM']);
-  expect(store.subscriptions.get('codex')).toMatchObject({ status: 'auth_required', auth: { signedIn: false, secretHints: [] } });
+  expect(spawnedChildren[1]!.signals).toEqual(['SIGTERM']);
+  expect(store.subscriptions.get('codex')).toMatchObject({ status: 'auth_required', auth: { signedIn: false, account: null, secretHints: [] } });
   expect(engines.sent[0]).toEqual(['p-a', { type: 'snapshot.secrets', secrets: {} }]);
 
   await subscriptions.close();
+});
+
+test('failed stdin writes and driver hooks.fail tear down live detached processes without crashing or leaking', async () => {
+  // 1. Real detached process closes stdin early (EPIPE): submit() fails fast without unhandled error and tears down process.
+  let realProc: AuthProcess | null = null;
+  const epipeDriver: AuthDriver = {
+    key: 'claude',
+    async start(ctx, hooks) {
+      const proc = ctx.spawnAuth(process.execPath, ['-e', 'process.exit(0)'], {});
+      realProc = proc;
+      await proc.exited;
+      hooks.setWaiting({ kind: 'browser_code', url: 'https://claude.ai/oauth', prompt: 'Paste code', inputLabel: 'Code', secretInput: true });
+      return { process: proc };
+    },
+  };
+  const manager = new AuthFlowManager({ drivers: new Map([['claude', epipeDriver]]), now: () => 1_000, verifyTimeoutMs: 10_000 });
+  const sub: Subscription = {
+    id: 'claude', label: 'Claude', providerKey: 'claude', launch: { command: 'claude', args: [], env: {} }, status: 'auth_required', lastError: null, lastProbedAt: null,
+    auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] },
+    capabilities: { loadSession: false, resumeSession: false, closeSession: false, images: false, steer: false, additionalDirectories: false },
+    options: [], models: [], version: { current: null, available: null, packageName: null, updateKind: 'own', trying: null, note: null }, quotaWindows: [],
+  };
+  const baseCtx = { subscription: sub, env: {}, runProgram: vi.fn(async () => ({ code: 0, stdout: '' })), probeAcp: vi.fn(async () => probeAnswer(['opus'])), signInCommand: null };
+  await manager.start(baseCtx);
+  const submitResult = await manager.submit('claude', 'late-code');
+  expect(submitResult.status).toBe('failed');
+  expect(submitResult.message).toContain('Submitting code failed:');
+  expect(realProc).not.toBeNull();
+
+  // 2. Async stdin write error tears down a still-running child process inside submit()'s catch block.
+  const brokenChild = fakeProcess();
+  brokenChild.stdin.end();
+  const brokenCancel = vi.fn();
+  const brokenDriver: AuthDriver = {
+    key: 'claude',
+    async start(_ctx, hooks) {
+      hooks.setWaiting({ kind: 'browser_code', url: 'https://claude.ai/oauth', prompt: 'Paste code', inputLabel: 'Code', secretInput: true });
+      return { process: brokenChild.proc, cancel: brokenCancel };
+    },
+  };
+  const manager2 = new AuthFlowManager({ drivers: new Map([['claude', brokenDriver]]), now: () => 1_000, verifyTimeoutMs: 10_000 });
+  await manager2.start(baseCtx);
+  const brokenResult = await manager2.submit('claude', 'code-after-end');
+  expect(brokenResult.status).toBe('failed');
+  expect(brokenChild.signals).toEqual(['SIGTERM']);
+  expect(brokenCancel).toHaveBeenCalledTimes(1);
+
+  // 3. Driver calling hooks.fail() while process is still alive immediately tears down process and invokes cancel once.
+  const leakedChild = fakeProcess();
+  const leakedCancel = vi.fn();
+  let triggerFail!: (msg: string) => void;
+  const failDriver: AuthDriver = {
+    key: 'claude',
+    async start(_ctx, hooks) {
+      triggerFail = hooks.fail;
+      hooks.setWaiting({ kind: 'browser_code', url: 'https://claude.ai/oauth', prompt: 'Paste code', inputLabel: 'Code', secretInput: true });
+      return { process: leakedChild.proc, cancel: leakedCancel };
+    },
+  };
+  const manager3 = new AuthFlowManager({ drivers: new Map([['claude', failDriver]]), now: () => 1_000 });
+  await manager3.start(baseCtx);
+  triggerFail('Disallowed OAuth URL');
+  await vi.waitFor(() => expect(leakedChild.signals).toEqual(['SIGTERM']));
+  expect(leakedCancel).toHaveBeenCalledTimes(1);
+
+  await Promise.all([manager.close(), manager2.close(), manager3.close()]);
+  expect(leakedCancel).toHaveBeenCalledTimes(1);
 });

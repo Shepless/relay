@@ -325,14 +325,16 @@ export class SubscriptionsStore {
     );
   }
 
-  /** Marks `id` as needing authentication and clears `signed_in`; false when the subscription does not exist. */
-  markAuthRequired(id: string, lastError: string | null): boolean {
+  /** Marks `id` as needing authentication and clears `signed_in` (and `account_json` when `clearAccount` is set); false when absent. */
+  markAuthRequired(id: string, lastError: string | null, clearAccount = false): boolean {
     return writeOne(
       this.conn,
       TABLE,
       id,
-      "UPDATE subscriptions SET status = 'auth_required', signed_in = 0, last_error = ?, updated_at = ? WHERE id = ?",
+      `UPDATE subscriptions SET status = 'auth_required', signed_in = 0, last_error = ?,
+        account_json = CASE WHEN ? = 1 THEN NULL ELSE account_json END, updated_at = ? WHERE id = ?`,
       lastError,
+      flag(clearAccount),
       this.now(),
       id,
     );
