@@ -39,14 +39,13 @@ const open = () => {
   return renderOnWire(<AddProjectModal />);
 };
 
-test('it opens only at ?add=1, offers just an existing folder or a new repository, and closing replaces the query away', () => {
+test('it opens only at ?add=1, offers a folder, a clone or a new repository, and closing replaces the query away', () => {
   window.location.hash = '#/home';
   const wire = renderOnWire(<AddProjectModal />);
   expect(dialog()).toBeNull();
   act(() => navigate('#/home?add=1'));
   expect(dialog()?.textContent).toContain('Add project');
-  expect(radios()).toEqual(['Existing folder*', 'New repository']);
-  expect(document.body.textContent).not.toMatch(/clone/i);
+  expect(radios()).toEqual(['Existing folder*', 'Clone URL', 'New repository']);
   const before = window.history.length;
   click('Cancel');
   expect(dialog()).toBeNull();
@@ -83,7 +82,7 @@ test('a duplicate or a bad folder is said inside the dialog, which stays open to
 test('a new repository joins its parent folder and name into one path to init', async () => {
   const wire = open();
   click('New repository');
-  expect(radios()).toEqual(['Existing folder', 'New repository*']);
+  expect(radios()).toEqual(['Existing folder', 'Clone URL', 'New repository*']);
   type(field('Parent folder'), '/work/');
   type(field('Repository name'), 'a/b');
   expect(button('Add project').disabled).toBe(true);
@@ -92,6 +91,40 @@ test('a new repository joins its parent folder and name into one path to init', 
   expect(wire.calls('global.projects.add')).toEqual([{ op: 'init', path: '/work/fresh' }]);
   await wire.answer('global.projects.add', { projectId: 'p10', said: null });
   expect(window.location.hash).toBe('#/p/p10/lead');
+});
+
+test('Clone URL derives the folder from the URL under the host\'s projects folder, sends the optional branch, shows cloning, and opens Lead chat', async () => {
+  const wire = open();
+  await wire.show('host', { version: '3.0.0', updateAvailable: null, projectsDir: '/home/relay/Development' });
+  click('Clone URL');
+  expect(dialog()?.textContent).toContain('/home/relay/Development/');
+  expect(button('Clone & add').disabled).toBe(true);
+  type(field('Repository URL'), 'git@github.com:acme/billing-api.git');
+  expect(field('Destination').value).toBe('billing-api');
+  type(field('Branch (optional)'), 'develop');
+  await act(async () => button('Clone & add').click());
+  expect(wire.calls('global.projects.add')).toEqual([{ op: 'clone', url: 'git@github.com:acme/billing-api.git', folder: 'billing-api', branch: 'develop' }]);
+  expect(button('Cloning…').disabled).toBe(true);
+  expect(dialog()?.querySelector('[role="status"]')?.textContent).toContain('Cloning billing-api');
+  await wire.answer('global.projects.add', { projectId: 'p11', said: null });
+  expect(window.location.hash).toBe('#/p/p11/lead');
+});
+
+test('a clone folder edit wins over the derived one, and no branch is sent when blank; a failure offers Try again in the open dialog', async () => {
+  const wire = open();
+  await wire.show('host', { version: '3.0.0', updateAvailable: null, projectsDir: '/srv/p' });
+  click('Clone URL');
+  type(field('Repository URL'), 'https://github.com/acme/billing-api/');
+  type(field('Destination'), 'billing');
+  click('Clone & add');
+  expect(wire.calls('global.projects.add')).toEqual([{ op: 'clone', url: 'https://github.com/acme/billing-api/', folder: 'billing' }]);
+  await wire.fail('global.projects.add', 'Authentication failed');
+  expect(alert()).toContain('Authentication failed');
+  click('Try again');
+  expect(wire.calls('global.projects.add')).toHaveLength(2);
+  expect(alert()).toBeUndefined();
+  await wire.answer('global.projects.add', { projectId: 'p12', said: null });
+  expect(window.location.hash).toBe('#/p/p12/lead');
 });
 
 test('Browse walks the host\'s folders, makes a new one, and fills the field with the folder chosen', async () => {
