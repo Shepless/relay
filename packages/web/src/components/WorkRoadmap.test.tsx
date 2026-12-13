@@ -28,8 +28,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** The roadmap on a fake wire, on a desktop or a 390px phone drilled into the milestone; the release settings are answered. */
-async function show(chosen: Milestone, phone: boolean, mode: 'direct' | 'pull_request' = 'direct') {
+/** The roadmap on a fake wire, on a desktop or a 390px phone drilled into the milestone; release settings, when read, are answered (or refused). */
+async function show(chosen: Milestone, phone: boolean, mode: 'direct' | 'pull_request' | Error = 'direct') {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: phone && query === BELOW_MD, addEventListener() {}, removeEventListener() {} }));
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
@@ -54,7 +54,9 @@ async function show(chosen: Milestone, phone: boolean, mode: 'direct' | 'pull_re
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
     calls: (name: string) => named(name).map((message) => message.call?.input),
   };
-  await reply.answer('release.settings', { settings: { targetBranch: 'main', milestoneMergeMode: mode } });
+  if (reply.calls('release.settings').length > 0) {
+    await (mode instanceof Error ? reply.fail('release.settings', mode.message) : reply.answer('release.settings', { settings: { targetBranch: 'main', milestoneMergeMode: mode } }));
+  }
   return reply;
 }
 
@@ -64,6 +66,20 @@ const landButton = () => Array.from(document.querySelectorAll('button')).find((e
 test.each([['desktop', false], ['390px phone', true]])('a slice row on a %s links its pull request as a badge toned by where it stands', async (_name, phone) => {
   await show(milestone({}, [slice(1, { prNumber: 41, prUrl: 'https://gh/pull/41', prState: 'open' }), slice(2, { prNumber: 42, prUrl: 'https://gh/pull/42', prState: 'merged' }), slice(3, { prNumber: 43, prUrl: 'https://gh/pull/43', prState: 'closed' }), slice(4)]), phone);
   expect(prBadges()).toEqual(['PR #41|open|https://gh/pull/41', 'PR #42|merged|https://gh/pull/42', 'PR #43|closed|https://gh/pull/43']);
+  // a row with neither counts nor a pull request draws no dangling separator after its type
+  const bare = document.querySelector(`[data-slice="${slice(4).sliceId}"]`);
+  expect(bare?.textContent).not.toMatch(/·\s*$/u);
+  expect(bare?.textContent).not.toContain('Feature ·');
+});
+
+test('a milestone without a branch reads no release settings, and an unreadable setting is shown rather than hiding the action silently', async () => {
+  const plain = await show(milestone({}), false);
+  expect(plain.calls('release.settings')).toEqual([]);
+  act(() => void roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  await show(milestone({ branchName: 'relay/milestone-m6' }), false, new Error('Settings unavailable'));
+  expect(landButton()).toBeUndefined();
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Settings unavailable');
 });
 
 test.each([['desktop', false], ['390px phone', true]])('a milestone branch on a %s shows its pill and Preview link and merges to the target, refusals inline', async (_name, phone) => {
@@ -85,4 +101,10 @@ test('a pull-request milestone offers the combined PR, and once it is open shows
   await show(milestone({ branchName: 'relay/milestone-m6', prNumber: 9, prUrl: 'https://gh/pull/9', prState: 'open' }), false, 'pull_request');
   expect(prBadges()).toEqual(['PR #9|open|https://gh/pull/9']);
   expect(landButton()).toBeUndefined();
+});
+
+test('a closed combined PR keeps its badge and offers the land action again, as the branch is still unlanded', async () => {
+  await show(milestone({ branchName: 'relay/milestone-m6', prNumber: 9, prUrl: 'https://gh/pull/9', prState: 'closed' }), false, 'pull_request');
+  expect(prBadges()).toEqual(['PR #9|closed|https://gh/pull/9']);
+  expect(landButton()?.textContent).toBe('Open combined PR');
 });

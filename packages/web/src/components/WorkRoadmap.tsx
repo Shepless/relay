@@ -148,7 +148,7 @@ function DesktopRoadmap({ projectId, plan, index, onOpen, highlightSliceIds, hig
         <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
         {highlighting && <Button size="sm" variant="ghost" onClick={onClearHighlight}>Clear highlight</Button>}
       </Row>
-      <MilestoneBranch projectId={projectId} milestone={milestone} />
+      <MilestoneBranch key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
     </>
   );
   return (

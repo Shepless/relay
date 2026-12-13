@@ -1,5 +1,5 @@
 import type { SliceId } from '@relay-v3/contract';
-import { useState, type MouseEvent } from 'react';
+import { useState, type MouseEvent, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { HIGHLIGHT } from './MilestoneParts';
@@ -64,7 +64,7 @@ export function SliceRow({ projectId, entry, index, layout, highlighted, onOpen 
         code={code}
         title={slice.title}
         workType={workTypeFromSlug(slice.workflowSlug)}
-        meta={<Meta counts={countsOf(entry)} slice={slice} />}
+        meta={metaOf(countsOf(entry), slice)}
         cue={cue === null || cue.tone === 'step' ? null : <CueText cue={cue} />}
         badge={<StatusBadge tone={SLICE_STATUS_TONE[status.kind]} icon={false}>{statusText(status, cue)}</StatusBadge>}
         actions={quick === null ? null : (
@@ -77,13 +77,9 @@ export function SliceRow({ projectId, entry, index, layout, highlighted, onOpen 
   );
 }
 
-/** The counts, then the slice's pull request when it has one. */
-function Meta({ counts, slice }: { readonly counts: string | null; readonly slice: Entry['slice'] }) {
-  if (counts === null && !slice.prUrl) return null;
-  return (
-    <>
-      {counts}
-      {slice.prUrl ? <> {counts !== null && '· '}<PrBadge url={slice.prUrl} number={slice.prNumber} state={slice.prState} /></> : null}
-    </>
-  );
+/** The counts, then the slice's pull request when it has one; nothing at all without either, so the row draws no separator. */
+function metaOf(counts: string | null, slice: Entry['slice']): ReactNode {
+  if (!slice.prUrl) return counts;
+  const badge = <PrBadge url={slice.prUrl} number={slice.prNumber} state={slice.prState} />;
+  return counts === null ? badge : <>{counts} · {badge}</>;
 }
