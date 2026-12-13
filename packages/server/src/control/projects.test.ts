@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -56,12 +56,15 @@ test.each([
   expect(readdirSync(dir)).toEqual(['origin']);
 });
 
-test('refuses an option-like branch and an existing destination', async () => {
+test('refuses an option-like branch and an existing or dangling-link destination, keeping what is there', async () => {
   const url = 'https://example.test/o/r.git';
   await expect(cloneRepository({ url, projectsRoot: root, branch: '--upload-pack=x' })).rejects.toThrow('not a valid branch');
   await cloneRepository({ url, projectsRoot: root });
   await expect(cloneRepository({ url, projectsRoot: root })).rejects.toThrow('already exists');
   expect(existsSync(join(root, 'r', 'a.txt'))).toBe(true);
+  symlinkSync(join(dir, 'missing'), join(root, 'link'));
+  await expect(cloneRepository({ url, projectsRoot: root, folder: 'link' })).rejects.toThrow('already exists');
+  expect(readdirSync(root).sort()).toEqual(['link', 'r']);
 });
 
 test('a failed clone removes its folder and never shows credentials', async () => {
@@ -69,5 +72,12 @@ test('a failed clone removes its folder and never shows credentials', async () =
   const error = await cloneRepository({ url: 'https://user:secret@127.0.0.1:1/o/r.git', projectsRoot: root }).catch((e: Error) => e);
   expect(error).toBeInstanceOf(Error);
   expect((error as Error).message).not.toContain('secret');
+  expect(readdirSync(root)).toEqual([]);
+});
+
+test('an ssh sign-in failure says Relay cannot prompt and removes its folder', async () => {
+  process.env['GIT_CONFIG_COUNT'] = '0';
+  process.env['GIT_SSH_COMMAND'] = `sh -c 'echo "Permission denied (publickey)." >&2; exit 255'`;
+  await expect(cloneRepository({ url: 'git@example.test:o/r.git', projectsRoot: root })).rejects.toThrow('Relay cannot prompt');
   expect(readdirSync(root)).toEqual([]);
 });

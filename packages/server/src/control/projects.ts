@@ -70,6 +70,8 @@ async function fallback(path: string, key: string, value: string): Promise<strin
 const CLONE_TIMEOUT_MS = 300_000;
 /** Only these remotes are cloned: never `file://`, `ext::`, a local path or anything git would read as an option. */
 const CLONE_URL = /^(?:https:\/\/[^\s/@]+(?::[^\s/@]*@|@)?[^\s/@]*\/\S+|ssh:\/\/\S+\/\S+|git@[\w.-]+:\S+)$/;
+/** Host git config the clone runs with, over anything the host sets: no hook, fsmonitor or `ext::` command ever runs. */
+const SAFE_CLONE_CONFIG = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never'];
 const FOLDER_NAME = /^[A-Za-z0-9_][\w.-]*$/;
 const BRANCH_NAME = /^[A-Za-z0-9_][\w./-]*$/;
 
@@ -112,11 +114,15 @@ export async function cloneRepository(request: { url: string; projectsRoot: stri
   const root = await realpath(projectsRoot);
   const destination = join(root, folder);
   if (!destination.startsWith(root + sep)) throw new Error(`${folder} would be outside the projects folder`);
-  const taken = await stat(destination).then(() => true, () => false);
-  if (taken) throw new Error(`${destination} already exists: choose another folder name`);
-  const sshCommand = `${process.env['GIT_SSH_COMMAND'] ?? 'ssh'} -o BatchMode=yes`;
+  // Claiming the folder with a plain mkdir is atomic: of two clones racing for one name only the one that made it goes
+  // on, so a failure only ever removes a folder its own call created (and a dangling link counts as taken).
+  await mkdir(destination).catch((error: unknown) => {
+    if ((error as { code?: unknown }).code === 'EEXIST') throw new Error(`${destination} already exists: choose another folder name`);
+    throw error;
+  });
+  const sshCommand = `${process.env['GIT_SSH_COMMAND']?.trim() || 'ssh'} -o BatchMode=yes`;
   try {
-    await run('git', ['clone', '--quiet', ...(branch === undefined ? [] : ['--branch', branch]), '--', url, destination], {
+    await run('git', [...SAFE_CLONE_CONFIG, 'clone', '--quiet', ...(branch === undefined ? [] : ['--branch', branch]), '--', url, destination], {
       cwd: root, timeout: CLONE_TIMEOUT_MS, killSignal: 'SIGKILL', encoding: 'utf8',
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand },
     });
