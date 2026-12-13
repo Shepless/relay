@@ -233,7 +233,8 @@ test('on a phone the Settings root lists the five sections, a tap pushes one und
     children: <SettingsShell section={null} fromProjectId="p1" version="3.20.0" updateTo="3.21.0"><p>Page</p></SettingsShell>,
   });
   expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull();
-  expect(find('header').textContent).toContain('Applies to all projects on this host');
+  expect(find('header').textContent).not.toContain('Applies to all projects on this host');
+  expect(document.body.textContent).toContain('Applies to all projects on this host');
   const list = find('nav[aria-label="Settings sections"]');
   const rows = buttons(list);
   expect(rows.map((button) => button.textContent)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Server & Updates']);

@@ -292,7 +292,7 @@ function DesktopRail({ location, sidebarHeader, unreadScreens, updateTo, backLab
           </button>
         }
         groups={[settingsGroup(updateTo)]}
-        activeId={section ?? ''}
+        activeId={section ?? 'general'}
         onSelect={(id) => goTo(SETTINGS_NAV, id, (next) => settingsHref(next, fromProjectId))}
         footer={footer}
       />

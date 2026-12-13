@@ -43,14 +43,21 @@ export function SettingsShell({ section, fromProjectId, version, updateTo, child
 function SectionList({ fromProjectId, version, updateTo }: Omit<SettingsShellProps, 'section' | 'children'>) {
   return (
     <>
-      <PageHeader title="System settings" meta="Applies to all projects on this host" />
+      {/* The scope note sits in the body: beside the title it would clip both in a phone's narrow TopBar. */}
+      <PageHeader title="System settings" />
+      <p className="m-0 px-4 py-3 text-xs text-muted-foreground">Applies to all projects on this host</p>
       <nav aria-label="Settings sections" className="flex flex-col">
         {SETTINGS_NAV.map((item) => (
           <PickRow
             key={item.id}
             onClick={() => navigate(settingsHref(item.id, fromProjectId))}
             leading={<Icon name={NAV_ICON[item.id]} size={18} className="text-muted-foreground" />}
-            trailing={item.id === 'server' && updateTo !== null ? <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" /> : undefined}
+            trailing={
+              <>
+                {item.id === 'server' && updateTo !== null && <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" />}
+                <Icon name="chevron-right" className="text-muted-foreground" />
+              </>
+            }
           >
             {item.label}
           </PickRow>
