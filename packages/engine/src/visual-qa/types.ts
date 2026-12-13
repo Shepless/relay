@@ -98,7 +98,12 @@ export interface BrowserPage {
   close(): Promise<void>;
 }
 
+/** What a browser may reach beyond the network fence: nothing (static HTML) or one exact loopback `host:port` (a preview). */
+export interface BrowserOpenOptions {
+  readonly allowHost?: string;
+}
+
 export interface BrowserDriver {
   /** A fresh page, or why no browser can be started. */
-  open(signal: AbortSignal): Promise<BrowserPage | { readonly unavailable: string }>;
+  open(signal: AbortSignal, options?: BrowserOpenOptions): Promise<BrowserPage | { readonly unavailable: string }>;
 }

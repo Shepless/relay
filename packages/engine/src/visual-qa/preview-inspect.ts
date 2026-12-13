@@ -5,7 +5,7 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SETTLE_SCRIPT } from './audit-script';
-import { cdpBrowserDriver } from './cdp';
+import { allowHostOf, cdpBrowserDriver } from './cdp';
 import { runSerialized } from './runner';
 import { VIEWPORTS, type BrowserDriver, type BrowserPage, type NetworkErrorEntry, type PageErrorEntry, type Viewport } from './types';
 
@@ -101,7 +101,7 @@ type Unavailable = { readonly unavailable: string };
 function withPage<T>(driver: BrowserDriver, viewport: Viewport, url: string, work: (page: BrowserPage) => Promise<T>): Promise<T | Unavailable> {
   return runSerialized(async () => {
     const signal = AbortSignal.timeout(LOAD_TIMEOUT_MS);
-    const opened = await driver.open(signal);
+    const opened = await driver.open(signal, { allowHost: allowHostOf(new URL(url)) });
     if ('unavailable' in opened) return opened;
     try {
       await opened.setViewport(viewport);

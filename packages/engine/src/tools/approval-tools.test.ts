@@ -139,6 +139,25 @@ test('each approval action refuses a missing target, else asks on an approval ca
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
 });
 
+test('project remove with data delete stays owner-card gated: nothing is removed until "Remove and delete files", never on Cancel', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  await p.tools.project?.({ action: 'remove', work: 'discard', data: 'delete' }, LEAD);
+  const card = p.cards().at(-1);
+  expect(card?.questionKind).toBe('approval');
+  expect(card?.options.map((option) => option.label)).toEqual(['Remove and delete files', 'Cancel']);
+  expect(p.hostCalls).toEqual([]); // putting the card up removes nothing
+
+  p.answer({ [card?.title ?? '']: 'Cancel' });
+  await executeApproval(p.places, LEAD_CHAT);
+  expect(p.hostCalls).toEqual([]);
+
+  await p.tools.project?.({ action: 'remove', work: 'discard', data: 'delete' }, LEAD);
+  p.answer({ [p.cards().at(-1)?.title ?? '']: 'Remove and delete files' });
+  await executeApproval(p.places, LEAD_CHAT);
+  expect(p.hostCalls).toEqual([{ name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: true } }]);
+});
+
 test('a files delete card names every file and the attachments it will detach, and refuses a path that is no project file', async () => {
   const p = project();
   seed(p.conn, p.dir);

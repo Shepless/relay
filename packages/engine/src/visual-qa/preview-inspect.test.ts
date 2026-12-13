@@ -35,8 +35,9 @@ function fakeDriver() {
     drainNetworkErrors: () => [{ status: 404, method: 'GET', url: `${UPSTREAM}/missing.js` }],
     close,
   };
-  const driver: BrowserDriver = { open: async () => page };
-  return { driver, loads, viewports, evaluated, close };
+  const open = vi.fn(async () => page);
+  const driver: BrowserDriver = { open };
+  return { driver, open, loads, viewports, evaluated, close };
 }
 
 const unavailable: BrowserDriver = { open: async () => ({ unavailable: 'No Chromium is installed' }) };
@@ -51,6 +52,7 @@ test('a snapshot reads the page text, title and the errors it raised, at the siz
   expect(fake.loads).toEqual([{ kind: 'url', url: `${UPSTREAM}/board` }]);
   expect(fake.viewports).toEqual([{ width: 390, height: 844, mobile: true }]);
   expect(fake.close).toHaveBeenCalledOnce();
+  expect(fake.open).toHaveBeenCalledWith(expect.anything(), { allowHost: '127.0.0.1:4321' }); // the preview's exact host:port, nothing wider
 });
 
 test('only a loopback preview, and a path on its own origin, can be looked at', async () => {

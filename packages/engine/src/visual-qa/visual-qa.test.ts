@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AUDIT_SCRIPT } from './audit-script';
-import { CdpClient, cdpBrowserDriver, findChromiumBinary } from './cdp';
+import { CdpClient, allowHostOf, cdpBrowserDriver, chromiumFlags, findChromiumBinary } from './cdp';
 import { runVisualQa } from './runner';
 import type { BrowserDriver, BrowserPage, PageSource } from './types';
 
@@ -47,6 +47,28 @@ function fakePage(overrides: Partial<BrowserPage> = {}) {
 function driverFor(page: BrowserPage): BrowserDriver & { open: ReturnType<typeof vi.fn> } {
   return { open: vi.fn(async () => page) };
 }
+
+test('static HTML closes the loopback proxy bypass; a URL bypasses only its own validated loopback host:port', () => {
+  const bypass = (allowHost?: string) => chromiumFlags('/tmp/p', allowHost === undefined ? {} : { allowHost }).filter((flag) => flag.startsWith('--proxy-'));
+  expect(bypass()).toEqual(['--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=<-loopback>']);
+  expect(bypass('127.0.0.1:4321')).toContain('--proxy-bypass-list=<-loopback>;127.0.0.1:4321');
+  expect(bypass('localhost:80')).toContain('--proxy-bypass-list=<-loopback>;localhost:80');
+  expect(bypass('[::1]:3000')).toContain('--proxy-bypass-list=<-loopback>;[::1]:3000');
+  for (const bad of ['example.com', '169.254.169.254:80', '127.0.0.1:99999', '127.0.0.1:0', '127.0.0.1;evil.test', '*', '', '127.0.0.1:80/x']) {
+    expect(() => chromiumFlags('/tmp/p', { allowHost: bad }), bad).toThrow('not a loopback host');
+  }
+  expect(allowHostOf(new URL('http://localhost/x'))).toBe('localhost:80');
+  expect(allowHostOf(new URL('https://[::1]/x'))).toBe('[::1]:443');
+});
+
+test('the runner grants the browser a host only for URL targets, never for project HTML', async () => {
+  const html = driverFor(fakePage().page);
+  await runVisualQa({ target: 'designs/Board View.html', root, outDir: out }, html);
+  expect(html.open).toHaveBeenCalledWith(expect.anything(), {});
+  const url = driverFor(fakePage().page);
+  await runVisualQa({ target: 'http://127.0.0.1:4321/board', root, outDir: out }, url);
+  expect(url.open).toHaveBeenCalledWith(expect.anything(), { allowHost: '127.0.0.1:4321' });
+});
 
 test('findChromiumBinary honours RELAY_CHROMIUM_PATH (blank disables), then CHROME_PATH, then PATH', () => {
   const bin = join(root, 'bin');

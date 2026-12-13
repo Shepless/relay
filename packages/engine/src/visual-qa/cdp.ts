@@ -7,7 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { isExecutableFile, signalProcessGroup } from '../acp/spawn';
-import type { BrowserDriver, BrowserPage, NetworkErrorEntry, PageErrorEntry, PageSource, Viewport } from './types';
+import type { BrowserDriver, BrowserOpenOptions, BrowserPage, NetworkErrorEntry, PageErrorEntry, PageSource, Viewport } from './types';
 
 /** Program names a Chromium is installed under, in preference order. */
 const CHROMIUM_NAMES = ['chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome', 'chrome-headless-shell'];
@@ -294,16 +294,40 @@ class CdpPage implements BrowserPage {
   }
 }
 
-const CHROMIUM_FLAGS = [
+const BASE_FLAGS = [
   '--headless=new', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-gpu',
   '--disable-dev-shm-usage', '--disable-extensions', '--disable-background-networking', '--disable-sync',
   '--disable-component-update', '--disable-default-apps', '--mute-audio', '--hide-scrollbars', '--force-color-profile=srgb',
   // unprivileged containers lack the user namespaces Chromium's sandbox needs; pages are limited to project HTML and loopback
   '--no-sandbox',
-  // network fence: loopback bypasses proxies implicitly, so every other request (and WebRTC UDP) dead-ends at a closed
-  // local port and neither static HTML nor a loopback app can reach the LAN or the internet
+  // network fence: every request (and WebRTC UDP) dead-ends at a closed local port, so neither static HTML nor a preview
+  // can reach the LAN or the internet
   '--proxy-server=http://127.0.0.1:9', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
 ];
+
+/** A loopback host (`localhost`, an IPv4 `127.x.x.x`, or `[::1]`) with an optional port. */
+const LOOPBACK_HOST_PORT = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::(\d{1,5}))?$/i;
+
+/** The `host:port` a loopback `url` is served from, with the scheme's default port made explicit so the bypass is exact. */
+export function allowHostOf(url: URL): string {
+  return `${url.hostname}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`;
+}
+
+/**
+ * The Chromium flags for one run. `<-loopback>` removes Chromium's implicit proxy bypass for loopback, so a static HTML
+ * page cannot reach services on the host (SSRF); a preview run bypasses only its own exact validated `allowHost`.
+ */
+export function chromiumFlags(profile: string, { allowHost }: BrowserOpenOptions = {}): string[] {
+  let bypass = '<-loopback>';
+  if (allowHost !== undefined) {
+    const port = LOOPBACK_HOST_PORT.exec(allowHost)?.[1];
+    if (!LOOPBACK_HOST_PORT.test(allowHost) || (port !== undefined && (Number(port) < 1 || Number(port) > 65_535))) {
+      throw new Error(`Refusing to bypass the network fence for "${allowHost}": not a loopback host[:port]`);
+    }
+    bypass += `;${allowHost}`;
+  }
+  return [...BASE_FLAGS, `--proxy-bypass-list=${bypass}`, `--user-data-dir=${profile}`];
+}
 
 /** How long Chromium gets to print its DevTools address, and to exit once killed. */
 const STARTUP_MS = 15_000;
@@ -349,9 +373,16 @@ async function stopChromium(child: ChildProcess, profile: string, client: CdpCli
   await rm(profile, { recursive: true, force: true, maxRetries: 3 });
 }
 
-async function launchChromium(binary: string, signal: AbortSignal): Promise<BrowserPage> {
+async function launchChromium(binary: string, signal: AbortSignal, options: BrowserOpenOptions): Promise<BrowserPage> {
   const profile = await mkdtemp(join(tmpdir(), 'relay-visual-qa-'));
-  const child = spawn(binary, [...CHROMIUM_FLAGS, `--user-data-dir=${profile}`, 'about:blank'], {
+  let flags: string[];
+  try {
+    flags = chromiumFlags(profile, options);
+  } catch (error) {
+    await rm(profile, { recursive: true, force: true });
+    throw error;
+  }
+  const child = spawn(binary, [...flags, 'about:blank'], {
     detached: true, shell: false, stdio: ['ignore', 'ignore', 'pipe'],
   });
   child.once('error', () => undefined); // a failed spawn is reported through devToolsUrl
@@ -374,9 +405,9 @@ async function launchChromium(binary: string, signal: AbortSignal): Promise<Brow
 /** The production driver: a fresh headless Chromium per run, or why none can start. */
 export function cdpBrowserDriver(lookup: () => ChromiumLookup = findChromiumBinary): BrowserDriver {
   return {
-    open(signal) {
+    open(signal, options = {}) {
       const { path, reason } = lookup();
-      return path === null ? Promise.resolve({ unavailable: reason }) : launchChromium(path, signal);
+      return path === null ? Promise.resolve({ unavailable: reason }) : launchChromium(path, signal, options);
     },
   };
 }

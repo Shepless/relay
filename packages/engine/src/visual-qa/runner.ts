@@ -4,7 +4,7 @@
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { AUDIT_SCRIPT, FRAMES_SCRIPT, SETTLE_SCRIPT, tintScript, waitForScript } from './audit-script';
-import { cdpBrowserDriver } from './cdp';
+import { allowHostOf, cdpBrowserDriver } from './cdp';
 import {
   QA_ISSUE_KINDS, TINT_ATTRS, VIEWPORTS,
   type AuditFinding, type BrowserDriver, type BrowserPage, type PageSource, type QaIssue, type TintAttr,
@@ -25,6 +25,8 @@ class RequestError extends Error {}
 
 interface Plan {
   readonly source: PageSource;
+  /** The one loopback `host:port` the browser may reach: set for URL targets only, never for static HTML. */
+  readonly allowHost?: string;
   readonly stem: string;
   readonly outDir: string;
   readonly viewports: readonly ViewportName[];
@@ -72,10 +74,10 @@ function slug(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'page';
 }
 
-async function sourceOf(target: string, root: string): Promise<{ source: PageSource; name: string }> {
+async function sourceOf(target: string, root: string): Promise<{ source: PageSource; name: string; allowHost?: string }> {
   if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
     const url = loopbackUrl(target);
-    return { source: { kind: 'url', url: url.href }, name: `${url.hostname}${url.pathname}` };
+    return { source: { kind: 'url', url: url.href }, name: `${url.hostname}${url.pathname}`, allowHost: allowHostOf(url) };
   }
   const { html, name } = await projectHtml(target, root);
   return { source: { kind: 'html', html }, name };
@@ -101,9 +103,9 @@ async function planOf(request: VisualQaRequest): Promise<Plan> {
   if (selector !== null && (selector.trim() === '' || selector.length > MAX_SELECTOR_CHARS)) {
     throw new RequestError(`waitForSelector must be 1-${MAX_SELECTOR_CHARS} characters`);
   }
-  const { source, name } = await sourceOf(request.target, request.root);
+  const { source, name, allowHost } = await sourceOf(request.target, request.root);
   return {
-    ...captures, source, stem: slug(request.title ?? name), outDir: resolve(request.outDir),
+    ...captures, source, ...(allowHost === undefined ? {} : { allowHost }), stem: slug(request.title ?? name), outDir: resolve(request.outDir),
     fullPage: request.fullPage ?? false, waitForSelector: selector,
   };
 }
@@ -167,7 +169,7 @@ async function capture(plan: Plan, driver: BrowserDriver, signal: AbortSignal): 
   if (signal.aborted) return failure('capture_failed', `Visual QA stopped: ${message(signal.reason)}`);
   let opened: Awaited<ReturnType<BrowserDriver['open']>>;
   try {
-    opened = await driver.open(signal);
+    opened = await driver.open(signal, plan.allowHost === undefined ? {} : { allowHost: plan.allowHost });
   } catch (error) {
     return failure('capture_failed', message(error));
   }
