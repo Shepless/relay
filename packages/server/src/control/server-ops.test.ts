@@ -192,7 +192,7 @@ test('backup, docker prune, update and restart reach the sidecar, and a job alre
   let release = () => {};
   const { baseUrl, docker, updater } = await sidecar(new Promise((resolve) => (release = resolve)));
   const client = new UpdaterClient({ baseUrl, token: TOKEN, now: () => 0 });
-  await expect(new UpdaterClient({ baseUrl, token: 'wrong', now: () => 0 }).dockerPrune()).rejects.toThrow(/X-Updater-Token/);
+  await expect(new UpdaterClient({ baseUrl, token: 'wrong', now: () => 0 }).dockerPrune()).rejects.toThrow(/X-Docker-Token/);
 
   await client.backup();
   await client.dockerPrune();
