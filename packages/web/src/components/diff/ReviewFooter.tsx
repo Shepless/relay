@@ -7,7 +7,8 @@ import { Button } from '../relay/Button';
 export type ReviewKind = 'gate' | 'needs_decision';
 
 interface ReviewFooterProps {
-  readonly review: ReviewKind;
+  /** What the hold asks; null where nothing is held (a finished slice, a release) and the comments can only go to Lead. */
+  readonly review: ReviewKind | null;
   /** Drafts written, none yet sent. */
   readonly count: number;
   /** A comment is open: it has to be added or discarded before the owner answers. */
@@ -15,30 +16,44 @@ interface ReviewFooterProps {
   readonly busy: boolean;
   /** Sits in a bar of its own (the full-screen modal) instead of sticking to the foot of a scrolling sheet. */
   readonly flush?: boolean;
-  readonly onRequest: () => void;
-  readonly onApprove: () => void;
+  /** Answer a hold; unused without one. */
+  readonly onRequest?: () => void;
+  readonly onApprove?: () => void;
+  /** Drops every draft. */
+  readonly onDiscard: () => void;
+  /** Hands the drafts to Lead Chat's composer, unsent. */
+  readonly onSendToLead: () => void;
 }
 
 const WORDS = { gate: { request: 'Request changes', approve: 'Approve' }, needs_decision: { request: 'Fix and retry', approve: 'Accept as is' } } as const;
 
-function hint(count: number, composing: boolean): string {
+function hint(count: number, composing: boolean, lead: boolean): string {
   if (composing) return 'Add or discard your open comment first.';
   if (count === 0) return 'Hover a line and press + to comment on it.';
+  if (lead) return `${count} line ${count === 1 ? 'comment' : 'comments'} will wait in Lead Chat's message box until you send.`;
   return `${count} line ${count === 1 ? 'comment goes' : 'comments go'} back to the builder with your request.`;
 }
 
-/** The sticky bar of a review: send the drafts back (straight to the repair step), or approve (asking first if drafts would be dropped). */
-export function ReviewFooter({ review, count, composing, busy, flush = false, onRequest, onApprove }: ReviewFooterProps) {
+/** The sticky bar of a review: send the drafts back (straight to the repair step), or approve (asking first if drafts would be dropped). Without a hold, the drafts go to Lead Chat. */
+export function ReviewFooter({ review, count, composing, busy, flush = false, onRequest, onApprove, onDiscard, onSendToLead }: ReviewFooterProps) {
   const [confirming, setConfirming] = useState(false);
-  const words = WORDS[review];
   return (
     <div role="toolbar" aria-label="Review" className={cn('flex flex-wrap items-center gap-2 bg-card px-4 py-3', flush ? 'md:px-6' : 'sticky bottom-0 z-10 -mx-4 -mb-4 border-t border-border md:-mx-6 md:-mb-4 md:px-6')}>
-      <span className="min-w-0 flex-1 text-xs text-muted-foreground">{hint(count, composing)}</span>
-      <Button disabled={composing || busy || count === 0} onClick={onRequest}>{`${words.request} (${count})`}</Button>
-      <Button variant="primary" disabled={composing || busy} onClick={() => (count > 0 ? setConfirming(true) : onApprove())}>{words.approve}</Button>
-      <ConfirmModal open={confirming} title="Discard your comments?" action={`${words.approve} anyway`}
-        message={`${count} draft ${count === 1 ? 'comment has' : 'comments have'} not been sent and will be dropped.`}
-        onCancel={() => setConfirming(false)} onConfirm={() => { setConfirming(false); onApprove(); }} />
+      <span className="min-w-0 flex-1 text-xs text-muted-foreground">{hint(count, composing, review === null)}</span>
+      {review === null ? (
+        <>
+          {count > 0 && <Button variant="ghost" disabled={composing} onClick={onDiscard}>Discard drafts</Button>}
+          <Button variant="primary" disabled={composing || count === 0} onClick={onSendToLead}>{`Send to Lead (${count})`}</Button>
+        </>
+      ) : (
+        <>
+          <Button disabled={composing || busy || count === 0} onClick={onRequest}>{`${WORDS[review].request} (${count})`}</Button>
+          <Button variant="primary" disabled={composing || busy} onClick={() => (count > 0 ? setConfirming(true) : onApprove?.())}>{WORDS[review].approve}</Button>
+          <ConfirmModal open={confirming} title="Discard your comments?" action={`${WORDS[review].approve} anyway`}
+            message={`${count} draft ${count === 1 ? 'comment has' : 'comments have'} not been sent and will be dropped.`}
+            onCancel={() => setConfirming(false)} onConfirm={() => { setConfirming(false); onApprove?.(); }} />
+        </>
+      )}
     </div>
   );
 }

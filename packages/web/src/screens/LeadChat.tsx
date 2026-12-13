@@ -30,6 +30,7 @@ import { StatusCard } from '../components/StatusCard';
 import { UsageCard } from '../components/UsageCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
 import { navigate, projectHref, workHref } from '../layouts/nav';
+import { usePendingDiffComments } from '../components/diff/lead-handoff';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
@@ -103,6 +104,11 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const [rewound, setRewound] = useState<RewoundMessage | null>(null);
   const queue = useQueueActions(socket, projectId, opened, fail, clearError, setRewound);
   const slice = useSliceOpener(projectId);
+  const pendingDiff = usePendingDiffComments(projectId);
+  // comments handed over from a slice opened over this chat: close it so the chips show
+  useEffect(() => {
+    if (pendingDiff.chips.length > 0) slice.close();
+  }, [pendingDiff.chips, slice.close]);
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
   const shownRun = useShownRun();
@@ -162,6 +168,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
               mentionSource={mentionSource}
               slash={slash}
               onEscape={cards.close}
+              diffChips={{ chips: pendingDiff.chips, onRemove: pendingDiff.remove, onClear: pendingDiff.clear }}
               cards={
                 <ComposerCards
                   cards={cards}

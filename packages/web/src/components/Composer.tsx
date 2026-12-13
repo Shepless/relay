@@ -5,6 +5,7 @@ import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Upload } from './attachments';
 import { insertMention, mentionSpans, mentionsIn, mentionTrigger, type Mention, type MentionSpan } from './composer-trigger';
+import { chipLabel, formatDrafts, type Draft } from './diff/diff-state';
 import type { QueuedMessage } from './lead-chat-state';
 import { Badge } from './relay/Badge';
 import { Button, IconButton } from './relay/Button';
@@ -55,7 +56,18 @@ interface ComposerProps {
   readonly cards?: ReactNode;
   /** Escape in the box with no menu open: closes what `cards` shows. */
   readonly onEscape?: () => void;
+  /** Diff comments handed over from a review: shown as chips, and sent after what is typed (never on their own). */
+  readonly diffChips?: DiffChips;
 }
+
+/** The diff comments waiting in the box, with their removal. */
+export interface DiffChips {
+  readonly chips: readonly Draft[];
+  readonly onRemove: (id: string) => void;
+  readonly onClear: () => void;
+}
+
+const NO_CHIPS: DiffChips = { chips: [], onRemove: () => undefined, onClear: () => undefined };
 
 /** A queued message taken back out of the queue to the box. */
 export interface RewoundMessage {
@@ -75,7 +87,7 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, diffChips = NO_CHIPS }: ComposerProps) {
   const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
   // the text as now typed, for a command that resolves after the owner typed on
@@ -128,13 +140,14 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   }, [rewound]);
   const files = useFilePicker(attachments.add);
   const drop = useFileDrop(attachments.add);
-  // files alone are a message too, so Stop gives way to Queue once one is attached
-  const hasMessage = text.trim() !== '' || attachments.paths.length > 0;
+  // files or diff comments alone are a message too, so Stop gives way to Queue once one is attached
+  const hasChips = diffChips.chips.length > 0;
+  const hasMessage = text.trim() !== '' || attachments.paths.length > 0 || hasChips;
   const canSend = hasMessage && !attachments.uploading && !sending;
   const submit = (steer: boolean) => {
     if (!canSend) return;
     const message = text.trim();
-    const command = slash === undefined ? null : readSlash(message, running);
+    const command = slash === undefined || hasChips ? null : readSlash(message, running);
     if (command !== null && !command.ok) {
       setCommandError(command.error);
       return;
@@ -154,10 +167,12 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       return;
     }
     // a mention whose label was deleted or edited away is not sent
-    onSend(message, attachments.paths, steer, mentionsIn(message, mentions.picked)).then(
+    const outgoing = hasChips ? [message, formatDrafts(diffChips.chips)].filter((part) => part !== '').join('\n\n') : message;
+    onSend(outgoing, attachments.paths, steer, mentionsIn(message, mentions.picked)).then(
       () => {
         setSending(false);
         setText((now) => (now.trim() === message ? '' : now));
+        diffChips.onClear();
         attachments.clear();
         mentions.clear();
       },
@@ -185,6 +200,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
           />
         )}
         <AttachmentChips attachments={attachments} className="px-3 pt-3" />
+        <DiffChipRow diff={diffChips} />
         <SlashCommandMenu menu={commands} anchor={caret.box} onPick={pickCommand} onBack={backToCommands} />
         <MentionPicker source={mentionSource} picker={mentions.picker} ids={mentions.ids} onPick={(mention) => mentions.pick(mention, change)} onDismiss={mentions.dismiss}>
           <div className="relative">
@@ -220,6 +236,23 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
         </div>
       </div>
       <ComposerFooter error={commandError} text={text} commands={slash !== undefined} running={running} provider={provider} canSteer={canSteer} />
+    </div>
+  );
+}
+
+/** The handed-over diff comments as removable `file:L84–85` chips, the comment on hover. */
+function DiffChipRow({ diff }: { readonly diff: DiffChips }) {
+  if (diff.chips.length === 0) return null;
+  return (
+    <div aria-label="Diff comments" className="flex flex-wrap items-center gap-1.5 px-3 pt-3">
+      {diff.chips.map((chip) => (
+        <span key={chip.id} title={chip.text} className="caption inline-flex max-w-full items-center gap-1.5 rounded-md bg-secondary py-1 pr-1 pl-2 text-foreground">
+          <Icon name="code" />
+          <span className="truncate font-mono">{chipLabel(chip)}</span>
+          <IconButton icon="x" size="sm" label={`Remove ${chipLabel(chip)}`} onClick={() => diff.onRemove(chip.id)} />
+        </span>
+      ))}
+      <Button variant="ghost" size="sm" onClick={diff.onClear}>Clear</Button>
     </div>
   );
 }

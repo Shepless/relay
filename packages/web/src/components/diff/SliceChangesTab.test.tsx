@@ -113,7 +113,7 @@ test('files show their stats, a binary file is not drawn, and a cut file is read
   expect(text()).toContain('3 files');
   expect(text()).toContain('Binary file, not shown.');
   expect(text()).toContain('too large to show in the overview');
-  expect(document.querySelector('button[aria-label^="Comment on"]')).toBeNull(); // read-only: no gate to answer
+  expect(button('Send to Lead (0)').disabled).toBe(true); // no hold to answer: comments can only go to Lead
   click('Load full file');
   expect(screen.calls()).toEqual([{ target: 'slice', sliceId: SLICE, path: 'big.ts' }]);
   await screen.answer(diffOf([file({ path: 'big.ts', hunks: [{ ...HUNK, lines: [{ kind: 'add', oldLine: null, newLine: 1, text: 'whole();' }] }] })]));

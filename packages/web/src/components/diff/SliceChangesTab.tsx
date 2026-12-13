@@ -1,5 +1,5 @@
 import type { SliceAttachment, SliceId } from '@relay-v3/contract';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { Button } from '../relay/Button';
@@ -9,6 +9,7 @@ import { DiffFile, DiffStat } from './DiffFile';
 import { FullScreenDiffModal } from './FullScreenDiffModal';
 import { diffTotals, extend, formatDrafts, useDrafts, type Composer, type Diff, type DiffFileData, type Draft, type Drafts, type Side } from './diff-state';
 import type { ThreadControls } from './LineThread';
+import { enqueueLeadDiffHandoff } from './lead-handoff';
 import { LookClosely, type Focus, type LookItem } from './LookClosely';
 import { PreviewSliceButton, QaProofStrip } from './QaProofStrip';
 import { ReviewFooter, type ReviewKind } from './ReviewFooter';
@@ -66,7 +67,7 @@ export function SliceChangesTab({ changes, ...rest }: SliceChangesTabProps) {
   return <Changes {...rest} diff={changes.diff} />;
 }
 
-const Loading = () => (
+export const Loading = () => (
   <div aria-busy="true" className="flex flex-col gap-2">
     <span className="text-xs text-muted-foreground">Reading the diff…</span>
     {['w-2/5', 'w-full', 'w-5/6', 'w-2/3', 'w-11/12'].map((width) => <Skeleton key={width} className={`h-3 ${width}`} />)}
@@ -74,7 +75,7 @@ const Loading = () => (
 );
 
 /** The files jumped to from a compact list that stays closed until wanted. */
-function JumpList({ diff, comments }: { readonly diff: Diff; readonly comments: ReadonlyMap<string, number> }) {
+export function JumpList({ diff, comments }: { readonly diff: Diff; readonly comments: ReadonlyMap<string, number> }) {
   const total = [...comments.values()].reduce((sum, n) => sum + n, 0);
   return (
     <details className="rounded-md border border-border/60 px-3 py-1.5 [&[open]>summary]:mb-1.5">
@@ -97,15 +98,15 @@ function JumpList({ diff, comments }: { readonly diff: Diff; readonly comments: 
   );
 }
 
-const fileId = (at: number): string => `changes-file-${at}`;
+export const fileId = (at: number): string => `changes-file-${at}`;
 
-const countByPath = (drafts: readonly Draft[]): ReadonlyMap<string, number> =>
+export const countByPath = (drafts: readonly Draft[]): ReadonlyMap<string, number> =>
   drafts.reduce((counts, draft) => counts.set(draft.path, (counts.get(draft.path) ?? 0) + 1), new Map<string, number>());
 
-const pickLine = (now: Composer | null, path: string, side: Side, n: number): Composer =>
+export const pickLine = (now: Composer | null, path: string, side: Side, n: number): Composer =>
   now === null ? { path, side, from: n, to: n, text: '' } : { ...now, ...extend(now, path, side, n) };
 
-function saveComposer(composer: Composer | null, store: Pick<Drafts, 'add' | 'edit'>): boolean {
+export function saveComposer(composer: Composer | null, store: Pick<Drafts, 'add' | 'edit'>): boolean {
   const trimmed = composer?.text.trim() ?? '';
   if (composer === null || trimmed === '') return false;
   if (composer.editId === undefined) store.add(composer, trimmed);
@@ -128,12 +129,14 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
     return next;
   }), []);
   const onCancel = useCallback(() => setComposer(null), []);
-  // once the slice is no longer held for the owner (answered, or stopped), what was written is stale
+  // once a hold the owner was answering ends (answered, or stopped), what was written for it is stale
+  const held = useRef(review !== null);
   useEffect(() => {
-    if (review === null) {
+    if (review === null && held.current) {
       clear();
       setComposer(null);
     }
+    held.current = review !== null;
   }, [review, clear]);
   const load = async (path: string): Promise<DiffFileData> => {
     const file = (await socket.call('git.diff', { target: 'slice', sliceId, path }, projectId)).files[0];
@@ -143,7 +146,7 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
   const send = async (approve: boolean, note: string) => {
     if (await onReview(approve, note)) clear();
   };
-  const controls: ThreadControls | null = review === null ? null : {
+  const controls: ThreadControls = {
     drafts, composer, onCancel,
     onChange: (text) => setComposer((now) => (now === null ? null : { ...now, text })),
     onSubmit: () => { if (saveComposer(composer, store)) setComposer(null); },
@@ -151,9 +154,10 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
     onDelete: (draft) => store.remove(draft.id),
   };
   const onLine = (path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n));
-  const footer = review === null ? null : (
+  const footer = (
     <ReviewFooter review={review} count={drafts.length} composing={composer !== null} busy={busy} flush={expanded}
-      onRequest={() => void send(false, formatDrafts(drafts))} onApprove={() => void send(true, '')} />
+      onRequest={() => void send(false, formatDrafts(drafts))} onApprove={() => void send(true, '')}
+      onDiscard={clear} onSendToLead={() => { enqueueLeadDiffHandoff(projectId, drafts); clear(); }} />
   );
   return (
     <>

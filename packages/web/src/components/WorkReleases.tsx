@@ -13,6 +13,7 @@ import { ActionMenu } from './relay/Menu';
 import { EmptyState, Panel, PanelRow, StatusRow, StepTrack } from './relay/Panel';
 import { StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { ChatMarkdown } from './ChatMarkdown';
+import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
 import { ReleaseNotesEditor, TrainCard, milestoneLabel, slicesWord, type Train } from './release-train';
@@ -202,6 +203,10 @@ function DetailsToggle({ release, open, size, onToggle }: Pick<DisclosureProps, 
   );
 }
 
+function ChangesToggle({ open, size, onToggle }: { readonly open: boolean; readonly size: ButtonSize; readonly onToggle: () => void }) {
+  return <Button variant="ghost" size={size} icon="git-branch" aria-expanded={open} onClick={onToggle}>Changes</Button>;
+}
+
 /** Once git tagging or the push has started, the cut can no longer be aborted or dismissed. */
 const pastPublishPoint = (release: Release): boolean => release.publishPhase === 'git' || release.publishPhase === 'push';
 
@@ -226,9 +231,15 @@ const Failure = ({ message }: { readonly message: string }) => <p role="alert" c
 function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: DisclosureProps) {
   const { busy, error, decide } = useReleaseCalls(projectId, release);
   const [asking, setAsking] = useState(false);
+  const [changes, setChanges] = useState(false);
   const status = releaseStatusOf(release);
   const size: ButtonSize = phone ? 'touch' : 'md';
-  const toggle = <DetailsToggle release={release} open={open} size={size} onToggle={onToggle} />;
+  const toggle = (
+    <div className="flex flex-wrap items-center gap-1">
+      <DetailsToggle release={release} open={open} size={size} onToggle={onToggle} />
+      <ChangesToggle open={changes} size={size} onToggle={() => setChanges((now) => !now)} />
+    </div>
+  );
   return (
     <Column gap={3}>
       <Callout
@@ -261,6 +272,7 @@ function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: 
       )}
       {error !== null && <Failure message={error} />}
       {open && <Panel><PanelRow top><ReleaseDetails release={release} slices={slices} pulls={pulls} inCard /></PanelRow></Panel>}
+      {changes && <Panel><PanelRow top><ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} /></PanelRow></Panel>}
     </Column>
   );
 }
@@ -268,6 +280,7 @@ function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: 
 /** A release not waiting on the owner: being prepared or published, failed (with its retry), or held back at the gate. */
 function FlightCard({ projectId, release, slices, pulls, open, phone, onToggle }: DisclosureProps) {
   const { busy, error, decide, retry } = useReleaseCalls(projectId, release);
+  const [changes, setChanges] = useState(false);
   const status = releaseStatusOf(release);
   const size: ButtonSize = phone ? 'touch' : 'sm';
   return (
@@ -291,9 +304,10 @@ function FlightCard({ projectId, release, slices, pulls, open, phone, onToggle }
         : hasReleaseNotice(release) && <PanelRow top className="flex-col items-start gap-1 text-[13px]"><ReleaseNotices release={release} /></PanelRow>}
       {isVerifying(release) && <PanelRow top className="text-xs text-muted-foreground">{verifyingLine(release)}</PanelRow>}
       <PanelRow top><ReleaseNotesEditor projectId={projectId} release={release} /></PanelRow>
-      <FlightActions release={release} busy={busy} size={size} open={open} onRetry={retry} onGo={() => decide('go')} onDismiss={() => decide('dismiss')} onAbort={() => decide('abort')} onToggle={onToggle} />
+      <FlightActions release={release} busy={busy} size={size} open={open} onRetry={retry} onGo={() => decide('go')} onDismiss={() => decide('dismiss')} onAbort={() => decide('abort')} onToggle={onToggle} changes={changes} onChanges={() => setChanges((now) => !now)} />
       {error !== null && <PanelRow top><Failure message={error} /></PanelRow>}
       {open && <PanelRow top><ReleaseDetails release={release} slices={slices} pulls={pulls} inCard /></PanelRow>}
+      {changes && <PanelRow top><ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} /></PanelRow>}
     </Panel>
   );
 }
@@ -305,10 +319,12 @@ interface FlightActionsProps extends Pick<DisclosureProps, 'release' | 'open' | 
   readonly onGo: () => void;
   readonly onDismiss: () => void;
   readonly onAbort: () => void;
+  readonly changes: boolean;
+  readonly onChanges: () => void;
 }
 
 /** What the owner can do about a release in flight: retry a failed one, abort one still being prepared, release one held back, dismiss either; details for all. */
-function FlightActions({ release, busy, size, open, onRetry, onGo, onDismiss, onAbort, onToggle }: FlightActionsProps) {
+function FlightActions({ release, busy, size, open, onRetry, onGo, onDismiss, onAbort, onToggle, changes, onChanges }: FlightActionsProps) {
   const failed = release.state === 'held';
   const heldBack = release.state === 'awaiting_gate';
   const preparing = release.state === 'pending' || release.state === 'running';
@@ -320,6 +336,7 @@ function FlightActions({ release, busy, size, open, onRetry, onGo, onDismiss, on
       {heldBack && <Button variant="primary" icon="rocket" size={size} disabled={busy} onClick={onGo}>{`Release ${release.version ?? 'it'}`}</Button>}
       {(failed || heldBack) && !publishing && <DismissMenu release={release} busy={busy} size={size} phone={false} onDismiss={onDismiss} />}
       <Spacer />
+      <ChangesToggle open={changes} size={size} onToggle={onChanges} />
       <DetailsToggle release={release} open={open} size={size} onToggle={onToggle} />
     </PanelRow>
   );
@@ -349,7 +366,8 @@ function ShippedMeta({ release }: { readonly release: Release }) {
 }
 
 /** A shipped release as one row of the shipped panel, its details opening under it. */
-function ShippedRow({ release, slices, pulls, open, phone, onToggle }: DisclosureProps) {
+function ShippedRow({ projectId, release, slices, pulls, open, phone, onToggle }: DisclosureProps) {
+  const [changes, setChanges] = useState(false);
   return (
     <div className="min-w-0">
       <StatusRow
@@ -363,7 +381,13 @@ function ShippedRow({ release, slices, pulls, open, phone, onToggle }: Disclosur
         actions={<Icon name="chevron-right" className={cn('text-muted-foreground transition-transform', open && 'rotate-90')} />}
         onClick={onToggle}
       />
-      {open && <PanelRow top className="border-t border-border"><ReleaseDetails release={release} slices={slices} pulls={pulls} /></PanelRow>}
+      {open && (
+        <PanelRow top className="flex-col items-stretch gap-3 border-t border-border">
+          <ReleaseDetails release={release} slices={slices} pulls={pulls} />
+          <div><ChangesToggle open={changes} size={phone ? 'touch' : 'sm'} onToggle={() => setChanges((now) => !now)} /></div>
+          {changes && <ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} />}
+        </PanelRow>
+      )}
     </div>
   );
 }

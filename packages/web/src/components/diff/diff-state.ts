@@ -1,4 +1,4 @@
-import type { RpcOutput, SliceId } from '@relay-v3/contract';
+import type { RpcOutput } from '@relay-v3/contract';
 import { useCallback, useState } from 'react';
 
 export type Diff = RpcOutput<'git.diff'>;
@@ -49,6 +49,9 @@ export function lineLabel({ side, from, to }: Anchor): string {
   return side === 'old' ? `${range} (removed)` : range;
 }
 
+/** What a comment shows as in Lead Chat's composer: `src/a.ts:L84–85`. */
+export const chipLabel = (anchor: Anchor): string => `${anchor.path}:${lineLabel(anchor)}`;
+
 export const diffTotals = (diff: Diff): string => `${diff.totalFiles} ${diff.totalFiles === 1 ? 'file' : 'files'}`;
 
 /** The drafts as the one note that goes back to the builder, grouped by file in the order written. */
@@ -59,27 +62,27 @@ export function formatDrafts(drafts: readonly Draft[]): string {
   return ['Review comments on the diff:', ...files].join('\n\n');
 }
 
-const storageKey = (sliceId: SliceId): string => `relay:diff-drafts:${sliceId}`;
+const storageKey = (scope: string): string => `relay:diff-drafts:${scope}`;
 
-const isDraft = (value: unknown): value is Draft => {
+export const isDraft = (value: unknown): value is Draft => {
   const draft = value as Partial<Draft> | null;
   return typeof draft === 'object' && draft !== null && typeof draft.id === 'string' && typeof draft.path === 'string' && typeof draft.text === 'string'
     && (draft.side === 'old' || draft.side === 'new') && typeof draft.from === 'number' && typeof draft.to === 'number';
 };
 
-function readDrafts(sliceId: SliceId): readonly Draft[] {
+function readDrafts(scope: string): readonly Draft[] {
   try {
-    const stored: unknown = JSON.parse(sessionStorage.getItem(storageKey(sliceId)) ?? '[]');
+    const stored: unknown = JSON.parse(sessionStorage.getItem(storageKey(scope)) ?? '[]');
     return Array.isArray(stored) ? stored.filter(isDraft) : [];
   } catch {
     return []; // unreadable storage or a payload from another version: start with none
   }
 }
 
-function writeDrafts(sliceId: SliceId, drafts: readonly Draft[]): void {
+function writeDrafts(scope: string, drafts: readonly Draft[]): void {
   try {
-    if (drafts.length === 0) sessionStorage.removeItem(storageKey(sliceId));
-    else sessionStorage.setItem(storageKey(sliceId), JSON.stringify(drafts));
+    if (drafts.length === 0) sessionStorage.removeItem(storageKey(scope));
+    else sessionStorage.setItem(storageKey(scope), JSON.stringify(drafts));
   } catch {
     // storage full or blocked: the drafts live on in memory for this tab's session
   }
@@ -96,21 +99,21 @@ export interface Drafts {
   readonly clear: () => void;
 }
 
-/** A slice's drafts, kept in `sessionStorage` so a reload or a switch of tab does not lose them. */
-export function useDrafts(sliceId: SliceId): Drafts {
-  const [drafts, setDrafts] = useState<readonly Draft[]>(() => readDrafts(sliceId));
+/** The drafts of one slice or release (`scope`), kept in `sessionStorage` so a reload or a switch of tab does not lose them. */
+export function useDrafts(scope: string): Drafts {
+  const [drafts, setDrafts] = useState<readonly Draft[]>(() => readDrafts(scope));
   const update = useCallback((change: (now: readonly Draft[]) => readonly Draft[]) => {
     setDrafts((now) => {
       const next = change(now);
-      writeDrafts(sliceId, next);
+      writeDrafts(scope, next);
       return next;
     });
-  }, [sliceId]);
+  }, [scope]);
   // Write storage eagerly so an async resolve that settles after unmount still clears sent drafts.
   const clear = useCallback(() => {
-    writeDrafts(sliceId, []);
+    writeDrafts(scope, []);
     setDrafts([]);
-  }, [sliceId]);
+  }, [scope]);
   return {
     drafts,
     add: (anchor, text) => update((now) => [...now, { path: anchor.path, side: anchor.side, from: anchor.from, to: anchor.to, id: nextId(), text }]),

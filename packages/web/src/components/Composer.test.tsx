@@ -96,6 +96,26 @@ test('attached files alone are a message: while Lead replies, Stop gives way to 
   expect(onSend).toHaveBeenCalledWith('', ['uploads/build.log'], false, []);
 });
 
+test('diff comments arrive as removable chips: they alone make a message, are never sent until Send, and go after the typed text in a fixed format', async () => {
+  const onSend = vi.fn(async () => undefined);
+  const onRemove = vi.fn();
+  const onClear = vi.fn();
+  const chips = [
+    { id: 'a', path: 'src/a.ts', side: 'new', from: 84, to: 85, text: 'Why twice?' },
+    { id: 'b', path: 'src/a.ts', side: 'old', from: 7, to: 7, text: 'Keep this' },
+  ] as const;
+  const host = render(<Composer {...BARE} onSend={onSend} diffChips={{ chips, onRemove, onClear }} />);
+  expect(onSend).not.toHaveBeenCalled();
+  expect(Array.from(host.querySelectorAll('[aria-label="Diff comments"] span[title]')).map((each) => [each.querySelector('.font-mono')?.textContent, each.getAttribute('title')]))
+    .toEqual([['src/a.ts:L84–85', 'Why twice?'], ['src/a.ts:L7 (removed)', 'Keep this']]);
+  act(() => (host.querySelector('[aria-label="Remove src/a.ts:L84–85"]') as HTMLButtonElement).click());
+  expect(onRemove).toHaveBeenCalledWith('a');
+  type(host.querySelector('textarea')!, 'Please look');
+  await act(async () => (host.querySelector('[aria-label="Send"]') as HTMLButtonElement).click());
+  expect(onSend).toHaveBeenCalledWith('Please look\n\nReview comments on the diff:\n\nsrc/a.ts\n- L84–85: Why twice?\n- L7 (removed): Keep this', [], false, []);
+  expect(onClear).toHaveBeenCalledOnce();
+});
+
 test("a question's built-in Other row opens a written answer that takes dropped files the same way, sending the text with them; text dragged into it is left to the browser", async () => {
   const answer = vi.fn(async () => undefined);
   const host = render(

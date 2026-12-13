@@ -95,7 +95,7 @@ test('releases fall into three groups: the gate first as an attention card, then
   const [gate, flight, shipped] = sections();
   expect(gate?.className).toContain('border-warning/35');
   expect(gate?.textContent).toContain('M6 · Work screen2 slices · ready to ship');
-  expect(Array.from(gate?.querySelectorAll('button') ?? []).map((each) => each.textContent?.trim()).filter((text) => text !== 'Preview' && text !== 'Edit')).toEqual(['Release 3.6.0', 'Not yet', '', 'View details']);
+  expect(Array.from(gate?.querySelectorAll('button') ?? []).map((each) => each.textContent?.trim()).filter((text) => text !== 'Preview' && text !== 'Edit')).toEqual(['Release 3.6.0', 'Not yet', '', 'View details', 'Changes']);
   expect(flight?.textContent).toContain('3.7.0M7 · Nextpublishing2h agoReleasingNotesGatePublishPushing image…');
   expect(flight?.querySelector('[data-tone="needs_user"]')).not.toBeNull(); // the waiting gate step keeps its own glyph in the track
   expect(shipped?.textContent).toContain('3.5.0M5 · SettingsM51 slice · 1h ago');
@@ -109,30 +109,30 @@ test('a failed publish reads as failed and a release held back at the gate as he
   const failed = sections()[0] as HTMLElement;
   expect(failed.className).toContain('border-destructive/35');
   expect(failed.textContent).toContain('Verify failed in the clean worktreedocker push: denied. Nothing was published.');
-  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Preview', 'Edit', 'Retry', '', 'View details']);
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Preview', 'Edit', 'Retry', '', 'Changes', 'View details']);
 
   await screen.show('releases', { releases: [release({ notYet: true, notYetNote: 'After the demo' })] });
   expect([groups(), badges().find((each) => each.startsWith('Held'))]).toEqual([['In flight · 1'], 'Held:held']);
   expect((sections()[0] as HTMLElement).className).not.toContain('border-destructive');
   expect(document.body.textContent).toContain('Held back: After the demo');
-  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Preview', 'Edit', 'Release 3.6.0', '', 'View details']);
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Preview', 'Edit', 'Release 3.6.0', '', 'Changes', 'View details']);
 
   // one being published has no decision to make: notes are locked, verifying line is hidden, abort is disabled while git or push run
   await screen.show('releases', { releases: [RUNNING()] });
   expect(document.body.textContent).not.toContain('Verifying in a clean worktree');
-  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Abort release', 'View details']);
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Abort release', 'Changes', 'View details']);
   expect(button('Abort release').disabled).toBe(true);
 
   // a publish failure at build still allows notes edits and dismiss; once at git/push both are locked and the copy never claims nothing was published
   await screen.show('releases', { releases: [release({ state: 'held', publishPhase: 'build', lastError: 'docker build: failed' })] });
   expect(document.body.textContent).toContain('Publish faileddocker build: failed. Nothing was pushed.');
-  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Preview', 'Edit', 'Retry', '', 'View details']);
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Preview', 'Edit', 'Retry', '', 'Changes', 'View details']);
 
   await screen.show('releases', { releases: [release({ state: 'held', publishPhase: 'push', lastError: 'registry timeout' })] });
   expect(document.body.textContent).toContain('Publish failedregistry timeout. Fix it and retry to finish publishing.');
   expect(document.body.textContent).not.toContain('Verify failed');
   expect(document.body.textContent).not.toContain('Nothing was published');
-  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Retry', 'View details']);
+  expect(buttons().map((each) => each.textContent?.trim())).toEqual(['Retry', 'Changes', 'View details']);
 });
 
 test('details open inline one release at a time: commit, step track, included slices by type, formatted notes and open pull requests', async () => {
@@ -338,4 +338,15 @@ test('a shipped train shows its SHA, slice count and only the milestones it fini
   expect(rows()[0]?.textContent).toContain('abcdef1M6Settings');
   expect(rows()[0]?.textContent).not.toContain('M7');
   expect(rows()[0]?.textContent).toContain('9 slices');
+});
+
+test('Changes on a release reads its combined diff once opened, and closes again', async () => {
+  const screen = render();
+  await screen.show('releases', { releases: [release()] });
+  expect(screen.calls('git.diff')).toEqual([]);
+  click(button('Changes'));
+  expect(screen.calls('git.diff')).toEqual([{ target: 'release', releaseId: 'rel-6' }]);
+  expect(document.body.textContent).toContain('Reading the diff');
+  click(button('Changes'));
+  expect(document.body.textContent).not.toContain('Reading the diff');
 });
