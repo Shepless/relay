@@ -359,6 +359,7 @@ test('Backups & Engine lists snapshots newest first, takes one, restores one and
   expect(region('Engine')?.querySelector('[role="status"]')?.textContent).toBe('Engine restarted');
 
   await screen.show('projects', { projects: [{ projectId: 'p1', path: '/work/p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] });
+  expect(document.body.textContent).toContain('Applies to P only'); // named once the host `projects` view arrives
   click('Remove');
   const box = dialog()?.querySelector<HTMLButtonElement>('[role="checkbox"]') as HTMLButtonElement;
   expect([box.getAttribute('aria-checked'), dialog()?.textContent?.includes('/work/p1')]).toEqual(['false', true]);

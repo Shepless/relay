@@ -155,6 +155,7 @@ test('adds from the palette, edits a model slot, saves to the server, stays save
   expect(save.disabled).toBe(false);
   expect(unsaved('Research')).not.toBeNull();
   expect(document.body.textContent).toContain('Unsaved'); // the header's meta
+  expect(document.body.textContent).not.toContain('Applies to all projects on this host'); // Unsaved takes the meta's place
   // Speed, then Effort: the drawer builds the slot as { runner, model, speed, effort }.
   click(byLabel('Model 1: Opus'));
   click(choice('Speed', 'Fast'));
@@ -366,6 +367,7 @@ test('in This Project scope a save, a project-only delete and Replace model all 
   click(byLabel('Delete Test'));
   chooseScope('This project');
   screen.showProject(PROJECT_ROWS);
+  expect(document.body.textContent).not.toContain('Applies to all projects on this host'); // a project's overrides are not the host's
   click(byLabel('Delete Test')); // Feature is inherited: this draft is the project's own
   click(byText('Save'));
   const saved = screen.calls('global.workflows.change')[0] as { op: string; projectId: string; workflow: WorkflowDefinition };

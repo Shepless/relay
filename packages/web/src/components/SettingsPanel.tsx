@@ -6,9 +6,10 @@ import { messageOf } from '../transport/error';
 /** Says a screen's settings are the host's, not one project's. */
 export const HOST_SCOPE_NOTE = 'Applies to all projects on this host';
 
-/** The header meta for a host-wide screen on a desktop: the scope, then the screen's own status when it has one. */
+/** The header meta for a host-wide screen on a desktop: the scope, then the screen's own status when it has one.
+ * The scope note ellipsizes first, so on a narrow header the status (Saved, Update available …) is never the part clipped. */
 export const withHostScope = (status?: ReactNode): ReactNode => (
-  <><span>{HOST_SCOPE_NOTE}</span>{status != null && <><span aria-hidden>·</span><span>{status}</span></>}</>
+  <><span className="truncate">{HOST_SCOPE_NOTE}</span>{status != null && <><span aria-hidden className="shrink-0">·</span><span className="shrink-0">{status}</span></>}</>
 );
 
 export const filled = (text: string | undefined): boolean => (text ?? '').trim() !== '';

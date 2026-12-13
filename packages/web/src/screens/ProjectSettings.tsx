@@ -43,7 +43,7 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
   const tabs = <Tabs items={TABS} value={tab} onValueChange={choose} variant={phone ? 'equal' : 'bar'} />;
   return (
     <>
-      <PageHeader title="Project settings" tabs={phone ? undefined : tabs} meta={phone ? 'Saved' : <><span>{scope}</span><span aria-hidden>·</span><span>Saved</span></>} />
+      <PageHeader title="Project settings" tabs={phone ? undefined : tabs} meta={phone ? 'Saved' : <><span className="truncate">{scope}</span><span aria-hidden className="shrink-0">·</span><span className="shrink-0">Saved</span></>} />
       {phone && tabs}
       <Page width="narrow" gap={4}>
         {phone && <Text variant="small" muted>{scope}</Text>}
