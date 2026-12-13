@@ -162,18 +162,22 @@ export interface SyncedPullRequest extends PullRequestRef {
 
 const STATES: Record<string, SyncedPullRequest['state']> = { OPEN: 'open', MERGED: 'merged', CLOSED: 'closed' };
 
+/** One `gh pr list --json` row as a synced pull request, or null when any field is missing or unknown. */
+function syncedPullRequestOf(row: unknown): SyncedPullRequest | null {
+  if (!isRecord(row)) return null;
+  const state = typeof row.state === 'string' ? STATES[row.state] : undefined;
+  if (!state || typeof row.number !== 'number' || typeof row.url !== 'string') return null;
+  if (typeof row.headRefName !== 'string' || typeof row.baseRefName !== 'string') return null;
+  return { number: row.number, url: row.url, head: row.headRefName, base: row.baseRefName, state };
+}
+
 /** The most recent pull requests in any state, for settling which of Relay's open ones have merged. */
 export async function listPullRequestsForSync(repoDir: string, run: RunCommand): Promise<Outcome<SyncedPullRequest[]>> {
   const list = await run('gh', ['pr', 'list', '--state', 'all', '--json', 'number,url,state,headRefName,baseRefName', '--limit', String(SYNC_LIMIT)], repoDir);
   if (!list.ok) return list;
   const rows = parseJson(list.stdout);
-  const pulls: SyncedPullRequest[] = [];
-  for (const row of Array.isArray(rows) ? rows : []) {
-    const state = isRecord(row) && typeof row.state === 'string' ? STATES[row.state] : undefined;
-    if (!isRecord(row) || !state || typeof row.number !== 'number' || typeof row.url !== 'string' || typeof row.headRefName !== 'string' || typeof row.baseRefName !== 'string') {
-      return failed('The GitHub CLI listed pull requests in a form Relay cannot read');
-    }
-    pulls.push({ number: row.number, url: row.url, head: row.headRefName, base: row.baseRefName, state });
-  }
-  return Array.isArray(rows) ? { ok: true, value: pulls } : failed('The GitHub CLI listed pull requests in a form Relay cannot read');
+  const pulls = Array.isArray(rows) ? rows.map(syncedPullRequestOf) : [null];
+  return pulls.every((pull) => pull !== null)
+    ? { ok: true, value: pulls }
+    : failed('The GitHub CLI listed pull requests in a form Relay cannot read');
 }
