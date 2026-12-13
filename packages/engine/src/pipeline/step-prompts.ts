@@ -32,12 +32,19 @@ const REPAIR_CORE = 'Fix the exact root causes of the failing check or review wi
 const DESIGN_CORE = 'Never edit the project\'s source files. Build one self-contained, responsive HTML mock-up: inline CSS, no scripts or external assets, `:root` token fallbacks, '
   + 'a `390px` media query, and no fake phone frame, viewport or tint chrome. Save it with the relay `artifact` tool (`save_design`) and check it with `visual_qa` on desktop and mobile until it is clean.';
 
+/** The release workflow's one model step, whose result is the release's notes. */
+export const RELEASE_NOTES_STEP = 'release_notes';
+
 const AGENT_CORE = 'Follow the task, the rules and the attached records. Ask the owner (`ask_user`) only what is theirs to decide. End as the step\'s task says.';
 
+const RELEASE_NOTES_CORE = 'Write the release notes for the release this task names, in Markdown, for the people who use the product: group what shipped under short headings (features, fixes, other), '
+  + 'say what changed and why it matters in plain words, and invent nothing the shipped slices do not support. Never edit files. Your final message is the notes themselves and nothing else: no preamble, no sign-off.';
+
 /** The mechanics Relay needs from a model step whatever its workflow says: what it must and must not do, and how it hands its work back. Held in engine code so no workflow edit loosens them. */
-export function stepCoreInstructions({ step_type, output }: Pick<WorkflowStep, 'step_type' | 'output'>): string {
+export function stepCoreInstructions({ step_type, step_name, output }: Pick<WorkflowStep, 'step_type' | 'step_name' | 'output'>): string {
   if (step_type === 'review' || output === 'verdict') return REVIEW_CORE;
   if (step_type === 'repair') return REPAIR_CORE;
+  if (step_name === RELEASE_NOTES_STEP) return RELEASE_NOTES_CORE;
   return step_type === 'agent' && output === 'design' ? DESIGN_CORE : AGENT_CORE;
 }
 

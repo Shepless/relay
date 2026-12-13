@@ -76,11 +76,12 @@ export class Worktrees {
 
   /**
    * A fresh build worktree for `runId` on a new `branch` made from `main`, its dependencies set up by the saved build
-   * recipe, ready to build in. A setup that fails removes the worktree and throws `WorktreeSetupError`.
+   * recipe, ready to build in. It is made from `main` unless `baseCommit` says otherwise (a milestone branch's tip). A setup
+   * that fails removes the worktree and throws `WorktreeSetupError`.
    */
-  async createBuild(runId: string, branch: string): Promise<Worktree> {
+  async createBuild(runId: string, branch: string, baseCommit?: string): Promise<Worktree> {
     const recipe = readBuildRecipe(this.conn);
-    const worktree = this.reserve({ kind: 'build', runId, branch }, await this.mainHead());
+    const worktree = this.reserve({ kind: 'build', runId, branch }, baseCommit ?? await this.mainHead());
     return this.add(worktree, 'ready', (path) => prepareWorktree(this.project.repoDir, path, recipe, this.install));
   }
 

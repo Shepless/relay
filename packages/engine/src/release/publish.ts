@@ -2,6 +2,8 @@
 // after a crash mid-publish, it finds its own earlier publish and answers with it instead of publishing twice.
 import type { ReleaseJobOutput } from '@relay-v3/contract';
 import { gitTest, revParse, runGit, type GitProject } from '../git/git';
+import type { Worktrees } from '../git/worktrees';
+import { withCleanTree } from './clean-tree';
 import type { HostInput } from '../tools/preview';
 
 /** Where a registry release's publish stands: building the image, tagging and pushing in git, or pushing the image. */
@@ -17,6 +19,8 @@ export interface PublishRequest {
   readonly commitId?: string | null;
   /** The release being published. */
   readonly releaseId?: string;
+  /** The release's run, which owns the clean worktree its build is made in; without one, the idempotency key names it. */
+  readonly runId?: string;
   /** A sign of life, beaten while a long publish waits, so the idle watchdog leaves it be. */
   readonly heartbeat?: () => void;
   /** Called as the publish enters each phase. */
@@ -188,19 +192,26 @@ async function runJob(jobs: ReleaseJobs, start: Extract<HostInput<'host.release.
  * pushed with the main branch (`gitTagAndPush`); (3) `push`, the image pushed to the registry. Each phase is idempotent
  * by the release's key and commit, so a resume after a crash in any phase repeats nothing already done.
  */
-export function registryPublisher(jobs: ReleaseJobs, project: TagProject, target: RegistryTarget, pollMs = RELEASE_POLL_MS): PublishAdapter {
+export function registryPublisher(
+  jobs: ReleaseJobs, project: TagProject & { readonly worktrees?: Pick<Worktrees, 'createReplay' | 'remove'> }, target: RegistryTarget, pollMs = RELEASE_POLL_MS,
+): PublishAdapter {
   return {
-    async publish({ idempotencyKey, version, notes, signal, commitId, heartbeat, onPhase }) {
+    async publish({ idempotencyKey, version, notes, signal, commitId, heartbeat, onPhase, runId }) {
       signal.throwIfAborted();
       const commit = await pinned(project, commitId);
       const beat = heartbeat ?? ((): void => undefined);
-      const job = (phase: 'build' | 'push') => ({
+      const job = (phase: 'build' | 'push', worktreePath?: string) => ({
         op: 'start' as const, idempotencyKey, phase, registry: target.registry, image: target.image, version, commitId: commit,
         ...(target.dockerfile ? { dockerfile: target.dockerfile } : {}), ...(target.context ? { context: target.context } : {}),
         ...(target.connectionId ? { connectionId: target.connectionId } : {}),
+        ...(worktreePath ? { worktreePath } : {}),
       });
       onPhase?.('build');
-      await runJob(jobs, job('build'), signal, beat, pollMs);
+      // The image is built from a clean checkout of the pinned commit, never from the repository folder's working tree;
+      // without worktrees to make one, the sidecar builds from a `git archive` of the commit, which is as clean.
+      await (project.worktrees
+        ? withCleanTree(project.worktrees, runId ?? idempotencyKey, commit, false, (tree) => runJob(jobs, job('build', tree.path), signal, beat, pollMs))
+        : runJob(jobs, job('build'), signal, beat, pollMs));
       signal.throwIfAborted();
       onPhase?.('git');
       const tagged = await gitTagAndPush(project, { idempotencyKey, version, notes, commitId: commit, signal });
@@ -217,6 +228,7 @@ type CommandRunner = (
   command: string,
   env: Readonly<Record<string, string>>,
   signal: AbortSignal,
+  request: PublishRequest,
 ) => Promise<{ readonly exitCode: number; readonly output: string }>;
 
 /**
@@ -225,8 +237,9 @@ type CommandRunner = (
  */
 export function commandPublisher(run: CommandRunner, command: string): PublishAdapter {
   return {
-    async publish({ idempotencyKey, version, signal }) {
-      const { exitCode, output } = await run(command, { RELAY_RELEASE_KEY: idempotencyKey, RELAY_RELEASE_VERSION: version }, signal);
+    async publish(request) {
+      const { idempotencyKey, version, signal } = request;
+      const { exitCode, output } = await run(command, { RELAY_RELEASE_KEY: idempotencyKey, RELAY_RELEASE_VERSION: version }, signal, request);
       if (exitCode !== 0) throw new Error(`Release command exited ${exitCode}: ${output.trim().slice(-500)}`);
       return { version, commitId: null };
     },

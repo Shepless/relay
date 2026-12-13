@@ -11,11 +11,12 @@ test("Lead's instructions carry Relay's operating rules and name neither the ret
 });
 
 test.each([
-  { name: 'a review', step: { step_type: 'review' }, expected: /adversarial reviewer[^]*Never edit files[^]*one relay `verdict` tool call/ },
-  { name: 'a step that outputs a verdict', step: { step_type: 'agent', output: 'verdict' }, expected: /adversarial reviewer/ },
-  { name: 'a repair', step: { step_type: 'repair' }, expected: /root causes[^]*targeted checks only[^]*`task_done`/ },
-  { name: 'a design agent', step: { step_type: 'agent', output: 'design' }, expected: /Never edit the project's source files[^]*`save_design`[^]*`visual_qa`/ },
-  { name: 'any other agent', step: { step_type: 'agent', output: 'report' }, expected: /`ask_user`/ },
+  { name: 'a review', step: { step_name: 'review', step_type: 'review' }, expected: /adversarial reviewer[^]*Never edit files[^]*one relay `verdict` tool call/ },
+  { name: 'a step that outputs a verdict', step: { step_name: 'x', step_type: 'agent', output: 'verdict' }, expected: /adversarial reviewer/ },
+  { name: 'a repair', step: { step_name: 'repair', step_type: 'repair' }, expected: /root causes[^]*targeted checks only[^]*`task_done`/ },
+  { name: 'a design agent', step: { step_name: 'x', step_type: 'agent', output: 'design' }, expected: /Never edit the project's source files[^]*`save_design`[^]*`visual_qa`/ },
+  { name: 'any other agent', step: { step_name: 'x', step_type: 'agent', output: 'report' }, expected: /`ask_user`/ },
+  { name: 'the release notes step', step: { step_name: 'release_notes', step_type: 'agent', output: 'report' }, expected: /release notes[^]*final message is the notes themselves/ },
 ] as const)('$name gets its own core mechanics', ({ step, expected }) => {
   expect(stepCoreInstructions(step)).toMatch(expected);
 });

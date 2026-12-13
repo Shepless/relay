@@ -15,7 +15,7 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { HostBridge, HostInput } from '../tools/preview';
 import { ReleaseRunner } from '../release/runner';
-import { liveAdapters, releaseNotes, stepTask } from './adapters';
+import { liveAdapters, releaseNotes, stepTask, type LiveDeps } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
 
 const cleanups: (() => void)[] = [];
@@ -230,11 +230,14 @@ function registryRelease(): { conn: ReturnType<typeof testProject>; repo: string
   addSlice(conn, 's1', 'completed');
   conn.prepare(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, version, created_at, updated_at)
     VALUES ('r1', 'm1', 'm1:1', 'Engine', ?, 'running', 'v1.0.0', 1, 1)`).run(JSON.stringify({ kind: 'registry', registry: 'localhost:5000', image: 'relay' }));
+  conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('u1', 'Release', '[]', 'active', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('dn1', 'u1', 'release_notes', 'agent', 'running', 1, 1);
+    INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'open', 1, 1);`);
   return { conn, repo: repo.repo, root: repo.root };
 }
 
 /** The live adapters over `conn` and the repository, with a fake sidecar behind the bridge and leases logged in `events`. */
-function releaseLive(conn: SqlConnection, root: string, repo: string, sidecar: (input: JobInput) => ReleaseJobOutput, events: string[], deployment: DeploymentTarget = { integrationKey: 'relay', mode: 'none' }) {
+function releaseLive(conn: SqlConnection, root: string, repo: string, sidecar: (input: JobInput) => ReleaseJobOutput, events: string[], deployment: DeploymentTarget = { integrationKey: 'relay', mode: 'none' }, overrides: Partial<LiveDeps> = {}) {
   let seq = 0;
   const leases: LeaseClient = {
     requestLease: async (kind, runId) => { const id = `${kind}:${++seq}`; events.push(`req:${id}:${runId}`); return { granted: true, leaseId: id }; },
@@ -247,6 +250,7 @@ function releaseLive(conn: SqlConnection, root: string, repo: string, sidecar: (
     worktrees: testWorktrees(conn, root, repo), tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: null, quota: null, agents: null, config: null }), leases, bridge, releasePollMs: 1,
     spawn: () => { throw new Error('a release publish spawns no runner'); },
+    ...overrides,
   });
 }
 
@@ -266,7 +270,7 @@ test('a live registry publish holds a test lease, beats on every poll, records e
   }, events);
   let beats = 0;
   const published = await adapters.release.publish.publish({
-    idempotencyKey: 'm1:1', version: 'v1.0.0', notes: 'Engine', signal: new AbortController().signal, releaseId: 'r1', heartbeat: () => (beats += 1),
+    idempotencyKey: 'm1:1', version: 'v1.0.0', notes: 'Engine', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1', heartbeat: () => (beats += 1),
   });
   await adapters.settled('release:r1');
 
@@ -290,7 +294,7 @@ test('an aborted live registry publish cancels its sidecar job, releases its lea
   const controller = new AbortController();
   let beats = 0;
   await expect(adapters.release.publish.publish({
-    idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: controller.signal, releaseId: 'r1',
+    idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: controller.signal, releaseId: 'r1', runId: 'u1',
     heartbeat: () => ((beats += 1) === 2 ? controller.abort(new Error('reaped by the watchdog')) : undefined),
   })).rejects.toThrow('reaped by the watchdog');
   expect(ops).toEqual(['start', 'poll', 'cancel']);
@@ -457,7 +461,7 @@ async function republish(state: 'held' | 'running', phase: 'build' | 'push', ret
     return { jobId: job, phase: job, status: input.op === 'start' ? 'running' : 'succeeded', image: 'relay', digest: null, outputTail: '', error: null, durationMs: null };
   }, [], NEW_TARGET);
   if (retried) new ReleaseRunner({ conn, adapters: adapters.release, now: () => 5 }).retry('r1');
-  await adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', heartbeat: () => undefined });
+  await adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1', heartbeat: () => undefined });
   await adapters.settled('release:r1');
   const row = conn.prepare("SELECT target, commit_id AS commitId FROM releases WHERE id = 'r1'").get() as { target: string; commitId: string };
   return { ...row, head, pinned };
@@ -515,4 +519,95 @@ test('routeModelStep stamps the chosen route before runnerLaunch fails and prese
     outcome: 'failed',
     hold: { code: 'no_model', detail: { code: 'no_model', missingSlots: [{ runner: 'agy', model: 'gemini-3-pro', reason: 'signed_out' }] } },
   });
+});
+
+const NOTES_STEP = workflow('release').steps.find((step) => step.step_name === 'release_notes') as WorkflowStep;
+const noteContext = (signal = new AbortController().signal, step: WorkflowStep = NOTES_STEP) =>
+  ({ releaseId: 'r1', runId: 'u1', dispatchId: 'dn1', step, attempt: 1, signal, heartbeat: () => undefined });
+const modelSnapshots = (): LiveDeps['snapshots'] => () =>
+  ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('release')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null });
+
+/** A runner that, asked for the notes, says `reply` (and keeps the prompt it was given), or never answers when `reply` is null. */
+function notesRunner(prompts: string[], reply: string | null): LiveDeps['spawn'] {
+  return () => {
+    const runner = mockRunner(7, {
+      notification: () => undefined,
+      request: (method, params) => {
+        if (method === 'session/new') return Promise.resolve({ sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] });
+        if (method !== 'session/prompt') return Promise.resolve({});
+        prompts.push((params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
+        if (reply === null) return new Promise(() => undefined);
+        runner.peer.notify('session/update', { sessionId: 't1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } });
+        return Promise.resolve({ stopReason: 'end_turn' });
+      },
+    });
+    return runner.child;
+  };
+}
+
+const notesModel = (conn: SqlConnection): unknown => (conn.prepare("SELECT data_json ->> '$.notesModel' AS model FROM releases WHERE id = 'r1'").get() as { model: unknown }).model;
+
+test('the release notes are the configured release_notes model\'s, written from its brief and the shipped slices, with the model kept on the release', async () => {
+  const { conn, repo, root } = registryRelease();
+  commit(repo, { 'package.json': '{"name":"x"}' });
+  const prompts: string[] = [];
+  const adapters = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, { snapshots: modelSnapshots(), spawn: notesRunner(prompts, '## Features\n- Engine shipped') });
+  const result = await adapters.release.notes(noteContext(undefined, { ...NOTES_STEP, brief: 'Mention upgrades.' }));
+  expect(result).toEqual({ version: 'v0.1.0', notes: '## Features\n- Engine shipped' });
+  expect(prompts[0]).toMatch(/release notes[\s\S]*final message is the notes themselves[\s\S]*- Slice s1[\s\S]*This step's brief:\nMention upgrades\./);
+  expect(notesModel(conn)).toBe('opus');
+});
+
+test('with no model that can run it, the release notes are the structured draft and no model is recorded; an abort is never swallowed', async () => {
+  const { conn, repo, root } = registryRelease();
+  commit(repo, { 'package.json': '{"name":"x"}' });
+  conn.prepare("UPDATE releases SET data_json = '{\"notesModel\":\"stale\"}' WHERE id = 'r1'").run();
+  const unrouted = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, []);
+  expect(await unrouted.release.notes(noteContext())).toEqual({ version: 'v0.1.0', notes: 'Engine\n\n- Slice s1' });
+  expect(notesModel(conn)).toBeNull();
+
+  const controller = new AbortController();
+  const hanging = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, { snapshots: modelSnapshots(), spawn: notesRunner([], null) });
+  const notes = hanging.release.notes(noteContext(controller.signal));
+  setTimeout(() => controller.abort(new Error('reaped')), 50);
+  await expect(notes).rejects.toThrow('reaped');
+  expect(notesModel(conn)).toBeNull();
+});
+
+test('the verify check runs in a clean detached worktree of the release\'s commit, never the dirty repository folder, and removes it afterwards', async () => {
+  const { conn, repo, root } = registryRelease();
+  writeFileSync(join(repo, 'dirty.txt'), 'uncommitted');
+  conn.prepare("UPDATE project_settings SET check_command = 'test ! -e dirty.txt && test -e shared.txt' WHERE id = 1").run();
+  const adapters = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, []);
+  await adapters.release.check(noteContext());
+  expect(sh(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+  conn.prepare("UPDATE project_settings SET check_command = 'test ! -e shared.txt' WHERE id = 1").run();
+  await expect(adapters.release.check(noteContext())).rejects.toThrow('The project check');
+  expect(sh(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+});
+
+test('under milestone_branch delivery a slice build starts from its milestone branch\'s tip, under direct from main', async () => {
+  const { conn, repo, root } = registryRelease();
+  const worktrees = testWorktrees(conn, root, repo);
+  sh(repo, 'branch', 'relay/milestone-m1');
+  sh(repo, 'switch', '--quiet', 'relay/milestone-m1');
+  const tip = commit(repo, { 'milestone.txt': 'on the milestone' });
+  sh(repo, 'switch', '--quiet', 'main');
+  conn.db.exec("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES ('rb', 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":1}', 'active', 1, 1)");
+  conn.prepare("UPDATE milestones SET branch_name = 'relay/milestone-m1' WHERE id = 'm1'").run();
+  conn.prepare("UPDATE project_settings SET delivery_mode = 'milestone_branch' WHERE id = 1").run();
+  const adapters = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, {
+    worktrees, snapshots: modelSnapshots(), spawn: notesRunner([], 'built'),
+  });
+  const buildStep = workflow('feature').steps.find((step) => step.step_type === 'agent') as WorkflowStep;
+  const run = (runId: string) => adapters.steps.agent.run({
+    sliceId: 's1', runId, dispatchId: DISPATCH, step: buildStep, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+  });
+  await run('rb');
+  expect(worktrees.buildFor('rb')?.baseCommit).toBe(tip);
+  conn.prepare("UPDATE project_settings SET delivery_mode = 'direct' WHERE id = 1").run();
+  conn.db.exec("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES ('rd', 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":1}', 'active', 1, 1)");
+  await run('rd');
+  expect(worktrees.buildFor('rd')?.baseCommit).toBe(sh(repo, 'rev-parse', 'main'));
 });

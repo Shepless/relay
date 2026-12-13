@@ -1,5 +1,9 @@
 import type { DeploymentTarget } from '@relay-v3/contract';
+import { join } from 'node:path';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { afterEach, expect, test } from 'vitest';
+import type { Worktree } from '../git/worktrees';
 import { commit, tempRepo } from '../git/fixture';
 import { addSlice, testProject } from '../pipeline/fixture';
 import type { HostBridge } from '../tools/preview';
@@ -27,6 +31,15 @@ test.each([
   expect(parsePinnedDeployment(raw)).toEqual(expected);
 });
 
+/** Worktrees whose clean detached checkouts are a temp folder, logging each made at which commit and each removed. */
+function replayWorktrees(events: string[], path: string): DeploymentDeps['worktrees'] {
+  return {
+    project: { repoDir: '/unused', mainBranch: 'main', worktreeRoot: '/unused' }, mainHead: () => Promise.resolve('head'),
+    createReplay: (_key, commitId, { install }) => { events.push(`replay:${commitId}:${String(install)}`); return Promise.resolve({ path } as Worktree); },
+    remove: () => { events.push('removed'); return Promise.resolve(); },
+  };
+}
+
 /** A bridge that keeps the first sidecar job it is asked for, then refuses it so the publish stops there. */
 function stoppingBridge(): { bridge: Pick<HostBridge, 'host'>; jobs: unknown[] } {
   const jobs: unknown[] = [];
@@ -39,7 +52,7 @@ test.each([
   { target: { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app' } as DeploymentTarget, connectionId: 'c1' },
 ])('the $target.integrationKey handler publishes through relay-docker with the connection it names', async ({ target, connectionId }) => {
   const { bridge, jobs } = stoppingBridge();
-  const deps: DeploymentDeps = { worktrees: { project: { repoDir: '/unused', mainBranch: 'main', worktreeRoot: '/unused' }, mainHead: () => Promise.resolve('abc') }, bridge, releasePollMs: 1 };
+  const deps: DeploymentDeps = { worktrees: replayWorktrees([], '/unused'), bridge, releasePollMs: 1 };
   await expect(handlerFor(target).publisher(deps, target).publish({
     idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, commitId: 'abc',
   })).rejects.toThrow('stop');
@@ -48,7 +61,7 @@ test.each([
 });
 
 test('a registry release with no relay-docker to build it fails with that reason, and only a tag pins its commit among the relay modes', async () => {
-  const deps: DeploymentDeps = { worktrees: { project: { repoDir: '/unused', mainBranch: 'main', worktreeRoot: '/unused' }, mainHead: () => Promise.resolve('abc') } };
+  const deps: DeploymentDeps = { worktrees: replayWorktrees([], '/unused') };
   await expect(DEPLOYMENT_HANDLERS['local-docker'].publisher(deps, LOCAL as never).publish({
     idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal,
   })).rejects.toThrow('cannot reach');
@@ -56,7 +69,37 @@ test('a registry release with no relay-docker to build it fails with that reason
   expect([DEPLOYMENT_HANDLERS['local-docker'].pinsCommit(LOCAL as never), DEPLOYMENT_HANDLERS['docker-registry'].pinsCommit(undefined as never)]).toEqual([true, true]);
   expect(await DEPLOYMENT_HANDLERS.relay.publisher(deps, NONE as never).publish({
     idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal,
-  })).toEqual({ version: 'v1', commitId: 'abc' });
+  })).toEqual({ version: 'v1', commitId: 'head' });
+});
+
+test('a registry build is handed a clean detached worktree of the pinned commit, removed once the job ends', async () => {
+  const events: string[] = [];
+  const { bridge, jobs } = stoppingBridge();
+  const deps: DeploymentDeps = { worktrees: replayWorktrees(events, '/tmp/clean'), bridge, releasePollMs: 1 };
+  await expect(handlerFor(LOCAL).publisher(deps, LOCAL).publish({
+    idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, commitId: 'pinned',
+  })).rejects.toThrow('stop');
+  expect(jobs).toEqual([expect.objectContaining({ phase: 'build', commitId: 'pinned', worktreePath: '/tmp/clean' })]);
+  expect(events).toEqual(['replay:pinned:false', 'removed']);
+});
+
+test.each([
+  { name: 'passes', command: 'test "$PWD" = "$RELAY_EXPECTED_CWD"', outcome: 'resolves' },
+  { name: 'fails', command: 'exit 3', outcome: 'rejects' },
+] as const)('a release command that $name runs in a clean installed worktree of the commit (main\'s head when unpinned) that is removed either way', async ({ command, outcome }) => {
+  const tree = realpathSync(mkdtempSync(join(tmpdir(), 'relay-clean-')));
+  try {
+    const events: string[] = [];
+    const target: DeploymentTarget = { integrationKey: 'relay', mode: 'command', command: `RELAY_EXPECTED_CWD=${tree}; export RELAY_EXPECTED_CWD; ${command}` };
+    const publishing = handlerFor(target).publisher({ worktrees: replayWorktrees(events, tree) }, target).publish({
+      idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal, releaseId: 'r1',
+    });
+    if (outcome === 'resolves') await expect(publishing).resolves.toEqual({ version: 'v1', commitId: null });
+    else await expect(publishing).rejects.toThrow('Release command exited 3');
+    expect(events).toEqual(['replay:head:true', 'removed']);
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
 });
 
 const settings = (conn: ReturnType<typeof testProject>, target: string | null): void => {

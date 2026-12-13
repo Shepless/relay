@@ -263,7 +263,7 @@ export class ReleaseRunner {
     if (step.step_type !== 'command') throw new Error(`A release workflow cannot run a ${step.step_type} step`);
     if (step.adapter !== PUBLISH_ADAPTER) return this.options.adapters.check(context).then(() => ({}));
     if (release.version === null) throw new Error('The release has no version to publish: its notes step has not named one');
-    const request = { idempotencyKey: release.idempotencyKey, version: release.version, notes: release.notes, signal, releaseId, heartbeat };
+    const request = { idempotencyKey: release.idempotencyKey, version: release.version, notes: release.notes, signal, releaseId, runId: context.runId, heartbeat };
     return this.options.adapters.publish.publish(request);
   }
 

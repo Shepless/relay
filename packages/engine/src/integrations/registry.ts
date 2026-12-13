@@ -8,6 +8,7 @@ import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapt
 import { ReleaseStore } from '../release/store';
 import { runCommand } from '../pipeline/run-command';
 import type { Worktrees } from '../git/worktrees';
+import { withCleanTree } from '../release/clean-tree';
 import type { HostBridge } from '../tools/preview';
 
 type DeploymentKey = DeploymentTarget['integrationKey'];
@@ -18,7 +19,7 @@ export type BindingSave = Extract<RpcInput<'integrations.bindings'>, { op: 'save
 
 /** What a handler needs to publish: the repository, the hop to `relay-docker` and how often its jobs are polled. */
 export interface DeploymentDeps {
-  readonly worktrees: Pick<Worktrees, 'project' | 'mainHead'>;
+  readonly worktrees: Pick<Worktrees, 'project' | 'mainHead' | 'createReplay' | 'remove'>;
   readonly bridge?: Pick<HostBridge, 'host'>;
   readonly releasePollMs?: number;
 }
@@ -34,7 +35,7 @@ function ociPublisher({ worktrees, bridge, releasePollMs }: DeploymentDeps, targ
   if (!bridge) return { publish: () => Promise.reject(new Error('A registry release is built by relay-docker, which this engine cannot reach')) };
   const { registry, image, dockerfile, context } = target;
   const connectionId = target.integrationKey === 'docker-registry' ? target.connectionId : undefined;
-  return registryPublisher((input) => bridge.host('host.release.job', input), worktrees.project,
+  return registryPublisher((input) => bridge.host('host.release.job', input), { ...worktrees.project, worktrees },
     { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}), ...(connectionId ? { connectionId } : {}) }, releasePollMs);
 }
 
@@ -44,10 +45,12 @@ export const DEPLOYMENT_HANDLERS: { readonly [K in DeploymentKey]: DeploymentHan
     publisher: ({ worktrees }, target) => {
       if (target.mode === 'none') return { publish: async ({ version }) => ({ version, commitId: await worktrees.mainHead() }) };
       if (target.mode === 'tag') return gitTagPublisher(worktrees.project);
-      return commandPublisher(async (command, env, signal) => {
-        const ran = await runCommand({ command, cwd: worktrees.project.repoDir, env, signal });
-        return { exitCode: ran.exitCode ?? 1, output: ran.outputTail };
-      }, target.command);
+      // The command runs in a clean checkout of the release's commit (with its dependencies installed), not the repository folder.
+      return commandPublisher(async (command, env, signal, { commitId, runId, idempotencyKey }) =>
+        withCleanTree(worktrees, runId ?? idempotencyKey, commitId ?? await worktrees.mainHead(), true, async (tree) => {
+          const ran = await runCommand({ command, cwd: tree.path, env, signal });
+          return { exitCode: ran.exitCode ?? 1, output: ran.outputTail };
+        }), target.command);
     },
   },
   'local-docker': { pinsCommit: () => true, publisher: ociPublisher },

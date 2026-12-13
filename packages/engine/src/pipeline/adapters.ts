@@ -2,7 +2,7 @@
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
-import type { DeploymentTarget, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
+import type { DeploymentTarget, DispatchId, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -20,8 +20,10 @@ import type { AgentPrompt, PromptAssembler } from '../files/prompt';
 import { ensureVersionFree, nextReleaseVersion, suggestedTrainVersions } from '../release/version';
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishRequest } from '../release/publish';
-import type { ReleaseAdapters } from '../release/runner';
+import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
 import { ReleaseStore } from '../release/store';
+import { withCleanTree } from '../release/clean-tree';
+import { ensureMilestoneBranch } from '../git/milestone-branch';
 import { routeStep, sameRoute, type Availability } from '../routing/router';
 import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
@@ -35,7 +37,7 @@ import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runne
 import { clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { RuntimeStore, type SliceRuntime } from './runtime';
 import { checkRepairScope, pathsIn } from './scope-guard';
-import { stepIdentity } from './step-prompts';
+import { RELEASE_NOTES_STEP, stepIdentity } from './step-prompts';
 import { buildSliceTask } from './slice-prompt';
 
 export interface LiveDeps {
@@ -500,10 +502,23 @@ function withLastWords<T extends Pick<StepResult, 'outcome' | 'summary'>>(result
 }
 
 /** Where a model step works, the build worktree it works in, and whether it is a build/repair step that writes in the worktree. */
-async function workplace({ worktrees }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; writable: boolean; build?: Worktree }> {
+async function workplace({ conn, worktrees }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; writable: boolean; build?: Worktree }> {
   if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, writable: false };
-  const build = worktrees.buildFor(context.runId) ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`);
+  const build = worktrees.buildFor(context.runId) ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`, await milestoneBase(conn, worktrees, source.sliceId));
   return { cwd: build.path, writable: context.step.step_type !== 'review' && context.step.step_name !== REPLAN, build };
+}
+
+const DELIVERY_MODE = 'SELECT delivery_mode AS mode FROM project_settings WHERE id = 1';
+const MILESTONE_OF_SLICE = `SELECT m.id AS id, m.code AS code, m.branch_name AS branchName
+  FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
+
+/** Where a slice's build starts under `milestone_branch` delivery: the tip of its milestone's branch (made on first use), so it lands on what its milestone already holds. Undefined (main) otherwise. */
+async function milestoneBase(conn: SqlConnection, worktrees: Worktrees, sliceId: string): Promise<string | undefined> {
+  if ((conn.prepare(DELIVERY_MODE).get() as { mode: string }).mode !== 'milestone_branch') return undefined;
+  const milestone = conn.prepare(MILESTONE_OF_SLICE).get(sliceId) as { id: string; code: string | null; branchName: string | null } | undefined;
+  if (!milestone) return undefined;
+  const { branch } = await ensureMilestoneBranch(conn, worktrees, milestone);
+  return revParse(worktrees.project.repoDir, `refs/heads/${branch}`);
 }
 
 /** A delivery build or repair: refused when it changed nothing, else its work committed, so the branch tip is what it built. */
@@ -716,16 +731,79 @@ async function finishBuild(deps: LiveDeps, build: Worktree, context: StepContext
 function releaseAdapters(deps: LiveDeps): ReleaseAdapters {
   const { conn, worktrees } = deps;
   return {
-    notes: async ({ releaseId, signal }) => {
+    notes: async (context) => {
+      const { releaseId, signal } = context;
       await pinDeployment(deps, releaseId);
-      return releaseNotes(conn, worktrees.project.repoDir, releaseId, signal);
+      const draft = await releaseNotes(conn, worktrees.project.repoDir, releaseId, signal);
+      const written = await agentNotes(deps, context, draft);
+      recordNotesModel(conn, releaseId, written?.model ?? null);
+      return { version: draft.version, notes: written?.notes ?? draft.notes };
     },
-    async check({ signal, heartbeat }) {
-      const ran = await runCheck(deps, worktrees.project.repoDir, signal, heartbeat);
+    async check({ releaseId, runId, signal, heartbeat }) {
+      const row = conn.prepare('SELECT commit_id AS commitId FROM releases WHERE id = ?').get(releaseId) as { commitId: string | null } | undefined;
+      // The check runs on a clean checkout of the release's commit (its dependencies installed), never the repository folder's working tree.
+      const ran = await withCleanTree(worktrees, runId, row?.commitId ?? await worktrees.mainHead(), true, (tree) => runCheck(deps, tree.path, signal, heartbeat));
       if (!ran.passed) throw new Error(ran.summary);
     },
     publish: { publish: (request) => publishRelease(deps, request) },
   };
+}
+
+/** Keeps which model wrote the release's notes (`$.notesModel`), or clears it when the structured draft stands. */
+function recordNotesModel(conn: SqlConnection, releaseId: string, model: string | null): void {
+  const data = "CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END";
+  conn.transaction(() => {
+    conn.prepare(`UPDATE releases SET data_json = ${model === null ? `json_remove(${data}, '$.notesModel')` : `json_set(${data}, '$.notesModel', ?)`} WHERE id = ?`)
+      .run(...(model === null ? [releaseId] : [model, releaseId]));
+    conn.changed('releases', releaseId);
+  });
+}
+
+/**
+ * The release notes as the configured `release_notes` step's model writes them from the structured `draft` and the step's
+ * brief: its last message. Null (the draft stands) when no model can run the step now or its turn fails; an abort is never
+ * swallowed, so a reaped dispatch stays reaped.
+ */
+async function agentNotes(deps: LiveDeps, context: ReleaseStepContext, draft: { notes: string; version: string }): Promise<{ notes: string; model: string } | null> {
+  const snap = deps.snapshots();
+  const availability = availabilityOf(snap, deps.now());
+  if (!availability) return null;
+  const routed = routeStep({ workflowSlug: 'release', step: context.step, tried: [], excluded: [] }, availability);
+  if (routed.kind === 'hold') return null;
+  const { route } = routed;
+  const launch = runnerLaunch(route.runner, availability.subscriptions, secretEnvFor(snap.secrets, route.runner));
+  if (typeof launch === 'string') return null;
+  const { signal } = context;
+  const sessionId = randomUUID();
+  const agent = stepIdentity(context.step);
+  try {
+    return await withLease(deps.leases, 'agent', context.releaseId, async ({ budget }) => {
+      const acp = await AcpSession.start({
+        conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: deps.worktrees.project.repoDir, env: launch.launch.env,
+        dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
+        caller: { role: 'worker', sessionId, dispatchId: context.dispatchId as DispatchId }, ...(budget ? { budget } : {}),
+        ...(deps.onAuthFailed ? { onAuthFailed: deps.onAuthFailed } : {}),
+      }, signal);
+      const stop = (): void => acp.kill();
+      signal.addEventListener('abort', stop, { once: true });
+      try {
+        const task = `Write the release notes for ${draft.version}. The slices it ships, as Relay lists them:\n\n${draft.notes}${briefOf(context.step)}`;
+        const end = await acp.prompt(await promptOf(deps, { sessionId, instructions: agent.instructions, task }), 'step');
+        signal.throwIfAborted(); // an abort kills the runner, which ends the turn as failed: that is an abort, not a fallback
+        if (end.state === 'failed') return null;
+        const notes = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
+        return notes ? { notes, model: route.model } : null;
+      } finally {
+        signal.removeEventListener('abort', stop);
+        acp.kill();
+        await acp.exited;
+      }
+    }, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    console.error(`relay-engine: release notes of ${context.releaseId} fall back to the structured draft:`, error);
+    return null;
+  }
 }
 
 const RELEASE_OF_KEY = 'SELECT id, version, commit_id AS commitId FROM releases WHERE idempotency_key = ?';
