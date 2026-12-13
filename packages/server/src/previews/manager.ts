@@ -574,7 +574,7 @@ export class PreviewManager {
   /** Where a started preview answers, and whether it opted into the Dev Bridge, counting this as a visit; else why it cannot be reached. */
   private async reach(projectId: string): Promise<{ upstream: string; devBridge: boolean } | { status: number; error: string; state: Status['state'] }> {
     const row = this.options.store.previews.get(projectId);
-    if (!row || !isActive(row.state)) return { status: 503, error: 'This preview is not running', state: row?.state ?? 'stopped' };
+    if (!row || !isActive(row.state)) return notRunning(row?.state ?? 'stopped');
     let upstream: string | null;
     try {
       upstream = await this.adapterOf(projectId).upstream(projectId);
@@ -582,7 +582,7 @@ export class PreviewManager {
     } catch (error) {
       return { status: 502, error: `The preview could not be reached: ${reasonOf(error)}`, state: 'failed' };
     }
-    if (upstream === null) return { status: 503, error: row.state === 'starting' ? 'This preview is starting' : 'This preview is not running', state: row.state };
+    if (upstream === null) return notRunning(row.state);
     const { config } = row;
     return { upstream, devBridge: (config?.kind === 'web-process' || config?.kind === 'web-compose') && config.devBridge === true };
   }
@@ -672,6 +672,10 @@ export class PreviewManager {
 }
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** A preview with no upstream to forward to yet: one still starting says so, so its placeholder can reload until it answers. */
+const notRunning = (state: Status['state']): { status: number; error: string; state: Status['state'] } =>
+  ({ status: 503, error: state === 'starting' ? 'This preview is starting' : 'This preview is not running', state });
 
 /** Why a preview is failed: what the adapter said, else the services it read as failed, else a plain statement. */
 const failureOf = ({ lastError, services }: AdapterStatus): string => {
