@@ -1,5 +1,5 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { Fragment, useEffect, useId, useState, type KeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useId, useState, type KeyboardEvent } from 'react';
 import { navigate } from '../layouts/nav';
 import { cn } from '../ui/cn';
 import { Icon } from './relay/Icon';
@@ -12,6 +12,7 @@ const OTHER_DIALOG = '[role="dialog"], [role="alertdialog"]';
 function useToggleShortcut(open: boolean, setOpen: (open: boolean) => void): void {
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.repeat || event.defaultPrevented) return;
       if (event.key.toLowerCase() !== 'k' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       if (!open && document.querySelector(OTHER_DIALOG) !== null) return;
       event.preventDefault();
@@ -28,14 +29,19 @@ export function QuickSwitcher(source: QuickSwitcherSource) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const listId = useId();
-  useToggleShortcut(open, setOpen);
-  const items = filterQuickSwitcherItems(buildQuickSwitcherItems(source), query);
-  const active = Math.min(index, items.length - 1);
-  const change = (next: boolean) => {
+  // Every open/close path (Esc, outside click, shortcut, pick) goes through here so a reopen starts fresh.
+  const change = useCallback((next: boolean) => {
     setOpen(next);
     setQuery('');
     setIndex(0);
-  };
+  }, []);
+  useToggleShortcut(open, change);
+  const items = filterQuickSwitcherItems(buildQuickSwitcherItems(source), query);
+  const active = Math.min(index, items.length - 1);
+  const activeId = items[active] === undefined ? undefined : `${listId}:${items[active].id}`;
+  useEffect(() => {
+    if (open && activeId !== undefined) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, activeId]);
   const go = (href: string) => {
     change(false);
     navigate(href);
@@ -66,7 +72,7 @@ export function QuickSwitcher(source: QuickSwitcherSource) {
               role="combobox"
               aria-expanded
               aria-controls={listId}
-              aria-activedescendant={items[active] === undefined ? undefined : `${listId}:${items[active].id}`}
+              aria-activedescendant={activeId}
               aria-label="Go to"
               autoComplete="off"
               placeholder="Go to…"

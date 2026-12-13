@@ -18,20 +18,26 @@ afterEach(() => {
 });
 
 test('items: Home and projects always, screens only inside a project, update only when offered', () => {
-  const labels = (projectId: string | null, updateTo: string | null) => buildQuickSwitcherItems({ projects: PROJECTS, projectId, updateTo }).map((item) => `${item.group}/${item.label}`);
+  const labels = (projectId: string | null, updateTo: string | null) => buildQuickSwitcherItems({ projects: PROJECTS, projectId, settingsFromId: projectId, updateTo }).map((item) => `${item.group}/${item.label}`);
   const outside = labels(null, null);
   expect(outside.slice(0, 3)).toEqual(['Go to/Home', 'Go to/Alpha', 'Go to/p2']);
   expect(outside.filter((label) => label.startsWith('This project'))).toEqual([]);
   expect(outside.filter((label) => label.startsWith('System settings'))).toHaveLength(5);
   expect(outside.some((label) => label.startsWith('Update'))).toBe(false);
-  const inside = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', updateTo: '3.21.0' });
+  const inside = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', settingsFromId: 'p1', updateTo: '3.21.0' });
   expect(inside.filter((item) => item.group === 'This project')).toHaveLength(8);
   expect(inside.find((item) => item.id === 'update')).toMatchObject({ label: 'Update to v3.21.0', href: '#/settings/server?from=p1' });
   expect(inside.find((item) => item.id === 'project:p1')?.needsYou).toBe(true);
 });
 
+test('items: in Settings opened from a project, no project screens, but Settings links keep where it was opened from', () => {
+  const items = buildQuickSwitcherItems({ projects: PROJECTS, projectId: null, settingsFromId: 'p1', updateTo: null });
+  expect(items.some((item) => item.group === 'This project')).toBe(false);
+  expect(items.find((item) => item.id === 'settings:general')?.href).toBe('#/settings/general?from=p1');
+});
+
 test('filter keeps items containing every token, ignoring case', () => {
-  const items = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', updateTo: null });
+  const items = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', settingsFromId: 'p1', updateTo: null });
   expect(filterQuickSwitcherItems(items, '  SERVER up ').map((item) => item.label)).toEqual(['Server & Updates']);
   expect(filterQuickSwitcherItems(items, '').length).toBe(items.length);
   expect(filterQuickSwitcherItems(items, 'zzz')).toEqual([]);
@@ -39,7 +45,7 @@ test('filter keeps items containing every token, ignoring case', () => {
 
 function mount() {
   const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => root.render(<QuickSwitcher projects={PROJECTS} projectId="p1" updateTo="3.21.0" />));
+  act(() => root.render(<QuickSwitcher projects={PROJECTS} projectId="p1" settingsFromId="p1" updateTo="3.21.0" />));
   return root;
 }
 const key = (init: KeyboardEventInit, target: EventTarget = document) => act(() => void target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })));
@@ -51,6 +57,8 @@ test('Cmd/Ctrl+K toggles, and never opens over another dialog', () => {
   key({ key: 'k', metaKey: true });
   expect(input()).not.toBeNull();
   expect(document.body.textContent).toContain('Needs you');
+  key({ key: 'k', metaKey: true, repeat: true }, input()!);
+  expect(input()).not.toBeNull();
   key({ key: 'k', ctrlKey: true }, input()!);
   expect(input()).toBeNull();
   const other = document.body.appendChild(document.createElement('div'));
@@ -78,7 +86,7 @@ test('arrows, Home and End move the selection (wrapping), and Enter navigates an
   act(() => root.unmount());
 });
 
-test('typing filters live, shows the empty state, and closing resets the query', () => {
+test('typing filters live, shows the empty state, and closing by Esc or the shortcut resets query and selection', () => {
   const root = mount();
   key({ key: 'k', ctrlKey: true });
   const type = (value: string) => {
@@ -96,5 +104,12 @@ test('typing filters live, shows the empty state, and closing resets the query',
   expect(input()).toBeNull();
   key({ key: 'k', ctrlKey: true });
   expect(input()?.value).toBe('');
+  type('settings');
+  key({ key: 'End' }, input()!);
+  key({ key: 'k', ctrlKey: true }, input()!);
+  expect(input()).toBeNull();
+  key({ key: 'k', ctrlKey: true });
+  expect(input()?.value).toBe('');
+  expect(selected()).toBe('Home');
   act(() => root.unmount());
 });

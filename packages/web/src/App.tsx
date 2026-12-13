@@ -131,7 +131,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
         <Page location={location} projectId={projectId} fromProjectId={fromProjectId} version={version} updateTo={updateTo} themePreference={themePreference} />
       </AppShell>
       {switcher(contextId)}
-      <QuickSwitcher projects={projects?.projects ?? []} projectId={contextId} updateTo={updateTo} />
+      <QuickSwitcher projects={projects?.projects ?? []} projectId={projectId} settingsFromId={contextId} updateTo={updateTo} />
     </>
   );
 }

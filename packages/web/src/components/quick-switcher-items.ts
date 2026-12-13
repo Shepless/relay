@@ -14,13 +14,15 @@ export interface QuickSwitcherItem {
 
 export interface QuickSwitcherSource {
   readonly projects: readonly { readonly projectId: string; readonly summary: { readonly title: string; readonly needs: number } }[];
-  /** The project the owner is in (or came to Settings from), if any. */
+  /** The project the owner is in, if any; only then are its screens offered. */
   readonly projectId: string | null;
+  /** The project Settings links return to (the current one, or the one Settings was opened from). */
+  readonly settingsFromId: string | null;
   readonly updateTo: string | null;
 }
 
 /** Every place the switcher can jump to, grouped in display order. Navigation only: no item acts. */
-export function buildQuickSwitcherItems({ projects, projectId, updateTo }: QuickSwitcherSource): QuickSwitcherItem[] {
+export function buildQuickSwitcherItems({ projects, projectId, settingsFromId, updateTo }: QuickSwitcherSource): QuickSwitcherItem[] {
   const items: QuickSwitcherItem[] = [{ id: 'home', group: 'Go to', label: 'Home', icon: 'house', href: homeHref() }];
   for (const project of projects) {
     items.push({ id: `project:${project.projectId}`, group: 'Go to', label: project.summary.title || project.projectId, icon: 'layers', href: projectHref(project.projectId, 'lead'), needsYou: project.summary.needs > 0 });
@@ -28,8 +30,8 @@ export function buildQuickSwitcherItems({ projects, projectId, updateTo }: Quick
   if (projectId !== null) {
     for (const screen of PROJECT_NAV) items.push({ id: `screen:${screen.id}`, group: 'This project', label: screen.label, icon: NAV_ICON[screen.id], href: projectHref(projectId, screen.id) });
   }
-  for (const section of SETTINGS_NAV) items.push({ id: `settings:${section.id}`, group: 'System settings', label: section.label, icon: NAV_ICON[section.id], href: settingsHref(section.id, projectId) });
-  if (updateTo !== null) items.push({ id: 'update', group: 'Update', label: `Update to ${shownVersion(updateTo)}`, icon: 'arrow-up', href: settingsHref('server', projectId) });
+  for (const section of SETTINGS_NAV) items.push({ id: `settings:${section.id}`, group: 'System settings', label: section.label, icon: NAV_ICON[section.id], href: settingsHref(section.id, settingsFromId) });
+  if (updateTo !== null) items.push({ id: 'update', group: 'Update', label: `Update to ${shownVersion(updateTo)}`, icon: 'arrow-up', href: settingsHref('server', settingsFromId) });
   return items;
 }
 

@@ -235,3 +235,16 @@ test('Cmd+K opens the quick switcher over the views already followed: opening it
   expect(window.location.hash).toBe('#/p/p2/lead');
   act(() => app.root.unmount());
 });
+
+test('in Settings opened from a project the quick switcher offers no project screens, yet Settings picks keep that project', async () => {
+  const app = renderApp('#/settings/general?from=p1');
+  await app.projects('p1');
+  await settle();
+  act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })));
+  const options = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+  expect(options.some((each) => each.textContent === 'Efficiency')).toBe(false);
+  act(() => options.find((each) => each.textContent === 'Workflows')?.click());
+  await settle();
+  expect(window.location.hash).toBe('#/settings/workflows?from=p1');
+  act(() => app.root.unmount());
+});
