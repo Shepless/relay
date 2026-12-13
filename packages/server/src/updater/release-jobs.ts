@@ -5,9 +5,12 @@
 // `relay.release.commit` labels, so a build already done (even before this sidecar restarted) is not done again.
 // Only `node:*` modules may be imported here.
 import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { TAIL_BYTES, trimTailBytes, type RunCommand, type SpawnCommand, type SpawnedCommand } from './commands';
 import { matchesRepoDigest, redactSecret, withDockerConfig, type RegistryAuth } from './registry';
-import { checkoutOf, contextInsideCheckout, insideCheckout, isValidProjectId, Refusal, type ProjectPath } from './workspace';
+import { checkoutOf, contextInsideCheckout, insideCheckout, isValidProjectId, Refusal, worktreeOf, type ProjectPath, type WorktreesRoot } from './workspace';
 
 type Phase = 'build' | 'push';
 type JobState = 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -42,6 +45,8 @@ interface ReleaseRequest {
   readonly idempotencyKey: string;
   readonly dockerfile: string;
   readonly context: string;
+  /** A clean worktree at `commitId` to build from; null builds from a `git archive` of the commit. */
+  readonly worktreePath: string | null;
 }
 
 interface Job {
@@ -60,7 +65,14 @@ export interface ReleaseJobDeps {
   /** The long, cancellable `build` and `push`. */
   readonly spawn: SpawnCommand;
   readonly projectPath: ProjectPath;
+  readonly worktreesRoot: WorktreesRoot;
   readonly now?: () => number;
+}
+
+/** The tree a build reads, and how to drop it once the job is over. */
+interface BuildSource {
+  readonly dir: string;
+  release(): Promise<void>;
 }
 
 export const MAX_JOBS = 64;
@@ -68,6 +80,7 @@ const KEEP_VERSIONS = 3;
 const BUILD_MS = 30 * 60_000;
 const PUSH_MS = 15 * 60_000;
 const QUERY_MS = 30_000;
+const GIT_MS = 120_000;
 const KEY_LABEL = 'relay.release.key';
 const COMMIT_LABEL = 'relay.release.commit';
 
@@ -111,6 +124,7 @@ function releaseRequestOf(body: Record<string, unknown>): ReleaseRequest {
     idempotencyKey: field(body, 'idempotencyKey', IDEMPOTENCY_KEY, 128),
     dockerfile: optionalPath(body, 'dockerfile', 'Dockerfile'),
     context: optionalPath(body, 'context', '.'),
+    worktreePath: body['worktreePath'] === undefined ? null : field(body, 'worktreePath', PATH_ARG, 1024),
   };
 }
 
@@ -170,10 +184,29 @@ export class ReleaseJobs {
    * job with the same id runs again. Refused with 409 while another release job of the same project is running.
    * `auth` is used by this run's Docker commands only, through a private `DOCKER_CONFIG`; the job never holds it.
    */
-  start(projectId: string, body: Record<string, unknown>, auth?: RegistryAuth): { status: 200 | 202; job: ReleaseJobView } {
+  async start(projectId: string, body: Record<string, unknown>, auth?: RegistryAuth): Promise<{ status: 200 | 202; job: ReleaseJobView }> {
     const request = releaseRequestOf(body);
     const checkout = checkoutOf(this.deps.projectPath, projectId);
     const id = releaseJobId(projectId, request);
+    const attached = this.admit(projectId, id);
+    if (attached) return attached;
+    const source = request.phase === 'build' ? await this.sourceOf(projectId, checkout, request) : null;
+    let launched = false;
+    try {
+      // The source took awaits to prepare: another start may have got in meanwhile.
+      const raced = this.admit(projectId, id);
+      if (raced) return raced;
+      const paths = source && { dockerfile: insideCheckout(source.dir, request.dockerfile), context: contextInsideCheckout(source.dir, request.context) };
+      const started = this.launch(projectId, id, request, paths, source, auth);
+      launched = true;
+      return started;
+    } finally {
+      if (!launched) await source?.release();
+    }
+  }
+
+  /** The running or succeeded job `id` to attach to, nothing when the job may start; 409 while another of the project's jobs runs. */
+  private admit(projectId: string, id: string): { status: 200; job: ReleaseJobView } | undefined {
     const existing = this.jobs.get(id);
     if (existing && existing.view.projectId === projectId && existing.view.state !== 'failed' && existing.view.state !== 'cancelled') {
       this.touch(id);
@@ -181,9 +214,43 @@ export class ReleaseJobs {
     }
     const busy = [...this.jobs.values()].find((job) => job.view.projectId === projectId && job.view.state === 'running');
     if (busy) throw new Refusal(409, `Release job ${busy.view.id} (${busy.view.phase} ${busy.view.version}) is already running for this project`);
-    const paths = request.phase === 'build'
-      ? { dockerfile: insideCheckout(checkout, request.dockerfile), context: contextInsideCheckout(checkout, request.context) }
-      : null;
+    return undefined;
+  }
+
+  /**
+   * The tree a build reads: the vetted worktree whose `HEAD` is the commit (400 otherwise), or, with none given, a temp
+   * `git archive` of the commit, so uncommitted or untracked files in the project's own checkout never reach the build.
+   * The mount of the projects folder is read-only, so the archive goes to the sidecar's own temp dir.
+   */
+  private async sourceOf(projectId: string, checkout: string, request: ReleaseRequest): Promise<BuildSource> {
+    const { run, worktreesRoot, projectPath } = this.deps;
+    if (request.worktreePath !== null) {
+      const dir = await worktreeOf(projectPath, worktreesRoot, projectId, request.worktreePath, run);
+      const head = await run('git', ['-C', dir, 'rev-parse', 'HEAD'], QUERY_MS);
+      if (head.code !== 0 || !head.output.trim().startsWith(request.commitId)) throw new Refusal(400, `The worktree is not at commit ${request.commitId}`);
+      return { dir, release: async () => undefined };
+    }
+    const parent = await mkdtemp(join(tmpdir(), 'relay-release-'));
+    const release = (): Promise<void> => rm(parent, { recursive: true, force: true });
+    try {
+      const dir = join(parent, 'src');
+      const tar = join(parent, 'src.tar');
+      const archived = await run('git', ['-C', checkout, 'archive', '--format=tar', '-o', tar, request.commitId], GIT_MS);
+      if (archived.code !== 0) throw new Refusal(400, `Commit ${request.commitId} could not be archived`);
+      await mkdir(dir);
+      const unpacked = await run('tar', ['-xf', tar, '-C', dir], GIT_MS);
+      if (unpacked.code !== 0) throw new Refusal(400, `Commit ${request.commitId} could not be unpacked`);
+      return { dir, release };
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  }
+
+  private launch(
+    projectId: string, id: string, request: ReleaseRequest, paths: { dockerfile: string; context: string } | null,
+    source: BuildSource | null, auth: RegistryAuth | undefined,
+  ): { status: 202; job: ReleaseJobView } {
     const job: Job = {
       view: {
         id, projectId, phase: request.phase, state: 'running', image: `${baseOf(request)}:${request.version}`, version: request.version,
@@ -195,7 +262,13 @@ export class ReleaseJobs {
     this.jobs.delete(id);
     this.jobs.set(id, job);
     this.evict();
-    void withDockerConfig(request.registry, auth, (extraEnv) => this.execute(job, paths, extraEnv)).then(
+    void withDockerConfig(request.registry, auth, async (extraEnv) => {
+      try {
+        return await this.execute(job, paths, extraEnv);
+      } finally {
+        await source?.release();
+      }
+    }).then(
       (done) => this.finish(job, job.cancelled ? 'cancelled' : 'succeeded', done),
       (error: unknown) => this.finish(job, job.cancelled ? 'cancelled' : 'failed', { message: error instanceof Error ? error.message : String(error) }),
     );

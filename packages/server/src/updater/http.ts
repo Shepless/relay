@@ -58,8 +58,8 @@ function routes({ updater, previews, run, projectPath, releases }: ApiDeps): Rec
     'POST /previews/:id/refresh': async ({ id }) => ok(await previews.refresh(id)),
     'GET /previews/:id/logs': async ({ id, query }) => ok(await previews.logs(id, query.get('service'), Number(query.get('lines') ?? 200))),
     'POST /previews/:id/exec': async ({ id, body }) => ok(await previews.exec(id, body['containerId'], body['command'])),
-    'POST /releases/:id/jobs': ({ id, body }) => {
-      const { status, job } = releases.start(id, body, parseAuthBody(body));
+    'POST /releases/:id/jobs': async ({ id, body }) => {
+      const { status, job } = await releases.start(id, body, parseAuthBody(body));
       return [status, { ok: true, job }];
     },
     'GET /releases/:id/jobs/:jobId': ({ id, jobId }) => ok({ ok: true, job: releases.get(id, jobId) }),

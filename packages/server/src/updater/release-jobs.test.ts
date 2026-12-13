@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Updater } from './apply';
-import { commandSpawner, TAIL_BYTES } from './commands';
+import { commandRunner, commandSpawner, TAIL_BYTES, type RunCommand } from './commands';
 import { fakeClock, relayHome, scratch, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from './fixture';
 import { listenApi } from './http';
 import { Previews } from './previews';
@@ -53,13 +54,34 @@ function docker(state: { labels?: Record<string, Record<string, string>>; tags?:
   });
 }
 
+/**
+ * `run` with `git archive` and `tar` scripted: the archive "extracts" a copy of `dir`, and every folder extracted into
+ * is listed in `sources`. Anything else goes to `run`.
+ */
+function withArchive(dir: string, run: RunCommand, sources: string[]): RunCommand {
+  return async (cmd, args, timeoutMs, env) => {
+    if (cmd === 'git' && args.includes('archive')) return { code: 0, output: '' };
+    if (cmd === 'tar') {
+      const target = args[args.indexOf('-C') + 1] ?? '';
+      sources.push(target);
+      cpSync(dir, target, { recursive: true, verbatimSymlinks: true });
+      return { code: 0, output: '' };
+    }
+    return run(cmd, args, timeoutMs, env);
+  };
+}
+
 function jobs(dir = checkout(), run = docker().run, spawn = scriptedSpawn()) {
-  const releases = new ReleaseJobs({ run, spawn: spawn.spawn, projectPath: (id) => (id === 'p-a' || id === 'p-b' ? dir : null) });
-  return { releases, spawn, dir };
+  const sources: string[] = [];
+  const releases = new ReleaseJobs({
+    run: withArchive(dir, run, sources), spawn: spawn.spawn, projectPath: (id) => (id === 'p-a' || id === 'p-b' ? dir : null),
+    worktreesRoot: () => join(dir, '..', 'worktrees'),
+  });
+  return { releases, spawn, dir, sources };
 }
 
 describe('input validation', () => {
-  test('flag injection or a malformed registry, image, version, commitId or idempotencyKey is refused with 400 before Docker runs', () => {
+  test('flag injection or a malformed registry, image, version, commitId or idempotencyKey is refused with 400 before Docker runs', async () => {
     const run = docker();
     const { releases, spawn } = jobs(checkout(), run.run);
     const bad: Record<string, unknown[]> = {
@@ -74,11 +96,11 @@ describe('input validation', () => {
     };
     for (const [name, values] of Object.entries(bad)) {
       for (const value of values) {
-        expect(() => releases.start('p-a', { ...REQUEST, [name]: value }), `${name}=${String(value)}`).toThrow(expect.objectContaining({ status: 400 }));
+        await expect(releases.start('p-a', { ...REQUEST, [name]: value }), `${name}=${String(value)}`).rejects.toMatchObject({ status: 400 });
       }
     }
-    expect(() => releases.start('../p-a', REQUEST)).toThrow(expect.objectContaining({ status: 400 }));
-    expect(() => releases.start('p-z', REQUEST)).toThrow(expect.objectContaining({ status: 404 }));
+    await expect(releases.start('../p-a', REQUEST)).rejects.toMatchObject({ status: 400 });
+    await expect(releases.start('p-z', REQUEST)).rejects.toMatchObject({ status: 404 });
     expect(() => releases.get('../p-a', '0'.repeat(24))).toThrow(expect.objectContaining({ status: 400 }));
     expect(() => releases.cancel('../p-a', '0'.repeat(24))).toThrow(expect.objectContaining({ status: 400 }));
     expect(() => releases.get('p-a', '../../etc')).toThrow(expect.objectContaining({ status: 400 }));
@@ -89,7 +111,7 @@ describe('input validation', () => {
 
   test('accepts v-prefixed semver versions as well as bare semver', async () => {
     const { releases, spawn } = jobs();
-    const { status, job } = releases.start('p-a', { ...REQUEST, version: 'v3.1.0', idempotencyKey: 'release-v3.1.0' });
+    const { status, job } = await releases.start('p-a', { ...REQUEST, version: 'v3.1.0', idempotencyKey: 'release-v3.1.0' });
     expect(status).toBe(202);
     expect(job.image).toBe('localhost:5000/relay/app:v3.1.0');
     await settle();
@@ -111,18 +133,19 @@ describe('input validation', () => {
 
 describe('build', () => {
   test('builds with BuildKit, RELAY_VERSION, inline cache, cache-from :latest, release labels and both tags, then succeeds', async () => {
-    const { releases, spawn, dir } = jobs();
-    const { status, job } = releases.start('p-a', REQUEST);
+    const { releases, spawn, sources } = jobs();
+    const { status, job } = await releases.start('p-a', REQUEST);
     expect(status).toBe(202);
+    const [src = ''] = sources;
     expect(job).toMatchObject({ state: 'running', phase: 'build', image: 'localhost:5000/relay/app:1.4.0', id: releaseJobId('p-a', REQUEST) });
     await settle();
 
     expect(spawn.processes.map((p) => p.line)).toEqual([[
-      'docker build', `-f ${join(dir, 'Dockerfile')}`,
+      'docker build', `-f ${join(src, 'Dockerfile')}`,
       '--build-arg RELAY_VERSION=1.4.0', '--build-arg BUILDKIT_INLINE_CACHE=1',
       '--cache-from localhost:5000/relay/app:latest',
       '--label relay.release.key=release-1.4.0', '--label relay.release.commit=abc1234def',
-      '-t localhost:5000/relay/app:1.4.0', '-t localhost:5000/relay/app:latest', dir,
+      '-t localhost:5000/relay/app:1.4.0', '-t localhost:5000/relay/app:latest', src,
     ].join(' ')]);
     expect(spawn.processes[0]?.extraEnv).toEqual({ DOCKER_BUILDKIT: '1' });
 
@@ -134,17 +157,17 @@ describe('build', () => {
   });
 
   test('a build context inside the checkout is passed as its real path', async () => {
-    const { releases, spawn, dir } = jobs();
-    releases.start('p-a', { ...REQUEST, context: 'app', dockerfile: './Dockerfile' });
+    const { releases, spawn, sources } = jobs();
+    await releases.start('p-a', { ...REQUEST, context: 'app', dockerfile: './Dockerfile' });
     await settle();
-    expect(spawn.processes[0]?.line.endsWith(` ${join(dir, 'app')}`)).toBe(true);
+    expect(spawn.processes[0]?.line.endsWith(` ${join(sources[0] ?? '', 'app')}`)).toBe(true);
   });
 
   test('an image already labelled with this key and commit is not rebuilt (as after a sidecar restart)', async () => {
     const labels = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def' } };
     const scripted = docker({ labels });
     const { releases, spawn } = jobs(checkout(), scripted.run);
-    const { job } = releases.start('p-a', REQUEST);
+    const { job } = await releases.start('p-a', REQUEST);
     await settle();
     expect(spawn.processes).toEqual([]);
     expect(scripted.calls).toContain('docker tag localhost:5000/relay/app:1.4.0 localhost:5000/relay/app:latest'); // :latest re-pointed at this version
@@ -152,16 +175,16 @@ describe('build', () => {
 
     // the same tag built from another commit is rebuilt
     const other = jobs(checkout(), docker({ labels }).run);
-    other.releases.start('p-a', { ...REQUEST, commitId: 'fff0000' });
+    await other.releases.start('p-a', { ...REQUEST, commitId: 'fff0000' });
     await settle();
     expect(other.spawn.processes).toHaveLength(1);
   });
 
   test('a second start of the same job attaches to it instead of building again', async () => {
     const { releases, spawn } = jobs();
-    const first = releases.start('p-a', REQUEST);
+    const first = await releases.start('p-a', REQUEST);
     await settle();
-    const second = releases.start('p-a', { ...REQUEST });
+    const second = await releases.start('p-a', { ...REQUEST });
     expect(second.status).toBe(200);
     expect(second.job.id).toBe(first.job.id);
     expect(spawn.processes).toHaveLength(1);
@@ -169,27 +192,27 @@ describe('build', () => {
     spawn.processes[0]?.exit(0);
     await settle();
     // a finished success is answered, not redone
-    expect(releases.start('p-a', REQUEST)).toMatchObject({ status: 200, job: { state: 'succeeded' } });
+    expect(await releases.start('p-a', REQUEST)).toMatchObject({ status: 200, job: { state: 'succeeded' } });
     expect(spawn.processes).toHaveLength(1);
   });
 
   test('a failed build is reported and runs again when started again', async () => {
     const { releases, spawn } = jobs();
-    const { job } = releases.start('p-a', REQUEST);
+    const { job } = await releases.start('p-a', REQUEST);
     await settle();
     spawn.processes[0]?.write('ERROR: failed to solve\n');
     spawn.processes[0]?.exit(1);
     await settle();
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'docker build failed (1)', output: 'ERROR: failed to solve\n' });
 
-    expect(releases.start('p-a', REQUEST).status).toBe(202);
+    expect((await releases.start('p-a', REQUEST)).status).toBe(202);
     await settle();
     expect(spawn.processes).toHaveLength(2);
   });
 
   test('cancel sends the running build SIGTERM and the job ends cancelled', async () => {
     const { releases, spawn } = jobs();
-    const { job } = releases.start('p-a', REQUEST);
+    const { job } = await releases.start('p-a', REQUEST);
     await settle();
     expect(releases.cancel('p-a', job.id).state).toBe('running');
     expect(spawn.processes[0]?.cancelled()).toBe(true);
@@ -202,7 +225,7 @@ describe('build', () => {
 
   test('a cancel before the build command starts stops the job without running it', async () => {
     const { releases, spawn } = jobs();
-    const { job } = releases.start('p-a', REQUEST);
+    const { job } = await releases.start('p-a', REQUEST);
     releases.cancel('p-a', job.id);
     await settle();
     expect(spawn.processes).toEqual([]);
@@ -211,15 +234,96 @@ describe('build', () => {
 
   test('another release job of the same project is refused with 409 while one runs; other projects are not held', async () => {
     const { releases, spawn } = jobs();
-    releases.start('p-a', REQUEST);
+    await releases.start('p-a', REQUEST);
     await settle();
-    expect(() => releases.start('p-a', { ...REQUEST, idempotencyKey: 'release-1.5.0', version: '1.5.0' })).toThrow(expect.objectContaining({ status: 409 }));
-    expect(() => releases.start('p-a', { ...REQUEST, phase: 'push' })).toThrow(expect.objectContaining({ status: 409 }));
-    expect(releases.start('p-b', REQUEST).status).toBe(202);
+    await expect(releases.start('p-a', { ...REQUEST, idempotencyKey: 'release-1.5.0', version: '1.5.0' })).rejects.toMatchObject({ status: 409 });
+    await expect(releases.start('p-a', { ...REQUEST, phase: 'push' })).rejects.toMatchObject({ status: 409 });
+    expect((await releases.start('p-b', REQUEST)).status).toBe(202);
 
     spawn.processes[0]?.exit(0);
     await settle();
-    expect(releases.start('p-a', { ...REQUEST, idempotencyKey: 'release-1.5.0', version: '1.5.0' }).status).toBe(202);
+    expect((await releases.start('p-a', { ...REQUEST, idempotencyKey: 'release-1.5.0', version: '1.5.0' })).status).toBe(202);
+  });
+});
+
+describe('clean source', () => {
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' }).trim();
+
+  /** A real repo with one committed Dockerfile, then a dirty tracked edit and an untracked file; plus a detached worktree at the commit. */
+  function repo() {
+    const root = scratch();
+    const dir = join(root, 'checkout');
+    mkdirSync(dir);
+    git(dir, 'init', '-q');
+    writeFileSync(join(dir, 'Dockerfile'), 'FROM scratch\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-qm', 'one');
+    const commitId = git(dir, 'rev-parse', 'HEAD');
+    writeFileSync(join(dir, 'Dockerfile'), 'FROM dirty\n');
+    writeFileSync(join(dir, 'secret.env'), 'TOKEN=1\n');
+    const worktrees = join(root, 'worktrees');
+    mkdirSync(worktrees);
+    const worktree = join(worktrees, 'wt');
+    git(dir, 'worktree', 'add', '-q', '--detach', worktree, commitId);
+    const spawn = scriptedSpawn();
+    const real = commandRunner({ PATH: process.env['PATH'], HOME: process.env['HOME'] });
+    const scripted = docker().run;
+    const releases = new ReleaseJobs({
+      run: (cmd, args, ms, env) => (cmd === 'docker' ? scripted(cmd, args, ms, env) : real(cmd, args, ms, env)), spawn: spawn.spawn,
+      projectPath: (id) => (id === 'p-a' ? dir : null), worktreesRoot: () => worktrees,
+    });
+    return { releases, spawn, dir, commitId, worktree, root };
+  }
+
+  /** The Dockerfile text and secret presence of the folder `docker build` was given, read while the build runs. */
+  const builtFrom = (line: string | undefined) => {
+    const context = (line ?? '').split(' ').at(-1) ?? '';
+    return { dockerfile: readFileSync(join(context, 'Dockerfile'), 'utf8'), secret: existsSync(join(context, 'secret.env')), context };
+  };
+
+  test('without a worktree the build reads a git archive of the commit, never the dirty checkout, and the temp dir goes when the job ends', async () => {
+    const { releases, spawn, commitId } = repo();
+    const { job } = await releases.start('p-a', { ...REQUEST, commitId });
+    await settle();
+    const built = builtFrom(spawn.processes[0]?.line);
+    expect(built).toMatchObject({ dockerfile: 'FROM scratch\n', secret: false });
+    spawn.processes[0]?.exit(0);
+    await settle();
+    expect(releases.get('p-a', job.id).state).toBe('succeeded');
+    expect(existsSync(built.context)).toBe(false);
+  });
+
+  test('the temp archive is also deleted when the build fails or is cancelled, or the commit is unknown', async () => {
+    const { releases, spawn, commitId } = repo();
+    await releases.start('p-a', { ...REQUEST, commitId });
+    await settle();
+    const failed = builtFrom(spawn.processes[0]?.line).context;
+    spawn.processes[0]?.exit(1);
+    await settle();
+    expect(existsSync(failed)).toBe(false);
+
+    const { job } = await releases.start('p-a', { ...REQUEST, commitId, idempotencyKey: 'again' });
+    await settle();
+    const cancelled = builtFrom(spawn.processes[1]?.line).context;
+    releases.cancel('p-a', job.id);
+    await settle();
+    expect(existsSync(cancelled)).toBe(false);
+
+    await expect(releases.start('p-a', { ...REQUEST, commitId: 'deadbeef', idempotencyKey: 'bad' })).rejects.toMatchObject({ status: 400 });
+    expect(spawn.processes).toHaveLength(2);
+  });
+
+  test('a vetted worktree at the commit is built in place; an escaped one is 403 and one at another commit is 400', async () => {
+    const { releases, spawn, commitId, worktree, root } = repo();
+    await releases.start('p-a', { ...REQUEST, commitId, worktreePath: worktree });
+    await settle();
+    expect(builtFrom(spawn.processes[0]?.line)).toMatchObject({ context: worktree, dockerfile: 'FROM scratch\n', secret: false });
+    spawn.processes[0]?.exit(0);
+    await settle();
+    expect(existsSync(worktree)).toBe(true);
+
+    await expect(releases.start('p-a', { ...REQUEST, commitId, worktreePath: root, idempotencyKey: 'x1' })).rejects.toMatchObject({ status: 403 });
+    await expect(releases.start('p-a', { ...REQUEST, commitId: 'abcdef0', worktreePath: worktree, idempotencyKey: 'x2' })).rejects.toMatchObject({ status: 400 });
   });
 });
 
@@ -229,7 +333,7 @@ describe('push', () => {
   test('pushes :version and :latest, answers the pushed digest, and keeps only the newest 3 semver tags', async () => {
     const run = docker({ labels: built, tags: ['latest', '1.0.0', '1.4.0', '1.3.9', '1.10.0-rc.1', '1.2.0', '<none>', 'dev'] });
     const { releases, spawn } = jobs(checkout(), run.run, scriptedSpawn(() => ({ code: 0, output: 'pushed\n' })));
-    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' });
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
     await settle();
 
     expect(spawn.processes.map((p) => p.line)).toEqual(['docker push localhost:5000/relay/app:1.4.0', 'docker push localhost:5000/relay/app:latest']);
@@ -242,7 +346,7 @@ describe('push', () => {
     const base = docker({ labels: built, tags: ['1.0.0', '1.1.0', '1.2.0', '1.4.0'] });
     const run: typeof base.run = async (cmd, args, ms) => (args[0] === 'rmi' ? { code: 1, output: 'image is in use' } : base.run(cmd, args, ms));
     const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: '' })));
-    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' });
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
     await settle();
     expect(releases.get('p-a', job.id).state).toBe('succeeded');
   });
@@ -253,7 +357,7 @@ describe('push', () => {
     const base = docker({ labels: { 'docker.io/shepless/relay:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def' } } });
     const run: typeof base.run = (cmd, args, ms) => (args[3]?.includes('RepoDigests') ? Promise.resolve({ code: 0, output: JSON.stringify(['other/repo@sha256:0', digest]) }) : base.run(cmd, args, ms));
     const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: '' })));
-    const { job } = releases.start('p-a', hub);
+    const { job } = await releases.start('p-a', hub);
     await settle();
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', digest });
   });
@@ -270,7 +374,7 @@ describe('push', () => {
       return base.run(cmd, args, ms);
     };
     const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: 'line\n' })));
-    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' });
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
     await settle();
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'running', output: 'line\nline\n' });
     releaseDigest?.();
@@ -280,7 +384,7 @@ describe('push', () => {
 
   test('pushing an image that was not built for this release fails without pushing', async () => {
     const { releases, spawn } = jobs(checkout(), docker({ labels: {} }).run);
-    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' });
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
     await settle();
     expect(spawn.processes).toEqual([]);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('build it first') });
@@ -307,7 +411,7 @@ describe('registry credentials', () => {
 
   test('a push runs both pushes through one 0600 DOCKER_CONFIG, removed afterwards, and neither the job nor its output keeps the secret', async () => {
     const { releases, spawn } = jobs(checkout(), docker({ labels: built }).run);
-    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' }, AUTH);
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' }, AUTH);
     await vi.waitFor(() => expect(spawn.processes).toHaveLength(1));
     const dir = configOf(spawn.processes[0]?.extraEnv);
     expect(statSync(join(dir, 'config.json')).mode & 0o777).toBe(0o600);
@@ -330,7 +434,7 @@ describe('registry credentials', () => {
 
   test('a failed build redacts the secret from its output and message, and removes the folder', async () => {
     const { releases, spawn } = jobs();
-    const { job } = releases.start('p-a', REQUEST, AUTH);
+    const { job } = await releases.start('p-a', REQUEST, AUTH);
     await vi.waitFor(() => expect(spawn.processes).toHaveLength(1));
     const dir = configOf(spawn.processes[0]?.extraEnv);
     expect(spawn.processes[0]?.extraEnv).toMatchObject({ DOCKER_BUILDKIT: '1' });
@@ -351,7 +455,7 @@ describe('registry credentials', () => {
       throw new Error(LEAKY.trim());
     });
     const { releases, spawn } = jobs(checkout(), throwing.run);
-    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' }, AUTH);
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' }, AUTH);
     await vi.waitFor(() => expect(releases.get('p-a', job.id).state).toBe('failed'));
 
     const done = releases.get('p-a', job.id);
@@ -363,7 +467,7 @@ describe('registry credentials', () => {
 
   test('a cancelled build removes the folder', async () => {
     const { releases, spawn } = jobs();
-    const { job } = releases.start('p-a', REQUEST, AUTH);
+    const { job } = await releases.start('p-a', REQUEST, AUTH);
     await vi.waitFor(() => expect(spawn.processes).toHaveLength(1));
     const dir = configOf(spawn.processes[0]?.extraEnv);
     expect(existsSync(dir)).toBe(true);
@@ -374,7 +478,7 @@ describe('registry credentials', () => {
 
   test('without credentials no DOCKER_CONFIG is set', async () => {
     const { releases, spawn } = jobs(checkout(), docker({ labels: built }).run, scriptedSpawn(() => ({ code: 0, output: '' })));
-    releases.start('p-a', { ...REQUEST, phase: 'push' });
+    await releases.start('p-a', { ...REQUEST, phase: 'push' });
     await settle();
     expect(spawn.processes.map((p) => p.extraEnv)).toEqual([{}, {}]);
   });
@@ -385,7 +489,7 @@ describe('bounds', () => {
     const { releases } = jobs(checkout(), docker().run, scriptedSpawn(() => ({ code: 0, output: '' })));
     const ids: string[] = [];
     for (let i = 0; i < MAX_JOBS + 6; i++) {
-      ids.push(releases.start('p-a', { ...REQUEST, idempotencyKey: `k-${i}` }).job.id);
+      ids.push((await releases.start('p-a', { ...REQUEST, idempotencyKey: `k-${i}` })).job.id);
       await settle();
       if (i === MAX_JOBS - 1) releases.get('p-a', ids[0] ?? ''); // job 0 read again before the cap is reached: it outlives 1..6
     }
@@ -396,7 +500,7 @@ describe('bounds', () => {
 
   test('a job keeps only the last 8 KB of its output', async () => {
     const { releases, spawn } = jobs();
-    const { job } = releases.start('p-a', REQUEST);
+    const { job } = await releases.start('p-a', REQUEST);
     await settle();
     spawn.processes[0]?.write(`${'x'.repeat(20_000)}THE END`);
     expect(Buffer.byteLength(releases.get('p-a', job.id).output)).toBeLessThanOrEqual(TAIL_BYTES);
@@ -408,7 +512,7 @@ describe('bounds', () => {
 
     // Multi-byte UTF-8 never splits a character or exceeds 8 KB after decoding
     const utf8 = jobs();
-    const { job: uJob } = utf8.releases.start('p-a', REQUEST);
+    const { job: uJob } = await utf8.releases.start('p-a', REQUEST);
     await settle();
     utf8.spawn.processes[0]?.write(`a${'é'.repeat(5_000)}`);
     utf8.spawn.processes[0]?.exit(0);

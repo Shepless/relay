@@ -30,7 +30,7 @@ async function sidecar(stopping: Promise<void> = Promise.resolve()) {
     latestVersion: async () => '3.13.0',
   });
   const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', worktreesRoot: () => '/relay/worktrees', host: '127.0.0.1' });
-  server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a', releases: new ReleaseJobs({ run: docker.run, spawn: scriptedSpawn().spawn, projectPath: () => '/work/p-a' }) }, '127.0.0.1', 0);
+  server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a', releases: new ReleaseJobs({ run: docker.run, spawn: scriptedSpawn().spawn, projectPath: () => '/work/p-a', worktreesRoot: () => '/work/worktrees' }) }, '127.0.0.1', 0);
   return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, docker, registry, updater };
 }
 

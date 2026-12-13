@@ -465,11 +465,12 @@ async function releaseJob(
 ): Promise<ReleaseJobOutput> {
   switch (input.op) {
     case 'start': {
-      const { idempotencyKey, phase, registry, image, version, commitId, dockerfile, context, connectionId } = input;
+      const { idempotencyKey, phase, registry, image, version, commitId, dockerfile, context, worktreePath, connectionId } = input;
       return releases.startReleaseJob(projectId, {
         idempotencyKey, phase, registry, image, version, commitId,
         ...(dockerfile === undefined ? {} : { dockerfile }),
         ...(context === undefined ? {} : { context }),
+        ...(worktreePath === undefined ? {} : { worktreePath }),
         ...(connectionId === undefined ? {} : { auth: integrations.resolveRegistryAuth(connectionId, registry) }),
       });
     }

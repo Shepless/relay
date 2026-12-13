@@ -133,6 +133,8 @@ const releaseJobInput = discriminated(
     commitId: name,
     dockerfile: optional(name),
     context: optional(name),
+    /** A clean detached worktree of the project at `commitId` to build from; omitted, the sidecar builds from a `git archive` of the commit. */
+    worktreePath: optional(name),
     /** The stored registry connection whose credentials the server resolves for this job; only its id crosses IPC, never a secret. */
     connectionId: optional(name),
   }),

@@ -205,6 +205,8 @@ export interface ReleaseJobRequest {
   readonly commitId: string;
   readonly dockerfile?: string;
   readonly context?: string;
+  /** A clean worktree of the project at `commitId`; the sidecar vets it and builds from it. */
+  readonly worktreePath?: string;
   /** The registry's credentials, when it needs them; used for this run only. */
   readonly auth?: RegistryCredentials;
 }

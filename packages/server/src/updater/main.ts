@@ -35,7 +35,7 @@ const updater = new Updater({
 const previews = new Previews({ run: commandRunner({ PATH: process.env['PATH'], HOME: process.env['HOME'] }), projectPath, worktreesRoot: (id) => join(config.relayHome, 'projects', id, 'worktrees'), host: config.previewHost });
 // release builds run the project's own Dockerfile: the Docker CLI gets what it needs to reach the daemon, not this sidecar's token
 const dockerEnv = Object.fromEntries(['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONFIG'].flatMap((key) => (process.env[key] === undefined ? [] : [[key, process.env[key]]])));
-const releases = new ReleaseJobs({ run: commandRunner(dockerEnv), spawn: commandSpawner(dockerEnv), projectPath });
+const releases = new ReleaseJobs({ run: commandRunner(dockerEnv), spawn: commandSpawner(dockerEnv), projectPath, worktreesRoot: (id) => join(config.relayHome, 'projects', id, 'worktrees') });
 const server = await listenApi({ token: config.token, updater, previews, run: runCommand, projectPath, releases }, config.host, config.port);
 process.stdout.write(`relay-docker: serving on http://${config.host}:${config.port} for service ${config.service}\n`);
 
