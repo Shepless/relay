@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { ADAPTER_CAPABILITIES, clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, serverToClient, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
+import { ADAPTER_CAPABILITIES, clientWatching, engineToServer, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, SUBSCRIPTION_AUTH_PHASES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
@@ -713,4 +713,57 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
   expect(viewPatch.parse(patch)).toEqual(patch);
   expect(viewSub.parse({ type: 'view.sub', subId: 's1', view: { name: 'triggers', projectId: 'p1' } })).toMatchObject({ view: { name: 'triggers' } });
   expect(viewSub.safeParse({ type: 'view.sub', subId: 's1', view: { name: 'triggers' } })).toMatchObject({ ok: false, issues: [{ path: '$.view.projectId' }] });
+});
+
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 104, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(104);
+  const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
+  const ops = [
+    { op: 'start', id: 'claude', methodId: 'claudeai' },
+    { op: 'submit', id: 'claude', code: 'one-time-code' },
+    { op: 'cancel', id: 'claude' },
+    { op: 'setSecret', id: 'claude', envKey: 'ANTHROPIC_API_KEY', value: 'sk-ant-1234567890' },
+    { op: 'clearSecret', id: 'claude', envKey: 'ANTHROPIC_API_KEY' },
+    { op: 'logout', id: 'claude' },
+  ] as const;
+  for (const op of ops) expect(input.parse(op), op.op).toEqual(op);
+  expect(input.safeParse({ id: 'claude' })).toMatchObject({ ok: false, issues: [{ path: '$.op' }] });
+  expect(input.safeParse({ op: 'submit', id: 'claude', code: '' })).toMatchObject({ ok: false, issues: [{ path: '$.code' }] });
+
+  const interactions: readonly SubscriptionAuthInteraction[] = [
+    { kind: 'browser_code', url: 'https://claude.ai/oauth', prompt: 'Open link', inputLabel: 'Code', secretInput: true },
+    { kind: 'device_code', url: 'https://auth.openai.com/codex/device', code: 'ABCD-1234', prompt: 'Enter code', expiresAt: 500 },
+    { kind: 'command', command: 'claude auth login', prompt: 'Run command' },
+  ];
+  for (const interaction of interactions) {
+    const flow: SubscriptionAuthFlow = { phase: SUBSCRIPTION_AUTH_PHASES[1] satisfies SubscriptionAuthPhase, methodId: 'claudeai', interaction, message: 'Waiting', startedAt: 1, expiresAt: 100 };
+    expect(output.parse({ status: 'waiting', flow, command: null, message: 'Waiting' })).toEqual({ status: 'waiting', flow, command: null, message: 'Waiting' });
+  }
+  expect(output.parse({ status: 'signed_out', flow: null, command: null, message: 'Signed out' })).toEqual({ status: 'signed_out', flow: null, command: null, message: 'Signed out' });
+
+  expect(Object.keys(PROVIDER_AUTH_SPECS).sort()).toEqual(['acp', 'agy', 'claude', 'codex']);
+  expect(providerAuthSpec('claude').methods.map((m) => m.id)).toEqual(['claudeai', 'console', 'sso']);
+  expect(providerAuthSpec('claude').secretKeys.map((k) => k.envKey)).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY']);
+  expect(providerAuthSpec('custom-acp')).toEqual(PROVIDER_AUTH_SPECS['acp']);
+  expect(providerAuthSpec('custom-acp').allowCustomSecretKeys).toBe(true);
+
+  for (const [provider, url] of [
+    ['claude', 'https://claude.ai/oauth/authorize'],
+    ['claude', 'https://console.anthropic.com/login'],
+    ['claude', 'https://AUTH.CLAUDE.COM/sso'],
+    ['agy', 'https://accounts.google.com/o/oauth2/v2/auth'],
+    ['codex', 'https://auth.openai.com/codex/device'],
+  ] as const) expect(isAllowedAuthUrl(provider, url), `${provider} ${url}`).toBe(true);
+
+  for (const [provider, url] of [
+    ['claude', 'http://claude.ai/oauth'],
+    ['claude', 'https://user:pass@claude.ai/oauth'],
+    ['claude', 'https://claude.ai:8443/oauth'],
+    ['claude', 'https://evil-claude.ai/oauth'],
+    ['claude', 'https://claude.ai.evil.com/oauth'],
+    ['agy', 'https://claude.ai/oauth'],
+    ['codex', 'https://accounts.google.com/o/oauth2/v2/auth'],
+    ['acp', 'https://claude.ai/oauth'],
+    ['claude', 'not-a-url'],
+  ] as const) expect(isAllowedAuthUrl(provider, url), `${provider} ${url}`).toBe(false);
 });

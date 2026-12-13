@@ -1,4 +1,4 @@
-import { INTEGRATION_CATALOG, type IntegrationConnection, type ViewPatch, type ViewSub } from '@relay-v3/contract';
+import { INTEGRATION_CATALOG, type IntegrationConnection, type Subscription, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { EngineState } from '../supervisor/lifecycle';
 
@@ -26,7 +26,11 @@ export const isSystemView = (ref: ViewRef): ref is Extract<ViewRef, { name: Syst
 export const integrationsListing = (connections: readonly IntegrationConnection[]) => ({ catalog: INTEGRATION_CATALOG, connections });
 
 /** Reads one served view's whole value: one query per view, however many sockets follow it. */
-export function systemViews(store: GlobalStore, engineState: (projectId: string) => EngineState): (name: SystemViewName) => ViewValue {
+export function systemViews(
+  store: GlobalStore,
+  engineState: (projectId: string) => EngineState,
+  listSubscriptions: () => Subscription[] = () => store.subscriptions.list(),
+): (name: SystemViewName) => ViewValue {
   return (name) => {
     switch (name) {
       case 'projects':
@@ -37,7 +41,7 @@ export function systemViews(store: GlobalStore, engineState: (projectId: string)
       case 'workflows':
         return { name, value: { workflows: store.workflows.list() } };
       case 'subscriptions':
-        return { name, value: { subscriptions: store.subscriptions.list() } };
+        return { name, value: { subscriptions: listSubscriptions() } };
       case 'integrations':
         return { name, value: integrationsListing(store.integrations.list()) };
     }

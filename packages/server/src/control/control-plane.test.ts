@@ -176,10 +176,15 @@ test('sign-in authenticates over ACP when the tool advertises a method, else ans
   const tools = fakeTools();
   const { store, rpc } = plane([], tools);
   await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'codex', label: 'Codex' });
-  expect(await rpc['global.subscriptions.signIn']({ id: 'codex' })).toEqual({ status: 'command_required', command: 'codex login --device-auth', message: expect.any(String) });
+  expect(await rpc['global.subscriptions.signIn']({ op: 'start', id: 'codex' })).toMatchObject({
+    status: 'command_required',
+    command: 'codex login --device-auth',
+    flow: { phase: 'waiting', interaction: { kind: 'command', command: 'codex login --device-auth' } },
+    message: expect.any(String),
+  });
 
   store.subscriptions.recordProbe('codex', { ...probeRecordOf(store.subscriptions.get('codex')!), auth: { signedIn: false, account: null, signInCommand: 'codex login', authMethods: [{ id: 'chatgpt', name: 'ChatGPT', description: null }] } });
-  expect(await rpc['global.subscriptions.signIn']({ id: 'codex' })).toMatchObject({ status: 'signed_in' });
+  expect(await rpc['global.subscriptions.signIn']({ op: 'start', id: 'codex' })).toMatchObject({ status: 'signed_in', flow: { phase: 'succeeded' } });
   expect(tools.probe).toHaveBeenLastCalledWith(expect.anything(), { methodId: 'chatgpt' });
   expect(store.subscriptions.get('codex')!.auth.signedIn).toBe(true);
 });
@@ -531,6 +536,16 @@ test("an engine's host calls reach only its own project: its preview is configur
   // the host's house rules live in Relay's home, reached by the same global.rules the owner's screens call
   await answerOf({ name: 'global.rules', input: { op: 'set', content: '# Rules' } });
   expect(await answerOf({ name: 'global.rules', input: { op: 'get' } })).toMatchObject({ answer: { name: 'global.rules', output: { content: '# Rules' } } });
+
+  // raw auth codes and API keys/tokens are owner-only: engine host.call may never submit or setSecret
+  expect(await answerOf({ name: 'global.subscriptions.signIn', input: { op: 'submit', id: 'claude', code: 'secret-code' } })).toMatchObject({
+    type: 'host.error',
+    error: { code: 'invalid' },
+  });
+  expect(await answerOf({ name: 'global.subscriptions.signIn', input: { op: 'setSecret', id: 'claude', envKey: 'ANTHROPIC_API_KEY', value: 'sk-ant-1234567890' } })).toMatchObject({
+    type: 'host.error',
+    error: { code: 'invalid' },
+  });
 });
 
 test('global.rules reads none as empty and saves atomically through a temp file it never leaves behind', async () => {
@@ -760,7 +775,7 @@ test('SubscriptionService injects opened SecretBox env into probes, auth, usage 
     ...probeRecordOf(store.subscriptions.get('claude')!),
     auth: { signedIn: false, account: null, signInCommand: 'claude auth login', authMethods: [{ id: 'oauth', name: 'OAuth', description: null }] },
   });
-  await rpc['global.subscriptions.signIn']({ id: 'claude' });
+  await rpc['global.subscriptions.signIn']({ op: 'start', id: 'claude' });
   expect(tools.probe.mock.lastCall?.[0].env).toEqual({ BASE: '1', ANTHROPIC_API_KEY: 'sk-ant-secret-9999' });
 
   await subscriptions.update('claude', '1.5.0');

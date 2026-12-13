@@ -59,7 +59,7 @@ function callFor(socket: RelaySocket, id: string, action: Exclude<SubscriptionAc
     case 'probe':
       return () => socket.call('global.subscriptions.probe', { id, force: true });
     case 'signIn':
-      return async () => notify(id, (await socket.call('global.subscriptions.signIn', { id, ...(action.methodId === undefined ? {} : { methodId: action.methodId }) })).message);
+      return async () => notify(id, (await socket.call('global.subscriptions.signIn', { op: 'start', id, ...(action.methodId === undefined ? {} : { methodId: action.methodId }) })).message);
     case 'refreshUsage':
       return change({ op: 'refreshUsage', id, force: true });
     case 'update':

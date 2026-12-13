@@ -364,7 +364,16 @@ function subscriptionActions(bridge: HostBridge): Record<string, ToolHandler> {
     check_updates: (args) => change({ op: 'checkUpdates', id: id(args) }),
     update: (args) => change({ op: 'update', id: named(args), targetVersion: args.targetVersion }),
     carry_on: (args) => change({ op: 'carryOn', id: id(args) }),
-    sign_in: (args) => bridge.host('global.subscriptions.signIn', { id: named(args), ...defined({ methodId: args.methodId as string | undefined }) }),
+    sign_in: async (args) => {
+      const result = await bridge.host('global.subscriptions.signIn', { op: 'start', id: named(args), ...defined({ methodId: args.methodId as string | undefined }) });
+      if (result.flow?.interaction?.kind === 'browser_code') {
+        return { ...result, next: 'Share the sign-in URL with the owner; they must paste the one-time code in System → Subscriptions (never in chat).' };
+      }
+      return result;
+    },
+    cancel_sign_in: (args) => bridge.host('global.subscriptions.signIn', { op: 'cancel', id: named(args) }),
+    sign_out: (args) => bridge.host('global.subscriptions.signIn', { op: 'logout', id: named(args) }),
+    clear_secret: (args) => bridge.host('global.subscriptions.signIn', { op: 'clearSecret', id: named(args), envKey: text(args, 'envKey') }),
     probe: (args) => bridge.host('global.subscriptions.probe', defined({ id: id(args), force: args.force as boolean | undefined })),
   };
 }

@@ -131,8 +131,8 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
   expect(screen.calls('global.subscriptions.probe').at(-1)).toEqual({ force: true });
 
   click(card('ChatGPT Pro'), 'Sign in');
-  expect(screen.calls('global.subscriptions.signIn')).toEqual([{ id: 'codex' }]);
-  await screen.answer('global.subscriptions.signIn', { status: 'command_required', command: 'codex login', message: 'Run codex login in a terminal on this host, then probe ChatGPT Pro again.' });
+  expect(screen.calls('global.subscriptions.signIn')).toEqual([{ op: 'start', id: 'codex' }]);
+  await screen.answer('global.subscriptions.signIn', { status: 'command_required', flow: null, command: 'codex login', message: 'Run codex login in a terminal on this host, then probe ChatGPT Pro again.' });
   expect(card('ChatGPT Pro').querySelector('[role="status"]')?.textContent).toContain('Run codex login');
   await pick('ChatGPT Pro actions', 'Probe');
   expect(card('ChatGPT Pro').querySelector('[role="status"]')).toBeNull(); // a new action clears what the last sign-in said

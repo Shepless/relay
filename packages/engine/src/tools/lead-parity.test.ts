@@ -59,6 +59,8 @@ const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
 
 /** Why the owner alone sends a connection's access token, and tests an unsaved draft (which carries one). */
 const SECRET_OWNER_ONLY = 'Raw credentials are owner-only in the Integrations UI, so tokens never enter Lead\'s chat transcript or runner logs.';
+/** Why the owner alone submits one-time auth codes, callback URLs, and API keys/tokens for subscriptions. */
+const SUBSCRIPTION_SECRET_OWNER_ONLY = 'One-time auth codes, callback URLs and API keys/tokens are owner-only in Subscriptions, so raw credentials never enter Lead\'s chat transcript or runner logs.';
 
 /**
  * Branches and fields of RPCs Lead's tools reach (`rpc#op=branch.field`, as `surface` names them) that no Lead call
@@ -79,6 +81,13 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'chat.send#kind=steer.mentions': 'Mentions are the owner\'s `@` picks in the message box, above.',
   'global.subscriptions.change#op=add.launch': 'A launch command, args and env run a program on the owner\'s host: only the owner sets one.',
   'global.subscriptions.change#op=edit.launch': 'A launch command, args and env run a program on the owner\'s host: only the owner sets one.',
+  'global.subscriptions.signIn#op=submit': SUBSCRIPTION_SECRET_OWNER_ONLY,
+  'global.subscriptions.signIn#op=submit.id': SUBSCRIPTION_SECRET_OWNER_ONLY,
+  'global.subscriptions.signIn#op=submit.code': SUBSCRIPTION_SECRET_OWNER_ONLY,
+  'global.subscriptions.signIn#op=setSecret': SUBSCRIPTION_SECRET_OWNER_ONLY,
+  'global.subscriptions.signIn#op=setSecret.id': SUBSCRIPTION_SECRET_OWNER_ONLY,
+  'global.subscriptions.signIn#op=setSecret.envKey': SUBSCRIPTION_SECRET_OWNER_ONLY,
+  'global.subscriptions.signIn#op=setSecret.value': SUBSCRIPTION_SECRET_OWNER_ONLY,
   'integrations.connections#op=add.secret': SECRET_OWNER_ONLY,
   'integrations.connections#op=edit.secret': SECRET_OWNER_ONLY,
   'integrations.connections#op=test.integrationKey': SECRET_OWNER_ONLY,
@@ -167,6 +176,7 @@ const STATUS = {
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.workflows.list': { workflows: ['global', 'project'].map((scope) => ({ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope, overridden: false })) },
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
+  'global.subscriptions.signIn': { status: 'waiting', flow: null, command: null, message: 'ok' },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
   'global.settings.get': { settings: { theme: 'carbon', governorTestSlots: null } },
   'global.rules': { content: '- Be plain' },
@@ -387,7 +397,9 @@ const PLAN: readonly Plan[] = [
       { action: 'add', subscriptionId: 'work', label: 'Work', providerKey: 'claude' }, { action: 'edit', subscriptionId: 'work', label: 'Job', providerKey: 'claude' },
       { action: 'refresh_usage', subscriptionId: 'work', force: true }, { action: 'check_updates', subscriptionId: 'work' },
       { action: 'update', subscriptionId: 'work', targetVersion: '2.0.0' }, { action: 'carry_on', subscriptionId: 'work' }, { action: 'remove', subscriptionId: 'work' },
-      { action: 'sign_in', subscriptionId: 'claude', methodId: 'oauth' }, { action: 'probe', subscriptionId: 'claude', force: true },
+      { action: 'sign_in', subscriptionId: 'claude', methodId: 'oauth' }, { action: 'cancel_sign_in', subscriptionId: 'claude' },
+      { action: 'sign_out', subscriptionId: 'claude' }, { action: 'clear_secret', subscriptionId: 'claude', envKey: 'CLAUDE_CODE_OAUTH_TOKEN' },
+      { action: 'probe', subscriptionId: 'claude', force: true },
     ],
   },
   {

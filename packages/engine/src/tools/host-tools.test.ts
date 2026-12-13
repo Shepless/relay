@@ -35,6 +35,19 @@ const SETTINGS = { theme: 'carbon', leadDefault: null, spillWatermarkPercent: 90
 /** What the host answers a call: its registry, workflows and settings, or done. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.subscriptions.registry': REGISTRY, 'global.workflows.list': { workflows: WORKFLOWS }, 'global.settings.get': { settings: SETTINGS },
+  'global.subscriptions.signIn': {
+    status: 'waiting',
+    flow: {
+      phase: 'waiting',
+      methodId: 'oauth',
+      interaction: { kind: 'browser_code', url: 'https://accounts.google.com/o/oauth2/v2/auth', prompt: 'Sign in', inputLabel: 'Code', secretInput: true },
+      message: null,
+      startedAt: 1,
+      expiresAt: 100,
+    },
+    command: null,
+    message: 'Sign in',
+  },
 };
 const hostOutput = (name: string): unknown => HOST_OUTPUT[name] ?? { ok: true };
 /** A subscription as the host pushes it in `snapshot.quota`, advertising `efforts` as its thought_level option. */
@@ -161,7 +174,10 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
       { name: 'global.subscriptions.change', input: { op: 'edit', id: 'claude', launch: { command: '/usr/local/bin/claude-acp', args: [], env: { CLAUDE_HOME: '/data' } } } },
     ]],
     ['subscription', { action: 'refresh_usage', force: true }, [{ name: 'global.subscriptions.change', input: { op: 'refreshUsage', force: true } }]],
-    ['subscription', { action: 'sign_in', subscriptionId: 'agy', methodId: 'oauth' }, [{ name: 'global.subscriptions.signIn', input: { id: 'agy', methodId: 'oauth' } }]],
+    ['subscription', { action: 'sign_in', subscriptionId: 'agy', methodId: 'oauth' }, [{ name: 'global.subscriptions.signIn', input: { op: 'start', id: 'agy', methodId: 'oauth' } }]],
+    ['subscription', { action: 'cancel_sign_in', subscriptionId: 'agy' }, [{ name: 'global.subscriptions.signIn', input: { op: 'cancel', id: 'agy' } }]],
+    ['subscription', { action: 'sign_out', subscriptionId: 'agy' }, [{ name: 'global.subscriptions.signIn', input: { op: 'logout', id: 'agy' } }]],
+    ['subscription', { action: 'clear_secret', subscriptionId: 'agy', envKey: 'GEMINI_API_KEY' }, [{ name: 'global.subscriptions.signIn', input: { op: 'clearSecret', id: 'agy', envKey: 'GEMINI_API_KEY' } }]],
     ['subscription', { action: 'probe', subscriptionId: 'agy' }, [{ name: 'global.subscriptions.probe', input: { id: 'agy' } }]],
   ];
   for (const [tool, args, expected] of routes) expect({ tool, args, sent: (await call(tool, args)).sent }).toEqual({ tool, args, sent: expected });
@@ -173,6 +189,11 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   }
   await expect(call('project', { action: 'set_setting', setting: 'file_retention_days', value: '0' })).rejects.toThrow('not a whole number of at least 1');
 
+  // sign_in with a browser_code flow appends owner-only guidance so raw codes never enter chat
+  expect((await call('subscription', { action: 'sign_in', subscriptionId: 'agy', methodId: 'oauth' })).value).toMatchObject({
+    status: 'waiting',
+    next: 'Share the sign-in URL with the owner; they must paste the one-time code in System → Subscriptions (never in chat).',
+  });
   expect(await call('preview_read', { action: 'status', includeTargets: false, service: 'db' })).toEqual({
     value: { state: 'running', url: STATUS.url, pinned: false, adapter: 'web-compose', target: null, services: [{ name: 'db', state: 'running' }] },
     sent: [{ tool: 'status', input: {} }],

@@ -330,7 +330,7 @@ function subscriptionHandlers({ subscriptions }: ControlPlane) {
       return DONE;
     },
     'global.subscriptions.probe': ({ id, force }: RpcInput<'global.subscriptions.probe'>) => subscriptions.probe(id, force ?? false),
-    'global.subscriptions.signIn': ({ id, methodId }: RpcInput<'global.subscriptions.signIn'>) => subscriptions.signIn(id, methodId),
+    'global.subscriptions.signIn': (input: RpcInput<'global.subscriptions.signIn'>) => subscriptions.signIn(input),
   };
 }
 
@@ -386,6 +386,11 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       return answerGlobal(routes, call);
     case 'global.server.status':
       return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
+    case 'global.subscriptions.signIn':
+      if (call.input.op === 'submit' || call.input.op === 'setSecret') {
+        throw new CodedError('invalid', 'Raw auth codes and secrets may only be submitted by the owner in Subscriptions');
+      }
+      return answerGlobal(routes, call);
     default:
       return answerGlobal(routes, call);
   }

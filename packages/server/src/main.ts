@@ -11,6 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareAccessProvider } from './auth/cloudflare';
 import { localProvider } from './auth/provider';
+import { AuthFlowManager } from './control/auth-flows';
 import { engineArgs } from './control/engines';
 import { coreOverridesOf, ResourceGovernor } from './control/governor';
 import { IntegrationsService } from './control/integrations';
@@ -302,7 +303,9 @@ const previewSweep = setInterval(() => {
 }, PREVIEW_SWEEP_MS);
 previewSweep.unref();
 
-const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools(), Date.now, subscriptionSecrets);
+let notifySubscriptions = (): void => undefined;
+const authFlows = new AuthFlowManager({ now: Date.now, onChange: () => notifySubscriptions() });
+const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools(), Date.now, subscriptionSecrets, authFlows);
 const bootId = randomUUID();
 let announcedStop = false;
 /** Tells every open tab the server is stopping, once; the multiplexer is built below, before any call can run this. */
@@ -358,10 +361,11 @@ const served: ProjectServices = { ...previewServed, views: { ...previewServed.vi
 const mux = new Multiplexer({
   global: handlers,
   engines: supervisor,
-  readView: systemViews(store, (projectId) => supervisor.state(projectId)),
+  readView: systemViews(store, (projectId) => supervisor.state(projectId), () => subscriptions.list()),
   project: served,
   polled: { server: serverView, host: hostView },
 });
+notifySubscriptions = () => mux.changed('subscriptions');
 /** The cached update status went stale (new credentials, or a newly published release): drop it and refresh any open host views. */
 const refreshUpdateStatus = (): void => {
   updater.invalidateStatusCache();
@@ -425,7 +429,7 @@ const stop = async (): Promise<void> => {
   clearInterval(previewSweep);
   server.close();
   // one teardown failing never keeps the others, or the database, from being closed
-  for (const result of await Promise.allSettled([supervisor.shutdown(), webProcesses.stopAll(), consoles.stopAll()])) {
+  for (const result of await Promise.allSettled([supervisor.shutdown(), subscriptions.close(), webProcesses.stopAll(), consoles.stopAll()])) {
     if (result.status === 'rejected') console.error('relay-server: shutdown step failed:', result.reason);
   }
   conn.db.close();

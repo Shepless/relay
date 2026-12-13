@@ -6,6 +6,9 @@ import type { RunnerKind } from './pipeline';
 export const SUBSCRIPTION_STATUSES = ['ready', 'probing', 'updating', 'auth_required', 'error'] as const;
 type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
 
+export const SUBSCRIPTION_AUTH_PHASES = ['starting', 'waiting', 'verifying', 'succeeded', 'failed', 'cancelled'] as const;
+export type SubscriptionAuthPhase = (typeof SUBSCRIPTION_AUTH_PHASES)[number];
+
 /** The ACP config option categories Relay understands; any other category the runner reports is `other`. */
 export const ACP_OPTION_CATEGORIES = ['model', 'thought_level', 'mode', 'other'] as const;
 type AcpOptionCategory = (typeof ACP_OPTION_CATEGORIES)[number];
@@ -44,6 +47,57 @@ export interface SubscriptionSecretHint {
   readonly updatedAt: number;
 }
 
+/** Interactive prompt presented to the owner while an auth flow is in `waiting`. */
+export type SubscriptionAuthInteraction =
+  | {
+      readonly kind: 'browser_code';
+      readonly url: string;
+      readonly prompt: string;
+      readonly inputLabel: string;
+      readonly secretInput: boolean;
+    }
+  | {
+      readonly kind: 'device_code';
+      readonly url: string;
+      readonly code: string;
+      readonly prompt: string;
+      readonly expiresAt: number | null;
+    }
+  | {
+      readonly kind: 'command';
+      readonly command: string;
+      readonly prompt: string;
+    };
+
+/** Live server-owned state of an interactive sign-in flow for one subscription (in-memory only). */
+export interface SubscriptionAuthFlow {
+  readonly phase: SubscriptionAuthPhase;
+  readonly methodId: string;
+  readonly interaction: SubscriptionAuthInteraction | null;
+  readonly message: string | null;
+  readonly startedAt: number;
+  readonly expiresAt: number;
+}
+
+interface ProviderAuthMethodSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly description: string;
+}
+
+interface ProviderSecretKeySpec {
+  readonly envKey: string;
+  readonly label: string;
+  readonly placeholder: string;
+  readonly help: string;
+}
+
+interface ProviderAuthSpec {
+  readonly methods: readonly ProviderAuthMethodSpec[];
+  readonly secretKeys: readonly ProviderSecretKeySpec[];
+  readonly allowCustomSecretKeys: boolean;
+}
+
 interface SubscriptionAuth {
   readonly signedIn: boolean;
   readonly account: SubscriptionAccount | null;
@@ -51,6 +105,7 @@ interface SubscriptionAuth {
   readonly signInCommand: string | null;
   readonly authMethods: readonly AcpAuthMethod[];
   readonly secretHints?: readonly SubscriptionSecretHint[];
+  readonly authFlow?: SubscriptionAuthFlow | null;
 }
 
 /** What the tool said it can do in its ACP `initialize` answer; anything it did not say is false. */
@@ -155,6 +210,88 @@ export const EMPTY_CAPABILITIES: AcpCapabilities = {
 };
 
 export const DEFAULT_VERSION: SubscriptionVersion = { current: null, available: null, packageName: null, updateKind: 'own', trying: null, note: null };
+
+/** Single source of truth for each provider's interactive sign-in methods and known SecretBox credential env keys. */
+export const PROVIDER_AUTH_SPECS: Readonly<Record<string, ProviderAuthSpec>> = {
+  claude: {
+    methods: [
+      { id: 'claudeai', label: 'Claude.ai account', description: 'Sign in with a Claude Pro or Max subscription.' },
+      { id: 'console', label: 'Anthropic Console', description: 'Sign in with an Anthropic Console account.' },
+      { id: 'sso', label: 'Enterprise SSO', description: 'Sign in through your organization SSO provider.' },
+    ],
+    secretKeys: [
+      {
+        envKey: 'CLAUDE_CODE_OAUTH_TOKEN',
+        label: '1-Year Setup Token',
+        placeholder: 'sk-ant-oat01-…',
+        help: 'Generated with `claude setup-token` on a trusted machine.',
+      },
+      {
+        envKey: 'ANTHROPIC_API_KEY',
+        label: 'Anthropic API Key',
+        placeholder: 'sk-ant-api03-…',
+        help: 'An Anthropic Console API key billed per token.',
+      },
+    ],
+    allowCustomSecretKeys: false,
+  },
+  agy: {
+    methods: [
+      { id: 'google', label: 'Google account (ACP)', description: 'Sign in with Google via Antigravity ACP login.' },
+    ],
+    secretKeys: [
+      {
+        envKey: 'GEMINI_API_KEY',
+        label: 'Gemini API Key',
+        placeholder: 'AIza…',
+        help: 'A Google AI Studio / Gemini API key.',
+      },
+    ],
+    allowCustomSecretKeys: false,
+  },
+  codex: {
+    methods: [
+      { id: 'device', label: 'ChatGPT Device Code', description: 'Sign in with a one-time ChatGPT device verification code.' },
+    ],
+    secretKeys: [
+      {
+        envKey: 'OPENAI_API_KEY',
+        label: 'OpenAI API Key',
+        placeholder: 'sk-…',
+        help: 'An OpenAI API key synced to Codex via `codex login --with-api-key`.',
+      },
+    ],
+    allowCustomSecretKeys: false,
+  },
+  acp: {
+    methods: [],
+    secretKeys: [],
+    allowCustomSecretKeys: true,
+  },
+};
+
+/** Auth spec for `providerKey`, falling back to the generic `acp` spec for custom tools. */
+export function providerAuthSpec(providerKey: string): ProviderAuthSpec {
+  return Object.hasOwn(PROVIDER_AUTH_SPECS, providerKey) ? PROVIDER_AUTH_SPECS[providerKey]! : PROVIDER_AUTH_SPECS['acp']!;
+}
+
+const ALLOWED_AUTH_HOSTS: Readonly<Record<string, readonly string[]>> = {
+  claude: ['claude.ai', 'claude.com', 'anthropic.com'],
+  agy: ['accounts.google.com'],
+  codex: ['auth.openai.com'],
+};
+
+const HTTPS_AUTH_URL = /^https:\/\/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)(?:[/?#]\S*)?$/i;
+
+/** Whether `rawUrl` is an HTTPS sign-in URL on an allowlisted host (or subdomain) for `providerKey`. */
+export function isAllowedAuthUrl(providerKey: string, rawUrl: string): boolean {
+  const allowed = Object.hasOwn(ALLOWED_AUTH_HOSTS, providerKey) ? ALLOWED_AUTH_HOSTS[providerKey]! : [];
+  if (allowed.length === 0 || CONTROL_CHARS.test(rawUrl)) return false;
+  const match = HTTPS_AUTH_URL.exec(rawUrl);
+  if (!match) return false;
+  const host = match[1]!.toLowerCase();
+  return allowed.some((domain) => host === domain || host.endsWith(`.${domain}`));
+}
 
 /** Environment variables that change how a program loads its code, so a launch config may never set them. */
 const BLOCKED_LAUNCH_ENV_KEYS: ReadonlySet<string> = new Set([

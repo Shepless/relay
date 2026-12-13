@@ -1,6 +1,6 @@
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
-import { launchConfigSchema, registryAgentSchema, subscriptionPresetSchema, subscriptionSchema } from './subscriptions';
+import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema } from './subscriptions';
 
 const notify = optional(boolean());
 /** The most cores a governor setting may name: past any real host, so a typo cannot store an absurd number. */
@@ -181,9 +181,22 @@ export const GLOBAL_PROCEDURES = {
     object({ id: optional(name), force: optional(boolean()) }),
     object({ models: array(name), subscriptions: array(subscriptionSchema) }),
   ),
-  /** Signs in over ACP when the tool can, else answers the terminal command that signs it in. */
+  /** Manages interactive sign-in flows, sealed credential secrets, and sign-out for one subscription. */
   'global.subscriptions.signIn': procedure(
-    object({ id: name, methodId: optional(name) }),
-    object({ status: oneOf(['signed_in', 'command_required', 'failed']), command: nullable(string()), message: string() }),
+    discriminated(
+      'op',
+      object({ op: literal('start'), id: name, methodId: optional(name) }),
+      object({ op: literal('submit'), id: name, code: name }),
+      object({ op: literal('cancel'), id: name }),
+      object({ op: literal('setSecret'), id: name, envKey: name, value: name }),
+      object({ op: literal('clearSecret'), id: name, envKey: name }),
+      object({ op: literal('logout'), id: name }),
+    ),
+    object({
+      status: oneOf(['signed_in', 'waiting', 'verifying', 'signed_out', 'command_required', 'cancelled', 'failed']),
+      flow: nullable(subscriptionAuthFlowSchema),
+      command: nullable(string()),
+      message: string(),
+    }),
   ),
 } as const;

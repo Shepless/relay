@@ -2,14 +2,17 @@
 // `../subscriptions` so the two can never drift.
 import {
   ACP_OPTION_CATEGORIES,
+  SUBSCRIPTION_AUTH_PHASES,
   SUBSCRIPTION_STATUSES,
   UPDATE_KINDS,
   type LaunchConfig,
   type RegistryAgent,
   type Subscription,
+  type SubscriptionAuthFlow,
+  type SubscriptionAuthInteraction,
   type SubscriptionPreset,
 } from '../subscriptions';
-import { array, boolean, nullable, number, object, oneOf, optional, record, string, type Schema } from '../schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string, type Schema } from '../schema';
 import { name, runner, timestamp } from './common';
 
 const text = nullable(string());
@@ -35,6 +38,22 @@ const subscriptionSecretHint = object({
   updatedAt: timestamp,
 });
 
+const subscriptionAuthInteraction: Schema<SubscriptionAuthInteraction> = discriminated(
+  'kind',
+  object({ kind: literal('browser_code'), url: name, prompt: string(), inputLabel: name, secretInput: boolean() }),
+  object({ kind: literal('device_code'), url: name, code: name, prompt: string(), expiresAt: nullable(timestamp) }),
+  object({ kind: literal('command'), command: name, prompt: string() }),
+);
+
+export const subscriptionAuthFlowSchema: Schema<SubscriptionAuthFlow> = object({
+  phase: oneOf(SUBSCRIPTION_AUTH_PHASES),
+  methodId: name,
+  interaction: nullable(subscriptionAuthInteraction),
+  message: text,
+  startedAt: timestamp,
+  expiresAt: timestamp,
+});
+
 // `id` stays any name until migration `004` gives migrated `<runner>:<label>` rows a slug id
 export const subscriptionSchema: Schema<Subscription> = object({
   id: name,
@@ -50,6 +69,7 @@ export const subscriptionSchema: Schema<Subscription> = object({
     signInCommand: text,
     authMethods: array(object({ id: name, name: string(), description: text })),
     secretHints: optional(array(subscriptionSecretHint)),
+    authFlow: optional(nullable(subscriptionAuthFlowSchema)),
   }),
   capabilities: object({
     loadSession: boolean(),

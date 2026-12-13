@@ -1,7 +1,7 @@
 // The host's one subscription service: it serves every `global.subscriptions.*` procedure, probes tools and reads their
 // usage (one run per subscription at a time, at most 4 tool processes at once), updates connectors safely, and pushes
 // what changed to the engines that are running. `global.db` holds every fact, so a restart loses nothing.
-import { launchConfigProblems, quotaWindowsFor, type LaunchConfig, type RpcInput, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
+import { quotaWindowsFor, subscriptionSecretKeyProblems, type LaunchConfig, type RpcInput, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { messageOf } from '../providers/json';
 import { validateLaunch, withSecretEnv } from '../providers/launch';
@@ -10,6 +10,8 @@ import { RegistryClient } from '../providers/registry-client';
 import type { AcpProbe, ProviderTools } from '../providers/types';
 import { ConnectorUpdater, probeRecord } from '../providers/updater';
 import { parsePackageSpec } from '../providers/version';
+import { CodedError } from '../ws/project-served';
+import { AuthFlowManager, type AuthDriverContext } from './auth-flows';
 import { pushQuota, pushSecrets, pushTo, pushWorkflows, type ActiveEngines, type Catalog, type SecretsSnapshot } from './engines';
 import type { SecretBox } from './secret-box';
 
@@ -21,6 +23,7 @@ const RESET_APPROACH_MS = 2 * 60_000;
 const MAX_TOOL_PROCESSES = 4;
 /** Actionable message stored on a subscription when a sealed secret cannot be opened under this host's key. */
 const UNREADABLE_SECRET_ERROR = 'Stored credential could not be decrypted with this host key; re-enter it in Subscriptions';
+const MAX_SECRET_VALUE = 4_096;
 
 type Change<Op extends string> = Extract<RpcInput<'global.subscriptions.change'>, { op: Op }>;
 type BuiltIn = ReturnType<GlobalStore['subscriptions']['builtIn']>;
@@ -69,12 +72,6 @@ function exhausted(subscription: Subscription, now: number): boolean {
 const sameTool = (probed: Subscription, latest: Subscription): boolean =>
   probed.providerKey === latest.providerKey && JSON.stringify(probed.launch) === JSON.stringify(latest.launch);
 
-/** A sign-in command that can be shown to run: a plain program and arguments, with nothing a shell would read. */
-const safeCommand = (command: string): boolean => {
-  const [program = '', ...args] = command.trim().split(/\s+/);
-  return launchConfigProblems({ command: program, args, env: {} }).length === 0;
-};
-
 /** Settles every task, then throws what failed (one error as itself, several together). */
 async function settleAll(tasks: readonly Promise<unknown>[], what: string): Promise<void> {
   const failures = (await Promise.allSettled(tasks)).flatMap((result) => (result.status === 'rejected' ? [result.reason as unknown] : []));
@@ -99,6 +96,7 @@ export class SubscriptionService {
     tools: ProviderTools,
     private readonly now: () => number = Date.now,
     private readonly secrets?: SecretBox,
+    private readonly authFlows: AuthFlowManager = new AuthFlowManager({ now }),
   ) {
     // a probe or update the last run was in the middle of when it stopped will never finish: settle it before anyone reads it
     store.subscriptions.resetTransientStates();
@@ -109,6 +107,11 @@ export class SubscriptionService {
     this.publishedCatalog = JSON.stringify(this.catalog());
   }
 
+  /** Tears down any running interactive auth flows during server shutdown. */
+  close(): Promise<void> {
+    return this.authFlows.close();
+  }
+
   /** Asks every tool what it offers and reads every usage, in the background: a failure is logged, never thrown. */
   warmUp(): void {
     const log = (what: string) => (error: unknown) => console.error(`relay-server: startup ${what}: ${messageOf(error)}`);
@@ -117,7 +120,10 @@ export class SubscriptionService {
   }
 
   list(): Subscription[] {
-    return this.store.subscriptions.list();
+    return this.store.subscriptions.list().map((subscription) => ({
+      ...subscription,
+      auth: { ...subscription.auth, authFlow: this.authFlows.get(subscription.id) },
+    }));
   }
 
   /** Decrypted per-subscription environment secrets for engine IPC; unreadable rows are omitted and logged without throwing. */
@@ -170,6 +176,7 @@ export class SubscriptionService {
   remove(id: string): void {
     const hadSecrets = this.secrets !== undefined && this.store.subscriptions.listSecretRows(id).length > 0;
     if (!this.store.subscriptions.remove(id)) throw new Error(`No subscription ${id}`);
+    void this.authFlows.cancel(id);
     if (hadSecrets) pushSecrets(this.resolveAllSecrets(), this.engines);
     this.publish();
   }
@@ -234,36 +241,96 @@ export class SubscriptionService {
     }
   }
 
-  /** Signs in over ACP when a method applies (the one asked for, else the only one advertised), else answers the terminal command. */
-  async signIn(id: string, methodId?: string): Promise<RpcOutput<'global.subscriptions.signIn'>> {
-    const subscription = this.require(id);
-    const methods = subscription.auth.authMethods;
-    const method = methodId ?? (methods.length === 1 ? methods[0]!.id : undefined);
-    const failure = method === undefined ? null : await this.authenticate(subscription, method);
-    if (failure === undefined) return { status: 'signed_in', command: null, message: `${subscription.label} is signed in.` };
-    const command = this.providers.get(subscription.providerKey).signInCommand(subscription);
-    if (command !== null && safeCommand(command)) {
-      return { status: 'command_required', command, message: `Run ${command} in a terminal on this host, then probe ${subscription.label} again.` };
+  /** Manages interactive sign-in flows, sealed credential secrets, and sign-out for one subscription. */
+  async signIn(input: RpcInput<'global.subscriptions.signIn'>): Promise<RpcOutput<'global.subscriptions.signIn'>> {
+    switch (input.op) {
+      case 'start':
+        return this.authFlows.start(this.authContext(this.require(input.id), input.methodId));
+      case 'submit':
+        this.require(input.id);
+        return this.authFlows.submit(input.id, input.code);
+      case 'cancel':
+        this.require(input.id);
+        return this.authFlows.cancel(input.id);
+      case 'setSecret':
+        return this.setSecret(input.id, input.envKey, input.value);
+      case 'clearSecret':
+        return this.clearSecret(input.id, input.envKey);
+      case 'logout':
+        return this.logout(input.id);
     }
-    return { status: 'failed', command: null, message: failure ?? `${subscription.label} gives no way to sign in from Relay.` };
   }
 
-  /** Authenticates with `method` as a probe of the tool (in turn with its other probes and updates); undefined when signed in, else why not. */
-  private async authenticate(subscription: Subscription, method: string): Promise<string | undefined> {
-    const failure = await this.serialised(subscription.id, async () => {
-      const current = this.store.subscriptions.get(subscription.id);
-      if (!current) return `${subscription.label} was removed.`;
-      try {
-        const launch = withSecretEnv(this.providers.get(current.providerKey).resolveLaunch(current), this.resolveSecrets(current.id));
-        const probe = await this.tools.probe(launch, { methodId: method });
-        this.recordProbe(current, probe);
-        return probe.signedIn ? undefined : `${current.label} is still not signed in.`;
-      } catch (error) {
-        return `Signing in failed: ${messageOf(error)}`;
-      }
+  private authContext(subscription: Subscription, methodId?: string): Omit<AuthDriverContext, 'spawnAuth'> {
+    return {
+      subscription,
+      ...(methodId === undefined ? {} : { methodId }),
+      env: { ...subscription.launch.env, ...this.resolveSecrets(subscription.id) },
+      runProgram: this.tools.run,
+      signInCommand: this.providers.get(subscription.providerKey).signInCommand(subscription),
+      probeAcp: (authMethodId?: string) => this.probeForAuth(subscription.id, authMethodId),
+    };
+  }
+
+  /** Probes or authenticates `id` over ACP (serialized with other probes/updates), records results, and publishes. */
+  private async probeForAuth(id: string, methodId?: string): Promise<AcpProbe> {
+    const probe = await this.serialised(id, async () => {
+      const current = this.store.subscriptions.get(id);
+      if (!current) throw new Error(`Subscription ${id} was removed.`);
+      const launch = withSecretEnv(this.providers.get(current.providerKey).resolveLaunch(current), this.resolveSecrets(current.id));
+      const result = await this.tools.probe(launch, methodId === undefined ? {} : { methodId });
+      this.recordProbe(current, result);
+      return result;
     });
     this.publish();
-    return failure;
+    return probe;
+  }
+
+  private async setSecret(id: string, envKey: string, value: string): Promise<RpcOutput<'global.subscriptions.signIn'>> {
+    const subscription = this.require(id);
+    if (!this.secrets) throw new CodedError('failed', 'Secret storage is not configured on this host');
+    const problems = subscriptionSecretKeyProblems(envKey);
+    if (problems.length > 0) throw new CodedError('invalid', problems[0]!);
+    if (value.trim().length === 0 || value.length > MAX_SECRET_VALUE || value.includes('\0')) {
+      throw new CodedError('invalid', `Secret value must be 1 to ${MAX_SECRET_VALUE} characters`);
+    }
+    const sealed = this.secrets.seal(`${subscription.id}:${envKey}`, value);
+    this.store.subscriptions.setSecret(subscription.id, envKey, sealed);
+    await this.authFlows.onSecretSet(this.authContext(subscription), envKey, value);
+    pushSecrets(this.resolveAllSecrets(), this.engines);
+    await this.serialised(subscription.id, () => this.probeNow(subscription.id));
+    this.publish();
+    const latest = this.store.subscriptions.get(subscription.id);
+    if (latest?.auth.signedIn) {
+      return { status: 'signed_in', flow: null, command: null, message: `Saved ${envKey} and verified ${subscription.label}.` };
+    }
+    return { status: 'failed', flow: null, command: null, message: latest?.lastError ?? `Saved ${envKey}, but ${subscription.label} is still not signed in.` };
+  }
+
+  private async clearSecret(id: string, envKey: string): Promise<RpcOutput<'global.subscriptions.signIn'>> {
+    const subscription = this.require(id);
+    this.store.subscriptions.clearSecret(subscription.id, envKey);
+    await this.authFlows.onSecretCleared(this.authContext(subscription), envKey);
+    pushSecrets(this.resolveAllSecrets(), this.engines);
+    await this.serialised(subscription.id, () => this.probeNow(subscription.id));
+    this.publish();
+    const latest = this.store.subscriptions.get(subscription.id);
+    return { status: latest?.auth.signedIn ? 'signed_in' : 'signed_out', flow: null, command: null, message: `Cleared ${envKey} from ${subscription.label}.` };
+  }
+
+  private async logout(id: string): Promise<RpcOutput<'global.subscriptions.signIn'>> {
+    const subscription = this.require(id);
+    await this.authFlows.cancel(subscription.id);
+    try {
+      await this.authFlows.logout(this.authContext(subscription));
+    } catch (error) {
+      console.warn(`relay-server: logout for ${subscription.id}: ${messageOf(error)}`);
+    }
+    this.store.subscriptions.clearAllSecrets(subscription.id);
+    this.store.subscriptions.markAuthRequired(subscription.id, null);
+    pushSecrets(this.resolveAllSecrets(), this.engines);
+    this.publish();
+    return { status: 'signed_out', flow: null, command: null, message: `Signed out of ${subscription.label}.` };
   }
 
   /** Checks the connector of `id` for updates once any update of it has finished. */

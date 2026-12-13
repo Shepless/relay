@@ -239,7 +239,7 @@ const HOST_CALLS = {
   'global.subscriptions.registry': {},
   'global.subscriptions.change': { op: 'remove', id: 'agy' },
   'global.subscriptions.probe': {},
-  'global.subscriptions.signIn': { id: 'agy' },
+  'global.subscriptions.signIn': { op: 'start', id: 'agy' },
   'global.workflows.list': {},
   'global.workflows.change': { op: 'remove', slug: 'quick' },
   'global.projects.remove': { projectId: 'p-a', deleteFiles: false },
