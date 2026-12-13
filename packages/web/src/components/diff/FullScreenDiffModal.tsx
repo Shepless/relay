@@ -99,13 +99,10 @@ const countLabel = (query: string, matches: readonly DiffMatch[], index: number)
   return matches.length === 0 ? 'No matches' : `${index + 1} of ${matches.length}${matches.length >= MATCH_CAP ? '+' : ''}`;
 };
 
-/**
- * The whole diff on its own screen above the slice sheet: changed files on the left, Unified or Split lines, a find bar
- * (Cmd/Ctrl+F) and the review bar. A phone keeps Unified and picks files from a list.
- */
-export function FullScreenDiffModal({ open, onClose, diff, controls, onLine, load, looks, looking, onLooking, viewed, onViewed, footer }: FullScreenDiffModalProps) {
-  const narrow = useMediaQuery(BELOW_MD);
-  const [layout, setLayout] = useState<'unified' | 'split'>('unified');
+type DiffFind = ReturnType<typeof useDiffFind>;
+
+/** The find state: Cmd/Ctrl+F focuses the box, and stepping to a hit in a file marked Viewed unfolds that file. */
+function useDiffFind({ open, diff, viewed, onViewed }: Pick<FullScreenDiffModalProps, 'open' | 'diff' | 'viewed' | 'onViewed'>) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const finder = useRef<HTMLInputElement>(null);
@@ -115,7 +112,6 @@ export function FullScreenDiffModal({ open, onClose, diff, controls, onLine, loa
   const activeIndex = matches.length === 0 ? 0 : Math.min(index, matches.length - 1);
   const current = matches[activeIndex] ?? null;
   const search = useMemo<FileSearch>(() => ({ byLine: matchesByLine(matches), current }), [matches, current]);
-  const comments = useMemo(() => countByPath(controls), [controls]);
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (event: KeyboardEvent) => {
@@ -139,6 +135,32 @@ export function FullScreenDiffModal({ open, onClose, diff, controls, onLine, loa
     document.querySelector('[data-current-match]')?.scrollIntoView?.({ block: 'center' });
   }, [open, current, viewed, onViewed]);
   const step = (by: 1 | -1) => matches.length > 0 && setIndex((activeIndex + by + matches.length) % matches.length);
+  const find = (next: string) => { setQuery(next); setIndex(0); };
+  return { query, find, matches, activeIndex, search, step, finder };
+}
+
+function FindBar({ query, find, matches, activeIndex, step, finder }: Omit<DiffFind, 'search'>) {
+  return (
+    <>
+      <Input ref={finder} icon="search" size="sm" aria-label="Find in diff" placeholder="Find in diff" value={query} className="w-36 md:w-56"
+        onChange={(event) => find(event.target.value)}
+        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); step(event.shiftKey ? -1 : 1); } }} />
+      {query !== '' && <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums" aria-live="polite">{countLabel(query, matches, activeIndex)}</span>}
+      <IconButton icon="chevron-up" label="Previous match" size="sm" disabled={matches.length === 0} onClick={() => step(-1)} />
+      <IconButton icon="chevron-down" label="Next match" size="sm" disabled={matches.length === 0} onClick={() => step(1)} />
+    </>
+  );
+}
+
+/**
+ * The whole diff on its own screen above the slice sheet: changed files on the left, Unified or Split lines, a find bar
+ * (Cmd/Ctrl+F) and the review bar. A phone keeps Unified and picks files from a list.
+ */
+export function FullScreenDiffModal({ open, onClose, diff, controls, onLine, load, looks, looking, onLooking, viewed, onViewed, footer }: FullScreenDiffModalProps) {
+  const narrow = useMediaQuery(BELOW_MD);
+  const [layout, setLayout] = useState<'unified' | 'split'>('unified');
+  const { search, ...finding } = useDiffFind({ open, diff, viewed, onViewed });
+  const comments = useMemo(() => countByPath(controls), [controls]);
   const split = layout === 'split' && !narrow;
   const bar = (
     <>
@@ -147,12 +169,7 @@ export function FullScreenDiffModal({ open, onClose, diff, controls, onLine, loa
         <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground max-md:hidden">{diffTotals(diff)}<DiffStat additions={diff.totalAdditions} deletions={diff.totalDeletions} /></span>
       </div>
       {!narrow && <SegmentedControl size="sm" aria-label="Diff layout" items={LAYOUTS} value={layout} onValueChange={(next) => setLayout(next === 'split' ? 'split' : 'unified')} />}
-      <Input ref={finder} icon="search" size="sm" aria-label="Find in diff" placeholder="Find in diff" value={query} className="w-36 md:w-56"
-        onChange={(event) => { setQuery(event.target.value); setIndex(0); }}
-        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); step(event.shiftKey ? -1 : 1); } }} />
-      {query !== '' && <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums" aria-live="polite">{countLabel(query, matches, activeIndex)}</span>}
-      <IconButton icon="chevron-up" label="Previous match" size="sm" disabled={matches.length === 0} onClick={() => step(-1)} />
-      <IconButton icon="chevron-down" label="Next match" size="sm" disabled={matches.length === 0} onClick={() => step(1)} />
+      <FindBar {...finding} />
       {looks.length > 0 && !narrow && <label className="flex items-center gap-2 text-xs"><Switch aria-label="Look closely" checked={looking} onCheckedChange={onLooking} />Look closely</label>}
       <IconButton icon="x" label="Close full screen" size="sm" onClick={onClose} />
     </>

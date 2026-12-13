@@ -51,7 +51,7 @@ export interface SplitCell {
 }
 
 /** One side-by-side row; a side with nothing to show is null and draws as a hatched gap. */
-export interface SplitRow {
+interface SplitRow {
   readonly left: SplitCell | null;
   readonly right: SplitCell | null;
 }
