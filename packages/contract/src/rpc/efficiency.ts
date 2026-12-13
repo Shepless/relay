@@ -1,7 +1,7 @@
 import { array, boolean, nullable, number, object, oneOf, optional, string } from '../schema';
 import { REVIEW_VERDICTS } from '../pipeline';
 import { COST_SOURCES } from '../pricing';
-import { count, effort, lifecycleState, name, procedure, runId, runner, sliceHold, sliceId, sliceKind, speed, timestamp, workflowKind } from './common';
+import { count, effort, lifecycleState, name, procedure, runId, runner, sessionId, sliceHold, sliceId, sliceKind, speed, timestamp, workflowKind } from './common';
 
 const rate = nullable(number({ min: 0, max: 1 }));
 const usd = number({ min: 0 });
@@ -223,6 +223,8 @@ const waterfallCheckRun = object({
 
 const waterfallStep = object({
   dispatchId: name,
+  /** The worker session that ran the step (its latest, when it had several); absent when none was recorded. */
+  sessionId: optional(nullable(sessionId)),
   stepName: name,
   stepType: name,
   role: nullable(name),

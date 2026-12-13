@@ -22,6 +22,14 @@ import {
   toSlice,
 } from './common';
 
+/** One step's latest attempt; `sessionId` is the worker session that ran it (null when none was recorded), with its agent and the attempt's times. */
+const stepFields = {
+  sessionId: optional(nullable(sessionId)),
+  agent: optional(nullable(name)),
+  startedAt: optional(timestamp),
+  endedAt: optional(nullable(timestamp)),
+};
+
 const runSummary = object({
   runId,
   sliceId: nullable(sliceId),
@@ -30,6 +38,8 @@ const runSummary = object({
   status: oneOf(['running', 'succeeded', 'failed', 'stopped']),
   startedAt: timestamp,
   endedAt: nullable(timestamp),
+  /** The run's steps as their latest attempts stand, each with its worker session. */
+  steps: optional(array(object({ name, type: name, status: name, dispatchId: optional(dispatchId), ...stepFields }))),
 });
 
 /** How one acceptance check of a slice was ruled, and on what. */
@@ -148,7 +158,7 @@ export const PIPELINE_PROCEDURES = {
       workflowSlug: name,
       currentStep: nullable(name),
       /** Each step of the latest run as its latest attempt stands; `durationMs` once that attempt ended; `dispatchId`: that attempt. */
-      steps: array(object({ name, type: name, status: name, durationMs: optional(nullable(count)), dispatchId: optional(dispatchId) })),
+      steps: array(object({ name, type: name, status: name, durationMs: optional(nullable(count)), dispatchId: optional(dispatchId), ...stepFields })),
       checks: array(check),
       evidence: array(evidence),
       revisions: array(revision),

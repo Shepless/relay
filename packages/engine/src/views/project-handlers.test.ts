@@ -56,7 +56,10 @@ const SEED = `INSERT INTO milestones (id, title, position, created_at, updated_a
       ('d2', '${RUN}', 'review', 'review', 2, NULL, NULL, 'feature', 'delivery', NULL, 0, 0, 'running', 'approve', 25, 25, NULL);
   INSERT INTO check_runs (id, slice_id, dispatch_id, acceptance_check_id, command, outcome, passed, failed, created_at)
     VALUES (1, '${SLICE}', 'd1', 1, 'npm test', 'passed', 3, 0, 15);
-  UPDATE step_dispatches SET head_commit = 'b1d0c0de' WHERE id = 'd1';`;
+  UPDATE step_dispatches SET head_commit = 'b1d0c0de' WHERE id = 'd1';
+  INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, state, created_at, updated_at) VALUES
+    ('sess-build', 'builder', 'claude', 'd1', 'ended', 11, 20), ('sess-review-1', 'reviewer', 'codex', 'd0', 'ended', 23, 24),
+    ('sess-review-2', 'reviewer', 'claude', 'd2', 'active', 26, 26);`;
 
 /** A later check run of the slice that failed with exit code 1, its counts read and its output kept as a blob. */
 function seedFailedCheck({ conn, blobs }: ReturnType<typeof testEngine>): void {
@@ -76,7 +79,10 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
     sliceId: SLICE, state: 'active', hold: { code: 'check_did_not_run', reason: 'The tests did not run', since: 7 },
     holdDetail: { code: 'check_did_not_run', stepName: 'tests', lastError: 'npm missing' }, nextRetryAt: 40,
     workflowSlug: 'feature', currentStep: null,
-    steps: [{ name: 'build', type: 'agent', status: 'succeeded', durationMs: 10, dispatchId: 'd1' }, { name: 'review', type: 'review', status: 'running', durationMs: null, dispatchId: 'd2' }],
+    steps: [
+      { name: 'build', type: 'agent', status: 'succeeded', durationMs: 10, dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20 },
+      { name: 'review', type: 'review', status: 'running', durationMs: null, dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null },
+    ],
     checks: [
       { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 15 },
       { checkId: 'c2', n: 2, status: 'unknown', reason: null, evidence: [], ruledBy: 'tests', ruledAt: 0 },
@@ -98,7 +104,13 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
   expect(detail.evidence.find((item) => item.id === 4)?.text.length).toBeLessThanOrEqual(2_000 + 'npm test: exited 1, 2 passed, 1 failed\n'.length);
   engine.conn.db.exec(`UPDATE slices SET landed_to = 'feedface' WHERE id = '${SLICE}'`);
   expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 })).revisions.map((revision) => revision.commit)).toEqual(['feedface']);
-  const run = { runId: RUN, sliceId: SLICE, sessionId: null, step: 'review', status: 'running', startedAt: 1, endedAt: null };
+  const run = {
+    runId: RUN, sliceId: SLICE, sessionId: null, step: 'review', status: 'running', startedAt: 1, endedAt: null,
+    steps: [
+      { name: 'build', type: 'agent', status: 'succeeded', dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20 },
+      { name: 'review', type: 'review', status: 'running', dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null },
+    ],
+  };
   expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE })).toEqual({ runs: [run], more: false });
   expect(await rpc(engine, 'pipeline.runs', { scope: 'list', limit: 1 })).toEqual({ runs: [run], more: false });
   expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE, before: 1 })).toEqual({ runs: [], more: false });
@@ -165,7 +177,7 @@ test('a slice tells its events from what they recorded, its reviews\' summaries 
   // A clock stepped back never gives a negative duration.
   engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
       VALUES ('d3', '${HELD_RUN}', 'build', 'agent', 1, 'stopped', 30, 30, 28);`);
-  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([{ name: 'build', type: 'agent', status: 'stopped', durationMs: 0, dispatchId: 'd3' }]);
+  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([{ name: 'build', type: 'agent', status: 'stopped', durationMs: 0, dispatchId: 'd3', sessionId: null, agent: null, startedAt: 30, endedAt: 28 }]);
   for (const state of ['planned', 'queued']) {
     engine.conn.db.exec(`UPDATE slices SET state = '${state}' WHERE id = '${SLICE}'`);
     expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([]);

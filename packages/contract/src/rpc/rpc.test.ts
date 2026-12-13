@@ -134,7 +134,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   {
     name: 'pipeline.runs',
     input: { scope: 'one', runId: RUN },
-    output: { runs: [{ runId: RUN, sliceId: SLICE, sessionId: null, step: 'build', status: 'running', startedAt: 1, endedAt: null }], more: false },
+    output: { runs: [{ runId: RUN, sliceId: SLICE, sessionId: null, step: 'build', status: 'running', startedAt: 1, endedAt: null, steps: [{ name: 'build', type: 'agent', status: 'running', sessionId: SESSION, agent: 'builder', startedAt: 1, endedAt: null }] }], more: false },
     bad: { scope: 'all' },
     badPath: '$.scope',
   },

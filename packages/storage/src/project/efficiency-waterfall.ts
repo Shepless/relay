@@ -1,4 +1,4 @@
-import type { CostSource, LifecycleState, SliceHold } from '@relay-v3/contract';
+import type { CostSource, LifecycleState, SessionId, SliceHold } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
 import { clampLimit, costSourceOf, deliveryMs, ESTIMATED_USD, holdColumns, holdOf, REPORTED_USD } from './efficiency-releases';
 
@@ -65,6 +65,7 @@ const SELECT_STEPS = `WITH st AS (
       d.input_tokens AS inputTokens, d.output_tokens AS outputTokens, d.cache_read_tokens AS cacheReadTokens,
       d.cache_write_tokens AS cacheWriteTokens, d.thought_tokens AS thoughtTokens, d.active_ms AS activeMs, d.wait_ms AS waitMs,
       d.created_at AS createdAt, d.ended_at AS endedAt,
+      (SELECT s.id FROM sessions AS s WHERE s.dispatch_id = d.id ORDER BY s.created_at DESC, s.id DESC LIMIT 1) AS sessionId,
       (SELECT count(*) FROM check_runs AS c WHERE c.dispatch_id = d.id) AS checkCount,
       ${RUN_TOTALS}
     FROM step_dispatches AS d WHERE d.run_id = ?1
@@ -126,6 +127,8 @@ interface WaterfallCheckRun {
 
 interface WaterfallStep {
   readonly dispatchId: string;
+  /** The worker session that ran the step, through `sessions_dispatch` (its latest when it had several). */
+  readonly sessionId: SessionId | null;
   readonly stepName: string;
   readonly stepType: string;
   readonly role: string | null;
@@ -256,7 +259,7 @@ function checkRunOf(row: StepRow): WaterfallCheckRun | null {
 
 function stepOf(row: StepRow): WaterfallStep {
   return {
-    dispatchId: row.dispatchId, stepName: row.stepName, stepType: row.stepType, role: row.role, attempt: row.attempt,
+    dispatchId: row.dispatchId, sessionId: row.sessionId, stepName: row.stepName, stepType: row.stepType, role: row.role, attempt: row.attempt,
     runner: row.runner, model: row.model, effort: row.effort, state: row.state, outcome: row.outcome, verdict: row.verdict,
     failureKind: row.failureKind, summary: row.summary === null ? null : row.summary.slice(0, MAX_SUMMARY_CHARS),
     costUsd: row.costSource === null ? null : row.costUsd, costSource: row.costSource ?? 'unknown',

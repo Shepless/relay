@@ -1,6 +1,6 @@
 // The project's roadmap, pipeline and efficiency procedures and its `slice` and `releases` views, answered from `project.db`
 // through indexed, bounded reads.
-import type { DispatchId, RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@relay-v3/contract';
+import type { DispatchId, RpcHandlerMap, RpcInput, RpcOutput, SessionId, SliceId, Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { efficiencyReport } from '../efficiency/report';
 import { assertSavedRecord } from '../tools/records';
@@ -147,12 +147,26 @@ export const resultOf = (outcome: string | null): Result => (outcome === PASSED 
 /** The slice's latest run, through `runs_slice`. */
 const LATEST_RUN = 'SELECT id FROM runs WHERE slice_id = ? ORDER BY created_at DESC, id DESC LIMIT 1';
 /** A dispatch's standing: running until it ends, then how it ended. */
-const DISPATCH_STATUS = "CASE WHEN ended_at IS NULL THEN 'running' ELSE coalesce(outcome, state) END";
+const statusSql = (alias = ''): string => {
+  const column = (name: string): string => `${alias}${name}`;
+  return `CASE WHEN ${column('ended_at')} IS NULL THEN 'running' ELSE coalesce(${column('outcome')}, ${column('state')}) END`;
+};
+/** A step's worker session (the dispatch's latest, through `sessions_dispatch`), its agent and the attempt's times. */
+const STEP_SESSION = 's.id AS sessionId, s.agent_name AS agent, d.created_at AS startedAt, d.ended_at AS endedAt';
 /** The latest attempt at each step of one run, in the order the steps first ran: each a seek on the unique `(run_id, step_name, attempt)` key. */
-const STEPS = `SELECT d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${DISPATCH_STATUS} AS status,
-    CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs FROM step_dispatches AS d
+const STEPS = `SELECT d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status,
+    CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs, ${STEP_SESSION}
+  FROM step_dispatches AS d
+  LEFT JOIN sessions AS s ON s.id = (SELECT id FROM sessions WHERE dispatch_id = d.id ORDER BY created_at DESC, id DESC LIMIT 1)
   WHERE d.run_id = ?1 AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name)
   ORDER BY (SELECT created_at FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name ORDER BY attempt LIMIT 1), d.step_name`;
+/** The latest attempt at each step of every listed run, in one batch (`run_id` seeks the dispatch key). */
+const RUNS_STEPS = `SELECT d.run_id AS runId, d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status, ${STEP_SESSION}
+  FROM step_dispatches AS d
+  LEFT JOIN sessions AS s ON s.id = (SELECT id FROM sessions WHERE dispatch_id = d.id ORDER BY created_at DESC, id DESC LIMIT 1)
+  WHERE d.run_id IN (SELECT value FROM json_each(?1))
+    AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = d.run_id AND step_name = d.step_name)
+  ORDER BY d.created_at, d.rowid`;
 /** Each acceptance check in order, with its persisted ruling, else its latest check run's (`check_runs_acceptance`) and that run's step. */
 const CHECKS = `SELECT a.check_key AS checkId, a.position AS n, a.met, a.proof, a.ruled_reason AS reason, a.ruled_by AS ruledBy,
     a.ruled_at AS ruledAt, c.outcome, c.command, c.created_at AS ranAt, d.step_name AS step
@@ -184,7 +198,10 @@ const REVISIONS = `SELECT r.id, r.created_at AS at,
 const RUN_COUNT = 'SELECT count(*) AS n, (SELECT landed_to FROM slices WHERE id = ?1) AS landedTo FROM runs WHERE slice_id = ?1';
 
 type Check = SliceDetail['checks'][number];
-type StepRow = { dispatchId: string; name: string; type: string; status: string; durationMs: number | null };
+type StepRow = {
+  dispatchId: string; name: string; type: string; status: string; durationMs: number | null;
+  sessionId: SessionId | null; agent: string | null; startedAt: number; endedAt: number | null;
+};
 type Evidence = SliceDetail['evidence'][number];
 type Revision = SliceDetail['revisions'][number];
 
@@ -210,7 +227,7 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     workflowSlug: row.workflowSlug, currentStep: row.currentStep,
     // A slice put back to planned (or queued again) waits to be built afresh: its stopped run's steps are not its track.
     steps: latest === null || row.state === 'planned' || row.state === 'queued' ? [] : (conn.prepare(STEPS).all(latest) as StepRow[])
-      .map(({ dispatchId, name, type, status, durationMs }) => ({ name, type, status, durationMs, dispatchId: dispatchId as DispatchId })),
+      .map(({ dispatchId, ...step }) => ({ ...step, dispatchId: dispatchId as DispatchId })),
     checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks),
     tasksDone: tasks.map((task) => task.position), ...(attachments.length === 0 ? {} : { attachments }),
     events: events.slice(0, limit).map((event) => ({ at: event.at, kind: event.kind, detail: eventDetail(event) })), more: events.length > limit,
@@ -348,15 +365,24 @@ export const RUNS = {
   all: `${RUN_COLUMNS} WHERE r.created_at < ? ${NEWEST}`,
 } as const;
 
+/** Each run with its steps, all read by one batched statement however many runs there are. */
+function withSteps(conn: Pick<SqlConnection, 'prepare'>, runs: Run[]): Run[] {
+  if (runs.length === 0) return runs;
+  const rows = conn.prepare(RUNS_STEPS).all(JSON.stringify(runs.map((run) => run.runId))) as unknown as (Omit<StepRow, 'durationMs'> & { runId: string })[];
+  const byRun = new Map<string, Run['steps']>();
+  for (const { runId, dispatchId, ...step } of rows) byRun.set(runId, [...(byRun.get(runId) ?? []), { ...step, dispatchId: dispatchId as DispatchId }]);
+  return runs.map((run) => ({ ...run, steps: byRun.get(run.runId) ?? [] }));
+}
+
 /** One run, or a page of a slice's (named first), a chat's or the project's runs, newest first. */
 function listRuns(conn: Pick<SqlConnection, 'prepare'>, input: RpcInput<'pipeline.runs'>): Runs {
-  if (input.scope === 'one') return { runs: conn.prepare(RUNS.one).all(input.runId) as unknown as Run[], more: false };
+  if (input.scope === 'one') return { runs: withSteps(conn, conn.prepare(RUNS.one).all(input.runId) as unknown as Run[]), more: false };
   const { sliceId, sessionId, before = Number.MAX_SAFE_INTEGER, limit = EVENT_PAGE } = input;
   const page = [before, limit + 1] as const;
   const rows = (sliceId !== undefined ? conn.prepare(RUNS.slice).all(sliceId, ...page)
     : sessionId !== undefined ? conn.prepare(RUNS.session).all(sessionId, ...page)
     : conn.prepare(RUNS.all).all(...page)) as unknown as Run[];
-  return { runs: rows.slice(0, limit), more: rows.length > limit };
+  return { runs: withSteps(conn, rows.slice(0, limit)), more: rows.length > limit };
 }
 
 type Releases = RpcOutput<'release.list'>;
@@ -377,7 +403,7 @@ export const RELEASES = {
   shipped: `${RELEASE_COLUMNS} WHERE r.released_at IS NOT NULL ORDER BY r.released_at DESC, r.id DESC LIMIT ${SHIPPED_PAGE}`,
 } as const;
 /** The latest attempt at each step of the open release runs, in one batch. */
-const RELEASE_ATTEMPTS = `SELECT run_id AS runId, step_name AS name, ${DISPATCH_STATUS} AS status, max(attempt) AS attempt
+const RELEASE_ATTEMPTS = `SELECT run_id AS runId, step_name AS name, ${statusSql()} AS status, max(attempt) AS attempt
   FROM step_dispatches WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id, step_name`;
 
 /** A release's publish phase as it was recorded; anything else is none. */
