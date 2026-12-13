@@ -175,10 +175,12 @@ function attachmentsOf(json: string): { attachments: Attachment[] } | Record<str
 const sameAttachments = (a: readonly Attachment[] = [], b: readonly Attachment[] = []): boolean =>
   a.length === b.length && a.every((item, i) => item.path === b[i]?.path && item.note === b[i].note);
 
+const sameMilestoneDelivery = (a: MilestoneView, b: MilestoneView): boolean =>
+  a.branchName === b.branchName && a.prNumber === b.prNumber && a.prUrl === b.prUrl && a.prState === b.prState;
+
 function keepMilestone(old: MilestoneView | undefined, next: MilestoneView): MilestoneView {
   const same = old !== undefined && old.code === next.code && old.title === next.title && old.purpose === next.purpose
-    && old.status === next.status && old.branchName === next.branchName && old.prNumber === next.prNumber && old.prUrl === next.prUrl
-    && old.prState === next.prState && sameAttachments(old.attachments, next.attachments) && old.slices.length === next.slices.length
+    && old.status === next.status && sameMilestoneDelivery(old, next) && sameAttachments(old.attachments, next.attachments) && old.slices.length === next.slices.length
     && old.slices.every((slice, i) => slice === next.slices[i]);
   return same ? old : next;
 }
