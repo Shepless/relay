@@ -1,4 +1,4 @@
-// A milestone release's semver version (`v3.0.1`, `v3.1.0`): pure version math in `computeNextVersion`, fed by bounded
+// A release's semver version (`v3.0.1`, `v3.1.0`): pure version math in `computeNextVersion`, fed by bounded
 // reads in `nextReleaseVersion` (the 50 highest git tags, the 10 newest shipped releases, `package.json`, and the
 // milestone's unshipped slices), and `ensureVersionFree`, which moves past a version something else already took.
 import { compareSemver, formatSemver, parseSemver, type Semver } from '@relay-v3/contract';
@@ -64,11 +64,39 @@ function packageVersion(repoDir: string): string | null {
   }
 }
 
+/**
+ * Whether the slices pinned to release `?1` (or, with null, those ready and on no release yet) ship a feature: a
+ * completed `feature` slice outside the side-requests milestone. By slice kind, as `SHIPS_FEATURE` does.
+ */
+const TRAIN_SHIPS_FEATURE = `SELECT EXISTS (SELECT 1 FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id
+  WHERE s.state = 'completed' AND s.slice_kind = 'feature' AND coalesce(m.code, '') <> 'side-requests' AND m.id <> 'side-requests'
+    AND ((?1 IS NULL AND s.release_id IS NULL AND (s.pr_state IS NULL OR s.pr_state = 'merged')
+      AND (s.landed_branch IS NULL OR s.landed_branch = (SELECT target_branch FROM project_settings WHERE id = 1)))
+      OR s.release_id = ?1)) AS feature`;
+
+async function versionInputs(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, signal?: AbortSignal): Promise<Omit<VersionInputs, 'feature'>> {
+  const released = (conn.prepare(RECENT_RELEASED).all() as { version: string | null }[]).map((row) => row.version);
+  return { tags: await tagNames(repoDir, signal), released, packageVersion: packageVersion(repoDir) };
+}
+
 /** The version the milestone's next release ships as. */
 export async function nextReleaseVersion(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, milestoneId: string, signal?: AbortSignal): Promise<string> {
-  const released = (conn.prepare(RECENT_RELEASED).all() as { version: string | null }[]).map((row) => row.version);
   const feature = (conn.prepare(SHIPS_FEATURE).get(milestoneId) as { feature: number } | undefined)?.feature === 1;
-  return computeNextVersion({ tags: await tagNames(repoDir, signal), released, packageVersion: packageVersion(repoDir), feature });
+  return computeNextVersion({ ...await versionInputs(conn, repoDir, signal), feature });
+}
+
+/** The versions a train can ship as: a patch or a minor bump, and which one its slices call for. */
+interface TrainVersions {
+  readonly patch: string;
+  readonly minor: string;
+  readonly suggested: 'patch' | 'minor';
+}
+
+/** The version choices for train `releaseId`, or for the slices ready now when null: minor when they ship a feature. */
+export async function suggestedTrainVersions(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string | null, signal?: AbortSignal): Promise<TrainVersions> {
+  const inputs = await versionInputs(conn, repoDir, signal);
+  const feature = (conn.prepare(TRAIN_SHIPS_FEATURE).get(releaseId) as { feature: number }).feature === 1;
+  return { patch: computeNextVersion({ ...inputs, feature: false }), minor: computeNextVersion({ ...inputs, feature: true }), suggested: feature ? 'minor' : 'patch' };
 }
 
 /** The trailer an annotated release tag carries (as `gitTagPublisher` writes it), so a resumed release knows the tag is its own. */

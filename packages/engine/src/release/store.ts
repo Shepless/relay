@@ -1,4 +1,4 @@
-// A milestone release as `project.db` keeps it: the `releases` row (its idempotency key, notes and version), the
+// A train release as `project.db` keeps it: the `releases` row (its idempotency key, notes and version), the
 // release run linked by `runs.release_id` with the workflow snapshot it started on, and that run's step dispatches.
 // Every write runs inside the caller's `BEGIN IMMEDIATE`; nothing a resumed release needs lives only in memory.
 import { assertTransition, type Workflow, type WorkflowStep } from '@relay-v3/contract';
@@ -12,11 +12,16 @@ export type ReleaseState = 'pending' | 'running' | 'awaiting_gate' | 'held' | 'r
 /** One release with its open run (null before it starts or once it has ended). */
 export interface ReleaseRow {
   readonly id: string;
-  readonly milestoneId: string;
+  /** The milestone an auto-cut release was made for; null for a manual train, which may span several. */
+  readonly milestoneId: string | null;
   readonly idempotencyKey: string;
   readonly state: ReleaseState;
   readonly version: string | null;
   readonly notes: string;
+  /** Who wrote `notes`: the release-notes step, or the owner (whose edit later steps never overwrite). */
+  readonly notesSource: 'llm' | 'owner';
+  /** The publish phase reached (`$.publishPhase`), null before any. */
+  readonly publishPhase: string | null;
   readonly runId: string | null;
   readonly workflow: Workflow | null;
 }
@@ -41,25 +46,48 @@ export interface ReleasePatch {
   readonly commitId?: string | null;
 }
 
+/** A completed slice eligible to ride a train: no open/closed PR, and landed on `target_branch` (or legacy null). */
+const readySlice = (alias = ''): string => {
+  const col = (name: string): string => (alias ? `${alias}.${name}` : name);
+  return `(${col('pr_state')} IS NULL OR ${col('pr_state')} = 'merged') AND (${col('landed_branch')} IS NULL OR ${col('landed_branch')} = (SELECT target_branch FROM project_settings WHERE id = 1))`;
+};
+
+/** Single Active Train invariant: no release is open (`updated_at >= 0` steers SQLite to SEARCH `releases_open`). */
+const NO_OPEN_RELEASE = 'NOT EXISTS (SELECT 1 FROM releases WHERE released_at IS NULL AND updated_at >= 0)';
+
 /**
- * The pending release of a just-completed slice's milestone, created when that slice was the last one left to finish
- * and the milestone has no release still open. Its key is the milestone and its release number, so a repeated sync
- * makes nothing new. One statement, every lookup through an index.
+ * Under `auto_on_milestone` only: the pending release of a just-completed slice's milestone, created when that slice
+ * was the last one left to finish, is unpinned and ready, and no release is already open (single active train). Its
+ * key is the milestone and its release number, so a repeated sync makes nothing new. Every lookup through an index.
  */
 const SYNC = `INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
   SELECT ?1, m.id, m.id || ':' || ((SELECT count(*) FROM releases AS n WHERE n.milestone_id = m.id) + 1), m.title, ?3, 'pending', ?4, ?4
   FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id
-  WHERE s.id = ?2 AND s.state = 'completed'
-    AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = m.id AND o.state NOT IN ('completed', 'released'))
-    AND NOT EXISTS (SELECT 1 FROM releases AS r WHERE r.milestone_id = m.id AND r.released_at IS NULL)
+  WHERE s.id = ?2 AND s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')}
+    AND (SELECT release_policy FROM project_settings WHERE id = 1) = 'auto_on_milestone'
+    AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = m.id AND (o.state NOT IN ('completed', 'released') OR (o.state = 'completed' AND NOT (${readySlice('o')}))))
+    AND ${NO_OPEN_RELEASE}
+  RETURNING id, milestone_id AS milestoneId`;
+
+/** A manual train: a pending release with no milestone, made only while no release is open and some ready slice is unpinned. */
+const CUT_TRAIN = `INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
+  SELECT ?1, NULL, 'train:' || ?1, ?2, ?3, 'pending', ?4, ?4
+  WHERE EXISTS (SELECT 1 FROM slices WHERE state = 'completed' AND release_id IS NULL AND ${readySlice()})
+    AND ${NO_OPEN_RELEASE}
   RETURNING id`;
 
+/** Pins the ready slices (completed, unpinned, merged onto target branch), of one milestone (`?3`) or every milestone (`?3` null). */
+const PIN_SLICES = `UPDATE slices SET release_id = ?1, updated_at = ?2
+  WHERE state = 'completed' AND release_id IS NULL AND ${readySlice()} AND (?3 IS NULL OR milestone_id = ?3) RETURNING id`;
+
 const LOAD = `SELECT r.id, r.milestone_id AS milestoneId, r.idempotency_key AS idempotencyKey, r.state, r.version, r.notes,
-    u.id AS runId, u.pipeline_json AS workflow
+    u.id AS runId, u.pipeline_json AS workflow, CASE WHEN json_valid(r.data_json) THEN coalesce(r.data_json ->> '$.notesSource', 'llm') ELSE 'llm' END AS notesSource,
+    CASE WHEN json_valid(r.data_json) THEN r.data_json ->> '$.publishPhase' END AS publishPhase
   FROM releases AS r LEFT JOIN runs AS u ON u.release_id = r.id AND u.ended_at IS NULL
   WHERE r.id = ?`;
 
-const OPEN_FOR_MILESTONE = 'SELECT id FROM releases WHERE milestone_id = ? AND released_at IS NULL';
+/** The open release a reference names: its own id, or (legacy) the milestone it was made for. */
+const OPEN_FOR = 'SELECT id FROM releases WHERE (id = ?1 OR milestone_id = ?1) AND released_at IS NULL ORDER BY created_at LIMIT 1';
 
 const INSERT_RUN = `INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, release_id,
     created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, 'release', ?, ?, ?)`;
@@ -93,9 +121,11 @@ const SET_PHASE = `UPDATE releases SET data_json = CASE WHEN ?1 IS NULL THEN jso
 /** Pins what the publish ships: its version and its commit, each kept once set unless given anew. */
 const PIN = 'UPDATE releases SET version = coalesce(?1, version), commit_id = coalesce(?2, commit_id), updated_at = ?3 WHERE id = ?4';
 
-/** A dismissed release's open dispatches end interrupted, and its open runs stopped. */
-const END_OPEN_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = 'interrupted', last_error = 'The owner dismissed the release',
+/** A dismissed or aborted release's open dispatches end interrupted, and its open runs stopped. */
+const END_OPEN_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = 'interrupted', last_error = ?3,
     updated_at = ?1, ended_at = ?1 WHERE ended_at IS NULL AND run_id IN (SELECT id FROM runs WHERE release_id = ?2 AND ended_at IS NULL) RETURNING id`;
+const UNPIN_SLICES = 'UPDATE slices SET release_id = NULL, updated_at = ?1 WHERE release_id = ?2 AND state = \'completed\' RETURNING id';
+
 const STOP_OPEN_RUNS = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE release_id = ?2 AND ended_at IS NULL RETURNING id";
 
 /**
@@ -105,6 +135,10 @@ const STOP_OPEN_RUNS = "UPDATE runs SET state = 'stopped', updated_at = ?1, ende
 const SAFE_TO_REFRESH = `released_at IS NULL AND state IN ('pending', 'awaiting_gate', 'held')
   AND coalesce(json_extract(${DATA}, '$.publishPhase'), '') NOT IN ('git', 'push')`;
 
+/** The owner's own notes: only while the release is safe to refresh, and they then stay theirs. */
+const EDIT_NOTES = `UPDATE releases SET notes = ?1, data_json = json_set(${DATA}, '$.notesSource', 'owner'), updated_at = ?2
+  WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
+
 /** The target a release carries until the publish pins the project's recipe (`pinRecipe`): anything but a JSON object. */
 const UNPINNED_TARGET = 'none';
 
@@ -112,8 +146,13 @@ const REFRESH_TARGETS = `UPDATE releases SET target = ?1, updated_at = ?2 WHERE 
 const UNPIN = `UPDATE releases SET target = ?1, commit_id = CASE WHEN ?2 THEN NULL ELSE commit_id END, updated_at = ?3
   WHERE id = ?4 AND ${SAFE_TO_REFRESH} RETURNING id`;
 
+/** Moves the release's pinned slices to `released`; with no pinned ones, a legacy release takes its milestone's completed slices (`?3`, else null). */
 const RELEASE_SLICES = `UPDATE slices SET state = 'released', release_id = ?1, updated_at = ?2
-  WHERE milestone_id = ?3 AND state = 'completed' RETURNING id`;
+  WHERE state = 'completed' AND (release_id = ?1 OR (release_id IS NULL AND milestone_id = ?3)) RETURNING id`;
+const HAS_PINNED = 'SELECT 1 FROM slices WHERE release_id = ? LIMIT 1';
+/** Of the milestones the moved slices (`?1`, a JSON array) belong to, those now wholly released. */
+const FINISHED_MILESTONES = `SELECT DISTINCT s.milestone_id AS id FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?1))
+  AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = s.milestone_id AND o.state <> 'released')`;
 
 const RELEASE_EVENTS = `INSERT INTO pipeline_events (slice_id, run_id, kind, from_state, to_state, at)
   SELECT value, ?2, 'released', 'completed', 'released', ?3 FROM json_each(?1)`;
@@ -121,12 +160,32 @@ const RELEASE_EVENTS = `INSERT INTO pipeline_events (slice_id, run_id, kind, fro
 export class ReleaseStore {
   constructor(private readonly conn: SqlConnection) {}
 
-  /** After a slice merges: the id of the release its milestone is now ready for, or null. Inside a transaction. */
+  /**
+   * After a slice merges: under `auto_on_milestone`, the id of the release its milestone is now ready for (its completed
+   * slices pinned to it), else null. Inside a transaction.
+   */
   sync(sliceId: string, target: string, at: number): string | null {
-    const row = this.conn.prepare(SYNC).get(randomUUID(), sliceId, target, at) as { id: string } | undefined;
+    const row = this.conn.prepare(SYNC).get(randomUUID(), sliceId, target, at) as { id: string; milestoneId: string } | undefined;
     if (!row) return null;
+    this.pinReady(row.id, row.milestoneId, at);
     this.conn.changed('releases', row.id);
     return row.id;
+  }
+
+  /**
+   * The owner cuts a train: a pending release pinning every slice that is ready now (completed, on no release),
+   * whichever its milestone; later completions wait for the next train. Null when nothing is ready. Inside a transaction.
+   */
+  cutTrain(target: string, title: string, at: number): string | null {
+    const row = this.conn.prepare(CUT_TRAIN).get(randomUUID(), title, target, at) as { id: string } | undefined;
+    if (!row) return null;
+    this.pinReady(row.id, null, at);
+    this.conn.changed('releases', row.id);
+    return row.id;
+  }
+
+  private pinReady(releaseId: string, milestoneId: string | null, at: number): void {
+    for (const { id } of this.conn.prepare(PIN_SLICES).all(releaseId, at, milestoneId) as { id: string }[]) this.conn.changed('slices', id);
   }
 
   load(releaseId: string): ReleaseRow | undefined {
@@ -135,9 +194,9 @@ export class ReleaseStore {
     return { ...row, workflow: row.workflow === null ? null : JSON.parse(row.workflow) as Workflow };
   }
 
-  /** The milestone's release still open, or null. */
-  openFor(milestoneId: string): string | null {
-    return (this.conn.prepare(OPEN_FOR_MILESTONE).get(milestoneId) as { id: string } | undefined)?.id ?? null;
+  /** The open release `ref` names (its id, or the milestone it was made for), or null. */
+  openFor(ref: string): string | null {
+    return (this.conn.prepare(OPEN_FOR).get(ref) as { id: string } | undefined)?.id ?? null;
   }
 
   /** Opens the release's run on a snapshot of `workflow`. */
@@ -180,7 +239,7 @@ export class ReleaseStore {
   }
 
   setState(releaseId: string, state: ReleaseState, at: number, patch: ReleasePatch = {}): void {
-    this.conn.prepare(`UPDATE releases SET state = ?, notes = coalesce(?, notes), version = coalesce(?, version),
+    this.conn.prepare(`UPDATE releases SET state = ?, notes = CASE WHEN (${DATA}) ->> '$.notesSource' = 'owner' THEN notes ELSE coalesce(?, notes) END, version = coalesce(?, version),
       commit_id = coalesce(?, commit_id), updated_at = ? WHERE id = ?`)
       .run(state, patch.notes ?? null, patch.version ?? null, patch.commitId ?? null, at, releaseId);
     this.conn.changed('releases', releaseId);
@@ -224,32 +283,74 @@ export class ReleaseStore {
   }
 
   /**
-   * The owner dismisses the milestone's open release: its open run (and any open dispatch) ends and the release row is
-   * deleted; the runs and slices that named it keep their rows (`ON DELETE SET NULL`). A release being published
-   * (`running`) or already out is refused. Answers the dismissed release's id. Inside a transaction.
+   * The owner edits the release's notes in place; they stay theirs (`notesSource: 'owner'`). Refused once the release is
+   * publishing (running, or at `git`/`push`) or out. Inside a transaction.
    */
-  dismiss(milestoneId: string, at: number): string {
-    const releaseId = this.openFor(milestoneId);
-    const release = releaseId === null ? undefined : this.load(releaseId);
-    if (!release) throw new Error(`Milestone ${milestoneId} has no open release to dismiss`);
+  editNotes(ref: string, notes: string, at: number): void {
+    const releaseId = this.openFor(ref);
+    if (releaseId === null || !this.conn.prepare(EDIT_NOTES).get(notes, at, releaseId)) throw new Error(`Release ${ref} cannot have its notes edited now`);
+    this.conn.changed('releases', releaseId);
+  }
+
+  /**
+   * The owner dismisses the open release `ref`: its open run (and any open dispatch) ends, its slices are unpinned and
+   * the release row deleted; the runs that named it keep their rows (`ON DELETE SET NULL`). A release being published
+   * (`running`), past the point of no return (`publishPhase` `'git'` or `'push'`), or already out is refused. Answers
+   * the dismissed release's id. Inside a transaction.
+   */
+  dismiss(ref: string, at: number): string {
+    const release = this.openRelease(ref, 'dismiss');
     if (release.state === 'running') throw new Error(`Release ${release.id} is being published and cannot be dismissed now`);
-    if (release.state === 'released') throw new Error(`Release ${release.id} is already released`);
-    for (const { id } of this.conn.prepare(END_OPEN_DISPATCHES).all(at, release.id) as { id: string }[]) this.conn.changed('step_dispatches', id);
-    for (const { id } of this.conn.prepare(STOP_OPEN_RUNS).all(at, release.id) as { id: string }[]) this.conn.changed('runs', id);
-    this.conn.prepare('DELETE FROM releases WHERE id = ?').run(release.id);
-    this.conn.changed('releases', release.id);
+    if (release.publishPhase === 'git' || release.publishPhase === 'push') {
+      throw new Error(`Release ${release.id} has reached ${release.publishPhase} and cannot be dismissed`);
+    }
+    this.remove(release, 'The owner dismissed the release', at);
     return release.id;
   }
 
-  /** Ends the run and the release, and moves every completed slice of its milestone to `released`, linked to it. */
-  release(release: ReleaseRow, runId: string, at: number): void {
+  /**
+   * The owner aborts the open release `ref`, even mid-publish while nothing has reached git or the registry; once
+   * `publishPhase` is `git` or `push` it is refused. Answers the aborted release's id and the dispatches it ended, for the
+   * caller to cancel in flight. Inside a transaction.
+   */
+  abort(ref: string, at: number): { readonly id: string; readonly dispatchIds: readonly string[] } {
+    const release = this.openRelease(ref, 'abort');
+    if (release.publishPhase === 'git' || release.publishPhase === 'push') throw new Error(`Release ${release.id} has reached ${release.publishPhase} and cannot be aborted`);
+    return { id: release.id, dispatchIds: this.remove(release, 'The owner aborted the release', at) };
+  }
+
+  private openRelease(ref: string, verb: string): ReleaseRow {
+    const releaseId = this.openFor(ref);
+    const release = releaseId === null ? undefined : this.load(releaseId);
+    if (!release) throw new Error(`${ref} has no open release to ${verb}`);
+    return release;
+  }
+
+  private remove(release: ReleaseRow, reason: string, at: number): string[] {
+    const ended = (this.conn.prepare(END_OPEN_DISPATCHES).all(at, release.id, reason) as { id: string }[]).map(({ id }) => id);
+    for (const id of ended) this.conn.changed('step_dispatches', id);
+    for (const { id } of this.conn.prepare(STOP_OPEN_RUNS).all(at, release.id) as { id: string }[]) this.conn.changed('runs', id);
+    for (const { id } of this.conn.prepare(UNPIN_SLICES).all(at, release.id) as { id: string }[]) this.conn.changed('slices', id);
+    this.conn.prepare('DELETE FROM releases WHERE id = ?').run(release.id);
+    this.conn.changed('releases', release.id);
+    return ended;
+  }
+
+  /**
+   * Ends the run and the release, and moves every slice pinned to it to `released`. Answers the milestones that left
+   * with it, those now wholly released.
+   */
+  release(release: ReleaseRow, runId: string, at: number): string[] {
     assertTransition('completed', 'released');
-    const moved = this.conn.prepare(RELEASE_SLICES).all(release.id, at, release.milestoneId) as { id: string }[];
-    this.conn.prepare(RELEASE_EVENTS).run(JSON.stringify(moved.map(({ id }) => id)), runId, at);
-    for (const { id } of moved) this.conn.changed('slices', id);
+    const legacy = this.conn.prepare(HAS_PINNED).get(release.id) ? null : release.milestoneId;
+    const moved = (this.conn.prepare(RELEASE_SLICES).all(release.id, at, legacy) as { id: string }[]).map(({ id }) => id);
+    const movedJson = JSON.stringify(moved);
+    this.conn.prepare(RELEASE_EVENTS).run(movedJson, runId, at);
+    for (const id of moved) this.conn.changed('slices', id);
     this.conn.prepare(`UPDATE releases SET state = 'released', released_at = ?1, updated_at = ?1,
       data_json = json_remove(${DATA}, '$.publishPhase') WHERE id = ?2`).run(at, release.id);
     this.conn.prepare("UPDATE runs SET state = 'completed', ended_at = ?1, updated_at = ?1 WHERE id = ?2").run(at, runId);
     this.conn.changed('releases', release.id);
+    return (this.conn.prepare(FINISHED_MILESTONES).all(movedJson) as { id: string }[]).map(({ id }) => id);
   }
 }

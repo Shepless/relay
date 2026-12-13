@@ -7,6 +7,7 @@ import { ReleaseStore, type ReleaseRow } from './store';
 /** A milestone's release opened and started, its `verify` check answering from `checks` (one per call; a rejection fails it). */
 function started(onStateChange: NonNullable<ReleaseRunnerOptions['onStateChange']>, checks: (() => Promise<void>)[]): { runner: ReleaseRunner; releaseId: string } {
   const conn = testProject();
+  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
   addSlice(conn, 's1', 'completed');
   const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s1', 'git-tag', 1));
   if (releaseId === null) throw new Error('the milestone should be ready to release');

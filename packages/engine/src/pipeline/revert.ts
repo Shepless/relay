@@ -4,9 +4,10 @@ import { RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import type { Landed } from '../git/merge-queue';
 
-/** Whether milestone row `milestone` has been released: it then takes no more slices. */
+/** Whether milestone row `milestone` has been released (derived from its slices, as a train release may ship it): it then takes no more slices. */
 export const RELEASED = (milestone: string): string =>
-  `EXISTS (SELECT 1 FROM releases AS r WHERE r.milestone_id = ${milestone}.id AND r.released_at IS NOT NULL)`;
+  `(EXISTS (SELECT 1 FROM slices AS rs WHERE rs.milestone_id = ${milestone}.id)
+    AND NOT EXISTS (SELECT 1 FROM slices AS rs WHERE rs.milestone_id = ${milestone}.id AND rs.state <> 'released'))`;
 /**
  * The slice, and its revert's home: its own milestone until released or archived, then the first live (unarchived,
  * unreleased) one after it through `milestones_active_position` ('' for none).

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { commit, sh, tempRepo } from '../git/fixture';
 import { commandPublisher, gitTagPublisher, reconcileAfterRestart, registryPublisher, ReleaseRunner, ReleaseStore, type ReleaseAdapters } from '../index';
 import { addSlice, plainConnection, testClock, testProject, workflow } from '../pipeline/fixture';
+import { Releases } from '../pipeline/releases';
 import type { HostInput } from '../tools/preview';
 import { settingsHandlers } from '../views/settings-handlers';
 import { gitTagAndPush, type PublishPhase, type ReleaseJobs } from './publish';
@@ -15,15 +16,16 @@ afterEach(() => repos.splice(0).forEach((repo) => repo.cleanup()));
 /** Milestone `m1` with slices `s1` (completed) and `s2` (in `s2State`). */
 function milestone(s2State: string): ReturnType<typeof testProject> {
   const conn = testProject();
+  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
   addSlice(conn, 's1', 'completed');
   addSlice(conn, 's2', s2State);
   return conn;
 }
 
 const sync = (conn: ReturnType<typeof testProject>, sliceId: string): Promise<string | null> =>
-  withinBudget(conn.db, { maxQueries: 1 }, (db) => new ReleaseStore(plainConnection(db)).sync(sliceId, 'git-tag', 5));
+  withinBudget(conn.db, { maxQueries: 2 }, (db) => new ReleaseStore(plainConnection(db)).sync(sliceId, 'git-tag', 5));
 
-test('Releases.sync opens one release, in one indexed query, only when the merge finished the milestone', async () => {
+test('Releases.sync opens one release, in two indexed queries, only when the merge finished the milestone', async () => {
   const conn = milestone('active');
   expect(await sync(conn, 's1')).toBeNull();
 
@@ -352,7 +354,7 @@ test('dismissing an open release ends its run and deletes it, keeping its runs a
     .toEqual({ state: 'stopped', releaseId: null, ended: 1 });
   expect(conn.prepare('SELECT id, state FROM slices ORDER BY id').all()).toEqual([{ id: 's1', state: 'completed' }, { id: 's2', state: 'completed' }]);
   expect(changes).toContainEqual({ table: 'releases', entityId: releaseId });
-  expect(() => runner.decide('m1', 'dismiss')).toThrow('Milestone m1 has no open release to dismiss');
+  expect(() => runner.decide('m1', 'dismiss')).toThrow('m1 has no open release to dismiss');
 
   const busy = await atGate();
   busy.conn.prepare("UPDATE releases SET state = 'running'").run();
@@ -432,4 +434,137 @@ test('the owner\'s go lets the publish pin the recipe afresh but keeps the commi
     new ReleaseRunner({ conn: held, now: testClock().now, adapters: idleAdapters() }).retry('r1');
     expect(pinOf(held), `retry at ${phase}`).toEqual(expected);
   }
+});
+
+/** Slices `a1` (milestone `m1`, with `a2` still active) and `b1` (milestone `m2`) completed, `manual` policy by default. */
+function trains(): ReturnType<typeof testProject> {
+  const conn = testProject();
+  conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m2', 'Second', 2, 1, 1)`);
+  addSlice(conn, 'a1', 'completed');
+  addSlice(conn, 'a2', 'active');
+  conn.prepare("INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('b1', 'm2', 'B1', 9, 'completed', 1, 1)").run();
+  return conn;
+}
+const pinned = (conn: ReturnType<typeof testProject>): unknown => conn.prepare('SELECT id, state, release_id AS releaseId FROM slices ORDER BY id').all();
+const trainRunner = (conn: ReturnType<typeof testProject>, onReleased: (milestones: readonly string[]) => void = () => undefined): ReleaseRunner => new ReleaseRunner({
+  conn, now: testClock().now, onReleased: (_release, milestones) => onReleased(milestones), adapters: {
+    notes: () => Promise.resolve({ notes: 'LLM notes', version: 'v1.0.0' }),
+    check: () => Promise.resolve(),
+    publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) },
+  },
+});
+
+test('manual policy makes no release on its own; a cut train pins only the slices ready now, across milestones, and publishing releases them and the milestone they finish', async () => {
+  const conn = trains();
+  const store = new ReleaseStore(conn);
+  expect(conn.transaction(() => store.sync('a1', 'git-tag', 1))).toBeNull();
+  expect(conn.transaction(() => new ReleaseStore(conn).cutTrain('git-tag', 'Train', 1))).not.toBeNull();
+  const releaseId = (conn.prepare('SELECT id FROM releases').get() as { id: string }).id;
+  expect(conn.prepare('SELECT milestone_id AS m FROM releases').get()).toEqual({ m: null });
+  expect(pinned(conn)).toEqual([{ id: 'a1', state: 'completed', releaseId }, { id: 'a2', state: 'active', releaseId: null }, { id: 'b1', state: 'completed', releaseId }]);
+
+  // A slice completing after the cut rides the next train; while a release is open, neither cutTrain nor sync opens a second.
+  conn.prepare("UPDATE slices SET state = 'completed' WHERE id = 'a2'").run();
+  expect(conn.transaction(() => store.cutTrain('git-tag', 'Next', 2))).toBeNull();
+  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
+  expect(conn.transaction(() => store.sync('a2', 'git-tag', 2))).toBeNull();
+  expect(conn.transaction(() => store.sync('b1', 'git-tag', 2))).toBeNull();
+  conn.prepare("UPDATE project_settings SET release_policy = 'manual' WHERE id = 1").run();
+
+  const finished: (readonly string[])[] = [];
+  const runner = trainRunner(conn, (milestones) => finished.push(milestones));
+  runner.start(releaseId, workflow('release'));
+  expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
+  runner.decide(releaseId, 'go');
+  expect(await runner.run(releaseId)).toEqual({ status: 'done' });
+  expect(pinned(conn)).toEqual([{ id: 'a1', state: 'released', releaseId }, { id: 'a2', state: 'completed', releaseId: null }, { id: 'b1', state: 'released', releaseId }]);
+  expect(finished).toEqual([['m2']]);
+  const nextId = conn.transaction(() => store.cutTrain('git-tag', 'Next', 3));
+  expect(nextId).not.toBeNull(); // a2 is still ready
+  expect(conn.transaction(() => new ReleaseStore(conn).cutTrain('git-tag', 'Again', 3))).toBeNull();
+});
+
+test('aborting before git unpins the slices; at git or push abort and dismiss are refused, and the owner\'s edited notes outlive the notes step', async () => {
+  const conn = trains();
+  const store = new ReleaseStore(conn);
+  const releaseId = conn.transaction(() => store.cutTrain('git-tag', 'Train', 1)) as string;
+  const runner = trainRunner(conn);
+  runner.start(releaseId, workflow('release'));
+  expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
+  expect(conn.prepare('SELECT notes FROM releases').get()).toEqual({ notes: 'LLM notes' });
+
+  runner.editNotes(releaseId, 'My notes');
+  expect(conn.prepare("SELECT notes, data_json ->> '$.notesSource' AS source FROM releases").get()).toEqual({ notes: 'My notes', source: 'owner' });
+  conn.transaction(() => store.setState(releaseId, 'awaiting_gate', 5, { notes: 'LLM again' }));
+  expect(store.load(releaseId)).toMatchObject({ notes: 'My notes', notesSource: 'owner' });
+
+  for (const phase of ['git', 'push'] as const) {
+    conn.transaction(() => store.setPhase(releaseId, phase, 6));
+    conn.transaction(() => store.setState(releaseId, 'held', 6));
+    expect(() => runner.abortRelease(releaseId)).toThrow('cannot be aborted');
+    expect(() => runner.decide(releaseId, 'dismiss')).toThrow('cannot be dismissed');
+    expect(() => runner.editNotes(releaseId, 'Too late')).toThrow('cannot have its notes edited');
+  }
+  conn.transaction(() => store.setPhase(releaseId, null, 7));
+  conn.transaction(() => store.setState(releaseId, 'awaiting_gate', 7));
+
+  expect(runner.abortRelease(releaseId)).toBe(releaseId);
+  expect(conn.prepare('SELECT count(*) AS n FROM releases').get()).toEqual({ n: 0 });
+  expect(pinned(conn)).toEqual([{ id: 'a1', state: 'completed', releaseId: null }, { id: 'a2', state: 'active', releaseId: null }, { id: 'b1', state: 'completed', releaseId: null }]);
+  expect(() => runner.abortRelease(releaseId)).toThrow('has no open release to abort');
+});
+
+test('aborting a running release while a step is in flight settles Releases.advance cleanly without crashing or leaking rejections', async () => {
+  const conn = trains();
+  conn.prepare('UPDATE project_settings SET release_by_itself = 1 WHERE id = 1').run();
+  let stepStarted = (): void => undefined;
+  const started = new Promise<void>((resolve) => (stepStarted = resolve));
+  let rejectStep = (error: Error): void => void error;
+  const releases = new Releases({
+    conn, now: testClock().now, workflows: () => [workflow('release')], adapters: {
+      notes: () => (stepStarted(), new Promise((_, reject) => (rejectStep = reject))),
+      check: () => Promise.resolve(),
+      publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) },
+    },
+  });
+  const releaseId = releases.cutTrain('Train');
+  if (releaseId === null) throw new Error('expected train');
+  expect(releases.prepare(releaseId)).toBe(true);
+
+  const advancing = releases.advance(releaseId, () => true);
+  await started;
+  expect(releases.abortRelease(releaseId)).toBe(releaseId);
+  rejectStep(new Error('late adapter failure'));
+  await expect(advancing).resolves.toBeUndefined();
+  expect(conn.prepare('SELECT count(*) AS n FROM releases').get()).toEqual({ n: 0 });
+  expect(pinned(conn)).toEqual([{ id: 'a1', state: 'completed', releaseId: null }, { id: 'a2', state: 'active', releaseId: null }, { id: 'b1', state: 'completed', releaseId: null }]);
+});
+
+test('ready-slice filtering excludes unmerged PRs and milestone-branch slices from cutTrain and sync', () => {
+  const conn = testProject();
+  conn.prepare("UPDATE project_settings SET target_branch = 'main', release_policy = 'auto_on_milestone' WHERE id = 1").run();
+  addSlice(conn, 's1', 'completed');
+  addSlice(conn, 's2', 'completed');
+  addSlice(conn, 's3', 'completed');
+  conn.prepare("UPDATE slices SET pr_state = 'open' WHERE id = 's1'").run();
+  conn.prepare("UPDATE slices SET pr_state = 'closed' WHERE id = 's2'").run();
+  conn.prepare("UPDATE slices SET landed_branch = 'milestone/m1' WHERE id = 's3'").run();
+  const store = new ReleaseStore(conn);
+
+  expect(conn.transaction(() => store.cutTrain('git-tag', 'None ready', 1))).toBeNull();
+  expect(conn.transaction(() => store.sync('s3', 'git-tag', 1))).toBeNull();
+
+  // A merged PR on target_branch and a legacy null-branch slice are ready; the others stay unpinned.
+  addSlice(conn, 's4', 'completed');
+  addSlice(conn, 's5', 'completed');
+  conn.prepare("UPDATE slices SET pr_state = 'merged', landed_branch = 'main' WHERE id = 's4'").run();
+  const releaseId = conn.transaction(() => store.cutTrain('git-tag', 'Ready only', 2));
+  expect(releaseId).not.toBeNull();
+  expect(pinned(conn)).toEqual([
+    { id: 's1', state: 'completed', releaseId: null },
+    { id: 's2', state: 'completed', releaseId: null },
+    { id: 's3', state: 'completed', releaseId: null },
+    { id: 's4', state: 'completed', releaseId },
+    { id: 's5', state: 'completed', releaseId },
+  ]);
 });

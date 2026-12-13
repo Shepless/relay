@@ -66,6 +66,7 @@ function project(slices: Partial<Record<Name, string>>, dependsOn: [Name, Name][
   const dir = mkdtempSync(join(tmpdir(), 'relay-pipeline-'));
   dirs.push(dir);
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  conn.db.exec("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1");
   conn.db.exec(`INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('${M1}', 'M1', 'Engine', 1, 1, 1)`);
   for (const [name, slug] of Object.entries(slices)) {
     conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at)

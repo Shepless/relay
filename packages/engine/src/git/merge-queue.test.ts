@@ -281,8 +281,7 @@ test('a landing is kept on its slice, and its revert names what it landed, in a 
       .get(sliceId) as { milestone: string; spec: string };
   };
   expect(await revert()).toEqual({ milestone: 'Engine', spec: expect.stringContaining(`${from}..${to}, changing:\n- src/a.txt`) });
-  conn.prepare(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at, released_at)
-    VALUES ('r1', 'm1', 'm1:1', 'Engine', 'none', 'released', 1, 1, 1)`).run();
+  conn.prepare("UPDATE slices SET state = 'released' WHERE milestone_id = 'm1'").run();
   expect(await revert()).toMatchObject({ milestone: 'Follow-up: Engine' });
 });
 

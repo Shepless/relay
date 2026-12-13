@@ -125,9 +125,8 @@ const LAST_POSITION = 'SELECT coalesce(max(position), 0) AS n FROM slices WHERE 
 const SHIFT = 'UPDATE slices SET position = position + 1, updated_at = ? WHERE milestone_id = ? AND position > ? AND id <> ? RETURNING id';
 const MOVE = 'UPDATE slices SET milestone_id = ?, position = ?, revision = revision + 1, updated_at = ? WHERE id = ?';
 const SLICE_STATE = 'SELECT state FROM slices WHERE id = ?';
-/** Whether milestone row `m` is shipped: released, or every one of its slices is. Nothing is moved into or out of it. */
-const SHIPPED = `(${RELEASED('m')} OR (EXISTS (SELECT 1 FROM slices WHERE milestone_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM slices WHERE milestone_id = m.id AND state <> 'released')))`;
+/** Whether milestone row `m` is shipped (released). Nothing is moved into or out of it. */
+const SHIPPED = RELEASED('m');
 const MOVING = `SELECT s.milestone_id AS milestoneId, s.state, ${SHIPPED} AS shipped FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
 const TARGET = `SELECT ${SHIPPED} AS shipped FROM milestones AS m WHERE m.id = ?`;
 /** A slice as a roadmap card names it, by primary key. */

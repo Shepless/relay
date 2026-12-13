@@ -560,10 +560,6 @@ test('slice move moves only a planned slice, and never into or out of a shipped 
   await expect(move(NO_SLICE, OLD)).rejects.toThrow(`Slice ${NO_SLICE} is queued: only a planned slice can be moved`);
   engine.conn.db.exec(`UPDATE slices SET state = 'released' WHERE id = '${SLICE}'; UPDATE slices SET state = 'planned' WHERE id = '${NO_SLICE}'`);
   await expect(move(NO_SLICE, OLD)).rejects.toThrow(`Milestone ${OLD} is shipped`);
-  // A released milestone gives none up either, a planned slice put in it before its release included.
-  engine.conn.db.exec(`UPDATE slices SET state = 'planned' WHERE id = '${SLICE}';
-    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at, released_at) VALUES ('rel1', '${OLD}', 'k1', 'v1', 'git-tag', 'done', 1, 1, 1)`);
-  await expect(move(SLICE, NEW)).rejects.toThrow(`Milestone ${OLD} is shipped`);
   expect(place()).toEqual([{ m: OLD }, { m: NEW }]);
 });
 

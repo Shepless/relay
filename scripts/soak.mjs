@@ -89,13 +89,18 @@ function pooledP99(lags) {
 const milestoneOf = (round) => `soak-r${round}`;
 const sliceOf = (round, kind) => `${milestoneOf(round)}-${kind}`;
 
-/** Adds each round's milestone and a queued slice of each kind, once: a restarted engine finds them already there. */
+/**
+ * Sets the project to release each milestone by itself, and adds each round's milestone and a queued slice of each kind,
+ * once: a restarted engine finds them already there.
+ */
 function seed(conn, kinds, rounds, at) {
   const milestone = conn.prepare(`INSERT OR IGNORE INTO milestones (id, title, position, created_at, updated_at)
     VALUES (?, ?, (SELECT coalesce(max(position), 0) + 1 FROM milestones), ?, ?)`);
   const slice = conn.prepare(`INSERT OR IGNORE INTO slices (id, milestone_id, title, position, slice_kind, state, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`);
   conn.transaction(() => {
+    // Each round's milestone releases itself once its last slice completes: the soak never cuts trains by hand.
+    conn.prepare(`UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1`).run();
     for (let round = 1; round <= rounds; round += 1) {
       milestone.run(milestoneOf(round), `Soak round ${round}`, at, at);
       kinds.forEach((kind, index) => slice.run(sliceOf(round, kind), milestoneOf(round), `Soak ${kind}`, index + 1, kind, at, at));

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { commit, sh, tempRepo } from '../git/fixture';
 import { addSlice, testProject } from '../pipeline/fixture';
-import { computeNextVersion, ensureVersionFree, nextReleaseVersion } from './version';
+import { computeNextVersion, ensureVersionFree, nextReleaseVersion, suggestedTrainVersions } from './version';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
@@ -73,4 +73,33 @@ test('ensureVersionFree bumps past a version another release or tag took, and ke
   expect(await ensureVersionFree(conn, dir, 'v1.0.3', { releaseId: 'r3', idempotencyKey: 'm1:' })).toBe('v1.0.4');
   // This release's own row never counts against it.
   expect(await ensureVersionFree(conn, dir, 'v1.0.1', { releaseId: 'r2', idempotencyKey: 'm1:r2' })).toBe('v1.0.1');
+});
+
+test('suggestedTrainVersions offers patch and minor, suggesting minor when the train\'s pinned (or ready) slices ship a feature', async () => {
+  const dir = repo();
+  commit(dir, { 'a.txt': 'a' });
+  sh(dir, 'tag', 'v3.0.0');
+  const conn = testProject();
+  addSlice(conn, 's1', 'completed');
+  expect(await suggestedTrainVersions(conn, dir, null)).toEqual({ patch: 'v3.0.1', minor: 'v3.1.0', suggested: 'minor' });
+
+  conn.prepare("UPDATE slices SET slice_kind = 'bugfix' WHERE id = 's1'").run();
+  expect((await suggestedTrainVersions(conn, dir, null)).suggested).toBe('patch');
+
+  // A feature slice pinned to another train does not make this one a minor.
+  conn.prepare("INSERT INTO releases (id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('r1', 'train:r1', 'T', 'tag', 'pending', 1, 1)").run();
+  conn.prepare("UPDATE slices SET slice_kind = 'feature', release_id = 'r1' WHERE id = 's1'").run();
+  expect((await suggestedTrainVersions(conn, dir, null)).suggested).toBe('patch');
+  expect((await suggestedTrainVersions(conn, dir, 'r1')).suggested).toBe('minor');
+
+  // Unmerged PRs and milestone-branch feature slices are not ready and do not bump the next train to minor.
+  conn.prepare("UPDATE project_settings SET target_branch = 'main' WHERE id = 1").run();
+  conn.prepare("UPDATE slices SET release_id = NULL, pr_state = 'open', landed_branch = 'main' WHERE id = 's1'").run();
+  expect((await suggestedTrainVersions(conn, dir, null)).suggested).toBe('patch');
+  conn.prepare("UPDATE slices SET pr_state = 'closed' WHERE id = 's1'").run();
+  expect((await suggestedTrainVersions(conn, dir, null)).suggested).toBe('patch');
+  conn.prepare("UPDATE slices SET pr_state = 'merged', landed_branch = 'milestone/m1' WHERE id = 's1'").run();
+  expect((await suggestedTrainVersions(conn, dir, null)).suggested).toBe('patch');
+  conn.prepare("UPDATE slices SET landed_branch = 'main' WHERE id = 's1'").run();
+  expect((await suggestedTrainVersions(conn, dir, null)).suggested).toBe('minor');
 });

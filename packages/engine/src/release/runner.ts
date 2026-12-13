@@ -37,8 +37,8 @@ export interface ReleaseRunnerOptions {
   readonly conn: SqlConnection;
   readonly adapters: ReleaseAdapters;
   readonly now?: () => number;
-  /** Told once, right after the transaction that releases a release commits, with the release as released. */
-  readonly onReleased?: (release: ReleaseRow) => void;
+  /** Told once, right after the transaction that releases a release commits, with the release as released and the milestones it finished. */
+  readonly onReleased?: (release: ReleaseRow, milestoneIds: readonly string[]) => void;
   /** Told once, right after the transaction that brings a release to its gate or holds it commits, with when that was. */
   readonly onStateChange?: (release: ReleaseRow, state: 'awaiting_gate' | 'held', at: number) => void;
 }
@@ -103,8 +103,8 @@ export class ReleaseRunner {
     const attempts = this.store.attempts(runId);
     const step = nextStep(workflow, attempts);
     if (!step) {
-      this.conn.transaction(() => this.store.release(release, runId, this.now()));
-      this.options.onReleased?.(this.load(releaseId));
+      const finished = this.conn.transaction(() => this.store.release(release, runId, this.now()));
+      this.options.onReleased?.(this.load(releaseId), finished);
       return { status: 'done' };
     }
     if (step.step_type === 'gate') return this.enterGate(release);
@@ -112,20 +112,20 @@ export class ReleaseRunner {
   }
 
   /**
-   * The owner's answer at the gate of the milestone's open release: `go` passes it (and forgets any "Not yet");
+   * The owner's answer at the gate of the open release `ref` (its id, or legacy the milestone it was made for): `go` passes it (and forgets any "Not yet");
    * `notYet` leaves it waiting, recording the answer and the owner's optional note; `dismiss` drops a release not being
    * published (`ReleaseStore.dismiss`).
    */
-  decide(milestoneId: string, decision: 'go' | 'notYet' | 'dismiss', note?: string): void {
+  decide(ref: string, decision: 'go' | 'notYet' | 'dismiss', note?: string): void {
     this.conn.transaction(() => {
       if (decision === 'dismiss') {
-        this.store.dismiss(milestoneId, this.now());
+        this.store.dismiss(ref, this.now());
         return;
       }
-      const releaseId = this.store.openFor(milestoneId);
+      const releaseId = this.store.openFor(ref);
       const release = releaseId === null ? undefined : this.store.load(releaseId);
       if (!release || release.state !== 'awaiting_gate' || release.runId === null || release.workflow === null) {
-        throw new Error(`Milestone ${milestoneId} has no release waiting at its gate`);
+        throw new Error(`${ref} has no release waiting at its gate`);
       }
       const at = this.now();
       if (decision === 'notYet') {
@@ -150,6 +150,21 @@ export class ReleaseRunner {
       this.store.unpinBeforePublish(releaseId, at, true);
       this.store.setState(releaseId, 'running', at);
     });
+  }
+
+  /** The owner's edit of the open release's notes (they then stay theirs). */
+  editNotes(ref: string, notes: string): void {
+    this.conn.transaction(() => this.store.editNotes(ref, notes, this.now()));
+  }
+
+  /**
+   * The owner aborts the open release `ref` before its publish reaches git or the registry (`ReleaseStore.abort`): its
+   * slices are unpinned and any step in flight is cancelled. Answers the aborted release's id.
+   */
+  abortRelease(ref: string): string {
+    const { id, dispatchIds } = this.conn.transaction(() => this.store.abort(ref, this.now()));
+    for (const dispatchId of dispatchIds) this.abort(dispatchId, 'The owner aborted the release');
+    return id;
   }
 
   /** Aborts a dispatch in flight; its step settles as a failure. */
@@ -188,22 +203,14 @@ export class ReleaseRunner {
    * one after `latest`.
    */
   private async dispatch(release: ReleaseRow, runId: string, step: WorkflowStep, latest: StepAttempt | undefined): Promise<boolean> {
-    const resumed = latest?.outcome === null ? latest : undefined;
-    const attempt = resumed?.attempt ?? (latest?.attempt ?? 0) + 1;
-    const dispatchId = resumed?.id ?? this.conn.transaction(() => this.store.openDispatch(release.id, runId, step, attempt, this.now()));
+    const { attempt, dispatchId } = this.openAttempt(release.id, runId, step, latest);
     this.busy.add(release.id);
     try {
       const heartbeat = (): void => this.runtime.heartbeat(dispatchId, this.now());
       const result = await this.execute(release, { releaseId: release.id, runId, dispatchId, step, attempt, heartbeat });
-      const interrupted = this.interrupting.get(dispatchId);
-      if (interrupted !== undefined) {
-        this.conn.transaction(() => {
-          if (this.runtime.endDispatches([dispatchId], 'interrupted', interrupted, this.now()) === 0) return;
-          this.conn.changed('step_dispatches', dispatchId);
-          this.conn.changed('releases', release.id);
-        });
-        return false;
-      }
+      if (this.endIfInterrupted(release.id, dispatchId)) return false;
+      // An abort deleted the release under this attempt: nothing is left to settle.
+      if (this.store.load(release.id) === undefined) return false;
       const held = this.conn.transaction(() => this.settle(release.id, step, dispatchId, latest?.failures ?? 0, result));
       if (held !== null) this.options.onStateChange?.(this.load(release.id), 'held', held);
       return true;
@@ -213,6 +220,25 @@ export class ReleaseRunner {
     }
   }
 
+  /** The attempt `dispatch` runs: `latest` again when still open, else a new dispatch numbered after it. */
+  private openAttempt(releaseId: string, runId: string, step: WorkflowStep, latest: StepAttempt | undefined): { attempt: number; dispatchId: string } {
+    if (latest?.outcome === null) return { attempt: latest.attempt, dispatchId: latest.id };
+    const attempt = (latest?.attempt ?? 0) + 1;
+    return { attempt, dispatchId: this.conn.transaction(() => this.store.openDispatch(releaseId, runId, step, attempt, this.now())) };
+  }
+
+  /** Ends `dispatchId` as `interrupted` when `interrupt` asked for it; answers whether it did. */
+  private endIfInterrupted(releaseId: string, dispatchId: string): boolean {
+    const reason = this.interrupting.get(dispatchId);
+    if (reason === undefined) return false;
+    this.conn.transaction(() => {
+      if (this.runtime.endDispatches([dispatchId], 'interrupted', reason, this.now()) === 0) return;
+      this.conn.changed('step_dispatches', dispatchId);
+      this.conn.changed('releases', releaseId);
+    });
+    return true;
+  }
+
   /** The step's outcome, or its error; an abort (the watchdog reaped the dispatch) ends it at once as a failure. */
   private async execute(release: ReleaseRow, context: Omit<ReleaseStepContext, 'signal'>): Promise<{ done: ReleasePatch } | { error: string }> {
     const controller = new AbortController();
@@ -220,8 +246,10 @@ export class ReleaseRunner {
     const aborted = new Promise<never>((_, reject) => {
       controller.signal.addEventListener('abort', () => reject(controller.signal.reason as Error), { once: true });
     });
+    const run = this.runStep(release, { ...context, signal: controller.signal });
+    void run.catch(() => undefined);
     try {
-      return { done: await Promise.race([this.runStep(release, { ...context, signal: controller.signal }), aborted]) };
+      return { done: await Promise.race([run, aborted]) };
     } catch (error) {
       return { error: message(error) };
     } finally {

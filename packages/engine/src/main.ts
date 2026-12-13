@@ -120,9 +120,9 @@ const pipeline = new PipelineCoordinator({
   playbooks,
   abTests,
   onNotify: (event) => send({ type: 'notify.event', ...event }),
-  onReleased: (release) => {
+  onReleased: (release, milestoneIds) => {
     send({ type: 'notify.event', ...milestoneReleasedEvent(release) });
-    triggers.onEvent('release_shipped', { releaseId: release.id, milestoneId: release.milestoneId, version: release.version });
+    triggers.onEvent('release_shipped', { releaseId: release.id, milestoneIds: milestoneIds.join(','), version: release.version });
   },
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,

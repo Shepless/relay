@@ -17,7 +17,7 @@ import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
-import { ensureVersionFree, nextReleaseVersion } from '../release/version';
+import { ensureVersionFree, nextReleaseVersion, suggestedTrainVersions } from '../release/version';
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishRequest } from '../release/publish';
 import type { ReleaseAdapters } from '../release/runner';
@@ -122,10 +122,10 @@ const MEET_TESTS = `UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at
 const UNRULED_NON_TEST = `SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND NOT ${TEST_PROOF} AND met = 0`;
 const MARK_CHECK_MET = 'UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL WHERE id = ?';
 /** A release's milestone and the slices it ships (completed, not yet released by an earlier release), in plan order, in one statement. */
-const RELEASE_SOURCE = `SELECT m.id AS milestoneId, m.title, r.idempotency_key AS releaseKey,
-    (SELECT group_concat('- ' || s.title, char(10) ORDER BY s.position) FROM slices AS s
-      WHERE s.milestone_id = m.id AND s.state = 'completed') AS shipped
-  FROM releases AS r JOIN milestones AS m ON m.id = r.milestone_id WHERE r.id = ?`;
+const RELEASE_SOURCE = `SELECT r.milestone_id AS milestoneId, r.title, r.idempotency_key AS releaseKey,
+    (SELECT group_concat('- ' || s.title, char(10) ORDER BY s.position) FROM slices AS s WHERE s.state = 'completed'
+      AND (s.release_id = r.id OR (s.release_id IS NULL AND s.milestone_id = r.milestone_id))) AS shipped
+  FROM releases AS r WHERE r.id = ?`;
 
 const failed = (summary: string, route?: StepSlotConfig, failureKind?: FailureKind): StepResult =>
   ({ outcome: 'failed', summary, ...(route ? { route } : {}), ...(failureKind ? { failureKind } : {}) });
@@ -773,9 +773,13 @@ function pinnedDeployment(conn: SqlConnection, idempotencyKey: string): Deployme
  * something else already took; a tag this release itself made before a crash keeps its version. */
 export async function releaseNotes(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string, signal: AbortSignal): Promise<{ notes: string; version: string }> {
   const row = conn.prepare(RELEASE_SOURCE).get(releaseId) as
-    { milestoneId: string; title: string; releaseKey: string; shipped: string | null } | undefined;
+    { milestoneId: string | null; title: string; releaseKey: string; shipped: string | null } | undefined;
   if (!row) throw new Error(`No release ${releaseId}`);
-  const next = await nextReleaseVersion(conn, repoDir, row.milestoneId, signal);
+  let next: string;
+  if (row.milestoneId === null) {
+    const train = await suggestedTrainVersions(conn, repoDir, releaseId, signal);
+    next = train[train.suggested];
+  } else next = await nextReleaseVersion(conn, repoDir, row.milestoneId, signal);
   const version = await ensureVersionFree(conn, repoDir, next, { releaseId, idempotencyKey: row.releaseKey }, signal);
   return { version, notes: `${row.title}\n\n${row.shipped ?? ''}`.trim() };
 }

@@ -3,8 +3,7 @@ import type { ReviewVerdict, RpcHandlerMap, SliceId, Workflow, WorkflowStep } fr
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
 import type { Worktrees } from '../git/worktrees';
-import type { ReleaseAdapters } from '../release/runner';
-import type { ReleaseRow } from '../release/store';
+import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
 import { preflight } from '../routing/router';
 import type { Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
@@ -38,7 +37,7 @@ export interface CoordinatorOptions {
   /** Replay A/B tests (a challenger replayed on completed slices outside any slice's run): started, stopped, resumed, reaped and drained with the pipeline. */
   readonly abTests?: Pick<AbTestRunner, 'handle' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
   /** Told once each milestone release is released, right after that commits (the `release_shipped` triggers fire on it). */
-  readonly onReleased?: (release: ReleaseRow) => void;
+  readonly onReleased?: ReleaseRunnerOptions['onReleased'];
   /** Told of what the owner should hear of: slices held or completed, releases at their gate or held. */
   readonly onNotify?: (event: NotifyEvent) => void;
   readonly now?: () => number;

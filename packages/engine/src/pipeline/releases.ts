@@ -1,11 +1,11 @@
-// The live pipeline's milestone releases: opened once a milestone's last slice is done, run on the project's release
-// workflow to its gate, passed there by the owner's go (or by themselves, when the project releases by itself and the
+// The live pipeline's train releases: cut by the owner (or, under `auto_on_milestone`, opened once a milestone's last
+// slice is done), run on the project's release workflow to its gate, passed there by the owner's go (or by themselves, when the project releases by itself and the
 // owner has not said "Not yet"). What drives them, one at a time each, is the coordinator's.
 import type { Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import { ReleaseRunner, type ReleaseAdapters, type ReleaseRunnerOptions } from '../release/runner';
-import { ReleaseStore, type ReleaseRow } from '../release/store';
+import { ReleaseStore } from '../release/store';
 
 const OPEN_RELEASES = 'SELECT id, state FROM releases WHERE released_at IS NULL';
 const BY_ITSELF = 'SELECT release_by_itself AS byItself FROM project_settings WHERE id = 1';
@@ -20,8 +20,8 @@ interface ReleasesOptions {
   /** The host's workflows, as it last sent them: the release runs on the one of kind `release`. */
   readonly workflows: () => readonly Workflow[] | undefined;
   readonly now: () => number;
-  /** Told once each release is released, right after that commits. */
-  readonly onReleased?: (release: ReleaseRow) => void;
+  /** Told once each release is released, right after that commits, with the milestones it finished. */
+  readonly onReleased?: ReleaseRunnerOptions['onReleased'];
   /** Told once each release reaches its gate or is held. */
   readonly onStateChange?: ReleaseRunnerOptions['onStateChange'];
 }
@@ -48,11 +48,24 @@ export class Releases {
     return this.conn.prepare(OPEN_RELEASES).all() as { id: string; state: string }[];
   }
 
-  /** A slice is done: the id of its milestone's release when it was the last slice, else null. */
+  /** A slice is done: under `auto_on_milestone`, the id of its milestone's release when it was the last slice, else null. */
   sliceDone(sliceId: string): string | null {
-    const saved = new ProjectIntegrationsStore(this.conn).saved();
-    const target = saved === null ? UNPINNED_TARGET : JSON.stringify(saved);
-    return this.conn.transaction(() => this.store.sync(sliceId, target, this.options.now()));
+    return this.conn.transaction(() => this.store.sync(sliceId, this.target(), this.options.now()));
+  }
+
+  /** The owner cuts a train of the slices ready now; its id, or null when none is ready. */
+  cutTrain(title: string): string | null {
+    return this.conn.transaction(() => this.store.cutTrain(this.target(), title, this.options.now()));
+  }
+
+  /** The owner's edit of an open release's notes. */
+  editNotes(ref: string, notes: string): void {
+    this.runner.editNotes(ref, notes);
+  }
+
+  /** Aborts the open release `ref` before git or the registry is touched; its id. */
+  abortRelease(ref: string): string {
+    return this.runner.abortRelease(ref);
   }
 
   /** Opens the release's run on the project's release workflow; false until the host has sent one. */
@@ -63,15 +76,15 @@ export class Releases {
     return true;
   }
 
-  /** The owner's answer at the milestone's release gate (or their dismissal of its open release); on go, the release to drive on. */
-  decide(milestoneId: string, decision: 'go' | 'notYet' | 'dismiss', note?: string): string | null {
-    this.runner.decide(milestoneId, decision, note);
-    return decision === 'go' ? this.store.openFor(milestoneId) : null;
+  /** The owner's answer at release `ref`'s gate (its id, or legacy its milestone's; or their dismissal of it); on go, the release to drive on. */
+  decide(ref: string, decision: 'go' | 'notYet' | 'dismiss', note?: string): string | null {
+    this.runner.decide(ref, decision, note);
+    return decision === 'go' ? this.store.openFor(ref) : null;
   }
 
-  /** Retries the milestone's release when it is held; the release to drive on, else null. */
-  retryHeld(milestoneId: string): string | null {
-    const releaseId = this.store.openFor(milestoneId);
+  /** Retries release `ref` (its id, or legacy its milestone's) when it is held; the release to drive on, else null. */
+  retryHeld(ref: string): string | null {
+    const releaseId = this.store.openFor(ref);
     if (releaseId === null || this.store.load(releaseId)?.state !== 'held') return null;
     this.runner.retry(releaseId);
     return releaseId;
@@ -86,7 +99,7 @@ export class Releases {
       // An interrupted step waits too, with no gate to pass: nothing more runs now.
       const release = this.store.load(releaseId);
       if (release?.state !== 'awaiting_gate') return;
-      this.runner.decide(release.milestoneId, 'go');
+      this.runner.decide(release.id, 'go');
     }
   }
 
@@ -100,9 +113,14 @@ export class Releases {
     this.runner.interrupt(dispatchId, reason);
   }
 
+  private target(): string {
+    const saved = new ProjectIntegrationsStore(this.conn).saved();
+    return saved === null ? UNPINNED_TARGET : JSON.stringify(saved);
+  }
+
   private byItself(releaseId: string): boolean {
-    const { notYet } = this.conn.prepare(NOT_YET).get(releaseId) as { notYet: number | null };
-    return this.releasesByItself() && notYet !== 1;
+    const row = this.conn.prepare(NOT_YET).get(releaseId) as { notYet: number | null } | undefined;
+    return row !== undefined && this.releasesByItself() && row.notYet !== 1;
   }
 
   private releasesByItself(): boolean {

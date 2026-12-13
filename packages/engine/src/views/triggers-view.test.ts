@@ -165,6 +165,7 @@ test('a failed baseline commit and the host’s preview_unhealthy fire their ena
 
 test('a milestone release completing fires an enabled release_shipped trigger with its release, milestone and version', async () => {
   const conn = testProject();
+  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
   addSlice(conn, 's1', 'completed');
   const triggers = new TriggerEngine({ conn, playbooks: openRuns(conn), workflows: () => [workflow('research')], now: () => T0 });
   const releases = new Releases({
