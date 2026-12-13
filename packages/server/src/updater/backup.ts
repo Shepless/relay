@@ -1,7 +1,7 @@
-// Relay's backups: one folder per backup holding `global.db` and each project's `project.db`, `blobs/` and `records/`,
-// written under a partial name and renamed into place whole; restored into a fresh folder and proved by SQLite's own
-// integrity and foreign-key checks. Nothing here blocks the sidecar's one thread: files are copied with `fs/promises`
-// and SQLite runs on a worker thread. Only `node:*` modules may be imported here.
+// Relay's backups: one folder per backup holding `global.db` and each project's `project.db`, `blobs/`, `records/` and
+// `uploads/`, written under a partial name and renamed into place whole; restored into a fresh folder and proved by
+// SQLite's own integrity and foreign-key checks. Nothing here blocks the sidecar's one thread: files are copied with
+// `fs/promises` and SQLite runs on a worker thread. Only `node:*` modules may be imported here.
 import { constants, existsSync } from 'node:fs';
 import { access, copyFile, cp, link, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,6 +13,7 @@ const PROJECT_DB = 'project.db';
 const PROJECTS = 'projects';
 const BLOBS = 'blobs';
 const RECORDS = 'records';
+const UPLOADS = 'uploads';
 const STAMP = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})$/;
 
 export interface BackupResult {
@@ -133,6 +134,7 @@ export async function backupRelay(home: string, backupDir: string, keep: number,
       const to = join(partial, PROJECTS, id);
       if (await isDir(join(from, BLOBS))) await copyBlobs(join(from, BLOBS), join(to, BLOBS), previous && join(backupDir, previous, PROJECTS, id, BLOBS));
       if (await isDir(join(from, RECORDS))) await cp(join(from, RECORDS), join(to, RECORDS), { recursive: true });
+      if (await isDir(join(from, UPLOADS))) await cp(join(from, UPLOADS), join(to, UPLOADS), { recursive: true });
     }
     await rename(partial, done);
     await prune(backupDir, keep);

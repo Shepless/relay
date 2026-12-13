@@ -1,12 +1,15 @@
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
 import { backupRelay, drillBackup } from './backup';
 import { relayHome, scratch } from './fixture';
 
-test('a backup holds global.db and each project database, blobs and records, and its drill restores and checks clean', async () => {
+test('a backup holds global.db and each project database, blobs, records and uploads, and its drill restores and checks clean', async () => {
   const home = relayHome();
+  mkdirSync(join(home, 'projects', 'p-a', 'uploads', '.relay-media'), { recursive: true });
+  writeFileSync(join(home, 'projects', 'p-a', 'uploads', '.relay-media', 'thumb.webp'), 'sidecar');
+  rmSync(join(home, 'projects', 'p-b', 'uploads'), { recursive: true, force: true });
   // a write still in the WAL must be in the backup too
   const live = new DatabaseSync(join(home, 'projects', 'p-a', 'project.db'));
   live.exec('INSERT INTO parent (id) VALUES (2)');
@@ -19,7 +22,9 @@ test('a backup holds global.db and each project database, blobs and records, and
   expect(readdirSync(backupDir)).toEqual(['20261207-100000-000']);
   expect(readFileSync(join(backup.path, 'projects', 'p-b', 'blobs', 'ab', 'abcdef'), 'utf8')).toBe('blob of p-b');
   expect(readFileSync(join(backup.path, 'projects', 'p-a', 'records', 'roadmap.md'), 'utf8')).toBe('# p-a');
-  expect(existsSync(join(backup.path, 'projects', 'p-a', 'uploads'))).toBe(false);
+  expect(readFileSync(join(backup.path, 'projects', 'p-a', 'uploads', 'big.bin'), 'utf8')).toBe('not backed up');
+  expect(readFileSync(join(backup.path, 'projects', 'p-a', 'uploads', '.relay-media', 'thumb.webp'), 'utf8')).toBe('sidecar');
+  expect(existsSync(join(backup.path, 'projects', 'p-b', 'uploads'))).toBe(false);
   const copy = new DatabaseSync(join(backup.path, 'projects', 'p-a', 'project.db'), { readOnly: true });
   expect(copy.prepare('SELECT count(*) AS n FROM parent').get()).toEqual({ n: 2 });
   copy.close();
