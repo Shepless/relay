@@ -72,7 +72,7 @@ test('subscription RPCs add, edit, probe, refresh, carry on and remove any tool,
 
   // agy reads its usage with its own program; the generic tool reads none, and keeps what it had
   await rpc['global.subscriptions.change']({ op: 'carryOn', id: 'agy' });
-  expect(tools.run).toHaveBeenCalledWith('agy', ['-p', '/usage'], expect.any(Number));
+  expect(tools.run).toHaveBeenCalledWith('agy', ['-p', '/usage'], expect.any(Number), {});
   expect(store.subscriptions.get('agy')!.quotaWindows).toMatchObject([{ label: 'Gemini · Weekly limit', scope: 'Gemini', usedPercent: 40 }]);
   expect(engines.sent.map(([target, message]) => [target, serverToEngine.parse(message)])).toEqual([
     ['p-a', expect.objectContaining({ type: 'snapshot.quota' })],
@@ -822,4 +822,63 @@ test('unreadable SecretBox ciphertext degrades gracefully during wake and probe 
   // probe path still succeeds with the readable key and never throws on the unreadable row
   await expect(subscriptions.probe('claude', true)).resolves.toMatchObject({ models: ['opus'] });
   expect(tools.probe.mock.lastCall?.[0].env).toEqual({ GOOD_KEY: 'good-secret-1234' });
+});
+
+test('reportAuthFailure flips status to auth_required, marks catalog unavailable, and ignores duplicate or post-fresh-auth stale reports', async () => {
+  const clock = { now: 1_000 };
+  const store = controlStore(clock);
+  const engines = fakeEngines(['p-a']);
+  const tools = fakeTools();
+  const subscriptions = new SubscriptionService(store, engines, tools, () => clock.now);
+
+  // IPC contract accepts subscription.authFailed from an engine
+  const ipcFrame = engineToServer.parse({ type: 'subscription.authFailed', subscriptionId: 'claude', reason: '401 Unauthorized Bearer sk-live-1234567890' });
+  expect(ipcFrame).toEqual({ type: 'subscription.authFailed', subscriptionId: 'claude', reason: '401 Unauthorized Bearer sk-live-1234567890' });
+
+  subscriptions.add({ op: 'add', id: 'claude', providerKey: 'claude', label: 'Claude' });
+  await subscriptions.probe('claude', true);
+  // Advance past the 10s fresh-auth grace window after initial sign-in probe
+  clock.now += 11_000;
+  engines.sent.length = 0;
+
+  subscriptions.reportAuthFailure('claude', '401 Unauthorized Bearer sk-live-1234567890');
+  expect(store.subscriptions.get('claude')).toMatchObject({
+    status: 'auth_required',
+    auth: { signedIn: false },
+    lastError: '401 Unauthorized [REDACTED]',
+  });
+  expect(subscriptions.catalog()).toEqual([{ runner: 'claude', model: 'opus', available: false }]);
+  expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.quota'], ['p-a', 'snapshot.workflows']]);
+
+  // Duplicate report while already auth_required is an idempotent no-op
+  engines.sent.length = 0;
+  subscriptions.reportAuthFailure('claude', 'another 401');
+  expect(engines.sent).toEqual([]);
+  expect(store.subscriptions.get('claude')!.lastError).toBe('401 Unauthorized [REDACTED]');
+
+  // Unknown subscription is ignored cleanly
+  subscriptions.reportAuthFailure('no-such-sub', '401 Unauthorized');
+  expect(engines.sent).toEqual([]);
+
+  // After fresh re-authentication, stale reports within 10s are ignored
+  store.subscriptions.recordProbe('claude', {
+    ...probeRecordOf(store.subscriptions.get('claude')!),
+    status: 'auth_required',
+    auth: { signedIn: false, account: null, signInCommand: 'claude auth login', authMethods: [{ id: 'oauth', name: 'OAuth', description: null }] },
+  });
+  expect(await subscriptions.signIn({ op: 'start', id: 'claude', methodId: 'oauth' })).toMatchObject({ status: 'signed_in' });
+  expect(store.subscriptions.get('claude')).toMatchObject({ status: 'ready', auth: { signedIn: true } });
+  expect(subscriptions.catalog()).toEqual([{ runner: 'claude', model: 'opus', available: true }]);
+  engines.sent.length = 0;
+
+  clock.now += 5_000;
+  subscriptions.reportAuthFailure('claude', 'stale worker 401');
+  expect(store.subscriptions.get('claude')).toMatchObject({ status: 'ready', auth: { signedIn: true } });
+  expect(engines.sent).toEqual([]);
+
+  // Once past the 10s grace window, a new auth failure takes effect
+  clock.now += 5_000;
+  subscriptions.reportAuthFailure('claude', 'token expired');
+  expect(store.subscriptions.get('claude')).toMatchObject({ status: 'auth_required', auth: { signedIn: false }, lastError: 'token expired' });
+  expect(subscriptions.catalog()).toEqual([{ runner: 'claude', model: 'opus', available: false }]);
 });

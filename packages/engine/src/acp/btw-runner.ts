@@ -24,6 +24,7 @@ interface BtwRunnerOptions {
   readonly secrets?: () => Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** The project's folder, where the runner starts. */
   readonly cwd: string;
+  readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly leases?: LeaseClient;
   readonly now?: () => number;
 }
@@ -123,6 +124,7 @@ export class BtwRunner {
           conn, blobs, spawn, cwd, route, now: this.now, resume: null, deferThreadSave: true, env: runner.launch.env,
           dialect: dialectFor(runner.providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
           caller: { role: 'chat', sessionId: id, dispatchId: null },
+          ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
         }, signal);
         // The turn is ended first, with why, so the runner's exit cannot end it as a failure.
         const end = (): void => {

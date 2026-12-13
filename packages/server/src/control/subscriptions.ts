@@ -11,7 +11,7 @@ import type { AcpProbe, ProviderTools } from '../providers/types';
 import { ConnectorUpdater, probeRecord } from '../providers/updater';
 import { parsePackageSpec } from '../providers/version';
 import { CodedError } from '../ws/project-served';
-import { AuthFlowManager, type AuthDriverContext } from './auth-flows';
+import { AuthFlowManager, redactAuthOutput, type AuthDriverContext } from './auth-flows';
 import { pushQuota, pushSecrets, pushTo, pushWorkflows, type ActiveEngines, type Catalog, type SecretsSnapshot } from './engines';
 import type { SecretBox } from './secret-box';
 
@@ -24,6 +24,9 @@ const MAX_TOOL_PROCESSES = 4;
 /** Actionable message stored on a subscription when a sealed secret cannot be opened under this host's key. */
 const UNREADABLE_SECRET_ERROR = 'Stored credential could not be decrypted with this host key; re-enter it in Subscriptions';
 const MAX_SECRET_VALUE = 4_096;
+/** Grace window after a fresh sign-in during which stale worker auth-failure reports are ignored. */
+const FRESH_AUTH_GRACE_MS = 10_000;
+const MAX_AUTH_FAILURE_REASON = 300;
 
 type Change<Op extends string> = Extract<RpcInput<'global.subscriptions.change'>, { op: Op }>;
 type BuiltIn = ReturnType<GlobalStore['subscriptions']['builtIn']>;
@@ -87,6 +90,8 @@ export class SubscriptionService {
   private readonly probing = new Map<string, Promise<void>>();
   private readonly reading = new Map<string, Promise<void>>();
   private readonly updating = new Map<string, Promise<void>>();
+  /** Timestamp of the last fresh sign-in verification per subscription, for the 10s stale-report grace window. */
+  private readonly recentlyAuthedAt = new Map<string, number>();
   /** The catalog engines were last given, so workflows are pushed again only when it changed. */
   private publishedCatalog: string;
 
@@ -134,7 +139,7 @@ export class SubscriptionService {
   /** Every model each subscription offers, available while it is signed in and not failing. Read from `global.db`, so it survives a restart. */
   catalog(): Catalog {
     return this.store.subscriptions.list().flatMap((subscription) => {
-      const available = subscription.auth.signedIn && subscription.status !== 'error';
+      const available = subscription.auth.signedIn && subscription.status !== 'error' && subscription.status !== 'auth_required';
       return subscription.models.map((model) => ({ runner: subscription.id, model: model.id, available }));
     });
   }
@@ -176,6 +181,7 @@ export class SubscriptionService {
   remove(id: string): void {
     const hadSecrets = this.secrets !== undefined && this.store.subscriptions.listSecretRows(id).length > 0;
     if (!this.store.subscriptions.remove(id)) throw new Error(`No subscription ${id}`);
+    this.recentlyAuthedAt.delete(id);
     void this.authFlows.cancel(id);
     if (hadSecrets) pushSecrets(this.resolveAllSecrets(), this.engines);
     this.publish();
@@ -241,14 +247,38 @@ export class SubscriptionService {
     }
   }
 
+  /** Marks `id` as needing re-authentication when a live runner reports an auth failure (idempotent, 10s fresh-auth grace window). */
+  reportAuthFailure(id: string, reason: string): void {
+    const subscription = this.store.subscriptions.get(id);
+    if (!subscription) return;
+    if (this.isRecentlyVerifiedOrVerifying(id)) return;
+    if (subscription.status === 'auth_required' && !subscription.auth.signedIn) return;
+    const cleanReason = redactAuthOutput(reason.trim(), Infinity).slice(0, MAX_AUTH_FAILURE_REASON) || 'Authentication expired; sign in again.';
+    this.store.subscriptions.markAuthRequired(id, cleanReason);
+    this.publish();
+  }
+
+  /** Whether `id` is currently verifying an auth flow or completed fresh sign-in within the grace window. */
+  private isRecentlyVerifiedOrVerifying(id: string): boolean {
+    if (this.authFlows.get(id)?.phase === 'verifying') return true;
+    const verifiedAt = this.recentlyAuthedAt.get(id);
+    return verifiedAt !== undefined && this.now() - verifiedAt < FRESH_AUTH_GRACE_MS;
+  }
+
   /** Manages interactive sign-in flows, sealed credential secrets, and sign-out for one subscription. */
   async signIn(input: RpcInput<'global.subscriptions.signIn'>): Promise<RpcOutput<'global.subscriptions.signIn'>> {
     switch (input.op) {
-      case 'start':
-        return this.authFlows.start(this.authContext(this.require(input.id), input.methodId));
-      case 'submit':
+      case 'start': {
+        const result = await this.authFlows.start(this.authContext(this.require(input.id), input.methodId));
+        if (result.status === 'signed_in') this.recentlyAuthedAt.set(input.id, this.now());
+        return result;
+      }
+      case 'submit': {
         this.require(input.id);
-        return this.authFlows.submit(input.id, input.code);
+        const result = await this.authFlows.submit(input.id, input.code);
+        if (result.status === 'signed_in') this.recentlyAuthedAt.set(input.id, this.now());
+        return result;
+      }
       case 'cancel':
         this.require(input.id);
         return this.authFlows.cancel(input.id);
@@ -280,6 +310,7 @@ export class SubscriptionService {
       const launch = withSecretEnv(this.providers.get(current.providerKey).resolveLaunch(current), this.resolveSecrets(current.id));
       const result = await this.tools.probe(launch, methodId === undefined ? {} : { methodId });
       this.recordProbe(current, result);
+      if (result.signedIn) this.recentlyAuthedAt.set(id, this.now());
       return result;
     });
     this.publish();
@@ -303,6 +334,7 @@ export class SubscriptionService {
     this.publish();
     const latest = this.store.subscriptions.get(subscription.id);
     if (latest?.auth.signedIn) {
+      this.recentlyAuthedAt.set(subscription.id, this.now());
       return { status: 'signed_in', flow: null, command: null, message: `Saved ${envKey} and verified ${subscription.label}.` };
     }
     return { status: 'failed', flow: null, command: null, message: latest?.lastError ?? `Saved ${envKey}, but ${subscription.label} is still not signed in.` };
@@ -327,6 +359,7 @@ export class SubscriptionService {
     } catch (error) {
       console.warn(`relay-server: logout for ${subscription.id}: ${messageOf(error)}`);
     }
+    this.recentlyAuthedAt.delete(subscription.id);
     this.store.subscriptions.clearAllSecrets(subscription.id);
     this.store.subscriptions.markAuthRequired(subscription.id, null, true);
     pushSecrets(this.resolveAllSecrets(), this.engines);
@@ -402,6 +435,9 @@ export class SubscriptionService {
 
   /** Records what a probe found, then gives the built-in workflows' empty model steps its first model. */
   private recordProbe(subscription: Subscription, probe: AcpProbe): void {
+    if (probe.signedIn && (!subscription.auth.signedIn || subscription.status === 'auth_required')) {
+      this.recentlyAuthedAt.set(subscription.id, this.now());
+    }
     this.store.subscriptions.recordProbe(subscription.id, probeRecord(subscription, this.providers.get(subscription.providerKey), probe));
     const first = this.store.subscriptions.get(subscription.id)?.models[0];
     if (first) seedEmptySlots(this.store, { runner: subscription.id, model: first.id });

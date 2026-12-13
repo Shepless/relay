@@ -61,6 +61,8 @@ export interface AcpSessionOptions {
   readonly lease?: { readonly leaseId: string; readonly kind: 'agent' | 'test'; readonly send: (message: EngineToServer) => void };
   /** Told when a turn ends, so a waiting wake can be delivered. */
   readonly onIdle?: (sessionId: string) => void;
+  /** Told once when the runner rejects authentication, so the host can mark the subscription `auth_required`. */
+  readonly onAuthFailed?: (subscriptionId: string, reason: string) => void;
   readonly now?: () => number;
 }
 
@@ -71,6 +73,15 @@ const RENEW_EVERY_MS = 30_000;
 const ACP_PROTOCOL_VERSION = 1;
 /** The ACP steering extension's request: a message taken into the turn that is running (claude-agent-acp, codex-acp). */
 const STEER_METHOD = '_session/steering';
+const AUTH_ERROR_PATTERN = /\b(auth(?:entication|orization)?\s+(?:required|failed|expired|invalid)|unauthorized|unauthenticated|invalid[_\s-]api[_\s-]key|token\s+(?:expired|revoked|invalid)|not\s+logged\s+in|login\s+required|401\b)/i;
+const RATE_LIMIT_PATTERN = /\b(429|rate[\s_-]?limit|quota|overloaded)\b/i;
+
+/** Whether `error` indicates expired or rejected authentication rather than a transient rate-limit or generic RPC failure. */
+export function isAcpAuthError(error: unknown): boolean {
+  if (error instanceof RpcError && error.code === -32000) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return AUTH_ERROR_PATTERN.test(message) && !RATE_LIMIT_PATTERN.test(message);
+}
 
 /** `value` when it is a whole number of at least `least`, else null. */
 const wholeAtLeast = (value: unknown, least: number): number | null =>
@@ -118,6 +129,7 @@ export class AcpSession {
   private lastBeat = -Infinity;
   private lastRenew: number;
   private renewals = 0;
+  private authFailedReported = false;
 
   private constructor(private readonly options: AcpSessionOptions) {
     const { conn, blobs, caller, route, command } = options;
@@ -217,6 +229,7 @@ export class AcpSession {
       const raw = result?.usage;
       end = { state: 'done', stopReason: String(result?.stopReason ?? 'end_turn'), usage: raw === undefined ? null : this.options.dialect.normalizeUsage(raw) };
     } catch (error) {
+      this.notifyAuthFailed(error);
       end = { state: 'failed', stopReason: error instanceof Error ? error.message : String(error), usage: null };
     } finally {
       try {
@@ -269,26 +282,37 @@ export class AcpSession {
   }
 
   private async open(): Promise<void> {
-    const { cwd, resume } = this.options;
-    const init = (await this.peer.request('initialize', {
-      protocolVersion: ACP_PROTOCOL_VERSION,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-    })) as { agentCapabilities?: { loadSession?: unknown } } | null;
-    this.steerable = parseAcpCapabilities(init).steer;
-    const mcpServers = this.mcpServers();
-    const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers) : null;
-    let opened = loaded?.answer;
-    if (resume && loaded) {
-      this.threadId = resume;
-    } else {
-      opened = await this.peer.request('session/new', { cwd, mcpServers });
-      const sessionId = (opened as { sessionId?: unknown } | null)?.sessionId;
-      if (typeof sessionId !== 'string') throw new Error('the runner opened no session');
-      this.threadId = sessionId;
-      this.unsaved = true;
-      if (!this.options.deferThreadSave) this.saveThread();
+    try {
+      const { cwd, resume } = this.options;
+      const init = (await this.peer.request('initialize', {
+        protocolVersion: ACP_PROTOCOL_VERSION,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      })) as { agentCapabilities?: { loadSession?: unknown } } | null;
+      this.steerable = parseAcpCapabilities(init).steer;
+      const mcpServers = this.mcpServers();
+      const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers) : null;
+      let opened = loaded?.answer;
+      if (resume && loaded) {
+        this.threadId = resume;
+      } else {
+        opened = await this.peer.request('session/new', { cwd, mcpServers });
+        const sessionId = (opened as { sessionId?: unknown } | null)?.sessionId;
+        if (typeof sessionId !== 'string') throw new Error('the runner opened no session');
+        this.threadId = sessionId;
+        this.unsaved = true;
+        if (!this.options.deferThreadSave) this.saveThread();
+      }
+      await this.configure(parseAcpOptions(opened));
+    } catch (error) {
+      this.notifyAuthFailed(error);
+      throw error;
     }
-    await this.configure(parseAcpOptions(opened));
+  }
+
+  private notifyAuthFailed(error: unknown): void {
+    if (this.authFailedReported || !isAcpAuthError(error)) return;
+    this.authFailedReported = true;
+    this.options.onAuthFailed?.(this.options.route.runner, error instanceof Error ? error.message : String(error));
   }
 
   /**

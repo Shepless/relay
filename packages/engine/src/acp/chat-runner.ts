@@ -40,6 +40,8 @@ interface ChatRunnerOptions {
   readonly assemble?: PromptAssembler;
   /** Told once chat `sessionId` has no turn left to take, so mail kept meanwhile wakes it (`WakeScheduler.notify`). */
   readonly onIdle?: (sessionId: string) => void;
+  /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
+  readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   /** Global concurrency leases (`chat`, apart from slice builds' `agent` leases) held while a chat or compaction turn runs. */
   readonly leases?: LeaseClient;
   readonly now?: () => number;
@@ -391,6 +393,7 @@ export class ChatRunner {
         conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, deferThreadSave, env: launch.env,
         dialect: dialectFor(providerKey), agentName: chat.agent, command: [launch.command, ...launch.args],
         caller: { role: isLead(chat) ? 'lead' : 'chat', sessionId, dispatchId: null },
+        ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
       }, starting.signal);
       this.live.set(sessionId, { acp, route: key });
       void acp.exited.then(() => { if (this.live.get(sessionId)?.acp === acp) this.live.delete(sessionId); });

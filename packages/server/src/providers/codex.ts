@@ -10,6 +10,8 @@ import { parseCodexRateLimits } from './usage-parsers';
 const ADAPTER_PACKAGE = ADAPTER_PACKAGES['codex-acp']!;
 /** How much of a session file's end is read first: its last rate-limit event is near the end. */
 const TAIL_BYTES = 64 * 1024;
+const LOGIN_STATUS_TIMEOUT_MS = 10_000;
+const CODEX_AUTH_LOSS = /not logged in|unauthenticated|expired|401/i;
 
 /** The entry of `dir` that sorts last (Codex names its day folders and session files by time); null when empty or missing. */
 async function newest(dir: string): Promise<string | null> {
@@ -47,8 +49,9 @@ async function lastRateLimits(file: string): Promise<UsageReadResult['windows']>
   }
 }
 
-/** The Codex home a subscription runs with: its launch's `CODEX_HOME`, else `~/.codex`, so each account reads its own. */
-const codexHome = (tools: ProviderTools, subscription: Subscription): string => subscription.launch.env['CODEX_HOME'] ?? join(tools.homeDir, '.codex');
+/** The Codex home a subscription runs with: its env's `CODEX_HOME`, else `~/.codex`, so each account reads its own. */
+const codexHome = (tools: ProviderTools, subscription: Subscription, env?: Readonly<Record<string, string>>): string =>
+  env?.['CODEX_HOME'] ?? subscription.launch.env['CODEX_HOME'] ?? join(tools.homeDir, '.codex');
 
 export function codexPlugin(tools: ProviderTools): ProviderPlugin {
   return {
@@ -56,11 +59,23 @@ export function codexPlugin(tools: ProviderTools): ProviderPlugin {
     description: "OpenAI's Codex, through its ACP adapter.",
     resolveLaunch: (subscription) => preferInstalled(tools, subscription, ADAPTER_PACKAGE, 'codex-acp'),
     signInCommand: ({ auth }) => auth.signInCommand ?? 'codex login',
-    readUsage: async (subscription) => {
-      const file = await newestSession(join(codexHome(tools, subscription), 'sessions'));
+    readUsage: async (subscription, env) => {
+      const effectiveEnv = env ?? subscription.launch.env;
+      let signedIn: boolean | undefined;
+      try {
+        const status = await tools.run('codex', ['login', 'status'], LOGIN_STATUS_TIMEOUT_MS, effectiveEnv);
+        if (status.code === 0) {
+          signedIn = true;
+        } else if (CODEX_AUTH_LOSS.test(`${status.stdout}\n${status.stderr ?? ''}`)) {
+          return { supported: true, signedIn: false, windows: [] };
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+      }
+      const file = await newestSession(join(codexHome(tools, subscription, effectiveEnv), 'sessions'));
       const windows = file === null ? [] : await lastRateLimits(file);
       // no session, or a new one with no rate-limit event yet, says nothing: the windows recorded are kept
-      return windows.length === 0 ? { supported: false, windows: [] } : { supported: true, windows };
+      return windows.length === 0 ? { supported: false, windows: [] } : { supported: true, ...(signedIn === undefined ? {} : { signedIn }), windows };
     },
     checkUpdate: (subscription, listed) =>
       runsProgram(subscription, 'codex') ? cliUpdateCheck(tools, subscription.launch.command, '@openai/codex') : packageUpdateCheck(tools, subscription, listed),

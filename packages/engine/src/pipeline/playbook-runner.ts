@@ -50,6 +50,8 @@ interface PlaybookRunnerOptions {
   readonly onMail: (sessionId: string) => void;
   /** Told when a run parks at its gate, so the owner is notified (Web Push); the host decides whether anyone is watching. */
   readonly onNotify?: (event: NotifyEvent) => void;
+  /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
+  readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly assemble?: PromptAssembler;
   readonly leases?: LeaseClient;
   readonly now?: () => number;
@@ -600,6 +602,7 @@ export class PlaybookRunner {
         conn, blobs, spawn: this.options.spawn, tools: this.options.tools, route, now: this.now, cwd, env: launch.launch.env,
         dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
         caller: { role: 'worker', sessionId, dispatchId }, ...(run.playbook.usesWorktree && budget ? { budget } : {}),
+        ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
       }, signal);
       live.acp = acp;
       onSession(sessionId);

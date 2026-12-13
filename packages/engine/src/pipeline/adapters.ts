@@ -59,6 +59,8 @@ export interface LiveDeps {
   readonly bridge?: Pick<HostBridge, 'host'>;
   /** How often a registry release's sidecar job is polled; 2 s unless a test says otherwise. */
   readonly releasePollMs?: number;
+  /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
+  readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
 }
 
 /** The live adapters: model steps, command check, merge queue, release steps, and `settled` to await in-flight work. */
@@ -455,6 +457,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
     // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
     caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),
+    ...(deps.onAuthFailed ? { onAuthFailed: deps.onAuthFailed } : {}),
   }, context.signal);
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });

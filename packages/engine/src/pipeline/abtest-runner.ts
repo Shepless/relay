@@ -55,6 +55,8 @@ interface AbTestRunnerOptions {
   readonly projectId: string;
   /** Told once mail for Lead's session is kept, so its wake is queued. */
   readonly onMail: (sessionId: string) => void;
+  /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
+  readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   /** The project's `records/` folder, where a slice's attached records are named from. */
   readonly recordsDir?: string;
   readonly assemble?: PromptAssembler;
@@ -558,6 +560,7 @@ export class AbTestRunner {
       conn, blobs, spawn: this.options.spawn, tools: this.options.tools, route, now: this.now, cwd, env: launch.launch.env,
       dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
       caller: { role: 'worker', sessionId, dispatchId }, ...(budget ? { budget } : {}),
+      ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
     }, signal);
     onSession(sessionId);
     const kill = (): void => acp.kill();

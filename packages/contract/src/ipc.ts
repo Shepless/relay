@@ -228,6 +228,11 @@ export const engineToServer = discriminated(
   object({ type: literal('preview.command'), callId, command: previewCommand }),
   object({ type: literal('host.call'), callId, call: hostCall }),
   /**
+   * Engine signal that a runner session failed due to expired or rejected authentication,
+   * so the server flips the subscription to `auth_required` immediately.
+   */
+  object({ type: literal('subscription.authFailed'), subscriptionId: name, reason: string() }),
+  /**
    * A project notification for the server to weigh against the owner's `notifyEvents` setting and send by Web Push, so
    * the engine never opens `global.db`.
    */

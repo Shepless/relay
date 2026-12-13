@@ -64,6 +64,9 @@ const leases: LeaseClient = {
   renewLease: (leaseId, kind) => session.renewLease(leaseId, kind),
   releaseLease: (leaseId) => session.releaseLease(leaseId),
 };
+const onAuthFailed = (subscriptionId: string, reason: string): void => {
+  send({ type: 'subscription.authFailed', subscriptionId, reason });
+};
 const runner = new ChatRunner({
   conn, blobs, spawn: spawnRunner, cwd: repoDir,
   // Each chat's runner starts on its subscription's launch, as the host last pushed them.
@@ -76,6 +79,7 @@ const runner = new ChatRunner({
   executeApproval: (sessionId, only) => lead.executeApproval(sessionId, only),
   assemble,
   leases,
+  onAuthFailed,
   // A chat with no turn left to take is woken by the mail kept for it meanwhile.
   onIdle: (sessionId) => scheduler.notify(sessionId),
 });
@@ -98,7 +102,7 @@ const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs
 const integrations = new ProjectIntegrationsStore(conn);
 // Playbooks: thinking workflows run once on an objective from a chat, their steps' reports kept beside the roadmap's records.
 const playbooks = new PlaybookRunner({
-  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases,
+  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases, onAuthFailed,
   onMail: (sessionId) => scheduler.notify(sessionId),
   onNotify: (event) => send({ type: 'notify.event', ...event }),
 });
@@ -106,7 +110,7 @@ const playbooks = new PlaybookRunner({
 const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () => session.snapshots.workflows?.workflows });
 // A/B tests: a challenger replayed on completed slices in throwaway worktrees; `apply` saves the winner over the bridge.
 const abTests = new AbTestRunner({
-  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), recordsDir, assemble, leases,
+  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), recordsDir, assemble, leases, onAuthFailed,
   onMail: (sessionId) => scheduler.notify(sessionId),
 });
 const pipeline = new PipelineCoordinator({
@@ -117,7 +121,7 @@ const pipeline = new PipelineCoordinator({
   onReleased: (release) => triggers.onEvent('release_shipped', { releaseId: release.id, milestoneId: release.milestoneId, version: release.version }),
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
-    deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, bridge,
+    deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, bridge, onAuthFailed,
   }),
 });
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool
@@ -141,7 +145,7 @@ const session: EngineSession = new EngineSession({
   blobs,
   runner,
   // The owner's `/btw` side questions to Lead: hidden one-shot sessions on the Lead chat's route, with no Relay tools.
-  btw: new BtwRunner({ conn, blobs, spawn: spawnRunner, cwd: repoDir, subscriptions: () => session.snapshots.quota?.subscriptions ?? null, secrets: () => session.snapshots.secrets ?? {}, leases }),
+  btw: new BtwRunner({ conn, blobs, spawn: spawnRunner, cwd: repoDir, subscriptions: () => session.snapshots.quota?.subscriptions ?? null, secrets: () => session.snapshots.secrets ?? {}, leases, onAuthFailed }),
   pipeline,
   wakes: scheduler,
   triggers,

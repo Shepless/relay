@@ -244,6 +244,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   },
   route: (projectId, message) => {
     if (message.type === 'sync.triggers') triggerWake.hint(projectId, message);
+    else if (message.type === 'subscription.authFailed') subscriptions.reportAuthFailure(message.subscriptionId, message.reason);
     else if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases: updater, integrations, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));

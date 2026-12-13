@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, test, vi } from 'vitest';
+import { SecretBox } from '../control/secret-box';
 import { SubscriptionService } from '../control/subscriptions';
 import { controlStore, fakeEngines, fakeTools, probeAnswer } from '../control/fixture';
 import { probeAcp } from './acp-probe';
@@ -116,7 +117,7 @@ test('the registry serves the built-in plugins, reading usage with no model call
   });
   expect(tools.probe).toHaveBeenCalledWith(expect.objectContaining({ command: 'claude-agent-acp' }), { prompt: '/usage' });
   await expect(registry.get('codex').readUsage(subscription('codex', npx('@zed-industries/codex-acp')))).resolves.toEqual({
-    supported: true, windows: [{ id: 'primary', label: '5-hour limit', scope: null, usedPercent: 12.5, resetsAt: Date.parse('2026-12-07T10:01:00Z'), status: null }],
+    supported: true, signedIn: true, windows: [{ id: 'primary', label: '5-hour limit', scope: null, usedPercent: 12.5, resetsAt: Date.parse('2026-12-07T10:01:00Z'), status: null }],
   });
   const custom = subscription('opencode', { command: 'opencode', args: ['acp'], env: {} });
   await expect(registry.get('opencode').readUsage(custom)).resolves.toEqual({ supported: false, windows: [] });
@@ -186,4 +187,57 @@ test('a tool edited into Antigravity loses its Claude windows, and a full Claude
   await service.refreshUsage('oc');
   expect(tools.run).toHaveBeenCalledTimes(1);
   expect(store.subscriptions.get('oc')!.quotaWindows.map((window) => window.scope)).toEqual(['Gemini', 'Gemini']);
+});
+
+test('agyPlugin and codexPlugin pass merged env on readUsage, return signedIn: false on auth loss, and transition subscription status to auth_required', async () => {
+  const home = join(dir, 'home-auth-loss');
+  const day = join(home, '.codex', 'sessions', '2026', '12', '08');
+  mkdirSync(day, { recursive: true });
+  writeFileSync(join(day, 'rollout-1.jsonl'), `${JSON.stringify({ timestamp: '2026-12-08T10:00:00Z', type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 25, window_minutes: 300, resets_in_seconds: 60 } } } })}\n`);
+
+  const run = vi.fn(async (command: string) => {
+    if (command === 'agy') return { code: 1, stdout: '', stderr: 'Error: not logged in; login required' };
+    return { code: 1, stdout: 'Not logged in', stderr: '' };
+  });
+  const tools = fakeTools({ homeDir: home, run });
+  const registry = new ProviderRegistry(tools);
+
+  // Direct plugin calls pass merged env and return signedIn: false without throwing
+  const mergedEnv = { BASE: '1', GEMINI_API_KEY: 'secret-key' };
+  await expect(registry.get('agy').readUsage(subscription('agy', { command: 'agy', args: ['acp'], env: { BASE: '1' } }), mergedEnv)).resolves.toEqual({
+    supported: true, signedIn: false, windows: [],
+  });
+  expect(run).toHaveBeenLastCalledWith('agy', ['-p', '/usage'], expect.any(Number), mergedEnv);
+
+  const codexEnv = { CODEX_HOME: join(home, '.codex'), OPENAI_API_KEY: 'sk-test' };
+  await expect(registry.get('codex').readUsage(subscription('codex', { command: 'codex-acp', args: [], env: {} }), codexEnv)).resolves.toEqual({
+    supported: true, signedIn: false, windows: [],
+  });
+  expect(run).toHaveBeenLastCalledWith('codex', ['login', 'status'], 10_000, codexEnv);
+
+  // Non-auth agy failure still throws; ENOENT on codex CLI falls back to session file
+  run.mockResolvedValueOnce({ code: 2, stdout: '', stderr: 'unexpected crash' });
+  await expect(registry.get('agy').readUsage(subscription('agy', { command: 'agy', args: ['acp'], env: {} }))).rejects.toThrow('exit 2');
+  const enoent = Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' });
+  run.mockRejectedValueOnce(enoent);
+  await expect(registry.get('codex').readUsage(subscription('codex', { command: 'codex-acp', args: [], env: {} }))).resolves.toEqual({
+    supported: true, windows: [{ id: 'primary', label: '5-hour limit', scope: null, usedPercent: 25, resetsAt: Date.parse('2026-12-08T10:01:00Z'), status: null }],
+  });
+
+  // Through SubscriptionService.refreshUsage, SecretBox env is merged and both subscriptions flip to auth_required
+  const store = controlStore({ now: 1_000 });
+  const box = new SecretBox(Buffer.alloc(32, 3), 1, 'subscription_secret');
+  const service = new SubscriptionService(store, fakeEngines([]), tools, () => 1_000, box);
+  service.add({ op: 'add', id: 'agy', providerKey: 'agy', label: 'Antigravity', launch: { command: 'agy', args: ['acp'], env: { BASE: '1' } } });
+  service.add({ op: 'add', id: 'codex', providerKey: 'codex', label: 'Codex', launch: { command: 'codex-acp', args: [], env: { BASE: '2' } } });
+  await service.probe();
+  store.subscriptions.setSecret('agy', 'GEMINI_API_KEY', box.seal('agy:GEMINI_API_KEY', 'AIza-secret-1234'));
+  store.subscriptions.setSecret('codex', 'OPENAI_API_KEY', box.seal('codex:OPENAI_API_KEY', 'sk-openai-5678'));
+  run.mockClear();
+
+  await service.refreshUsage();
+  expect(run).toHaveBeenCalledWith('agy', ['-p', '/usage'], expect.any(Number), { BASE: '1', GEMINI_API_KEY: 'AIza-secret-1234' });
+  expect(run).toHaveBeenCalledWith('codex', ['login', 'status'], 10_000, { BASE: '2', OPENAI_API_KEY: 'sk-openai-5678' });
+  expect(store.subscriptions.get('agy')).toMatchObject({ status: 'auth_required', auth: { signedIn: false } });
+  expect(store.subscriptions.get('codex')).toMatchObject({ status: 'auth_required', auth: { signedIn: false } });
 });

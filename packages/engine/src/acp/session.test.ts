@@ -9,6 +9,8 @@ import { Cgroup } from '../pipeline/containment';
 import { testClock } from '../pipeline/fixture';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
+import { RpcError } from './rpc';
+import { isAcpAuthError } from './session';
 
 const PID = 4242;
 
@@ -363,4 +365,69 @@ test('a session forwards its resource budget to spawn when provided and omits it
     conn.db.close();
   }
   expect(given).toEqual([budget, undefined]);
+});
+
+test('isAcpAuthError and AcpSession.onAuthFailed report -32000 and 401 auth errors once per session while ignoring 429/quota and generic -32603', async () => {
+  expect(isAcpAuthError(new RpcError(-32000, 'Authentication required'))).toBe(true);
+  expect(isAcpAuthError(new Error('HTTP 401 Unauthorized'))).toBe(true);
+  expect(isAcpAuthError(new Error('invalid_api_key: check key'))).toBe(true);
+  expect(isAcpAuthError(new Error('Token expired; login required'))).toBe(true);
+  expect(isAcpAuthError(new Error('429 rate limit exceeded'))).toBe(false);
+  expect(isAcpAuthError(new Error('401 quota exhausted for this window'))).toBe(false);
+  expect(isAcpAuthError(new Error('overloaded: try again later'))).toBe(false);
+  expect(isAcpAuthError(new RpcError(-32603, 'Internal error'))).toBe(false);
+
+  const runSession = async (request: (method: string) => unknown, onAuthFailed: (id: string, reason: string) => void) => {
+    const conn = dispatchProject();
+    const runner = mockRunner(PID, { notification: () => undefined, request });
+    const acp = await AcpSession.start({
+      conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-auth-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
+      route: { runner: 'claude', model: 'opus' }, agentName: 'Coder',
+      caller: { role: 'worker', sessionId: 'w-auth', dispatchId: DISPATCH }, cwd: '/wt', command: ['claude-acp'],
+      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] }, onAuthFailed,
+    });
+    return { acp, conn };
+  };
+
+  // open() auth failure (-32000) fires onAuthFailed once
+  const onOpenAuth = vi.fn();
+  await expect(runSession((method) => {
+    if (method === 'session/new') throw new RpcError(-32000, 'Authentication required');
+    return {};
+  }, onOpenAuth)).rejects.toThrow('Authentication required');
+  expect(onOpenAuth).toHaveBeenCalledTimes(1);
+  expect(onOpenAuth).toHaveBeenCalledWith('claude', 'Authentication required');
+
+  // prompt() 401 auth failure fires onAuthFailed only once even across repeated failed prompts
+  const onPromptAuth = vi.fn();
+  const { acp: authAcp, conn: authConn } = await runSession((method) => {
+    if (method === 'session/new') return { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] };
+    if (method === 'session/prompt') throw new Error('HTTP 401 Unauthorized');
+    return {};
+  }, onPromptAuth);
+  expect((await authAcp.prompt('first', 'step')).state).toBe('failed');
+  expect((await authAcp.prompt('second', 'step')).state).toBe('failed');
+  expect(onPromptAuth).toHaveBeenCalledTimes(1);
+  expect(onPromptAuth).toHaveBeenCalledWith('claude', 'HTTP 401 Unauthorized');
+  authAcp.kill();
+  await authAcp.exited;
+  authConn.db.close();
+
+  // 429 rate limit and generic -32603 never fire onAuthFailed
+  const onNonAuth = vi.fn();
+  let promptCalls = 0;
+  const { acp: nonAuthAcp, conn: nonAuthConn } = await runSession((method) => {
+    if (method === 'session/new') return { sessionId: 't2', configOptions: [{ id: 'model', category: 'model' }] };
+    if (method === 'session/prompt') {
+      promptCalls += 1;
+      throw promptCalls === 1 ? new Error('429 rate limit exceeded') : new RpcError(-32603, 'Internal error');
+    }
+    return {};
+  }, onNonAuth);
+  expect((await nonAuthAcp.prompt('rate limited', 'step')).state).toBe('failed');
+  expect((await nonAuthAcp.prompt('rpc err', 'step')).state).toBe('failed');
+  expect(onNonAuth).not.toHaveBeenCalled();
+  nonAuthAcp.kill();
+  await nonAuthAcp.exited;
+  nonAuthConn.db.close();
 });
