@@ -99,3 +99,34 @@ test('the preview app is never handed Relay’s Cloudflare sign-in, header or co
     await new Promise((resolve) => app.close(resolve));
   }
 });
+
+test('a browser at a preview that is not running gets an escaped dark placeholder page, an API caller keeps the JSON error', async () => {
+  host = await previewHost();
+  const { store, manager, url } = host;
+  store.projects.add({ id: 'xss1', name: '<script>alert(1)</script>', path: '/projects/xss1', position: 9 });
+  manager.configure('xss1', { kind: 'web-compose', composeFile: 'docker-compose.yml' });
+  const get = (path: string, hostName: string, accept?: string) =>
+    new Promise<{ status: number; headers: Record<string, unknown>; body: string }>((resolve, reject) => {
+      request(`${url}${path}`, { headers: { host: hostName, ...(accept ? { accept } : {}) } }, (res) => {
+        let body = '';
+        res.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+      }).on('error', reject).end();
+    });
+
+  const page = await get('/', 'preview-p-c.example.test', 'text/html,application/xhtml+xml');
+  expect(page).toMatchObject({ status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  expect(page.body).toContain('This preview is not running');
+  expect(page.body).toContain('Retry');
+
+  await manager.control('xss1', { action: 'start' });
+  await manager.control('xss1', { action: 'stop' });
+  const stopped = await get('/preview/xss1/', 'relay.example.test', 'text/html');
+  expect(stopped.status).toBe(503);
+  expect(stopped.body).toContain('&#60;script&#62;alert(1)&#60;/script&#62;');
+  expect(stopped.body).not.toContain('<script>alert');
+
+  const api = await get('/', 'preview-p-c.example.test', 'application/json');
+  expect(api).toMatchObject({ status: 503, headers: { 'content-type': 'application/json' } });
+  expect(JSON.parse(api.body)).toEqual({ error: 'This preview is not running' });
+});
