@@ -81,8 +81,14 @@ test('every chart type draws its own marks', () => {
   expect(stat.querySelector('[data-mark="stat"] [data-mark="line"]')).not.toBeNull();
 });
 
+test('a row-based hbar spec draws as a chart', () => {
+  const host = draw(JSON.stringify({ type: 'hbar', title: 'Slices', data: [{ label: 'A', value: 3 }, { label: 'B', value: 5 }] }));
+  expect(host.querySelector('svg[role="img"]')).not.toBeNull();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
 test('a spec that is not one shows the exact reason over its raw JSON', () => {
-  for (const text of ['{ "type": "bar"', spec('pie')]) {
+  for (const text of ['{ "type": "bar"', spec('radar')]) {
     const host = draw(text);
     const reason = parseChartSpec(text);
     expect(reason.ok).toBe(false);

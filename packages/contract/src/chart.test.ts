@@ -15,7 +15,7 @@ test('every chart type accepts a well-formed spec, with an optional unit and up 
 
 test('a spec that breaks the contract is refused with the field and the reason', () => {
   const cases: readonly [unknown, string][] = [
-    [spec({ type: 'pie' }), '$.type: expected one of'],
+    [spec({ type: 'radar' }), '$.type: expected one of'],
     [spec({ title: '' }), '$.title: expected at least 1 characters'],
     [spec({ unit: 3 }), '$.unit: expected string'],
     [spec({ x: [] }), '$.x: expected at least 1 label'],
@@ -41,4 +41,43 @@ test('text that is not JSON is refused as such', () => {
   const result = parseChartSpec('{ type: bar');
   expect(result.ok).toBe(false);
   if (!result.ok) expect(result.reason).toMatch(/^chart spec is not valid JSON: /);
+});
+
+test('row-based and parallel-array shorthands are read as the canonical spec', () => {
+  const hbar = (x: string[], series: { name: string; values: number[] }[], type = 'hbar') => ({ ok: true, spec: { type, title: 'Slices', x, series } });
+  const parse = (input: unknown) => parseChartSpec(JSON.stringify(input));
+  const one = [{ name: 'Slices', values: [3, 5] }];
+  expect(parse({ type: 'hbar', title: 'Slices', subtitle: 'ignored', data: [{ label: 'A', value: 3 }, { label: 'B', value: 5 }] })).toEqual(hbar(['A', 'B'], one));
+  expect(parse({ type: 'hbar', title: 'Slices', data: [{ name: 'A', y: 3 }, { name: 'B', y: 5 }] })).toEqual(hbar(['A', 'B'], one));
+  expect(parse({ type: 'hbar', title: 'T', label: 'Slices', data: [{ x: 'A', value: 3 }, { x: 'B', value: 5 }] })).toEqual({ ok: true, spec: { type: 'hbar', title: 'T', x: ['A', 'B'], series: one } });
+  expect(parse({ type: 'line', title: 'Slices', labels: ['A', 'B'], values: [3, 5] })).toEqual(hbar(['A', 'B'], one, 'line'));
+  expect(parse({ type: 'bar', title: 'Slices', data: [{ label: 'A', done: 3, held: 1 }, { label: 'B', done: 5, held: 2 }] })).toEqual(
+    hbar(['A', 'B'], [{ name: 'done', values: [3, 5] }, { name: 'held', values: [1, 2] }], 'bar'),
+  );
+});
+
+test('pie is read as donut, in shorthand and canonical specs alike', () => {
+  expect(parseChartSpec(JSON.stringify({ type: 'pie', title: 'Share', data: [{ label: 'A', value: 1 }] }))).toMatchObject({ ok: true, spec: { type: 'donut' } });
+  expect(parseChartSpec(JSON.stringify(spec({ type: 'pie' })))).toMatchObject({ ok: true, spec: { type: 'donut' } });
+});
+
+test('shorthand that cannot be a chart is still refused', () => {
+  const cases: readonly [unknown, string][] = [
+    [{ type: 'bar', title: 'T', data: [] }, '$.x: expected at least 1 label'],
+    [{ type: 'bar', title: 'T', data: [{ label: 'A', value: 'x' }] }, '$.series[0].values[0]: expected finite number'],
+    [{ type: 'bar', title: 'T', data: [{ label: 'A', value: 1 }, { label: 'B' }] }, '$.series[0].values[1]: expected finite number'],
+    [{ type: 'bar', title: 'T', data: [{ value: 1 }] }, '$.x[0]: expected string'],
+    [{ type: 'bar', title: 'T', data: [3] }, '$.data: unknown key'],
+    [{ type: 'donut', title: 'T', data: [{ label: 'A', value: -1 }] }, 'expected no negative values in a donut chart'],
+    [{ type: 'pie', title: 'T', data: [{ label: 'A', value: -1 }] }, 'expected no negative values in a donut chart'],
+    [{ type: 'stacked-bar', title: 'T', labels: ['A', 'B'], values: [1, -1] }, 'expected no negative values in a stacked-bar chart'],
+    [{ type: 'bar', title: 'T', labels: ['A', 'B'], values: [1] }, 'expected 2 values (one per x label), got 1'],
+    [{ type: 'bar', title: 'T', labels: ['A'] }, '$.labels: unknown key'],
+    [spec({ data: [{ label: 'A', value: 1 }] }), '$.data: unknown key'],
+  ];
+  for (const [input, reason] of cases) {
+    const result = parseChartSpec(JSON.stringify(input));
+    expect(result.ok, reason).toBe(false);
+    if (!result.ok) expect(result.reason).toContain(reason);
+  }
 });

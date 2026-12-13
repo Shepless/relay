@@ -46,6 +46,40 @@ export const chartSpec: Schema<ChartSpec> = {
   },
 };
 
+type Row = Record<string, unknown>;
+const isRecord = (value: unknown): value is Row => typeof value === 'object' && value !== null && !Array.isArray(value);
+const LABEL_KEYS = ['label', 'name', 'x'] as const;
+
+/** `data` rows as x labels plus one series per remaining key (`value`/`y` alone is the one series, named `seriesName`). */
+function seriesFromRows(rows: readonly Row[], seriesName: string): { readonly x: unknown[]; readonly series: { name: string; values: unknown[] }[] } {
+  const labelKey = LABEL_KEYS.find((key) => rows.every((row) => typeof row[key] === 'string'));
+  const valueKeys = [...new Set(rows.flatMap((row) => Object.keys(row)))].filter((key) => key !== labelKey);
+  const single = valueKeys.length === 1 && (valueKeys[0] === 'value' || valueKeys[0] === 'y');
+  return {
+    x: rows.map((row) => (labelKey === undefined ? undefined : row[labelKey])),
+    series: valueKeys.map((key) => ({ name: single ? seriesName : key, values: rows.map((row) => row[key]) })),
+  };
+}
+
+/**
+ * Maps the shorthands models commonly write (`data` rows, `labels` + `values`, `pie`) onto the canonical shape, leaving
+ * anything else untouched so `chartSpec` still judges every field. `subtitle` and `label` are only ever hints.
+ */
+function normalizeChartInput(input: unknown): unknown {
+  if (!isRecord(input)) return input;
+  const base: Row = { ...input };
+  delete base.subtitle;
+  if (base.type === 'pie') base.type = 'donut';
+  const { data, labels, values, label } = base;
+  // A canonical spec, or shorthand that is not recognised, goes on as it came, so the strict schema judges every key.
+  if (base.x !== undefined || base.series !== undefined) return base;
+  const seriesName = typeof label === 'string' && label !== '' ? label : typeof base.title === 'string' ? base.title : '';
+  const shorthand = Array.isArray(data) && data.every(isRecord) ? seriesFromRows(data, seriesName) : Array.isArray(labels) && Array.isArray(values) ? { x: labels, series: [{ name: seriesName, values }] } : null;
+  if (shorthand === null) return base;
+  for (const key of ['data', 'labels', 'values', 'label']) delete base[key];
+  return { ...base, ...shorthand };
+}
+
 /** Reads a chart spec from JSON text: the spec, or why it is not one. */
 export function parseChartSpec(raw: string): { readonly ok: true; readonly spec: ChartSpec } | { readonly ok: false; readonly reason: string } {
   let input: unknown;
@@ -54,7 +88,7 @@ export function parseChartSpec(raw: string): { readonly ok: true; readonly spec:
   } catch (error) {
     return { ok: false, reason: `chart spec is not valid JSON: ${error instanceof Error ? error.message : String(error)}` };
   }
-  const result = chartSpec.safeParse(input);
+  const result = chartSpec.safeParse(normalizeChartInput(input));
   if (result.ok) return { ok: true, spec: result.value };
   return { ok: false, reason: `chart spec is invalid: ${result.issues.map((issue) => `${issue.path}: ${issue.message}`).join('; ')}` };
 }
