@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Worktrees } from '../index';
+import { runCommand, type RunCommand } from './github';
 import type { InstallOptions } from './worktree-setup';
 
 export const sh = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -38,4 +39,30 @@ export function tempRepo(): { root: string; repo: string; cleanup: () => void } 
 
 export function testWorktrees(conn: SqlConnection, root: string, repo: string, install: InstallOptions = {}): Worktrees {
   return new Worktrees(conn, { repoDir: repo, mainBranch: 'main', worktreeRoot: join(root, 'worktrees') }, () => 1, install);
+}
+
+type CommandResult = Awaited<ReturnType<RunCommand>>;
+
+/** A bare `origin` for the repository, holding its `main`. */
+export function addOrigin(root: string, repo: string): string {
+  const origin = join(root, 'origin.git');
+  sh(root, 'init', '--bare', '--quiet', '-b', 'main', origin);
+  sh(repo, 'remote', 'add', 'origin', origin);
+  sh(repo, 'push', '--quiet', 'origin', 'main');
+  return origin;
+}
+
+/**
+ * A `RunCommand` that runs `git` for real (so pushes reach the bare `origin`), except that `remote get-url origin` names a
+ * GitHub URL, and answers `gh` from `reply` (each call's arguments joined by spaces; unanswered calls fail). `calls` records both.
+ */
+export function fakeGitHub(reply: (args: string) => CommandResult | undefined): { run: RunCommand; calls: string[] } {
+  const calls: string[] = [];
+  const run: RunCommand = (command, args, cwd, input) => {
+    const line = args.join(' ');
+    calls.push(`${command} ${line}`);
+    if (command === 'git') return line === 'remote get-url origin' ? Promise.resolve({ ok: true, stdout: 'git@github.com:o/r.git\n' }) : runCommand(command, args, cwd, input);
+    return Promise.resolve(reply(line) ?? { ok: false, reason: `unexpected gh ${line}` });
+  };
+  return { run, calls };
 }

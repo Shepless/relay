@@ -1,0 +1,207 @@
+// A milestone's own branch (`delivery_mode = milestone_branch`): slices land on it one by one, its preview worktree follows,
+// and the milestone then lands on the target branch whole, directly or as one combined pull request. Also settles the
+// open pull requests Relay raised once GitHub reports them merged or closed.
+import type { SqlConnection } from '@relay-v3/storage';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { changedPaths, currentBranch, gitTest, isAncestor, revParse, runGit } from './git';
+import { listPullRequestsForSync, probeGitHub, pushBranch, upsertPullRequest, type PullRequestRef, type RunCommand } from './github';
+import type { Worktree, Worktrees } from './worktrees';
+
+interface MilestoneRow {
+  readonly id: string;
+  readonly code: string | null;
+  readonly title: string;
+  readonly branchName: string | null;
+}
+
+const MILESTONE = 'SELECT id, code, title, branch_name AS branchName FROM milestones WHERE id = ?';
+const SET_BRANCH = 'UPDATE milestones SET branch_name = ? WHERE id = ? AND branch_name IS NULL';
+const CLEAR_BRANCH = 'UPDATE milestones SET branch_name = NULL WHERE id = ?';
+const SET_PR = 'UPDATE milestones SET pr_number = ?, pr_url = ?, pr_state = ? WHERE id = ?';
+const UNFINISHED = "SELECT count(*) AS n FROM slices WHERE milestone_id = ? AND state IN ('queued', 'active', 'awaiting_gate')";
+const LANDED_SLICES = "SELECT id, title FROM slices WHERE milestone_id = ? AND landed_branch = ? AND state IN ('completed', 'released') ORDER BY position, id";
+const RETARGET_SLICES = 'UPDATE slices SET landed_branch = ? WHERE milestone_id = ? AND landed_branch = ?';
+const OPEN_SLICE_PRS = "SELECT id, pr_number AS number FROM slices WHERE pr_state = 'open'";
+const OPEN_MILESTONE_PRS = "SELECT id, pr_number AS number FROM milestones WHERE pr_state = 'open'";
+const SET_SLICE_PR_STATE = 'UPDATE slices SET pr_state = ?, landed_branch = ? WHERE id = ?';
+const SET_MILESTONE_PR_STATE = 'UPDATE milestones SET pr_state = ? WHERE id = ?';
+
+/** `relay/milestone-<code>`, or `relay/milestone-<first 8 of the id>` for a milestone with no usable code. */
+export function milestoneBranchName(milestone: { readonly id: string; readonly code: string | null }): string {
+  const code = (milestone.code ?? '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return `relay/milestone-${code || milestone.id.slice(0, 8)}`;
+}
+
+/**
+ * The milestone's branch and its managed preview worktree, made from the target branch on first use and recorded in
+ * `milestones.branch_name`. One already there is returned as it is, its folder restored if it was lost.
+ */
+export async function ensureMilestoneBranch(
+  conn: SqlConnection, worktrees: Worktrees, milestone: { readonly id: string; readonly code: string | null; readonly branchName: string | null },
+): Promise<{ readonly branch: string; readonly worktree: Worktree }> {
+  const branch = milestone.branchName ?? milestoneBranchName(milestone);
+  const worktree = await worktrees.ensureMilestoneWorktree(milestone.id, branch, await worktrees.mainHead());
+  conn.transaction(() => (conn.prepare(SET_BRANCH).run(branch, milestone.id), conn.changed('milestones', milestone.id)));
+  return { branch, worktree };
+}
+
+/**
+ * Moves `branch` from `from` to `tip` by fast-forward: through `merge` where the branch is checked out (the repository
+ * folder, or `worktreeDir`), so its files follow, else by moving the ref only if it is still at `from`. Says why when
+ * the branch moved meanwhile or a checkout is in the way; null once it is at `tip`.
+ */
+export async function fastForwardBranch(repoDir: string, branch: string, from: string, tip: string, worktreeDir?: string): Promise<string | null> {
+  const ref = `refs/heads/${branch}`;
+  const head = await revParse(repoDir, ref);
+  if (head !== from) return `${branch} moved to ${head.slice(0, 12)} while landing: the merge runs again on it`;
+  const checkedOutIn = worktreeDir ?? ((await currentBranch(repoDir)) === ref ? repoDir : null);
+  if (!checkedOutIn) return (await runGit(repoDir, ['update-ref', ref, tip, from]), null);
+  try {
+    await runGit(checkedOutIn, ['merge', '--ff-only', '--quiet', tip]);
+    return null;
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return `Could not fast-forward ${branch} checked out in ${checkedOutIn} (local changes in the way? commit or discard them, then retry): ${why}`;
+  }
+}
+
+/** What landing a milestone did: its commits' move on the target branch (direct), or the combined pull request (pull_request). */
+export type MilestoneLanding =
+  | { readonly ok: true; readonly mode: 'direct'; readonly from: string; readonly to: string; readonly paths: readonly string[] }
+  | { readonly ok: true; readonly mode: 'pull_request'; readonly pullRequest: PullRequestRef }
+  | { readonly ok: false; readonly reason: string };
+
+export interface MilestoneLandingDeps {
+  readonly conn: SqlConnection;
+  readonly worktrees: Worktrees;
+  readonly run: RunCommand;
+  /** Runs the project's tests in the milestone worktree rebased onto the target branch. */
+  retest(worktree: Worktree, signal: AbortSignal): Promise<{ readonly passed: boolean; readonly summary: string }>;
+}
+
+const refuse = (reason: string): MilestoneLanding => ({ ok: false, reason });
+
+/** Lands milestone `milestoneId`'s branch on the target branch (`direct`) or opens one combined pull request for it (`pull_request`). */
+export async function landMilestoneBranch(deps: MilestoneLandingDeps, milestoneId: string, mode: 'direct' | 'pull_request', signal: AbortSignal): Promise<MilestoneLanding> {
+  const { conn } = deps;
+  const milestone = conn.prepare(MILESTONE).get(milestoneId) as unknown as MilestoneRow | undefined;
+  if (!milestone?.branchName) return refuse('The milestone has no branch to land');
+  const unfinished = (conn.prepare(UNFINISHED).get(milestoneId) as { n: number }).n;
+  if (unfinished > 0) return refuse(`${unfinished} slice(s) of the milestone are still queued or active`);
+  return mode === 'direct' ? landDirect(deps, milestone, milestone.branchName, signal) : landAsPullRequest(deps, milestone, milestone.branchName);
+}
+
+/** Rebases the milestone branch onto the target when it moved, tests it again, fast-forwards the target and tidies the branch away. */
+async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string, signal: AbortSignal): Promise<MilestoneLanding> {
+  const { conn, worktrees } = deps;
+  const repo = worktrees.project.repoDir;
+  const target = worktrees.project.mainBranch;
+  const worktree = (await ensureMilestoneBranch(conn, worktrees, milestone)).worktree;
+  const main = await worktrees.mainHead();
+  let tip = await revParse(repo, `refs/heads/${branch}`);
+  if (!(await isAncestor(repo, main, tip))) {
+    // Detached, so the branch keeps its tested commits until the rebased tree passes.
+    await runGit(worktree.path, ['checkout', '--detach', '--quiet'], signal);
+    if (!(await gitTest(worktree.path, ['rebase', '--quiet', main], signal))) {
+      await backToBranch(worktree.path, branch, signal);
+      return refuse(`${branch} conflicts with ${target} at ${main.slice(0, 12)}`);
+    }
+    const retest = await deps.retest({ ...worktree, baseCommit: main }, signal);
+    if (!retest.passed) {
+      await backToBranch(worktree.path, branch, signal);
+      return refuse(`Tests failed after rebasing ${branch} onto ${target}: ${retest.summary}`);
+    }
+    await runGit(worktree.path, ['reset', '--hard', '--quiet'], signal);
+    await runGit(worktree.path, ['clean', '-fd', '--quiet'], signal);
+    await runGit(worktree.path, ['checkout', '--quiet', '-B', branch], signal);
+    tip = await revParse(worktree.path, 'HEAD');
+  }
+  signal.throwIfAborted();
+  const stuck = await fastForwardBranch(repo, target, main, tip);
+  if (stuck) return refuse(stuck);
+  await worktrees.removeMilestoneWorktree(milestone.id);
+  await gitTest(repo, ['branch', '-D', branch]);
+  conn.transaction(() => {
+    conn.prepare(CLEAR_BRANCH).run(milestone.id);
+    conn.prepare(RETARGET_SLICES).run(target, milestone.id, branch);
+    conn.changed('milestones', milestone.id);
+  });
+  return { ok: true, mode: 'direct', from: main, to: tip, paths: tip === main ? [] : await changedPaths(repo, main, tip) };
+}
+
+/** Drops a rebase in progress and checks `branch` out again exactly, keeping ignored installs. */
+async function backToBranch(cwd: string, branch: string, signal: AbortSignal): Promise<void> {
+  const rebaseDir = (await runGit(cwd, ['rev-parse', '--git-path', 'rebase-merge'], signal)).trim();
+  if (existsSync(resolve(cwd, rebaseDir))) await runGit(cwd, ['rebase', '--quit'], signal);
+  await runGit(cwd, ['checkout', '--force', '--quiet', branch], signal);
+  await runGit(cwd, ['clean', '-fd', '--quiet'], signal);
+}
+
+/** Pushes the milestone branch and opens, or updates, the one pull request that lands all its slices. */
+async function landAsPullRequest(deps: MilestoneLandingDeps, milestone: MilestoneRow, branch: string): Promise<MilestoneLanding> {
+  const { conn, worktrees, run } = deps;
+  const repo = worktrees.project.repoDir;
+  const probe = await probeGitHub(repo, run);
+  if (!probe.canOpen) return refuse(probe.reason ?? 'GitHub is not available');
+  const pushed = await pushBranch(repo, run, branch, true);
+  if (!pushed.ok) return refuse(`Could not push ${branch}: ${pushed.reason}`);
+  const slices = conn.prepare(LANDED_SLICES).all(milestone.id, branch) as { id: string; title: string }[];
+  const heading = milestone.code ? `${milestone.code}: ${milestone.title}` : milestone.title;
+  const body = `${heading}\n\n${slices.map((slice) => `- ${slice.title} (${slice.id})`).join('\n')}`;
+  const pr = await upsertPullRequest(repo, run, { head: branch, base: worktrees.project.mainBranch, title: heading, body });
+  if (!pr.ok) return refuse(`Could not open the pull request: ${pr.reason}`);
+  conn.transaction(() => (conn.prepare(SET_PR).run(pr.value.number, pr.value.url, 'open', milestone.id), conn.changed('milestones', milestone.id)));
+  return { ok: true, mode: 'pull_request', pullRequest: pr.value };
+}
+
+/**
+ * Settles Relay's open slice and milestone pull requests against GitHub: a merged one lands its slices on the target
+ * branch (and a merged milestone's branch is tidied away), a closed one is only marked. Returns how many it settled;
+ * with no open pull request it never calls GitHub.
+ */
+export async function syncOpenPrStates(
+  deps: Pick<MilestoneLandingDeps, 'conn' | 'worktrees' | 'run'>,
+): Promise<{ readonly ok: true; readonly settled: number } | { readonly ok: false; readonly reason: string }> {
+  const { conn, worktrees, run } = deps;
+  const slices = conn.prepare(OPEN_SLICE_PRS).all() as { id: string; number: number }[];
+  const milestones = conn.prepare(OPEN_MILESTONE_PRS).all() as { id: string; number: number }[];
+  if (slices.length + milestones.length === 0) return { ok: true, settled: 0 };
+  const repo = worktrees.project.repoDir;
+  const target = worktrees.project.mainBranch;
+  const listed = await listPullRequestsForSync(repo, run);
+  if (!listed.ok) return listed;
+  const stateOf = (number: number) => listed.value.find((pull) => pull.number === number)?.state ?? 'open';
+  const settledSlices = slices.map((row) => ({ ...row, state: stateOf(row.number) })).filter((row) => row.state !== 'open');
+  const settledMilestones = milestones.map((row) => ({ ...row, state: stateOf(row.number) })).filter((row) => row.state !== 'open');
+  if (settledSlices.length + settledMilestones.length === 0) return { ok: true, settled: 0 };
+  // Best effort: a failed fetch leaves the local target behind, which the next sync or release corrects.
+  if ([...settledSlices, ...settledMilestones].some((row) => row.state === 'merged')) await run('git', ['fetch', 'origin', target], repo);
+  conn.transaction(() => {
+    for (const row of settledSlices) {
+      conn.prepare(SET_SLICE_PR_STATE).run(row.state, row.state === 'merged' ? target : null, row.id);
+      conn.changed('slices', row.id);
+    }
+    for (const row of settledMilestones) {
+      conn.prepare(SET_MILESTONE_PR_STATE).run(row.state, row.id);
+      conn.changed('milestones', row.id);
+    }
+  });
+  for (const row of settledMilestones.filter((m) => m.state === 'merged')) await tidyMergedMilestone(deps, row.id, target);
+  return { ok: true, settled: settledSlices.length + settledMilestones.length };
+}
+
+/** A milestone whose combined pull request merged: its slices are on the target, so its worktree and branch go. */
+async function tidyMergedMilestone(deps: Pick<MilestoneLandingDeps, 'conn' | 'worktrees'>, milestoneId: string, target: string): Promise<void> {
+  const { conn, worktrees } = deps;
+  const milestone = conn.prepare(MILESTONE).get(milestoneId) as unknown as MilestoneRow;
+  if (!milestone.branchName) return;
+  await worktrees.removeMilestoneWorktree(milestoneId);
+  // Squash-merged on GitHub, so the branch is not an ancestor of the target and needs the forced delete.
+  await gitTest(worktrees.project.repoDir, ['branch', '-D', milestone.branchName]);
+  conn.transaction(() => {
+    conn.prepare(CLEAR_BRANCH).run(milestoneId);
+    conn.prepare(RETARGET_SLICES).run(target, milestoneId, milestone.branchName);
+    conn.changed('milestones', milestoneId);
+  });
+}

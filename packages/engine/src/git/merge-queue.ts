@@ -8,7 +8,9 @@ import { resolve } from 'node:path';
 import type { FailureKind } from '../pipeline/policy';
 import { pendingResolution } from '../pipeline/resolve-conflict';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
-import { changedPaths, currentBranch, gitTest, isAncestor, revParse, runGit } from './git';
+import { changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit } from './git';
+import { enableAutoMerge, pushBranch, runCommand, upsertPullRequest, type RunCommand } from './github';
+import { ensureMilestoneBranch, fastForwardBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
 /** A slice that reached `main`: the commits main moved between and the paths that changed, for the dirty-path watchers. */
@@ -39,11 +41,35 @@ interface MergeQueueOptions {
   readonly worktrees: Worktrees;
   /** Runs the project's tests in a build worktree rebased onto a newer `main`, kept as the merge dispatch's check run. */
   retest(worktree: Worktree, context: StepContext): Promise<Retest>;
+  /** The one way out to `git fetch`/`push` and `gh` in `pull_request` mode; the real runner unless a test injects one. */
+  readonly run?: RunCommand;
+}
+
+/** Where a slice lands: the branch it fast-forwards (null for a pull request, which lands remotely) and the commit that branch is at. */
+interface Lane {
+  readonly mode: 'direct' | 'pull_request' | 'milestone_branch';
+  readonly target: string;
+  readonly branch: string | null;
+  readonly base: string;
+  /** Where the lane's branch is checked out when it is a milestone's preview worktree. */
+  readonly worktreeDir?: string;
+  readonly autoMerge: boolean;
+}
+
+interface SliceRow {
+  readonly title: string;
+  readonly id: string;
+  readonly code: string | null;
+  readonly branchName: string | null;
 }
 
 const RELEASE = 'UPDATE pipeline_runtime SET merge_queue_seq = NULL WHERE slice_id = ?';
 const HEAD_SLICE = 'SELECT slice_id AS sliceId FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1';
-const SLICE_TITLE = 'SELECT title FROM slices WHERE id = ?';
+const SLICE_ROW = `SELECT s.title AS title, m.id AS id, m.code AS code, m.branch_name AS branchName
+  FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
+const SETTINGS = 'SELECT delivery_mode AS mode, pr_merge_mode AS prMergeMode FROM project_settings WHERE id = 1';
+const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
+const SET_DELIVERY = 'UPDATE slices SET delivery_branch = ?, pr_number = ?, pr_url = ?, pr_state = ?, landed_branch = ? WHERE id = ?';
 
 /** Commit message for a slice's work: its title as the subject line and its id in the body. */
 export function sliceCommitMessage(title: string | null | undefined, sliceId: string): string {
@@ -92,11 +118,36 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const tip = await this.testedTip(build, build.branch, context);
     if (tip === build.baseCommit) return rebuildNeeded(`${build.branch} has no commits over ${tip.slice(0, 12)}; an empty build is not merged`);
     const repo = worktrees.project.repoDir;
-    const main = await worktrees.mainHead();
-    // Already on main: a restart after landing but before the runner settled. Landing again would be a no-op.
-    if (await isAncestor(repo, tip, main)) return this.finish(context, build, main, main, false);
-    if (await this.landsAsTested(runId, main, tip)) return this.finish(context, build, main, tip, false);
-    return this.landRebased(context, build, build.branch, main);
+    const lane = await this.laneOf(context.sliceId, context.signal);
+    const main = lane.base;
+    // Already on the lane: a restart after landing but before the runner settled. Landing again would be a no-op.
+    if (await isAncestor(repo, tip, main)) return this.finish(context, build, lane, main, false);
+    if (await this.landsAsTested(runId, main, tip)) return this.finish(context, build, lane, tip, false);
+    return this.landRebased(context, build, build.branch, lane);
+  }
+
+  /**
+   * Where this slice lands under the project's delivery mode: `main`'s target branch (`direct`), the milestone's branch,
+   * made with its preview worktree on first use (`milestone_branch`), or the target branch as GitHub has it (`pull_request`).
+   */
+  private async laneOf(sliceId: string, signal: AbortSignal): Promise<Lane> {
+    const { conn, worktrees } = this.options;
+    const settings = conn.prepare(SETTINGS).get() as { mode: Lane['mode']; prMergeMode: string };
+    const target = worktrees.project.mainBranch;
+    const lane = { mode: settings.mode, target, autoMerge: settings.prMergeMode === 'auto' };
+    if (settings.mode === 'direct') return { ...lane, branch: target, base: await worktrees.mainHead() };
+    if (settings.mode === 'milestone_branch') {
+      const { branch, worktree } = await ensureMilestoneBranch(conn, worktrees, this.sliceRow(sliceId));
+      return { ...lane, branch, worktreeDir: worktree.path, base: await revParse(worktrees.project.repoDir, `refs/heads/${branch}`) };
+    }
+    const repo = worktrees.project.repoDir;
+    // Best effort: offline, the pull request is based on the local target branch.
+    await (this.options.run ?? runCommand)('git', ['fetch', 'origin', target], repo);
+    return { ...lane, branch: null, base: (await refOf(repo, `refs/remotes/origin/${target}`)) ?? (await worktrees.mainHead()) };
+  }
+
+  private sliceRow(sliceId: string): SliceRow {
+    return this.options.conn.prepare(SLICE_ROW).get(sliceId) as unknown as SliceRow;
   }
 
   /**
@@ -109,8 +160,9 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   }
 
   /** Rebases the build onto `main`, tests it again and lands it if it passes; gives way on a conflict. */
-  private async landRebased(context: StepContext, build: Worktree, branch: string, main: string): Promise<StepResult> {
+  private async landRebased(context: StepContext, build: Worktree, branch: string, lane: Lane): Promise<StepResult> {
     const { signal } = context;
+    const main = lane.base;
     const conflict = await this.rebase(build, branch, main, signal);
     if (conflict) return failed(`Gave way in the merge queue: ${conflict.why}`, 'merge_conflict', conflict.files);
     const retest = await this.options.retest({ ...build, baseCommit: main }, context);
@@ -123,7 +175,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     await runGit(build.path, ['reset', '--hard', '--quiet'], signal);
     await runGit(build.path, ['clean', '-fd', '--quiet'], signal);
     await runGit(build.path, ['checkout', '--quiet', '-B', branch], signal);
-    return this.finish(context, build, main, await revParse(build.path, 'HEAD'), true);
+    return this.finish(context, build, lane, await revParse(build.path, 'HEAD'), true);
   }
 
   /**
@@ -133,8 +185,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
    */
   private async testedTip(build: Worktree, branch: string, context: StepContext): Promise<string> {
     if ((await currentBranch(build.path, context.signal)) === `refs/heads/${branch}`) {
-      const row = this.options.conn.prepare(SLICE_TITLE).get(context.sliceId) as { title: string } | undefined;
-      await this.options.worktrees.commitPending(build, sliceCommitMessage(row?.title, context.sliceId));
+      await this.options.worktrees.commitPending(build, sliceCommitMessage(this.sliceRow(context.sliceId).title, context.sliceId));
     } else {
       await this.backToBranch(build, branch, context.signal);
     }
@@ -165,39 +216,67 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   }
 
   /**
-   * Moves main to `tip`, marks the build merged, removes it and announces what changed. A dispatch already aborted (and
-   * settled as failed by the runner) stops here, before main moves.
+   * Lands the build's `tip` where its lane says, marks the build merged, removes it and, for `direct`, announces what
+   * changed on main. A dispatch already aborted (and settled as failed by the runner) stops here, before anything moves.
    */
-  private async finish(context: StepContext, build: Worktree, from: string, tip: string, retested: boolean): Promise<StepResult> {
+  private async finish(context: StepContext, build: Worktree, lane: Lane, tip: string, retested: boolean): Promise<StepResult> {
     context.signal.throwIfAborted();
-    const { worktrees } = this.options;
-    const refused = tip === from ? null : await this.advanceMain(from, tip);
-    if (refused) return failed(refused);
-    const paths = tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip);
+    const { conn, worktrees } = this.options;
+    const from = lane.base;
+    let summary = retested ? 'Rebased, tested again and merged' : 'Merged as tested';
+    // Commits the lane already holds need no pull request: the slice is landed on the target as it stands.
+    if (lane.mode === 'pull_request' && tip !== from) {
+      const delivered = await this.deliverPullRequest(context, build, lane, tip);
+      if (!delivered.ok) return failed(delivered.reason);
+      summary = delivered.summary;
+    } else {
+      const refused = lane.branch && tip !== from ? await fastForwardBranch(worktrees.project.repoDir, lane.branch, from, tip, lane.worktreeDir) : null;
+      if (refused) return failed(refused);
+      conn.transaction(() => (conn.prepare(SET_LANDED).run(lane.branch ?? lane.target, context.sliceId), conn.changed('slices', context.sliceId)));
+    }
     worktrees.setState(build, 'merged');
     await worktrees.remove(build, 'merged');
-    this.emit('landed', { sliceId: context.sliceId, from, to: tip, paths, retested });
-    return { outcome: 'succeeded', summary: retested ? 'Rebased, tested again and merged' : 'Merged as tested' };
+    if (lane.mode === 'direct') {
+      const paths = tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip);
+      this.emit('landed', { sliceId: context.sliceId, from, to: tip, paths, retested });
+    }
+    return { outcome: 'succeeded', summary };
   }
 
   /**
-   * Fast-forwards main from `from` to `tip`: through `merge` when the repository has main checked out (so its files
-   * follow), else by moving the ref only if it is still at `from`. Says why when main moved meanwhile or the
-   * repository's checkout is in the way; null once main is at `tip`.
+   * Pushes the slice's commits as `relay/slice-<id>`, opens (or updates) its pull request on the target branch and, when
+   * the project merges by itself, asks GitHub to merge it. A repository that refuses auto-merge leaves the pull request
+   * open for the owner; a failed push or pull request fails the step, which a retry repeats safely.
    */
-  private async advanceMain(from: string, tip: string): Promise<string | null> {
-    const { worktrees } = this.options;
-    const { repoDir, mainBranch } = worktrees.project;
-    const head = await worktrees.mainHead();
-    if (head !== from) return `${mainBranch} moved to ${head.slice(0, 12)} while landing: the merge runs again on it`;
-    const ref = `refs/heads/${mainBranch}`;
-    if ((await currentBranch(repoDir)) !== ref) return (await runGit(repoDir, ['update-ref', ref, tip, from]), null);
+  private async deliverPullRequest(context: StepContext, build: Worktree, lane: Lane, tip: string): Promise<{ ok: true; summary: string } | { ok: false; reason: string }> {
+    const { conn, worktrees } = this.options;
+    const run = this.options.run ?? runCommand;
+    const repo = worktrees.project.repoDir;
+    const branch = `relay/slice-${context.sliceId.slice(0, 8)}`;
+    const { title } = this.sliceRow(context.sliceId);
+    // A local branch under the pushed name, dropped once pushed: the build's own branch is named for the run.
+    await runGit(repo, ['branch', '-f', branch, tip]);
     try {
-      await runGit(repoDir, ['merge', '--ff-only', '--quiet', tip]);
-      return null;
-    } catch (error) {
-      const why = error instanceof Error ? error.message : String(error);
-      return `Could not fast-forward ${mainBranch} checked out in ${repoDir} (local changes in the way? commit or discard them, then retry): ${why}`;
+      const pushed = await pushBranch(repo, run, branch, true);
+      if (!pushed.ok) return { ok: false, reason: `Could not push ${branch}: ${pushed.reason}` };
+      const pr = await upsertPullRequest(repo, run, { head: branch, base: lane.target, title: title.trim() || `Relay: ${context.sliceId}`, body: `Slice: ${context.sliceId}\n\nOpened by Relay.` });
+      if (!pr.ok) return { ok: false, reason: `Could not open the pull request: ${pr.reason}` };
+      let state: 'open' | 'merged' = 'open';
+      let summary = `Opened pull request #${pr.value.number}`;
+      if (lane.autoMerge) {
+        const auto = await enableAutoMerge(repo, run, pr.value.number);
+        if (auto.ok && auto.value.kind === 'merged') (state = 'merged', summary = `Merged pull request #${pr.value.number}`);
+        else if (auto.ok && auto.value.kind === 'auto') summary = `Opened pull request #${pr.value.number}, merging when its checks pass`;
+        else if (!auto.ok) summary += ` (auto-merge not enabled: ${auto.reason})`;
+        else if (auto.value.kind === 'unavailable') summary += ` (auto-merge not enabled: ${auto.value.reason})`;
+      }
+      conn.transaction(() => {
+        conn.prepare(SET_DELIVERY).run(branch, pr.value.number, pr.value.url, state, state === 'merged' ? lane.target : null, context.sliceId);
+        conn.changed('slices', context.sliceId);
+      });
+      return { ok: true, summary };
+    } finally {
+      await gitTest(repo, ['branch', '-D', branch]);
     }
   }
 

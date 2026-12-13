@@ -1,0 +1,136 @@
+import type { SqlConnection } from '@relay-v3/storage';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import { addSlice, testProject } from '../pipeline/fixture';
+import { addOrigin, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
+import type { RunCommand } from './github';
+import { ensureMilestoneBranch, fastForwardBranch, landMilestoneBranch, milestoneBranchName, syncOpenPrStates } from './milestone-branch';
+import type { Worktrees } from './worktrees';
+
+let repo: ReturnType<typeof tempRepo>;
+beforeEach(() => (repo = tempRepo()));
+afterEach(() => repo.cleanup());
+
+const BRANCH = 'relay/milestone-m1';
+const never = new AbortController().signal;
+
+/** A project whose milestone `m1` has a branch holding one completed slice's commit. */
+async function milestone(run: RunCommand, passes = true): Promise<{ conn: SqlConnection; worktrees: Worktrees; deps: Parameters<typeof landMilestoneBranch>[0]; preview: string }> {
+  const conn = testProject();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  addSlice(conn, 's1', 'completed');
+  const { worktree } = await ensureMilestoneBranch(conn, worktrees, { id: 'm1', code: null, branchName: null });
+  commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
+  conn.db.exec(`UPDATE slices SET landed_branch = '${BRANCH}' WHERE id = 's1'`);
+  const retest = () => Promise.resolve({ passed: passes, summary: passes ? 'passed' : '1 test failed' });
+  return { conn, worktrees, preview: worktree.path, deps: { conn, worktrees, run, retest } };
+}
+
+const branchName = (conn: SqlConnection): unknown => conn.prepare("SELECT branch_name AS branch FROM milestones WHERE id = 'm1'").get();
+const landedOf = (conn: SqlConnection): unknown => conn.prepare("SELECT landed_branch AS landed FROM slices WHERE id = 's1'").get();
+
+test('a milestone branch is named for its code, else its id, and fast-forwards only from where it was', async () => {
+  expect(milestoneBranchName({ id: 'abcdef123456', code: 'M81: v2!' })).toBe('relay/milestone-M81-v2');
+  expect(milestoneBranchName({ id: 'abcdef123456', code: null })).toBe('relay/milestone-abcdef12');
+  const first = repo.repo;
+  const from = sh(first, 'rev-parse', 'main');
+  sh(first, 'checkout', '--quiet', '-b', 'side');
+  const tip = commit(first, { 'x.txt': 'x' });
+  expect(await fastForwardBranch(first, 'main', from, tip)).toBeNull();
+  expect(sh(first, 'rev-parse', 'main')).toBe(tip);
+  expect(await fastForwardBranch(first, 'main', from, tip)).toContain('main moved to');
+});
+
+test('landing directly refuses unfinished slices, fast-forwards the target, and tidies the branch away', async () => {
+  const { conn, worktrees, deps } = await milestone(fakeGitHub(() => undefined).run);
+  addSlice(conn, 's2', 'active');
+  expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toEqual({ ok: false, reason: '1 slice(s) of the milestone are still queued or active' });
+  conn.db.exec("UPDATE slices SET state = 'completed' WHERE id = 's2'");
+
+  const from = sh(repo.repo, 'rev-parse', 'main');
+  const landing = await landMilestoneBranch(deps, 'm1', 'direct', never);
+  expect(landing).toMatchObject({ ok: true, mode: 'direct', from, paths: ['m.txt'] });
+  expect(sh(repo.repo, 'log', '-1', '--format=%s', 'main')).toBe('milestone work');
+  expect(read(repo.repo, 'm.txt')).toBe('m');
+  expect(sh(repo.repo, 'branch', '--list', BRANCH)).toBe('');
+  expect(await worktrees.ensureMilestoneWorktree('other', 'relay/milestone-other', from).then((w) => w.id)).toBe('milestone-other');
+  expect([branchName(conn), landedOf(conn)]).toEqual([{ branch: null }, { landed: 'main' }]);
+  expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toEqual({ ok: false, reason: 'The milestone has no branch to land' });
+});
+
+test('landing directly rebases onto a moved target and tests again; a failing test or a conflict keeps the branch', async () => {
+  const moved = await milestone(fakeGitHub(() => undefined).run, false);
+  commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
+  const tip = sh(repo.repo, 'rev-parse', BRANCH);
+  expect(await landMilestoneBranch(moved.deps, 'm1', 'direct', never)).toEqual({ ok: false, reason: `Tests failed after rebasing ${BRANCH} onto main: 1 test failed` });
+  expect([sh(repo.repo, 'rev-parse', BRANCH), sh(moved.preview, 'status', '--short')]).toEqual([tip, '']);
+
+  const passing = { ...moved.deps, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) };
+  expect(await landMilestoneBranch(passing, 'm1', 'direct', never)).toMatchObject({ ok: true, mode: 'direct' });
+  expect(sh(repo.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nsomeone else');
+});
+
+test('a conflicting milestone branch is refused and left as it was', async () => {
+  const conn = testProject();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const { worktree } = await ensureMilestoneBranch(conn, worktrees, { id: 'm1', code: null, branchName: null });
+  const tip = commit(worktree.path, { 'shared.txt': 'one\nMINE\nthree\n' }, 'mine');
+  commit(repo.repo, { 'shared.txt': 'one\nTHEIRS\nthree\n' }, 'theirs');
+  const retest = () => Promise.resolve({ passed: true, summary: '' });
+  const landing = await landMilestoneBranch({ conn, worktrees, run: fakeGitHub(() => undefined).run, retest }, 'm1', 'direct', never);
+  expect(landing).toMatchObject({ ok: false, reason: expect.stringContaining(`${BRANCH} conflicts with main`) });
+  expect(sh(repo.repo, 'rev-parse', BRANCH)).toBe(tip);
+});
+
+test('landing as a pull request pushes the branch and opens one combined pull request, edited on the next land', async () => {
+  const origin = addOrigin(repo.root, repo.repo);
+  let open = '[]';
+  const { run, calls } = fakeGitHub((args) => {
+    if (args === 'auth status') return { ok: true, stdout: '' };
+    if (args.startsWith('pr list --state open --json number,title,url')) return { ok: true, stdout: '[]' };
+    if (args.startsWith('pr list --head')) return { ok: true, stdout: open };
+    if (args.startsWith('pr create')) return { ok: true, stdout: 'https://github.com/o/r/pull/5\n' };
+    return { ok: true, stdout: '' };
+  });
+  const { conn, deps } = await milestone(run);
+  expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toEqual({ ok: true, mode: 'pull_request', pullRequest: { number: 5, url: 'https://github.com/o/r/pull/5' } });
+  expect(sh(origin, 'log', '-1', '--format=%s', BRANCH)).toBe('milestone work');
+  expect(conn.prepare("SELECT pr_number AS n, pr_state AS state FROM milestones WHERE id = 'm1'").get()).toEqual({ n: 5, state: 'open' });
+  expect(branchName(conn)).toEqual({ branch: BRANCH });
+
+  open = '[{"number":5,"url":"https://github.com/o/r/pull/5"}]';
+  expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: true });
+  expect(calls.filter((call) => call.startsWith('gh pr edit 5'))).toHaveLength(1);
+});
+
+test('landing as a pull request is refused where GitHub is not available', async () => {
+  const { deps } = await milestone(fakeGitHub(() => ({ ok: false, reason: 'gh: not logged in' })).run);
+  expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toEqual({ ok: false, reason: 'gh: not logged in' });
+});
+
+test('a sync settles merged and closed pull requests, tidies a merged milestone, and asks GitHub nothing when none are open', async () => {
+  addOrigin(repo.root, repo.repo);
+  const none = fakeGitHub(() => undefined);
+  const { conn, worktrees, deps } = await milestone(none.run);
+  expect(await syncOpenPrStates(deps)).toEqual({ ok: true, settled: 0 });
+  expect(none.calls).toEqual([]);
+
+  addSlice(conn, 's2', 'completed');
+  addSlice(conn, 's3', 'completed');
+  conn.db.exec(`UPDATE slices SET pr_number = 11, pr_state = 'open' WHERE id = 's2';
+    UPDATE slices SET pr_number = 12, pr_state = 'open' WHERE id = 's3';
+    UPDATE milestones SET pr_number = 13, pr_state = 'open' WHERE id = 'm1'`);
+  const row = (number: number, state: string) => ({ number, url: `u${number}`, state, headRefName: `h${number}`, baseRefName: 'main' });
+  const github = fakeGitHub((args) => (args.startsWith('pr list --state all') ? { ok: true, stdout: JSON.stringify([row(11, 'MERGED'), row(12, 'CLOSED'), row(13, 'OPEN')]) } : undefined));
+  expect(await syncOpenPrStates({ conn, worktrees, run: github.run })).toEqual({ ok: true, settled: 2 });
+  expect(conn.prepare("SELECT id, pr_state AS state, landed_branch AS landed FROM slices WHERE id IN ('s2', 's3') ORDER BY id").all()).toEqual([
+    { id: 's2', state: 'merged', landed: 'main' }, { id: 's3', state: 'closed', landed: null },
+  ]);
+  expect(branchName(conn)).toEqual({ branch: BRANCH });
+
+  const merged = fakeGitHub((args) => (args.startsWith('pr list --state all') ? { ok: true, stdout: JSON.stringify([row(13, 'MERGED')]) } : undefined));
+  expect(await syncOpenPrStates({ conn, worktrees, run: merged.run })).toEqual({ ok: true, settled: 1 });
+  expect([branchName(conn), landedOf(conn), sh(repo.repo, 'branch', '--list', BRANCH)]).toEqual([{ branch: null }, { landed: 'main' }, '']);
+
+  conn.db.exec("UPDATE slices SET pr_state = 'open' WHERE id = 's3'");
+  expect(await syncOpenPrStates({ conn, worktrees, run: fakeGitHub(() => ({ ok: false, reason: 'offline' })).run })).toEqual({ ok: false, reason: 'offline' });
+});
