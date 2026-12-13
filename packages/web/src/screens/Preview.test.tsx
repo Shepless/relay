@@ -695,3 +695,38 @@ test('web-compose: restart, rebuild and start without startedAt reset LogsSheet,
 
   act(() => screen.root.unmount());
 });
+
+const within = (root: HTMLElement, label: string) => {
+  const found = Array.from(root.querySelectorAll<HTMLElement>('button, a')).find((each) => each.textContent.trim() === label || each.getAttribute('aria-label') === label);
+  if (found === undefined) throw new Error(`no control ${label} in the stage`);
+  return found;
+};
+
+test('Fullscreen fills the window around the same frame, keeps the page tools and Escape leaves it', () => {
+  const screen = renderPreview();
+  screen.show(web('running'), 1);
+  const frame = find('iframe');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  click(control('Fullscreen'));
+  const stage = find('[role="dialog"]');
+  expect(stage.getAttribute('aria-label')).toBe('Fullscreen preview');
+  expect(find('iframe')).toBe(frame);
+  const names = Array.from(stage.querySelectorAll('button, a')).map((each) => each.getAttribute('aria-label') ?? each.textContent.trim());
+  for (const label of ['Reload', 'Annotate', 'Logs', 'Open in new tab', 'Exit fullscreen']) expect(names).toContain(label);
+  expect(stage.querySelector('[role="radiogroup"], [role="group"]')).not.toBeNull();
+
+  // annotating works from the bar and Escape leaves fullscreen first, not the annotate session
+  click(within(stage, 'Annotate'));
+  expect(document.querySelector('aside[aria-label="Annotations"]')).not.toBeNull();
+  press(document.body, 'Escape');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.querySelector('aside[aria-label="Annotations"]')).not.toBeNull();
+  expect(find('iframe')).toBe(frame);
+
+  click(control('Fullscreen'));
+  click(within(find('[role="dialog"]'), 'Exit fullscreen'));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(find('iframe')).toBe(frame);
+  act(() => screen.root.unmount());
+});

@@ -88,6 +88,9 @@ interface Tools {
   readonly canAnnotate: boolean;
   readonly annotating: boolean;
   readonly onAnnotate: () => void;
+  /** A desktop's running web page can fill the browser window. */
+  readonly fullscreen: boolean;
+  readonly onFullscreen: () => void;
 }
 
 /** What the Dev Bridge reported for one page; a new page (target, reload) starts again. */
@@ -189,7 +192,13 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
   const annotation = useAnnotation();
   const bridge = useBridgeReport(frame, status, pageKey, annotation.addPick);
   const { session: annotate, ...annotateTools } = useAnnotateSession(projectId, status, pageKey, phone, annotation, bridge);
-  const tools: Tools = { status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors, ...annotateTools };
+  // Only a running web page on a desktop can be full screen; otherwise the choice rests until it can.
+  const [fullChosen, setFullChosen] = useState(false);
+  const fullscreen = fullChosen && !phone && annotateTools.canAnnotate;
+  const toggleFullscreen = useCallback(() => setFullChosen((now) => !now), []);
+  const exitFullscreen = useCallback(() => setFullChosen(false), []);
+  const tools: Tools = { status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors, ...annotateTools, fullscreen, onFullscreen: toggleFullscreen };
+  const fullscreenStage = fullscreen ? { bar: <FullscreenBar {...tools} mode={mode} onMode={setMode} route={bridge.route} onExit={exitFullscreen} />, onExit: exitFullscreen } : null;
   const firstRun = isFirstRun(status);
   return (
     <>
@@ -198,7 +207,7 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
         <div className="flex h-full min-w-0 flex-col">
           {error !== null && <p role="alert" className="small shrink-0 border-b border-border bg-destructive/12 px-4 py-2 text-destructive">{error}</p>}
           <div className="min-h-0 min-w-0 flex-1">
-            <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={annotate} />
+            <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={annotate} fullscreenStage={fullscreenStage} />
           </div>
         </div>
       </CanvasPage>
@@ -216,6 +225,7 @@ interface CanvasProps extends Tools {
   readonly logKey: string;
   readonly frameKey: string;
   readonly annotate: AnnotateSession | null;
+  readonly fullscreenStage: { readonly bar: ReactNode; readonly onExit: () => void } | null;
 }
 
 /** The commandline a console preview runs: its command and the arguments saved with it. */
@@ -244,8 +254,8 @@ function Canvas(props: CanvasProps) {
 }
 
 /** The page of a running preview: the checklist until it has an address, then the framed page or the embedded one. */
-function RunningCanvas({ status, mode, frame, frameKey, annotate }: CanvasProps) {
-  if (status.surface === 'web') return status.url === null ? <Starting status={status} /> : <WebCanvas url={status.url} mode={mode} frameKey={frameKey} frame={frame} annotate={annotate} />;
+function RunningCanvas({ status, mode, frame, frameKey, annotate, fullscreenStage }: CanvasProps) {
+  if (status.surface === 'web') return status.url === null ? <Starting status={status} /> : <WebCanvas url={status.url} mode={mode} frameKey={frameKey} frame={frame} annotate={annotate} fullscreen={fullscreenStage} />;
   // an external preview may run with no address: its handoff card says so, it is not still starting
   const config = status.config?.kind === 'external' ? status.config : null;
   return <EmbedCanvas url={status.url} mode={config?.embedMode ?? 'iframe'} available={status.externalAvailable !== false} integrationKey={config?.integrationKey} frameKey={frameKey} />;
@@ -429,9 +439,29 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
       {status.surface === 'web' ? <ViewportSwitch value={mode} onValueChange={onMode} /> : null}
       <ReloadButton {...tools} />
       {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Annotate (preview not running)'} onClick={tools.onAnnotate}>Annotate</Button> : null}
+      {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="maximize" aria-pressed={tools.fullscreen} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Fullscreen (preview not running)'} onClick={tools.onFullscreen}>Fullscreen</Button> : null}
       <OpenLink url={openableUrl(status.url)} touch={false} />
-      {route === null ? null : <span className="code caption min-w-0 truncate text-muted-foreground" title="Page route">{route}</span>}
+      <RouteText route={route} />
     </Toolbar>
+  );
+}
+
+function RouteText({ route }: { readonly route: string | null }) {
+  return route === null ? null : <span className="code caption min-w-0 truncate text-muted-foreground" title="Page route">{route}</span>;
+}
+
+/** The compact bar of a full-screen page: the toolbar's page tools and the way out. */
+function FullscreenBar({ mode, onMode, route, onExit, ...tools }: Tools & { readonly mode: ViewportMode; readonly onMode: (mode: ViewportMode) => void; readonly route: string | null; readonly onExit: () => void }) {
+  return (
+    <>
+      <ViewportSwitch value={mode} onValueChange={onMode} />
+      <ReloadButton {...tools} />
+      <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} onClick={tools.onAnnotate}>Annotate</Button>
+      <LogsButton phone={false} errors={tools.errors} onClick={tools.onLogs} />
+      <OpenLink url={openableUrl(tools.status.url)} touch={false} />
+      <RouteText route={route} />
+      <Button size="sm" icon="minimize" className="ml-auto" onClick={onExit}>Exit fullscreen</Button>
+    </>
   );
 }
 
