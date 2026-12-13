@@ -8,6 +8,7 @@ import { currentBranch, gitTest, runGit } from '../git/git';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import { DEFAULT_IDLE_TIMEOUT_MS, effectiveDeadlines, findExpiredDispatches, isPidAlive } from '../pipeline/watchdog';
 import { projectHandlers } from '../views/project-handlers';
+import { readActiveDispatches } from './active-dispatches';
 import { optionalId, optionalText, text, type HostCall } from './pipeline-tools';
 import type { ToolParts } from './actions';
 import type { ToolHandler } from './server';
@@ -280,9 +281,20 @@ interface OpenRunRow {
 
 /** Finds genuinely open runs and flags those with 0 active dispatches for over 10 minutes as `stale`. */
 function findOpenRuns(conn: SqlConnection, at: number) {
-  return (conn.prepare(OPEN_RUNS).all() as unknown as OpenRunRow[]).map(({ lastDispatchEndedAt, ...row }) => {
+  const runs = conn.prepare(OPEN_RUNS).all() as unknown as OpenRunRow[];
+  if (runs.length === 0) return [];
+  // The newest open dispatch per run, by (startedAt, rowId): a dual review has two at once.
+  const newest = new Map<string, ReturnType<typeof readActiveDispatches>[number]>();
+  for (const d of readActiveDispatches(conn)) {
+    const best = newest.get(d.runId);
+    if (best === undefined || d.startedAt > best.startedAt || (d.startedAt === best.startedAt && d.rowId > best.rowId)) newest.set(d.runId, d);
+  }
+  return runs.map(({ lastDispatchEndedAt, ...row }) => {
     const idleSince = Math.max(row.createdAt, row.updatedAt, lastDispatchEndedAt ?? 0);
-    return { ...row, stale: row.activeDispatches === 0 && at - idleSince > STALE_RUN_MS };
+    const d = newest.get(row.id);
+    const currentDispatch = d === undefined ? null
+      : { step: d.step, runner: d.runner, model: d.model, effort: d.effort, startedAt: d.startedAt, elapsedMs: Math.max(0, at - d.startedAt) };
+    return { ...row, stale: row.activeDispatches === 0 && at - idleSince > STALE_RUN_MS, currentDispatch };
   });
 }
 

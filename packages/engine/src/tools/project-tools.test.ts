@@ -17,6 +17,7 @@ import { ChatReads } from '../views/chat-reads';
 import { ChatWrites } from '../views/chat-writes';
 import type { LeaseClient } from '../views/session';
 import { composeTools } from './actions';
+import { readActiveDispatches } from './active-dispatches';
 import { opsTools } from './ops-tools';
 import { pipelineTools, type HostCall } from './pipeline-tools';
 import type { ToolCaller, ToolHandler } from './server';
@@ -309,9 +310,25 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
       { id: 'wt-ended', reason: 'ended_run' },
       { id: 'wt-missing', reason: 'missing_path' },
     ],
-    openRuns: [{ id: 'run-open', sliceId: S1, activeDispatches: 3 }],
+    // 'expired' and 'short-wall' started together: the higher rowid ('short-wall', a step with no runner/model/effort) wins.
+    openRuns: [{ id: 'run-open', sliceId: S1, activeDispatches: 3, currentDispatch: { step: 'verify', runner: null, model: null, effort: null, startedAt: at - 6 * 60_000, elapsedMs: 6 * 60_000 } }],
     mediaTools,
   });
+
+  conn.db.exec(`
+    UPDATE step_dispatches SET runner_kind = 'codex', model_id = 'gpt-x', effort = 'high' WHERE id = 'expired';
+    UPDATE step_dispatches SET ended_at = ${at} WHERE id = 'short-wall';
+  `);
+  expect(((await call(tools, 'relay_health')) as { openRuns: { currentDispatch: unknown }[] }).openRuns[0]?.currentDispatch)
+    .toEqual({ step: 'review', runner: 'codex', model: 'gpt-x', effort: 'high', startedAt: at - 6 * 60_000, elapsedMs: 6 * 60_000 });
+  conn.db.exec(`UPDATE step_dispatches SET ended_at = ${at} WHERE id IN ('patient', 'expired')`);
+  expect(((await call(tools, 'relay_health')) as { openRuns: { currentDispatch: unknown }[] }).openRuns[0]?.currentDispatch).toBeNull();
+
+  const sql: string[] = [];
+  readActiveDispatches({ prepare: (text: string) => (sql.push(text), conn.prepare(text)) });
+  const plan = (conn.db.prepare(`EXPLAIN QUERY PLAN ${sql[0]}`).all() as { detail: string }[]).map((r) => r.detail).join('\n');
+  expect(plan).toContain('step_dispatches_active');
+  expect(plan).not.toMatch(/TEMP B-TREE|SCAN (runs|r)\b/);
 
   // A chat marked Done (`ended_at` set, `state = 'open'`) still keeps its warm runner and active turn healthy.
   conn.db.exec(`
