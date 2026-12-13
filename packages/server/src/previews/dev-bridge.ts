@@ -139,6 +139,8 @@ export const BRIDGE_SCRIPT = `(function () {
   function highlight(element) {
     if (!box) {
       box = document.createElement('div');
+      // marked so a live capture leaves the hover highlight out of the owner's screenshot
+      box.setAttribute('data-relay-bridge-ui', '');
       box.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #8b7cf6;background:rgba(139,124,246,.15);border-radius:2px';
       document.documentElement.appendChild(box);
     }
@@ -195,9 +197,11 @@ export const BRIDGE_SCRIPT = `(function () {
         else to.setAttribute('value', from.value);
       } else if (from.tagName === 'TEXTAREA') to.textContent = from.value;
       else if (from.tagName === 'OPTION') { if (from.selected) to.setAttribute('selected', ''); else to.removeAttribute('selected'); }
-      if ((from.scrollTop || from.scrollLeft) && from !== document.body) wrapScrolled(to, from.scrollLeft, from.scrollTop);
+      // form controls hold no element children (a void input, a text-only textarea): their scroll is left as drawn
+      var formControl = from.tagName === 'INPUT' || from.tagName === 'TEXTAREA' || from.tagName === 'SELECT';
+      if ((from.scrollTop || from.scrollLeft) && from !== document.body && !formControl) wrapScrolled(to, from.scrollLeft, from.scrollTop);
     }
-    var drop = clone.querySelectorAll('script,link[rel~="stylesheet"],iframe');
+    var drop = clone.querySelectorAll('script,link[rel~="stylesheet"],iframe,[data-relay-bridge-ui]');
     for (var k = 0; k < drop.length; k++) drop[k].remove();
     var style = document.createElement('style');
     style.textContent = cssOf();
@@ -248,6 +252,8 @@ export const BRIDGE_SCRIPT = `(function () {
           ctx.drawImage(image, 0, 0);
           drawPins(ctx, pins);
           var url = canvas.toDataURL('image/png');
+          // a busy, high-resolution page can outgrow the bound as PNG yet fit as JPEG, which the engine also accepts
+          if (url.length > MAX_CAPTURE_CHARS) url = canvas.toDataURL('image/jpeg', 0.85);
           finish(url.length <= MAX_CAPTURE_CHARS ? url : null);
         } catch (e) { finish(null); }
       };

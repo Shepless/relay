@@ -129,7 +129,12 @@ export function useDevBridge(frame: RefObject<HTMLIFrameElement | null>, url: st
           resolve(dataUrl);
         };
         pending.current.set(id, { resolve: settle, timer: setTimeout(() => settle(null), CAPTURE_TIMEOUT_MS) });
-        target.postMessage({ __relayDevBridge: 1, type: 'capture', id, pins }, expectedOrigin);
+        try {
+          target.postMessage({ __relayDevBridge: 1, type: 'capture', id, pins }, expectedOrigin);
+        } catch {
+          // a frame that has navigated away or cannot take the message leaves the engine's own capture to carry on
+          settle(null);
+        }
       }),
     [frame, expectedOrigin],
   );

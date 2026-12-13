@@ -163,7 +163,7 @@ export function useSendAnnotation(session: AnnotateSession | null): Sender {
         });
     };
     // only a page whose bridge has spoken can capture; any other send goes straight to the engine's own capture
-    if (session.connected) void session.capture(session.annotation.pins.map(({ n, rect }) => ({ n, rect }))).then(submit);
+    if (session.connected) void session.capture(session.annotation.pins.map(({ n, rect }) => ({ n, rect }))).then(submit, () => submit(null));
     else submit(null);
   };
   return { sending, error, send };

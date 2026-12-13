@@ -130,8 +130,57 @@ test('a preview is let into Relay’s iframe: no x-frame-options, no frame-ances
   expect(plain.headers['content-security-policy']).toBe("default-src 'self'; script-src https://cdn.example");
 });
 
+/** A minimal element tree: just enough DOM (clone, `*`/tag/attribute selectors, serialization) for the bridge's live capture. */
+interface FakeNode {
+  tagName: string;
+  attrs: Record<string, string>;
+  children: FakeNode[];
+  parent: FakeNode | null;
+  style: { cssText?: string; [key: string]: string | undefined };
+  textContent: string;
+  [key: string]: unknown;
+}
+function el(tag: string, props: Partial<FakeNode> = {}, children: FakeNode[] = []): FakeNode {
+  const node: FakeNode = {
+    attrs: {}, style: {}, textContent: '', parent: null, scrollTop: 0, scrollLeft: 0, ...props, tagName: tag.toUpperCase(), children: [],
+    get firstChild() { return node.children[0] ?? null; },
+    setAttribute: (name: string, value: string) => void (node.attrs[name] = value),
+    removeAttribute: (name: string) => void delete node.attrs[name],
+    appendChild: (child: FakeNode) => {
+      if (child.parent) child.parent.children.splice(child.parent.children.indexOf(child), 1);
+      child.parent = node;
+      node.children.push(child);
+    },
+    remove: () => void node.parent?.children.splice(node.parent.children.indexOf(node), 1),
+    querySelectorAll: (selector: string) => descendants(node).filter((each) => selector.split(',').some((part) => matches(each, part.trim()))),
+    querySelector: (selector: string) => descendants(node).find((each) => matches(each, selector)) ?? null,
+    cloneNode: () => cloneOf(node),
+  };
+  children.forEach((child) => (node['appendChild'] as (c: FakeNode) => void)(child));
+  return node;
+}
+function descendants(node: FakeNode): FakeNode[] {
+  return node.children.flatMap((child) => [child, ...descendants(child)]);
+}
+function matches(node: FakeNode, selector: string): boolean {
+  if (selector === '*') return true;
+  const attribute = /^\[([\w-]+)\]$/.exec(selector);
+  if (attribute) return attribute[1]! in node.attrs;
+  const rel = /^(\w+)\[rel~="(\w+)"\]$/.exec(selector);
+  if (rel) return node.tagName === rel[1]!.toUpperCase() && (node.attrs['rel'] ?? '').split(' ').includes(rel[2]!);
+  return node.tagName === selector.toUpperCase();
+}
+function cloneOf(node: FakeNode): FakeNode {
+  return el(node.tagName.toLowerCase(), { attrs: { ...node.attrs }, style: { ...node.style }, textContent: node.textContent }, node.children.map(cloneOf));
+}
+function serialize(node: FakeNode): string {
+  const attrs = { ...node.attrs, ...(node.style.cssText ? { style: node.style.cssText } : {}) };
+  const open = [node.tagName.toLowerCase(), ...Object.entries(attrs).map(([k, v]) => `${k}="${v}"`)].join(' ');
+  return `<${open}>${node.children.length > 0 ? node.children.map(serialize).join('') : node.textContent}</${node.tagName.toLowerCase()}>`;
+}
+
 /** What the bridge does in a page framed by `https://relay.example.test`, with every `postMessage` it makes and the handlers it registers. */
-async function framedBridge(imageLoads = true) {
+async function framedBridge({ imageLoads = true, page = el('html'), styleSheets = [] as unknown[], toDataURL = ((): string => 'data:image/png;base64,iVBORw0KGgo=') as (type?: string) => string } = {}) {
   const { body, headers } = await get('/__relay_dev_bridge.js', { accept: '*/*' });
   const posted: { message: Record<string, unknown>; origin: string }[] = [];
   const handlers: Record<string, ((event: unknown) => void)[]> = {};
@@ -140,27 +189,33 @@ async function framedBridge(imageLoads = true) {
   const parent = { postMessage: (message: Record<string, unknown>, origin: string) => void posted.push({ message, origin }) };
   const errors: unknown[][] = [];
   const drawn: string[] = [];
-  const pageClone = { querySelectorAll: () => [], querySelector: () => null, appendChild: () => undefined, setAttribute: () => undefined };
+  const drawnSvg: string[] = [];
   const ctx = new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => void drawn.push(`${name}${args.length > 0 && name === 'fillText' ? `:${String(args[0])}` : ''}`), set: () => true });
-  const canvas = { getContext: () => ctx, toDataURL: () => 'data:image/png;base64,iVBORw0KGgo=' };
+  const canvas = { getContext: () => ctx, toDataURL };
   const sandbox: Record<string, unknown> = {
     parent, innerWidth: 800, innerHeight: 600, scrollY: 12, history: { pushState: () => undefined, replaceState: () => undefined },
     location: { pathname: '/p', search: '?x=1', hash: '#h' }, requestAnimationFrame: (fn: () => void) => fn(), setTimeout,
     console: { error: (...args: unknown[]) => void errors.push(args), warn: () => undefined }, performance: { getEntriesByType: () => [] },
     document: {
-      title: 'T', currentScript: { getAttribute: () => 'https://relay.example.test' }, styleSheets: [],
-      documentElement: { appendChild: () => undefined, querySelectorAll: () => [], cloneNode: () => pageClone },
-      createElement: (tag: string) => (tag === 'canvas' ? canvas : { style: {}, remove: () => undefined }), ...listeners(documentHandlers),
+      title: 'T', currentScript: { getAttribute: () => 'https://relay.example.test' }, styleSheets, documentElement: page, body: page['querySelector'] ? (page['querySelector'] as (s: string) => unknown)('body') : null,
+      createElement: (tag: string) => (tag === 'canvas' ? canvas : el(tag)), ...listeners(documentHandlers),
     },
-    XMLSerializer: class { serializeToString() { return '<html xmlns="http://www.w3.org/1999/xhtml"></html>'; } },
+    XMLSerializer: class { serializeToString(node: FakeNode) { return serialize(node); } },
     // an image that loads (or fails) once its source is set, as a browser's does
-    Image: class { onload?: () => void; onerror?: () => void; set src(_url: string) { queueMicrotask(() => (imageLoads ? this.onload?.() : this.onerror?.())); } },
+    Image: class {
+      onload?: () => void;
+      onerror?: () => void;
+      set src(url: string) {
+        drawnSvg.push(decodeURIComponent(url.replace('data:image/svg+xml;charset=utf-8,', '')));
+        queueMicrotask(() => (imageLoads ? this.onload?.() : this.onerror?.()));
+      }
+    },
     ...listeners(handlers),
   };
   sandbox['window'] = sandbox;
   runInContext(body, createContext(sandbox));
   const send = (origin: string, data: unknown) => handlers['message']?.forEach((fn) => fn({ origin, source: parent, data }));
-  return { headers, posted, documentHandlers, errors, drawn, send, console: sandbox['console'] as { error: (...args: unknown[]) => void } };
+  return { headers, posted, documentHandlers, errors, drawn, drawnSvg, send, console: sandbox['console'] as { error: (...args: unknown[]) => void } };
 }
 
 test('the bridge script is served uncached, talks only to its parent’s origin, and obeys only that origin', async () => {
@@ -199,8 +254,50 @@ test('a capture request from the parent draws the page with the callouts on and 
   expect(bridge.posted.at(-1)).toEqual({ origin: 'https://relay.example.test', message: { __relayDevBridge: 1, type: 'captured', id: 'c1', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' } });
   expect(bridge.drawn).toEqual(expect.arrayContaining(['drawImage', 'strokeRect', 'fillText:2']));
 
-  const broken = await framedBridge(false);
+  const broken = await framedBridge({ imageLoads: false });
   broken.send('https://relay.example.test', { __relayDevBridge: 1, type: 'capture', id: 'c2', pins });
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(broken.posted.at(-1)?.message).toMatchObject({ type: 'captured', id: 'c2', dataUrl: null });
+});
+
+test('a live capture draws the page as the owner sees it: typed values, inlined styles, scrolled boxes, and no scripts or picker highlight', async () => {
+  const sheets = [{ cssRules: [{ cssText: 'h1 { color: red; }' }] }, { get cssRules(): never { throw new Error('cross-origin'); } }];
+  const body = el('body', {}, [
+    el('h1', { textContent: 'Hi' }),
+    el('input', { type: 'text', value: 'typed' }),
+    el('input', { type: 'checkbox', checked: true }),
+    el('textarea', { value: 'line one\nline two', scrollTop: 30 }, []),
+    el('div', { scrollTop: 50 }, [el('p', { textContent: 'list' })]),
+    el('script', { textContent: 'evil()' }),
+    el('link', { attrs: { rel: 'stylesheet', href: '/a.css' } }),
+  ]);
+  const page = el('html', {}, [el('head'), body]);
+  const bridge = await framedBridge({ page, styleSheets: sheets });
+  // the owner hovers in Pick mode, leaving the highlight box mounted on the page
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'picker', enabled: true });
+  bridge.documentHandlers['mouseover']?.forEach((fn) => fn({ target: { getBoundingClientRect: () => ({ left: 1, top: 2, width: 3, height: 4 }) } }));
+  expect(page.children.some((child) => 'data-relay-bridge-ui' in child.attrs)).toBe(true);
+
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'capture', id: 'c3', pins: [] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const svg = bridge.drawnSvg[0]!;
+  expect(svg).toContain('<input value="typed"></input>');
+  expect(svg).toContain('<input checked=""></input>');
+  expect(svg).toContain('<textarea>line one\nline two</textarea>');
+  expect(svg).toContain('<div><div style="transform:translate(0px,-50px)"><p>list</p></div></div>');
+  expect(svg).toContain('<style>h1 { color: red; }\n</style>');
+  expect(svg).not.toMatch(/<script|<link|data-relay-bridge-ui|8b7cf6/);
+  expect(bridge.posted.at(-1)?.message).toMatchObject({ type: 'captured', id: 'c3', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' });
+});
+
+test('a capture too large as PNG is answered as JPEG, and a tainted canvas answers null', async () => {
+  const big = await framedBridge({ toDataURL: (type?: string) => (type === 'image/png' ? `data:image/png;base64,${'A'.repeat(3_500_000)}` : 'data:image/jpeg;base64,/9j/') });
+  big.send('https://relay.example.test', { __relayDevBridge: 1, type: 'capture', id: 'c4', pins: [] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(big.posted.at(-1)?.message).toMatchObject({ type: 'captured', id: 'c4', dataUrl: 'data:image/jpeg;base64,/9j/' });
+
+  const tainted = await framedBridge({ toDataURL: () => { throw new Error('SecurityError: tainted canvas'); } });
+  tainted.send('https://relay.example.test', { __relayDevBridge: 1, type: 'capture', id: 'c5', pins: [] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(tainted.posted.at(-1)?.message).toMatchObject({ type: 'captured', id: 'c5', dataUrl: null });
 });
