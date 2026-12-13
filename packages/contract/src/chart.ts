@@ -61,6 +61,20 @@ function seriesFromRows(rows: readonly Row[], seriesName: string): { readonly x:
   };
 }
 
+/** The single series' name: an explicit non-empty `label`, else the `title`, else empty. */
+function seriesNameOf({ label, title }: Row): string {
+  if (typeof label === 'string' && label !== '') return label;
+  return typeof title === 'string' ? title : '';
+}
+
+/** The canonical `x` + `series` a recognised shorthand stands for, or null when there is none. */
+function shorthandOf(base: Row): { readonly x: unknown; readonly series: readonly unknown[] } | null {
+  const { data, labels, values } = base;
+  if (Array.isArray(data) && data.every(isRecord)) return seriesFromRows(data, seriesNameOf(base));
+  if (Array.isArray(labels) && Array.isArray(values)) return { x: labels, series: [{ name: seriesNameOf(base), values }] };
+  return null;
+}
+
 /**
  * Maps the shorthands models commonly write (`data` rows, `labels` + `values`, `pie`) onto the canonical shape, leaving
  * anything else untouched so `chartSpec` still judges every field. `subtitle` and `label` are only ever hints.
@@ -70,11 +84,9 @@ function normalizeChartInput(input: unknown): unknown {
   const base: Row = { ...input };
   delete base.subtitle;
   if (base.type === 'pie') base.type = 'donut';
-  const { data, labels, values, label } = base;
   // A canonical spec, or shorthand that is not recognised, goes on as it came, so the strict schema judges every key.
   if (base.x !== undefined || base.series !== undefined) return base;
-  const seriesName = typeof label === 'string' && label !== '' ? label : typeof base.title === 'string' ? base.title : '';
-  const shorthand = Array.isArray(data) && data.every(isRecord) ? seriesFromRows(data, seriesName) : Array.isArray(labels) && Array.isArray(values) ? { x: labels, series: [{ name: seriesName, values }] } : null;
+  const shorthand = shorthandOf(base);
   if (shorthand === null) return base;
   for (const key of ['data', 'labels', 'values', 'label']) delete base[key];
   return { ...base, ...shorthand };
