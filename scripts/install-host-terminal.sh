@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Installs the isolated raw-host terminal on homeserver (NOT inside relay-dev VM):
+# Installs the isolated raw-host terminal on the physical host (NOT inside the Relay VM/container):
 #   1. ttyd (non-root user, writable, persistent tmux session, Unix domain socket 0600 only)
 #   2. host-terminal-proxy.py (Cloudflare Access RS256 JWT verification on cloudflare-net gateway IP)
 #
-# Preserves strict relay-dev VM isolation:
-#   - cloudflared routes /terminal* directly to http://<cloudflare-net-gw>:7681 on homeserver
-#   - relay-dev (10.99.0.10) has ZERO route, key, or token to reach this service.
+# Preserves strict Relay VM/container isolation:
+#   - cloudflared routes /terminal* directly to http://<cloudflare-net-gw>:7681 on the host
+#   - the Relay VM/container has ZERO route, key, or token to reach this service.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROXY_SRC="${SCRIPT_DIR}/server/host-terminal-proxy.py"
@@ -21,7 +21,7 @@ BIND_PORT="7681"
 ALLOW_CIDR=""
 DOCKER_NET="cloudflare-net"
 TMUX_SESSION="host"
-PUBLIC_HOSTNAME="relay.shepless.uk"
+PUBLIC_HOSTNAME="<your-relay-hostname>"
 SERVICE_PREFIX="homeserver-terminal"
 DRY_RUN_DIR=""
 
@@ -30,7 +30,7 @@ usage() {
 Usage: sudo $0 --cf-team-domain <domain> --cf-audience <aud> [options]
 
 Required:
-  --cf-team-domain <domain>   Cloudflare Access team domain (e.g. solitary-leaf-5b0e.cloudflareaccess.com)
+  --cf-team-domain <domain>   Cloudflare Access team domain (e.g. <your-team>.cloudflareaccess.com)
   --cf-audience <aud>         Cloudflare Access Application Audience (AUD) tag
 
 Optional:
@@ -41,7 +41,7 @@ Optional:
   --allow-cidr <cidr>         Source IP CIDR allowlist (default: subnet of '$DOCKER_NET' when auto-detected)
   --docker-net <name>         Docker network where cloudflared runs (default: cloudflare-net)
   --tmux-session <name>       Persistent tmux session name (default: host)
-  --hostname <host>           Public hostname shown in the Cloudflare route hint (default: relay.shepless.uk)
+  --hostname <host>           Public hostname shown in the Cloudflare route hint (default: <your-relay-hostname>)
   --service-prefix <prefix>   Prefix for systemd units and the runtime dir/socket (default: homeserver-terminal)
   --dry-run <dir>             Render config & systemd units to <dir> without modifying host
 EOF
@@ -127,7 +127,7 @@ EOF
 
 TTYD_UNIT="$(cat <<EOF
 [Unit]
-Description=Homeserver raw-host ttyd backend (Unix socket only)
+Description=Raw-host ttyd backend (Unix socket only)
 After=network-online.target
 
 [Service]
@@ -151,7 +151,7 @@ EOF
 
 PROXY_UNIT="$(cat <<EOF
 [Unit]
-Description=Homeserver raw-host terminal Cloudflare Access proxy
+Description=Raw-host terminal Cloudflare Access proxy
 After=network-online.target docker.service ${SERVICE_PREFIX}-ttyd.service
 Requires=${SERVICE_PREFIX}-ttyd.service
 
@@ -190,12 +190,12 @@ chown "${TERM_USER}:${TERM_USER}" /etc/relay-host-terminal/env
 chmod 0640 /etc/relay-host-terminal/env
 
 echo "==> Installing and starting systemd services..."
-printf '%s\n' "$TTYD_UNIT" > /etc/systemd/system/${SERVICE_PREFIX}-ttyd.service
-printf '%s\n' "$PROXY_UNIT" > /etc/systemd/system/${SERVICE_PREFIX}-proxy.service
+printf '%s\n' "$TTYD_UNIT" > "/etc/systemd/system/${SERVICE_PREFIX}-ttyd.service"
+printf '%s\n' "$PROXY_UNIT" > "/etc/systemd/system/${SERVICE_PREFIX}-proxy.service"
 systemctl daemon-reload
-systemctl enable --now ${SERVICE_PREFIX}-ttyd.service
-systemctl enable --now ${SERVICE_PREFIX}-proxy.service
-systemctl restart ${SERVICE_PREFIX}-ttyd.service ${SERVICE_PREFIX}-proxy.service
+systemctl enable --now "${SERVICE_PREFIX}-ttyd.service"
+systemctl enable --now "${SERVICE_PREFIX}-proxy.service"
+systemctl restart "${SERVICE_PREFIX}-ttyd.service" "${SERVICE_PREFIX}-proxy.service"
 
 for _ in $(seq 1 15); do
   if ss -tln | grep -q "${BIND_HOST}:${BIND_PORT}"; then
@@ -205,7 +205,7 @@ for _ in $(seq 1 15); do
 done
 
 echo ""
-echo "Homeserver raw-host terminal is live on http://${BIND_HOST}:${BIND_PORT}/terminal/"
+echo "Raw-host terminal is live on http://${BIND_HOST}:${BIND_PORT}/terminal/"
 echo "  - Running as non-root user: ${TERM_USER} (tmux session '${TMUX_SESSION}')"
 echo "  - Protected by Cloudflare Access RS256 JWT verification (AUD: ${CF_AUDIENCE:0:12}...)"
 echo ""
