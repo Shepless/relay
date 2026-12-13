@@ -32,11 +32,21 @@ interface SidecarPreview {
 
 const RUN_STATES: readonly string[] = ['stopped', 'starting', 'running', 'failed'];
 const CONTAINER_ID = /^[a-f0-9]{12,64}$/;
+// Each timeout sits above `relay-docker`'s own Docker command limit (`CMD_MS`, `EXEC_MS`, `UP_MS`) so normal sidecar
+// errors surface cleanly while a wedged sidecar or Docker daemon never hangs the server forever.
+const READ_TIMEOUT_MS = 45_000;
+const EXEC_TIMEOUT_MS = 135_000;
+const LIFECYCLE_TIMEOUT_MS = 315_000;
 
 /** The sidecar's base URL (e.g. `http://127.0.0.1:4179`) and the `X-Docker-Token` it requires. */
 export interface SidecarOptions {
   readonly baseUrl: string;
   readonly token: string;
+  readonly timeouts?: {
+    readonly readMs?: number;
+    readonly execMs?: number;
+    readonly lifecycleMs?: number;
+  };
 }
 
 /**
@@ -50,9 +60,15 @@ export class WebComposeAdapter implements PreviewAdapter {
   private readonly upstreams = new Map<string, string>();
 
   private readonly baseUrl: string;
+  private readonly timeouts: { readonly readMs: number; readonly execMs: number; readonly lifecycleMs: number };
 
   constructor(private readonly sidecar: SidecarOptions) {
     this.baseUrl = sidecar.baseUrl.replace(/\/+$/, '');
+    this.timeouts = {
+      readMs: sidecar.timeouts?.readMs ?? READ_TIMEOUT_MS,
+      execMs: sidecar.timeouts?.execMs ?? EXEC_TIMEOUT_MS,
+      lifecycleMs: sidecar.timeouts?.lifecycleMs ?? LIFECYCLE_TIMEOUT_MS,
+    };
   }
 
   /** Where the project's running preview answers, or null when it is not running. */
@@ -69,17 +85,17 @@ export class WebComposeAdapter implements PreviewAdapter {
   async start(projectId: string, { config, folder, target, rebuild }: PreviewStart): Promise<Status> {
     if (config.kind !== 'web-compose') throw new PreviewError('invalid', `A web-compose preview cannot run a ${config.kind} config`);
     const body = { composeFile: config.composeFile, primaryService: config.primaryService, ...(target === null ? {} : { folder }), rebuild: rebuild === true };
-    return this.shown(projectId, await this.call('POST', projectId, '/start', body));
+    return this.shown(projectId, await this.call('POST', projectId, '/start', this.timeouts.lifecycleMs, body));
   }
 
   /** Restarts one service, only once that service is proved to be this project's preview container. */
   async restartService(projectId: string, service: string): Promise<Status> {
     const found = await this.container(projectId, service);
-    return this.shown(projectId, await this.call('POST', projectId, '/restart-service', { service: found.service }));
+    return this.shown(projectId, await this.call('POST', projectId, '/restart-service', this.timeouts.lifecycleMs, { service: found.service }));
   }
 
   async stop(projectId: string): Promise<Status> {
-    return this.shown(projectId, await this.call('POST', projectId, '/stop'));
+    return this.shown(projectId, await this.call('POST', projectId, '/stop', this.timeouts.lifecycleMs));
   }
 
   /**
@@ -88,7 +104,7 @@ export class WebComposeAdapter implements PreviewAdapter {
    */
   async status(projectId: string): Promise<Status> {
     try {
-      return this.shown(projectId, await this.call('GET', projectId, ''));
+      return this.shown(projectId, await this.call('GET', projectId, '', this.timeouts.readMs));
     } catch (error) {
       if (!(error instanceof PreviewError && error.code === 'notFound')) throw error;
       this.upstreams.delete(projectId);
@@ -97,14 +113,14 @@ export class WebComposeAdapter implements PreviewAdapter {
   }
 
   async refresh(projectId: string): Promise<Status> {
-    return this.shown(projectId, await this.call('POST', projectId, '/refresh'));
+    return this.shown(projectId, await this.call('POST', projectId, '/refresh', this.timeouts.lifecycleMs));
   }
 
   async logs(projectId: string, query: LogsQuery): Promise<{ lines: string[] }> {
     const params = new URLSearchParams();
     if (query.service !== undefined) params.set('service', (await this.container(projectId, query.service)).service);
     if (query.lines !== undefined) params.set('lines', String(query.lines));
-    const answer = await this.call('GET', projectId, `/logs?${params}`);
+    const answer = await this.call('GET', projectId, `/logs?${params}`, this.timeouts.readMs);
     const lines = (answer as { lines?: unknown } | null)?.lines;
     if (!Array.isArray(lines) || !lines.every((line) => typeof line === 'string')) throw sidecarBroke('logs');
     return { lines };
@@ -117,14 +133,14 @@ export class WebComposeAdapter implements PreviewAdapter {
   /** Runs `command` in the service's container, only once that container is proved to be this project's preview. */
   async exec(projectId: string, request: ExecRequest): Promise<{ exitCode: number; output: string }> {
     const container = await this.container(projectId, request.service);
-    const answer = (await this.call('POST', projectId, '/exec', { containerId: container.id, command: request.command })) as { exitCode?: unknown; output?: unknown } | null;
+    const answer = (await this.call('POST', projectId, '/exec', this.timeouts.execMs, { containerId: container.id, command: request.command })) as { exitCode?: unknown; output?: unknown } | null;
     if (!Number.isInteger(answer?.exitCode) || typeof answer?.output !== 'string') throw sidecarBroke('exec');
     return { exitCode: answer.exitCode as number, output: answer.output };
   }
 
   /** The service's container, refused unless it is a preview container of this very project. */
   private async container(projectId: string, service: string): Promise<SidecarContainer> {
-    const preview = parsePreview(await this.call('GET', projectId, ''));
+    const preview = parsePreview(await this.call('GET', projectId, '', this.timeouts.readMs));
     const found = preview.containers.find((container) => container.service === service);
     if (!found) throw new PreviewError('notFound', `The preview has no service ${service}`);
     if (!found.preview) throw new PreviewError('invalid', `${service} is not a preview container`);
@@ -143,17 +159,18 @@ export class WebComposeAdapter implements PreviewAdapter {
     return { state: preview.state, services };
   }
 
-  private async call(method: 'GET' | 'POST', projectId: string, path: string, body?: object): Promise<unknown> {
+  private async call(method: 'GET' | 'POST', projectId: string, path: string, timeoutMs: number, body?: object): Promise<unknown> {
     const url = `${this.baseUrl}/previews/${encodeURIComponent(projectId)}${path}`;
     const headers: Record<string, string> = { 'x-docker-token': this.sidecar.token };
     if (body) headers['content-type'] = 'application/json';
     let answer: Response;
+    let text: string;
     try {
-      answer = await fetch(url, { method, headers, ...(body && { body: JSON.stringify(body) }) });
+      answer = await fetch(url, { method, headers, ...(body && { body: JSON.stringify(body) }), signal: AbortSignal.timeout(timeoutMs) });
+      text = await answer.text();
     } catch (error) {
       throw new PreviewError('failed', `relay-docker could not be reached: ${message(error)}`);
     }
-    const text = await answer.text();
     if (!answer.ok) throw new PreviewError(answer.status === 404 ? 'notFound' : 'failed', `relay-docker refused: ${answer.status} ${text}`);
     try {
       return JSON.parse(text) as unknown;

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { bootRecover, engineEnv, resolveServerEnv } from './main';
+import { bootRecover, createSweepRunner, engineEnv, resolveServerEnv } from './main';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -76,4 +76,46 @@ test('a forked engine never holds the sidecar token under any of its four names,
   expect(Object.values(env)).not.toContain('secret-4');
   // the server's own environment is read, never changed
   expect(vars.RELAY_UPDATER_TOKEN).toBe('secret-1');
+});
+
+test('createSweepRunner skips overlapping ticks and always resets its in-flight guard on error', async () => {
+  let releaseFirst!: () => void;
+  const firstStep = vi.fn(() => new Promise<void>((resolve) => { releaseFirst = resolve; }));
+  const secondStep = vi.fn(async () => {});
+  const sweep = createSweepRunner([firstStep, secondStep]);
+
+  const inFlight = sweep();
+  // overlapping ticks while the first sweep is still running are skipped
+  await expect(sweep()).resolves.toBe(false);
+  expect(firstStep).toHaveBeenCalledTimes(1);
+  expect(secondStep).not.toHaveBeenCalled();
+
+  releaseFirst();
+  await expect(inFlight).resolves.toBe(true);
+  expect(secondStep).toHaveBeenCalledTimes(1);
+
+  // once finished, a subsequent tick runs again
+  const next = sweep();
+  releaseFirst();
+  await expect(next).resolves.toBe(true);
+  expect(firstStep).toHaveBeenCalledTimes(2);
+
+  // step errors are reported without skipping later steps, and even a throwing onError resets the guard
+  const errors: unknown[] = [];
+  const afterFail = vi.fn(async () => {});
+  const failing = createSweepRunner(
+    [async () => { throw new Error('boom'); }, afterFail],
+    (err) => { errors.push(err); },
+  );
+  await expect(failing()).resolves.toBe(true);
+  expect(errors).toHaveLength(1);
+  expect(afterFail).toHaveBeenCalledTimes(1);
+
+  const throwingHandler = createSweepRunner(
+    [async () => { throw new Error('step-err'); }],
+    () => { throw new Error('logger-err'); },
+  );
+  await expect(throwingHandler()).rejects.toThrow('logger-err');
+  // guard was reset in finally, so the next tick still runs instead of returning false
+  await expect(throwingHandler()).rejects.toThrow('logger-err');
 });

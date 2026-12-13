@@ -55,6 +55,33 @@ const positiveOr = (value: number, fallback: number): number => (Number.isFinite
 const PREVIEW_SWEEP_MS = 60_000;
 
 /**
+ * Runs `steps` sequentially on each tick, skipping any tick that arrives while the previous sweep is still in flight.
+ * Each step's failure is logged via `onError` and never skips the rest or leaves the guard stuck.
+ */
+export function createSweepRunner(
+  steps: readonly (() => Promise<unknown>)[],
+  onError: (error: unknown) => void = (error) => console.error('relay-server: a sweep step failed:', error),
+): () => Promise<boolean> {
+  let running = false;
+  return async () => {
+    if (running) return false;
+    running = true;
+    try {
+      for (const step of steps) {
+        try {
+          await step();
+        } catch (error) {
+          onError(error);
+        }
+      }
+    } finally {
+      running = false;
+    }
+    return true;
+  };
+}
+
+/**
  * Server boot recovery: purges stale `concurrency_leases` left by a prior server instance, then wakes every project
  * whose last synced summary shows active, queued, or release-ready work. Returns the woken project ids.
  */
@@ -265,17 +292,10 @@ const previews = new PreviewManager({
   now: Date.now,
   onUnhealthy: (projectId, detail) => triggerWake.unhealthy(projectId, detail),
 });
+const runPreviewSweep = createSweepRunner([() => previews.checkActive(), () => previews.stopIdle(), () => triggerWake.sweep()]);
 const previewSweep = setInterval(() => {
   // in order, so a crash is reported before the idle sweep stops that preview; one step's failure never skips the rest
-  void (async () => {
-    for (const step of [() => previews.checkActive(), () => previews.stopIdle(), () => triggerWake.sweep()]) {
-      try {
-        await step();
-      } catch (error) {
-        console.error('relay-server: a sweep step failed:', error);
-      }
-    }
-  })();
+  void runPreviewSweep();
 }, PREVIEW_SWEEP_MS);
 previewSweep.unref();
 
