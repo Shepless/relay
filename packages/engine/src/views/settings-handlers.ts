@@ -21,6 +21,7 @@ type Baseline = RpcOutput<'pipeline.baseline'>;
 type ReleaseSettings = RpcOutput<'release.settings'>['settings'];
 type ReleaseChanges = Extract<RpcInput<'release.settings'>, { op: 'set' }>['changes'];
 type DeliveryStatus = NonNullable<RpcOutput<'release.settings'>['status']>;
+type PullRequests = RpcOutput<'release.pullRequests'>;
 
 /** The house rules a repository carries itself, read (never written) while the owner has set none. */
 const RULES_FILE = join('.relay', 'rules.md');
@@ -64,12 +65,16 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   const write = (column: 'house_rules' | 'check_command', value: string | null): void => {
     conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(value);
   };
-  const pullRequests = async (): Promise<RpcOutput<'release.pullRequests'>> => {
+  const pullRequests = async (): Promise<PullRequests> => {
     if (repoDir === undefined) return refused('This engine was not told where the repository is');
     const standing = await probeGitHub(repoDir, run);
     if (!standing.canOpen || worktrees === undefined) return standing;
     const synced = await syncOpenPrStates({ conn, worktrees, run });
     return synced.ok ? standing : { ...standing, reason: synced.reason };
+  };
+  /** The target branch cannot move under a slice in the merge queue: it lands on the branch the target names now. */
+  const refuseWhileMerging = (): void => {
+    if ((conn.prepare(SETTING.merging).get() as { busy: number }).busy === 1) throw new Error('A slice is being merged: change the target branch once it has landed');
   };
   const releaseSettings = (): ReleaseSettings => {
     const row = conn.prepare(SETTING.release).get() as {
@@ -82,28 +87,31 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       byItself: row.releasePolicy === 'auto_on_milestone', pullRequests: row.deliveryMode === 'pull_request',
     };
   };
-  /** Where the repository stands against the settings; none without a repository or a target branch. */
-  const deliveryStatus = async (targetBranch: string | undefined): Promise<DeliveryStatus | undefined> => {
+  /** Where the repository stands against the settings; none without a repository or a target branch. `probed`: GitHub's standing, when already read. */
+  const deliveryStatus = async (targetBranch: string | undefined, probed?: PullRequests): Promise<DeliveryStatus | undefined> => {
     if (repoDir === undefined || targetBranch === undefined) return undefined;
-    const github = await probeGitHub(repoDir, run);
+    const github = probed ?? await probeGitHub(repoDir, run);
     const repo = github.canOpen ? await repoOf(repoDir, run) : null;
     return {
       ...(await checkoutMismatch(repoDir, targetBranch)),
       github: { connected: github.canOpen, repo: repo?.ok === true ? repo.value.repo : null, reason: github.reason },
     };
   };
-  /** Refuses a change that cannot be carried out, before any of it is kept. */
-  const checkRelease = async (changes: ReleaseChanges): Promise<void> => {
-    const { targetBranch, deliveryMode, milestoneMergeMode, pullRequests: viaPullRequests } = changes;
-    if (targetBranch !== undefined) {
+  /**
+   * Refuses a change that cannot be carried out, before any of it is kept. `mode`: the delivery mode the change leaves
+   * set (null when it leaves the mode alone). Only probes GitHub, never settles its pull requests; returns what the
+   * probe found, when it ran.
+   */
+  const checkRelease = async (changes: ReleaseChanges, mode: ReleaseSettings['deliveryMode'] | null): Promise<PullRequests | undefined> => {
+    if (changes.targetBranch !== undefined) {
       if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the target branch cannot be checked');
-      await validateTargetBranch(repoDir, targetBranch);
-      if ((conn.prepare(SETTING.merging).get() as { busy: number }).busy === 1) throw new Error('A slice is being merged: change the target branch once it has landed');
+      await validateTargetBranch(repoDir, changes.targetBranch);
+      refuseWhileMerging();
     }
-    if (deliveryMode === 'pull_request' || milestoneMergeMode === 'pull_request' || viaPullRequests === true) {
-      const standing = await pullRequests();
-      if (!standing.canOpen) throw new Error(standing.reason ?? 'Pull requests cannot be opened');
-    }
+    if (mode !== 'pull_request' && changes.milestoneMergeMode !== 'pull_request') return undefined;
+    const standing = repoDir === undefined ? refused('This engine was not told where the repository is') : await probeGitHub(repoDir, run);
+    if (!standing.canOpen) throw new Error(standing.reason ?? 'Pull requests cannot be opened');
+    return standing;
   };
   return {
     'roadmap.rules': (input) => {
@@ -140,22 +148,25 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       };
     },
     'release.settings': async (input) => {
+      let probed: PullRequests | undefined;
       if (input.op === 'set') {
         const changes = input.changes;
-        await checkRelease(changes);
         // The older names are aliases: a mode or policy given beside them wins. Turning pull requests off only leaves the mode when it was that one.
         const current = releaseSettings();
         const mode = changes.deliveryMode ?? (changes.pullRequests === undefined ? null
           : changes.pullRequests ? 'pull_request' : current.deliveryMode === 'pull_request' ? 'direct' : null);
         const policy = changes.releasePolicy ?? (changes.byItself === undefined ? null : changes.byItself ? 'auto_on_milestone' : 'manual');
+        probed = await checkRelease(changes, mode);
         conn.transaction(() => {
+          // Checked again here: a slice may have joined the merge queue while the branch and GitHub were being checked.
+          if (changes.targetBranch !== undefined) refuseWhileMerging();
           conn.prepare(SET_RELEASE).run(changes.targetBranch ?? null, mode, changes.prMergeMode ?? null, changes.milestoneMergeMode ?? null, policy);
           conn.prepare(SYNC_LEGACY).run();
           conn.changed('project_settings', 1);
         });
       }
       const settings = releaseSettings();
-      const status = await deliveryStatus(settings.targetBranch);
+      const status = await deliveryStatus(settings.targetBranch, probed);
       return { settings, ...(status === undefined ? {} : { status }) };
     },
     'release.pullRequests': () => pullRequests(),

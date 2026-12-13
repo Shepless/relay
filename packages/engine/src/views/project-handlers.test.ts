@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RoadmapStore } from '@relay-v3/storage';
 import { afterEach, expect, test, vi } from 'vitest';
-import { sh, tempRepo } from '../git/fixture';
+import { addOrigin, fakeGitHub, sh, tempRepo, testWorktrees } from '../git/fixture';
+import type { RunCommand } from '../git/github';
 import { rpc, testEngine } from './fixture';
 import { withinBudget } from '@relay-v3/storage/testing';
 import type { Changes } from './hub';
@@ -322,6 +323,53 @@ test('release.settings validates the target branch, keeps all five delivery sett
 
   engine.conn.db.exec(`${SEED}; UPDATE pipeline_runtime SET merge_queue_seq = 1`);
   await expect(set({ targetBranch: 'main' })).rejects.toThrow('being merged');
+});
+
+test('release.pullRequests settles open pull requests GitHub merged or closed, roadmap.get and the plan view carry the PR and branch fields, and release.settings only probes GitHub', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  made.push({ remove: cleanup });
+  addOrigin(root, repo);
+  const engine = engineOf();
+  engine.conn.db.exec(`${SEED};
+    UPDATE slices SET delivery_branch = 'relay/chats', pr_number = 11, pr_url = 'u11', pr_state = 'open' WHERE id = '${SLICE}';
+    UPDATE slices SET pr_number = 12, pr_url = 'u12', pr_state = 'open' WHERE id = '${SPARE}';
+    UPDATE milestones SET branch_name = 'relay/milestone-m1', pr_number = 13, pr_url = 'u13', pr_state = 'open' WHERE id = 'm1'`);
+  const row = (number: number, state: string) => ({ number, url: `u${number}`, state, headRefName: `h${number}`, baseRefName: 'main' });
+  let listed: Awaited<ReturnType<RunCommand>> = { ok: true, stdout: JSON.stringify([row(11, 'MERGED'), row(12, 'CLOSED'), row(13, 'OPEN')]) };
+  const github = fakeGitHub((args) => (args === 'auth status' ? { ok: true, stdout: '' }
+    : args.startsWith('pr list --state open') ? { ok: true, stdout: '[]' } : args.startsWith('pr list --state all') ? listed : undefined));
+  const handlers = settingsHandlers(engine.conn, repo, github.run, undefined, process.env, testWorktrees(engine.conn, root, repo));
+  await engine.session.receive({ type: 'view.sub', subId: 'plan', view: { name: 'plan', projectId: 'p1' } });
+  const delivery = (plan: RpcOutput<'roadmap.get'>) => plan.milestones.map(({ branchName, prNumber, prUrl, prState, slices }) => ({
+    branchName, prNumber, prUrl, prState,
+    slices: slices.map(({ deliveryBranch, prNumber: number, prState: state, landedBranch }) => ({ deliveryBranch, prNumber: number, prState: state, landedBranch })),
+  }));
+  expect(delivery(await rpc(engine, 'roadmap.get', {}))).toEqual([{ branchName: 'relay/milestone-m1', prNumber: 13, prUrl: 'u13', prState: 'open', slices: [
+    { deliveryBranch: 'relay/chats', prNumber: 11, prState: 'open', landedBranch: undefined },
+    { deliveryBranch: undefined, prNumber: 12, prState: 'open', landedBranch: undefined },
+  ] }]);
+
+  // Choosing pull requests checks GitHub can open them, but settles none of them.
+  await handlers['release.settings']({ op: 'set', changes: { deliveryMode: 'pull_request' } });
+  expect(github.calls.filter((call) => call.includes('--state all'))).toEqual([]);
+  // A mode given beside the older alias wins, so no GitHub check refuses it.
+  const calls = github.calls.length;
+  expect((await handlers['release.settings']({ op: 'set', changes: { deliveryMode: 'direct', pullRequests: true } })).settings).toMatchObject({ deliveryMode: 'direct' });
+  expect(github.calls.length).toBe(calls);
+
+  expect(await handlers['release.pullRequests']({})).toEqual({ canOpen: true, reason: null, open: [] });
+  expect(engine.conn.prepare('SELECT id, pr_state AS state, landed_branch AS landed FROM slices ORDER BY position').all()).toEqual([
+    { id: SLICE, state: 'merged', landed: 'main' }, { id: SPARE, state: 'closed', landed: null },
+  ]);
+  await settle();
+  expect(delivery(patches(engine.sent, 'plan').at(-1) as RpcOutput<'roadmap.get'>)[0]?.slices).toEqual([
+    { deliveryBranch: 'relay/chats', prNumber: 11, prState: 'merged', landedBranch: 'main' },
+    { deliveryBranch: undefined, prNumber: 12, prState: 'closed', landedBranch: undefined },
+  ]);
+
+  // A sync GitHub refuses still reports the standing, with why it could not settle.
+  listed = { ok: false, reason: 'offline' };
+  expect(await handlers['release.pullRequests']({})).toEqual({ canOpen: true, reason: 'offline', open: [] });
 });
 
 test('pipeline.tests run checks the repository, keeps each run\'s exit, classification and output, keeps HEAD\'s baseline and pushes it to the baseline view; unconfigured, it refuses', async () => {
