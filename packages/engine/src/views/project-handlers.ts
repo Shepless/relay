@@ -151,8 +151,9 @@ const statusSql = (alias = ''): string => {
   const column = (name: string): string => `${alias}${name}`;
   return `CASE WHEN ${column('ended_at')} IS NULL THEN 'running' ELSE coalesce(${column('outcome')}, ${column('state')}) END`;
 };
-/** A step's worker session (the dispatch's latest, through `sessions_dispatch`), its agent and the attempt's times. */
-const STEP_SESSION = 's.id AS sessionId, s.agent_name AS agent, d.created_at AS startedAt, d.ended_at AS endedAt';
+/** A step's worker session (the dispatch's latest, through `sessions_dispatch`), its agent (else the runner the route stamped) and the
+ * attempt's times. */
+const STEP_SESSION = 's.id AS sessionId, coalesce(s.agent_name, d.runner_kind) AS agent, d.created_at AS startedAt, d.ended_at AS endedAt';
 /** The latest attempt at each step of one run, in the order the steps first ran: each a seek on the unique `(run_id, step_name, attempt)` key. */
 const STEPS = `SELECT d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status,
     CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs, ${STEP_SESSION}
@@ -160,12 +161,12 @@ const STEPS = `SELECT d.id AS dispatchId, d.step_name AS name, d.step_type AS ty
   LEFT JOIN sessions AS s ON s.id = (SELECT id FROM sessions WHERE dispatch_id = d.id ORDER BY created_at DESC, id DESC LIMIT 1)
   WHERE d.run_id = ?1 AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name)
   ORDER BY (SELECT created_at FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name ORDER BY attempt LIMIT 1), d.step_name`;
-/** The latest attempt at each step of every listed run, in one batch (`run_id` seeks the dispatch key). */
+/** Every dispatch of every listed run (both dual-review lanes and earlier attempts too, so each transcript can be opened), in one
+ * batch (`run_id` seeks the dispatch key). */
 const RUNS_STEPS = `SELECT d.run_id AS runId, d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status, ${STEP_SESSION}
   FROM step_dispatches AS d
   LEFT JOIN sessions AS s ON s.id = (SELECT id FROM sessions WHERE dispatch_id = d.id ORDER BY created_at DESC, id DESC LIMIT 1)
   WHERE d.run_id IN (SELECT value FROM json_each(?1))
-    AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = d.run_id AND step_name = d.step_name)
   ORDER BY d.created_at, d.rowid`;
 /** Each acceptance check in order, with its persisted ruling, else its latest check run's (`check_runs_acceptance`) and that run's step. */
 const CHECKS = `SELECT a.check_key AS checkId, a.position AS n, a.met, a.proof, a.ruled_reason AS reason, a.ruled_by AS ruledBy,
@@ -313,13 +314,15 @@ function sliceRevisions(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, c
   }));
 }
 
-/** Which of a slice's rows a batch of changes touched, by table: its own row, its runs, its runs' dispatches, its check runs, its
- * acceptance checks, its tasks and its milestone.
+/** Which of a slice's rows a batch of changes touched, by table: its own row, its runs, its runs' dispatches and their worker sessions
+ * (a session starts after its dispatch was announced), its check runs, its acceptance checks, its tasks and its milestone.
  * Each a single indexed probe; changes to other slices never reload it. */
 const TOUCHES: Readonly<Record<string, string>> = {
   runs: 'SELECT 1 FROM runs WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
   step_dispatches: `SELECT 1 FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
     WHERE d.id IN (SELECT value FROM json_each(?1)) AND r.slice_id = ?2 LIMIT 1`,
+  sessions: `SELECT 1 FROM sessions AS s JOIN step_dispatches AS d ON d.id = s.dispatch_id JOIN runs AS r ON r.id = d.run_id
+    WHERE s.id IN (SELECT value FROM json_each(?1)) AND r.slice_id = ?2 LIMIT 1`,
   check_runs: 'SELECT 1 FROM check_runs WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
   acceptance_checks: 'SELECT 1 FROM acceptance_checks WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
   slice_checklist: 'SELECT 1 FROM slice_checklist WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',

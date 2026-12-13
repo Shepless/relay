@@ -8,7 +8,8 @@ import { sh, tempRepo } from '../git/fixture';
 import { rpc, testEngine } from './fixture';
 import { withinBudget } from '@relay-v3/storage/testing';
 import type { Changes } from './hub';
-import { RELEASES, RUNS, releasesSource, sliceSource } from './project-handlers';
+import { plainConnection } from '../pipeline/fixture';
+import { projectHandlers, RELEASES, RUNS, releasesSource, sliceSource } from './project-handlers';
 import { leasedBy, type LeaseClient } from './session';
 import { settingsHandlers } from './settings-handlers';
 
@@ -108,6 +109,8 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
     runId: RUN, sliceId: SLICE, sessionId: null, step: 'review', status: 'running', startedAt: 1, endedAt: null,
     steps: [
       { name: 'build', type: 'agent', status: 'succeeded', dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20 },
+      // Both dual-review lanes, each with its own transcript.
+      { name: 'review', type: 'review', status: 'succeeded', dispatchId: 'd0', sessionId: 'sess-review-1', agent: 'reviewer', startedAt: 22, endedAt: 24 },
       { name: 'review', type: 'review', status: 'running', dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null },
     ],
   };
@@ -356,6 +359,26 @@ test('the slice and releases views read within a fixed number of indexed stateme
   await withinBudget(conn.db, { maxQueries: 14, allowScans }, (db) => source(db).update(current, touching));
   const releaseScans = { ...allowScans, r: 'the partial releases_open index holds only the open releases, all of which the list shows' };
   await withinBudget(conn.db, { maxQueries: 3, allowScans: releaseScans }, (db) => releasesSource({ prepare: (sql) => db.prepare(sql) }).load());
+  // A page of runs and every one of their dispatches with its worker session: the page, then one batched read, however many runs.
+  const listed = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => projectHandlers(plainConnection(db), () => 1)['pipeline.runs']({ scope: 'list' }));
+  expect(listed.runs.flatMap((run) => run.steps ?? []).map((step) => step.sessionId)).toEqual(['sess-build', 'sess-review-1', 'sess-review-2']);
+});
+
+test('a worker session starting after its dispatch was announced pushes its id to the owning slice\'s view only', async () => {
+  const engine = engineOf();
+  const { conn, session, sent } = engine;
+  conn.db.exec(SEED);
+  await session.receive({ type: 'view.sub', subId: 'own', view: { name: 'slice', sliceId: SLICE, projectId: 'p1' } });
+  await session.receive({ type: 'view.sub', subId: 'spare', view: { name: 'slice', sliceId: SPARE, projectId: 'p1' } });
+  // As `SessionRecords` opens a worker's session: only `sessions` is announced.
+  conn.transaction(() => {
+    conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, state, created_at, updated_at) VALUES ('sess-review-3', 'reviewer', 'claude', 'd2', 'active', 27, 27)").run();
+    conn.changed('sessions', 'sess-review-3');
+  });
+  await settle();
+  const sessions = (patches(sent, 'own') as RpcOutput<'pipeline.slice'>[]).map((slice) => slice.steps.map((step) => step.sessionId));
+  expect(sessions).toEqual([['sess-build', 'sess-review-2'], ['sess-build', 'sess-review-3']]);
+  expect(patches(sent, 'spare')).toHaveLength(1);
 });
 
 test('a milestone\'s attachments reach the open views of its own slices live, and of no other milestone\'s', async () => {

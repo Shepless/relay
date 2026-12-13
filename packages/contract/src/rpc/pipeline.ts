@@ -38,7 +38,7 @@ const runSummary = object({
   status: oneOf(['running', 'succeeded', 'failed', 'stopped']),
   startedAt: timestamp,
   endedAt: nullable(timestamp),
-  /** The run's steps as their latest attempts stand, each with its worker session. */
+  /** Every dispatch of the run (each dual-review lane and earlier attempt too), each with its worker session. */
   steps: optional(array(object({ name, type: name, status: name, dispatchId: optional(dispatchId), ...stepFields }))),
 });
 
