@@ -184,7 +184,7 @@ async function runJob(jobs: ReleaseJobs, start: Extract<HostInput<'host.release.
 
 /**
  * Publishes to the local registry in three phases, the engine itself never running Docker: (1) `build`, the image built
- * by `relay-updater` from the pinned commit (a failure leaves git untouched); (2) `git`, the annotated tag made and
+ * by `relay-docker` from the pinned commit (a failure leaves git untouched); (2) `git`, the annotated tag made and
  * pushed with the main branch (`gitTagAndPush`); (3) `push`, the image pushed to the registry. Each phase is idempotent
  * by the release's key and commit, so a resume after a crash in any phase repeats nothing already done.
  */

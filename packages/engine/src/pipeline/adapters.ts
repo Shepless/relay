@@ -1,7 +1,7 @@
 // The live adapters the pipeline runs on: a model step (`agent`, `review`, `repair`) routed over its own slots and run in one ACP session in the slice's
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
-// never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-updater`, over `host.release.job`.
+// never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
 import type { DeploymentTarget, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -55,7 +55,7 @@ export interface LiveDeps {
   readonly assemble?: PromptAssembler;
   /** Global concurrency leases (`agent`/`test`) kept over IPC so active work never idles the engine. */
   readonly leases?: LeaseClient;
-  /** The engine's hop to its host: a registry release's image jobs go to `relay-updater` over it (`host.release.job`). */
+  /** The engine's hop to its host: a registry release's image jobs go to `relay-docker` over it (`host.release.job`). */
   readonly bridge?: Pick<HostBridge, 'host'>;
   /** How often a registry release's sidecar job is polled; 2 s unless a test says otherwise. */
   readonly releasePollMs?: number;

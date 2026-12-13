@@ -229,7 +229,7 @@ function registryRelease(): { conn: ReturnType<typeof testProject>; repo: string
   const conn = testProject();
   addSlice(conn, 's1', 'completed');
   conn.prepare(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, version, created_at, updated_at)
-    VALUES ('r1', 'm1', 'm1:1', 'Engine', ?, 'running', 'v1.0.0', 1, 1)`).run(JSON.stringify({ kind: 'registry', registry: '10.99.0.1:5000', image: 'relay' }));
+    VALUES ('r1', 'm1', 'm1:1', 'Engine', ?, 'running', 'v1.0.0', 1, 1)`).run(JSON.stringify({ kind: 'registry', registry: 'localhost:5000', image: 'relay' }));
   return { conn, repo: repo.repo, root: repo.root };
 }
 
@@ -440,8 +440,8 @@ test.each([
 });
 
 /** The legacy `{ kind }` pin `registryRelease` leaves, and the deployment the project is bound to since. */
-const OLD_RECIPE = { kind: 'registry', registry: '10.99.0.1:5000', image: 'relay' } as const;
-const NEW_TARGET: DeploymentTarget = { integrationKey: 'local-docker', registry: '10.99.0.1:5000', image: 'relay-next' };
+const OLD_RECIPE = { kind: 'registry', registry: 'localhost:5000', image: 'relay' } as const;
+const NEW_TARGET: DeploymentTarget = { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'relay-next' };
 
 /**
  * Release `r1`, pinned to `OLD_RECIPE` on the current `main` head and holding or running at `phase`, while the project is now bound to

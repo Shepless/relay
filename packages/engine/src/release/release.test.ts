@@ -146,7 +146,7 @@ test("a git tag of the release's version carrying another release's key, even a 
 
 test.each([
   {
-    target: 'local-registry, through the relay-updater sidecar',
+    target: 'local-registry, through the relay-docker sidecar',
     publisher: (jobs: string[]) => {
       const repo = tempRepo();
       repos.push(repo);
@@ -164,11 +164,11 @@ test.each([
   expect(jobs).toEqual(['m1:1', 'm1:1']);
 });
 
-const TARGET = { registry: '10.99.0.1:5000', image: 'relay' };
+const TARGET = { registry: 'localhost:5000', image: 'relay' };
 type JobInput = HostInput<'host.release.job'>;
 
 /**
- * A fake `relay-updater`: each started job runs for one poll, then ends as `outcome(phase, starts)` says (succeeded by
+ * A fake `relay-docker`: each started job runs for one poll, then ends as `outcome(phase, starts)` says (succeeded by
  * default; `hang` never ends). Every call is kept in `calls`; `seen` is told each one as it comes.
  */
 function sidecar(seen: (input: JobInput) => unknown = () => undefined, outcome: (phase: 'build' | 'push', starts: number) => ReleaseJobOutput['status'] | 'hang' = () => 'succeeded') {

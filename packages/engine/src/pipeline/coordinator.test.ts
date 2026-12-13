@@ -659,7 +659,7 @@ describe('liveAdapters', () => {
     expect(events).toEqual(['prompted', 'exited', 'worktree removed', 'prompted', 'exited']);
   });
 
-  test('a registry release is refused, left for relay-updater to build on the server', async () => {
+  test('a registry release is refused, left for relay-docker to build on the server', async () => {
     const dir = project({});
     const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
     const recipe = { kind: 'registry', registry: 'ghcr.io', image: 'relay' } as const;
@@ -669,7 +669,7 @@ describe('liveAdapters', () => {
     const { release } = live(conn, new BlobStore(join(dir, 'blobs')), dir, NO_DEPLOYMENT,
       () => ({ workflows: null, agents: null, quota: null, config: null }));
     await expect(release.publish.publish({ idempotencyKey: 'k', version: '1.0.0', notes: '', signal: new AbortController().signal }))
-      .rejects.toThrow(/built by relay-updater/);
+      .rejects.toThrow(/built by relay-docker/);
     conn.db.close();
   });
 

@@ -8,7 +8,7 @@ import { DEPLOYMENT_HANDLERS, handlerFor, parsePinnedDeployment, ProjectIntegrat
 const repos: { cleanup: () => void }[] = [];
 afterEach(() => repos.splice(0).forEach((repo) => repo.cleanup()));
 
-const IMAGE = { registry: '10.99.0.1:5000', image: 'shepless/relay', dockerfile: 'deploy/Dockerfile', context: '.' };
+const IMAGE = { registry: 'localhost:5000', image: 'shepless/relay', dockerfile: 'deploy/Dockerfile', context: '.' };
 const LOCAL: DeploymentTarget = { integrationKey: 'local-docker', ...IMAGE };
 const NONE: DeploymentTarget = { integrationKey: 'relay', mode: 'none' };
 
@@ -37,7 +37,7 @@ function stoppingBridge(): { bridge: Pick<HostBridge, 'host'>; jobs: unknown[] }
 test.each([
   { target: LOCAL, connectionId: undefined },
   { target: { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app' } as DeploymentTarget, connectionId: 'c1' },
-])('the $target.integrationKey handler publishes through relay-updater with the connection it names', async ({ target, connectionId }) => {
+])('the $target.integrationKey handler publishes through relay-docker with the connection it names', async ({ target, connectionId }) => {
   const { bridge, jobs } = stoppingBridge();
   const deps: DeploymentDeps = { worktrees: { project: { repoDir: '/unused', mainBranch: 'main', worktreeRoot: '/unused' }, mainHead: () => Promise.resolve('abc') }, bridge, releasePollMs: 1 };
   await expect(handlerFor(target).publisher(deps, target).publish({
@@ -47,7 +47,7 @@ test.each([
   expect('connectionId' in (jobs[0] as object)).toBe(connectionId !== undefined);
 });
 
-test('a registry release with no relay-updater to build it fails with that reason, and only a tag pins its commit among the relay modes', async () => {
+test('a registry release with no relay-docker to build it fails with that reason, and only a tag pins its commit among the relay modes', async () => {
   const deps: DeploymentDeps = { worktrees: { project: { repoDir: '/unused', mainBranch: 'main', worktreeRoot: '/unused' }, mainHead: () => Promise.resolve('abc') } };
   await expect(DEPLOYMENT_HANDLERS['local-docker'].publisher(deps, LOCAL as never).publish({
     idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal,

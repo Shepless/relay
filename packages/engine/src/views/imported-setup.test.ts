@@ -144,13 +144,13 @@ test('integration bind validates a registry deployment\'s registry, image, Docke
   mkdirSync(join(outside, 'ctx'));
   symlinkSync(join(outside, 'ctx'), join(repo, 'linked'));
   const bind = binder(tools);
-  const registry = { integrationKey: 'local-docker', registry: 'https://10.99.0.1:5000/', image: '/team/api/' };
+  const registry = { integrationKey: 'local-docker', registry: 'https://localhost:5000/', image: '/team/api/' };
   const stored = (): unknown => JSON.parse((engine.conn.db.prepare("SELECT config_json AS config FROM project_integrations WHERE area = 'deployment'").get() as { config: string }).config);
 
   expect(await bind({ ...registry, dockerfile: 'api/Dockerfile', context: 'api' })).toMatchObject({
-    deployment: { target: { integrationKey: 'local-docker', registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' }, source: 'saved', problem: null },
+    deployment: { target: { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' }, source: 'saved', problem: null },
   });
-  expect(stored()).toEqual({ registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' });
+  expect(stored()).toEqual({ registry: 'localhost:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' });
 
   await expect(bind({ ...registry, context: 'linked' })).rejects.toThrow('build context linked is not inside the repository');
   await expect(bind({ ...registry, context: join(repo, 'api') })).rejects.toThrow('is not inside the repository');
@@ -169,7 +169,7 @@ test('reading an imported recipe\'s bindings is a fixed few primary-key queries 
   // A repository that does not exist: any fs or git call would fail or find nothing.
   const gone = join(engine.dir, 'no-such-repository');
   const read = async (): Promise<unknown> => (await withinBudget(engine.conn.db, { maxQueries: 5 }, (db) =>
-    settingsHandlers(plainConnection(db), gone, undefined, undefined, { RELAY_REGISTRY: '10.99.0.1:5000' })['integrations.bindings']({ op: 'get' }))).deployment;
+    settingsHandlers(plainConnection(db), gone, undefined, undefined, { RELAY_REGISTRY: 'localhost:5000' })['integrations.bindings']({ op: 'get' }))).deployment;
   expect(await read()).toEqual({ target: { integrationKey: 'relay', mode: 'tag' }, source: 'saved', problem: null });
   engine.conn.db.exec(`UPDATE project_settings SET release_target = '{"kind":"none"}'`);
   expect(await read()).toEqual({ target: NONE, source: 'saved', problem: null });

@@ -14,7 +14,7 @@ function repo(): string {
   return made.repo;
 }
 
-const REGISTRY = { RELAY_REGISTRY: 'http://10.99.0.1:5000/' };
+const REGISTRY = { RELAY_REGISTRY: 'http://localhost:5000/' };
 
 test('detectReleaseRecipe walks its precedence: release.json, relay.registry, RELAY_REGISTRY + Dockerfile, scripts, tags, none', async () => {
   const dir = repo();
@@ -35,29 +35,29 @@ test('detectReleaseRecipe walks its precedence: release.json, relay.registry, RE
   // A Dockerfile needs RELAY_REGISTRY to count; the image is named from the package.
   writeFileSync(join(dir, 'Dockerfile'), 'FROM scratch\n');
   expect(await detectReleaseRecipe(dir, {})).toEqual({ kind: 'command', command: 'npm run release' });
-  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'my-app', dockerfile: 'Dockerfile' });
+  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'my-app', dockerfile: 'Dockerfile' });
   expect(await detectReleaseRecipe(dir, { ...REGISTRY, RELAY_REGISTRY_NAMESPACE: 'Team' }))
-    .toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'team/my-app', dockerfile: 'Dockerfile' });
+    .toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/my-app', dockerfile: 'Dockerfile' });
 
   // package.json relay.registry, falling back to RELAY_REGISTRY for the host; one without any host is passed over.
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'app', relay: { registry: { image: 'team/api', context: 'api' } } }));
   expect(await detectReleaseRecipe(dir, {})).toEqual({ kind: 'command', command: './scripts/release.sh' });
-  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'team/api', context: 'api' });
+  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/api', context: 'api' });
 
   // .relay/release.json wins over everything: a registry config (with or without kind/registry), or a whole recipe.
   mkdirSync(join(dir, '.relay'));
   writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ registry: 'reg.local:5000', image: 'team/web', dockerfile: 'web/Dockerfile' }));
   expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: 'reg.local:5000', image: 'team/web', dockerfile: 'web/Dockerfile' });
   writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ kind: 'registry', image: 'team/web', context: 'web' }));
-  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'team/web', context: 'web' });
+  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/web', context: 'web' });
   writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ kind: 'command', command: 'just ship' }));
   expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'command', command: 'just ship' });
 
   // A release.json leading outside the repository, or with a bad image, is passed over.
   writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ image: 'team/web', dockerfile: '../Dockerfile' }));
-  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'team/api', context: 'api' });
+  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/api', context: 'api' });
   writeFileSync(join(dir, '.relay', 'release.json'), JSON.stringify({ image: 'Team/Web:latest' }));
-  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'team/api', context: 'api' });
+  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'team/api', context: 'api' });
   rmSync(join(dir, '.relay'), { recursive: true });
 });
 
@@ -90,7 +90,7 @@ test('a release script runs through the repository package manager and a Dockerf
 
   mkdirSync(join(dir, 'docker'));
   writeFileSync(join(dir, 'docker', 'Dockerfile'), 'FROM scratch\n');
-  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'app', dockerfile: 'docker/Dockerfile' });
+  expect(await detectReleaseRecipe(dir, REGISTRY)).toEqual({ kind: 'registry', registry: 'localhost:5000', image: 'app', dockerfile: 'docker/Dockerfile' });
   mkdirSync(join(dir, 'deploy'));
   writeFileSync(join(dir, 'deploy', 'Dockerfile'), 'FROM scratch\n');
   expect(await detectReleaseRecipe(dir, REGISTRY)).toMatchObject({ dockerfile: 'deploy/Dockerfile' });

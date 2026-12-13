@@ -16,7 +16,7 @@ type AreaBinding = RpcOutput<'integrations.bindings'>['events'];
 /** An Area's binding as `integrations.bindings` saves it: the Area, its integration and (for a deployment) how it publishes. */
 export type BindingSave = Extract<RpcInput<'integrations.bindings'>, { op: 'save' }>['binding'];
 
-/** What a handler needs to publish: the repository, the hop to `relay-updater` and how often its jobs are polled. */
+/** What a handler needs to publish: the repository, the hop to `relay-docker` and how often its jobs are polled. */
 export interface DeploymentDeps {
   readonly worktrees: Pick<Worktrees, 'project' | 'mainHead'>;
   readonly bridge?: Pick<HostBridge, 'host'>;
@@ -31,7 +31,7 @@ export interface DeploymentHandler<K extends DeploymentKey = DeploymentKey> {
 
 /** Both registry integrations publish the same way; only a stored connection's id differs, and it travels as an id alone. */
 function ociPublisher({ worktrees, bridge, releasePollMs }: DeploymentDeps, target: Extract<DeploymentTarget, { registry: string }>): PublishAdapter {
-  if (!bridge) return { publish: () => Promise.reject(new Error('A registry release is built by relay-updater, which this engine cannot reach')) };
+  if (!bridge) return { publish: () => Promise.reject(new Error('A registry release is built by relay-docker, which this engine cannot reach')) };
   const { registry, image, dockerfile, context } = target;
   const connectionId = target.integrationKey === 'docker-registry' ? target.connectionId : undefined;
   return registryPublisher((input) => bridge.host('host.release.job', input), worktrees.project,
