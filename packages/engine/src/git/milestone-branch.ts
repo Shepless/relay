@@ -19,9 +19,9 @@ const MILESTONE = 'SELECT id, code, title, branch_name AS branchName FROM milest
 const SET_BRANCH = 'UPDATE milestones SET branch_name = ? WHERE id = ? AND branch_name IS NULL';
 const CLEAR_BRANCH = 'UPDATE milestones SET branch_name = NULL WHERE id = ?';
 const SET_PR = 'UPDATE milestones SET pr_number = ?, pr_url = ?, pr_state = ? WHERE id = ?';
-const UNFINISHED = "SELECT count(*) AS n FROM slices WHERE milestone_id = ? AND state IN ('queued', 'active', 'awaiting_gate')";
+const UNFINISHED = "SELECT count(*) AS n FROM slices WHERE milestone_id = ? AND state IN ('queued', 'active')";
 const LANDED_SLICES = "SELECT id, title FROM slices WHERE milestone_id = ? AND landed_branch = ? AND state IN ('completed', 'released') ORDER BY position, id";
-const RETARGET_SLICES = 'UPDATE slices SET landed_branch = ? WHERE milestone_id = ? AND landed_branch = ?';
+const RETARGET_SLICES = 'UPDATE slices SET landed_branch = ? WHERE milestone_id = ? AND landed_branch = ? RETURNING id';
 const OPEN_SLICE_PRS = "SELECT id, pr_number AS number FROM slices WHERE pr_state = 'open'";
 const OPEN_MILESTONE_PRS = "SELECT id, pr_number AS number FROM milestones WHERE pr_state = 'open'";
 const SET_SLICE_PR_STATE = 'UPDATE slices SET pr_state = ?, landed_branch = ? WHERE id = ?';
@@ -49,7 +49,8 @@ export async function ensureMilestoneBranch(
 /**
  * Moves `branch` from `from` to `tip` by fast-forward: through `merge` where the branch is checked out (the repository
  * folder, or `worktreeDir`), so its files follow, else by moving the ref only if it is still at `from`. Says why when
- * the branch moved meanwhile or a checkout is in the way; null once it is at `tip`.
+ * the branch moved meanwhile or a checkout is in the way; null once it is at `tip`. A `worktreeDir` that no longer has
+ * the branch checked out (detached by an interrupted landing) is refused, since merging there would leave the ref behind.
  */
 export async function fastForwardBranch(repoDir: string, branch: string, from: string, tip: string, worktreeDir?: string): Promise<string | null> {
   const ref = `refs/heads/${branch}`;
@@ -57,6 +58,7 @@ export async function fastForwardBranch(repoDir: string, branch: string, from: s
   if (head !== from) return `${branch} moved to ${head.slice(0, 12)} while landing: the merge runs again on it`;
   const checkedOutIn = worktreeDir ?? ((await currentBranch(repoDir)) === ref ? repoDir : null);
   if (!checkedOutIn) return (await runGit(repoDir, ['update-ref', ref, tip, from]), null);
+  if (worktreeDir && (await currentBranch(worktreeDir)) !== ref) return `${branch} is not checked out in ${worktreeDir}: the merge runs again once it is`;
   try {
     await runGit(checkedOutIn, ['merge', '--ff-only', '--quiet', tip]);
     return null;
@@ -101,21 +103,11 @@ async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
   const main = await worktrees.mainHead();
   let tip = await revParse(repo, `refs/heads/${branch}`);
   if (!(await isAncestor(repo, main, tip))) {
-    // Detached, so the branch keeps its tested commits until the rebased tree passes.
-    await runGit(worktree.path, ['checkout', '--detach', '--quiet'], signal);
-    if (!(await gitTest(worktree.path, ['rebase', '--quiet', main], signal))) {
-      await backToBranch(worktree.path, branch, signal);
-      return refuse(`${branch} conflicts with ${target} at ${main.slice(0, 12)}`);
-    }
-    const retest = await deps.retest({ ...worktree, baseCommit: main }, signal);
-    if (!retest.passed) {
-      await backToBranch(worktree.path, branch, signal);
-      return refuse(`Tests failed after rebasing ${branch} onto ${target}: ${retest.summary}`);
-    }
-    await runGit(worktree.path, ['reset', '--hard', '--quiet'], signal);
-    await runGit(worktree.path, ['clean', '-fd', '--quiet'], signal);
-    await runGit(worktree.path, ['checkout', '--quiet', '-B', branch], signal);
-    tip = await revParse(worktree.path, 'HEAD');
+    // An earlier landing interrupted while detached left the worktree off its branch: put it back before starting again.
+    if ((await currentBranch(worktree.path)) !== `refs/heads/${branch}`) await backToBranch(worktree.path, branch);
+    const rebased = await rebaseAndRetest(deps, worktree, branch, main, signal);
+    if (!rebased.ok) return rebased;
+    tip = rebased.tip;
   }
   signal.throwIfAborted();
   const stuck = await fastForwardBranch(repo, target, main, tip);
@@ -124,18 +116,56 @@ async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
   await gitTest(repo, ['branch', '-D', branch]);
   conn.transaction(() => {
     conn.prepare(CLEAR_BRANCH).run(milestone.id);
-    conn.prepare(RETARGET_SLICES).run(target, milestone.id, branch);
+    retargetSlices(conn, milestone.id, branch, target);
     conn.changed('milestones', milestone.id);
   });
   return { ok: true, mode: 'direct', from: main, to: tip, paths: tip === main ? [] : await changedPaths(repo, main, tip) };
 }
 
-/** Drops a rebase in progress and checks `branch` out again exactly, keeping ignored installs. */
-async function backToBranch(cwd: string, branch: string, signal: AbortSignal): Promise<void> {
-  const rebaseDir = (await runGit(cwd, ['rev-parse', '--git-path', 'rebase-merge'], signal)).trim();
-  if (existsSync(resolve(cwd, rebaseDir))) await runGit(cwd, ['rebase', '--quit'], signal);
-  await runGit(cwd, ['checkout', '--force', '--quiet', branch], signal);
-  await runGit(cwd, ['clean', '-fd', '--quiet'], signal);
+/**
+ * Rebases the milestone worktree onto `main` detached, so the branch keeps its tested commits until the rebased tree
+ * passes, then moves the branch there. Any refusal or failure (an abort included) puts the worktree back on its branch.
+ */
+async function rebaseAndRetest(
+  deps: MilestoneLandingDeps, worktree: Worktree, branch: string, main: string, signal: AbortSignal,
+): Promise<{ readonly ok: true; readonly tip: string } | { readonly ok: false; readonly reason: string }> {
+  const target = deps.worktrees.project.mainBranch;
+  try {
+    await runGit(worktree.path, ['checkout', '--detach', '--quiet'], signal);
+    if (!(await gitTest(worktree.path, ['rebase', '--quiet', main], signal))) {
+      await backToBranch(worktree.path, branch);
+      return { ok: false, reason: `${branch} conflicts with ${target} at ${main.slice(0, 12)}` };
+    }
+    const retest = await deps.retest({ ...worktree, baseCommit: main }, signal);
+    if (!retest.passed) {
+      await backToBranch(worktree.path, branch);
+      return { ok: false, reason: `Tests failed after rebasing ${branch} onto ${target}: ${retest.summary}` };
+    }
+    await runGit(worktree.path, ['reset', '--hard', '--quiet'], signal);
+    await runGit(worktree.path, ['clean', '-fd', '--quiet'], signal);
+    await runGit(worktree.path, ['checkout', '--quiet', '-B', branch], signal);
+    return { ok: true, tip: await revParse(worktree.path, 'HEAD') };
+  } catch (error) {
+    if ((await currentBranch(worktree.path)) !== `refs/heads/${branch}`) await backToBranch(worktree.path, branch);
+    throw error;
+  }
+}
+
+/**
+ * Drops a rebase in progress and checks `branch` out again exactly, keeping ignored installs. Takes no signal: it is the
+ * recovery that must still run after the landing was aborted.
+ */
+async function backToBranch(cwd: string, branch: string): Promise<void> {
+  const rebaseDir = (await runGit(cwd, ['rev-parse', '--git-path', 'rebase-merge'])).trim();
+  if (existsSync(resolve(cwd, rebaseDir))) await runGit(cwd, ['rebase', '--quit']);
+  await runGit(cwd, ['checkout', '--force', '--quiet', branch]);
+  await runGit(cwd, ['clean', '-fd', '--quiet']);
+}
+
+/** Moves the milestone's slices recorded as landed on `branch` to `target`, telling each slice's views. */
+function retargetSlices(conn: SqlConnection, milestoneId: string, branch: string, target: string): void {
+  const rows = conn.prepare(RETARGET_SLICES).all(target, milestoneId, branch) as { id: string }[];
+  for (const row of rows) conn.changed('slices', row.id);
 }
 
 /** Pushes the milestone branch and opens, or updates, the one pull request that lands all its slices. */
@@ -177,6 +207,12 @@ export async function syncOpenPrStates(
   if (settledSlices.length + settledMilestones.length === 0) return { ok: true, settled: 0 };
   // Best effort: a failed fetch leaves the local target behind, which the next sync or release corrects.
   if ([...settledSlices, ...settledMilestones].some((row) => row.state === 'merged')) await run('git', ['fetch', 'origin', target], repo);
+  // Worktree and branch go first and idempotently: a crash after them leaves `pr_state = 'open'`, so the next sync redoes it.
+  const mergedBranches = new Map<string, string>();
+  for (const row of settledMilestones.filter((m) => m.state === 'merged')) {
+    const branch = await removeMilestoneBranch(deps.worktrees, conn, row.id);
+    if (branch) mergedBranches.set(row.id, branch);
+  }
   conn.transaction(() => {
     for (const row of settledSlices) {
       conn.prepare(SET_SLICE_PR_STATE).run(row.state, row.state === 'merged' ? target : null, row.id);
@@ -184,24 +220,26 @@ export async function syncOpenPrStates(
     }
     for (const row of settledMilestones) {
       conn.prepare(SET_MILESTONE_PR_STATE).run(row.state, row.id);
+      const branch = mergedBranches.get(row.id);
+      if (branch) {
+        conn.prepare(CLEAR_BRANCH).run(row.id);
+        retargetSlices(conn, row.id, branch, target);
+      }
       conn.changed('milestones', row.id);
     }
   });
-  for (const row of settledMilestones.filter((m) => m.state === 'merged')) await tidyMergedMilestone(deps, row.id, target);
   return { ok: true, settled: settledSlices.length + settledMilestones.length };
 }
 
-/** A milestone whose combined pull request merged: its slices are on the target, so its worktree and branch go. */
-async function tidyMergedMilestone(deps: Pick<MilestoneLandingDeps, 'conn' | 'worktrees'>, milestoneId: string, target: string): Promise<void> {
-  const { conn, worktrees } = deps;
+/**
+ * A milestone whose combined pull request merged: its slices are on the target, so its worktree and local branch go.
+ * Safe to repeat. Returns the branch it recorded, for the caller to clear and retarget in its transaction.
+ */
+async function removeMilestoneBranch(worktrees: Worktrees, conn: SqlConnection, milestoneId: string): Promise<string | null> {
   const milestone = conn.prepare(MILESTONE).get(milestoneId) as unknown as MilestoneRow;
-  if (!milestone.branchName) return;
+  if (!milestone.branchName) return null;
   await worktrees.removeMilestoneWorktree(milestoneId);
   // Squash-merged on GitHub, so the branch is not an ancestor of the target and needs the forced delete.
   await gitTest(worktrees.project.repoDir, ['branch', '-D', milestone.branchName]);
-  conn.transaction(() => {
-    conn.prepare(CLEAR_BRANCH).run(milestoneId);
-    conn.prepare(RETARGET_SLICES).run(target, milestoneId, milestone.branchName);
-    conn.changed('milestones', milestoneId);
-  });
+  return milestone.branchName;
 }

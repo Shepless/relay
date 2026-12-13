@@ -64,6 +64,17 @@ test('landing directly rebases onto a moved target and tests again; a failing te
   expect(await landMilestoneBranch(moved.deps, 'm1', 'direct', never)).toEqual({ ok: false, reason: `Tests failed after rebasing ${BRANCH} onto main: 1 test failed` });
   expect([sh(repo.repo, 'rev-parse', BRANCH), sh(moved.preview, 'status', '--short')]).toEqual([tip, '']);
 
+  const throwing = { ...moved.deps, retest: () => Promise.reject(new Error('aborted')) };
+  await expect(landMilestoneBranch(throwing, 'm1', 'direct', never)).rejects.toThrow('aborted');
+  expect([sh(moved.preview, 'symbolic-ref', 'HEAD'), sh(repo.repo, 'rev-parse', BRANCH)]).toEqual([`refs/heads/${BRANCH}`, tip]);
+
+  // A preview worktree left detached refuses a fast-forward rather than advancing HEAD without the branch.
+  sh(moved.preview, 'checkout', '--quiet', '--detach');
+  const ahead = commit(repo.repo, { 'later.txt': 'l' }, 'later');
+  expect(await fastForwardBranch(repo.repo, BRANCH, tip, ahead, moved.preview)).toContain(`${BRANCH} is not checked out in`);
+  sh(repo.repo, 'reset', '--quiet', '--hard', 'HEAD~1');
+  expect(sh(repo.repo, 'rev-parse', BRANCH)).toBe(tip);
+
   const passing = { ...moved.deps, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) };
   expect(await landMilestoneBranch(passing, 'm1', 'direct', never)).toMatchObject({ ok: true, mode: 'direct' });
   expect(sh(repo.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nsomeone else');
