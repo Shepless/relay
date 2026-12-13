@@ -211,12 +211,7 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
       <CanvasPage toolbar={phone || firstRun ? undefined : <PreviewToolbar {...tools} mode={mode} onMode={setMode} route={bridge.route} />}>
         <div className="flex h-full min-w-0 flex-col">
           {error !== null && <p role="alert" className="small shrink-0 border-b border-border bg-destructive/12 px-4 py-2 text-destructive">{error}</p>}
-          {status.sourceUpdated === true && status.state === 'running' && (
-            <div role="status" className="small flex shrink-0 items-center justify-between gap-3 border-b border-border bg-info/12 px-4 py-2 text-info">
-              <span>Source updated</span>
-              <Button icon="rotate-cw" disabled={busy} onClick={() => control({ action: 'restart' })}>Restart preview</Button>
-            </div>
-          )}
+          <SourceUpdatedBanner status={status} busy={busy} control={control} />
           <div className="min-h-0 min-w-0 flex-1">
             <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={annotate} fullscreenStage={fullscreenStage} />
           </div>
@@ -226,6 +221,17 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
       {sheet === 'configure' ? <ConfigureSheet projectId={projectId} status={status} onClose={() => setSheet(null)} /> : null}
       {sheet === 'controls' ? <MobileControlsSheet status={status} busy={busy} stopping={stopping} control={control} onLogs={tools.onLogs} onConfigure={tools.onConfigure} onClose={() => setSheet(null)} /> : null}
     </>
+  );
+}
+
+/** Offers a restart while the running preview still shows source its checkout has since moved on from. */
+function SourceUpdatedBanner({ status, busy, control }: Pick<Tools, 'status' | 'busy' | 'control'>) {
+  if (status.sourceUpdated !== true || status.state !== 'running') return null;
+  return (
+    <div role="status" className="small flex shrink-0 items-center justify-between gap-3 border-b border-border bg-info/12 px-4 py-2 text-info">
+      <span>Source updated</span>
+      <Button icon="rotate-cw" disabled={busy} onClick={() => control({ action: 'restart' })}>Restart preview</Button>
+    </div>
   );
 }
 

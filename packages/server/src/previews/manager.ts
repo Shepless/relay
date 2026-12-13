@@ -127,8 +127,7 @@ export class PreviewManager {
     const { state, pinned, config } = this.settle(projectId, status);
     const shown = this.shown.get(projectId);
     const startedAt = startedAtOf(status, shown, adapter, state);
-    const sourceUpdated = state === 'running' && shown?.adapter === adapter && shown.live && shown.startedCommit !== null
-      && (await this.options.headCommit(shown.target?.path ?? this.folderOf(projectId)).then((head) => head !== null && head !== shown.startedCommit));
+    const sourceUpdated = state === 'running' && (await this.sourceMoved(projectId, shown, adapter));
     return {
       ...status,
       state,
@@ -144,6 +143,13 @@ export class PreviewManager {
       externalAvailable: externalAvailable(this.options.store),
       ...(sourceUpdated ? { sourceUpdated } : {}),
     };
+  }
+
+  /** Whether the checkout the live preview on `adapter` was started on has a `HEAD` other than the one it started at. */
+  private async sourceMoved(projectId: string, shown: Shown | undefined, adapter: ServedAdapter): Promise<boolean> {
+    if (shown?.adapter !== adapter || !shown.live || shown.startedCommit === null) return false;
+    const head = await this.options.headCommit(this.checkoutOf(projectId, shown.target));
+    return head !== null && head !== shown.startedCommit;
   }
 
   /** The preview's state now (`starting` while a start is under way, else what the adapter read), recorded when it changed. */
@@ -377,7 +383,7 @@ export class PreviewManager {
     const previous = this.shown.get(projectId);
     // A stopped preview on another adapter has nothing left to stop (and its adapter may no longer be reachable).
     if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter);
-    const startedCommit = await this.options.headCommit(target?.path ?? this.folderOf(projectId));
+    const startedCommit = await this.options.headCommit(this.checkoutOf(projectId, target));
     const before = this.beforeStart(projectId);
     this.nextTurn(projectId);
     const number = ++this.startCount;
@@ -398,7 +404,7 @@ export class PreviewManager {
   /** What `config` is run with: in the target's folder (else the project's own), with the arguments and rebuild a start asked for. */
   private requestOf(projectId: string, config: PreviewConfig, target: PreviewTarget | null, options: StartOptions, mode: StartMode): PreviewStart {
     return {
-      config, folder: target?.path ?? this.folderOf(projectId), target,
+      config, folder: this.checkoutOf(projectId, target), target,
       ...(options.args === undefined ? {} : { args: options.args }), ...(mode === 'rebuild' ? { rebuild: true } : {}),
     };
   }
@@ -495,6 +501,11 @@ export class PreviewManager {
     const index = targets.findIndex((target) => target.path === asked.path);
     if (index === -1) throw new PreviewError('notFound', `${asked.path} is not a worktree of this project`);
     return index === 0 ? null : (targets[index] ?? null);
+  }
+
+  /** The folder a preview on `target` runs in: the worktree's, else the project's own checkout. */
+  private checkoutOf(projectId: string, target: PreviewTarget | null): string {
+    return target?.path ?? this.folderOf(projectId);
   }
 
   private folderOf(projectId: string): string {
