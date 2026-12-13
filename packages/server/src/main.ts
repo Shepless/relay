@@ -259,7 +259,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   },
 });
 /** Wakes hibernated engines for due schedules and (only those that watch for it) failed previews, from the hints they last sent. */
-const triggerWake = new TriggerWake({ engines: supervisor, exists: (projectId) => store.projects.get(projectId) !== undefined, now: Date.now });
+const triggerWake = new TriggerWake({ engines: supervisor, exists: (projectId) => store.projects.get(projectId) !== undefined, now: Date.now, persistence: store.triggerHints });
 /**
  * The `projects` and `server` views show each engine's state, which no `global.db` write marks: they are re-read as an
  * engine starts, becomes ready and exits. These listeners are added before the supervisor's own, so the multiplexer ends what the

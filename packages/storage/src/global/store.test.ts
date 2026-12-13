@@ -106,3 +106,35 @@ test('a preview row keeps its legacy recipe as a summary of its config, and read
   save(null);
   expect(summary()).toEqual({ recipe: null });
 });
+
+test('023 keeps trigger hints sparsely, finds due schedules by the partial index and drops them with their project', () => {
+  const db = migratedGlobalDb();
+  const store = storeAt(db, { now: 1 });
+  for (const id of ['p1', 'p2', 'p3']) store.projects.add({ id, name: id, path: `/w/${id}`, position: 1 });
+
+  store.triggerHints.set('p1', { nextScheduleAt: 500, hasPreviewTrigger: false });
+  store.triggerHints.set('p2', { nextScheduleAt: null, hasPreviewTrigger: true });
+  store.triggerHints.set('p3', { nextScheduleAt: 900, hasPreviewTrigger: true });
+  store.triggerHints.set('p1', { nextScheduleAt: 400, hasPreviewTrigger: false }); // replaces
+  expect(store.triggerHints.list()).toEqual(
+    new Map([
+      ['p1', { nextScheduleAt: 400, hasPreviewTrigger: false }],
+      ['p2', { nextScheduleAt: null, hasPreviewTrigger: true }],
+      ['p3', { nextScheduleAt: 900, hasPreviewTrigger: true }],
+    ]),
+  );
+  expect(store.triggerHints.due(899)).toEqual(['p1']);
+  expect(store.triggerHints.due(900)).toEqual(['p1', 'p3']);
+
+  store.triggerHints.set('p1', { nextScheduleAt: null, hasPreviewTrigger: false }); // needs nothing: no row
+  expect([...store.triggerHints.list().keys()]).toEqual(['p2', 'p3']);
+
+  const plan = db.prepare('EXPLAIN QUERY PLAN SELECT project_id FROM trigger_wake_hints WHERE next_schedule_at IS NOT NULL AND next_schedule_at <= 900 ORDER BY next_schedule_at').all() as { detail: string }[];
+  expect(plan.map(({ detail }) => detail)).toEqual([expect.stringMatching(/^SEARCH trigger_wake_hints USING INDEX trigger_wake_due/)]);
+
+  expect(store.projects.remove('p3')).toBe(true);
+  expect([...store.triggerHints.list().keys()]).toEqual(['p2']);
+  expect(() => db.prepare('INSERT INTO trigger_wake_hints (project_id, next_schedule_at, has_preview_trigger) VALUES (?, NULL, 0)').run('p2')).toThrow(/CHECK|UNIQUE/);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});

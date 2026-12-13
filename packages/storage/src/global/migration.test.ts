@@ -41,6 +41,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 20, name: 'preview_config' },
     { version: 21, name: 'parallel_reviewers' },
     { version: 22, name: 'subscription_secrets' },
+    { version: 23, name: 'trigger_wake_hints' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -51,7 +52,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   expect(tables).toEqual(
     [
       'agents', 'concurrency_leases', 'integration_connections', 'previews', 'projects', 'push_subscriptions', 'schema_migrations', 'settings',
-      'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'workflow_step_models', 'workflow_steps', 'workflows',
+      'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'trigger_wake_hints', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
   expect(db.prepare('SELECT count(*) AS rows FROM settings').get()).toEqual({ rows: 1 });

@@ -21,6 +21,7 @@ import retireMidnightAndHighlight from './019_retire_midnight_and_highlight';
 import previewConfig from './020_preview_config';
 import parallelReviewers from './021_parallel_reviewers';
 import subscriptionSecrets from './022_subscription_secrets';
+import triggerWakeHints from './023_trigger_wake_hints';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -46,4 +47,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 20, name: 'preview_config', sql: previewConfig },
   { version: 21, name: 'parallel_reviewers', sql: parallelReviewers },
   { version: 22, name: 'subscription_secrets', sql: subscriptionSecrets },
+  { version: 23, name: 'trigger_wake_hints', sql: triggerWakeHints },
 ];

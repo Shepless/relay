@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import type { ServerToEngine } from '@relay-v3/contract';
+import { controlStore } from './fixture';
 import { previewHost } from '../previews/fixture';
 import type { EngineState } from '../supervisor/lifecycle';
 import { TriggerWake } from './trigger-wake';
@@ -66,6 +67,32 @@ test('a failed preview goes straight to a running engine, wakes a cold one only 
   await vi.waitFor(() => expect(fake.sent).toHaveLength(2));
   expect(fake.wake.mock.calls).toEqual([['p-b']]);
   expect(fake.sent[1]).toEqual(['p-b', { type: 'event.internal', event: 'preview_unhealthy', detail: 'web failed', at: NOW }]);
+});
+
+test('hints held in global.db survive a server restart: a new TriggerWake wakes the due cold project and clears its hint', async () => {
+  const store = controlStore({ now: 1 });
+  store.projects.add({ id: 'p-c', name: 'C', path: '/projects/c', position: 2 });
+  const known = ['p-a', 'p-b', 'p-c'];
+  const create = (fake: ReturnType<typeof engines>) =>
+    new TriggerWake({ engines: fake, exists: (projectId) => known.includes(projectId), now: () => NOW, persistence: store.triggerHints });
+
+  const before = create(engines({}));
+  before.hint('p-a', { nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
+  before.hint('p-b', { nextScheduleAt: NOW + 10, hasPreviewTrigger: true });
+  before.hint('p-c', { nextScheduleAt: null, hasPreviewTrigger: false });
+
+  const fake = engines({});
+  const after = create(fake);
+  expect(await after.sweep()).toEqual(['p-a']);
+  expect(store.triggerHints.list()).toEqual(new Map([['p-b', { nextScheduleAt: NOW + 10, hasPreviewTrigger: true }]]));
+
+  // a restart after the sweep does not wake it again, and the failed-preview trigger of the other still wakes it
+  const again = engines({});
+  const third = create(again);
+  expect(await third.sweep()).toEqual([]);
+  third.unhealthy('p-b', 'web failed');
+  await vi.waitFor(() => expect(again.sent).toHaveLength(1));
+  expect(again.wake.mock.calls).toEqual([['p-b']]);
 });
 
 let host: Awaited<ReturnType<typeof previewHost>> | undefined;

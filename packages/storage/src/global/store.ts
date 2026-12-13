@@ -8,6 +8,7 @@ import { Projects } from './projects';
 import { PushSubscriptions } from './push-subscriptions';
 import { SettingsStore } from './settings';
 import { SubscriptionsStore } from './subscriptions';
+import { TriggerHints } from './trigger-hints';
 import { Workflows } from './workflows';
 
 /** `global.db`, the host-wide control plane `relay-server` alone owns: one typed part per table. */
@@ -19,6 +20,7 @@ export class GlobalStore {
   readonly pushSubscriptions: PushSubscriptions;
   readonly settings: SettingsStore;
   readonly leases: Leases;
+  readonly triggerHints: TriggerHints;
   readonly workflows: Workflows;
 
   /** `now` is the clock for stored times and lease expiry, in epoch milliseconds. */
@@ -30,6 +32,7 @@ export class GlobalStore {
     this.pushSubscriptions = new PushSubscriptions(conn, now);
     this.settings = new SettingsStore(conn);
     this.leases = new Leases(conn, now);
+    this.triggerHints = new TriggerHints(conn);
     this.workflows = new Workflows(conn, now);
   }
 }
