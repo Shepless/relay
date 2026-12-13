@@ -131,7 +131,7 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
         ) : entry.status !== 'error' && <p className="text-muted-foreground">Loading the slice…</p>}
       </div>
     </Sheet>
-    <AgentTranscriptSlideOver projectId={projectId} agent={opened === null ? null : stepTranscriptOf(title, opened)} onClose={() => setOpened(null)} />
+    <AgentTranscriptSlideOver projectId={projectId} agent={stepTranscriptOf(title, opened)} onClose={() => setOpened(null)} />
     </>
   );
 }

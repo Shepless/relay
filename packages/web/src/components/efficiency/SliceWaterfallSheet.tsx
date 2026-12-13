@@ -16,7 +16,7 @@ import { useDrilldown } from './drilldown';
 import { checkRunPhaseLabel, compactTokens, failureLabel, percent, routeOf, span, storedVerdictLabel } from './format';
 import { ReportNote } from './ReportNote';
 import { AgentTranscriptSlideOver } from '../AgentTranscriptSlideOver';
-import { stepTranscriptOf } from '../SliceStepTrack';
+import { stepTranscriptOf, type TranscriptStep } from '../SliceStepTrack';
 
 type Waterfall = RpcOutput<'efficiency.sliceWaterfall'>;
 type Step = Waterfall['steps'][number];
@@ -222,13 +222,17 @@ function WaterfallContent({ slice, chosenRunId, onChooseRun, onTranscript }: { r
   );
 }
 
+/** A waterfall step as a transcript step: its outcome is its state, and no outcome yet means it is still working. */
+const transcriptStepOf = (step: Step): TranscriptStep => ({
+  name: step.stepName, status: step.outcome ?? 'running', sessionId: step.sessionId ?? null, startedAt: step.createdAt, endedAt: step.endedAt,
+});
+
 function OpenSlice({ projectId, sliceId, onBack, onClose }: Omit<SliceWaterfallSheetProps, 'sliceId'> & { readonly sliceId: SliceId }) {
   const [runId, setRunId] = useState<RunId | null>(null);
   const read = useDrilldown('efficiency.sliceWaterfall', runId === null ? { sliceId } : { sliceId, runId }, projectId);
   const slice = read.value;
   const [opened, setOpened] = useState<Step | null>(null);
-  // the step's outcome is its state here: no outcome yet means it is still working
-  const agent = opened === null ? null : stepTranscriptOf(slice?.title ?? 'Slice', { name: opened.stepName, status: opened.outcome ?? 'running', sessionId: opened.sessionId ?? null, startedAt: opened.createdAt, endedAt: opened.endedAt });
+  const agent = stepTranscriptOf(slice?.title ?? 'Slice', opened === null ? null : transcriptStepOf(opened));
   return (
     <>
     <Sheet

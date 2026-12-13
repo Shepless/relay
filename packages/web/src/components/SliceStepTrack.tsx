@@ -40,10 +40,13 @@ function markOf(step: Step, status: SliceStatus): Mark {
   return status.kind === 'building' ? mark : 'held';
 }
 
-/** A step that ran in a worker session, as the transcript slide-over shows an agent; null while it has no session. */
+/**
+ * A step that ran in a worker session, as the transcript slide-over shows an agent; null while none is opened or it
+ * has no session (the slide-over is closed).
+ */
 export type TranscriptStep = Pick<Step, 'name' | 'status' | 'sessionId' | 'startedAt' | 'endedAt'>;
-export function stepTranscriptOf(title: string, step: TranscriptStep): RunningAgent | null {
-  if (step.sessionId == null) return null;
+export function stepTranscriptOf(title: string, step: TranscriptStep | null): RunningAgent | null {
+  if (step === null || step.sessionId == null) return null;
   const mark = MARK_OF[step.status];
   const state = mark === 'active' ? 'running' : mark === 'done' ? 'done' : 'failed';
   return { sessionId: step.sessionId, agent: step.name, title: `${title} · ${step.name}`, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt ?? null };
