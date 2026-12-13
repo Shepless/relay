@@ -1,14 +1,26 @@
 // Server-owned state machine for interactive subscription sign-in flows: at most one active flow per subscription and
 // 4 host-wide, piped stdio with detached process-group teardown, strict timeouts, and redacted diagnostics.
-import { launchConfigProblems, type RpcOutput, type Subscription, type SubscriptionAuthFlow, type SubscriptionAuthInteraction } from '@relay-v3/contract';
+import { launchConfigProblems, type RpcOutput, type SubscriptionAuthFlow } from '@relay-v3/contract';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  createBuiltinAuthDrivers,
+  redactAuthOutput,
+  writeStdinLine,
+  type AuthDriver,
+  type AuthDriverContext,
+  type AuthDriverHandle,
+  type AuthDriverHooks,
+  type AuthProcess,
+  type AuthProcessSpawner,
+} from '../providers/auth-drivers';
 import { messageOf } from '../providers/json';
 import { sanitizeEnv, validateLaunch } from '../providers/launch';
-import type { AcpProbe, ProviderTools } from '../providers/types';
 import { CodedError } from '../ws/project-served';
+
+export { redactAuthOutput, type AuthDriver, type AuthDriverContext, type AuthProcess };
 
 const MAX_CONCURRENT_FLOWS = 4;
 const INITIAL_PROMPT_TIMEOUT_MS = 15_000;
@@ -18,57 +30,8 @@ const VERIFY_TIMEOUT_MS = 30_000;
 const TERMINAL_RETAIN_MS = 60_000;
 const KILL_GRACE_MS = 2_000;
 const MAX_CODE_LENGTH = 4_096;
-const MAX_TAIL_CHARS = 1_024;
-
-// CSI and OSC terminal escape sequences stripped from CLI output before parsing or displaying.
-const ANSI_PATTERN = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
-const SECRET_PATTERNS: readonly RegExp[] = [/sk-[A-Za-z0-9_-]{10,}/g, /AIza[A-Za-z0-9_-]{10,}/g, /Bearer\s+\S+/gi];
 
 type SignInOutput = RpcOutput<'global.subscriptions.signIn'>;
-
-/** A detached auth CLI child process with piped stdio and a single settled exit promise. */
-export interface AuthProcess {
-  readonly pid: number | undefined;
-  readonly stdin: NodeJS.WritableStream | null;
-  readonly stdout: NodeJS.ReadableStream | null;
-  readonly stderr: NodeJS.ReadableStream | null;
-  readonly exited: Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>;
-  kill(signal?: NodeJS.Signals): void;
-}
-
-type AuthProcessSpawner = (command: string, args: readonly string[], env: Readonly<Record<string, string>>) => AuthProcess;
-
-interface AuthDriverHooks {
-  setWaiting(interaction: SubscriptionAuthInteraction, message?: string | null, ttlMs?: number): void;
-  setVerifying(message?: string | null): void;
-  succeed(message?: string | null): void;
-  fail(message: string): void;
-  commandRequired(command: string, message: string): void;
-}
-
-interface AuthDriverHandle {
-  submit?(code: string): Promise<void> | void;
-  cancel?(): Promise<void> | void;
-  readonly process?: AuthProcess;
-}
-
-export interface AuthDriverContext {
-  readonly subscription: Subscription;
-  readonly methodId?: string;
-  readonly env: Readonly<Record<string, string>>;
-  readonly spawnAuth: AuthProcessSpawner;
-  readonly runProgram: ProviderTools['run'];
-  readonly probeAcp: (methodId?: string) => Promise<AcpProbe>;
-  readonly signInCommand: string | null;
-}
-
-export interface AuthDriver {
-  readonly key: string;
-  start(ctx: AuthDriverContext, hooks: AuthDriverHooks): Promise<AuthDriverHandle>;
-  logout?(ctx: AuthDriverContext): Promise<void>;
-  onSecretSet?(ctx: AuthDriverContext, envKey: string, value: string): Promise<void>;
-  onSecretCleared?(ctx: AuthDriverContext, envKey: string): Promise<void>;
-}
 
 interface AuthFlowLimits {
   readonly maxConcurrentFlows: number;
@@ -97,16 +60,6 @@ function resolveLimits(options: Partial<AuthFlowLimits>): AuthFlowLimits {
     terminalRetainMs: options.terminalRetainMs ?? TERMINAL_RETAIN_MS,
     killGraceMs: options.killGraceMs ?? KILL_GRACE_MS,
   };
-}
-
-/** Strips ANSI color/cursor escape sequences from CLI output. */
-const stripAnsi = (text: string): string => text.replace(ANSI_PATTERN, '');
-
-/** Strips ANSI, redacts known token/API-key patterns, and keeps at most the trailing `maxChars` characters. */
-export function redactAuthOutput(text: string, maxChars = MAX_TAIL_CHARS): string {
-  let clean = stripAnsi(text);
-  for (const pattern of SECRET_PATTERNS) clean = clean.replace(pattern, '[REDACTED]');
-  return clean.length > maxChars ? clean.slice(-maxChars) : clean;
 }
 
 /** Whether `command` is a plain program and arguments with no shell syntax. */
@@ -161,27 +114,6 @@ function spawnAuthProcess(command: string, args: readonly string[], env: Readonl
       }
     },
   };
-}
-
-/** Writes one line to an auth CLI's stdin and awaits callback/error settlement so async EPIPE fails immediately. */
-function writeStdinLine(stdin: NodeJS.WritableStream, line: string): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const onError = (error: Error): void => done(error);
-    const done = (error?: Error | null): void => {
-      if (settled) return;
-      settled = true;
-      if (!error) stdin.off('error', onError);
-      if (error) reject(error);
-      else resolve();
-    };
-    stdin.once('error', onError);
-    try {
-      stdin.write(`${line}\n`, done);
-    } catch (error) {
-      done(error instanceof Error ? error : new Error(String(error)));
-    }
-  });
 }
 
 /** Sends SIGTERM to a detached auth process group, escalating to SIGKILL after `graceMs`. */
@@ -279,7 +211,7 @@ export class AuthFlowManager {
   constructor(options: AuthFlowManagerOptions = {}) {
     this.now = options.now ?? Date.now;
     this.onChange = options.onChange ?? (() => undefined);
-    this.drivers = options.drivers ?? new Map();
+    this.drivers = options.drivers ?? createBuiltinAuthDrivers(this.now);
     this.spawnAuth = options.spawnAuth ?? spawnAuthProcess;
     this.limits = resolveLimits(options);
   }

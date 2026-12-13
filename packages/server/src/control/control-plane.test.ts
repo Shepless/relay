@@ -10,6 +10,7 @@ import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
 import { Multiplexer } from '../ws/multiplexer';
 import { systemViews, viewOfTable } from '../ws/system-views';
+import { AuthFlowManager } from './auth-flows';
 import { engineArgs } from './engines';
 import { controlStore, fakeEngines, fakeTools, probeAnswer, testGovernor } from './fixture';
 import { IntegrationsService } from './integrations';
@@ -175,18 +176,18 @@ test('boot settles crashed probes; the catalog is read from global.db; a failed 
 test('sign-in authenticates over ACP when the tool advertises a method, else answers its terminal command', async () => {
   const tools = fakeTools();
   const { store, rpc } = plane([], tools);
-  await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'codex', label: 'Codex' });
-  expect(await rpc['global.subscriptions.signIn']({ op: 'start', id: 'codex' })).toMatchObject({
+  await rpc['global.subscriptions.change']({ op: 'add', id: 'open-code', providerKey: 'acp', label: 'OpenCode', launch: customTool });
+  expect(await rpc['global.subscriptions.signIn']({ op: 'start', id: 'open-code' })).toMatchObject({
     status: 'command_required',
-    command: 'codex login --device-auth',
-    flow: { phase: 'waiting', interaction: { kind: 'command', command: 'codex login --device-auth' } },
+    command: 'opencode',
+    flow: { phase: 'waiting', interaction: { kind: 'command', command: 'opencode' } },
     message: expect.any(String),
   });
 
-  store.subscriptions.recordProbe('codex', { ...probeRecordOf(store.subscriptions.get('codex')!), auth: { signedIn: false, account: null, signInCommand: 'codex login', authMethods: [{ id: 'chatgpt', name: 'ChatGPT', description: null }] } });
-  expect(await rpc['global.subscriptions.signIn']({ op: 'start', id: 'codex' })).toMatchObject({ status: 'signed_in', flow: { phase: 'succeeded' } });
-  expect(tools.probe).toHaveBeenLastCalledWith(expect.anything(), { methodId: 'chatgpt' });
-  expect(store.subscriptions.get('codex')!.auth.signedIn).toBe(true);
+  store.subscriptions.recordProbe('open-code', { ...probeRecordOf(store.subscriptions.get('open-code')!), auth: { signedIn: false, account: null, signInCommand: 'opencode', authMethods: [{ id: 'oauth', name: 'OAuth', description: null }] } });
+  expect(await rpc['global.subscriptions.signIn']({ op: 'start', id: 'open-code' })).toMatchObject({ status: 'signed_in', flow: { phase: 'succeeded' } });
+  expect(tools.probe).toHaveBeenLastCalledWith(expect.anything(), { methodId: 'oauth' });
+  expect(store.subscriptions.get('open-code')!.auth.signedIn).toBe(true);
 });
 
 test('each engine is started with its data folder and its git repository', () => {
@@ -751,7 +752,7 @@ test('SubscriptionService injects opened SecretBox env into probes, auth, usage 
     probe: vi.fn(async () => probeAnswer(['opus'], { agentVersion: '1.5.0', transcript: 'Current week (all models)\n12% used\n' })),
   });
   const box = new SecretBox(Buffer.alloc(32, 7), 1, 'subscription_secret');
-  const subscriptions = new SubscriptionService(store, engines, tools, () => 1_000, box);
+  const subscriptions = new SubscriptionService(store, engines, tools, () => 1_000, box, new AuthFlowManager({ now: () => 1_000, drivers: new Map() }));
   const rpc = globalHandlers({ store, engines, subscriptions });
 
   await rpc['global.subscriptions.change']({
