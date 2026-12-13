@@ -91,6 +91,15 @@ function cloneFailure(error: unknown): Error {
   return new Error(`Cloning failed: ${detail}`);
 }
 
+/** Refuses a URL, folder or branch that is not allowed, before anything touches the disk; returns the folder to use. */
+function validateClone(url: string, folder: string | undefined, branch: string | undefined): string {
+  if (!CLONE_URL.test(url)) throw new Error('Clone URL must start with https://, ssh:// or git@ (local paths and other transports are not allowed)');
+  const name = folder ?? defaultFolder(url);
+  if (!FOLDER_NAME.test(name) || name === '..') throw new Error(`"${name}" is not a valid folder name: use one plain name without slashes`);
+  if (branch !== undefined && (!BRANCH_NAME.test(branch) || branch.includes('..'))) throw new Error(`"${branch}" is not a valid branch name`);
+  return name;
+}
+
 /**
  * Clones `url` into `projectsRoot/<folder>` (the URL's own name when no folder is given) and returns the real path.
  * Only https, ssh and `git@` remotes are accepted, the folder must be a single new name inside the root, and git
@@ -98,10 +107,7 @@ function cloneFailure(error: unknown): Error {
  */
 export async function cloneRepository(request: { url: string; projectsRoot: string; folder?: string | undefined; branch?: string | undefined }): Promise<string> {
   const { url, projectsRoot, branch } = request;
-  if (!CLONE_URL.test(url)) throw new Error('Clone URL must start with https://, ssh:// or git@ (local paths and other transports are not allowed)');
-  const folder = request.folder ?? defaultFolder(url);
-  if (!FOLDER_NAME.test(folder) || folder === '..') throw new Error(`"${folder}" is not a valid folder name: use one plain name without slashes`);
-  if (branch !== undefined && (!BRANCH_NAME.test(branch) || branch.includes('..'))) throw new Error(`"${branch}" is not a valid branch name`);
+  const folder = validateClone(url, request.folder, branch);
   await mkdir(absolute(projectsRoot), { recursive: true });
   const root = await realpath(projectsRoot);
   const destination = join(root, folder);
