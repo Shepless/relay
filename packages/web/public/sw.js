@@ -2,15 +2,24 @@
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
+/** Previews and the terminal are proxied on the same origin; they are not Relay app windows. */
+const isAppWindow = (client) => {
+  const path = new URL(client.url).pathname;
+  return path !== '/terminal' && !path.startsWith('/terminal/') && !path.startsWith('/preview/');
+};
+
 /** Only an in-app hash route may be opened; anything else falls back to the app root. */
 const safeHash = (url) => (typeof url === 'string' && /^\/#\/[^\s]*$/.test(url) ? url.slice(1) : '#/');
 
 self.addEventListener('push', (event) => {
   let data = {};
   try {
-    data = event.data ? event.data.json() : {};
+    // Valid JSON can still be a non-object (e.g. `null`), which must not reach `data.title`.
+    const parsed = event.data ? event.data.json() : null;
+    data = parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
-    data = {};
+    // Non-JSON payloads are shown as a plain-text body.
+    data = { body: event.data ? event.data.text() : '' };
   }
   const title = typeof data.title === 'string' && data.title !== '' ? data.title : 'Relay';
   event.waitUntil(
@@ -29,7 +38,7 @@ self.addEventListener('notificationclick', (event) => {
   const hash = (event.notification.data && event.notification.data.hash) || '#/';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
-      const open = windows[0];
+      const open = windows.find(isAppWindow);
       if (!open) return self.clients.openWindow('/' + hash);
       open.postMessage({ type: 'relay:navigate', hash });
       return open.focus();
