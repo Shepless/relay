@@ -87,8 +87,8 @@ const hashOf = (text: string): string => createHash('sha256').update(text).diges
 export function promptAssembler(conn: Pick<SqlConnection, 'prepare' | 'transaction'>, sources: PromptSources): PromptAssembler {
   const now = sources.now ?? Date.now;
   return async ({ sessionId, instructions, task }) => {
-    const [globalRules, projectRules] = await Promise.all([sources.globalRules(), sources.projectRules()]);
-    const prompt = assemblePrompt({ instructions, globalRules, projectRules, docs: loadLivingDocs(sources.recordsDir), recordsDir: sources.recordsDir, task });
+    const [globalRules, projectRules, docs] = await Promise.all([sources.globalRules(), sources.projectRules(), loadLivingDocs(sources.recordsDir)]);
+    const prompt = assemblePrompt({ instructions, globalRules, projectRules, docs, recordsDir: sources.recordsDir, task });
     if (prompt.included.length === 0) return prompt.text;
     const at = now();
     const delivered = conn.prepare(DELIVERED);

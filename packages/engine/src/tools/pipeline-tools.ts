@@ -233,7 +233,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       check: tests.command !== null,
       release: !('mode' in deployment.target && deployment.target.mode === 'none'),
       rules: (await settings['roadmap.rules']({ op: 'get' })).content.trim() !== '',
-      docs: loadLivingDocs(places.recordsDir).length > 0,
+      docs: (await loadLivingDocs(places.recordsDir)).length > 0,
     };
     /** What the repository suggests for the check, and where the deployment target came from and what is wrong with it: advice, never acted on. */
     const advice: Partial<Record<SetupId, object>> = {

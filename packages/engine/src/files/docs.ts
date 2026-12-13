@@ -3,8 +3,7 @@
 // text, so a hand-written or hand-edited file is never rejected.
 import { recordKindOf, recordTitleOf } from '@relay-v3/contract';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { link, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assertSavedRecord } from '../tools/records';
 
@@ -17,6 +16,8 @@ const SLUG_MAX_CHARS = 60;
 const TITLE_MAX_CHARS = 200;
 const SUMMARY_MAX_CHARS = 280;
 const BODY_MAX_BYTES = 512 * 1024;
+/** Room above `BODY_MAX_BYTES` for frontmatter so a max-size doc written by `saveLivingDoc` is never skipped before parsing. */
+const DOC_FILE_MAX_BYTES = BODY_MAX_BYTES + 4 * 1024;
 /** How many names (`slug`, `slug-2`, …) a new doc tries before giving up. */
 const SLUG_TRIES = 999;
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)(?:\r?\n)?/;
@@ -88,15 +89,35 @@ export function formatLivingDoc(doc: Pick<LivingDoc, 'title' | 'summary' | 'alwa
   return `---\ntitle: ${scalar(oneLine(doc.title))}\nsummary: ${scalar(oneLine(doc.summary))}\nalwaysInclude: ${doc.alwaysInclude}\n---\n\n${doc.body}`;
 }
 
+const noEntry = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT';
+
+/** Reads one Living Doc; skips files that vanished (`ENOENT`) or exceed the doc size bound. */
+async function loadDoc(dir: string, name: string): Promise<LivingDoc | null> {
+  const file = join(dir, name);
+  try {
+    const info = await stat(file);
+    if (!info.isFile() || info.size > DOC_FILE_MAX_BYTES) return null;
+    const doc = parseLivingDoc(`${DOCS_FOLDER}/${name}`, await readFile(file, 'utf8'));
+    return Buffer.byteLength(doc.body) > BODY_MAX_BYTES ? null : doc;
+  } catch (error) {
+    if (noEntry(error)) return null;
+    throw error;
+  }
+}
+
 /** Every Living Doc under `recordsDir`, alphabetical by path; a missing folder holds none. */
-export function loadLivingDocs(recordsDir: string): LivingDoc[] {
+export async function loadLivingDocs(recordsDir: string): Promise<LivingDoc[]> {
   const dir = join(recordsDir, DOCS_FOLDER);
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+  const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
+    if (noEntry(error)) return [];
+    throw error;
+  });
+  const names = entries
+    .filter((entry) => entry.isFile() && recordKindOf(`${DOCS_FOLDER}/${entry.name}`) === 'doc')
     .map((entry) => entry.name)
-    .sort()
-    .map((name) => parseLivingDoc(`${DOCS_FOLDER}/${name}`, readFileSync(join(dir, name), 'utf8')));
+    .sort();
+  const docs = await Promise.all(names.map((name) => loadDoc(dir, name)));
+  return docs.filter((doc): doc is LivingDoc => doc !== null);
 }
 
 /**

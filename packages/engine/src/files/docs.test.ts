@@ -2,14 +2,34 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { dispatchProject } from '../acp/fixture';
-import { formatLivingDoc, loadLivingDocs, parseLivingDoc, slugOf } from './docs';
+import { formatLivingDoc, loadLivingDocs, parseLivingDoc, saveLivingDoc, slugOf } from './docs';
 import { migrateKnowledgePacksToDocs } from './migrate';
 import { assemblePrompt, promptAssembler } from './prompt';
 
+const hooks: { onStat?: ((path: string) => void) | undefined; onReadFile?: ((path: string) => void) | undefined } = {};
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    stat: (...args: Parameters<typeof actual.stat>) => {
+      hooks.onStat?.(String(args[0]));
+      return actual.stat(...args);
+    },
+    readFile: (...args: Parameters<typeof actual.readFile>) => {
+      hooks.onReadFile?.(String(args[0]));
+      return actual.readFile(...args);
+    },
+  };
+});
+
 const cleanups: (() => void)[] = [];
-afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
+afterEach(() => {
+  hooks.onStat = undefined;
+  hooks.onReadFile = undefined;
+  cleanups.splice(0).forEach((cleanup) => cleanup());
+});
 
 /** A project folder, removed after the test. */
 function projectDir(): string {
@@ -45,11 +65,35 @@ test('a doc with no, partial or unreadable frontmatter is still a doc: its field
   expect(parseLivingDoc('docs/b.md', '---\nalwaysInclude: yes\n---\nBody.')).toMatchObject({ alwaysInclude: false, body: 'Body.' });
 });
 
-test('loading reads only .md files of the docs folder, alphabetically, and none from a missing folder', () => {
+test('loading reads only valid doc files of the docs folder, alphabetically, and none from a missing folder', async () => {
   const dir = projectDir();
-  expect(docsOf(dir)).toEqual([]);
-  write(dir, { 'records/docs/b.md': 'B', 'records/docs/a.md': 'A', 'records/docs/a.md.tmp.1.ff': 'half', 'records/docs/notes.txt': 'no', 'records/reports/r.md': 'no' });
-  expect(docsOf(dir).map((doc) => doc.path)).toEqual(['docs/a.md', 'docs/b.md']);
+  expect(await docsOf(dir)).toEqual([]);
+  write(dir, {
+    'records/docs/b.md': 'B',
+    'records/docs/a.md': 'A',
+    'records/docs/.draft.md': 'hidden',
+    [`records/docs/${'x'.repeat(198)}.md`]: 'too long',
+    'records/docs/a.md.tmp.1.ff': 'half',
+    'records/docs/notes.txt': 'no',
+    'records/docs/sub.md/nested.md': 'dir',
+    'records/reports/r.md': 'no',
+  });
+  expect((await docsOf(dir)).map((doc) => doc.path)).toEqual(['docs/a.md', 'docs/b.md']);
+});
+
+test('loading skips oversized files and tolerates ENOENT races without throwing', async () => {
+  const dir = projectDir();
+  write(dir, {
+    'records/docs/ok.md': 'OK',
+    'records/docs/huge.md': 'x'.repeat(600 * 1024),
+    'records/docs/over-body.md': 'y'.repeat(512 * 1024 + 1),
+    'records/docs/vanish-stat.md': 'gone before stat',
+    'records/docs/vanish-read.md': 'gone before read',
+  });
+  await saveLivingDoc(join(dir, 'records'), { title: 'Max', summary: 'at limit', alwaysInclude: false, body: 'z'.repeat(512 * 1024) });
+  hooks.onStat = (path) => { if (path.endsWith('vanish-stat.md')) rmSync(path, { force: true }); };
+  hooks.onReadFile = (path) => { if (path.endsWith('vanish-read.md')) rmSync(path, { force: true }); };
+  expect((await docsOf(dir)).map((doc) => doc.path)).toEqual(['docs/max.md', 'docs/ok.md']);
 });
 
 /** The shipped packs' shape: a `pack.md` with list frontmatter, plus topic files. */
@@ -67,7 +111,7 @@ test('startup moves every pack, all its text and its everyone flag, into docs, s
   write(dir, { ...PACKS, 'records/milestones/m1.md': 'old', 'records/slices/s1.md': 'old', 'records/reports/keep.md': 'kept' });
   await migrateKnowledgePacksToDocs(dir);
 
-  const docs = docsOf(dir);
+  const docs = await docsOf(dir);
   expect(docs.map(({ path, title, summary, alwaysInclude }) => ({ path, title, summary, alwaysInclude }))).toEqual([
     { path: 'docs/v3-architecture.md', title: 'Architecture', summary: 'Locked roles.', alwaysInclude: true },
     { path: 'docs/v3-frontend.md', title: 'Frontend', summary: 'Primitives and tokens.', alwaysInclude: false },
@@ -85,7 +129,7 @@ test('startup moves every pack, all its text and its everyone flag, into docs, s
   // A second start has nothing to do, and an edited doc is never overwritten.
   write(dir, { 'records/docs/v3-frontend.md': 'My edit.' });
   await migrateKnowledgePacksToDocs(dir);
-  expect(docsOf(dir).map((doc) => doc.body)).toEqual([docs[0]?.body, 'My edit.']);
+  expect((await docsOf(dir)).map((doc) => doc.body)).toEqual([docs[0]?.body, 'My edit.']);
 });
 
 test('a doc already on disk is kept and its pack still set aside; packs that share a slug get their own docs; a stale knowledge.migrated is not replaced', async () => {
@@ -95,7 +139,7 @@ test('a doc already on disk is kept and its pack still set aside; packs that sha
     'records/docs/same-name.md': 'Mine.', 'knowledge.migrated/old.md': 'older',
   });
   await migrateKnowledgePacksToDocs(dir);
-  expect(docsOf(dir).map((doc) => [doc.path, doc.body])).toEqual([['docs/same-name-2.md', 'Two.'], ['docs/same-name.md', 'Mine.']]);
+  expect((await docsOf(dir)).map((doc) => [doc.path, doc.body])).toEqual([['docs/same-name-2.md', 'Two.'], ['docs/same-name.md', 'Mine.']]);
   expect(readFileSync(join(dir, 'knowledge.migrated', 'old.md'), 'utf8')).toBe('older');
   expect(readdirSync(dir).filter((name) => name.startsWith('knowledge.migrated-'))).toHaveLength(1);
 });
@@ -105,7 +149,7 @@ test('a pack that cannot be read leaves knowledge in place, the others converted
   write(dir, { 'knowledge/good/pack.md': '---\ntitle: Good\n---\nGood.', 'knowledge/bad/pack.md/x': '' });
   await expect(migrateKnowledgePacksToDocs(dir)).rejects.toThrow('knowledge packs not migrated (knowledge/ left in place): bad:');
   expect(existsSync(join(dir, 'knowledge', 'bad'))).toBe(true);
-  expect(docsOf(dir).map((doc) => doc.path)).toEqual(['docs/good.md']);
+  expect((await docsOf(dir)).map((doc) => doc.path)).toEqual(['docs/good.md']);
   rmSync(join(dir, 'knowledge', 'bad'), { recursive: true });
   await migrateKnowledgePacksToDocs(dir);
   expect(existsSync(join(dir, 'knowledge.migrated', 'good'))).toBe(true);
