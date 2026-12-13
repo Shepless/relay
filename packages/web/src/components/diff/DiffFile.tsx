@@ -31,7 +31,7 @@ interface DiffFileProps {
 }
 
 /** The element id of a line a reviewer callout points at. */
-export const lineId = (fileId: string, line: number | null | undefined): string => `${fileId}-L${line}`;
+const lineId = (fileId: string, line: number | null | undefined): string => `${fileId}-L${line}`;
 
 const REASON = { file_too_large: 'This file is too large to show in the overview.', diff_budget_exceeded: 'The overview ran out of room before this file.' } as const;
 
