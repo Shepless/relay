@@ -251,7 +251,35 @@ interface FooterParams {
   readonly onClose: () => void;
 }
 
-function buildFooter({ tab, flow, interaction, pending, codeReady, secretCanSave, onCancelFlow, onProbe, onClose }: FooterParams): ReactNode {
+function buildInteractionFooter(
+  interaction: SubscriptionAuthInteraction,
+  verifying: boolean,
+  { pending, codeReady, onCancelFlow, onProbe, onClose }: Pick<FooterParams, 'pending' | 'codeReady' | 'onCancelFlow' | 'onProbe' | 'onClose'>,
+): ReactNode {
+  switch (interaction.kind) {
+    case 'browser_code':
+      return (
+        <>
+          <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>
+          <Button variant="primary" type="submit" form={CODE_FORM} loading={verifying} disabled={pending || verifying || !codeReady}>
+            {verifying ? 'Verifying…' : 'Complete sign-in'}
+          </Button>
+        </>
+      );
+    case 'device_code':
+      return <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
+    case 'command':
+      return (
+        <>
+          <Button onClick={onClose}>Close</Button>
+          <Button variant="primary" disabled={pending} onClick={onProbe}>Probe now</Button>
+        </>
+      );
+  }
+}
+
+function buildFooter(params: FooterParams): ReactNode {
+  const { tab, flow, interaction, pending, secretCanSave, onCancelFlow, onClose } = params;
   if (tab === 'secret') {
     return (
       <>
@@ -260,34 +288,10 @@ function buildFooter({ tab, flow, interaction, pending, codeReady, secretCanSave
       </>
     );
   }
-  if (flow?.phase === 'starting') {
-    return <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
-  }
-  if (interaction?.kind === 'browser_code') {
-    const verifying = flow?.phase === 'verifying';
-    return (
-      <>
-        <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>
-        <Button variant="primary" type="submit" form={CODE_FORM} loading={verifying} disabled={pending || verifying || !codeReady}>
-          {verifying ? 'Verifying…' : 'Complete sign-in'}
-        </Button>
-      </>
-    );
-  }
-  if (interaction?.kind === 'device_code') {
-    return <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
-  }
-  if (interaction?.kind === 'command') {
-    return (
-      <>
-        <Button onClick={onClose}>Close</Button>
-        <Button variant="primary" disabled={pending} onClick={onProbe}>Probe now</Button>
-      </>
-    );
-  }
-  if (flow?.phase === 'succeeded') {
-    return <Button variant="primary" onClick={onClose}>Done</Button>;
-  }
+  const phase = flow?.phase;
+  if (phase === 'starting') return <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
+  if (interaction !== null) return buildInteractionFooter(interaction, phase === 'verifying', params);
+  if (phase === 'succeeded') return <Button variant="primary" onClick={onClose}>Done</Button>;
   return <Button onClick={onClose}>Close</Button>;
 }
 
@@ -303,42 +307,63 @@ interface InteractiveBodyProps {
   readonly onSwitchToSecret: () => void;
 }
 
+interface ActiveInteractionStepProps {
+  readonly providerKey: string;
+  readonly interaction: SubscriptionAuthInteraction;
+  readonly verifying: boolean;
+  readonly pending: boolean;
+  readonly code: string;
+  readonly onCodeChange: (value: string) => void;
+  readonly onSubmitCode: () => void;
+}
+
+function ActiveInteractionStep({ providerKey, interaction, verifying, pending, code, onCodeChange, onSubmitCode }: ActiveInteractionStepProps) {
+  switch (interaction.kind) {
+    case 'browser_code':
+      return (
+        <BrowserCodeStep
+          providerKey={providerKey}
+          interaction={interaction}
+          verifying={verifying}
+          pending={pending}
+          code={code}
+          onCodeChange={onCodeChange}
+          onSubmit={onSubmitCode}
+        />
+      );
+    case 'device_code':
+      return <DeviceCodeStep providerKey={providerKey} interaction={interaction} verifying={verifying} />;
+    case 'command':
+      return <CommandFallbackBox command={interaction.command} prompt={interaction.prompt} />;
+  }
+}
+
 function InteractiveBody({ subscription, methods, flow, pending, code, onCodeChange, onStart, onSubmitCode, onSwitchToSecret }: InteractiveBodyProps) {
-  if (flow?.phase === 'starting') {
-    return (
-      <Row gap={3} className="rounded-md border border-border bg-background p-3">
-        <Icon name="loader-circle" className="text-info motion-safe:animate-spin" />
-        <Column gap={0} className="flex-1">
-          <Text variant="label">Starting sign-in…</Text>
-          <Text variant="small" muted>Launching the provider auth flow on this host.</Text>
-        </Column>
-      </Row>
-    );
-  }
-  if (isActiveAuthFlow(flow) && flow?.interaction?.kind === 'browser_code') {
-    return (
-      <BrowserCodeStep
-        providerKey={subscription.providerKey}
-        interaction={flow.interaction}
-        verifying={flow.phase === 'verifying'}
-        pending={pending}
-        code={code}
-        onCodeChange={onCodeChange}
-        onSubmit={onSubmitCode}
-      />
-    );
-  }
-  if (isActiveAuthFlow(flow) && flow?.interaction?.kind === 'device_code') {
-    return (
-      <DeviceCodeStep
-        providerKey={subscription.providerKey}
-        interaction={flow.interaction}
-        verifying={flow.phase === 'verifying'}
-      />
-    );
-  }
-  if (isActiveAuthFlow(flow) && flow?.interaction?.kind === 'command') {
-    return <CommandFallbackBox command={flow.interaction.command} prompt={flow.interaction.prompt} />;
+  if (flow !== null && isActiveAuthFlow(flow)) {
+    if (flow.phase === 'starting') {
+      return (
+        <Row gap={3} className="rounded-md border border-border bg-background p-3">
+          <Icon name="loader-circle" className="text-info motion-safe:animate-spin" />
+          <Column gap={0} className="flex-1">
+            <Text variant="label">Starting sign-in…</Text>
+            <Text variant="small" muted>Launching the provider auth flow on this host.</Text>
+          </Column>
+        </Row>
+      );
+    }
+    if (flow.interaction !== null) {
+      return (
+        <ActiveInteractionStep
+          providerKey={subscription.providerKey}
+          interaction={flow.interaction}
+          verifying={flow.phase === 'verifying'}
+          pending={pending}
+          code={code}
+          onCodeChange={onCodeChange}
+          onSubmitCode={onSubmitCode}
+        />
+      );
+    }
   }
   return (
     <MethodPicker
@@ -577,6 +602,83 @@ interface SecretTabBodyProps {
   readonly onProbe: () => void;
 }
 
+type ProviderSpec = ReturnType<typeof providerAuthSpec>;
+
+function secretFieldCopy(preset: ProviderSpec['secretKeys'][number] | null) {
+  if (preset === null) {
+    return {
+      label: 'Secret value',
+      hint: 'Encrypted at rest in SecretBox. Never exposed to Lead Chat.',
+      placeholder: 'Paste token or API key',
+    };
+  }
+  return {
+    label: `${preset.label} (${preset.envKey})`,
+    hint: preset.help ?? 'Encrypted at rest in SecretBox. Never exposed to Lead Chat.',
+    placeholder: preset.placeholder ?? 'Paste token or API key',
+  };
+}
+
+interface SecretKeyFieldProps {
+  readonly spec: ProviderSpec;
+  readonly selectedKey: string;
+  readonly customKey: string;
+  readonly keyError: string | undefined;
+  readonly pending: boolean;
+  readonly onSelectedKeyChange: (value: string) => void;
+  readonly onCustomKeyChange: (value: string) => void;
+}
+
+function SecretKeyField({ spec, selectedKey, customKey, keyError, pending, onSelectedKeyChange, onCustomKeyChange }: SecretKeyFieldProps) {
+  if (spec.allowCustomSecretKeys) {
+    return (
+      <Field
+        label="Environment variable"
+        {...(keyError === undefined ? {} : { error: keyError })}
+        hint="Injected into the tool process at launch."
+      >
+        <Input
+          code
+          autoComplete="off"
+          spellCheck={false}
+          disabled={pending}
+          invalid={keyError !== undefined}
+          value={customKey}
+          placeholder="OPENAI_API_KEY"
+          onChange={(event) => onCustomKeyChange(event.target.value)}
+        />
+      </Field>
+    );
+  }
+  if (spec.secretKeys.length <= 1) return null;
+  return (
+    <Field label="Credential type">
+      <Select
+        aria-label="Credential type"
+        value={selectedKey}
+        disabled={pending}
+        options={spec.secretKeys.map((entry) => ({ value: entry.envKey, label: `${entry.label} (${entry.envKey})` }))}
+        onValueChange={onSelectedKeyChange}
+      />
+    </Field>
+  );
+}
+
+function ManualCommandSection({ subscription, pending, onProbe }: { readonly subscription: Subscription; readonly pending: boolean; readonly onProbe: () => void }) {
+  const command = subscription.auth.signInCommand;
+  if (command === null || interactiveMethodsFor(subscription).length > 0) return null;
+  return (
+    <>
+      <Divider />
+      <CommandFallbackBox
+        command={command}
+        prompt="Or run this command in a terminal on the Relay host, then probe again."
+      />
+      <Button size="sm" icon="refresh-cw" disabled={pending} onClick={onProbe} className="self-start">Probe now</Button>
+    </>
+  );
+}
+
 function SecretTabBody({ subscription, pending, statusNote, onCanSaveChange, onSetSecret, onClearSecret, onProbe }: SecretTabBodyProps) {
   const spec = providerAuthSpec(subscription.providerKey);
   const hints = subscription.auth.secretHints ?? [];
@@ -585,9 +687,10 @@ function SecretTabBody({ subscription, pending, statusNote, onCanSaveChange, onS
   const [secretValue, setSecretValue] = useState('');
 
   const envKey = spec.allowCustomSecretKeys ? customKey.trim() : selectedKey;
-  const keyProblems = envKey === '' ? [] : subscriptionSecretKeyProblems(envKey);
+  const keyError = envKey === '' ? undefined : subscriptionSecretKeyProblems(envKey)[0];
   const preset = spec.secretKeys.find((entry) => entry.envKey === selectedKey) ?? null;
-  const canSave = envKey !== '' && keyProblems.length === 0 && secretValue.trim() !== '';
+  const copy = secretFieldCopy(preset);
+  const canSave = envKey !== '' && keyError === undefined && secretValue.trim() !== '';
 
   useEffect(() => {
     onCanSaveChange(canSave);
@@ -617,38 +720,16 @@ function SecretTabBody({ subscription, pending, statusNote, onCanSaveChange, onS
           handleSubmit();
         }}
       >
-        {spec.allowCustomSecretKeys ? (
-          <Field
-            label="Environment variable"
-            {...(keyProblems[0] === undefined ? {} : { error: keyProblems[0] })}
-            hint="Injected into the tool process at launch."
-          >
-            <Input
-              code
-              autoComplete="off"
-              spellCheck={false}
-              disabled={pending}
-              invalid={keyProblems.length > 0}
-              value={customKey}
-              placeholder="OPENAI_API_KEY"
-              onChange={(event) => setCustomKey(event.target.value)}
-            />
-          </Field>
-        ) : spec.secretKeys.length > 1 ? (
-          <Field label="Credential type">
-            <Select
-              aria-label="Credential type"
-              value={selectedKey}
-              disabled={pending}
-              options={spec.secretKeys.map((entry) => ({ value: entry.envKey, label: `${entry.label} (${entry.envKey})` }))}
-              onValueChange={setSelectedKey}
-            />
-          </Field>
-        ) : null}
-        <Field
-          label={preset !== null ? `${preset.label} (${preset.envKey})` : 'Secret value'}
-          hint={preset?.help ?? 'Encrypted at rest in SecretBox. Never exposed to Lead Chat.'}
-        >
+        <SecretKeyField
+          spec={spec}
+          selectedKey={selectedKey}
+          customKey={customKey}
+          keyError={keyError}
+          pending={pending}
+          onSelectedKeyChange={setSelectedKey}
+          onCustomKeyChange={setCustomKey}
+        />
+        <Field label={copy.label} hint={copy.hint}>
           <Input
             code
             type="password"
@@ -656,21 +737,12 @@ function SecretTabBody({ subscription, pending, statusNote, onCanSaveChange, onS
             spellCheck={false}
             disabled={pending}
             value={secretValue}
-            placeholder={preset?.placeholder ?? 'Paste token or API key'}
+            placeholder={copy.placeholder}
             onChange={(event) => setSecretValue(event.target.value)}
           />
         </Field>
       </form>
-      {subscription.auth.signInCommand !== null && interactiveMethodsFor(subscription).length === 0 && (
-        <>
-          <Divider />
-          <CommandFallbackBox
-            command={subscription.auth.signInCommand}
-            prompt="Or run this command in a terminal on the Relay host, then probe again."
-          />
-          <Button size="sm" icon="refresh-cw" disabled={pending} onClick={onProbe} className="self-start">Probe now</Button>
-        </>
-      )}
+      <ManualCommandSection subscription={subscription} pending={pending} onProbe={onProbe} />
     </Column>
   );
 }

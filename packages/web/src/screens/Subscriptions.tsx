@@ -78,8 +78,6 @@ export function Subscriptions() {
   const { socket, busy, error, run } = useSubscriptionCalls();
   const [sheet, setSheet] = useState<Sheet>(null);
   const taken = useMemo(() => new Set((subscriptions ?? []).map((subscription) => subscription.id)), [subscriptions]);
-  const editing = sheet?.kind === 'edit' ? subscriptions?.find((subscription) => subscription.id === sheet.id) : undefined;
-  const authing = sheet?.kind === 'auth' ? subscriptions?.find((subscription) => subscription.id === sheet.id) : undefined;
   const add = () => setSheet({ kind: 'add' });
   const act = (subscription: Subscription) => (action: SubscriptionAction) => {
     if (action.op === 'edit') return setSheet({ kind: 'edit', id: subscription.id });
@@ -113,18 +111,25 @@ export function Subscriptions() {
           <SubscriptionCard key={subscription.id} subscription={subscription} busy={busy.has(subscription.id)} onAction={act(subscription)} />
         )} />
       </Page>
-      {sheet?.kind === 'add' && <AddSubscriptionSheet taken={taken} onClose={() => setSheet(null)} />}
-      {editing !== undefined && <EditSubscriptionSheet key={editing.id} subscription={editing} onClose={() => setSheet(null)} />}
-      {authing !== undefined && (
-        <SubscriptionAuthSheet
-          key={authing.id}
-          subscription={authing}
-          initialTab={sheet?.kind === 'auth' ? sheet.tab : undefined}
-          onClose={() => setSheet(null)}
-        />
-      )}
+      <ActiveSheet sheet={sheet} subscriptions={subscriptions} taken={taken} onClose={() => setSheet(null)} />
     </>
   );
+}
+
+interface ActiveSheetProps {
+  readonly sheet: Sheet;
+  readonly subscriptions: readonly Subscription[] | null;
+  readonly taken: ReadonlySet<string>;
+  readonly onClose: () => void;
+}
+
+function ActiveSheet({ sheet, subscriptions, taken, onClose }: ActiveSheetProps) {
+  if (sheet === null) return null;
+  if (sheet.kind === 'add') return <AddSubscriptionSheet taken={taken} onClose={onClose} />;
+  const target = subscriptions?.find((subscription) => subscription.id === sheet.id);
+  if (target === undefined) return null;
+  if (sheet.kind === 'edit') return <EditSubscriptionSheet key={target.id} subscription={target} onClose={onClose} />;
+  return <SubscriptionAuthSheet key={target.id} subscription={target} initialTab={sheet.tab} onClose={onClose} />;
 }
 
 interface SubscriptionListProps {
