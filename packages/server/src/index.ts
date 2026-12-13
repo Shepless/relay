@@ -5,7 +5,7 @@ import type { Duplex } from 'node:stream';
 import { isLoopback, type AuthProvider } from './auth/provider';
 import { json } from './http/router';
 import type { PreviewUpgrade } from './previews/manager';
-import { refuseUpgrade } from './previews/proxy';
+import { isOwnOrigin, refuseUpgrade } from './previews/proxy';
 
 export { bearerProvider, localProvider, type AuthProvider } from './auth/provider';
 export { cloudflareAccessProvider } from './auth/cloudflare';
@@ -79,11 +79,7 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
 function sameOrigin(req: IncomingMessage): boolean {
   const origin = req.headers.origin;
   if (origin === undefined) return true;
-  try {
-    return new URL(origin).host === req.headers.host;
-  } catch {
-    return false;
-  }
+  return isOwnOrigin(origin, req.headers.host);
 }
 
 /**

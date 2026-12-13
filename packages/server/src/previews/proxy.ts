@@ -39,15 +39,20 @@ export function forward(req: IncomingMessage, res: ServerResponse, upstream: str
     return Promise.resolve();
   }
   const page = get && (req.headers.accept ?? '').includes('text/html');
-  const headers = forwardedHeaders(req.headers, target.host);
-  // a loopback dev server answers a page uncompressed, so the common case never needs decoding
-  if (page) delete headers['accept-encoding'];
+  const headers = forwardedHeaders(req.headers, target);
+  if (page) {
+    // a loopback dev server answers a page uncompressed, so the common case never needs decoding
+    delete headers['accept-encoding'];
+    // a 304 would send the browser its cached page, which has no bridge in it
+    delete headers['if-none-match'];
+    delete headers['if-modified-since'];
+  }
   return new Promise((resolve) => {
     const out = request(target, { method: req.method ?? 'GET', headers }, (answer) => {
       // on Relay's own host (path mode) a same-host `Referer` is Relay's page, so only a preview host's own is ignored
-      if (page && injectable(answer)) buffered(answer, res, mount + BRIDGE_PATH, parentOriginOf(req.headers.referer, mount === '' ? (req.headers.host ?? null) : null));
+      if (page && injectable(answer)) buffered(answer, res, shown(answer.headers, true, target, mount), mount + BRIDGE_PATH, parentOriginOf(req.headers.referer, mount === '' ? (req.headers.host ?? null) : null));
       else {
-        res.writeHead(answer.statusCode ?? 502, shown(answer.headers, devBridge));
+        res.writeHead(answer.statusCode ?? 502, shown(answer.headers, devBridge, target, mount));
         answer.pipe(res);
       }
       answer.on('error', () => res.destroy());
@@ -73,7 +78,7 @@ export function forward(req: IncomingMessage, res: ServerResponse, upstream: str
 export function forwardUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, upstream: string, path: string): void {
   const target = targetOf(upstream, path);
   if (target === null) return refuseUpgrade(socket, 400);
-  const out = request(target, { method: req.method ?? 'GET', headers: forwardedHeaders(req.headers, target.host) });
+  const out = request(target, { method: req.method ?? 'GET', headers: forwardedHeaders(req.headers, target) });
   const end = (): void => {
     socket.destroy();
     out.destroy();
@@ -129,10 +134,34 @@ function targetOf(upstream: string, path: string): URL | null {
   }
 }
 
-/** The request's headers for the upstream: its own `Host`, the original kept as `X-Forwarded-Host`, Relay's sign-in removed. */
-function forwardedHeaders(headers: IncomingHttpHeaders, host: string): IncomingHttpHeaders {
-  const out: IncomingHttpHeaders = { ...headers, host };
+/**
+ * `value` as a URL when it is on the request's own host (case and a default port aside), else null: the page that sent
+ * it is then the one being proxied, as opposed to another site's, whose header must reach the upstream's CSRF guard as it is.
+ */
+function ownUrl(value: string | undefined, host: string | undefined): URL | null {
+  if (value === undefined || host === undefined || /[\s/?#@\\]/.test(host)) return null;
+  try {
+    const url = new URL(value);
+    return new URL(`${url.protocol}//${host}`).host === url.host ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `origin` (an `Origin` header) names `host` (a `Host` header): same host, case and the protocol's default port aside. */
+export const isOwnOrigin = (origin: string, host: string | undefined): boolean => ownUrl(origin, host) !== null;
+
+/**
+ * The request's headers for the upstream: its own `Host`, the original kept as `X-Forwarded-Host`, Relay's sign-in
+ * removed. A same-host `Origin` and `Referer` follow `Host` to the upstream, so an app that checks one against the
+ * other (CSRF guards, WebSocket upgrades) sees a page of its own.
+ */
+function forwardedHeaders(headers: IncomingHttpHeaders, target: URL): IncomingHttpHeaders {
+  const out: IncomingHttpHeaders = { ...headers, host: target.host };
   if (headers.host !== undefined) out['x-forwarded-host'] = headers.host;
+  if (ownUrl(headers.origin, headers.host) !== null) out.origin = target.origin;
+  const referer = ownUrl(headers.referer, headers.host);
+  if (referer !== null) out.referer = `${target.origin}${referer.pathname}${referer.search}`;
   for (const name of Object.keys(out)) if (SIGN_IN_HEADER.test(name)) delete out[name];
   const cookies = headers.cookie
     ?.split(';')
@@ -143,10 +172,22 @@ function forwardedHeaders(headers: IncomingHttpHeaders, host: string): IncomingH
   return out;
 }
 
+/** A redirect as the browser can follow it: one to the loopback upstream is on the preview's own host, and a root-relative one stays under `mount`. */
+function relocated(location: string, target: URL, mount: string): string {
+  if (location.startsWith('/')) return mount === '' || location.startsWith('//') || location.startsWith(`${mount}/`) ? location : mount + location;
+  try {
+    const url = new URL(location);
+    return url.origin === target.origin ? `${mount}${url.pathname}${url.search}${url.hash}` : location;
+  } catch {
+    return location;
+  }
+}
+
 /** A preview's answer headers as Relay's iframe can show it: no `X-Frame-Options`, and a `Content-Security-Policy` that lets Relay frame it. */
-function shown(headers: IncomingHttpHeaders, devBridge: boolean): OutgoingHttpHeaders {
+function shown(headers: IncomingHttpHeaders, devBridge: boolean, target: URL, mount: string): OutgoingHttpHeaders {
   const out: OutgoingHttpHeaders = { ...headers };
   delete out['x-frame-options'];
+  if (headers.location !== undefined) out.location = relocated(headers.location, target, mount);
   const policy = headers['content-security-policy'];
   if (policy !== undefined) {
     const relaxed = relaxCsp([policy].flat().join(', '), devBridge);
@@ -170,10 +211,9 @@ const isUtf8Html = (type = ''): boolean => /^text\/html\b/i.test(type) && !/char
  * Sends an HTML answer with the bridge added, once it is read whole; at most `MAX_BRIDGE_HTML_BYTES` of it is held, and
  * a page past that (or one that will not decode) is sent as it came.
  */
-function buffered(answer: IncomingMessage, res: ServerResponse, scriptPath: string, parentOrigin: string | null): void {
+function buffered(answer: IncomingMessage, res: ServerResponse, headers: OutgoingHttpHeaders, scriptPath: string, parentOrigin: string | null): void {
   const chunks: Buffer[] = [];
   let size = 0;
-  const headers = shown(answer.headers, true);
   const status = answer.statusCode ?? 502;
   const onData = (chunk: Buffer): void => {
     chunks.push(chunk);
@@ -198,6 +238,7 @@ function buffered(answer: IncomingMessage, res: ServerResponse, scriptPath: stri
     delete headers['content-encoding'];
     delete headers['transfer-encoding'];
     delete headers['etag'];
+    delete headers['last-modified'];
     res.writeHead(status, { ...headers, 'content-length': body.length });
     res.end(body);
   };
