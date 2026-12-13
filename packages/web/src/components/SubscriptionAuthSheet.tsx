@@ -45,12 +45,24 @@ export function isActiveAuthFlow(flow: SubscriptionAuthFlow | null | undefined):
 function useCopy() {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (timer.current !== null) clearTimeout(timer.current); }, []);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (timer.current !== null) clearTimeout(timer.current);
+    };
+  }, []);
   const copy = (text: string) => {
-    void navigator.clipboard?.writeText(text);
-    setCopied(true);
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), COPY_RESET_MS);
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        if (!mounted.current) return;
+        setCopied(true);
+        if (timer.current !== null) clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopied(false), COPY_RESET_MS);
+      })
+      .catch(() => undefined);
   };
   return { copied, copy };
 }
@@ -117,7 +129,11 @@ function useAuthCalls(subscription: Subscription) {
     try {
       const output = await socket.call('global.subscriptions.signIn', input);
       if (output.flow !== null) setFallbackFlow(output.flow);
-      if (input.op === 'setSecret' || input.op === 'clearSecret') setStatusNote(output.message);
+      if (output.status === 'failed' && output.flow === null) {
+        setError(output.message);
+      } else if (input.op === 'setSecret' || input.op === 'clearSecret') {
+        setStatusNote(output.message);
+      }
       return output;
     } catch (failure: unknown) {
       setError(messageOf(failure));
@@ -291,6 +307,7 @@ function buildFooter(params: FooterParams): ReactNode {
   const phase = flow?.phase;
   if (phase === 'starting') return <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
   if (interaction !== null) return buildInteractionFooter(interaction, phase === 'verifying', params);
+  if (phase === 'verifying') return <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
   if (phase === 'succeeded') return <Button variant="primary" onClick={onClose}>Done</Button>;
   return <Button onClick={onClose}>Close</Button>;
 }
@@ -338,19 +355,25 @@ function ActiveInteractionStep({ providerKey, interaction, verifying, pending, c
   }
 }
 
+function FlowSpinnerBox({ verifying }: { readonly verifying: boolean }) {
+  return (
+    <Row gap={3} className="rounded-md border border-border bg-background p-3">
+      <Icon name="loader-circle" className="text-info motion-safe:animate-spin" />
+      <Column gap={0} className="flex-1">
+        <Text variant="label">
+          <span role="status">{verifying ? 'Verifying sign-in…' : 'Starting sign-in…'}</span>
+        </Text>
+        <Text variant="small" muted>
+          {verifying ? 'Checking credentials with the provider on this host.' : 'Launching the provider auth flow on this host.'}
+        </Text>
+      </Column>
+    </Row>
+  );
+}
+
 function InteractiveBody({ subscription, methods, flow, pending, code, onCodeChange, onStart, onSubmitCode, onSwitchToSecret }: InteractiveBodyProps) {
   if (flow !== null && isActiveAuthFlow(flow)) {
-    if (flow.phase === 'starting') {
-      return (
-        <Row gap={3} className="rounded-md border border-border bg-background p-3">
-          <Icon name="loader-circle" className="text-info motion-safe:animate-spin" />
-          <Column gap={0} className="flex-1">
-            <Text variant="label">Starting sign-in…</Text>
-            <Text variant="small" muted>Launching the provider auth flow on this host.</Text>
-          </Column>
-        </Row>
-      );
-    }
+    if (flow.phase === 'starting') return <FlowSpinnerBox verifying={false} />;
     if (flow.interaction !== null) {
       return (
         <ActiveInteractionStep
@@ -364,6 +387,7 @@ function InteractiveBody({ subscription, methods, flow, pending, code, onCodeCha
         />
       );
     }
+    if (flow.phase === 'verifying') return <FlowSpinnerBox verifying />;
   }
   return (
     <MethodPicker

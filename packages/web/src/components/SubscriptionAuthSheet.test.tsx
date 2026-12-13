@@ -121,7 +121,7 @@ test('method picker starts selected provider method and browser_code flow handle
   // Allowlisted URL opens with noopener,noreferrer and copies cleanly
   clickButton('Open sign-in page');
   expect(openSpy).toHaveBeenCalledWith('https://claude.ai/oauth/authorize?client_id=abc', '_blank', 'noopener,noreferrer');
-  clickButton('Copy link');
+  await act(async () => buttonByText('Copy link').click());
   expect(writeText).toHaveBeenCalledWith('https://claude.ai/oauth/authorize?client_id=abc');
   expect(dialog().textContent).toContain('Copied');
 
@@ -144,6 +144,15 @@ test('method picker starts selected provider method and browser_code flow handle
   clickButton('Cancel');
   expect(sheet.calls('global.subscriptions.signIn').at(-1)).toEqual({ op: 'cancel', id: 'claude' });
 
+  // Active verifying flow without an interaction shows verifying spinner + Cancel footer (not MethodPicker / Close)
+  const directVerifyingFlow: SubscriptionAuthFlow = { ...browserFlow, phase: 'verifying', interaction: null };
+  sheet.render({ ...sub, auth: { ...sub.auth, authFlow: directVerifyingFlow } });
+  expect(dialog().textContent).toContain('Verifying sign-in…');
+  expect(dialog().textContent).not.toContain('Choose how Relay authenticates');
+  expect(() => buttonByText('Close')).toThrow();
+  clickButton('Cancel');
+  expect(sheet.calls('global.subscriptions.signIn').at(-1)).toEqual({ op: 'cancel', id: 'claude' });
+
   // Disallowed URL blocks the Open button
   const badUrlFlow: SubscriptionAuthFlow = {
     ...browserFlow,
@@ -157,8 +166,8 @@ test('method picker starts selected provider method and browser_code flow handle
   act(() => sheet.root.unmount());
 });
 
-test('device_code flow renders select-all code, copy, polling, and 403 switch-to-API-key action', () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
+test('device_code flow renders select-all code, copy, polling, and 403 switch-to-API-key action', async () => {
+  const writeText = vi.fn().mockRejectedValueOnce(new Error('Permission denied')).mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
 
   const deviceFlow: SubscriptionAuthFlow = {
@@ -186,8 +195,12 @@ test('device_code flow renders select-all code, copy, polling, and 403 switch-to
   const codeEl = dialog().querySelector('code.select-all');
   expect(codeEl?.textContent).toBe('ZDT6-0MOOX');
   expect(dialog().textContent).toContain('Waiting for approval in your browser…');
-  clickButton('Copy code');
+  // Rejected clipboard write does not reject unhandled or falsely flip to Copied
+  await act(async () => buttonByText('Copy code').click());
+  expect(dialog().textContent).not.toContain('Copied');
+  await act(async () => buttonByText('Copy code').click());
   expect(writeText).toHaveBeenCalledWith('ZDT6-0MOOX');
+  expect(dialog().textContent).toContain('Copied');
 
   // 403 device-code-disabled failure offers one-click switch to OpenAI API Key
   const failedFlow: SubscriptionAuthFlow = {
@@ -226,6 +239,18 @@ test('SecretBox tab lists masked hints, clears secrets, clears local input on su
   expect(sheet.calls('global.subscriptions.signIn')).toEqual([{ op: 'clearSecret', id: 'claude', envKey: 'CLAUDE_CODE_OAUTH_TOKEN' }]);
   await sheet.answer('global.subscriptions.signIn', { status: 'signed_in', flow: null, command: null, message: 'Cleared CLAUDE_CODE_OAUTH_TOKEN.' });
 
+  // Rejected/unverified secret (status: 'failed', flow: null) renders error alert instead of "Credentials updated"
+  fillInput('1-Year Setup Token', 'sk-ant-oat01-bad');
+  clickButton('Save & verify');
+  await sheet.answer('global.subscriptions.signIn', {
+    status: 'failed',
+    flow: null,
+    command: null,
+    message: 'Saved CLAUDE_CODE_OAUTH_TOKEN, but Claude Code is still not signed in.',
+  });
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('Saved CLAUDE_CODE_OAUTH_TOKEN, but Claude Code is still not signed in.');
+  expect(dialog().textContent).not.toContain('Credentials updated');
+
   // Submit new secret and verify local input is cleared immediately
   const secretInput = fillInput('1-Year Setup Token', 'sk-ant-oat01-supersecret');
   expect(secretInput.type).toBe('password');
@@ -238,6 +263,9 @@ test('SecretBox tab lists masked hints, clears secrets, clears local input on su
     value: 'sk-ant-oat01-supersecret',
   });
   await sheet.answer('global.subscriptions.signIn', { status: 'signed_in', flow: null, command: null, message: 'Saved credential.' });
+  expect(dialog().querySelector('[role="alert"]')).toBeNull();
+  expect(dialog().textContent).toContain('Credentials updated');
+  expect(dialog().textContent).toContain('Saved credential.');
   act(() => sheet.root.unmount());
 
   // Custom ACP tool with no interactive methods hides SegmentedControl, validates blocked env keys, and shows command fallback
