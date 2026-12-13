@@ -126,3 +126,26 @@ test('SheetContent is the bare motion shell, and a SheetClose inside it is the o
   expect(document.querySelector('[data-slot="sheet-content"]')?.className).toContain('motion-sheet');
   expect(document.querySelector('[data-slot="sheet-overlay"]')?.className).toContain('motion-fade');
 });
+
+test('SheetContent side="left" is a full-height left drawer at every width, while right keeps the mobile bottom sheet', () => {
+  mount(
+    <Sheet open>
+      <SheetContent side="left">
+        <SheetTitle>Nav</SheetTitle>
+      </SheetContent>
+    </Sheet>,
+  );
+  const left = document.querySelector('[data-slot="sheet-content"]');
+  expect(left?.getAttribute('data-side')).toBe('left');
+  expect(left?.className).toContain('inset-y-0 left-0');
+  expect(left?.className).not.toContain('max-md:bottom-0');
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  mount(
+    <Sheet open>
+      <SheetContent side="right">
+        <SheetTitle>Right</SheetTitle>
+      </SheetContent>
+    </Sheet>,
+  );
+  expect(document.querySelector('[data-slot="sheet-content"]')?.className).toContain('max-md:bottom-0');
+});

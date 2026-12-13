@@ -239,8 +239,8 @@
 
 /* Below `md` (the `max-md` breakpoint) every drawer is a bottom sheet (see ui/sheet.tsx), so every side slides vertically. */
 @media (max-width: 767.98px) {
-  .motion-sheet[data-state='open'][data-side] { animation-name: sheet-in-bottom; }
-  .motion-sheet[data-state='closed'][data-side] { animation-name: sheet-out-bottom; }
+  .motion-sheet[data-state='open'][data-side='right'] { animation-name: sheet-in-bottom; }
+  .motion-sheet[data-state='closed'][data-side='right'] { animation-name: sheet-out-bottom; }
 }
 
 /* ── Surface tints ─────────────────────────────────────────────────────────────── */
