@@ -1,93 +1,66 @@
-import { createContext, Suspense, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
+import { Suspense, type ReactNode } from 'react';
 import { Icon } from '../components/relay/Icon';
-import { PickerTitle, PickRow } from '../components/relay/Mobile';
+import { PickRow } from '../components/relay/Mobile';
 import { PageHeader } from '../components/relay/Shell';
-import { Sheet } from '../components/relay/Templates';
+import { DrillBar } from '../components/relay/Templates';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { NAV_ICON } from './AppShell';
-import { navigate, SETTINGS_NAV, settingsHref, type SettingsSection } from './nav';
-
-interface SettingsHeader {
-  /** The phone's section picker as a page-header title; null on a desktop, where the rail picks the section. */
-  readonly pickerTitle: ReactNode;
-  /** Says a section's screen draws the page header itself; the returned function takes that back. */
-  readonly claim: () => () => void;
-}
-
-const SettingsHeaderContext = createContext<SettingsHeader | null>(null);
-
-/**
- * The title for a Settings screen's own `PageHeader`: the section picker on a phone, else `fallback`. Calling it claims
- * the header, so `SettingsShell` stops drawing its own and the top bar never holds two.
- */
-export function useSettingsHeaderTitle(fallback: string): ReactNode {
-  const header = useContext(SettingsHeaderContext);
-  const claim = header?.claim;
-  // A layout effect, so the shell's own header is gone before the first paint with the screen's.
-  useLayoutEffect(() => claim?.(), [claim]);
-  return header?.pickerTitle ?? fallback;
-}
+import { NAV_ICON, VersionLine } from './AppShell';
+import { navigate, SETTINGS_NAV, settingsHref, settingsRootHref, type SettingsSection } from './nav';
 
 interface SettingsShellProps {
-  readonly section: SettingsSection;
+  /** The section the hash names; null is the Settings root, which is the phone's list of sections. */
+  readonly section: SettingsSection | null;
   /** The project Settings was opened from; every section link keeps it. */
   readonly fromProjectId: string | null;
-  /** Marks Server & Updates in the phone's picker while a newer Relay is waiting. */
-  readonly updateAvailable: boolean;
+  /** The running Relay's version, once the host is known. */
+  readonly version: string | null;
+  /** The newer version waiting, which marks Server & Updates in the phone's list. */
+  readonly updateTo: string | null;
   readonly children: ReactNode;
 }
 
 /**
  * The page side of Settings. On a desktop the sections' rail is `AppShell`'s own flush rail, so this is only the chosen
- * section; on a phone the section's name is the top bar's title and opens a picker of the others. A screen with its own
- * `PageHeader` takes that title from `useSettingsHeaderTitle`; for one without, this draws the header. The section's
- * lazy chunk suspends here, so the rail never blanks while another section loads.
+ * section. On a phone the root (`#/settings`) lists the sections and a tap pushes one (`#/settings/<section>`) under a
+ * `DrillBar`; the hash is the only state, so the system Back button steps out of a section. The section's lazy chunk
+ * suspends here, so the rail never blanks while another section loads.
  */
-export function SettingsShell({ section, fromProjectId, updateAvailable, children }: SettingsShellProps) {
+export function SettingsShell({ section, fromProjectId, version, updateTo, children }: SettingsShellProps) {
   const phone = useMediaQuery(BELOW_MD);
-  const [open, setOpen] = useState(false);
-  if (open && !phone) setOpen(false);
-  const [claims, setClaims] = useState(0);
+  if (section === null) return phone ? <SectionList fromProjectId={fromProjectId} version={version} updateTo={updateTo} /> : null;
   const label = SETTINGS_NAV.find((item) => item.id === section)?.label ?? section;
-  const claim = useCallback(() => {
-    setClaims((count) => count + 1);
-    return () => setClaims((count) => count - 1);
-  }, []);
-  const header = useMemo((): SettingsHeader => ({ pickerTitle: phone ? <PickerTitle onClick={() => setOpen(true)}>{label}</PickerTitle> : null, claim }), [phone, label, claim]);
   return (
-    <SettingsHeaderContext.Provider value={header}>
-      {phone && claims === 0 && <PageHeader title={header.pickerTitle} />}
-      {phone && <SectionSheet section={section} fromProjectId={fromProjectId} updateAvailable={updateAvailable} open={open} onOpenChange={setOpen} />}
+    <>
+      {phone && <DrillBar backLabel="System settings" onBack={() => navigate(settingsRootHref(fromProjectId))} />}
       <section aria-label={label} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <Suspense fallback={null}>{children}</Suspense>
       </section>
-    </SettingsHeaderContext.Provider>
+    </>
   );
 }
 
-interface SectionSheetProps extends Omit<SettingsShellProps, 'children'> {
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-}
-
-/** The phone's bottom sheet of all five sections, opened from the section's name in the page header. */
-function SectionSheet({ section, fromProjectId, updateAvailable, open, onOpenChange }: SectionSheetProps) {
+/** The phone's Settings root: all five sections, the running version below. */
+function SectionList({ fromProjectId, version, updateTo }: Omit<SettingsShellProps, 'section' | 'children'>) {
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} kind="picker" side="bottom" title="Settings">
-      {SETTINGS_NAV.map((item) => (
-        <PickRow
-          key={item.id}
-          selected={item.id === section}
-          onClick={() => {
-            onOpenChange(false);
-            navigate(settingsHref(item.id, fromProjectId));
-          }}
-          leading={<Icon name={NAV_ICON[item.id]} size={18} className="text-muted-foreground" />}
-          trailing={item.id === 'server' && updateAvailable ? <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" /> : undefined}
-        >
-          {item.label}
-        </PickRow>
-      ))}
-    </Sheet>
+    <>
+      <PageHeader title="System settings" meta="Applies to all projects on this host" />
+      <nav aria-label="Settings sections" className="flex flex-col">
+        {SETTINGS_NAV.map((item) => (
+          <PickRow
+            key={item.id}
+            onClick={() => navigate(settingsHref(item.id, fromProjectId))}
+            leading={<Icon name={NAV_ICON[item.id]} size={18} className="text-muted-foreground" />}
+            trailing={item.id === 'server' && updateTo !== null ? <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" /> : undefined}
+          >
+            {item.label}
+          </PickRow>
+        ))}
+      </nav>
+      {version !== null && (
+        <div className="px-4 py-3 text-xs text-muted-foreground">
+          <VersionLine version={version} updateTo={updateTo} projectId={fromProjectId} onNavigate={() => undefined} />
+        </div>
+      )}
+    </>
   );
 }

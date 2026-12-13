@@ -14,7 +14,6 @@ import { Page } from '../components/relay/Templates';
 import { useDraft, useRemote } from '../components/SettingsPanel';
 import { ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
-import { useSettingsHeaderTitle } from '../layouts/SettingsShell';
 import { useLocation } from '../layouts/nav';
 import { optimistic } from '../transport/rpc';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -125,7 +124,6 @@ const errorFor = (state: SettingsState, field: keyof Changes) => state.failures[
 
 function General({ themePreference, settings: state }: { readonly themePreference: ThemePreference; readonly settings: SettingsState }) {
   const socket = useTransport();
-  const title = useSettingsHeaderTitle('General');
   const { providers, onOpenChange } = useProviders(socket);
   const slot = state.settings?.leadDefault;
   const route: LeadRoute = slot == null ? DEFAULT_ROUTE : { runner: slot.runner, model: slot.model, effort: slot.effort ?? DEFAULT_ROUTE.effort };
@@ -139,7 +137,7 @@ function General({ themePreference, settings: state }: { readonly themePreferenc
   const unsaved = Object.values(state.failures).some((failure) => failure !== undefined);
   return (
     <>
-      <PageHeader title={title} meta={unsaved ? 'Not saved' : 'Saved'} />
+      <PageHeader title="General" meta={unsaved ? 'Not saved' : 'Saved'} />
       <Panel title="Appearance">
         <ThemeControls preference={themePreference} />
       </Panel>
@@ -358,7 +356,6 @@ const updateText = (version: string | null): string => (version === null ? 'Up t
 /** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-docker`; risky actions ask first. */
 function Server({ settings }: { readonly settings: SettingsState }) {
   const socket = useTransport();
-  const title = useSettingsHeaderTitle('Server & Updates');
   const status = useServerStatus();
   const [confirming, setConfirming] = useState<keyof typeof CONFIRM | null>(null);
   const [busy, setBusy] = useState<ServerAction | null>(null);
@@ -379,7 +376,7 @@ function Server({ settings }: { readonly settings: SettingsState }) {
   const idle = known !== null && busy === null;
   return (
     <>
-      <PageHeader title={title} meta={known === null ? undefined : updateText(known.updateAvailable)} />
+      <PageHeader title="Server & Updates" meta={known === null ? undefined : updateText(known.updateAvailable)} />
       <HostPanel status={status} />
       <UpdatesPanel settings={settings} version={known === null ? undefined : known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />
       {known?.governor !== undefined && <GovernorPanel governor={known.governor} settings={settings} />}

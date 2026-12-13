@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
-import { homeHref, navigate, parseHash, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsHref, useLocation, workHref, type AppLocation } from './nav';
+import { homeHref, navigate, parseHash, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsHref, settingsRootHref, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -20,6 +20,7 @@ test('canonical hashes parse to their place with no canonical rewrite', () => {
   expect(plain(parseHash('#/p/p1/work?tab=board'))).toEqual({ kind: 'project', projectId: 'p1', screen: 'work', params: 'tab=board' });
   expect(plain(parseHash('#/p/a%2Fb/documents'))).toEqual({ kind: 'project', projectId: 'a/b', screen: 'documents', params: '' });
   expect(plain(parseHash('#/settings/workflows?from=p1'))).toEqual({ kind: 'settings', section: 'workflows', fromProjectId: 'p1', params: 'from=p1' });
+  expect(plain(parseHash('#/settings?from=p1'))).toEqual({ kind: 'settings', section: null, fromProjectId: 'p1', params: 'from=p1' });
   expect(plain(parseHash('#/settings/server'))).toEqual({ kind: 'settings', section: 'server', fromProjectId: null, params: '' });
 });
 
@@ -31,7 +32,8 @@ test('aliases and partial hashes resolve to their place and name the canonical h
   expect(canonical('#/p/p1/knowledge')).toBe('#/p/p1/documents');
   expect(canonical('#/p/p1/project-settings')).toBe('#/p/p1/settings');
   expect(canonical('#/p/p1/work?tab=releases&x=1')).toBe('#/p/p1/releases?x=1');
-  expect(canonical('#/settings')).toBe('#/settings/general');
+  expect(canonical('#/settings')).toBeUndefined();
+  expect(canonical('#/settings?from=p1')).toBeUndefined();
   expect(canonical('#/settings/nope?from=p1')).toBe('#/settings/general?from=p1');
   expect(canonical('#/system-settings')).toBe('#/settings/general');
   expect(['subscriptions', 'integrations', 'workflows'].map((name) => canonical(`#/${name}`))).toEqual(
@@ -62,6 +64,8 @@ test('links spell canonical hashes, settings carrying the project they were open
   expect(projectHref('a/b', 'work', { tab: 'board' })).toBe('#/p/a%2Fb/work?tab=board');
   expect(settingsHref('workflows', 'p1')).toBe('#/settings/workflows?from=p1');
   expect(settingsHref('general', null)).toBe('#/settings/general');
+  expect(settingsRootHref('p1')).toBe('#/settings?from=p1');
+  expect(settingsRootHref()).toBe('#/settings');
   const href = workHref({ sliceIds: [], milestoneIds: ['m1' as never] }, 'p1');
   expect(href).toBe('#/p/p1/work?tab=roadmap&milestone=m1&hlm=m1');
   expect(plain(parseHash(href))).toMatchObject({ kind: 'project', projectId: 'p1', screen: 'work' });

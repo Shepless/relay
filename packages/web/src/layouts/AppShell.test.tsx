@@ -6,7 +6,7 @@ import { PageHeader } from '../components/relay/Shell';
 import { Button } from '../ui/button';
 import { AppShell } from './AppShell';
 import { parseHash, type ProjectScreen } from './nav';
-import { SettingsShell, useSettingsHeaderTitle } from './SettingsShell';
+import { SettingsShell } from './SettingsShell';
 import { SlideOverProvider, useSlideOver } from './slide-over';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -57,11 +57,6 @@ function renderShell(hash: string, options?: ShellOptions) {
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => root.render(shellAt(hash, options)));
   return root;
-}
-
-/** A migrated Settings screen: its own page header, titled by the shell's section picker. */
-function OwnsHeader() {
-  return <PageHeader title={useSettingsHeaderTitle('Workflows')} meta="3 workflows" />;
 }
 
 function find(selector: string, within: ParentNode = document): HTMLElement {
@@ -173,7 +168,7 @@ test('bare Escape leaves desktop Settings, but not from a field, with a dialog o
 test('Settings\' page is its chosen section alone, with no frame, gutter or rail of its own', () => {
   const root = renderShell('#/settings/workflows?from=p1', {
     children: (
-      <SettingsShell section="workflows" fromProjectId="p1" updateAvailable>
+      <SettingsShell section="workflows" fromProjectId="p1" version="3.20.0" updateTo="3.21.0">
         <p>Workflows page</p>
       </SettingsShell>
     ),
@@ -216,7 +211,7 @@ test('on a phone a project has a menu button and project chip, no tab bar, and a
 
   click(menu);
   click(buttons(find('[role="dialog"]')).find((button) => button.textContent === 'System settings') as HTMLElement);
-  expect(window.location.hash).toBe('#/settings/general?from=p1');
+  expect(window.location.hash).toBe('#/settings?from=p1');
   act(() => root.unmount());
 });
 
@@ -230,64 +225,38 @@ test('on a phone Home has the menu button and no chip, with a hint in the drawer
   expect(find('[role="dialog"]').textContent).toContain('All projects');
   expect(find('[role="dialog"]').textContent).toContain('Pick a project');
   act(() => root.unmount());
-  document.body.innerHTML = '';
-
-  const settings = renderShell('#/settings/general?from=p1', { closeHref: '#/p/p1/work' });
-  expect(document.querySelector('button[aria-label="Open navigation"]')).toBeNull();
-  click(find('button[aria-label="Back to Relay"]', find('header')));
-  expect(window.location.hash).toBe('#/p/p1/work');
-  act(() => settings.unmount());
 });
 
-test('on a phone Settings\' sections are a picker in the page header, not a rail', () => {
+test('on a phone the Settings root lists the five sections, a tap pushes one under a DrillBar, and its back returns to the list', () => {
   stubPhone();
-  const root = renderShell('#/settings/workflows?from=p1', {
-    children: (
-      <SettingsShell section="workflows" fromProjectId="p1" updateAvailable>
-        <p>Workflows page</p>
-      </SettingsShell>
-    ),
+  const root = renderShell('#/settings?from=p1', {
+    closeHref: '#/p/p1/work',
+    children: <SettingsShell section={null} fromProjectId="p1" version="3.20.0" updateTo="3.21.0"><p>Page</p></SettingsShell>,
   });
-  expect(document.querySelector('nav')).toBeNull();
-  const title = find('header button[aria-haspopup="dialog"]');
-  expect(title.textContent).toBe('Workflows');
-  click(title);
-  const sheet = find('[role="dialog"]');
-  expect(sheet.getAttribute('data-side')).toBe('bottom');
-  const rows = buttons(sheet).filter((button) => button.getAttribute('aria-label') !== 'Close');
+  expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull();
+  expect(find('header').textContent).toContain('Applies to all projects on this host');
+  const list = find('nav[aria-label="Settings sections"]');
+  const rows = buttons(list);
   expect(rows.map((button) => button.textContent)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Server & Updates']);
-  expect(dots(sheet, 'Update available')).toBe(1);
-  expect(rows.find((button) => button.getAttribute('aria-current') === 'true')?.textContent).toBe('Workflows');
-  click(rows[4] ?? sheet);
+  expect(dots(list, 'Update available')).toBe(1);
+  expect(document.body.textContent).toContain('v3.20.0');
+  click(buttons(find('header')).find((button) => button.getAttribute('aria-label') === 'Back to Relay') as HTMLElement);
+  expect(window.location.hash).toBe('#/p/p1/work');
+  click(rows[4] as HTMLElement);
   expect(window.location.hash).toBe('#/settings/server?from=p1');
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => root.unmount());
-});
-
-test('a Settings screen with its own page header takes the section picker as its title, so the top bar holds one header', () => {
-  const page = (
-    <SettingsShell section="workflows" fromProjectId="p1" updateAvailable={false}>
-      <OwnsHeader />
-    </SettingsShell>
-  );
-  const desktop = renderShell('#/settings/workflows?from=p1', { children: page });
-  expect(find('header h1').textContent).toBe('Workflows');
-  expect(document.querySelector('header button[aria-haspopup="dialog"]')).toBeNull();
-  act(() => desktop.unmount());
   document.body.innerHTML = '';
 
-  stubPhone();
-  const root = renderShell('#/settings/workflows?from=p1', { children: page });
-  const header = find('header');
-  expect(header.querySelectorAll('button[aria-haspopup="dialog"]')).toHaveLength(1);
-  expect(header.querySelectorAll('span.flex-1')).toHaveLength(1);
-  expect(header.textContent).toContain('3 workflows');
-  click(find('button[aria-haspopup="dialog"]', header));
-  expect(find('[role="dialog"]').textContent).toContain('Server & Updates');
-  act(() => root.unmount());
+  const drilled = renderShell('#/settings/server?from=p1', {
+    children: <SettingsShell section="server" fromProjectId="p1" version="3.20.0" updateTo={null}><p>Server page</p></SettingsShell>,
+  });
+  expect(find('section[aria-label="Server & Updates"]').textContent).toBe('Server page');
+  click(find('button[aria-label="Back to System settings"]'));
+  expect(window.location.hash).toBe('#/settings?from=p1');
+  act(() => drilled.unmount());
 });
 
-test('the drawer and Settings section picker do not reopen after closing via navigation or widening past md', () => {
+test('the drawer does not reopen after closing via navigation or widening past md', () => {
   const setPhone = stubPhone();
   const root = renderShell('#/p/p1/work');
   click(find('button[aria-label="Open navigation"]'));
@@ -297,20 +266,4 @@ test('the drawer and Settings section picker do not reopen after closing via nav
   setPhone(true);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => root.unmount());
-  document.body.innerHTML = '';
-
-  const settings = renderShell('#/settings/workflows?from=p1', {
-    children: (
-      <SettingsShell section="workflows" fromProjectId="p1" updateAvailable={false}>
-        <p>Workflows page</p>
-      </SettingsShell>
-    ),
-  });
-  click(find('header button[aria-haspopup="dialog"]'));
-  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-  setPhone(false);
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  setPhone(true);
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  act(() => settings.unmount());
 });

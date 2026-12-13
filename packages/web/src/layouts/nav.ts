@@ -3,7 +3,7 @@ import { useMemo, useSyncExternalStore } from 'react';
 
 /**
  * The location hash is the one source of truth for where the owner is: `#/home`, `#/p/<projectId>/<screen>[?…]` and
- * `#/settings/<section>[?from=<projectId>]`. Nothing else (no state, no storage) remembers the project or the page.
+ * `#/settings[/<section>][?from=<projectId>]`. Nothing else (no state, no storage) remembers the project or the page.
  */
 
 interface NavItem<Id extends string> {
@@ -45,7 +45,7 @@ export type SettingsSection = (typeof SETTINGS_NAV)[number]['id'];
 export type AppLocation =
   | { readonly kind: 'home'; readonly params: URLSearchParams; readonly canonical?: string }
   | { readonly kind: 'project'; readonly projectId: string; readonly screen: ProjectScreen; readonly params: URLSearchParams; readonly canonical?: string }
-  | { readonly kind: 'settings'; readonly section: SettingsSection; readonly fromProjectId: string | null; readonly params: URLSearchParams; readonly canonical?: string }
+  | { readonly kind: 'settings'; /** null is the Settings root: a phone's list of sections. */ readonly section: SettingsSection | null; readonly fromProjectId: string | null; readonly params: URLSearchParams; readonly canonical?: string }
   | { readonly kind: 'legacyProject'; readonly screen: ProjectScreen; readonly params: URLSearchParams };
 
 const SCREENS = new Set<string>(PROJECT_NAV.map((item) => item.id));
@@ -80,6 +80,9 @@ export const projectHref = (projectId: string, screen: ProjectScreen, params?: R
 export const settingsHref = (section: SettingsSection, fromProjectId?: string | null): string =>
   withQuery(`#/settings/${section}`, paramsOf({ from: fromProjectId ?? undefined }));
 
+/** The Settings root: a phone's list of sections (a desktop redirects it to General). */
+export const settingsRootHref = (fromProjectId?: string | null): string => withQuery('#/settings', paramsOf({ from: fromProjectId ?? undefined }));
+
 /** A screen name as written, its alias resolved; `#/…/work?tab=releases` is the old spelling of Releases. */
 function screenOf(name: string, params: URLSearchParams): { readonly screen: ProjectScreen; readonly params: URLSearchParams } | null {
   if (name === 'work' && params.get('tab') === 'releases') {
@@ -99,15 +102,16 @@ function projectPlace(id: string, name: string | undefined, params: URLSearchPar
   return { kind: 'project', projectId: safeDecode(id), ...resolved };
 }
 
-/** A Settings section, by its name or its old page's (`agents` is now Workflows); an unknown or missing one is General. */
-function settingsPlace(named: string, params: URLSearchParams): Place {
-  return { kind: 'settings', section: isSection(named) ? named : (LEGACY_SECTIONS[named] ?? 'general'), fromProjectId: params.get('from'), params };
+/** A Settings section, by its name or its old page's (`agents` is now Workflows); an unknown one is General, and none is the root. */
+function settingsPlace(named: string | undefined, params: URLSearchParams): Place {
+  const section = named === undefined ? null : isSection(named) ? named : (LEGACY_SECTIONS[named] ?? 'general');
+  return { kind: 'settings', section, fromProjectId: params.get('from'), params };
 }
 
 function placeOf(segments: readonly string[], params: URLSearchParams): AppLocation {
   const [first = 'home', second, third] = segments;
   if (first === 'p' && second !== undefined) return projectPlace(second, third, params);
-  if (first === 'settings') return settingsPlace(second ?? 'general', params);
+  if (first === 'settings') return settingsPlace(second, params);
   const legacySection = LEGACY_SECTIONS[first];
   if (legacySection !== undefined) return settingsPlace(legacySection, params);
   const legacy = LEGACY_SCREENS.has(first) && segments.length === 1 ? screenOf(first, params) : null;
@@ -118,7 +122,7 @@ function placeOf(segments: readonly string[], params: URLSearchParams): AppLocat
 /** The one true spelling of a place. */
 function canonicalHref(place: Place): string {
   if (place.kind === 'project') return withQuery(projectPath(place.projectId, place.screen), place.params);
-  if (place.kind === 'settings') return withQuery(`#/settings/${place.section}`, place.params);
+  if (place.kind === 'settings') return withQuery(place.section === null ? '#/settings' : `#/settings/${place.section}`, place.params);
   return withQuery('#/home', place.params);
 }
 

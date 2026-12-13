@@ -212,3 +212,11 @@ test('switching Settings sections keeps the rail mounted while the next section 
   expect(document.body.textContent).toContain('Workflows page');
   act(() => app.root.unmount());
 });
+
+test('on a desktop the Settings root opens General, keeping the project it was opened from', async () => {
+  const app = renderApp('#/settings?from=p1');
+  await app.projects('p1');
+  await settle();
+  expect(window.location.hash).toBe('#/settings/general?from=p1');
+  act(() => app.root.unmount());
+});

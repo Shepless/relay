@@ -10,7 +10,6 @@ import { Page } from '../components/relay/Templates';
 import { SubscriptionAuthSheet, type AuthSheetTab } from '../components/SubscriptionAuthSheet';
 import { SubscriptionCard, type SubscriptionAction } from '../components/SubscriptionCard';
 import { AddSubscriptionSheet, EditSubscriptionSheet } from '../components/SubscriptionDrawers';
-import { useSettingsHeaderTitle } from '../layouts/SettingsShell';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
@@ -73,7 +72,6 @@ type Sheet =
 /** Every AI tool on this host as a card, with what can be done to each and, from the header menu, to all of them; add one from a sheet. */
 export function Subscriptions() {
   const phone = useMediaQuery(BELOW_MD);
-  const title = useSettingsHeaderTitle('Subscriptions');
   const subscriptions = useLastReady(useView(SUBSCRIPTIONS))?.subscriptions ?? null;
   const { socket, busy, error, run } = useSubscriptionCalls();
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -89,7 +87,7 @@ export function Subscriptions() {
   return (
     <>
       <PageHeader
-        title={title}
+        title="Subscriptions"
         actions={
           <ButtonGroup>
             {phone ? <IconButton icon="plus" label="Add subscription" size="touch" onClick={add} /> : <Button variant="primary" icon="plus" onClick={add}>Add subscription</Button>}

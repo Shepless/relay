@@ -12,7 +12,6 @@ import { PageHeader } from '../components/relay/Shell';
 import { StatusBadge, type StatusTone } from '../components/relay/Status';
 import { Page } from '../components/relay/Templates';
 import { ago } from '../components/WorkBoard';
-import { useSettingsHeaderTitle } from '../layouts/SettingsShell';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -40,7 +39,6 @@ export function Integrations() {
 
 function IntegrationsScreen({ onRetry }: { readonly onRetry: () => void }) {
   const phone = useMediaQuery(BELOW_MD);
-  const title = useSettingsHeaderTitle('Integrations');
   const view = useView(INTEGRATIONS);
   const connections = useLastReady(view)?.connections ?? null;
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -55,7 +53,7 @@ function IntegrationsScreen({ onRetry }: { readonly onRetry: () => void }) {
   return (
     <>
       <PageHeader
-        title={title}
+        title="Integrations"
         actions={
           <ButtonGroup>
             {phone ? <IconButton icon="plus" label="Add integration" size="touch" onClick={add} /> : <Button variant="primary" icon="plus" onClick={add}>Add integration</Button>}

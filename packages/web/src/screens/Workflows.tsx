@@ -1,5 +1,5 @@
 import { replaceSlotModel, workflowProblemDetails, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
-import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Dispatch, type SetStateAction } from 'react';
 import { useProviders } from '../components/lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { EmptyState } from '../components/relay/Panel';
@@ -16,7 +16,6 @@ import { DesktopToolbar, PhoneToolbar, type Removal, type Scope } from '../compo
 import {
   applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, moveWorkflowStep, removeWorkflowStep, stepTitle,
 } from '../components/workflow-canvas/workflow-model';
-import { useSettingsHeaderTitle } from '../layouts/SettingsShell';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { UndoToast } from '../ui/undo-toast';
@@ -155,10 +154,8 @@ export function Workflows({ projectId }: { readonly projectId: string | null }) 
   const [scope, setScope] = useState<Scope>('global');
   const draftState = useState<Drafts>({});
   const providers = useProviders(useTransport());
-  // The phone's section picker, or the plain name: held here so the header stays put while a scope's rows load.
-  const title = useSettingsHeaderTitle('Workflows');
   // Keyed by scope: the other scope's view, chosen workflow and editor never show through while its rows load.
-  return <ScopedWorkflows key={scope} scope={scope} projectId={projectId} onScope={setScope} draftState={draftState} providers={providers} title={title} />;
+  return <ScopedWorkflows key={scope} scope={scope} projectId={projectId} onScope={setScope} draftState={draftState} providers={providers} />;
 }
 
 interface ScopedWorkflowsProps {
@@ -167,10 +164,9 @@ interface ScopedWorkflowsProps {
   readonly projectId: string | null;
   readonly onScope: (scope: Scope) => void;
   readonly draftState: DraftState;
-  readonly title: ReactNode;
 }
 
-function ScopedWorkflows({ scope, projectId, onScope, draftState, providers, title }: ScopedWorkflowsProps) {
+function ScopedWorkflows({ scope, projectId, onScope, draftState, providers }: ScopedWorkflowsProps) {
   const target = scope === 'project' && projectId !== null ? projectId : undefined;
   const view = useView(useMemo(() => (target === undefined ? WORKFLOWS : { name: 'projectWorkflows', projectId: target } as const), [target]));
   const rows = useLastReady(view)?.workflows ?? null;
@@ -187,24 +183,24 @@ function ScopedWorkflows({ scope, projectId, onScope, draftState, providers, tit
     if (slug !== null && rows !== null && chosen === undefined) setSlug(null);
   }, [slug, rows, chosen]);
   const current = chosen ?? drafts.entries[0];
-  if (rows === null) return <><PageHeader title={title} /><EmptyState icon="workflow" title="Loading workflows…" description="The workflows show here once they have been read." /></>;
-  if (current === undefined) return <NoWorkflows title={title} onCreate={(created) => (drafts.put(created), setSlug(created.slug))} />;
+  if (rows === null) return <><PageHeader title="Workflows" /><EmptyState icon="workflow" title="Loading workflows…" description="The workflows show here once they have been read." /></>;
+  if (current === undefined) return <NoWorkflows onCreate={(created) => (drafts.put(created), setSlug(created.slug))} />;
   // Keyed by workflow: switching one drops the other's selection, Undo, open dialog and panel with it.
   return (
     <WorkflowEditor
       key={current.workflow.slug} {...drafts} {...calls} current={current} saved={replaceable} providers={providers} onSwitch={setSlug}
-      scope={scope} projectId={target} canScope={projectId !== null} onScope={onScope} title={title}
+      scope={scope} projectId={target} canScope={projectId !== null} onScope={onScope}
     />
   );
 }
 
 /** No workflow to edit: the header still offers New, which the empty state points at. */
-function NoWorkflows({ title, onCreate }: { readonly title: ReactNode; readonly onCreate: (workflow: WorkflowDefinition) => void }) {
+function NoWorkflows({ onCreate }: { readonly onCreate: (workflow: WorkflowDefinition) => void }) {
   const phone = useMediaQuery(BELOW_MD);
   const [creating, setCreating] = useState(false);
   return (
     <>
-      <PageHeader title={title} actions={<NewButton phone={phone} onNew={() => setCreating(true)} />} />
+      <PageHeader title="Workflows" actions={<NewButton phone={phone} onNew={() => setCreating(true)} />} />
       <EmptyState icon="workflow" title="No workflows yet" description="Create one with New, or ask Lead to." />
       <NewWorkflowDialog open={creating} onOpenChange={setCreating} workflows={[]} onCreate={onCreate} />
     </>
@@ -230,12 +226,11 @@ interface WorkflowEditorProps extends Calls {
   readonly drop: (slug: string) => void;
   readonly replaceInDrafts: (replacement: Replacement) => void;
   readonly onSwitch: (slug: string) => void;
-  readonly title: ReactNode;
 }
 
 /** One workflow being edited: its header, toolbar, notices, canvas, drawer and dialogs. */
 function WorkflowEditor(props: WorkflowEditorProps) {
-  const { entries, current, saved, scope, projectId, canScope, onScope, providers: { providers, onOpenChange: askProviders }, put, drop, replaceInDrafts, onSwitch, socket, busy, error, run, title } = props;
+  const { entries, current, saved, scope, projectId, canScope, onScope, providers: { providers, onOpenChange: askProviders }, put, drop, replaceInDrafts, onSwitch, socket, busy, error, run } = props;
   const phone = useMediaQuery(BELOW_MD);
   const [selection, setSelection] = useState<Selection | null>(null);
   /** The last removal, numbered so a newer one restarts its toast's wait. */
@@ -289,7 +284,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
   return (
     <>
       <EditorHeader
-        title={title} phone={phone} unsaved={current.unsaved} canSave={!busy && current.unsaved && problems.length === 0}
+        phone={phone} unsaved={current.unsaved} canSave={!busy && current.unsaved && problems.length === 0}
         onSave={() => change({ op: 'save', ...target, workflow: definitionOf(workflow) })} onNew={() => setDialog('new')}
       />
       <CanvasPage
@@ -342,7 +337,6 @@ function WorkflowEditor(props: WorkflowEditorProps) {
 }
 
 interface EditorHeaderProps {
-  readonly title: ReactNode;
   readonly phone: boolean;
   readonly unsaved: boolean;
   readonly canSave: boolean;
@@ -355,10 +349,10 @@ const NewButton = ({ phone, onNew }: { readonly phone: boolean; readonly onNew: 
   (phone ? <IconButton icon="plus" label="New workflow" size="touch" onClick={onNew} /> : <Button icon="plus" onClick={onNew}>New</Button>);
 
 /** The top bar's part: the title, the Unsaved meta, and Save and New (New is an icon on a phone). */
-function EditorHeader({ title, phone, unsaved, canSave, onSave, onNew }: EditorHeaderProps) {
+function EditorHeader({ phone, unsaved, canSave, onSave, onNew }: EditorHeaderProps) {
   return (
     <PageHeader
-      title={title}
+      title="Workflows"
       meta={unsaved && <><StatusDot tone="needs_user" /><span className="max-md:sr-only">Unsaved</span></>}
       actions={
         <ButtonGroup className="gap-1 md:gap-2">

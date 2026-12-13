@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from
 import { ContextSwitcher, ProjectSwitcherSheet } from './components/ContextSwitcher';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
-import { homeHref, navigate, projectHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
+import { homeHref, navigate, projectHref, settingsHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
 import { SettingsShell } from './layouts/SettingsShell';
 import { SlideOverProvider } from './layouts/slide-over';
 // Not lazy: it shows while the server is going away, when no chunk can be fetched.
@@ -63,10 +63,12 @@ const whole = <T,>(state: T): T => state;
 
 /**
  * Where the location must be replaced to, if anywhere: an alias by its canonical hash; once the projects are known,
- * an old project-less link by the same page of the only project (else Home), and a project that is gone by Home.
+ * an old project-less link by the same page of the only project (else Home), a project that is gone by Home, and on a desktop the Settings root by General.
  */
-function redirectOf(location: AppLocation, projectIds: ReadonlySet<string> | null): string | null {
+function redirectOf(location: AppLocation, projectIds: ReadonlySet<string> | null, phone: boolean): string | null {
   if (location.kind !== 'legacyProject' && location.canonical !== undefined) return location.canonical;
+  // The bare Settings root is a phone's section list; a desktop has the rail, so it opens General.
+  if (location.kind === 'settings' && location.section === null && !phone) return settingsHref('general', location.fromProjectId);
   if (projectIds === null) return null;
   if (location.kind === 'legacyProject') {
     const [only, ...others] = projectIds;
@@ -97,7 +99,8 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
   const projects = useLastReady(useView(PROJECTS_VIEW));
   const host = useLastReady(useView(HOST_VIEW));
   const projectIds = projects === null ? null : new Set(projects.projects.map((project) => project.projectId));
-  const target = redirectOf(location, projectIds);
+  const phone = useMediaQuery(BELOW_MD);
+  const target = redirectOf(location, projectIds, phone);
   useEffect(() => {
     if (target !== null) navigate(target, { replace: true });
   }, [target]);
@@ -125,7 +128,7 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
         updateTo={updateTo}
         settingsCloseHref={settingsCloseHref}
       >
-        <Page location={location} projectId={projectId} fromProjectId={fromProjectId} updateAvailable={updateTo !== null} themePreference={themePreference} />
+        <Page location={location} projectId={projectId} fromProjectId={fromProjectId} version={host?.version ?? null} updateTo={updateTo} themePreference={themePreference} />
       </AppShell>
       {switcher(contextId)}
     </>
@@ -205,19 +208,20 @@ interface PageProps {
   /** The project the location names, once the host is known to have it. */
   readonly projectId: string | null;
   readonly fromProjectId: string | null;
-  readonly updateAvailable: boolean;
+  readonly version: string | null;
+  readonly updateTo: string | null;
   readonly themePreference: ThemePreference;
 }
 
 /** The page the location names; nothing while an old link or an unknown project waits on its redirect. */
-function Page({ location, projectId, fromProjectId, updateAvailable, themePreference }: PageProps) {
+function Page({ location, projectId, fromProjectId, version, updateTo, themePreference }: PageProps) {
   if (location.kind === 'home') return <Suspense fallback={null}><Home /></Suspense>;
   if (location.kind === 'project') return projectId === null ? null : <Suspense fallback={null}>{PROJECT_PAGES[location.screen]({ projectId, themePreference })}</Suspense>;
   if (location.kind === 'legacyProject') return null;
   // Not under a Suspense of its own here: the shell holds its rail on screen while only the chosen section's chunk loads.
   return (
-    <SettingsShell section={location.section} fromProjectId={fromProjectId} updateAvailable={updateAvailable}>
-      {SETTINGS_PAGES[location.section]({ fromProjectId, themePreference })}
+    <SettingsShell section={location.section} fromProjectId={fromProjectId} version={version} updateTo={updateTo}>
+      {location.section !== null && SETTINGS_PAGES[location.section]({ fromProjectId, themePreference })}
     </SettingsShell>
   );
 }

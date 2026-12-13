@@ -9,7 +9,7 @@ import { AppShell as ShellFrame } from '../components/relay/Templates';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { HeaderSlotOutlet, HeaderSlotProvider } from './header-slot';
-import { navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
+import { navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsHref, settingsRootHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
 
 interface AppShellProps {
   readonly location: AppLocation;
@@ -97,9 +97,9 @@ export function AppShell({ location, sidebarHeader, projectTitle = null, onOpenP
   useSettingsEscape(inSettings && !phone, settingsCloseHref);
   const backLabel = backLabelOf(fromProjectId, projectTitle);
   const footer = <SidebarFooter inSettings={inSettings} touch={phone} version={version} updateTo={updateTo} projectId={fromProjectId} onNavigate={() => setDrawerOpen(false)} />;
-  const leading = !phone ? undefined : inSettings ? (
+  const leading = !phone ? undefined : inSettings ? (location.section === null ? (
     <IconButton icon="arrow-left" label={backLabel} size="touch" onClick={() => navigate(settingsCloseHref)} />
-  ) : (
+  ) : undefined) : (
     <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} projectTitle={location.kind === 'project' ? projectTitle : null} onMenu={() => setDrawerOpen(true)} onProject={() => onOpenProjectSwitcher?.()} />
   );
   return (
@@ -145,7 +145,7 @@ function SidebarFooter({ inSettings, touch, version, updateTo, projectId, onNavi
         touch={touch}
         onClick={() => {
           onNavigate();
-          if (!inSettings) navigate(settingsHref('general', projectId));
+          if (!inSettings) navigate(touch ? settingsRootHref(projectId) : settingsHref('general', projectId));
         }}
       />
       {version !== null && (
@@ -292,7 +292,7 @@ function DesktopRail({ location, sidebarHeader, unreadScreens, updateTo, backLab
           </button>
         }
         groups={[settingsGroup(updateTo)]}
-        activeId={section}
+        activeId={section ?? ''}
         onSelect={(id) => goTo(SETTINGS_NAV, id, (next) => settingsHref(next, fromProjectId))}
         footer={footer}
       />
@@ -319,7 +319,7 @@ interface VersionLineProps {
 }
 
 /** The running version and, when there is one, the update to take. */
-function VersionLine({ version, updateTo, projectId, onNavigate }: VersionLineProps) {
+export function VersionLine({ version, updateTo, projectId, onNavigate }: VersionLineProps) {
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <span className="tabular-nums">{shownVersion(version)}</span>
