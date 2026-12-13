@@ -146,7 +146,7 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
   return (
     <>
       {diff.truncatedFiles && <p className="text-xs text-muted-foreground">{`Showing ${diff.files.length} of ${diff.totalFiles} files.`}</p>}
-      <div className="flex flex-wrap items-center gap-2"><span className="flex-1" /><PreviewSliceButton projectId={projectId} worktree={diff.worktree} /></div>
+      {diff.worktree !== null && <div className="flex justify-end"><PreviewSliceButton projectId={projectId} worktree={diff.worktree} /></div>}
       <QaProofStrip projectId={projectId} attachments={attachments} />
       <LookClosely items={looks} open={looking} onToggle={() => setLooking((now) => !now)} onJump={(item) => setFocus({ path: item.file, line: item.line })} />
       <JumpList diff={diff} comments={countByPath(drafts)} />

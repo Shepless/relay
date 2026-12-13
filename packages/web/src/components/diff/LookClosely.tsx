@@ -21,11 +21,12 @@ export interface Focus {
 
 const MAX_ITEMS = 5;
 
-/** The current reviews' callouts, numbered in order (at most 5). */
+/**
+ * The latest current review's callouts, numbered in order (at most 5). Evidence arrives newest first, and an earlier
+ * review of the same run (a dual review's secondary lane, or the review before a repair) is superseded by it.
+ */
 export function lookItemsOf(evidence: readonly Pick<Evidence, 'kind' | 'current' | 'lookClosely'>[]): readonly LookItem[] {
-  return evidence
-    .filter((each) => each.kind === 'review' && each.current)
-    .flatMap((each) => each.lookClosely ?? [])
+  return (evidence.find((each) => each.kind === 'review' && each.current)?.lookClosely ?? [])
     .slice(0, MAX_ITEMS)
     .map((item, at) => ({ n: at + 1, ...item }));
 }

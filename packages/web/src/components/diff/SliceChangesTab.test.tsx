@@ -7,7 +7,7 @@ import { TransportProvider } from '../../transport/react';
 import { RelaySocket } from '../../transport/ws';
 import { TooltipProvider } from '../../ui/tooltip';
 import type { Diff, DiffFileData } from './diff-state';
-import type { LookItem } from './LookClosely';
+import { lookItemsOf, type LookItem } from './LookClosely';
 import { SliceChangesTab, type SliceDiff } from './SliceChangesTab';
 import type { ReviewKind } from './ReviewFooter';
 
@@ -44,7 +44,7 @@ interface Mount {
   readonly review?: ReviewKind | null;
   readonly retry?: () => void;
   readonly looks?: readonly LookItem[];
-  readonly attachments?: readonly { path: string; kind: 'screenshot' | 'doc'; note: string; source: 'slice' }[];
+  readonly attachments?: readonly { path: string; kind: 'screenshot' | 'doc'; note: string; source: 'slice' | 'milestone' }[];
   readonly onReview?: (approve: boolean, note: string) => Promise<boolean>;
 }
 
@@ -217,11 +217,26 @@ test('a numbered Look closely callout unfolds a viewed file, scrolls to its line
   expect(document.querySelector('[aria-label="Look closely 1"]')).toBeNull();
 });
 
-test('Visual QA screenshots show newest first and open the lightbox; a slice with a worktree can be previewed', () => {
+test('only the latest current review gives callouts: an earlier lane or a pre-repair review of the run adds none', () => {
+  const look = (note: string) => ({ file: 'src/a.ts', line: 85, note });
+  expect(lookItemsOf([
+    { kind: 'tests', current: true },
+    { kind: 'review', current: true, lookClosely: [look('latest')] },
+    { kind: 'review', current: true, lookClosely: [look('secondary lane')] },
+    { kind: 'review', current: true, lookClosely: [look('before repair')] },
+  ])).toEqual([{ n: 1, ...look('latest') }]);
+  expect(lookItemsOf([{ kind: 'review', current: true }, { kind: 'review', current: true, lookClosely: [look('stale')] }])).toEqual([]); // the re-review approved with none
+});
+
+test('Visual QA screenshots show the slice\'s own newest first, then the milestone\'s, and open the lightbox; a slice with a worktree can be previewed', () => {
   window.location.hash = '';
-  mount({ attachments: [{ path: 'qa/one.png', kind: 'screenshot', note: '', source: 'slice' }, { path: 'docs/x.md', kind: 'doc', note: '', source: 'slice' }, { path: 'qa/two.png', kind: 'screenshot', note: '', source: 'slice' }] });
+  // attachments arrive slice-first, oldest first within each source
+  mount({ attachments: [
+    { path: 'qa/one.png', kind: 'screenshot', note: '', source: 'slice' }, { path: 'docs/x.md', kind: 'doc', note: '', source: 'slice' }, { path: 'qa/two.png', kind: 'screenshot', note: '', source: 'slice' },
+    { path: 'qa/m-old.png', kind: 'screenshot', note: '', source: 'milestone' }, { path: 'qa/m-new.png', kind: 'screenshot', note: '', source: 'milestone' },
+  ] });
   const shots = Array.from(document.querySelectorAll('button[aria-label^="Open "]')).map((each) => each.getAttribute('aria-label'));
-  expect(shots).toEqual(['Open Two', 'Open One']);
+  expect(shots).toEqual(['Open Two', 'Open One', 'Open M new', 'Open M old']);
   const fetched = vi.fn(() => new Promise<Response>(() => undefined));
   vi.stubGlobal('fetch', fetched);
   click('Open Two');

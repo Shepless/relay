@@ -549,3 +549,18 @@ test('Changes waits for the slice view before diffing, stays read-only on non-ga
   act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
   expect(screen.closed()).toBe(1); // with no open composer, Esc closes the slide-over
 });
+
+test('the gate card shows the slice\'s Visual QA proof, opening it in the lightbox, and previews the slice\'s live worktree', async () => {
+  window.location.hash = '';
+  const screen = await open();
+  await screen.show(detail({ ...held('waiting_owner', 'Waiting at the review gate'), attachments: [{ path: 'qa/gate-shot.png', kind: 'screenshot', note: '', source: 'slice' }] }));
+  await screen.answer('git.diff', { source: 'worktree', baseCommit: null, headCommit: null, worktree: { path: '/w/build/1', branch: 'relay/one' }, totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0, slices: [], files: [] });
+  const gate = card('Review the work at its gate');
+  const fetched = vi.fn(() => new Promise<Response>(() => undefined));
+  vi.stubGlobal('fetch', fetched);
+  act(() => gate?.querySelector<HTMLButtonElement>('button[aria-label="Open Gate shot"]')?.click());
+  expect(String((fetched.mock.calls as unknown[][])[0]?.[0])).toContain('qa/gate-shot.png'); // the lightbox reads the record
+  expect(gate?.textContent).toContain('Preview this slice');
+  click('Preview this slice');
+  expect(window.location.hash).toBe('#/p/p1/preview?target=%2Fw%2Fbuild%2F1');
+});

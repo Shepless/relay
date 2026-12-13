@@ -526,7 +526,7 @@ function GateCard({ projectId, attachments, worktree, actions, touch }: { readon
     ]}>
       <div className="flex flex-col gap-2">
         <QaProofStrip projectId={projectId} attachments={attachments} />
-        <PreviewSliceButton projectId={projectId} worktree={worktree} size={size} />
+        {worktree !== null && <div className="flex"><PreviewSliceButton projectId={projectId} worktree={worktree} size={size} /></div>}
         <Textarea aria-label="Note" invalid={missing && trimmed === ''} rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="What should change" />
       </div>
     </Hold>

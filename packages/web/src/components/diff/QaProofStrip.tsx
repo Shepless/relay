@@ -5,12 +5,21 @@ import { Button } from '../relay/Button';
 import { FileThumb } from '../FileThumb';
 import { OpenedRecord } from '../records';
 
-/** The slice's Visual QA screenshots, newest attached first; null when it has none. */
-export function QaProofStrip({ projectId, attachments }: { readonly projectId: string; readonly attachments: readonly Pick<SliceAttachment, 'path' | 'kind'>[] | undefined }) {
+type Shot = Pick<SliceAttachment, 'path' | 'kind' | 'source'>;
+
+/** Screenshots, newest attached first; the slice's own proof ahead of what it inherits from its milestone (attachments arrive slice-first, oldest first within each source). */
+const shotsOf = (attachments: readonly Shot[]): readonly Shot[] => {
+  const shots = attachments.filter((attachment) => attachment.kind === 'screenshot');
+  const newestOf = (source: Shot['source']) => shots.filter((shot) => shot.source === source).reverse();
+  return [...newestOf('slice'), ...newestOf('milestone')];
+};
+
+/** The slice's Visual QA screenshots; null when it has none. */
+export function QaProofStrip({ projectId, attachments }: { readonly projectId: string; readonly attachments: readonly Shot[] | undefined }) {
   const [opened, setOpened] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const close = useCallback(() => setOpened(null), []);
-  const shots = (attachments ?? []).filter((attachment) => attachment.kind === 'screenshot').reverse();
+  const shots = shotsOf(attachments ?? []);
   if (shots.length === 0) return null;
   return (
     <section aria-label="Visual QA proof" className="flex flex-col gap-1.5">
