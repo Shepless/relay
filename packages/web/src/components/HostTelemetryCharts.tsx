@@ -1,5 +1,5 @@
 /** Rolling samples kept for the CPU line; at the server view's 5 s cadence this is two minutes. */
-export const CPU_SAMPLES = 24;
+const CPU_SAMPLES = 24;
 
 const WIDTH = 120;
 const HEIGHT = 36;
