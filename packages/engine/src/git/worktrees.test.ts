@@ -279,3 +279,28 @@ test('an install whose lease is refused fails the setup without running', async 
   expect(failure).toMatchObject({ command: 'touch ran.txt', outputTail: 'Could not acquire test lease (memory)' });
   expect(sh(repo.repo, 'branch', '--list', 'relay/*')).toBe('');
 });
+
+test('a milestone worktree is made on its branch, survives recover, is revived when its folder is lost, and is removed with its branch', async () => {
+  const { conn, worktrees } = setup();
+  const base = sh(repo.repo, 'rev-parse', 'main');
+  const made = await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base);
+  expect(made).toMatchObject({ id: 'milestone-m1', runId: null, kind: 'build', branch: 'relay/milestone-m1', state: 'ready' });
+  expect(made.path).toBe(join(repo.root, 'worktrees', 'build', 'milestone-m1'));
+  expect(await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base)).toEqual(made);
+
+  const landed = commit(made.path, { 'milestone.txt': 'work' });
+  await worktrees.recover();
+  expect(existsSync(made.path)).toBe(true);
+
+  rmSync(made.path, { recursive: true });
+  const revived = await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base);
+  expect(sh(revived.path, 'rev-parse', 'HEAD')).toBe(landed);
+
+  await worktrees.removeMilestoneWorktree('m1');
+  await worktrees.removeMilestoneWorktree('m1');
+  expect(existsSync(made.path)).toBe(false);
+  expect(sh(repo.repo, 'branch', '--list', 'relay/milestone-*')).toBe('');
+  expect(conn.prepare("SELECT state FROM worktrees WHERE id = 'milestone-m1'").get()).toEqual({ state: 'removed' });
+
+  expect((await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base)).state).toBe('ready');
+});

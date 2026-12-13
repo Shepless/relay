@@ -8,23 +8,31 @@ type PullRequests = RpcOutput<'release.pullRequests'>;
 
 /** How many open pull requests the probe lists. */
 const OPEN_LIMIT = 50;
+/** How many recent pull requests a sync reads, in any state. */
+const SYNC_LIMIT = 100;
 /** How long one `git` or `gh` call may take: `gh` goes to the network, which may never answer. */
 const COMMAND_TIMEOUT_MS = 20_000;
 
 /** What one command printed, or why it failed in words the owner can act on. */
 type CommandResult = { readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly reason: string };
-/** Runs `command args` in `cwd`: the GitHub probe's one way out to `git` and `gh`, injectable for tests. */
-export type RunCommand = (command: 'git' | 'gh', args: readonly string[], cwd: string) => Promise<CommandResult>;
+/**
+ * Runs `command args` in `cwd`: the one way out to `git` and `gh`, injectable for tests. `input` is written to `gh`'s stdin
+ * (a pull request body goes in this way, never through the arguments); `git` takes none.
+ */
+export type RunCommand = (command: 'git' | 'gh', args: readonly string[], cwd: string, input?: string) => Promise<CommandResult>;
 
 /** Runs `gh args` in `cwd`, never through a shell, never prompting, and never for longer than the timeout. */
-const runGh = (args: readonly string[], cwd: string): Promise<CommandResult> => new Promise((done) => {
+const runGh = (args: readonly string[], cwd: string, input = ''): Promise<CommandResult> => new Promise((done) => {
   const env = { ...process.env, GH_PROMPT_DISABLED: '1' };
-  execFile('gh', [...args], { cwd, env, encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS }, (error, stdout, stderr) => {
+  const child = execFile('gh', [...args], { cwd, env, encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS }, (error, stdout, stderr) => {
     if (!error) return done({ ok: true, stdout });
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return done({ ok: false, reason: 'gh is not installed' });
     if (error.killed) return done({ ok: false, reason: `gh ${args[0]} did not answer within ${COMMAND_TIMEOUT_MS / 1000} seconds` });
     done({ ok: false, reason: stderr.trim() || error.message });
   });
+  // An EPIPE (gh exited before reading) surfaces through the callback's error, so it is only swallowed here.
+  child.stdin?.on('error', () => undefined);
+  child.stdin?.end(input);
 });
 
 /** `git args` through the engine's one git runner, its failure as a reason rather than a throw. */
@@ -35,7 +43,9 @@ const runGitCommand = (args: readonly string[], cwd: string): Promise<CommandRes
   );
 
 /** Runs `command args` in `cwd`: `git` through `runGit`, `gh` on its own. */
-export const runCommand: RunCommand = (command, args, cwd) => (command === 'git' ? runGitCommand(args, cwd) : runGh(args, cwd));
+export const runCommand: RunCommand = (command, args, cwd, input) => (command === 'git' ? runGitCommand(args, cwd) : runGh(args, cwd, input));
+
+const NO_REMOTE = 'The repository has no GitHub remote named origin';
 
 export const refused = (reason: string): PullRequests => ({ canOpen: false, reason, open: [] });
 const pullRequestsSchema = RPC_CATALOG['release.pullRequests'].output;
@@ -46,7 +56,7 @@ const onGitHub = (remote: string): boolean => /^(https:\/\/|ssh:\/\/git@|git@)gi
 /** The repository's `origin` on GitHub, the GitHub CLI signed in, and its open pull requests. */
 export async function probeGitHub(repoDir: string, run: RunCommand): Promise<PullRequests> {
   const remote = await run('git', ['remote', 'get-url', 'origin'], repoDir);
-  if (!remote.ok || !onGitHub(remote.stdout)) return refused('The repository has no GitHub remote named origin');
+  if (!remote.ok || !onGitHub(remote.stdout)) return refused(NO_REMOTE);
   const auth = await run('gh', ['auth', 'status'], repoDir);
   if (!auth.ok) return refused(auth.reason);
   const list = await run('gh', ['pr', 'list', '--state', 'open', '--json', 'number,title,url', '--limit', String(OPEN_LIMIT)], repoDir);
@@ -60,4 +70,110 @@ export async function probeGitHub(repoDir: string, run: RunCommand): Promise<Pul
   }
   const parsed = pullRequestsSchema.safeParse({ canOpen: true, reason: null, open });
   return parsed.ok ? parsed.value : unreadable;
+}
+
+/** What a GitHub write reports: its value, or the reason it failed. */
+type Outcome<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string };
+
+const failed = (reason: string): { readonly ok: false; readonly reason: string } => ({ ok: false, reason });
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** The repository's `owner/repo` on GitHub, and whether the repository allows auto-merge. */
+export async function repoOf(repoDir: string, run: RunCommand): Promise<Outcome<{ readonly repo: string; readonly autoMergeAllowed: boolean }>> {
+  const remote = await run('git', ['remote', 'get-url', 'origin'], repoDir);
+  if (!remote.ok || !onGitHub(remote.stdout)) return failed(NO_REMOTE);
+  const view = await run('gh', ['repo', 'view', '--json', 'nameWithOwner,autoMergeAllowed'], repoDir);
+  if (!view.ok) return view;
+  const data = parseJson(view.stdout);
+  if (!isRecord(data) || typeof data.nameWithOwner !== 'string') return failed('The GitHub CLI described the repository in a form Relay cannot read');
+  return { ok: true, value: { repo: data.nameWithOwner, autoMergeAllowed: data.autoMergeAllowed === true } };
+}
+
+/** Pushes local `branch` to `origin`; `forceWithLease` lets a rebuilt branch replace its earlier push but never someone else's. */
+export async function pushBranch(repoDir: string, run: RunCommand, branch: string, forceWithLease: boolean): Promise<Outcome<null>> {
+  const ref = `refs/heads/${branch}`;
+  const pushed = await run('git', ['push', '--porcelain', ...(forceWithLease ? ['--force-with-lease'] : []), 'origin', `${ref}:${ref}`], repoDir);
+  return pushed.ok ? { ok: true, value: null } : pushed;
+}
+
+/** A pull request as Relay tracks it. */
+export interface PullRequestRef {
+  readonly number: number;
+  readonly url: string;
+}
+
+/** The pull request number a `.../pull/<n>` URL names. */
+const numberOfUrl = (url: string): number | null => {
+  const match = /\/pull\/(\d+)\s*$/.exec(url.trim());
+  return match ? Number(match[1]) : null;
+};
+
+/** Opens a pull request from `head` into `base`, or edits the open one from `head`; its body goes in on stdin. */
+export async function upsertPullRequest(
+  repoDir: string,
+  run: RunCommand,
+  pr: { readonly head: string; readonly base: string; readonly title: string; readonly body: string },
+): Promise<Outcome<PullRequestRef>> {
+  const open = await run('gh', ['pr', 'list', '--head', pr.head, '--state', 'open', '--json', 'number,url', '--limit', '1'], repoDir);
+  if (!open.ok) return open;
+  const existing = parseJson(open.stdout);
+  const found = Array.isArray(existing) && isRecord(existing[0]) ? existing[0] : null;
+  if (found) {
+    if (typeof found.number !== 'number' || typeof found.url !== 'string') return failed('The GitHub CLI listed a pull request in a form Relay cannot read');
+    const edited = await run('gh', ['pr', 'edit', String(found.number), '--title', pr.title, '--body-file', '-'], repoDir, pr.body);
+    return edited.ok ? { ok: true, value: { number: found.number, url: found.url } } : edited;
+  }
+  const created = await run('gh', ['pr', 'create', '--head', pr.head, '--base', pr.base, '--title', pr.title, '--body-file', '-'], repoDir, pr.body);
+  if (!created.ok) return created;
+  const url = created.stdout.trim().split('\n').pop() ?? '';
+  const number = numberOfUrl(url);
+  return number === null ? failed('The GitHub CLI created a pull request but printed no pull request URL') : { ok: true, value: { number, url } };
+}
+
+/** `auto`: GitHub merges once its checks pass; `merged`: nothing was left to wait for; `unavailable`: the repository does not allow auto-merge. */
+type AutoMerge = { readonly kind: 'auto' | 'merged' } | { readonly kind: 'unavailable'; readonly reason: string };
+
+/**
+ * Asks GitHub to squash-merge pull request `number` when it is ready. A repository with auto-merge off is a result, not
+ * a failure (the pull request stays open for the owner); a pull request with nothing to wait for is merged straight away.
+ */
+export async function enableAutoMerge(repoDir: string, run: RunCommand, number: number): Promise<Outcome<AutoMerge>> {
+  const auto = await run('gh', ['pr', 'merge', String(number), '--auto', '--squash', '--delete-branch'], repoDir);
+  if (auto.ok) return { ok: true, value: { kind: 'auto' } };
+  if (/auto.?merge is not allowed/i.test(auto.reason)) return { ok: true, value: { kind: 'unavailable', reason: auto.reason } };
+  if (!/is in clean status/i.test(auto.reason)) return auto;
+  const merged = await run('gh', ['pr', 'merge', String(number), '--squash', '--delete-branch'], repoDir);
+  return merged.ok ? { ok: true, value: { kind: 'merged' } } : merged;
+}
+
+/** A pull request's place in a sync: still `open`, `merged` into its base, or `closed` unmerged. */
+export interface SyncedPullRequest extends PullRequestRef {
+  readonly head: string;
+  readonly base: string;
+  readonly state: 'open' | 'merged' | 'closed';
+}
+
+const STATES: Record<string, SyncedPullRequest['state']> = { OPEN: 'open', MERGED: 'merged', CLOSED: 'closed' };
+
+/** The most recent pull requests in any state, for settling which of Relay's open ones have merged. */
+export async function listPullRequestsForSync(repoDir: string, run: RunCommand): Promise<Outcome<SyncedPullRequest[]>> {
+  const list = await run('gh', ['pr', 'list', '--state', 'all', '--json', 'number,url,state,headRefName,baseRefName', '--limit', String(SYNC_LIMIT)], repoDir);
+  if (!list.ok) return list;
+  const rows = parseJson(list.stdout);
+  const pulls: SyncedPullRequest[] = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const state = isRecord(row) && typeof row.state === 'string' ? STATES[row.state] : undefined;
+    if (!isRecord(row) || !state || typeof row.number !== 'number' || typeof row.url !== 'string' || typeof row.headRefName !== 'string' || typeof row.baseRefName !== 'string') {
+      return failed('The GitHub CLI listed pull requests in a form Relay cannot read');
+    }
+    pulls.push({ number: row.number, url: row.url, head: row.headRefName, base: row.baseRefName, state });
+  }
+  return Array.isArray(rows) ? { ok: true, value: pulls } : failed('The GitHub CLI listed pull requests in a form Relay cannot read');
 }

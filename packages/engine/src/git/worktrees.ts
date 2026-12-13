@@ -2,6 +2,7 @@
 // and marked removed after git drops it, so a crash between the two is found and cleaned up by `recover`.
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { changedPaths, clearResolutionRefs, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
@@ -29,6 +30,12 @@ const COLUMNS = 'id, run_id AS runId, kind, path, branch, base_commit AS baseCom
 
 const INSERT = `INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
   VALUES (?, ?, ?, ?, ?, ?, 'creating', ?)`;
+// A milestone's preview worktree keeps one id for life, so a re-made one revives the row its removal closed.
+const UPSERT_MILESTONE = `INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
+  VALUES (?, NULL, 'build', ?, ?, ?, 'creating', ?)
+  ON CONFLICT (id) DO UPDATE SET run_id = NULL, kind = 'build', path = excluded.path, branch = excluded.branch,
+    base_commit = excluded.base_commit, state = 'creating', created_at = excluded.created_at, removed_at = NULL`;
+const LIVE_BY_ID = `SELECT ${COLUMNS} FROM worktrees WHERE id = ? AND removed_at IS NULL`;
 const SET_STATE = 'UPDATE worktrees SET state = ? WHERE id = ? AND removed_at IS NULL';
 const SET_BASE = 'UPDATE worktrees SET base_commit = ? WHERE id = ? AND removed_at IS NULL';
 const MARK_REMOVED = 'UPDATE worktrees SET state = ?, removed_at = ? WHERE id = ? AND removed_at IS NULL';
@@ -41,6 +48,8 @@ const FIRST_IN_STATE = `${LIVE_IN_STATE} LIMIT 1`;
 const COUNT_LIVE = 'SELECT count(*) AS n FROM worktrees WHERE kind = ? AND removed_at IS NULL';
 const LIVE_IDS = 'SELECT id FROM worktrees WHERE kind = ? AND removed_at IS NULL';
 const FREE_LOOKS = "UPDATE worktrees SET state = 'idle' WHERE kind = 'look' AND state = 'busy' AND removed_at IS NULL";
+
+const milestoneWorktreeId = (milestoneId: string): string => `milestone-${milestoneId}`;
 
 /** What a new worktree is: its kind, the run it serves, and the branch a build commits to. */
 interface WorktreeSpec {
@@ -83,6 +92,43 @@ export class Worktrees {
     const recipe = install ? readBuildRecipe(this.conn) : undefined;
     const worktree = this.reserve({ kind: 'build', runId, branch: null }, baseCommit);
     return this.add(worktree, 'ready', recipe && ((path) => prepareWorktree(this.project.repoDir, path, recipe, this.install)));
+  }
+
+  /**
+   * The managed preview worktree of a milestone, on its `branch` (made from `baseCommit` when the branch is new), under
+   * the id `milestone-<id>` and tied to no run, so `recover` keeps it. One already there is returned as it is; one whose
+   * folder was lost is checked out again on the same branch, its commits intact.
+   */
+  async ensureMilestoneWorktree(milestoneId: string, branch: string, baseCommit: string): Promise<Worktree> {
+    const id = milestoneWorktreeId(milestoneId);
+    const live = this.conn.prepare(LIVE_BY_ID).get(id) as Worktree | undefined;
+    if (live?.state === 'ready' && existsSync(live.path)) return live;
+    const worktree: Worktree = { id, runId: null, kind: 'build', path: join(this.project.worktreeRoot, 'build', id), branch, baseCommit, state: 'creating' };
+    this.conn.transaction(() => {
+      this.conn.prepare(UPSERT_MILESTONE).run(id, worktree.path, branch, baseCommit, this.now());
+      this.conn.changed('worktrees', id);
+    });
+    const repo = this.project.repoDir;
+    try {
+      await rm(worktree.path, { recursive: true, force: true });
+      await runGit(repo, ['worktree', 'prune']);
+      const exists = await gitTest(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
+      await runGit(repo, ['worktree', 'add', ...(exists ? [worktree.path, branch] : ['-b', branch, worktree.path, baseCommit])]);
+    } catch (error) {
+      // The branch may hold the milestone's commits, so only the folder and the row go.
+      await rm(worktree.path, { recursive: true, force: true });
+      await runGit(repo, ['worktree', 'prune']);
+      this.markRemoved(worktree, 'removed');
+      throw error;
+    }
+    this.setState(worktree, 'ready');
+    return { ...worktree, state: 'ready' };
+  }
+
+  /** Removes the milestone's preview worktree and, as `remove` does, its branch once nothing else has it checked out. Safe to run again. */
+  async removeMilestoneWorktree(milestoneId: string): Promise<void> {
+    const live = this.conn.prepare(LIVE_BY_ID).get(milestoneWorktreeId(milestoneId)) as Worktree | undefined;
+    if (live) await this.remove(live);
   }
 
   /** The run's live build worktree, if it has one. */

@@ -1,0 +1,89 @@
+import { expect, test } from 'vitest';
+import { enableAutoMerge, listPullRequestsForSync, probeGitHub, pushBranch, repoOf, upsertPullRequest, type RunCommand } from './github';
+
+type Call = { command: string; args: readonly string[]; input: string | undefined };
+type Reply = { ok: true; stdout: string } | { ok: false; reason: string };
+
+/** A `RunCommand` that answers each call from `replies` in order and records what it was asked. */
+function fake(...replies: Reply[]): { run: RunCommand; calls: Call[] } {
+  const calls: Call[] = [];
+  const queue = [...replies];
+  const run: RunCommand = async (command, args, _cwd, input) => {
+    calls.push({ command, args, input });
+    const reply = queue.shift();
+    if (!reply) throw new Error(`unexpected call: ${command} ${args.join(' ')}`);
+    return reply;
+  };
+  return { run, calls };
+}
+const out = (stdout: string): Reply => ({ ok: true, stdout });
+const err = (reason: string): Reply => ({ ok: false, reason });
+const ORIGIN = out('git@github.com:octo/widgets.git\n');
+
+test('the open-PR probe still lists open pull requests', async () => {
+  const { run } = fake(ORIGIN, out('Logged in to github.com account octo\n'), out('[{"number":7,"title":"Add x","url":"https://github.com/octo/widgets/pull/7"}]'));
+  expect(await probeGitHub('/r', run)).toEqual({ canOpen: true, reason: null, open: [{ number: 7, title: 'Add x', url: 'https://github.com/octo/widgets/pull/7' }] });
+});
+
+test('repoOf reads owner/repo and auto-merge permission; a non-GitHub origin is refused', async () => {
+  const { run, calls } = fake(ORIGIN, out('{"autoMergeAllowed":true,"nameWithOwner":"octo/widgets"}\n'));
+  expect(await repoOf('/r', run)).toEqual({ ok: true, value: { repo: 'octo/widgets', autoMergeAllowed: true } });
+  expect(calls[1]).toMatchObject({ command: 'gh', args: ['repo', 'view', '--json', 'nameWithOwner,autoMergeAllowed'] });
+  expect(await repoOf('/r', fake(out('https://gitlab.com/o/r.git')).run)).toEqual({ ok: false, reason: 'The repository has no GitHub remote named origin' });
+});
+
+test('pushBranch pushes one explicit refspec, with a lease only when asked', async () => {
+  const { run, calls } = fake(out(''), out(''));
+  await pushBranch('/r', run, 'relay/slice-ab12cd34', true);
+  await pushBranch('/r', run, 'relay/slice-ab12cd34', false);
+  expect(calls[0]!.args).toEqual(['push', '--porcelain', '--force-with-lease', 'origin', 'refs/heads/relay/slice-ab12cd34:refs/heads/relay/slice-ab12cd34']);
+  expect(calls[1]!.args).not.toContain('--force-with-lease');
+});
+
+test('upsertPullRequest creates a pull request with its body on stdin and reads the number from the printed URL', async () => {
+  const { run, calls } = fake(out('[]\n'), out('\nhttps://github.com/octo/widgets/pull/42\n'));
+  const body = 'Body with `ticks` and $(not run) "quotes"';
+  expect(await upsertPullRequest('/r', run, { head: 'relay/slice-ab12cd34', base: 'main', title: 'Add x', body })).toEqual({ ok: true, value: { number: 42, url: 'https://github.com/octo/widgets/pull/42' } });
+  expect(calls[1]).toEqual({ command: 'gh', args: ['pr', 'create', '--head', 'relay/slice-ab12cd34', '--base', 'main', '--title', 'Add x', '--body-file', '-'], input: body });
+});
+
+test('upsertPullRequest edits the open pull request from the same branch', async () => {
+  const { run, calls } = fake(out('[{"number":42,"url":"https://github.com/octo/widgets/pull/42"}]'), out('https://github.com/octo/widgets/pull/42\n'));
+  expect(await upsertPullRequest('/r', run, { head: 'b', base: 'main', title: 'T', body: 'new body' })).toEqual({ ok: true, value: { number: 42, url: 'https://github.com/octo/widgets/pull/42' } });
+  expect(calls[1]).toEqual({ command: 'gh', args: ['pr', 'edit', '42', '--title', 'T', '--body-file', '-'], input: 'new body' });
+});
+
+test('upsertPullRequest reports a create that fails or prints no URL', async () => {
+  expect(await upsertPullRequest('/r', fake(out('[]'), err('GraphQL: No commits between main and b')).run, { head: 'b', base: 'main', title: 'T', body: '' })).toEqual({ ok: false, reason: 'GraphQL: No commits between main and b' });
+  expect((await upsertPullRequest('/r', fake(out('[]'), out('')).run, { head: 'b', base: 'main', title: 'T', body: '' })).ok).toBe(false);
+});
+
+test('enableAutoMerge: auto, repository auto-merge off, and nothing left to wait for', async () => {
+  const on = fake(out('✓ Pull request octo/widgets#42 will be automatically merged via squash when all requirements are met\n'));
+  expect(await enableAutoMerge('/r', on.run, 42)).toEqual({ ok: true, value: { kind: 'auto' } });
+  expect(on.calls[0]!.args).toEqual(['pr', 'merge', '42', '--auto', '--squash', '--delete-branch']);
+
+  const off = 'GraphQL: Pull request Auto merge is not allowed for this repository (enablePullRequestAutoMerge)';
+  expect(await enableAutoMerge('/r', fake(err(off)).run, 42)).toEqual({ ok: true, value: { kind: 'unavailable', reason: off } });
+
+  const clean = fake(err('GraphQL: Pull request is in clean status (enablePullRequestAutoMerge)'), out('✓ Squashed and merged pull request octo/widgets#42\n'));
+  expect(await enableAutoMerge('/r', clean.run, 42)).toEqual({ ok: true, value: { kind: 'merged' } });
+  expect(clean.calls[1]!.args).toEqual(['pr', 'merge', '42', '--squash', '--delete-branch']);
+
+  expect(await enableAutoMerge('/r', fake(err('HTTP 502')).run, 42)).toEqual({ ok: false, reason: 'HTTP 502' });
+});
+
+test('listPullRequestsForSync maps states and refuses output it cannot read', async () => {
+  const json = '[{"baseRefName":"main","headRefName":"relay/slice-ab12cd34","number":42,"state":"MERGED","url":"https://github.com/octo/widgets/pull/42"},{"baseRefName":"main","headRefName":"feature","number":43,"state":"OPEN","url":"https://github.com/octo/widgets/pull/43"}]';
+  const { run, calls } = fake(out(json));
+  expect(await listPullRequestsForSync('/r', run)).toEqual({
+    ok: true,
+    value: [
+      { number: 42, url: 'https://github.com/octo/widgets/pull/42', head: 'relay/slice-ab12cd34', base: 'main', state: 'merged' },
+      { number: 43, url: 'https://github.com/octo/widgets/pull/43', head: 'feature', base: 'main', state: 'open' },
+    ],
+  });
+  expect(calls[0]!.args.slice(0, 4)).toEqual(['pr', 'list', '--state', 'all']);
+  expect((await listPullRequestsForSync('/r', fake(out('not json')).run)).ok).toBe(false);
+  expect((await listPullRequestsForSync('/r', fake(out('[{"number":1,"state":"DRAFT"}]')).run)).ok).toBe(false);
+});
