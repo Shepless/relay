@@ -222,9 +222,9 @@ function WaterfallContent({ slice, chosenRunId, onChooseRun, onTranscript }: { r
   );
 }
 
-/** A waterfall step as a transcript step: its outcome is its state, and no outcome yet means it is still working. */
+/** A waterfall step as a transcript step: an unended step is still working; an ended one stands at its outcome, else its state. */
 const transcriptStepOf = (step: Step): TranscriptStep => ({
-  name: step.stepName, status: step.outcome ?? 'running', sessionId: step.sessionId ?? null, startedAt: step.createdAt, endedAt: step.endedAt,
+  name: step.stepName, agent: step.runner, status: step.endedAt === null ? 'running' : step.outcome ?? step.state, sessionId: step.sessionId ?? null, startedAt: step.createdAt, endedAt: step.endedAt,
 });
 
 function OpenSlice({ projectId, sliceId, onBack, onClose }: Omit<SliceWaterfallSheetProps, 'sliceId'> & { readonly sliceId: SliceId }) {

@@ -11,7 +11,7 @@ import { SliceSlideOver } from './SliceSlideOver';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
+type Sent = { readonly type: string; readonly subId?: string; readonly stream?: { readonly name: string; readonly sessionId?: string }; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
 type Detail = RpcOutput<'pipeline.slice'>;
 
 const SLICE = '11111111-1111-4111-8111-111111111111' as SliceId;
@@ -78,6 +78,8 @@ async function open(plan = PLAN) {
     opened,
     closed: () => closed,
     calls: (name: string) => named(name).map((message) => message.call?.input),
+    /** The sessions whose transcripts were followed, in order. */
+    transcripts: () => sent.filter((message) => message.type === 'stream.sub' && message.stream?.name === 'chat').map((message) => message.stream?.sessionId),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
     show: (value: Detail) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'slice')?.subId, rev: (rev += 1), view: { name: 'slice', value } }),
@@ -485,9 +487,11 @@ test('a step with a session opens its transcript from the track and from each la
   expect(track).toEqual(['build']); // merge has no session
   act(() => (document.querySelector('[aria-label="Steps"] button') as HTMLButtonElement).click());
   expect(document.body.textContent).toContain('Gate cards · build');
+  expect(screen.transcripts()).toEqual([S1]);
 
   tab('Activity');
   expect(Array.from(document.querySelectorAll('[aria-label="Run steps"] button'), (each) => each.textContent)).toEqual(['review transcript', 'review-2 transcript']);
   click('review-2 transcript');
   expect(document.body.textContent).toContain('Gate cards · review-2');
+  expect(screen.transcripts()).toEqual([S1, S2]);
 });

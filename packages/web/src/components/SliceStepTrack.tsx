@@ -13,7 +13,7 @@ type Mark = 'done' | 'active' | 'held' | 'failed' | 'pending';
 type TrackState = Parameters<typeof StepTrack>[0]['steps'][number]['state'];
 
 const MARK_OF: Readonly<Record<string, Mark>> = {
-  succeeded: 'done', passed: 'done', completed: 'done', approved: 'done', approved_with_fixes: 'done',
+  succeeded: 'done', passed: 'done', ok: 'done', done: 'done', completed: 'done', approved: 'done', approved_with_fixes: 'done',
   running: 'active',
   waiting: 'held', held: 'held', awaiting_gate: 'held', needs_decision: 'held',
   failed: 'failed', error: 'failed', stopped: 'failed', interrupted: 'failed', changes: 'failed', cancelled: 'failed',
@@ -44,12 +44,12 @@ function markOf(step: Step, status: SliceStatus): Mark {
  * A step that ran in a worker session, as the transcript slide-over shows an agent; null while none is opened or it
  * has no session (the slide-over is closed).
  */
-export type TranscriptStep = Pick<Step, 'name' | 'status' | 'sessionId' | 'startedAt' | 'endedAt'>;
+export type TranscriptStep = Pick<Step, 'name' | 'agent' | 'status' | 'sessionId' | 'startedAt' | 'endedAt'>;
 export function stepTranscriptOf(title: string, step: TranscriptStep | null): RunningAgent | null {
   if (step === null || step.sessionId == null) return null;
   const mark = MARK_OF[step.status];
   const state = mark === 'active' ? 'running' : mark === 'done' ? 'done' : 'failed';
-  return { sessionId: step.sessionId, agent: step.name, title: `${title} · ${step.name}`, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt ?? null };
+  return { sessionId: step.sessionId, agent: step.agent ?? step.name, title: `${title} · ${step.name}`, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt ?? null };
 }
 
 interface SliceStepTrackProps {

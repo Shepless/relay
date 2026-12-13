@@ -131,10 +131,14 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
         ) : entry.status !== 'error' && <p className="text-muted-foreground">Loading the slice…</p>}
       </div>
     </Sheet>
-    <AgentTranscriptSlideOver projectId={projectId} agent={stepTranscriptOf(title, opened)} onClose={() => setOpened(null)} />
+    <AgentTranscriptSlideOver projectId={projectId} agent={stepTranscriptOf(title, liveStepOf(opened, detail))} onClose={() => setOpened(null)} />
     </>
   );
 }
+
+/** The opened step as the slice view now has it, so a step that finishes while its transcript is open shows it ended. */
+const liveStepOf = (opened: TranscriptStep | null, detail: Detail | null): TranscriptStep | null =>
+  opened === null ? null : detail?.steps.find((step) => step.sessionId === opened.sessionId) ?? opened;
 
 /** The first failure of the slice's reads and changes, said once. */
 const firstError = (...errors: readonly (string | null)[]): string | null => errors.find((error) => error !== null) ?? null;

@@ -24,7 +24,7 @@ const MIN = 60_000;
 
 const roots: Root[] = [];
 
-type Sent = { readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
+type Sent = { readonly type: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly stream?: { readonly name: string; readonly sessionId?: string } };
 
 /** `node` on a socket over a fake wire: `calls` reads a name's inputs, `answer`/`fail` settle its nth call (the last by default). */
 function render(node: React.ReactNode) {
@@ -42,6 +42,8 @@ function render(node: React.ReactNode) {
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
   return {
     calls: (name: string) => named(name).map((message) => message.call?.input),
+    /** The sessions whose transcripts were followed, in order. */
+    transcripts: () => sent.filter((message) => message.type === 'stream.sub' && message.stream?.name === 'chat').map((message) => message.stream?.sessionId),
     answer: (name: string, output: object, nth = -1) => say({ type: 'rpc.answer', callId: named(name).at(nth)?.callId, answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
   };
@@ -235,4 +237,5 @@ test('View transcript opens the step\'s session in the read-only transcript, and
   expect(body('button').filter((node) => node.textContent === 'View transcript')).toHaveLength(1);
   click(button('View transcript'));
   expect(text()).toContain('Add login · build');
+  expect(sheet.transcripts()).toEqual(['66666666-6666-4666-8666-666666666666']);
 });
