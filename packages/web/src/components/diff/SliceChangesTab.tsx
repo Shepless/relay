@@ -40,7 +40,7 @@ export function DiffCount({ diff, short }: { readonly diff: Diff; readonly short
 interface SliceChangesTabProps {
   readonly projectId: string;
   readonly sliceId: SliceId;
-  readonly state: SliceDiff;
+  readonly changes: SliceDiff;
   /** What the slice is held for, when the owner can answer it from here; null leaves the diff read-only. */
   readonly review: ReviewKind | null;
   readonly busy: boolean;
@@ -48,14 +48,14 @@ interface SliceChangesTabProps {
   readonly onReview: (approve: boolean, note: string) => void;
 }
 
-export function SliceChangesTab({ state, ...rest }: SliceChangesTabProps) {
-  if (state.diff === null) {
-    return state.error === null ? <Loading /> : (
-      <div role="alert"><EmptyState size="panel" title="Couldn't read the diff" description={state.error} action={<Button size="sm" onClick={state.retry}>Try again</Button>} /></div>
+export function SliceChangesTab({ changes, ...rest }: SliceChangesTabProps) {
+  if (changes.diff === null) {
+    return changes.error === null ? <Loading /> : (
+      <div role="alert"><EmptyState size="panel" title="Couldn't read the diff" description={changes.error} action={<Button size="sm" onClick={changes.retry}>Try again</Button>} /></div>
     );
   }
-  if (state.diff.files.length === 0) return <EmptyState size="panel" title="No changes yet" description="The builder hasn't committed on this slice's branch. Changes show here after its first commit." />;
-  return <Changes {...rest} diff={state.diff} />;
+  if (changes.diff.files.length === 0) return <EmptyState size="panel" title="No changes yet" description="The builder hasn't committed on this slice's branch. Changes show here after its first commit." />;
+  return <Changes {...rest} diff={changes.diff} />;
 }
 
 const Loading = () => (
@@ -94,7 +94,7 @@ const fileId = (at: number): string => `changes-file-${at}`;
 const countByPath = (drafts: readonly Draft[]): ReadonlyMap<string, number> =>
   drafts.reduce((counts, draft) => counts.set(draft.path, (counts.get(draft.path) ?? 0) + 1), new Map<string, number>());
 
-function Changes({ projectId, sliceId, diff, review, busy, onReview }: Omit<SliceChangesTabProps, 'state'> & { readonly diff: Diff }) {
+function Changes({ projectId, sliceId, diff, review, busy, onReview }: Omit<SliceChangesTabProps, 'changes'> & { readonly diff: Diff }) {
   const socket = useTransport();
   const { drafts, add, edit, remove, clear } = useDrafts(sliceId);
   const [composer, setComposer] = useState<Composer | null>(null);

@@ -55,7 +55,7 @@ function mount({ diff = READY, error = null, review = 'gate', retry = () => unde
   act(() => root.render(
     <TransportProvider socket={socket}>
       <TooltipProvider>
-        <SliceChangesTab projectId="p1" sliceId={SLICE} state={state} review={review} busy={false} onReview={(approve, note) => void reviews.push([approve, note])} />
+        <SliceChangesTab projectId="p1" sliceId={SLICE} changes={state} review={review} busy={false} onReview={(approve, note) => void reviews.push([approve, note])} />
       </TooltipProvider>
     </TransportProvider>,
   ));

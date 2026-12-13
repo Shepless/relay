@@ -181,7 +181,7 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, onTab, phone, n
       {note !== null && !phone && <Panel title="Put back"><PanelRow top>{note}</PanelRow></Panel>}
       {tab === 'overview' && <HoldCard {...shown} projectId={projectId} actions={actions} touch={phone} />}
       {tab === 'changes' && (
-        <SliceChangesTab projectId={projectId} sliceId={sliceId} state={changes} review={reviewOf(shown.status)} busy={actions.busy}
+        <SliceChangesTab projectId={projectId} sliceId={sliceId} changes={changes} review={reviewOf(shown.status)} busy={actions.busy}
           onReview={(approve, note) => void actions.resolve(resolveReview(shown.status, approve, note))} />
       )}
       <SliceTabPanel projectId={projectId} tab={tab} onTab={onTab} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} onOpenTranscript={onOpenTranscript}
