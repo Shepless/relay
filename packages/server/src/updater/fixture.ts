@@ -81,7 +81,7 @@ export function scratch(): string {
 /** A config for `home` with a 10 s soak of two checks 2 s apart. */
 export function testConfig(home: string): UpdaterConfig {
   return {
-    ...updaterConfig({ UPDATER_TOKEN: TOKEN, UPDATER_RELAY_HOME: home, UPDATER_BACKUP_DIR: join(home, '..', 'backups') }),
+    ...updaterConfig({ RELAY_DOCKER_TOKEN: TOKEN, RELAY_DOCKER_RELAY_HOME: home, RELAY_DOCKER_BACKUP_DIR: join(home, '..', 'backups') }),
     soak: { timeoutMs: 10_000, soakMs: 2_000, pollMs: 500, needed: 2 },
   };
 }

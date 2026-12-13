@@ -1,4 +1,4 @@
-// How `relay-updater` runs Docker: one function, swapped for a script in tests. Only `node:*` modules may be imported here.
+// How `relay-docker` runs Docker: one function, swapped for a script in tests. Only `node:*` modules may be imported here.
 import { execFile, spawn } from 'node:child_process';
 
 interface CommandResult {

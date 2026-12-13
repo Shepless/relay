@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
 import { Updater } from './apply';
 import type { RunCommand } from './commands';
+import { updaterConfig } from './config';
 import { fakeClock, relayHome, scriptedDocker, testConfig } from './fixture';
 
 /** The pull, tag and Compose calls a job made, Compose ones without their `docker compose -f <file>` prefix. */
@@ -62,10 +63,10 @@ test('an update whose new image fails the dual health soak is rolled back to the
 
   expect(outcome).toMatchObject({ ok: false, rolledBack: true, rolledBackHealthy: true });
   expect(composeCalls(docker.calls)).toEqual([
-    'docker pull 10.99.0.1:5000/shepless/relay:latest',
+    'docker pull docker.io/shepless/relay:latest',
     'stop relay',
     'up -d --no-deps --pull never relay',
-    'docker tag sha256:old 10.99.0.1:5000/shepless/relay:latest',
+    'docker tag sha256:old docker.io/shepless/relay:latest',
     'up -d --no-deps --pull never relay',
   ]);
   // the cold backup was taken while Relay was stopped, before the new image started
@@ -73,15 +74,15 @@ test('an update whose new image fails the dual health soak is rolled back to the
 });
 
 test('an update from another registry pulls from it and tags the image onto the configured name before Relay stops, and still rolls back', async () => {
-  const { outcome, docker } = await failedUpdate(() => true, 'docker.io');
+  const { outcome, docker } = await failedUpdate(() => true, 'ghcr.io');
 
   expect(outcome).toMatchObject({ ok: false, rolledBack: true, rolledBackHealthy: true });
   expect(composeCalls(docker.calls)).toEqual([
-    'docker pull docker.io/shepless/relay:latest',
-    'docker tag docker.io/shepless/relay:latest 10.99.0.1:5000/shepless/relay:latest',
+    'docker pull ghcr.io/shepless/relay:latest',
+    'docker tag ghcr.io/shepless/relay:latest docker.io/shepless/relay:latest',
     'stop relay',
     'up -d --no-deps --pull never relay',
-    'docker tag sha256:old 10.99.0.1:5000/shepless/relay:latest',
+    'docker tag sha256:old docker.io/shepless/relay:latest',
     'up -d --no-deps --pull never relay',
   ]);
 });
@@ -118,13 +119,13 @@ test('status answers the real version of the newest image, asked once per regist
   expect(await updater.status()).toMatchObject({ latestVersion: '3.14.0' });
   expect(await updater.status()).toMatchObject({ latestVersion: '3.14.0' });
   // the same digest read from another registry is asked again there
-  expect(await updater.status(undefined, 'docker.io')).toMatchObject({ image: 'docker.io/shepless/relay:latest', latestVersion: '3.14.0' });
+  expect(await updater.status(undefined, 'ghcr.io')).toMatchObject({ image: 'ghcr.io/shepless/relay:latest', latestVersion: '3.14.0' });
   expect(asked).toEqual(['sha256:new', 'sha256:newer', 'sha256:newer', 'sha256:newer']);
 });
 
 test.each([
   ['Docker Hub\'s bare', 'shepless/relay@sha256:hub'],
-  ['a registry host\'s', '10.99.0.1:5000/shepless/relay@sha256:hub'],
+  ['a registry host\'s', 'ghcr.io/shepless/relay@sha256:hub'],
 ])('status finds the running image among %s RepoDigests, so no update is offered once it runs the latest', async (_kind, repoDigest) => {
   const asked: string[] = [];
   const docker = scriptedDocker((args) => (args[0] === 'inspect' ? 'sha256:img' : JSON.stringify(['other/image@sha256:x', 'shepless/relay@sha256:older', repoDigest])));
@@ -137,8 +138,8 @@ test.each([
     latestVersion: async () => null,
   });
 
-  expect(await updater.status(undefined, 'docker.io')).toMatchObject({ runningDigest: 'sha256:hub', latestDigest: 'sha256:hub', updateAvailable: false });
-  expect(asked).toEqual(['docker.io']);
+  expect(await updater.status(undefined, 'ghcr.io')).toMatchObject({ runningDigest: 'sha256:hub', latestDigest: 'sha256:hub', updateAvailable: false });
+  expect(asked).toEqual(['ghcr.io']);
 });
 
 test.each([0, 1])('an update with credentials pulls through a 0600 DOCKER_CONFIG that is removed afterwards (pull exit %i), and no secret reaches the outcome', async (pullCode) => {
@@ -164,4 +165,29 @@ test.each([0, 1])('an update with credentials pulls through a 0600 DOCKER_CONFIG
   expect(outcome?.ok).toBe(pullCode === 0);
   for (const secret of ['s3cret-pw', encoded]) expect(outcome?.message).not.toContain(secret);
   if (pullCode !== 0) expect(outcome?.message).toContain('pull with *** / ***');
+});
+
+test('the sidecar config reads RELAY_DOCKER_* first, then the legacy names, and defaults to docker.io, relay-docker and no env file', () => {
+  expect(updaterConfig({})).toMatchObject({ registry: 'docker.io', selfService: 'relay-docker', envFile: '', token: '' });
+  const legacy = { UPDATER_TOKEN: 'old', RELAY_UPDATER_TOKEN: 'older', UPDATER_REGISTRY: 'https://ghcr.io/', UPDATER_PORT: '9', UPDATER_ENV_FILE: '/etc/relay/server.env', UPDATER_SELF_SERVICE: 'relay-updater' };
+  expect(updaterConfig(legacy)).toMatchObject({ token: 'old', registry: 'ghcr.io', port: 9, envFile: '/etc/relay/server.env', selfService: 'relay-updater' });
+  expect(updaterConfig({ RELAY_UPDATER_TOKEN: 'older' }).token).toBe('older');
+  expect(updaterConfig({ ...legacy, RELAY_DOCKER_TOKEN: 'new', RELAY_DOCKER_PORT: '7', RELAY_DOCKER_ENV_FILE: ' ' })).toMatchObject({ token: 'new', port: 7, envFile: '/etc/relay/server.env' });
+});
+
+test.each([
+  ['no env file bind-mounts only the socket and compose directory', '', ['/var/run/docker.sock', '/opt/relay']],
+  ['an env file is bind-mounted too', '/etc/relay/server.env', ['/var/run/docker.sock', '/opt/relay', '/etc/relay/server.env']],
+])('recreating the sidecar on the new image: %s', async (_name, envFile, mounted) => {
+  const docker = scriptedDocker((args) => (args[0] === 'inspect' ? (args.includes('relay-docker') ? 'sha256:old' : 'sha256:new') : ''));
+  const config = { ...testConfig(relayHome()), envFile };
+  const updater = new Updater({ config, run: docker.run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null, latestVersion: async () => null });
+
+  expect(updater.startApply().status).toBe(202);
+  const outcome = await updater.settled();
+
+  expect(outcome?.message).toContain('relay-docker is being recreated');
+  const recreate = docker.calls.find((call) => call.startsWith('docker run '))!;
+  expect([...recreate.matchAll(/-v (\S+):\S+:ro/g)].map((m) => m[1])).toEqual(mounted);
+  expect(recreate).toContain('up -d --no-deps --pull never relay-docker');
 });

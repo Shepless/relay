@@ -31,7 +31,7 @@ const config = (env: string[]) => () => Response.json({ config: { Env: ['PATH=/u
 const basic = (user: string, pass: string): string => `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
 
 test('local registries speak plain HTTP, Docker Hub maps to its API and auth key, other hosts use HTTPS', () => {
-  expect(registryEndpoint('10.99.0.1:5000')).toEqual({ apiBase: 'http://10.99.0.1:5000', dockerAuthKey: '10.99.0.1:5000', scheme: 'http' });
+  expect(registryEndpoint('10.0.0.5:5000')).toEqual({ apiBase: 'http://10.0.0.5:5000', dockerAuthKey: '10.0.0.5:5000', scheme: 'http' });
   expect(registryEndpoint('localhost:5000').scheme).toBe('http');
   expect(registryEndpoint('172.32.0.1').scheme).toBe('https');
   expect(registryEndpoint('docker.io')).toEqual({ apiBase: 'https://registry-1.docker.io', dockerAuthKey: 'https://index.docker.io/v1/', scheme: 'https' });
@@ -48,14 +48,14 @@ test('registries are the same as Docker resolves them: Docker Hub aliases match,
 });
 
 test('a plain-HTTP local registry answers the digest and the version without any auth', async () => {
-  const base = 'http://10.99.0.1:5000/v2/shepless/relay';
+  const base = 'http://localhost:5000/v2/shepless/relay';
   const { get, calls } = mockRegistry({
     [`${base}/manifests/latest`]: digestAnswer,
     [`${base}/manifests/sha256:m`]: () => Response.json({ config: { digest: 'sha256:c' } }),
     [`${base}/blobs/sha256:c`]: config(['RELAY_VERSION=3.13.0']),
   });
-  expect(await latestDigest(get, '10.99.0.1:5000', 'shepless/relay', 'latest')).toBe('sha256:new');
-  expect(await registryVersion(get, '10.99.0.1:5000', 'shepless/relay', 'sha256:m')).toBe('3.13.0');
+  expect(await latestDigest(get, 'localhost:5000', 'shepless/relay', 'latest')).toBe('sha256:new');
+  expect(await registryVersion(get, 'localhost:5000', 'shepless/relay', 'sha256:m')).toBe('3.13.0');
   expect(calls.every((call) => call.authorization === null)).toBe(true);
 });
 

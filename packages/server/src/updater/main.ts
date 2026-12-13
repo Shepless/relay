@@ -1,4 +1,4 @@
-// The `relay-updater` program: the zero-dependency sidecar and the only holder of `/var/run/docker.sock`. It updates
+// The `relay-docker` program: the zero-dependency sidecar and the only holder of `/var/run/docker.sock`. It updates
 // and restarts the Relay container, backs Relay up and proves each backup restores, and runs Docker builds and Compose
 // previews for the server. Only `node:*` modules may be imported anywhere under `updater/` (lint and a fitness gate check).
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ import { globalDbProjects } from './workspace';
 
 const config = updaterConfig(process.env);
 if (config.token === '') {
-  process.stderr.write('relay-updater: UPDATER_TOKEN is required; refusing to serve Docker without one\n');
+  process.stderr.write('relay-docker: RELAY_DOCKER_TOKEN is required; refusing to serve Docker without one\n');
   process.exit(1);
 }
 
@@ -37,7 +37,7 @@ const previews = new Previews({ run: commandRunner({ PATH: process.env['PATH'], 
 const dockerEnv = Object.fromEntries(['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONFIG'].flatMap((key) => (process.env[key] === undefined ? [] : [[key, process.env[key]]])));
 const releases = new ReleaseJobs({ run: commandRunner(dockerEnv), spawn: commandSpawner(dockerEnv), projectPath });
 const server = await listenApi({ token: config.token, updater, previews, run: runCommand, projectPath, releases }, config.host, config.port);
-process.stdout.write(`relay-updater: serving on http://${config.host}:${config.port} for service ${config.service}\n`);
+process.stdout.write(`relay-docker: serving on http://${config.host}:${config.port} for service ${config.service}\n`);
 
 // a sidecar stopped between `compose stop` and `compose up` would otherwise leave Relay down for good
 updater.startRecovery();
@@ -47,7 +47,7 @@ async function drill(): Promise<void> {
   const outcome = await updater.drill();
   if (outcome === null) return;
   const verdict = outcome.ok ? 'passed' : `FAILED: ${outcome.problems.join('; ')}`;
-  (outcome.ok ? process.stdout : process.stderr).write(`relay-updater: drill of ${outcome.backup ?? '(no backup)'} (${outcome.databases} databases) ${verdict}\n`);
+  (outcome.ok ? process.stdout : process.stderr).write(`relay-docker: drill of ${outcome.backup ?? '(no backup)'} (${outcome.databases} databases) ${verdict}\n`);
 }
 
 if (config.drillEveryMs > 0) {

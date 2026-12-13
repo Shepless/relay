@@ -222,7 +222,8 @@ export class Updater {
       if (mine === null || target === null || mine === target) return '';
       const dir = dirname(composeFile);
       const env = COMPOSE_VARS.flatMap((name) => ['-e', name]);
-      const mounts = ['/var/run/docker.sock', dir, this.deps.config.envFile].flatMap((path) => ['-v', `${path}:${path}:ro`]);
+      const { envFile } = this.deps.config;
+      const mounts = ['/var/run/docker.sock', dir, ...(envFile === '' ? [] : [envFile])].flatMap((path) => ['-v', `${path}:${path}:ro`]);
       const args = ['run', '--rm', '-d', '--user', '0', '--name', `${selfService}-recreate-${this.deps.clock.now()}`, ...env, ...mounts];
       await must(this.deps.run, 'docker', [...args, '--entrypoint', 'docker', target, 'compose', '-f', composeFile, 'up', '-d', '--no-deps', '--pull', 'never', selfService], INSPECT_MS);
       return ` ${selfService} is being recreated on the new image.`;

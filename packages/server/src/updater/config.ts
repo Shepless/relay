@@ -11,7 +11,7 @@ export interface UpdaterConfig {
   readonly image: string;
   readonly tag: string;
   readonly composeFile: string;
-  /** The `env_file` the stack names, mounted at the same path wherever Compose runs. */
+  /** An `env_file` the stack names, mounted at the same path wherever Compose runs; empty means Compose reads `.env` beside `composeFile`. */
   readonly envFile: string;
   /** The Compose service (and container) that runs Relay. */
   readonly service: string;
@@ -45,39 +45,49 @@ export const COMPOSE_VARS = ['RELAY_REGISTRY', 'RELAY_PROJECTS_ROOT', 'DOCKER_GI
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-const text = (env: Env, key: string, fallback: string): string => env[key]?.trim() || fallback;
+/** The first non-blank value among `keys` (the `RELAY_DOCKER_*` name, then its legacy names), else `fallback`. */
+const text = (env: Env, keys: readonly string[], fallback: string): string => {
+  for (const key of keys) {
+    const value = env[key]?.trim();
+    if (value) return value;
+  }
+  return fallback;
+};
 
-/** A whole number of at least `min` from `env[key]`, else `fallback`; unset or blank is `fallback`, never 0. */
-function count(env: Env, key: string, fallback: number, min: number): number {
-  const raw = env[key]?.trim() ?? '';
+/** A whole number of at least `min` from the first of `keys` that is set, else `fallback`; unset or blank is `fallback`, never 0. */
+function count(env: Env, keys: readonly string[], fallback: number, min: number): number {
+  const raw = text(env, keys, '');
   const value = raw === '' ? Number.NaN : Number(raw);
   return Number.isInteger(value) && value >= min ? value : fallback;
 }
 
+/** `RELAY_DOCKER_<name>` first, then the legacy `UPDATER_<name>`. */
+const vars = (name: string): readonly string[] => [`RELAY_DOCKER_${name}`, `UPDATER_${name}`];
+
 export function updaterConfig(env: Env): UpdaterConfig {
-  const relayHome = text(env, 'UPDATER_RELAY_HOME', '/home/relay/.relay-v3');
+  const relayHome = text(env, vars('RELAY_HOME'), '/home/relay/.relay-v3');
   return {
-    host: text(env, 'UPDATER_HOST', '127.0.0.1'),
-    port: count(env, 'UPDATER_PORT', 4179, 0),
-    token: text(env, 'UPDATER_TOKEN', ''),
-    registry: text(env, 'UPDATER_REGISTRY', '10.99.0.1:5000').replace(/^https?:\/\//i, '').replace(/\/+$/, ''),
-    image: text(env, 'UPDATER_IMAGE', 'shepless/relay'),
-    tag: text(env, 'UPDATER_TAG', 'latest'),
-    composeFile: text(env, 'UPDATER_COMPOSE_FILE', '/opt/relay/docker-compose.yml'),
-    envFile: text(env, 'UPDATER_ENV_FILE', '/etc/relay/server.env'),
-    service: text(env, 'UPDATER_SERVICE', 'relay'),
-    healthUrl: text(env, 'UPDATER_HEALTH_URL', 'http://127.0.0.1:8080/api/health'),
+    host: text(env, vars('HOST'), '127.0.0.1'),
+    port: count(env, vars('PORT'), 4179, 0),
+    token: text(env, [...vars('TOKEN'), 'RELAY_UPDATER_TOKEN'], ''),
+    registry: text(env, [...vars('REGISTRY'), 'RELAY_REGISTRY'], 'docker.io').replace(/^https?:\/\//i, '').replace(/\/+$/, ''),
+    image: text(env, vars('IMAGE'), 'shepless/relay'),
+    tag: text(env, vars('TAG'), 'latest'),
+    composeFile: text(env, vars('COMPOSE_FILE'), '/opt/relay/docker-compose.yml'),
+    envFile: text(env, vars('ENV_FILE'), ''),
+    service: text(env, vars('SERVICE'), 'relay'),
+    healthUrl: text(env, vars('HEALTH_URL'), 'http://127.0.0.1:8080/api/health'),
     soak: {
-      timeoutMs: count(env, 'UPDATER_HEALTH_TIMEOUT_MS', 30_000, 1),
-      soakMs: count(env, 'UPDATER_HEALTH_SOAK_MS', 2_000, 0),
-      pollMs: count(env, 'UPDATER_HEALTH_POLL_MS', 500, 1),
+      timeoutMs: count(env, vars('HEALTH_TIMEOUT_MS'), 30_000, 1),
+      soakMs: count(env, vars('HEALTH_SOAK_MS'), 2_000, 0),
+      pollMs: count(env, vars('HEALTH_POLL_MS'), 500, 1),
       needed: 2,
     },
     relayHome,
-    backupDir: text(env, 'UPDATER_BACKUP_DIR', join(relayHome, 'backups')),
-    backupKeep: count(env, 'UPDATER_BACKUP_KEEP', 10, 1),
-    drillEveryMs: count(env, 'UPDATER_DRILL_HOURS', 24, 0) * 3_600_000,
-    previewHost: text(env, 'UPDATER_PREVIEW_HOST', '127.0.0.1'),
-    selfService: text(env, 'UPDATER_SELF_SERVICE', 'relay-updater'),
+    backupDir: text(env, vars('BACKUP_DIR'), join(relayHome, 'backups')),
+    backupKeep: count(env, vars('BACKUP_KEEP'), 10, 1),
+    drillEveryMs: count(env, vars('DRILL_HOURS'), 24, 0) * 3_600_000,
+    previewHost: text(env, vars('PREVIEW_HOST'), '127.0.0.1'),
+    selfService: text(env, vars('SELF_SERVICE'), 'relay-docker'),
   };
 }
