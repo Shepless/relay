@@ -177,6 +177,14 @@ function useFallbackRun(status: Status): number {
   return prev.count;
 }
 
+/** Only a running web page on a desktop can be full screen; otherwise the choice rests until it can. */
+function useFullscreen(phone: boolean, canShow: boolean) {
+  const [chosen, setChosen] = useState(false);
+  const onFullscreen = useCallback(() => setChosen((now) => !now), []);
+  const exit = useCallback(() => setChosen(false), []);
+  return { fullscreen: chosen && !phone && canShow, onFullscreen, exit };
+}
+
 function PreviewScreen({ projectId, status }: { readonly projectId: string; readonly status: Status }) {
   const phone = useMediaQuery(BELOW_MD);
   const [mode, setMode] = useState<ViewportMode>('desktop');
@@ -192,13 +200,9 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
   const annotation = useAnnotation();
   const bridge = useBridgeReport(frame, status, pageKey, annotation.addPick);
   const { session: annotate, ...annotateTools } = useAnnotateSession(projectId, status, pageKey, phone, annotation, bridge);
-  // Only a running web page on a desktop can be full screen; otherwise the choice rests until it can.
-  const [fullChosen, setFullChosen] = useState(false);
-  const fullscreen = fullChosen && !phone && annotateTools.canAnnotate;
-  const toggleFullscreen = useCallback(() => setFullChosen((now) => !now), []);
-  const exitFullscreen = useCallback(() => setFullChosen(false), []);
-  const tools: Tools = { status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors, ...annotateTools, fullscreen, onFullscreen: toggleFullscreen };
-  const fullscreenStage = fullscreen ? { bar: <FullscreenBar {...tools} mode={mode} onMode={setMode} route={bridge.route} onExit={exitFullscreen} />, onExit: exitFullscreen } : null;
+  const { exit: exitFullscreen, ...fullscreenTools } = useFullscreen(phone, annotateTools.canAnnotate);
+  const tools: Tools = { status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors, ...annotateTools, ...fullscreenTools };
+  const fullscreenStage = tools.fullscreen ? { bar: <FullscreenBar {...tools} mode={mode} onMode={setMode} route={bridge.route} onExit={exitFullscreen} />, onExit: exitFullscreen } : null;
   const firstRun = isFirstRun(status);
   return (
     <>

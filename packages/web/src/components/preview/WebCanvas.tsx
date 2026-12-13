@@ -3,7 +3,7 @@ import { FullScreenStage } from '../relay/FullScreenStage';
 import { VIEWPORT_WIDTHS, type ViewportMode } from '../relay/ViewportSwitch';
 import { AnnotateOverlay } from './AnnotateOverlay';
 import { AnnotateBar, AnnotateTray, MobilePinSheet } from './AnnotateTray';
-import { useSendAnnotation, type AnnotateSession } from './useAnnotation';
+import { useSendAnnotation, type AnnotateSession, type Sender } from './useAnnotation';
 
 interface WebCanvasProps {
   readonly url: string;
@@ -28,12 +28,8 @@ const noop = () => undefined;
 export function WebCanvas({ url, mode, frameKey, frame, annotate, fullscreen }: WebCanvasProps) {
   const width = VIEWPORT_WIDTHS[mode];
   const sender = useSendAnnotation(annotate);
-  const phoneAnnotate = annotate !== null && annotate.phone;
-  // Fullscreen wins on a desktop: Escape leaves it first, keeping any annotating going in the tray beside the page.
-  const bar = fullscreen !== null ? fullscreen.bar : phoneAnnotate ? <AnnotateBar session={annotate} sender={sender} /> : null;
-  const onClose = fullscreen?.onExit ?? annotate?.onExit ?? noop;
   return (
-    <FullScreenStage open={fullscreen !== null || phoneAnnotate} label={fullscreen !== null ? 'Fullscreen preview' : 'Annotate'} onClose={onClose} bar={bar}>
+    <FullScreenStage {...stageOf(fullscreen, annotate, sender)}>
       <div className="relative flex h-full min-w-0">
         <div className="h-full min-w-0 flex-1 overflow-auto bg-background md:bg-card md:p-4 md:[background-image:radial-gradient(var(--border)_1px,transparent_1px)] md:[background-size:16px_16px]">
           <div key={frameKey} data-frame={mode} className="relative mx-auto h-full w-full overflow-hidden bg-background md:rounded-lg md:border md:border-border" style={width === null ? undefined : { maxWidth: width }}>
@@ -41,9 +37,23 @@ export function WebCanvas({ url, mode, frameKey, frame, annotate, fullscreen }: 
             {annotate === null ? null : <AnnotateOverlay session={annotate} error={sender.error} />}
           </div>
         </div>
-        {annotate === null || annotate.phone ? null : <AnnotateTray session={annotate} sender={sender} />}
-        {annotate !== null && annotate.phone ? <MobilePinSheet session={annotate} /> : null}
+        {annotate === null ? null : <AnnotateSide session={annotate} sender={sender} />}
       </div>
     </FullScreenStage>
   );
+}
+
+/**
+ * How the page takes the screen: a desktop's Fullscreen wins (Escape leaves it first, keeping any annotating going in the
+ * tray beside the page), else a phone's annotating; otherwise the stage stays closed.
+ */
+function stageOf(fullscreen: WebCanvasProps['fullscreen'], annotate: AnnotateSession | null, sender: Sender) {
+  if (fullscreen !== null) return { open: true, label: 'Fullscreen preview', onClose: fullscreen.onExit, bar: fullscreen.bar };
+  if (annotate !== null && annotate.phone) return { open: true, label: 'Annotate', onClose: annotate.onExit, bar: <AnnotateBar session={annotate} sender={sender} /> };
+  return { open: false, label: 'Annotate', onClose: noop, bar: null };
+}
+
+/** Beside the annotated page: the tray on a desktop, the pin sheet on a phone. */
+function AnnotateSide({ session, sender }: { readonly session: AnnotateSession; readonly sender: Sender }) {
+  return session.phone ? <MobilePinSheet session={session} /> : <AnnotateTray session={session} sender={sender} />;
 }
