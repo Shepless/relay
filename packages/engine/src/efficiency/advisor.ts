@@ -61,6 +61,8 @@ const percent = (rate: number): string => `${Math.round(rate * 100)}%`;
 const seconds = (ms: number): string => `${Math.round(ms / 1000)}s`;
 const usd = (amount: number): string => `$${amount.toFixed(2)}`;
 const judged = (row: StepRanking): boolean => row.dispatches >= MIN_DISPATCHES;
+/** A route with a real price: an unmetered one (Codex, an unreported runner) reads $0.00 and must never be compared as "cheaper". */
+const priced = (row: StepRanking): boolean => row.costSource !== 'unknown' && row.avgCostUsd > 0;
 
 /** Expected cost of one first-pass success: a dispatch's average cost over the share of first attempts that passed. */
 const costPerPass = (row: StepRanking): number =>
@@ -89,13 +91,13 @@ function cacheBleed(rows: readonly StepRanking[]): Suggestion[] {
 
 /**
  * The cheapest judged route on the step that passes first time about as often as `row` for at most 60% of its cost,
- * and is no dearer per first-pass success (so it never contradicts `falseEconomy`). A free route is never over-provisioned.
+ * and is no dearer per first-pass success (so it never contradicts `falseEconomy`). Only priced routes are compared.
  */
 function asGoodAndCheaper(row: StepRanking, step: readonly StepRanking[]): StepRanking | undefined {
   const rate = row.firstPassRate;
-  if (rate === null || row.avgCostUsd <= 0) return undefined;
+  if (rate === null || !priced(row)) return undefined;
   return step
-    .filter((other) => other !== row && judged(other) && other.firstPassRate !== null
+    .filter((other) => other !== row && judged(other) && priced(other) && other.firstPassRate !== null
       && other.firstPassRate >= rate - PASS_RATE_TOLERANCE && other.avgCostUsd <= row.avgCostUsd * CHEAPER_SHARE
       && costPerPass(other) <= costPerPass(row))
     .reduce<StepRanking | undefined>((best, other) => (!best || other.avgCostUsd < best.avgCostUsd ? other : best), undefined);
@@ -115,7 +117,7 @@ function overProvisioned(steps: readonly StepRanking[][]): Suggestion[] {
 
 /** A route that is cheaper per dispatch than another on the step, yet dearer per first-pass success: its retries eat the saving. */
 function falseEconomy(steps: readonly StepRanking[][]): Suggestion[] {
-  const rated = (row: StepRanking): boolean => judged(row) && row.firstPassRate !== null;
+  const rated = (row: StepRanking): boolean => judged(row) && priced(row) && row.firstPassRate !== null;
   return steps.flatMap((step) => step.filter(rated).flatMap((row): Suggestion[] => {
     const better = step
       .filter((other) => other !== row && rated(other) && other.avgCostUsd > row.avgCostUsd && costPerPass(other) < costPerPass(row))

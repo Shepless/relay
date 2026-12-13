@@ -267,3 +267,42 @@ test('at 390px the tabs share the width under the title, the window is Pills and
   click(button('7 days'));
   expect(screen.calls('efficiency.report')).toHaveLength(2);
 });
+
+test('an unmetered route reads "No cost data" in the step comparison, never $0.00', async () => {
+  const screen = renderPage();
+  await screen.answer('efficiency.report', reportOf({ rows: [{ ...RANKING, model: 'codex', totalCostUsd: 0, avgCostUsd: 0, costSource: 'unknown' }] }));
+  tab('Quality & Models');
+  const row = panel('feature · build')?.textContent ?? '';
+  expect(row).toContain('No cost data');
+  expect(row).not.toContain('$0');
+});
+
+test('every recommendation kind has a button that opens the screen where it is fixed', async () => {
+  const screen = renderPage();
+  const kinds = {
+    cache_bleed: ['Open Workflows', '#/settings/workflows?from=p-a'],
+    over_provisioned: ['Open Workflows', '#/settings/workflows?from=p-a'],
+    false_economy: ['Open Workflows', '#/settings/workflows?from=p-a'],
+    bottleneck: ['Open Workflows', '#/settings/workflows?from=p-a'],
+    check_oversubscribed: ['Resource governor', '#/settings/server?from=p-a'],
+    check_contention: ['Resource governor', '#/settings/server?from=p-a'],
+    check_high_memory: ['Resource governor', '#/settings/server?from=p-a'],
+    check_flaky_timeouts: ['Project settings', '#/p/p-a/settings'],
+    check_slow: ['Project settings', '#/p/p-a/settings'],
+    merge_retest_overhead: ['Project settings', '#/p/p-a/settings'],
+    runner_abort_rate: ['Open Subscriptions', '#/settings/subscriptions?from=p-a'],
+  } as const;
+  const suggestions = Object.keys(kinds).map((kind) => ({ kind, workflowSlug: null, stepName: null, route: null, instead: null, command: null, detail: kind }));
+  await screen.answer('efficiency.report', reportOf({ suggestions }));
+  tab('Quality & Models');
+  const cards = Array.from(panel('Recommendations')?.querySelectorAll('[role="article"]') ?? []);
+  expect(cards).toHaveLength(11);
+  cards.forEach((card, index) => {
+    const [label, hash] = Object.values(kinds)[index] ?? [];
+    window.location.hash = '';
+    const action = Array.from(card.querySelectorAll('button')).find((node) => node.textContent === label);
+    expect(action, label).toBeTruthy();
+    click(action);
+    expect(window.location.hash).toBe(hash);
+  });
+});

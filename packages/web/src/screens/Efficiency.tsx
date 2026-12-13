@@ -185,7 +185,7 @@ function ReportView({ projectId, report, tab, window, onShowLonger }: {
           <>
             <DiagnosticsSection failures={report.failures} verdicts={report.verdicts} cacheByModel={report.cacheByModel} />
             <StepComparisonSection rows={report.rows} />
-            <Recommendations suggestions={report.suggestions ?? []} />
+            <Recommendations suggestions={report.suggestions ?? []} projectId={projectId} />
           </>
         )}
       </div>

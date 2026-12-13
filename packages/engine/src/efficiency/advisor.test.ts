@@ -160,3 +160,23 @@ test('efficiency.report reads check stats by phase, runner aborts and every over
   expect(await projectHandlers(conn, () => 500)['efficiency.report'](input)).toEqual(report);
   expect(efficiencyReport(conn, () => 500, { ...input, includeSuggestions: false })).toEqual({ ...report, suggestions: undefined });
 });
+
+type Ranking = Parameters<typeof adviseEfficiency>[0][number];
+const route = (model: string, avgCostUsd: number, firstPassRate: number, costSource: Ranking['costSource']): Ranking => ({
+  workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model, effort: null, speed: null,
+  dispatches: 10, firstPassCount: firstPassRate * 10, firstPassRate, repairCount: 0, repairRate: 0,
+  totalCostUsd: avgCostUsd * 10, reportedCostUsd: avgCostUsd * 10, estimatedCostUsd: 0, costSource,
+  avgCostUsd, totalActiveMs: 0, avgActiveMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null,
+});
+
+test('an unmetered route that reads $0.00 is never recommended over, or blamed against, a priced one', () => {
+  const kinds = (rankings: Ranking[]) => adviseEfficiency(rankings, []).map(({ kind, route: name, instead }) => ({ kind, route: name, instead }));
+  // Unknown-cost route (zero or not) as the "cheaper" alternative: no over_provisioned.
+  expect(kinds([route('opus', 3, 1, 'reported'), route('codex', 0, 1, 'unknown')])).toEqual([]);
+  expect(kinds([route('opus', 3, 1, 'reported'), route('codex', 0.5, 1, 'unknown')])).toEqual([]);
+  // Unmetered route with a poor first-pass rate is not a false economy against a priced one.
+  expect(kinds([route('opus', 3, 0.9, 'reported'), route('codex', 0, 0.3, 'unknown')])).toEqual([]);
+  // Control: the same shape with a priced cheaper route still fires.
+  expect(kinds([route('opus', 3, 1, 'reported'), route('sonnet', 1, 1, 'estimated')]))
+    .toEqual([{ kind: 'over_provisioned', route: 'claude/opus', instead: 'claude/sonnet' }]);
+});

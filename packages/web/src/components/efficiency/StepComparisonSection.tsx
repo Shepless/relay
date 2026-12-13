@@ -1,7 +1,8 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { Badge } from '../relay/Badge';
 import { Panel, PanelRow } from '../relay/Panel';
-import { costSourceLabel, dollars, percent, routeOf, span } from './format';
+import { CostSourceBadge, costText } from './CostSourceBadge';
+import { percent, routeOf, span } from './format';
 import { ReportNote } from './ReportNote';
 
 type Row = RpcOutput<'efficiency.report'>['rows'][number];
@@ -41,12 +42,12 @@ function RouteRow({ row }: { readonly row: Row }) {
       <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
         <Figure label="First pass">{percent(row.firstPassRate)}</Figure>
         <Figure label="Repair">{percent(row.repairRate)}</Figure>
-        <Figure label="Avg cost">{dollars(row.avgCostUsd)}</Figure>
+        <Figure label="Avg cost">{costText(row.avgCostUsd, row.costSource)}</Figure>
         <div className="flex flex-col gap-0.5">
           <dt className="small text-muted-foreground">Total cost</dt>
           <dd className="label m-0 flex flex-wrap items-center gap-1.5 tabular-nums">
-            {dollars(row.totalCostUsd)}
-            <Badge variant="outline">{costSourceLabel(row.costSource)}</Badge>
+            {costText(row.totalCostUsd, row.costSource)}
+            <CostSourceBadge source={row.costSource} />
           </dd>
         </div>
         <Figure label="Avg active time">{span(row.avgActiveMs)}</Figure>
