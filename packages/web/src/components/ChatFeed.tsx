@@ -7,7 +7,7 @@ import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
 import { AnnotationCard } from './AnnotationCard';
 import { parseAnnotation } from './annotation-card-parse';
-import { attachmentUrl, SentAttachments, type Upload } from './attachments';
+import { attachmentUrl, kindOfName, SentAttachments, type Upload } from './attachments';
 import { mentionSpans, type Mention } from './composer-trigger';
 import { groupExchanges, writingEntry, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type RoadmapItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
@@ -610,17 +610,16 @@ interface PromptProps {
 /** The owner's message: right-aligned, with the files it carried, and Edit while it is the newest. */
 function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachment, edited, steered, highlighted, onEdit }: PromptProps) {
   const annotation = useMemo(() => parseAnnotation(text), [text]);
-  // A web annotation docks its screenshot in the card; any other file stays a chip below.
-  const docked = annotation?.kind === 'web' ? (attachments[0] ?? null) : null;
+  // A web annotation that took a screenshot docks it (always its first file) in the card; any other file stays below.
+  const first = attachments[0];
+  const docked = annotation?.kind === 'web' && annotation.noScreenshot === null && first !== undefined && kindOfName(first) === 'image' ? first : null;
   const rest = docked === null ? attachments : attachments.slice(1);
   return (
     <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
       {annotation === null ? (
         <PromptBubble text={text} mentions={mentions} roadmap={roadmap} highlighted={highlighted} />
       ) : (
-        <div className={cn('flex w-full min-w-0 justify-end rounded-lg', highlighted && HIGHLIGHT)}>
-          <AnnotationCard annotation={annotation} screenshot={docked} fileUrl={fileUrl} onOpenAttachment={onOpenAttachment} />
-        </div>
+        <AnnotationCard annotation={annotation} screenshot={docked} fileUrl={fileUrl} onOpenAttachment={onOpenAttachment} className={cn(highlighted && HIGHLIGHT)} />
       )}
       {rest.length > 0 && <SentAttachments paths={rest} fileUrl={fileUrl} onOpen={onOpenAttachment} className="max-w-[85%] justify-end" />}
       {edited && <Badge>Edited</Badge>}

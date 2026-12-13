@@ -99,7 +99,7 @@ const KIND_ICON: Readonly<Record<FileKind, IconName>> = {
 };
 
 /** A sent file's kind by its name, enough to draw it before it is opened (the viewer reads its real type). */
-function kindOfName(name: string): FileKind {
+export function kindOfName(name: string): FileKind {
   const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() ?? '';
   if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'ico'].includes(ext)) return 'image';
   if (ext === 'pdf') return 'pdf';

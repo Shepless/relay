@@ -40,6 +40,12 @@ test('parses several pins, a boxed area, a multi-line note, failed requests and 
   });
 });
 
+test("a selector stops at its own closing backtick, whatever the owner's note quotes", () => {
+  expect(parseAnnotation('**Preview annotation** · `/` · `1×1`\n\n1. **[Bug]** (`button.save`) — Expected (`ok`) — got error')).toMatchObject({
+    pins: [{ selector: 'button.save', note: 'Expected (`ok`) — got error' }],
+  });
+});
+
 test('parses a console annotation, with or without a note', () => {
   expect(parseAnnotation(CONSOLE)).toEqual({
     kind: 'console', tag: 'stdout', fromLine: 42, toLine: 43, command: 'npm test', branch: 'main', exit: '1', note: 'Why only the second run?', lines: [' ✓ ok', ' ✗ boom'],
@@ -80,6 +86,15 @@ test('a web card without a screenshot says why', () => {
   show(MULTI);
   expect(document.querySelector('img')).toBeNull();
   expect(document.body.textContent).toContain('No screenshot: the page would not load');
+  const details = document.querySelector('details') as HTMLDetailsElement;
+  expect(details.textContent).toContain('#1 form button:nth-of-type(2)\n#2 no selector · 812×44 box');
+});
+
+test('a boxed area alone still keeps its target in the technical details', () => {
+  show('**Preview annotation** · `/inbox` · `934×693`\n\n1. **[Layout]** (`640×120` box) — Too much space');
+  const details = document.querySelector('details') as HTMLDetailsElement;
+  expect(details.textContent).toContain('1 boxed area');
+  expect(details.textContent).toContain('#1 no selector · 640×120 box');
 });
 
 test('a console card numbers the selected lines and names its command', () => {

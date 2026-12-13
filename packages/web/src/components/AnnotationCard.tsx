@@ -43,7 +43,7 @@ function PinRow({ pin }: { readonly pin: AnnotationPin }) {
       </span>
       <div className="flex min-w-0 flex-col items-start gap-1">
         <Badge className={CATEGORY_TONE[pin.category]}>{pin.category}</Badge>
-        <p className="body">{pin.note}</p>
+        <p className="body whitespace-pre-wrap [overflow-wrap:anywhere]">{pin.note}</p>
       </div>
     </li>
   );
@@ -62,11 +62,19 @@ function TechSection({ title, children }: { readonly title: string; readonly chi
   );
 }
 
-/** Selectors and live errors: what Lead reads, folded away from the owner's own words. */
+/** A pin's target as Lead reads it: its selector, or the size of the area it boxed. */
+function targetOf(pin: AnnotationPin): string {
+  return pin.selector !== null ? `#${pin.n} ${pin.selector}` : `#${pin.n} no selector · ${pin.box} box`;
+}
+
+/** Targets and live errors: what Lead reads, folded away from the owner's own words. */
 function TechnicalDetails({ view }: { readonly view: WebAnnotationView }) {
-  const selectors = view.pins.filter((pin) => pin.selector !== null);
+  const targets = view.pins.filter((pin) => pin.selector !== null || pin.box !== null);
+  const selectors = targets.filter((pin) => pin.selector !== null).length;
+  const boxes = targets.length - selectors;
   const facts = [
-    selectors.length > 0 && plural(selectors.length, 'selector'),
+    selectors > 0 && plural(selectors, 'selector'),
+    boxes > 0 && plural(boxes, 'boxed area'),
     view.consoleErrors.length > 0 && plural(view.consoleErrors.length, 'console error'),
     view.networkErrors.length > 0 && plural(view.networkErrors.length, 'failed request'),
   ].filter((fact): fact is string => fact !== false);
@@ -82,7 +90,7 @@ function TechnicalDetails({ view }: { readonly view: WebAnnotationView }) {
         ))}
       </summary>
       <div className="flex flex-col gap-3 px-4 pb-3">
-        {selectors.length > 0 && <TechSection title="Selector">{selectors.map((pin) => `#${pin.n} ${pin.selector}`).join('\n')}</TechSection>}
+        {targets.length > 0 && <TechSection title={targets.length === 1 ? 'Target' : 'Targets'}>{targets.map(targetOf).join('\n')}</TechSection>}
         {view.consoleErrors.length > 0 && <TechSection title={`Console errors · ${view.consoleErrors.length}`}>{view.consoleErrors.join('\n')}</TechSection>}
         {view.networkErrors.length > 0 && <TechSection title={`Failed requests · ${view.networkErrors.length}`}>{view.networkErrors.join('\n')}</TechSection>}
       </div>
@@ -144,7 +152,7 @@ function ConsoleCard({ view }: { readonly view: ConsoleAnnotationView }) {
           <Pill icon="circle-alert" className="text-destructive">{`exit ${view.exit}`}</Pill>
         )}
       </CardHead>
-      {view.note !== '' && <p className="body px-4 pt-3 whitespace-pre-wrap">{view.note}</p>}
+      {view.note !== '' && <p className="body px-4 pt-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{view.note}</p>}
       <pre tabIndex={0} aria-label={`Selected output, lines ${view.fromLine} to ${view.toLine}`} className={cn(MONO_BOX, 'mx-4 my-3 max-h-60 px-0 whitespace-pre')}>
         {view.lines.map((line, index) => (
           <span key={index} className="flex gap-3 px-3">
@@ -173,12 +181,13 @@ interface AnnotationCardProps {
   readonly screenshot: string | null;
   readonly fileUrl: (path: string) => string;
   readonly onOpenAttachment: (path: string) => void;
+  readonly className?: string;
 }
 
 /** The owner's Preview or Console annotation as a card: their notes first, the technical payload folded away. */
-export function AnnotationCard({ annotation, screenshot, fileUrl, onOpenAttachment }: AnnotationCardProps) {
+export function AnnotationCard({ annotation, screenshot, fileUrl, onOpenAttachment, className }: AnnotationCardProps) {
   return (
-    <Panel className="w-full max-w-[85%] min-w-0">
+    <Panel className={cn('w-full max-w-[85%] min-w-0', className)}>
       <div aria-label={annotation.kind === 'web' ? `Preview annotation, ${plural(annotation.pins.length, 'pin')}` : `Console annotation, lines ${annotation.fromLine} to ${annotation.toLine}`} role="group">
         {annotation.kind === 'web' ? <WebCard view={annotation} screenshot={screenshot} fileUrl={fileUrl} onOpen={onOpenAttachment} /> : <ConsoleCard view={annotation} />}
       </div>

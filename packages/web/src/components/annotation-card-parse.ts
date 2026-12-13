@@ -42,7 +42,7 @@ export type AnnotationView = WebAnnotationView | ConsoleAnnotationView;
 
 const WEB_HEADER = /^\*\*Preview annotation\*\* · `([^`]*)` · `(\d+×\d+)`(?: · branch `([^`]*)`)?$/;
 const CONSOLE_HEADER = /^\*\*Console annotation\*\* · (.+?) · lines (\d+)–(\d+)(?: · (.*))?$/;
-const PIN = /^(\d+)\. \*\*\[(Bug|Layout|Performance|Copy)\]\*\* \((?:`(.*)`|`(\d+×\d+)` box)\) — ([\s\S]*)$/;
+const PIN = /^(\d+)\. \*\*\[(Bug|Layout|Performance|Copy)\]\*\* \((?:`([^`]*)`|`(\d+×\d+)` box)\) — ([\s\S]*)$/;
 const NO_SCREENSHOT = /\n\n_No screenshot: ([\s\S]*)\. The callouts above are the owner's own\._$/;
 const SECTION = /\n\n\*\*(Console errors|Failed requests)\*\*\n/g;
 
