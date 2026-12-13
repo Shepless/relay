@@ -49,6 +49,10 @@ const STARTERS: readonly Starter[] = [
     title: 'Weekly architecture check', detail: 'Every Monday at 09:00 UTC, review the week for drift.', workflowSlug: 'architecture',
     prefill: { eventKind: null, cron: '0 9 * * 1', cooldownMs: 0, objective: "Review this week's changes for architectural drift, dead code and missed reuse, and list what to fix." },
   },
+  {
+    title: 'Living Doc drift', detail: 'After a release ships, check the Living Docs still match the code.', workflowSlug: 'research',
+    prefill: { eventKind: 'release_shipped', cron: null, cooldownMs: 0, objective: 'A release just shipped: compare the Living Docs with the released code, and list each doc that has drifted and what to change.' },
+  },
 ];
 
 /** Which sheet is open: a trigger being changed, or a new one (blank or from a starter); null when none is. */
@@ -224,7 +228,7 @@ function Loading() {
   );
 }
 
-/** No triggers yet: what they are, New trigger, and three starters that open the sheet prefilled. */
+/** No triggers yet: what they are, New trigger, and four starters that open the sheet prefilled. */
 function Welcome({ onNew, onStarter }: { readonly onNew: () => void; readonly onStarter: (starter: Starter) => void }) {
   return (
     <Page width="narrow">

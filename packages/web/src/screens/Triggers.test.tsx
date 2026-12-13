@@ -262,7 +262,7 @@ test('a failed read offers Retry, and an empty project offers starters that open
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [], unreadCount: 0 });
   const starters = panelRows('Start from an example');
-  expect(starters.map((each) => each.querySelector('.label')?.textContent)).toEqual(['Baseline failure triage', 'Preview health watch', 'Weekly architecture check']);
+  expect(starters.map((each) => each.querySelector('.label')?.textContent)).toEqual(['Baseline failure triage', 'Preview health watch', 'Weekly architecture check', 'Living Doc drift']);
   await press(starters[2]);
   expect(field('Name').value).toBe('Weekly architecture check');
   expect(screen.calls('triggers.save')).toEqual([]);
@@ -273,6 +273,14 @@ test('a failed read offers Retry, and an empty project offers starters that open
   }]);
   await screen.answer('triggers.save', { triggerId: CRON_ID });
   expect(sheet()).toBeNull();
+
+  await press(starters[3]);
+  expect(field('Name').value).toBe('Living Doc drift');
+  click('Save', sheet() as HTMLElement);
+  expect(screen.calls('triggers.save')[1]).toEqual({
+    input: expect.objectContaining({ on: 'event', eventKind: 'release_shipped', name: 'Living Doc drift', workflowSlug: 'research', cooldownMs: 0 }),
+    projectId: 'p1',
+  });
 });
 
 test('a phone shows the list, drills into one trigger (marking it read only then), and Back returns', async () => {
