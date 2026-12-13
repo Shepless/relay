@@ -260,7 +260,7 @@ test('Server & Updates shows status, takes a backup at once, and asks before an 
   expect(region('Upkeep')?.querySelector('[role="alert"]')?.textContent).toBe('Restart failed: updater offline');
 });
 
-test('Server & Updates follows the server view live: CPU, memory and disk bars toned by load, with no polling call of its own', async () => {
+test('Server & Updates follows the server view live: CPU line and memory and disk donuts, with no polling call of its own', async () => {
   const screen = renderSettings('server');
   await screen.show('server', {
     version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
@@ -269,18 +269,20 @@ test('Server & Updates follows the server view live: CPU, memory and disk bars t
   });
   expect(['Version', 'Uptime', 'Active engines'].map(stat)).toEqual(['3.0.1', '1m', '1 of 3']);
   const meter = (label: string) => document.querySelector(`[role="group"][aria-label="${label}"]`);
-  const bar = (label: string) => meter(label)?.querySelector('[role="progressbar"]');
+  const chart = (name: string) => meter(name)?.querySelector('svg[role="img"]');
   expect(meter('CPU usage')?.textContent).toBe('CPU usage23%4 cores · load 1.50');
   expect(meter('Memory usage')?.textContent).toBe('Memory usage12.0 / 16.0 GBRelay 200 MB');
   expect(meter('Free disk')?.textContent).toBe('Free disk20.0 GB180.0 of 200.0 GB used');
-  expect(['CPU usage', 'Memory usage', 'Free disk'].map((label) => [bar(label)?.getAttribute('aria-valuenow'), bar(label)?.firstElementChild?.className])).toEqual([
-    ['23.4', expect.stringContaining('bg-info')],
-    ['75', expect.stringContaining('bg-info')], // amber only from 80
-    ['90', expect.stringContaining('bg-warning')],
+  expect(['CPU usage', 'Memory usage', 'Free disk'].map((label) => chart(label)?.getAttribute('aria-label'))).toEqual([
+    'CPU usage over the last 1 readings', 'Memory usage: 75% used', 'Disk: 90% used',
   ]);
+  expect(chart('CPU usage')?.querySelector('polyline')).toBeNull();
+  expect(chart('Memory usage')?.querySelectorAll('circle')[1]?.getAttribute('stroke-dasharray')).toBe('75 25');
 
   await screen.show('server', { version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9, cpu: { percent: 80, load1m: 3, cores: 4 } });
   expect(meter('CPU usage')?.textContent).toContain('80%');
+  expect(chart('CPU usage')?.getAttribute('aria-label')).toBe('CPU usage over the last 2 readings');
+  expect(chart('CPU usage')?.querySelector('polyline')?.getAttribute('points')).toBe('0.0,27.6 120.0,7.2');
   expect(screen.calls('global.server.status')).toEqual([]);
 });
 

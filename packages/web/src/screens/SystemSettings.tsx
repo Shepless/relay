@@ -1,6 +1,7 @@
 import { EFFORTS, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
+import { CpuSparkline, Donut, pushSample } from '../components/HostTelemetryCharts';
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
@@ -427,13 +428,18 @@ function HostPanel({ status }: { readonly status: ServerStatus | 'loading' | 'un
   );
 }
 
-/** CPU, memory and free disk, each as its value, a bar of how much is in use and a detail line; a server too old to say has none. */
+/** CPU, memory and free disk, each as its value, a chart of the load and a detail line; a server too old to say has none. */
 function Load({ status: { cpu, memory, disk, diskFreeBytes } }: { readonly status: ServerStatus }) {
+  const [cpuSamples, setCpuSamples] = useState<readonly number[]>([]);
+  // `cpu` is a fresh object per server view update, so equal readings still extend the line.
+  useEffect(() => {
+    if (cpu) setCpuSamples((samples) => pushSample(samples, cpu.percent));
+  }, [cpu]);
   const meters: readonly MeterProps[] = [
-    ...(cpu ? [{ label: 'CPU usage', value: `${Math.round(cpu.percent)}%`, used: cpu.percent, detail: `${cpu.cores} cores · load ${cpu.load1m.toFixed(2)}` }] : []),
-    ...(memory ? [{ label: 'Memory usage', value: `${gb(memory.usedBytes)} / ${gb(memory.totalBytes)} GB`, used: share(memory.usedBytes, memory.totalBytes), detail: `Relay ${Math.round(memory.rssBytes / 1e6)} MB` }] : []),
+    ...(cpu ? [{ label: 'CPU usage', value: `${Math.round(cpu.percent)}%`, chart: <CpuSparkline samples={cpuSamples} />, detail: `${cpu.cores} cores · load ${cpu.load1m.toFixed(2)}` }] : []),
+    ...(memory ? [{ label: 'Memory usage', value: `${gb(memory.usedBytes)} / ${gb(memory.totalBytes)} GB`, chart: <Donut label="Memory usage" used={share(memory.usedBytes, memory.totalBytes)} series={2} />, detail: `Relay ${Math.round(memory.rssBytes / 1e6)} MB` }] : []),
     disk
-      ? { label: 'Free disk', value: `${gb(disk.freeBytes)} GB`, used: share(disk.usedBytes, disk.totalBytes), detail: `${gb(disk.usedBytes)} of ${gb(disk.totalBytes)} GB used` }
+      ? { label: 'Free disk', value: `${gb(disk.freeBytes)} GB`, chart: <Donut label="Disk" used={share(disk.usedBytes, disk.totalBytes)} series={3} />, detail: `${gb(disk.usedBytes)} of ${gb(disk.totalBytes)} GB used` }
       : { label: 'Free disk', value: `${gb(diskFreeBytes)} GB` },
   ];
   return (
@@ -446,15 +452,14 @@ function Load({ status: { cpu, memory, disk, diskFreeBytes } }: { readonly statu
 interface MeterProps {
   readonly label: string;
   readonly value: string;
-  /** Percent in use; the bar turns amber from 80. */
-  readonly used?: number;
+  readonly chart?: ReactNode;
   readonly detail?: string;
 }
 
-function Meter({ label, value, used, detail }: MeterProps) {
+function Meter({ label, value, chart, detail }: MeterProps) {
   return (
     <div role="group" aria-label={label}>
-      <Stat label={label} value={value} meter={used === undefined ? undefined : <Progress variant="meter" value={used} />} sub={detail} />
+      <Stat label={label} value={value} meter={chart} sub={detail} />
     </div>
   );
 }
