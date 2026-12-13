@@ -798,7 +798,8 @@ test('owner-input cards (approval, ask_user wizard, decision) are never settled 
   await expect(rpc(engine, 'chat.edit', { sessionId: lead, turnId: answerTurn, text: 'x', attachments: [] })).rejects.toThrow('Only the latest message can be retried or edited');
   await rpc(engine, 'chat.edit', { sessionId: lead, turnId: lastMessage, text: 'And then that', attachments: [] });
   await engine.idle();
-  expect(engine.prompts.at(-1)).toBe('And then that');
+  // The edit starts a fresh runner thread, so its prompt carries the conversation over and ends with the edited text.
+  expect(engine.prompts.at(-1)).toMatch(/\n\nAnd then that$/);
 });
 
 test('one click on duplicate same-title approval cards runs only the newest, once; the older one settles as its target is gone', async () => {
