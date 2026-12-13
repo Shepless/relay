@@ -15,6 +15,9 @@
     },
     "packages/server": {
       "entry": ["src/main.ts", "src/updater/main.ts"]
+    },
+    "packages/web": {
+      "entry": ["public/sw.js"]
     }
   }
 }
