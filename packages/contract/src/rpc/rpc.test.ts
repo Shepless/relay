@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { ADAPTER_CAPABILITIES, clientWatching, engineToServer, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, SUBSCRIPTION_AUTH_PHASES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
+import { ADAPTER_CAPABILITIES, clientWatching, engineToServer, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
@@ -430,6 +430,22 @@ test('a trusted frame is checked in full when asked, otherwise by its type alone
   expect(() => serverToClient.parseTrusted({ type: 'nope' }, false)).toThrow('$.type');
   expect(() => serverToClient.parseTrusted([], false)).toThrow(SchemaError);
   expect(serverToClient.safeParse(deepBad)).toMatchObject({ ok: false, issues: [{ path: '$.view.value.milestones' }] });
+});
+
+test('M94: a usage summary takes 7, 30 or 90 days, and the usage frames and wake watermark are held to their bounds', () => {
+  const input = RPC_CATALOG['global.usage.summary'].input;
+  for (const days of [7, 30, 90, undefined]) expect(input.safeParse(days === undefined ? {} : { days }).ok, String(days)).toBe(true);
+  expect(input.safeParse({ days: 14 })).toMatchObject({ ok: false, issues: [{ path: '$.days' }] });
+
+  const bucket = { dayUtc: '2026-12-14', subscriptionId: 'claude', runner: 'claude', model: 'opus', role: 'lead', turns: 1, inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, cacheDenomTokens: 0, outputTokens: 5, costUsd: 0.1, partialTurns: 0 };
+  expect(engineToServer.safeParse({ type: 'usage.turn', turnId: 1, minActiveTurnId: null, bucket }).ok).toBe(true);
+  expect(engineToServer.safeParse({ type: 'usage.turn', turnId: 0, minActiveTurnId: null, bucket }).ok).toBe(false);
+  expect(engineToServer.safeParse({ type: 'usage.backfill', upToTurnId: 3, buckets: [bucket], final: true }).ok).toBe(true);
+  expect(engineToServer.safeParse({ type: 'usage.backfill', upToTurnId: 3, buckets: Array.from({ length: 501 }, () => bucket), final: false }).ok).toBe(false);
+
+  expect(serverToEngine.safeParse({ type: 'lifecycle.wake', projectId: 'p-a', usageWatermark: { lastTurnId: 7, alreadyCountedTurnIds: [9] } }).ok).toBe(true);
+  expect(serverToEngine.safeParse({ type: 'lifecycle.wake', projectId: 'p-a' }).ok).toBe(true);
+  expect(serverToEngine.safeParse({ type: 'lifecycle.wake', projectId: 'p-a', usageWatermark: { lastTurnId: -1, alreadyCountedTurnIds: [] } }).ok).toBe(false);
 });
 
 test('every slice read requires the unified hold, its structured detail and next retry, and refuses the legacy hold fields', () => {

@@ -729,7 +729,9 @@ function ownUsageSummary(projectId: string, summary: RpcOutput<'global.usage.sum
   const own = summary.byProject.filter((row) => row.projectId === projectId);
   if (others.length === 0) return summary;
   const sum = (key: 'turns' | 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'outputTokens' | 'costUsd' | 'partialTurns') => others.reduce((total, row) => total + row[key], 0);
-  // A row's cache denominator is not carried, so it is read back from its hit rate (none reported adds nothing).
+  // A row's cache denominator is not carried, so it is read back from its hit rate (none reported adds nothing). A row
+  // with a zero hit rate gives no ratio to invert, so its full input stands in, which over-counts the partial turns that
+  // reported no cache figures: the folded row's hit rate is then an approximation (only ever low), while every total stays exact.
   const denominator = others.reduce((total, row) => total + (row.cacheHitRate === null ? 0 : row.cacheHitRate > 0 ? row.cacheReadTokens / row.cacheHitRate : row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens), 0);
   const cacheReadTokens = sum('cacheReadTokens');
   const aggregate = {

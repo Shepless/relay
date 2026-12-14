@@ -82,7 +82,7 @@ test('checked by type alone, a relayed frame is passed on as it came, while a ho
 
 const bucket = { dayUtc: '1970-01-01', subscriptionId: 'claude', runner: 'claude', model: 'opus', role: 'lead', turns: 1, inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, cacheDenomTokens: 0, outputTokens: 5, costUsd: 0.1, partialTurns: 0 } as const;
 
-test('an engine\'s usage frames reach the ledger once and a malformed one is refused, and a wake carries the ledger\'s watermark', async () => {
+test('an engine\'s usage turns and backfills reach the ledger once and a malformed one is refused, and a wake carries the ledger\'s watermark', async () => {
   const { store, engine, holdReady } = host();
   const refused = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   store.tokenUsage.recordTurn('p-a', { turnId: 7, minActiveTurnId: null, bucket });
@@ -94,6 +94,14 @@ test('an engine\'s usage frames reach the ledger once and a malformed one is ref
   engine('p-a').say({ type: 'usage.turn', turnId: 9, minActiveTurnId: null, bucket: { ...bucket, dayUtc: 'today' } } as unknown as EngineToServer);
 
   expect(store.tokenUsage.summary(7).totals).toMatchObject({ turns: 2 });
+
+  const backfill = { type: 'usage.backfill', upToTurnId: 12, buckets: [bucket], final: true } as const;
+  engine('p-a').say(backfill);
+  engine('p-a').say(backfill);
+  engine('p-a').say({ ...backfill, upToTurnId: 13, buckets: Array.from({ length: 501 }, () => bucket) } as unknown as EngineToServer);
+
+  expect(store.tokenUsage.summary(7).totals).toMatchObject({ turns: 3 });
+  expect(store.tokenUsage.watermark('p-a')).toEqual({ lastTurnId: 12, alreadyCountedTurnIds: [] });
   expect(refused).toHaveBeenCalledWith(expect.stringContaining('refused a message from the engine of p-a'), expect.anything());
   refused.mockRestore();
 });
