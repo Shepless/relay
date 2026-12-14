@@ -180,18 +180,13 @@ export function McpServerSheet({ server, preset, onBack, onClose }: SheetProps) 
     />
   );
 
-  const fromPreset = server === null && preset !== undefined;
-  const title = fromPreset ? `Add ${preset.name}` : id === null ? 'Add MCP server' : 'Edit MCP server';
-  const breadcrumb = fromPreset ? `Add connection › ${preset.name}` : 'MCP servers';
+  // a preset only seeds an Add; editing a stored server never shows it
+  const shownPreset = server === null ? preset : undefined;
+  const heading = headingOf(shownPreset, id);
   return (
-    <Sheet open kind="form" {...(fromPreset && { className: 'md:w-sheet-lg md:max-w-sheet-lg' })} title={title} breadcrumb={breadcrumb} onOpenChange={(open) => { if (!open) onClose(); }} footer={footer}>
+    <Sheet open kind="form" {...heading} onOpenChange={(open) => { if (!open) onClose(); }} footer={footer}>
       <Column gap={4} className="px-4 py-4 md:px-6">
-        {fromPreset && (
-          <Row gap={2} align="start">
-            {onBack !== undefined && <IconButton icon="arrow-left" label="Back to catalog" onClick={onBack} />}
-            <div className="min-w-0 flex-1"><Callout tone="neutral" icon="circle-alert" title={`Pre-filled from the ${preset.name} preset`} description="Every field stays editable." /></div>
-          </Row>
-        )}
+        {shownPreset !== undefined && <PresetNotice preset={shownPreset} onBack={onBack} />}
         {error !== null && <div role="alert"><Callout tone="destructive" icon="octagon-x" title="Could not save" description={error} /></div>}
         <NameField name={draft.name} problem={nameProblem} onChange={(name) => set({ name })} />
         <Column gap={2}>
@@ -205,6 +200,20 @@ export function McpServerSheet({ server, preset, onBack, onClose }: SheetProps) 
         <TestPanel state={test} onSwitchToOAuth={httpWithoutOAuth ? switchToOAuth : null} />
       </Column>
     </Sheet>
+  );
+}
+
+function headingOf(preset: McpPreset | undefined, id: string | null): { readonly title: string; readonly breadcrumb: string; readonly className?: string } {
+  if (preset !== undefined) return { title: `Add ${preset.name}`, breadcrumb: `Add connection › ${preset.name}`, className: 'md:w-sheet-lg md:max-w-sheet-lg' };
+  return { title: id === null ? 'Add MCP server' : 'Edit MCP server', breadcrumb: 'MCP servers' };
+}
+
+function PresetNotice({ preset, onBack }: { readonly preset: McpPreset; readonly onBack: (() => void) | undefined }) {
+  return (
+    <Row gap={2} align="start">
+      {onBack !== undefined && <IconButton icon="arrow-left" label="Back to catalog" onClick={onBack} />}
+      <div className="min-w-0 flex-1"><Callout tone="neutral" icon="circle-alert" title={`Pre-filled from the ${preset.name} preset`} description="Every field stays editable." /></div>
+    </Row>
   );
 }
 
