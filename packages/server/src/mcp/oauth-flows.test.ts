@@ -21,8 +21,13 @@ function setup() {
   const store = controlStore(clock);
   const box = new SecretBox(randomBytes(32), 1, 'mcp_secret');
   const calls: { url: string; body: URLSearchParams }[] = [];
-  const state = { token: (): Response => json({ access_token: 'at-new', refresh_token: 'rt-new', token_type: 'Bearer', expires_in: 3600 }), registrations: 0 };
+  const state = {
+    token: (): Response | Promise<Response> => json({ access_token: 'at-new', refresh_token: 'rt-new', token_type: 'Bearer', expires_in: 3600 }),
+    registrations: 0,
+    fetches: 0,
+  };
   const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+    state.fetches += 1;
     if (url === MCP) return new Response('', { status: 401 });
     if (url === 'https://mcp.example.com/.well-known/oauth-protected-resource/mcp') return json({ resource: MCP, authorization_servers: [AS.issuer] });
     if (url === 'https://auth.example.com/.well-known/oauth-authorization-server') return json(AS);
@@ -33,15 +38,15 @@ function setup() {
     if (url === AS.token_endpoint) {
       calls.push({ url, body: new URLSearchParams(init.body as string) });
       await Promise.resolve();
-      return state.token();
+      return await state.token();
     }
     return new Response('nope', { status: 404 });
   }) as typeof fetch;
   let n = 0;
   const random = (bytes: number) => new Uint8Array(bytes).fill(++n);
   const oauth = new McpOAuth(store, box, { fetch: fetchImpl, now: () => clock.now, random });
-  const addServer = (id: string) => {
-    store.mcpServers.save({ id, name: id, slug: id, transport: 'http', url: MCP, authMode: 'oauth', command: null, args: [], defaultScope: 'all_agents', entries: [] });
+  const addServer = (id: string, overrides: Partial<Parameters<typeof store.mcpServers.save>[0]> = {}) => {
+    store.mcpServers.save({ id, name: id, slug: id, transport: 'http', url: MCP, authMode: 'oauth', command: null, args: [], defaultScope: 'all_agents', entries: [], ...overrides });
   };
   const stateOf = async (id: string, origin = ORIGIN) => new URL((await oauth.start(id, origin)).authorizationUrl).searchParams.get('state')!;
   const signIn = async (id: string) => {
@@ -49,7 +54,7 @@ function setup() {
     calls.length = 0;
   };
   const code = async (work: () => Promise<unknown>) => work().then(() => 'none', (error: { code: string }) => error.code);
-  return { store, oauth, clock, calls, state, addServer, stateOf, signIn, code };
+  return { store, box, oauth, clock, calls, state, addServer, stateOf, signIn, code };
 }
 
 describe('start and finish', () => {
@@ -76,15 +81,73 @@ describe('start and finish', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('bounds pending sign-ins at 8 and lets a second start replace the first', async () => {
-    const { oauth, addServer, stateOf, code } = setup();
+  it('bounds pending sign-ins at 8 without network calls on overflow and lets a second start replace the first', async () => {
+    const { oauth, state, addServer, stateOf, code } = setup();
     for (let i = 1; i <= 9; i += 1) addServer(`s${i}`);
     const first = await stateOf('s1');
     const replaced = await stateOf('s1');
     expect(await code(() => oauth.finish({ state: first, code: 'x' }))).toBe('notFound');
     for (let i = 2; i <= 8; i += 1) await stateOf(`s${i}`);
+    const fetchesBefore = state.fetches;
+    const regsBefore = state.registrations;
     expect(await code(() => oauth.start('s9', ORIGIN))).toBe('conflict');
-    expect(await code(() => oauth.finish({ state: replaced, code: 'x' }))).toBe('none');
+    expect(state.fetches).toBe(fetchesBefore);
+    expect(state.registrations).toBe(regsBefore);
+    // Re-starting an already-pending server at capacity still replaces its own entry.
+    const replacedAgain = await stateOf('s1');
+    expect(await code(() => oauth.finish({ state: replaced, code: 'x' }))).toBe('notFound');
+    expect(await code(() => oauth.finish({ state: replacedAgain, code: 'x' }))).toBe('none');
+  });
+
+  it('rejects finish when server url or authMode changes before or during token exchange', async () => {
+    const { oauth, store, state, calls, addServer, stateOf, code } = setup();
+    addServer('s1');
+    const beforeChange = await stateOf('s1');
+    addServer('s1', { url: 'https://other.example.com/mcp' });
+    expect(await code(() => oauth.finish({ state: beforeChange, code: 'c1' }))).toBe('notFound');
+    expect(calls).toHaveLength(0);
+    expect(store.mcpServers.get('s1')!.oauth).toBeNull();
+
+    // Mutate url while exchange is in flight.
+    addServer('s1', { url: MCP });
+    const duringUrlEdit = await stateOf('s1');
+    let release!: (res: Response) => void;
+    state.token = () => new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const pendingEdit = code(() => oauth.finish({ state: duringUrlEdit, code: 'c2' }));
+    await Promise.resolve();
+    addServer('s1', { url: 'https://moved.example.com/mcp' });
+    release(json({ access_token: 'at-stale', refresh_token: 'rt-stale', token_type: 'Bearer', expires_in: 3600 }));
+    expect(await pendingEdit).toBe('notFound');
+    expect(store.mcpServers.get('s1')!.oauth).toBeNull();
+    expect(store.mcpServers.secretRows('s1')).toEqual([]);
+
+    // Remove server while exchange is in flight.
+    addServer('s2');
+    const duringDelete = await stateOf('s2');
+    const pendingDelete = code(() => oauth.finish({ state: duringDelete, code: 'c3' }));
+    await Promise.resolve();
+    store.mcpServers.remove('s2');
+    release(json({ access_token: 'at-gone', refresh_token: 'rt-gone', token_type: 'Bearer', expires_in: 3600 }));
+    expect(await pendingDelete).toBe('notFound');
+  });
+
+  it('drops a stale refresh_token on a fresh finish that returns only an access_token while preserving client_secret', async () => {
+    const { oauth, store, box, state, addServer, stateOf } = setup();
+    addServer('s1');
+    store.mcpServers.saveOauth(
+      's1',
+      { status: 'connected', issuer: null, authorizationEndpoint: AS.authorization_endpoint, tokenEndpoint: AS.token_endpoint, registrationEndpoint: null, resource: MCP, clientId: 'mine', clientRegistration: 'manual', redirectUri: CALLBACK, scope: null, obtainedAt: 1, expiresAt: 2, lastError: null },
+      [
+        { key: 'client_secret', secret: box.seal('s1:oauth:client_secret', 'cs-1') },
+        { key: 'refresh_token', secret: box.seal('s1:oauth:refresh_token', 'rt-old') },
+      ],
+    );
+    state.token = () => json({ access_token: 'at-fresh', token_type: 'Bearer', expires_in: 3600 });
+    await oauth.finish({ state: await stateOf('s1'), code: 'c1' });
+    const keys = store.mcpServers.secretRows('s1').map((row) => row.key);
+    expect(keys).toEqual(['access_token', 'client_secret']);
   });
 
   it('rejects a redirectOrigin that is not an https or loopback origin', async () => {
@@ -185,5 +248,98 @@ describe('ensureFresh', () => {
     const { oauth, addServer } = setup();
     addServer('s1');
     expect(await oauth.ensureFresh('s1', MIN)).toBeNull();
+  });
+
+  it('disconnect during an in-flight refresh drops the flight and never resurrects tokens or returns the old one', async () => {
+    const { oauth, addServer, signIn, clock, state, store } = setup();
+    addServer('s1');
+    await signIn('s1');
+    clock.now += 3_500_000;
+    let release!: (res: Response) => void;
+    state.token = () => new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const inFlight = oauth.ensureFresh('s1', MIN);
+    await Promise.resolve();
+    expect(oauth.disconnect('s1')).toBe(true);
+    // Subsequent ensureFresh does not await the stale flight.
+    expect(await oauth.ensureFresh('s1', MIN)).toBeNull();
+    release(json({ access_token: 'at-resurrect', refresh_token: 'rt-resurrect', token_type: 'Bearer', expires_in: 3600 }));
+    expect(await inFlight).toBeNull();
+    expect(store.mcpServers.get('s1')!.oauth).toBeNull();
+    expect(store.mcpServers.secretRows('s1')).toEqual([]);
+
+    // Same when the in-flight refresh hits a transient 503 while the old token was not yet expired.
+    state.token = () => json({ access_token: 'at-new', refresh_token: 'rt-new', token_type: 'Bearer', expires_in: 3600 });
+    await signIn('s1');
+    clock.now += 3_500_000;
+    state.token = () => new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const inFlightTransient = oauth.ensureFresh('s1', MIN);
+    await Promise.resolve();
+    oauth.disconnect('s1');
+    release(new Response('', { status: 503 }));
+    expect(await inFlightTransient).toBeNull();
+  });
+
+  it('in-flight refresh skips writing when the server is deleted, its url changes, or a newer sign-in finishes', async () => {
+    const { oauth, addServer, signIn, stateOf, clock, state, store } = setup();
+    let release!: (res: Response) => void;
+    const deferToken = () => new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+
+    // 1. Server deleted mid-refresh: no FK error, returns null.
+    addServer('s1');
+    await signIn('s1');
+    clock.now += 3_500_000;
+    state.token = deferToken;
+    const delFlight = oauth.ensureFresh('s1', MIN);
+    await Promise.resolve();
+    store.mcpServers.remove('s1');
+    release(json({ access_token: 'at-del', refresh_token: 'rt-del', token_type: 'Bearer', expires_in: 3600 }));
+    expect(await delFlight).toBeNull();
+    expect(store.mcpServers.get('s1')).toBeUndefined();
+
+    // 2. Server URL edited mid-refresh: skips saveOauth, returns null.
+    state.token = () => json({ access_token: 'at-1', refresh_token: 'rt-1', token_type: 'Bearer', expires_in: 3600 });
+    addServer('s2');
+    await signIn('s2');
+    const beforeEdit = store.mcpServers.oauthMeta('s2')!.obtainedAt;
+    clock.now += 3_500_000;
+    state.token = deferToken;
+    const editFlight = oauth.ensureFresh('s2', MIN);
+    await Promise.resolve();
+    addServer('s2', { url: 'https://other.example.com/mcp' });
+    release(json({ access_token: 'at-2', refresh_token: 'rt-2', token_type: 'Bearer', expires_in: 3600 }));
+    expect(await editFlight).toBeNull();
+    expect(store.mcpServers.oauthMeta('s2')!.obtainedAt).toBe(beforeEdit);
+
+    // 3. Newer finish() completes mid-refresh: old refresh does not overwrite new sign-in or clear a newer refresh flight.
+    state.token = () => json({ access_token: 'at-old', refresh_token: 'rt-old', token_type: 'Bearer', expires_in: 3600 });
+    addServer('s3');
+    await signIn('s3');
+    clock.now += 3_500_000;
+    const pendingNew = await stateOf('s3');
+    state.token = deferToken;
+    const oldFlight = oauth.ensureFresh('s3', MIN);
+    await Promise.resolve();
+    const releaseOld = release;
+    state.token = () => json({ access_token: 'at-newer', refresh_token: 'rt-newer', token_type: 'Bearer', expires_in: 3600 });
+    await oauth.finish({ state: pendingNew, code: 'c-new' });
+    expect(await oauth.ensureFresh('s3', MIN)).toBe('at-newer');
+    // Start a second refresh flight before oldFlight finishes; oldFlight.finally must not clear the new flight.
+    clock.now += 3_500_000;
+    state.token = deferToken;
+    const newFlight = oauth.ensureFresh('s3', MIN);
+    await Promise.resolve();
+    const releaseNew = release;
+    releaseOld(json({ access_token: 'at-stale', refresh_token: 'rt-stale', token_type: 'Bearer', expires_in: 3600 }));
+    expect(await oldFlight).toBeNull();
+    // Concurrent caller still shares newFlight (proving oldFlight did not delete refreshing entry).
+    const sharedNew = oauth.ensureFresh('s3', MIN);
+    releaseNew(json({ access_token: 'at-final', refresh_token: 'rt-final', token_type: 'Bearer', expires_in: 3600 }));
+    expect(await Promise.all([newFlight, sharedNew])).toEqual(['at-final', 'at-final']);
   });
 });

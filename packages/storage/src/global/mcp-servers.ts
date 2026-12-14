@@ -64,8 +64,10 @@ interface OauthMeta {
   readonly lastError: string | null;
 }
 
+type OauthTokenKey = 'access_token' | 'refresh_token' | 'client_secret';
+
 interface OauthToken {
-  readonly key: 'access_token' | 'refresh_token' | 'client_secret';
+  readonly key: OauthTokenKey;
   readonly secret: SealedValue;
 }
 
@@ -267,8 +269,8 @@ export class McpServersStore {
     return (this.conn.prepare(`${SECRET_FULL_SELECT} WHERE server_id = ? ORDER BY kind, key`).all(id) as unknown as SecretFullRow[]).map(secretOf);
   }
 
-  /** Stores the OAuth state and the given sealed tokens together: all of it or none. Other stored tokens stay. */
-  saveOauth(id: string, meta: OauthMeta, tokens: readonly OauthToken[]): void {
+  /** Stores the OAuth state and the given sealed tokens together: all of it or none. Other stored tokens stay unless listed in `drop`. */
+  saveOauth(id: string, meta: OauthMeta, tokens: readonly OauthToken[], drop: readonly OauthTokenKey[] = []): void {
     this.conn.transaction(() => {
       const at = this.now();
       this.conn
@@ -285,8 +287,12 @@ export class McpServersStore {
           meta.clientRegistration, meta.redirectUri, meta.scope, meta.obtainedAt, meta.expiresAt, meta.lastError, at,
         );
       for (const token of tokens) this.writeEntry(id, { kind: 'oauth', key: token.key, sealed: true, secret: token.secret }, at);
+      let dropped = false;
+      for (const key of drop) {
+        if (Number(this.conn.prepare("DELETE FROM mcp_server_secrets WHERE server_id = ? AND kind = 'oauth' AND key = ?").run(id, key).changes) > 0) dropped = true;
+      }
       this.conn.changed(OAUTH, id);
-      if (tokens.length > 0) this.conn.changed(SECRETS, id);
+      if (tokens.length > 0 || dropped) this.conn.changed(SECRETS, id);
     });
   }
 

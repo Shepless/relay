@@ -20,6 +20,7 @@ type Registration = 'dynamic' | 'manual';
 
 interface Pending {
   readonly serverId: string;
+  readonly serverUrl: string;
   readonly verifier: string;
   readonly redirectUri: string;
   readonly endpoints: OAuthEndpoints;
@@ -54,6 +55,7 @@ export class McpOAuth {
     const server = this.store.mcpServers.get(serverId);
     if (!server) throw new CodedError('notFound', 'That server no longer exists');
     if (server.transport !== 'http' || server.authMode !== 'oauth' || !server.url) throw new CodedError('invalid', 'This server does not use OAuth sign-in');
+    this.assertCapacity(serverId);
     const redirectUri = new URL('/api/mcp/oauth/callback', redirectOrigin).href;
     try {
       const endpoints = await discover(this.deps, server.url);
@@ -63,7 +65,7 @@ export class McpOAuth {
       this.sweep();
       this.dropFor(serverId);
       if (this.pending.size >= MAX_PENDING) throw new CodedError('conflict', 'Too many sign-ins are waiting — finish or wait for one to expire');
-      this.pending.set(state, { serverId, verifier, redirectUri, endpoints, clientId: client.clientId, registration: client.registration, expiresAt: this.deps.now() + PENDING_TTL_MS });
+      this.pending.set(state, { serverId, serverUrl: server.url, verifier, redirectUri, endpoints, clientId: client.clientId, registration: client.registration, expiresAt: this.deps.now() + PENDING_TTL_MS });
       return { authorizationUrl: authorizationUrl(endpoints, { clientId: client.clientId, redirectUri, state, verifier }) };
     } catch (error) {
       throw asCoded(error);
@@ -78,13 +80,13 @@ export class McpOAuth {
     if (!entry) throw new CodedError('notFound', 'This sign-in expired or was already used — start again');
     if (input.error !== undefined) throw new CodedError('failed', `Sign-in was refused (${/^[a-z_]{1,40}$/.test(input.error) ? input.error : 'unknown_error'})`);
     if (!input.code) throw new CodedError('invalid', 'The sign-in response carried no code');
-    const server = this.store.mcpServers.get(entry.serverId);
-    if (!server || server.authMode !== 'oauth') throw new CodedError('notFound', 'That server no longer uses OAuth sign-in');
     const { serverId } = entry;
+    this.assertOauthServer(serverId, entry.serverUrl);
     try {
       const secret = entry.registration === 'manual' ? this.openSecret(serverId, 'client_secret') : null;
       const client = { clientId: entry.clientId, ...(secret === null ? {} : { clientSecret: secret }) };
       const tokens = await exchange(this.deps, entry.endpoints, client, { code: input.code, redirectUri: entry.redirectUri, verifier: entry.verifier });
+      this.assertOauthServer(serverId, entry.serverUrl);
       const now = this.deps.now();
       const { endpoints } = entry;
       this.store.mcpServers.saveOauth(
@@ -105,7 +107,9 @@ export class McpOAuth {
           lastError: null,
         },
         this.sealed(serverId, tokens.accessToken, tokens.refreshToken),
+        tokens.refreshToken === null ? ['refresh_token'] : [],
       );
+      this.refreshing.delete(serverId);
       return { serverId };
     } catch (error) {
       throw asCoded(error);
@@ -115,6 +119,7 @@ export class McpOAuth {
   /** Forgets the sign-in and any pending one; false when there was nothing. */
   disconnect(serverId: string): boolean {
     this.dropFor(serverId);
+    this.refreshing.delete(serverId);
     return this.store.mcpServers.clearOauth(serverId);
   }
 
@@ -126,15 +131,19 @@ export class McpOAuth {
     if (!meta || meta.status === 'auth_required') return Promise.resolve(null);
     const current = this.openSecret(serverId, 'access_token');
     if (current !== null && meta.status === 'connected' && (meta.expiresAt === null || meta.expiresAt - this.deps.now() >= minTtlMs)) return Promise.resolve(current);
-    const flight = this.refreshToken(serverId, meta, current).finally(() => this.refreshing.delete(serverId));
+    let flight!: Promise<string | null>;
+    flight = this.refreshToken(serverId, meta, current, () => this.refreshing.get(serverId) === flight).finally(() => {
+      if (this.refreshing.get(serverId) === flight) this.refreshing.delete(serverId);
+    });
     this.refreshing.set(serverId, flight);
     return flight;
   }
 
-  private async refreshToken(serverId: string, meta: Meta, current: string | null): Promise<string | null> {
+  private async refreshToken(serverId: string, meta: Meta, current: string | null, isActive: () => boolean): Promise<string | null> {
     const input = this.refreshInput(serverId, meta);
     if (input === null) return this.reject(serverId, meta, 'Sign in again: the stored sign-in cannot be refreshed');
     const outcome = await refresh(this.deps, input.endpoints, input.client, input.refreshToken);
+    if (!this.stillCurrent(serverId, meta, input.serverUrl, isActive)) return null;
     const now = this.deps.now();
     if (outcome.kind === 'reauthorise') return this.reject(serverId, meta, 'Sign in again: the server revoked this sign-in');
     if (outcome.kind === 'transient') {
@@ -149,10 +158,11 @@ export class McpOAuth {
   }
 
   /** What a refresh request needs from the stored sign-in; null when something it needs is missing. */
-  private refreshInput(serverId: string, meta: Meta): { endpoints: OAuthEndpoints; client: { clientId: string; clientSecret?: string }; refreshToken: string } | null {
+  private refreshInput(serverId: string, meta: Meta): { serverUrl: string; endpoints: OAuthEndpoints; client: { clientId: string; clientSecret?: string }; refreshToken: string } | null {
     const server = this.store.mcpServers.get(serverId);
+    if (!server || server.authMode !== 'oauth' || !server.url) return null;
     const refreshToken = this.openSecret(serverId, 'refresh_token');
-    if (!server?.url || !meta.tokenEndpoint || !meta.clientId || refreshToken === null) return null;
+    if (!meta.tokenEndpoint || !meta.clientId || refreshToken === null) return null;
     const secret = meta.clientRegistration === 'manual' ? this.openSecret(serverId, 'client_secret') : null;
     const endpoints: OAuthEndpoints = {
       resource: meta.resource ?? server.url,
@@ -162,7 +172,26 @@ export class McpOAuth {
       tokenAuthMethods: [],
       scope: meta.scope,
     };
-    return { endpoints, client: { clientId: meta.clientId, ...(secret === null ? {} : { clientSecret: secret }) }, refreshToken };
+    return { serverUrl: server.url, endpoints, client: { clientId: meta.clientId, ...(secret === null ? {} : { clientSecret: secret }) }, refreshToken };
+  }
+
+  private stillCurrent(serverId: string, meta: Meta, serverUrl: string, isActive: () => boolean): boolean {
+    if (!isActive()) return false;
+    const server = this.store.mcpServers.get(serverId);
+    if (!server || server.authMode !== 'oauth' || server.url !== serverUrl) return false;
+    const latest = this.store.mcpServers.oauthMeta(serverId);
+    return latest !== undefined && latest.obtainedAt === meta.obtainedAt && latest.clientId === meta.clientId;
+  }
+
+  private assertOauthServer(serverId: string, expectedUrl: string): void {
+    const server = this.store.mcpServers.get(serverId);
+    if (!server || server.authMode !== 'oauth' || server.url !== expectedUrl) throw new CodedError('notFound', 'That server no longer uses OAuth sign-in');
+  }
+
+  private assertCapacity(serverId: string): void {
+    this.sweep();
+    for (const entry of this.pending.values()) if (entry.serverId === serverId) return;
+    if (this.pending.size >= MAX_PENDING) throw new CodedError('conflict', 'Too many sign-ins are waiting — finish or wait for one to expire');
   }
 
   private reject(serverId: string, meta: Meta, message: string): null {
