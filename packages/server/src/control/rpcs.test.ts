@@ -58,6 +58,7 @@ test('integrations.mcp adds, lists masked, tests and removes a server, and the i
   const id = added.server!.id;
   expect(JSON.stringify(await rpc({ op: 'list' }))).not.toContain('SENTINEL');
   expect(systemViews(store, () => 'active')('integrations')).toMatchObject({ value: { mcpServers: [{ id, slug: 'docs' }] } });
+  expect((await rpc({ op: 'edit', id, name: 'Docs v2' })).servers).toMatchObject([{ id, name: 'Docs v2' }]);
 
   expect((await rpc({ op: 'test', id })).testResult).toMatchObject({ ok: true, toolCount: 1 });
   expect((await rpc({ op: 'list' })).servers[0]).toMatchObject({ status: 'connected', toolCount: 1 });

@@ -72,10 +72,14 @@ export class McpOAuth {
     }
   }
 
-  /** Completes a sign-in from the callback's `code` and `state` (or the authorization server's `error`). `state` is single use. */
-  async finish(input: { state: string; code?: string; error?: string }): Promise<{ serverId: string }> {
+  /**
+   * Completes a sign-in from the callback's `code` and `state` (or the authorization server's `error`). `state` is single use.
+   * A callback for a server other than `expectedServerId` is refused before its state is consumed or any token is exchanged.
+   */
+  async finish(input: { state: string; code?: string; error?: string; expectedServerId?: string }): Promise<{ serverId: string }> {
     this.sweep();
     const entry = this.pending.get(input.state);
+    if (entry && input.expectedServerId !== undefined && entry.serverId !== input.expectedServerId) throw new CodedError('invalid', 'That sign-in was for a different server');
     this.pending.delete(input.state);
     if (!entry) throw new CodedError('notFound', 'This sign-in expired or was already used — start again');
     if (input.error !== undefined) throw new CodedError('failed', `Sign-in was refused (${/^[a-z_]{1,40}$/.test(input.error) ? input.error : 'unknown_error'})`);

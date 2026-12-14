@@ -62,7 +62,9 @@ describe('start and finish', () => {
     const { store, oauth, addServer, stateOf, code, calls } = setup();
     addServer('s1');
     const state = await stateOf('s1');
-    expect(await oauth.finish({ state, code: 'abc' })).toEqual({ serverId: 's1' });
+    expect(await code(() => oauth.finish({ state, code: 'abc', expectedServerId: 's2' }))).toBe('invalid');
+    expect(calls).toEqual([]);
+    expect(await oauth.finish({ state, code: 'abc', expectedServerId: 's1' })).toEqual({ serverId: 's1' });
     expect(calls[0]!.body.get('code_verifier')).toBeTruthy();
     expect(calls[0]!.body.get('redirect_uri')).toBe(CALLBACK);
     expect(store.mcpServers.get('s1')!.oauth).toMatchObject({ status: 'connected', clientRegistration: 'dynamic', expiresAt: 1_000_000 + 3_600_000 });

@@ -331,7 +331,10 @@ function callbackOf(callbackUrl: string): { state: string; code?: string; error?
 /** `integrations.mcp`: every op answers the servers as they now stand, which the `integrations` view also pushes once the write commits. */
 export function mcpHandlers(mcp: McpServersService, oauth: McpOAuth): { readonly 'integrations.mcp': RpcHandler<'integrations.mcp'> } {
   const servers = () => ({ servers: mcp.list() });
-  const withServer = (id: string) => ({ ...servers(), server: mcp.list().find((server) => server.id === id) });
+  const withServer = (id: string) => {
+    const list = mcp.list();
+    return { servers: list, server: list.find((server) => server.id === id) };
+  };
   return {
     'integrations.mcp': async (input) => {
       switch (input.op) {
@@ -341,18 +344,21 @@ export function mcpHandlers(mcp: McpServersService, oauth: McpOAuth): { readonly
           const server = mcp.add(input);
           return { ...servers(), server };
         }
-        case 'edit':
-          return { ...servers(), server: mcp.edit(input) };
+        case 'edit': {
+          const server = mcp.edit(input);
+          return { ...servers(), server };
+        }
         case 'remove':
           mcp.remove(input.id);
           return servers();
         case 'test':
           return { testResult: await mcp.test(input), ...servers() };
-        case 'oauthStart':
-          return { ...servers(), ...(await oauth.start(input.id, input.redirectOrigin)) };
+        case 'oauthStart': {
+          const started = await oauth.start(input.id, input.redirectOrigin);
+          return { ...servers(), ...started };
+        }
         case 'oauthFinish': {
-          const { serverId } = await oauth.finish(callbackOf(input.callbackUrl));
-          if (serverId !== input.id) throw new CodedError('invalid', 'That sign-in was for a different server');
+          const { serverId } = await oauth.finish({ ...callbackOf(input.callbackUrl), expectedServerId: input.id });
           return withServer(serverId);
         }
         case 'oauthDisconnect':
