@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
-import type { ExternalMcp } from '../acp/external-mcp';
+import { externalFor, type ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
@@ -473,10 +473,9 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   const place = await workplace(deps, context, source);
   const agent = stepIdentity(context.step);
   const sessionId = randomUUID();
-  const external = await deps.externalMcp?.for('delivery');
+  const external = await externalFor(deps.externalMcp, 'delivery');
   const acp = await AcpSession.start({
-    ...(external && external.servers.length > 0 ? { externalMcp: external.servers } : {}),
-    conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
+    conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env, externalMcp: external.servers,
     dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
     // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
     caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),

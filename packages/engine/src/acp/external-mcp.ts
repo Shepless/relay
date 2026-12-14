@@ -54,3 +54,8 @@ export function externalMcp(deps: {
     },
   };
 }
+
+/** What a session of `kind` starts with from `source`, or none when a runner was given no external MCP servers. */
+export async function externalFor(source: ExternalMcp | undefined, kind: McpSessionKind): ReturnType<ExternalMcp['for']> {
+  return source ? source.for(kind) : NONE;
+}

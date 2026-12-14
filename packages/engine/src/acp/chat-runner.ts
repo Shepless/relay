@@ -19,8 +19,8 @@ import { settleQuestions } from '../tools/lead-tools';
 import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
 import { withLease, type LeaseClient } from '../views/session';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
-import type { ExternalMcp } from './external-mcp';
-import { runnerLaunch, secretEnvFor } from './spawn';
+import { externalFor, type ExternalMcp } from './external-mcp';
+import { runnerLaunch, secretEnvFor, type RunnerLaunch } from './spawn';
 
 interface ChatRunnerOptions {
   readonly conn: SqlConnection;
@@ -380,13 +380,9 @@ export class ChatRunner {
     const runner = runnerLaunch(route.runner, this.options.subscriptions(), secretEnv);
     const live = this.live.get(sessionId);
     if (typeof runner === 'string') { if (live) await this.retire(sessionId, live.acp); throw new Error(runner); }
-    const { launch, providerKey } = runner;
-    // Omit secret keys from the plaintext env portion of the route key; secret rotation is detected via SHA-256 fingerprint.
-    const baseEnv = Object.entries(launch.env)
-      .filter(([envKey]) => !(secretEnv && Object.hasOwn(secretEnv, envKey)))
-      .sort(([a], [b]) => a.localeCompare(b));
-    const external = await this.options.externalMcp?.for(isLead(chat) ? 'lead' : 'chat');
-    const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv), external?.fingerprint ?? '']);
+    const { providerKey } = runner;
+    const external = await externalFor(this.options.externalMcp, isLead(chat) ? 'lead' : 'chat');
+    const key = routeKey(route, runner, secretEnv, external.fingerprint);
     if (live?.route === key && chat.thread !== null) return live.acp;
     const starting = new AbortController();
     this.starting.set(sessionId, starting);
@@ -394,9 +390,8 @@ export class ChatRunner {
       if (live) await this.retire(sessionId, live.acp);
       const { conn, blobs, spawn, cwd, tools } = this.options;
       const acp = await AcpSession.start({
-        conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, deferThreadSave, env: launch.env,
-        ...(external && external.servers.length > 0 ? { externalMcp: external.servers } : {}),
-        dialect: dialectFor(providerKey), agentName: chat.agent, command: [launch.command, ...launch.args],
+        conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, deferThreadSave, env: runner.launch.env, externalMcp: external.servers,
+        dialect: dialectFor(providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
         caller: { role: isLead(chat) ? 'lead' : 'chat', sessionId, dispatchId: null },
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
       }, starting.signal);
@@ -416,6 +411,15 @@ export class ChatRunner {
   private setState(sql: string, sessionId: string, at: number): void {
     if (Number(this.options.conn.prepare(sql).run(at, sessionId).changes) > 0) this.options.conn.changed('sessions', sessionId);
   }
+}
+
+/** What a chat's live runner is keyed on: its route, launch and plaintext env, with its secrets and external MCP servers by fingerprint, so a change to any restarts it. */
+function routeKey(route: StepSlotConfig, { launch, providerKey }: RunnerLaunch, secretEnv: Readonly<Record<string, string>> | undefined, externalFingerprint: string): string {
+  // Omit secret keys from the plaintext env portion of the route key; secret rotation is detected via SHA-256 fingerprint.
+  const baseEnv = Object.entries(launch.env)
+    .filter(([envKey]) => !(secretEnv && Object.hasOwn(secretEnv, envKey)))
+    .sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv), externalFingerprint]);
 }
 
 /** SHA-256 fingerprint of a runner's secret env, so route keys detect secret rotation without holding plaintext. */

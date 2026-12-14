@@ -13,7 +13,7 @@ import { enabledSteps, isId, isModelStepType, playbookCardKey, stepOutputOf, typ
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
-import type { ExternalMcp } from '../acp/external-mcp';
+import { externalFor, type ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
@@ -624,10 +624,9 @@ export class PlaybookRunner {
     const live: { acp: AcpSession | null; artifacts: Artifact[] } = { acp: null, artifacts: [] };
     this.sessions.set(sessionId, live);
     try {
-      const external = await this.options.externalMcp?.for('playbook');
+      const external = await externalFor(this.options.externalMcp, 'playbook');
       const acp = await AcpSession.start({
-        ...(external && external.servers.length > 0 ? { externalMcp: external.servers } : {}),
-        conn, blobs, spawn: this.options.spawn, tools: this.options.tools, route, now: this.now, cwd, env: launch.launch.env,
+        conn, blobs, spawn: this.options.spawn, tools: this.options.tools, route, now: this.now, cwd, env: launch.launch.env, externalMcp: external.servers,
         dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
         caller: { role: 'worker', sessionId, dispatchId }, ...(run.playbook.usesWorktree && budget ? { budget } : {}),
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
