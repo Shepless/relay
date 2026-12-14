@@ -33,8 +33,27 @@ function restored(current: Bound, serverId: string, before: McpRoleScope | undef
 /** What a not-attachable server says instead of its off note. */
 const BLOCKED_TONE = { error: 'failed', auth_required: 'needs_user' } as const;
 
-function offNote(server: McpServer): string {
+function offNote(server: McpServer, attachable: boolean): string {
+  if (!attachable) return 'Fix its connection in System settings first';
   return mcpIsLarge(server) ? 'Off — large toolset, best kept on Lead & Playbooks' : 'Off — agents in this project can’t see it';
+}
+
+function BlockedBadge({ server }: { readonly server: McpServer }) {
+  const status = mcpCardStatus(server);
+  if (status !== 'error' && status !== 'auth_required') return null;
+  return <StatusBadge tone={BLOCKED_TONE[status]}>{status === 'error' ? 'Error' : 'Sign-in needed'}</StatusBadge>;
+}
+
+function ServerTitle({ server, attachable, on }: { readonly server: McpServer; readonly attachable: boolean; readonly on: boolean }) {
+  const http = server.transport === 'http';
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span className={attachable || on ? 'label truncate' : 'label truncate text-muted-foreground'}>{server.name}</span>
+      <Badge variant="outline">{http ? 'HTTP' : 'Command'}</Badge>
+      {server.toolCount !== null && <Badge>{server.toolCount} {server.toolCount === 1 ? 'tool' : 'tools'}</Badge>}
+      {!attachable && <BlockedBadge server={server} />}
+    </span>
+  );
 }
 
 function ServerRow({ server, scope, busy, onToggle, onScope }: {
@@ -47,18 +66,12 @@ function ServerRow({ server, scope, busy, onToggle, onScope }: {
 }) {
   const on = scope !== undefined;
   const attachable = mcpAttachable(server);
-  const status = mcpCardStatus(server);
   return (
     <PanelRow className="flex-wrap md:flex-nowrap">
       <span className="grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-muted-foreground"><Icon name={server.transport === 'http' ? 'globe' : 'terminal'} /></span>
       <div className="flex min-w-0 flex-1 flex-col">
-        <span className="flex min-w-0 items-center gap-2">
-          <span className={attachable || on ? 'label truncate' : 'label truncate text-muted-foreground'}>{server.name}</span>
-          <Badge variant="outline">{server.transport === 'http' ? 'HTTP' : 'Command'}</Badge>
-          {server.toolCount !== null && <Badge>{server.toolCount} {server.toolCount === 1 ? 'tool' : 'tools'}</Badge>}
-          {!attachable && (status === 'error' || status === 'auth_required') && <StatusBadge tone={BLOCKED_TONE[status]}>{status === 'error' ? 'Error' : 'Sign-in needed'}</StatusBadge>}
-        </span>
-        {!on && <span className="small truncate text-muted-foreground">{attachable ? offNote(server) : 'Fix its connection in System settings first'}</span>}
+        <ServerTitle server={server} attachable={attachable} on={on} />
+        {!on && <span className="small truncate text-muted-foreground">{offNote(server, attachable)}</span>}
       </div>
       {on && <SegmentedControl size="sm" aria-label={`${server.name} role scope`} items={SCOPE_ITEMS} value={scope} onValueChange={(next) => isScope(next) && onScope(next)} />}
       <Switch aria-label={`Enable ${server.name} for this project`} checked={on} disabled={busy || (!on && !attachable)} onCheckedChange={onToggle} />
@@ -76,9 +89,20 @@ function Empty({ projectId }: { readonly projectId: string }) {
   );
 }
 
-export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
+function ReadError({ error, onRetry }: { readonly error: string; readonly onRetry: () => void }) {
+  return (
+    <PanelRow top>
+      <div className="flex min-w-0 flex-col items-start gap-3">
+        <p role="alert" className="text-sm break-words text-destructive">{error}</p>
+        <Button size="sm" icon="rotate-cw" onClick={onRetry}>Try again</Button>
+      </div>
+    </PanelRow>
+  );
+}
+
+/** The project's opt-ins: read once, then changed one server at a time with a per-server rollback on refusal. */
+function useMcpBindings(projectId: string) {
   const socket = useTransport();
-  const servers = useLastReady(useView({ name: 'integrations' }))?.mcpServers ?? null;
   const [bound, setBound] = useState<Bound | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
@@ -104,24 +128,30 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
       (failure: unknown) => (setBound((now) => restored(now ?? bound, serverId, before)), setError(`Not saved: ${messageOf(failure)}`), settle()),
     );
   };
+  return { bound, error, busy, read, change };
+}
 
-  const on = servers === null || bound === null ? 0 : servers.filter(({ id }) => bound.has(id)).length;
-  const ready = servers !== null && bound !== null;
-  const manage = <a className="small hidden text-primary underline-offset-4 hover:underline md:inline" href={settingsHref('integrations', projectId)}>Manage in System settings → Integrations</a>;
-  const header = ready && servers.length > 0 ? { count: `${on} of ${servers.length} on`, actions: manage } : {};
+function headerOf(servers: readonly McpServer[], bound: Bound, projectId: string) {
+  if (servers.length === 0) return {};
+  const on = servers.filter(({ id }) => bound.has(id)).length;
+  const actions = <a className="small hidden text-primary underline-offset-4 hover:underline md:inline" href={settingsHref('integrations', projectId)}>Manage in System settings → Integrations</a>;
+  return { count: `${on} of ${servers.length} on`, actions };
+}
+
+export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
+  const servers = useLastReady(useView({ name: 'integrations' }))?.mcpServers ?? null;
+  const { bound, error, busy, read, change } = useMcpBindings(projectId);
+  if (servers === null || bound === null) {
+    return (
+      <Panel title="External MCP servers">
+        {error === null ? <PanelRow><Skeleton className="h-8 w-full" /></PanelRow> : bound === null && <ReadError error={error} onRetry={read} />}
+      </Panel>
+    );
+  }
   return (
-    <Panel title="External MCP servers" {...header}>
-      {error !== null && bound === null && (
-        <PanelRow top>
-          <div className="flex min-w-0 flex-col items-start gap-3">
-            <p role="alert" className="text-sm break-words text-destructive">{error}</p>
-            <Button size="sm" icon="rotate-cw" onClick={read}>Try again</Button>
-          </div>
-        </PanelRow>
-      )}
-      {!ready && error === null && <PanelRow><Skeleton className="h-8 w-full" /></PanelRow>}
-      {ready && servers.length === 0 && <Empty projectId={projectId} />}
-      {ready && servers.map((server) => (
+    <Panel title="External MCP servers" {...headerOf(servers, bound, projectId)}>
+      {servers.length === 0 && <Empty projectId={projectId} />}
+      {servers.map((server) => (
         <ServerRow
           key={server.id} server={server} scope={bound.get(server.id)} busy={busy.has(server.id)}
           // switching on omits the scope, so the host keeps one it already has or takes the server's default
@@ -129,7 +159,7 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
           onScope={(scope) => change(server.id, true, scope, scope)}
         />
       ))}
-      {ready && error !== null && <PanelRow><p role="alert" className="small text-destructive">{error}</p></PanelRow>}
+      {error !== null && <PanelRow><p role="alert" className="small text-destructive">{error}</p></PanelRow>}
     </Panel>
   );
 }
