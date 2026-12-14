@@ -17,7 +17,7 @@ import { coreOverridesOf, ResourceGovernor } from './control/governor';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
-import { answerHostCall, globalHandlers, hostInfoReader, integrationHandlers, mcpHandlers, serverHandlers } from './control/rpcs';
+import { answerHostCall, globalHandlers, hostInfoReader, integrationHandlers, mcpBindingServices, mcpHandlers, serverHandlers } from './control/rpcs';
 import { McpServersService } from './control/mcp-servers';
 import { McpOAuth } from './mcp/oauth-flows';
 import { SecretBox, loadIntegrationKey } from './control/secret-box';
@@ -399,7 +399,7 @@ const previewServed = previewServices(previews, repeat);
 const serverView = new PolledViewService({ name: 'server', read: () => handlers['global.server.status']({}), intervalMs: 5_000, repeat });
 /** The host's version, update and local registry, read only while a tab follows it; its update check is the updater's 5-minute cached status. */
 const hostView = new PolledViewService({ name: 'host', read: hostInfoReader(hostPlane), intervalMs: 300_000, repeat });
-const served: ProjectServices = { ...previewServed, views: { ...previewServed.views, ...workflowServices(store).views } };
+const served: ProjectServices = { ...previewServed, rpcs: { ...previewServed.rpcs, ...mcpBindingServices(mcpServers) }, views: { ...previewServed.views, ...workflowServices(store).views } };
 const mux = new Multiplexer({
   global: handlers,
   engines: supervisor,

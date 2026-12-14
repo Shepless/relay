@@ -95,6 +95,19 @@ export const INTEGRATION_PROCEDURES = {
     object({ servers: array(mcpServerSchema), server: optional(mcpServerSchema), testResult: optional(mcpTestResult), authorizationUrl: optional(string()) }),
   ),
   /**
+   * One project's opt-in to the host's MCP servers: `get` answers the servers it has switched on and their scope; `set`
+   * switches one on (`scope` omitted takes the server's default, or keeps the scope it already has) or off. Every op
+   * answers the bindings as they now stand.
+   */
+  'integrations.mcpBindings': procedure(
+    discriminated(
+      'op',
+      object({ op: literal('get') }),
+      object({ op: literal('set'), serverId: name, enabled: boolean(), scope: optional(oneOf(MCP_ROLE_SCOPES)) }),
+    ),
+    object({ bindings: array(object({ serverId: name, scope: oneOf(MCP_ROLE_SCOPES) })) }),
+  ),
+  /**
    * One project's Area bindings: `get` answers every Area, `save` binds one (`binding.integrationKey` must serve its
    * Area; a `docker-registry` needs its `connectionId`, and a Dockerfile or build context must lie inside the
    * repository) and `reset` drops an Area's saved binding. Every op answers the bindings as they now stand.

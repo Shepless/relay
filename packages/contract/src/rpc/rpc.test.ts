@@ -754,8 +754,8 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
   expect(viewSub.safeParse({ type: 'view.sub', subId: 's1', view: { name: 'triggers' } })).toMatchObject({ ok: false, issues: [{ path: '$.view.projectId' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 92, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(92);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 93, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(93);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

@@ -328,6 +328,15 @@ function callbackOf(callbackUrl: string): { state: string; code?: string; error?
   return { state, ...(params.get('code') === null ? {} : { code: params.get('code')! }), ...(params.get('error') === null ? {} : { error: params.get('error')! }) };
 }
 
+/** `integrations.mcpBindings`: the server serves a project's opt-in itself, for the project of the connection (or engine channel) alone. */
+export function mcpBindingServices(mcp: McpServersService): { readonly 'integrations.mcpBindings': NonNullable<ProjectServices['rpcs']['integrations.mcpBindings']> } {
+  return {
+    'integrations.mcpBindings': async (projectId, input) => ({
+      bindings: input.op === 'get' ? mcp.bindings(projectId) : mcp.setBinding(projectId, input.serverId, input.enabled, input.scope),
+    }),
+  };
+}
+
 /** `integrations.mcp`: every op answers the servers as they now stand, which the `integrations` view also pushes once the write commits. */
 export function mcpHandlers(mcp: McpServersService, oauth: McpOAuth): { readonly 'integrations.mcp': RpcHandler<'integrations.mcp'> } {
   const servers = () => ({ servers: mcp.list() });

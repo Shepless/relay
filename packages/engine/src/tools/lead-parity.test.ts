@@ -138,7 +138,7 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
 const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
   roadmap: ['pipeline.runs'],
-  integration: ['integrations.mcp'], // closed in M88 G2
+  integration: ['integrations.mcp', 'integrations.mcpBindings'], // closed in M88 G2
   efficiency_report: ['efficiency.runMeasures', 'efficiency.stepRankings'], // efficiency.report reads the rankings itself
 };
 

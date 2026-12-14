@@ -9,7 +9,7 @@ import { controlStore, fakeEngines, fakeTools } from './fixture';
 import { McpOAuth } from '../mcp/oauth-flows';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import { McpServersService } from './mcp-servers';
-import { hostInfoReader, mcpHandlers } from './rpcs';
+import { hostInfoReader, mcpBindingServices, mcpHandlers } from './rpcs';
 import { SecretBox } from './secret-box';
 
 let dir = '';
@@ -65,4 +65,25 @@ test('integrations.mcp adds, lists masked, tests and removes a server, and the i
 
   expect((await rpc({ op: 'remove', id })).servers).toEqual([]);
   await expect(rpc({ op: 'remove', id })).rejects.toThrow('No MCP server');
+});
+
+test('integrations.mcpBindings defaults a scope, refuses an error server, always allows off and answers one project only', async () => {
+  const store = controlStore({ now: 0 });
+  const box = new SecretBox(randomBytes(32), 1, 'mcp_secret');
+  const probeHttp = vi.fn(async () => ({ ok: false, message: 'down', toolCount: null, toolNames: [], httpKind: 'http' as const, authRequired: false, wwwAuthenticate: null }));
+  const service = new McpServersService(store, box, { probeHttp });
+  const mcp = mcpHandlers(service, new McpOAuth(store, box))['integrations.mcp'];
+  const bindings = mcpBindingServices(service)['integrations.mcpBindings'];
+  const [p1, p2] = ['p1', 'p2'];
+  for (const id of [p1, p2]) store.projects.add({ id, name: id, path: `/projects/${id}`, position: 9 });
+  const config = { transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'none' } as const;
+  const good = (await mcp({ op: 'add', name: 'Good', defaultScope: 'all_agents', config })).server!.id;
+  const bad = (await mcp({ op: 'add', name: 'Bad', config })).server!.id;
+  await mcp({ op: 'test', id: bad });
+
+  expect(await bindings(p1, { op: 'set', serverId: good, enabled: true })).toEqual({ bindings: [{ serverId: good, scope: 'all_agents' }] });
+  await expect(bindings(p1, { op: 'set', serverId: bad, enabled: true })).rejects.toMatchObject({ code: 'conflict' });
+  expect(await bindings(p2, { op: 'get' })).toEqual({ bindings: [] });
+  expect(await bindings(p1, { op: 'set', serverId: bad, enabled: false })).toEqual({ bindings: [{ serverId: good, scope: 'all_agents' }] });
+  expect(await bindings(p1, { op: 'set', serverId: good, enabled: false })).toEqual({ bindings: [] });
 });
