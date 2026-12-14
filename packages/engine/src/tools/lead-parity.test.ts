@@ -385,7 +385,7 @@ const PLAN: readonly Plan[] = [
     calls: () => [{}, { include: ['presets', 'registry', 'settings'] }, { includeBriefs: true }],
     proves: ([tools, , full]) => {
       // Briefs are left out by default, and only in the clone: the pushed snapshot keeps them.
-      const stripped = { ...RESEARCH, steps: RESEARCH.steps.map(({ brief: _brief, ...step }) => step) };
+      const stripped = { ...RESEARCH, steps: RESEARCH.steps.map((step) => Object.fromEntries(Object.entries(step).filter(([key]) => key !== 'brief'))) };
       expect([(tools as { workflows: unknown }).workflows, (full as { workflows: unknown }).workflows]).toEqual([[stripped], [RESEARCH]]);
     },
   },

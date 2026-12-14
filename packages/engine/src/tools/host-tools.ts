@@ -459,6 +459,12 @@ function listed(snapshots: Readonly<Snapshots>, includeBriefs: boolean): Record<
   const stored = snapshots.workflows?.workflows ?? null;
   // Shallow clones: the pushed snapshot keeps its briefs for every other reader.
   const workflows = includeBriefs || stored === null ? stored
-    : stored.map((workflow) => ({ ...workflow, steps: workflow.steps.map(({ brief: _brief, ...step }) => step) }));
+    : stored.map((workflow) => ({ ...workflow, steps: workflow.steps.map(withoutBrief) }));
   return { subscriptions: snapshots.quota?.subscriptions ?? null, workflows };
+}
+
+function withoutBrief<T extends { readonly brief?: string }>(step: T): Omit<T, 'brief'> {
+  const copy: Omit<T, 'brief'> & { brief?: string } = { ...step };
+  delete copy.brief;
+  return copy;
 }
