@@ -77,12 +77,14 @@ function isLoopback(host: Host): boolean {
   return host.name === 'localhost' || host.name === '::1';
 }
 
+/** RFC 1918: 10/8, 172.16/12, 192.168/16. */
+function isPrivateV4([a, b = 0]: readonly number[]): boolean {
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
 function isPrivateHost(host: Host): boolean {
   if (isLoopback(host)) return true;
-  if (host.v4 !== null) {
-    const [a, b] = host.v4;
-    return a === 10 || (a === 172 && (b ?? 0) >= 16 && (b ?? 0) <= 31) || (a === 192 && b === 168);
-  }
+  if (host.v4 !== null) return isPrivateV4(host.v4);
   if (host.v6 !== null) return /^f[cd]/.test(host.v6);
   return !host.name.includes('.') || host.name.endsWith('.local') || host.name.endsWith('.internal');
 }
