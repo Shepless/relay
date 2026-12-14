@@ -28,6 +28,7 @@ import { updateStatusWatch } from './control/update-status-watch';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
 import { projectDataDir } from './http/layout';
+import { mcpOAuthRoutes } from './http/mcp-oauth';
 import { NotificationService } from './http/notifications';
 import { loadVapidKeys, pushRoutes, WebPush } from './http/push';
 import { router } from './http/router';
@@ -464,6 +465,7 @@ const routes = router(
       unregister: (projectId) => store.projects.remove(projectId),
     }),
     ...pushRoutes(store, push, vapid.publicKey),
+    ...mcpOAuthRoutes(mcpOAuth),
     '/preview/:id/*': previews.pathRoute,
     ...spaRoutes(webDir),
   },

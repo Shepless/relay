@@ -44,6 +44,7 @@ export const HTTP_ROUTES = {
   '/api/push/subscribe': json('POST', object({ endpoint: name, keys: object({ p256dh: name, auth: name }) }), done),
   '/api/push/unsubscribe': json('POST', object({ endpoint: name }), done),
   '/api/push/test': json('POST', none, done),
+  '/api/mcp/oauth/callback': raw('bytes', 'GET'),
   '/api/page/*': raw('bytes', 'GET'),
   '/api/file/*': raw('bytes', 'GET', 'HEAD'),
   '/preview/:id/*': raw('proxy', 'GET', 'POST', 'PUT', 'DELETE'),
