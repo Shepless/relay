@@ -302,7 +302,7 @@ const HANDOFF_INLINE_BYTES = 2048;
 const HANDOFF_PREVIEW_BYTES = 300;
 
 /** The handoff `$.handoff` keeps: its kind, size and preview, plus the whole text only when it is short. */
-export interface StoredHandoff {
+interface StoredHandoff {
   readonly kind: DispatchHandoffKind;
   readonly tokens: number;
   readonly preview: string;
