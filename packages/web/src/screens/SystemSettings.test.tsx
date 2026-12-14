@@ -66,7 +66,10 @@ const button = (text: string, scope: ParentNode = document) => {
 /** The checkbox its `<label>` names. */
 const checkbox = (text: string) => Array.from(document.querySelectorAll('label')).find((label) => label.textContent === text)?.querySelector<HTMLButtonElement>('[role="checkbox"]') as HTMLButtonElement;
 const click = (text: string, scope?: ParentNode) => act(() => button(text, scope).click());
-const radios = (group: string) => Array.from(document.querySelectorAll(`[role="radiogroup"][aria-label="${group}"] [role="radio"]`)).map((radio) => `${radio.textContent}${radio.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
+/** Picks the radio whose label text starts with `name`. */
+const pick = (name: string) => act(() => Array.from(document.querySelectorAll('label')).find((label) => label.textContent?.startsWith(name) && label.querySelector('input[type="radio"]'))?.querySelector('input')?.click());
+const radios = (group: string) =>
+  Array.from(document.querySelectorAll<HTMLInputElement>(`fieldset[aria-label="${group}"] input[type="radio"]`)).map((radio) => `${radio.closest('label')?.textContent}${radio.checked ? '*' : ''}`);
 /** The panel whose header starts with `title`. */
 const region = (title: string) => Array.from(document.querySelectorAll('section')).find((panel) => panel.querySelector(':scope > header')?.firstChild?.textContent === title) ?? null;
 /** A Stat's figure, by its label. */
@@ -86,18 +89,25 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, 'serviceWorker');
 });
 
-test('General shows Appearance, Lead, Notifications and Global house rules, and Surface tint offers the three tints with no Highlight colour', async () => {
+test('General shows Appearance, Lead, Notifications and Global house rules, and Appearance offers six tints and one flat list of six highlights', async () => {
   const screen = renderSettings();
   await screen.answer('global.settings.get', { settings: SETTINGS });
-  expect(radios('Highlight colour')).toEqual([]);
-  expect(radios('Surface tint')).toEqual(['Original*', 'Graphite', 'Carbon']);
+  expect(radios('Highlight')).toEqual(['Violet*', 'Amber', 'Sky', 'Emerald', 'Rose', 'Silver']);
+  expect(radios('Surface tint')).toEqual(['OriginalNeutral*', 'GraphiteWarm stone', 'CarbonOLED black', 'MidnightSlate navy', 'ForestDeep pine', 'EspressoDark umber']);
+  expect(document.body.textContent).not.toMatch(/From the logo|Calm/);
   expect([region('Appearance'), region('Lead'), region('Notifications'), region('Global house rules'), region('Host')].map(Boolean)).toEqual([true, true, true, true, false]);
   expect(document.body.textContent).toContain('Saved');
   expect(document.body.textContent).toContain('Applies to all projects on this host');
 
-  click('Carbon');
-  expect(radios('Surface tint')).toContain('Carbon*');
-  expect(screen.calls('global.settings.set')).toEqual([{ changes: { theme: 'carbon' } }]);
+  pick('Carbon');
+  expect(radios('Surface tint')).toContain('CarbonOLED black*');
+  pick('Rose');
+  expect(radios('Highlight')).toContain('Rose*');
+  expect(document.documentElement.dataset['accent']).toBe('rose');
+  expect(screen.calls('global.settings.set')).toEqual([{ changes: { theme: 'carbon' } }, { changes: { accent: 'rose' } }]);
+
+  await screen.fail('global.settings.set', 'disk full');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('disk full');
 });
 
 test('Global house rules load from global.rules, save only once edited, and say why a refused save failed', async () => {

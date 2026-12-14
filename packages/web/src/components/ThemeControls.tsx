@@ -1,20 +1,83 @@
 import { useRef, useState } from 'react';
-import { TINTS, type Theme } from '../styles/theme';
+import { ACCENTS, TINTS, type Accent, type Theme, type Tint } from '../styles/theme';
 import { useStore } from '../transport/store';
-import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { cn } from '../ui/cn';
 import { SettingRow } from './relay/Panel';
-import { SegmentedControl } from './relay/SegmentedControl';
 import type { ThemePreference } from './theme-preference';
 
-const TINT_LABELS: Record<Theme['tint'], string> = { original: 'Original', graphite: 'Graphite', carbon: 'Carbon' };
-const TINT_ITEMS = TINTS.map((value) => ({ value, label: TINT_LABELS[value] }));
+const TINT_META: Record<Tint, { readonly label: string; readonly hint: string }> = {
+  original: { label: 'Original', hint: 'Neutral' },
+  graphite: { label: 'Graphite', hint: 'Warm stone' },
+  carbon: { label: 'Carbon', hint: 'OLED black' },
+  midnight: { label: 'Midnight', hint: 'Slate navy' },
+  forest: { label: 'Forest', hint: 'Deep pine' },
+  espresso: { label: 'Espresso', hint: 'Dark umber' },
+};
+const ACCENT_LABELS: Record<Accent, string> = { violet: 'Violet', amber: 'Amber', sky: 'Sky', emerald: 'Emerald', rose: 'Rose', silver: 'Silver' };
 
 const whole = (theme: Theme): Theme => theme;
 
-/** The surface tint picker: a choice shows at once, and a failed save puts the old one back and says so. */
+const RADIO = 'peer sr-only';
+
+/** A mini app painted by the scoped `data-tint` tokens, so a card shows what the tint will look like. */
+function TintCard({ tint, checked, onSelect }: { readonly tint: Tint; readonly checked: boolean; readonly onSelect: () => void }) {
+  const { label, hint } = TINT_META[tint];
+  return (
+    <label className="relative block min-w-0 cursor-pointer">
+      <input type="radio" name="surface-tint" value={tint} checked={checked} onChange={onSelect} className={RADIO} />
+      <span className="flex flex-col overflow-hidden rounded-lg border border-border bg-background transition-colors hover:border-input peer-checked:border-primary peer-checked:ring-1 peer-checked:ring-primary peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">
+        <span data-tint={tint} aria-hidden="true" className="flex h-16 border-b border-border bg-background">
+          <span className="flex w-[22%] flex-col gap-1 border-r border-border bg-sidebar px-1 py-2">
+            <i className="block h-0.5 w-[70%] rounded-sm bg-primary" />
+            <i className="block h-0.5 rounded-sm bg-muted-foreground opacity-55" />
+            <i className="block h-0.5 rounded-sm bg-muted-foreground opacity-55" />
+          </span>
+          <span className="min-w-0 flex-1 p-2">
+            <span className="flex h-full flex-col gap-1 rounded-md border border-border bg-card px-2 py-1.5">
+              <span className="h-1 w-[62%] rounded-sm bg-foreground" />
+              <span className="h-0.5 w-[84%] rounded-sm bg-muted-foreground" />
+              <span className="mt-auto flex items-center gap-1">
+                <span className="h-2 w-[26%] rounded-sm bg-secondary" />
+                <span className="ml-auto h-2 w-[30%] rounded-full bg-primary" />
+              </span>
+            </span>
+          </span>
+        </span>
+        <span className="flex min-w-0 items-center gap-2 bg-card px-2.5 py-2">
+          <span className="flex min-w-0 flex-col">
+            <b className="label">{label}</b>
+            <span className="small truncate text-muted-foreground">{hint}</span>
+          </span>
+          <span className={cn('ml-auto grid size-4.5 shrink-0 place-items-center rounded-full border text-transparent', checked ? 'border-primary bg-primary text-background' : 'border-input')}>
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="size-3"><path d="M2.5 6.2l2.3 2.3 4.7-4.9" /></svg>
+          </span>
+        </span>
+      </span>
+    </label>
+  );
+}
+
+/** A colour dot painted by the scoped `data-accent` token; the tick inside the dot is the shape cue for "selected". */
+function AccentChip({ accent, checked, onSelect }: { readonly accent: Accent; readonly checked: boolean; readonly onSelect: () => void }) {
+  return (
+    <label className="relative block min-w-0 cursor-pointer">
+      <input type="radio" name="highlight" value={accent} checked={checked} onChange={onSelect} className={RADIO} />
+      <span
+        data-accent={accent}
+        className={cn('flex min-h-11 min-w-0 items-center gap-2 rounded-lg border bg-background px-2.5 text-sm font-medium transition-colors hover:border-input peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary md:min-h-9', checked ? 'border-primary bg-secondary' : 'border-border')}
+      >
+        <span className={cn('grid size-4 shrink-0 place-items-center rounded-full bg-primary', checked && 'ring-2 ring-primary ring-offset-2 ring-offset-secondary')}>
+          {checked ? <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="size-2.5 text-background"><path d="M2.5 6.2l2.3 2.3 4.7-4.9" /></svg> : null}
+        </span>
+        <span className="truncate">{ACCENT_LABELS[accent]}</span>
+      </span>
+    </label>
+  );
+}
+
+/** The appearance pickers: a choice shows at once, and a failed save puts the old one back and says so. */
 export function ThemeControls({ preference }: { readonly preference: ThemePreference }) {
   const theme = useStore(preference.theme, whole);
-  const phone = useMediaQuery(BELOW_MD);
   const [error, setError] = useState<string | null>(null);
   // Only the latest choice may report a failure: an earlier one's late rejection would describe a theme no longer chosen.
   const latest = useRef(0);
@@ -26,15 +89,33 @@ export function ThemeControls({ preference }: { readonly preference: ThemePrefer
       setError(`The theme could not be saved: ${failure instanceof Error ? failure.message : String(failure)}`);
     });
   };
-  const pick = (value: string) => {
-    const tint = TINTS.find((each) => each === value);
-    if (tint !== undefined) choose({ tint });
-  };
+  const alert = error === null ? null : <span role="alert" className="text-destructive">{error}</span>;
   return (
-    <SettingRow
-      label="Surface tint"
-      description={error === null ? undefined : <span role="alert" className="text-destructive">{error}</span>}
-      control={<SegmentedControl aria-label="Surface tint" items={TINT_ITEMS} value={theme.tint} onValueChange={pick} size={phone ? 'touch' : 'md'} />}
-    />
+    <>
+      <SettingRow
+        layout="stack"
+        label="Surface tint"
+        description="The ground, panels and lines of every screen"
+        control={
+          <fieldset aria-label="Surface tint" className="m-0 grid min-w-0 grid-cols-2 gap-2.5 border-0 p-0 md:grid-cols-3">
+            {TINTS.map((tint) => (
+              <TintCard key={tint} tint={tint} checked={theme.tint === tint} onSelect={() => choose({ ...theme, tint })} />
+            ))}
+          </fieldset>
+        }
+      />
+      <SettingRow
+        layout="stack"
+        label="Highlight"
+        description={alert ?? 'Buttons, selection and focus'}
+        control={
+          <fieldset aria-label="Highlight" className="m-0 grid min-w-0 grid-cols-2 gap-1.5 border-0 p-0 md:grid-cols-3">
+            {ACCENTS.map((accent) => (
+              <AccentChip key={accent} accent={accent} checked={theme.accent === accent} onSelect={() => choose({ ...theme, accent })} />
+            ))}
+          </fieldset>
+        }
+      />
+    </>
   );
 }

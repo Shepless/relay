@@ -19,51 +19,68 @@ const everywhere = (theme: object) => ({ store: theme, html: theme, kept: theme 
 
 test('a chosen tint shows at once and is saved; a failed save rolls back to the last confirmed theme', async () => {
   const { theme, calls, replies, shown } = preference();
-  expect(shown().html).toEqual({ tint: 'original' });
+  expect(shown().html).toEqual({ tint: 'original', accent: 'violet' });
 
-  const carbon = theme.choose({ tint: 'carbon' });
+  const carbon = theme.choose({ tint: 'carbon', accent: 'violet' });
   replies[0]?.resolve({ ok: true });
   await carbon;
   expect(calls).toEqual([['global.settings.set', { changes: { theme: 'carbon' } }]]);
 
+  // Only the part that changed is sent.
+  const amber = theme.choose({ tint: 'carbon', accent: 'amber' });
+  expect(calls[1]).toEqual(['global.settings.set', { changes: { accent: 'amber' } }]);
+  replies[1]?.resolve({ ok: true });
+  await amber;
+  const violet = theme.choose({ tint: 'carbon', accent: 'violet' });
+  replies[2]?.resolve({ ok: true });
+  await violet;
+
   // Two choices in flight: an earlier failure leaves the later choice showing, and the latest failure puts back the
   // theme the server last confirmed.
-  const graphite = theme.choose({ tint: 'graphite' });
-  const original = theme.choose({ tint: 'original' });
-  expect(shown()).toEqual(everywhere({ tint: 'original' }));
-  expect(calls[2]).toEqual(['global.settings.set', { changes: { theme: 'original' } }]);
-  replies[1]?.reject(new RpcFailure('failed', 'disk full'));
+  const graphite = theme.choose({ tint: 'graphite', accent: 'violet' });
+  const original = theme.choose({ tint: 'original', accent: 'violet' });
+  expect(shown()).toEqual(everywhere({ tint: 'original', accent: 'violet' }));
+  expect(calls[4]).toEqual(['global.settings.set', { changes: { theme: 'original' } }]);
+  replies[3]?.reject(new RpcFailure('failed', 'disk full'));
   await expect(graphite).rejects.toThrow('disk full');
-  expect(shown().store).toEqual({ tint: 'original' });
-  replies[2]?.reject(new RpcFailure('failed', 'disk full'));
+  expect(shown().store).toEqual({ tint: 'original', accent: 'violet' });
+  replies[4]?.reject(new RpcFailure('failed', 'disk full'));
   await expect(original).rejects.toThrow('disk full');
-  expect(shown()).toEqual(everywhere({ tint: 'carbon' }));
+  expect(shown()).toEqual(everywhere({ tint: 'carbon', accent: 'violet' }));
 });
 
 test("the server's saved tint replaces this device's after mount, a late reply never overrides a choice, but is what that choice's failed save rolls back to", async () => {
   const fresh = preference();
   const loading = fresh.theme.loadFromServer();
-  fresh.replies[0]?.resolve({ settings: { theme: 'carbon' } });
+  fresh.replies[0]?.resolve({ settings: { theme: 'carbon', accent: 'rose' } });
   await loading;
-  expect(fresh.shown()).toEqual(everywhere({ tint: 'carbon' }));
+  expect(fresh.shown()).toEqual(everywhere({ tint: 'carbon', accent: 'rose' }));
 
   const racing = preference();
   const slow = racing.theme.loadFromServer();
-  const graphite = racing.theme.choose({ tint: 'graphite' });
-  racing.replies[0]?.resolve({ settings: { theme: 'carbon' } });
+  const graphite = racing.theme.choose({ tint: 'graphite', accent: 'violet' });
+  racing.replies[0]?.resolve({ settings: { theme: 'carbon', accent: 'rose' } });
   await slow;
-  expect(racing.shown().store).toEqual({ tint: 'graphite' });
+  expect(racing.shown().store).toEqual({ tint: 'graphite', accent: 'violet' });
 
   // That choice then fails to save: what the server answered comes back, not what this device remembered.
   racing.replies[1]?.reject(new RpcFailure('failed', 'disk full'));
   await expect(graphite).rejects.toThrow('disk full');
-  expect(racing.shown()).toEqual(everywhere({ tint: 'carbon' }));
+  expect(racing.shown()).toEqual(everywhere({ tint: 'carbon', accent: 'rose' }));
 });
 
-test('a stale device entry naming a retired tint or highlight loads as the original tint', () => {
+test('a device entry naming an unknown tint or highlight loads the defaults', () => {
   const root = { dataset: {} } as unknown as HTMLElement;
-  const storage = { getItem: () => '{"tint":"midnight","highlight":"teal"}', setItem: () => undefined };
+  const storage = { getItem: () => '{"tint":"neon","accent":"teal"}', setItem: () => undefined };
   const theme = new ThemePreference({ root, storage, rpc: { call: () => new Promise(() => undefined) } as unknown as ThemeTarget['rpc'] });
-  expect(theme.theme.get()).toEqual({ tint: 'original' });
-  expect({ ...root.dataset }).toEqual({ tint: 'original' });
+  expect(theme.theme.get()).toEqual({ tint: 'original', accent: 'violet' });
+  expect({ ...root.dataset }).toEqual({ tint: 'original', accent: 'violet' });
+});
+
+test('a known tint and accent kept on this device load as saved', () => {
+  const root = { dataset: {} } as unknown as HTMLElement;
+  const storage = { getItem: () => '{"tint":"espresso","accent":"silver"}', setItem: () => undefined };
+  const theme = new ThemePreference({ root, storage, rpc: { call: () => new Promise(() => undefined) } as unknown as ThemeTarget['rpc'] });
+  expect(theme.theme.get()).toEqual({ tint: 'espresso', accent: 'silver' });
+  expect({ ...root.dataset }).toEqual({ tint: 'espresso', accent: 'silver' });
 });

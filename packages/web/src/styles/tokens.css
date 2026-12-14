@@ -1,7 +1,7 @@
 /*
  * Relay's design tokens (the Claude Design handoff): shadcn/ui's semantic variables, dark only. 15 interface colours
- * and 5 chart-only series. A surface tint (`<html data-tint>`) sets the 8 surface/text/line tokens; the accent
- * (`--primary`), the 5 signals and the series are one fixed set on every tint. Colour is never the only cue for a
+ * and 5 chart-only series. A surface tint (`<html data-tint>`) sets the 8 surface/text/line tokens; the highlight
+ * (`<html data-accent>`) sets `--primary`; the 5 signals and the series are one fixed set on every combination. Colour is never the only cue for a
  * status: the glyph or shape says which state it is (components/relay/Status.tsx).
  */
 @import 'tailwindcss';
@@ -18,7 +18,7 @@
   --ease-drawer-open: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-drawer-close: cubic-bezier(0.4, 0, 1, 1);
 
-  /* The one accent: a muted violet from the logo, kept clear of the five signals. Text on it is the page ground. */
+  /* The default highlight (violet, from the logo; `data-accent` swaps it), kept clear of the five signals. Text on it is the page ground. */
   --primary: #9b85d0;
   --primary-foreground: var(--background);
   /* The 5 signals: red broke, amber waits on you, green done, teal shipped, blue in motion. */
@@ -247,7 +247,8 @@
 /* Text reads at >= 4.5:1 on all four surfaces and `--input` at >= 3:1 on `--background` and `--card` (checked by tokens.test.ts). */
 
 :root,
-:root[data-tint='original'] {
+:root[data-tint='original'],
+[data-tint='original'] {
   --background: #191919;
   --foreground: #e3e3e3;
   --card: #202020;
@@ -258,7 +259,8 @@
   --sidebar: #131313;
 }
 
-:root[data-tint='graphite'] {
+:root[data-tint='graphite'],
+[data-tint='graphite'] {
   --background: #1b1a18;
   --foreground: #e8e4de;
   --card: #23211f;
@@ -269,7 +271,8 @@
   --sidebar: #151413;
 }
 
-:root[data-tint='carbon'] {
+:root[data-tint='carbon'],
+[data-tint='carbon'] {
   --background: #070707;
   --foreground: #ededed;
   --card: #0f0f0f;
@@ -279,6 +282,50 @@
   --input: #5f5f5f;
   --sidebar: #000000;
 }
+
+:root[data-tint='midnight'],
+[data-tint='midnight'] {
+  --background: #161a21;
+  --foreground: #e1e6ee;
+  --card: #1c212a;
+  --secondary: #242a35;
+  --muted-foreground: #9aa3b2;
+  --border: #2a313c;
+  --input: #667184;
+  --sidebar: #11141a;
+}
+
+:root[data-tint='forest'],
+[data-tint='forest'] {
+  --background: #161a17;
+  --foreground: #e0e8e2;
+  --card: #1c221e;
+  --secondary: #242b26;
+  --muted-foreground: #97a59b;
+  --border: #29322c;
+  --input: #647268;
+  --sidebar: #111412;
+}
+
+:root[data-tint='espresso'],
+[data-tint='espresso'] {
+  --background: #1e1915;
+  --foreground: #ede4dc;
+  --card: #26201b;
+  --secondary: #2f2822;
+  --muted-foreground: #aa9d92;
+  --border: #352d27;
+  --input: #786b60;
+  --sidebar: #171310;
+}
+
+/* The highlight: only --primary changes. The bare `[data-accent]` form lets a swatch paint itself in its own colour. */
+:root[data-accent='violet'], [data-accent='violet'] { --primary: #9b85d0; }
+:root[data-accent='amber'], [data-accent='amber'] { --primary: #d39a4c; }
+:root[data-accent='sky'], [data-accent='sky'] { --primary: #45b4f2; }
+:root[data-accent='emerald'], [data-accent='emerald'] { --primary: #5cc08a; }
+:root[data-accent='rose'], [data-accent='rose'] { --primary: #d1879b; }
+:root[data-accent='silver'], [data-accent='silver'] { --primary: #a8adb5; }
 
 @theme {
   --radius-sm: 3px;

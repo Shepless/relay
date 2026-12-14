@@ -70,16 +70,19 @@ interface SettingRowProps {
   readonly description?: ReactNode;
   /** One control. Below md it drops under the label at full width. */
   readonly control: ReactNode;
+  /** `stack` always puts a wide control (a picker grid) under the label at full width. */
+  readonly layout?: 'row' | 'stack';
 }
 
-export function SettingRow({ label, description, control }: SettingRowProps) {
+export function SettingRow({ label, description, control, layout = 'row' }: SettingRowProps) {
+  const stack = layout === 'stack';
   return (
-    <div className="flex min-h-12 min-w-0 flex-col gap-2 px-4 py-3 md:flex-row md:items-center md:gap-3 md:py-2">
+    <div className={cn('flex min-h-12 min-w-0 flex-col gap-2 px-4 py-3', stack ? 'gap-3 pb-4' : 'md:flex-row md:items-center md:gap-3 md:py-2')}>
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="label">{label}</span>
         {description ? <span className="small text-muted-foreground">{description}</span> : null}
       </div>
-      <div className="flex items-center gap-2 md:shrink-0">{control}</div>
+      <div className={stack ? 'min-w-0' : 'flex items-center gap-2 md:shrink-0'}>{control}</div>
     </div>
   );
 }

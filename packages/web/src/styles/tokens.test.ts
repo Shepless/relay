@@ -1,16 +1,18 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
-import { TINTS } from './theme';
+import { ACCENTS, TINTS } from './theme';
 
 const css = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
 
-test('the root keeps the standard 16 px type scale, and every tint the theme offers has its tokens', () => {
+test('the root keeps the standard 16 px type scale, and every tint and accent the theme offers has its tokens, on the root and scoped', () => {
   expect(css).not.toMatch(/html\s*\{[^}]*font-size/);
-  for (const tint of TINTS) expect(css).toContain(`:root[data-tint='${tint}']`);
+  for (const tint of TINTS) expect(css).toMatch(new RegExp(String.raw`:root\[data-tint='${tint}'\],\s*\[data-tint='${tint}'\]\s*\{`));
+  for (const accent of ACCENTS) expect(css).toMatch(new RegExp(String.raw`:root\[data-accent='${accent}'\],\s*\[data-accent='${accent}'\]\s*\{`));
 });
 
-const tintBlock = (tint: string) => css.match(new RegExp(String.raw`:root\[data-tint='${tint}'\]\s*\{([^}]*)\}`))?.[1] ?? '';
+const tintBlock = (tint: string) => css.match(new RegExp(String.raw`:root\[data-tint='${tint}'\],\s*\[data-tint='${tint}'\]\s*\{([^}]*)\}`))?.[1] ?? '';
+const accentColour = (accent: string) => css.match(new RegExp(String.raw`:root\[data-accent='${accent}'\],\s*\[data-accent='${accent}'\]\s*\{\s*--primary:\s*(#[0-9a-f]{6})`))?.[1] ?? '';
 const token = (block: string, name: string) => block.match(new RegExp(String.raw`--${name}:\s*(#[0-9a-f]{6})`))?.[1];
 /** sRGB channels as linear light. */
 const linear = (hex: string) =>
@@ -35,9 +37,8 @@ const SERIES = Array.from({ length: 5 }, (_, index) => `series-${index + 1}`);
 const wash = (signal: string, ground: string, alpha = 0.12) =>
   '#' + [1, 3, 5].map((at) => Math.round(parseInt(signal.slice(at, at + 2), 16) * alpha + parseInt(ground.slice(at, at + 2), 16) * (1 - alpha)).toString(16).padStart(2, '0')).join('');
 
-test('text and the accent read at WCAG AA (>= 4.5:1) on all four surfaces of every tint, and the accent text on the accent', () => {
-  const primary = token(rootBlock, 'primary')!;
-  expect(primary).toBe('#9b85d0');
+test('text and every accent read at WCAG AA (>= 4.5:1) on all four surfaces of every tint, and the page ground on the accent (36 combinations)', () => {
+  expect(token(rootBlock, 'primary')).toBe(accentColour('violet'));
   expect(rootBlock).toMatch(/--primary-foreground:\s*var\(--background\)/);
   // The solid destructive button fill carries page-ground text; without the token Tailwind drops the utility and the label inherits --foreground (~2.6:1).
   const destructive = token(rootBlock, 'destructive')!;
@@ -49,10 +50,16 @@ test('text and the accent read at WCAG AA (>= 4.5:1) on all four surfaces of eve
       for (const text of ['foreground', 'muted-foreground']) {
         expect(contrast(token(block, text)!, token(block, surface)!), `${tint} --${text} on --${surface}`).toBeGreaterThanOrEqual(4.5);
       }
-      expect(contrast(primary, token(block, surface)!), `${tint} --primary on --${surface}`).toBeGreaterThanOrEqual(4.5);
     }
-    expect(contrast(token(block, 'background')!, primary), `${tint} text on --primary`).toBeGreaterThanOrEqual(4.5);
     expect(contrast(token(block, 'background')!, destructive), `${tint} text on --destructive`).toBeGreaterThanOrEqual(4.5);
+    for (const accent of ACCENTS) {
+      const primary = accentColour(accent);
+      expect(primary, `${accent} defined`).not.toBe('');
+      for (const surface of SURFACES) {
+        expect(contrast(primary, token(block, surface)!), `${tint}/${accent} --primary on --${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrast(token(block, 'background')!, primary), `${tint}/${accent} text on --primary`).toBeGreaterThanOrEqual(4.5);
+    }
   }
 });
 
@@ -96,10 +103,12 @@ const seenAs = (hex: string, vision: keyof typeof VISIONS) => {
 };
 const deltaE = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
 
-test('the five signals and the accent stay apart from each other (delta E >= 15)', () => {
-  const colours = [...SIGNALS, 'primary'].map((name) => [name, token(rootBlock, name)!] as const);
+test('the five signals and every accent stay apart from each other (delta E >= 15)', () => {
+  const colours = [...SIGNALS.map((name) => [name, token(rootBlock, name)!] as const), ...ACCENTS.map((accent) => [accent, accentColour(accent)] as const)];
   for (const [a, [nameA, colourA]] of colours.entries()) {
     for (const [nameB, colourB] of colours.slice(a + 1)) {
+      // Accents are alternatives of one slot, never shown together.
+      if (ACCENTS.some((accent) => accent === nameA) && ACCENTS.some((accent) => accent === nameB)) continue;
       expect(deltaE(seenAs(colourA, 'typical'), seenAs(colourB, 'typical')), `--${nameA} vs --${nameB}`).toBeGreaterThanOrEqual(15);
     }
   }
@@ -125,7 +134,7 @@ test('the theme names the three radii, the three named widths and nine type styl
   expect([...css.matchAll(/@utility ([a-z-]+) \{/g)].map(([, name]) => name).filter((name) => name !== 'overlay-motion')).toEqual([
     'display', 'title', 'heading', 'label', 'body', 'small', 'caption', 'relay-overline', 'code',
   ]);
-  expect(css).not.toMatch(/midnight|--tint-|--highlight|data-highlight|--status-|--work-|--monogram|--brand-|--provider-|font-sans-face|font-mono-face/);
+  expect(css).not.toMatch(/--tint-|--highlight|data-highlight|--status-|--work-|--monogram|--brand-|--provider-|font-sans-face|font-mono-face/);
 });
 
 const keyframes = [...css.matchAll(/@keyframes ((?:sheet|overlay)-[a-z-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
@@ -178,6 +187,11 @@ test('no source paints a raw hex colour or a fixed pixel rail or sheet width: co
   const artwork = new Set(['ui/relay-logo.tsx', 'components/relay/brands.ts']);
   expect(offenders(/-\[#[0-9a-fA-F]{3,8}\]/, (path) => !path.endsWith('.css') && !artwork.has(path))).toEqual([]);
   expect(offenders(/(?:w-\[(?:220|248|280|320|384|680)px\]|grid-cols-\[220px_)/, () => true)).toEqual([]);
+});
+
+test('no TSX paints a raw hex colour: the picker swatches take their colours from the scoped tint and accent tokens', () => {
+  const artwork = new Set(['ui/relay-logo.tsx', 'components/relay/BrandIcon.tsx']);
+  expect(offenders(/#[0-9a-fA-F]{6}\b/, (path) => path.endsWith('.tsx') && !artwork.has(path))).toEqual([]);
 });
 
 test('no screen sets its own page padding, max width or card radius: Page, the templates and the three radii own them', () => {

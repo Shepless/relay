@@ -13,11 +13,12 @@
     <meta name="apple-mobile-web-app-title" content="Relay" />
     <title>Relay</title>
     <script>
-      // This device's last tint goes on <html> before the first paint; a retired or unknown value (src/styles/theme.ts
-      // validates it again later) leaves the default tint showing.
+      // This device's last tint and accent go on <html> before the first paint; an unknown value (src/styles/theme.ts
+      // validates it again later) leaves the default showing.
       try {
         const theme = JSON.parse(localStorage.getItem('relay.theme') ?? '{}');
-        if (['original', 'graphite', 'carbon'].includes(theme?.tint)) document.documentElement.dataset.tint = theme.tint;
+        if (['original', 'graphite', 'carbon', 'midnight', 'forest', 'espresso'].includes(theme?.tint)) document.documentElement.dataset.tint = theme.tint;
+        if (['violet', 'amber', 'sky', 'emerald', 'rose', 'silver'].includes(theme?.accent)) document.documentElement.dataset.accent = theme.accent;
       } catch {}
     </script>
   </head>
