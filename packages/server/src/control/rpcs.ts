@@ -215,19 +215,27 @@ export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth'
     }
     return plane.updater.status(source);
   };
-  return async () => {
-    const [sidecar, facts] = await Promise.all([sidecarStatus(), plane.hostFacts?.()]);
+  const noteAnswer = (sidecar: UpdaterStatus | null): void => {
     const answer = sidecar === null ? null : JSON.stringify(sidecar);
     if (answer !== null && answer !== lastAnswer) [checkedAt, lastAnswer] = [Date.now(), answer];
+  };
+  return async () => {
+    const [sidecar, facts] = await Promise.all([sidecarStatus(), plane.hostFacts?.()]);
+    noteAnswer(sidecar);
     return {
       // the environment and update progress come with the host's facts; a plane that cannot read them shows neither
       ...(facts === undefined ? {} : { ...facts, updateInfo: { checkedAt, releaseNotesUrl: null, updating: sidecar?.busy ?? false, stage: null } }),
       version: plane.version,
-      updateAvailable: sidecar?.updateAvailable && isNewerVersion(sidecar.latestVersion, plane.version, true) ? targetOf(sidecar) || sidecar.image || null : null,
+      updateAvailable: availableUpdate(sidecar, plane.version),
       ...(plane.localRegistry === undefined ? {} : { localRegistry: plane.localRegistry }),
       ...(plane.projectsDir === undefined ? {} : { projectsDir: plane.projectsDir }),
     };
   };
+}
+
+/** The update the source offers over `version`, else null. */
+function availableUpdate(sidecar: UpdaterStatus | null, version: string): string | null {
+  return sidecar?.updateAvailable && isNewerVersion(sidecar.latestVersion, version, true) ? targetOf(sidecar) || sidecar.image || null : null;
 }
 
 /** The host's own operations; nothing here reads more than the one project it names. */
