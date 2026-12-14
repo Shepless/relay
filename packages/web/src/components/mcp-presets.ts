@@ -28,7 +28,12 @@ export const MCP_PRESETS: readonly McpPreset[] = [
 
 const sameEndpoint = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
 
+/** The existing servers that already point at the preset's endpoint. */
+export function presetServers(preset: McpPreset, servers: readonly McpServer[]): readonly McpServer[] {
+  return servers.filter((server) => server.url !== null && sameEndpoint(server.url, preset.url));
+}
+
 /** How many existing servers already point at the preset's endpoint. */
 export function presetAddedCount(preset: McpPreset, servers: readonly McpServer[]): number {
-  return servers.filter((server) => server.url !== null && sameEndpoint(server.url, preset.url)).length;
+  return presetServers(preset, servers).length;
 }

@@ -1,12 +1,16 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { mcpCardStatus, type RpcOutput } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { homeHref, navigate, projectHref, settingsHref } from '../layouts/nav';
+import { homeHref, navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
-import { useTransport } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import { RelayLogo } from '../ui/relay-logo';
 import { folderOf } from './AddProjectModal';
 import { FolderPicker } from './FolderPicker';
+import { IntegrationModal } from './IntegrationModal';
+import { McpServerSheet } from './McpServerSheet';
+import { MCP_PRESETS, presetServers, type McpPreset } from './mcp-presets';
 import { Badge, Monogram } from './relay/Badge';
+import { BrandIcon } from './relay/BrandIcon';
 import { Button } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Field, Input } from './relay/Form';
@@ -48,11 +52,14 @@ const GROUPS = [
   },
   { title: 'Container runtime', tools: [{ key: 'docker', label: 'Docker', optional: true, hint: 'Only needed for Docker Compose previews and image builds. Install Docker Desktop or OrbStack.' }] },
 ] as const;
+const REGISTRY_KEY = 'docker-registry';
+const INTEGRATIONS_VIEW = { name: 'integrations' } as const;
+/** `target` is an `MCP_PRESETS` id, or the Docker registry connection. */
 const TEASERS = [
-  { name: 'Jira', text: 'Turn issues into milestones and slices.' },
-  { name: 'GitHub', text: 'Pull requests and issues through gh.' },
-  { name: 'Cloudflare', text: 'Deploy Workers and pages from releases.' },
-  { name: 'Docker Registry', text: 'Push release images. Needs Docker.' },
+  { name: 'Jira', target: 'jira', text: 'Turn issues into milestones and slices.' },
+  { name: 'GitHub', target: 'github', brand: 'github', text: 'Pull requests and issues through gh.' },
+  { name: 'Cloudflare', target: 'cloudflare', text: 'Deploy Workers and pages from releases.' },
+  { name: 'Docker Registry', target: REGISTRY_KEY, brand: 'docker', text: 'Push release images. Needs Docker.' },
 ] as const;
 
 interface WizardProps {
@@ -93,7 +100,7 @@ export function FirstRunWizard({ initialPath, projectsDir, dockerInstalled, onCl
   const openRelay = () => finish(addedProjectId === null ? homeHref() : projectHref(addedProjectId, 'work'));
   const toLead = () => finish(addedProjectId === null ? homeHref() : projectHref(addedProjectId, 'lead'));
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-background p-4 md:p-6">
+    <div className="fixed inset-0 z-40 overflow-y-auto bg-background p-4 md:p-6">
       <div role="region" aria-label="First-run setup" className="mx-auto flex w-full flex-col gap-4 rounded-lg border border-border bg-card p-4 md:w-sheet-lg md:p-6">
         <Row gap={3}>
           <RelayLogo className="size-8" />
@@ -119,7 +126,7 @@ export function FirstRunWizard({ initialPath, projectsDir, dockerInstalled, onCl
             }}
           />
         )}
-        {step === 3 && <ConnectionsStep dockerInstalled={dockerInstalled} onBack={() => setStep(2)} onConnect={() => finish(settingsHref('connections', null))} onLead={toLead} onOpen={openRelay} />}
+        {step === 3 && <ConnectionsStep dockerInstalled={dockerInstalled} onBack={() => setStep(2)} onLead={toLead} onOpen={openRelay} />}
       </div>
     </div>
   );
@@ -359,13 +366,39 @@ function ProjectStep({ initialPath, projectsDir, onBack, onSkip, onAdded }: Proj
 
 interface ConnectionsProps {
   readonly onBack: () => void;
-  readonly onConnect: () => void;
   readonly onLead: () => void;
   readonly onOpen: () => void;
   readonly dockerInstalled: boolean;
 }
 
-function ConnectionsStep({ onBack, onConnect, onLead, onOpen, dockerInstalled }: ConnectionsProps) {
+type Listing = NonNullable<ReturnType<typeof useConnections>>;
+/** What a Connect click opened over the wizard: a preset MCP sheet or the registry modal. */
+type Opened = McpPreset | typeof REGISTRY_KEY;
+
+const useConnections = () => useLastReady(useView(INTEGRATIONS_VIEW));
+const presetOf = (target: string) => MCP_PRESETS.find((preset) => preset.id === target);
+
+/** A card's live state: the best of its saved servers (or registries); null while nothing is added or the view has not arrived. */
+function statusOf(target: string, listing: Listing | null): { readonly tone: StatusTone; readonly word: string } | null {
+  if (listing === null) return null;
+  if (target === REGISTRY_KEY) {
+    const registries = listing.connections.filter((connection) => connection.integrationKey === REGISTRY_KEY);
+    if (registries.length === 0) return null;
+    return registries.some((connection) => connection.status === 'connected') ? { tone: 'completed', word: 'Connected' } : { tone: 'planned', word: 'Added' };
+  }
+  const preset = presetOf(target);
+  const states = preset === undefined ? [] : presetServers(preset, listing.mcpServers).map(mcpCardStatus);
+  if (states.length === 0) return null;
+  if (states.includes('connected')) return { tone: 'completed', word: 'Connected' };
+  if (states.includes('auth_required')) return { tone: 'needs_user', word: 'Needs sign-in' };
+  return { tone: 'planned', word: 'Added' };
+}
+
+function ConnectionsStep({ onBack, onLead, onOpen, dockerInstalled }: ConnectionsProps) {
+  const listing = useConnections();
+  const [opened, setOpened] = useState<Opened | null>(null);
+  const open = (target: string) => setOpened(presetOf(target) ?? REGISTRY_KEY);
+  const close = () => setOpened(null);
   return (
     <Column gap={4}>
       <Column gap={1}>
@@ -376,16 +409,22 @@ function ConnectionsStep({ onBack, onConnect, onLead, onOpen, dockerInstalled }:
         <Text variant="small" muted>Link the services your projects use. You can do this any time from Settings → Connections.</Text>
       </Column>
       <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-        {TEASERS.map((teaser) => (
-          <div key={teaser.name} className="flex items-start gap-3 rounded-md border border-border p-3">
-            <Monogram name={teaser.name} />
-            <Column gap={1} className="min-w-0 flex-1">
-              <Text variant="label">{teaser.name}</Text>
-              <Text variant="small" muted>{teaser.text}</Text>
-              <div><Button size="sm" disabled={teaser.name === 'Docker Registry' && !dockerInstalled} onClick={onConnect}>Connect</Button></div>
-            </Column>
-          </div>
-        ))}
+        {TEASERS.map((teaser) => {
+          const status = statusOf(teaser.target, listing);
+          return (
+            <div key={teaser.name} className="flex items-start gap-3 rounded-md border border-border p-3">
+              {'brand' in teaser ? <BrandIcon name={teaser.brand} size={20} tile /> : <Monogram name={teaser.name} />}
+              <Column gap={1} className="min-w-0 flex-1">
+                <Row gap={2} wrap>
+                  <Text variant="label">{teaser.name}</Text>
+                  {status !== null && <StatusBadge tone={status.tone}>{status.word}</StatusBadge>}
+                </Row>
+                <Text variant="small" muted>{teaser.text}</Text>
+                <div><Button size="sm" disabled={teaser.target === REGISTRY_KEY && !dockerInstalled} onClick={() => open(teaser.target)}>Connect</Button></div>
+              </Column>
+            </div>
+          );
+        })}
       </div>
       <Footer>
         <Button variant="ghost" onClick={onBack}>Back</Button>
@@ -393,6 +432,8 @@ function ConnectionsStep({ onBack, onConnect, onLead, onOpen, dockerInstalled }:
         <Button onClick={onLead}>Go to Lead Chat</Button>
         <Button variant="primary" iconRight="arrow-right" onClick={onOpen}>Open Relay</Button>
       </Footer>
+      {opened === REGISTRY_KEY && <IntegrationModal connection={null} onClose={close} />}
+      {opened !== null && opened !== REGISTRY_KEY && <McpServerSheet server={null} preset={opened} onClose={close} />}
     </Column>
   );
 }

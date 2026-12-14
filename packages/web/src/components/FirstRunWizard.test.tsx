@@ -8,7 +8,7 @@ import { FirstRunWizard } from './FirstRunWizard';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Sent = { readonly callId?: number; readonly call?: { readonly name: string; readonly input: Record<string, unknown> } };
+type Sent = { readonly callId?: number; readonly subId?: number; readonly view?: { readonly name: string }; readonly call?: { readonly name: string; readonly input: Record<string, unknown> } };
 const roots: Root[] = [];
 
 const tool = (state: string, extra: object = {}) => ({ installed: state !== 'missing', state, version: null, detail: null, ...extra });
@@ -30,7 +30,7 @@ const environment = (probedAt: number, dismissedAt: number | null = null) => ({
 });
 
 /** The wizard on a socket whose RPC calls the test answers by name. */
-function render(initialPath: string | null) {
+function render(initialPath: string | null, dockerInstalled = false) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -41,10 +41,12 @@ function render(initialPath: string | null) {
   const onClose = vi.fn();
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  act(() => root.render(<TransportProvider socket={socket}><FirstRunWizard initialPath={initialPath} projectsDir="/home/me/projects" dockerInstalled={false} onClose={onClose} /></TransportProvider>));
+  act(() => root.render(<TransportProvider socket={socket}><FirstRunWizard initialPath={initialPath} projectsDir="/home/me/projects" dockerInstalled={dockerInstalled} onClose={onClose} /></TransportProvider>));
   const calls = (name: string) => sent.filter((message) => message.call?.name === name);
   const answer = (name: string, output: object) => act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: calls(name).at(-1)?.callId, answer: { name, output } })));
-  return { onClose, calls, answer };
+  const integrations = (connections: object[], mcpServers: object[]) =>
+    act(async () => events?.message(JSON.stringify({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'integrations')?.subId, rev: 1, view: { name: 'integrations', value: { catalog: [], connections, mcpServers } } })));
+  return { onClose, calls, answer, integrations };
 }
 
 const inputOf = (message: Sent | undefined) => message?.call?.input;
@@ -124,4 +126,54 @@ test('Browse… opens the folder picker at the projects folder and a picked fold
   expect((document.querySelector('input') as HTMLInputElement).value).toBe('/home/me/projects/my-app');
   await act(async () => void vi.advanceTimersByTime(300));
   expect(inputOf(app.calls('global.projects.browse').at(-1))).toEqual({ op: 'inspect', path: '/home/me/projects/my-app' });
+});
+
+const server = (name: string, url: string, extra: object = {}) => ({
+  id: name, name, slug: name, transport: 'http', url, httpKind: 'http', authMode: 'oauth', command: null, args: [], entries: [], oauth: { status: 'connected', clientId: null, clientRegistration: null, hasClientSecret: false, scope: null, expiresAt: null, lastError: null },
+  defaultScope: 'lead_and_playbooks', status: 'connected', toolCount: 3, toolNames: [], lastTestedAt: null, lastError: null, usedByProjects: 0, createdAt: 0, updatedAt: 0, ...extra,
+});
+const card = (name: string) => Array.from(document.querySelectorAll('div')).find((each) => each.className.includes('rounded-md border') && each.textContent?.includes(name)) as HTMLElement;
+const connect = (name: string) => act(() => card(name).querySelector('button')?.click());
+const endpoint = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[value^="https://"]')?.value;
+const toStep3 = (app: ReturnType<typeof render>) => {
+  click('Continue');
+  click('Skip this step');
+  return app;
+};
+
+test('Connect on Jira, GitHub and Cloudflare opens the exact preset sheet over the wizard without dismissing it', () => {
+  const app = toStep3(render(null));
+  expect(document.querySelector('[aria-label="First-run setup"]')?.parentElement?.className).toContain('z-40');
+  for (const [name, url] of [['Jira', 'https://mcp.atlassian.com/v2/mcp'], ['GitHub', 'https://api.githubcopilot.com/mcp/'], ['Cloudflare', 'https://mcp.cloudflare.com/mcp']] as const) {
+    connect(name);
+    expect(endpoint()).toBe(url);
+    click('Cancel');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  }
+  expect(document.querySelector('[aria-label="First-run setup"]')).not.toBeNull();
+  expect(app.calls('global.host.environment').filter((call) => inputOf(call)?.op === 'dismissOnboarding')).toHaveLength(0);
+  expect(window.location.hash).toBe('');
+});
+
+test('Connect on Docker Registry opens the registry modal over the wizard without dismissing it', () => {
+  const app = toStep3(render(null, true));
+  connect('Docker Registry');
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Registry host');
+  expect(document.querySelector('[aria-label="First-run setup"]')).not.toBeNull();
+  expect(app.calls('global.host.environment').filter((call) => inputOf(call)?.op === 'dismissOnboarding')).toHaveLength(0);
+});
+
+test('Step 3 cards show the live state of saved servers and registries from the integrations view', async () => {
+  const app = toStep3(render(null, true));
+  expect(text()).not.toContain('Connected');
+  await app.integrations(
+    [{ id: 'r1', integrationKey: 'docker-registry', label: 'Hub', status: 'untested', config: { registry: 'docker.io' }, hasSecret: false, secretHint: '', lastTestedAt: 0, lastError: '', createdAt: 0, updatedAt: 0 }],
+    [
+      server('jira', 'https://mcp.atlassian.com/v2/mcp'),
+      server('github', 'https://api.githubcopilot.com/mcp', { oauth: { ...server('x', '').oauth, status: 'auth_required' } }),
+      server('cloudflare', 'https://mcp.cloudflare.com/mcp', { authMode: 'none', oauth: null, status: 'untested' }),
+    ],
+  );
+  const words = ['Jira', 'GitHub', 'Cloudflare', 'Docker Registry'].map((name) => ['Connected', 'Needs sign-in', 'Added'].find((word) => card(name).textContent?.includes(word)));
+  expect(words).toEqual(['Connected', 'Needs sign-in', 'Added', 'Added']);
 });
