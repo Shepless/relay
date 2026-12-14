@@ -14,6 +14,7 @@ import { Field, Input } from './relay/Form';
 import { Icon } from './relay/Icon';
 import { PanelRow, SettingRow } from './relay/Panel';
 import { StatusBadge } from './relay/Status';
+import { dockerHint, useHostTools } from './host-tools';
 import { filled, useDraft, useRemote, type Remote } from './SettingsPanel';
 
 type Bindings = RpcOutput<'integrations.bindings'>;
@@ -133,6 +134,8 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
   const suggested = source === 'detected' && saved.mode !== 'none';
   // A suggested target is accepted by saving it as it stands; one with a problem waits for an edit that fixes it.
   const savable = next !== null && (dirty || (suggested && problem === null));
+  // a saved Docker publisher stays selectable so the owner can still see and edit it
+  const dockerNote = saved.integrationKey === 'relay' ? dockerHint(useHostTools().docker, 'Handled externally or Git tag') : null;
   const run = (call: () => Promise<Bindings>) => void bindings.run(call);
   const save = () => next !== null && run(() => socket.call('integrations.bindings', { op: 'save', binding: next }, projectId));
   const reset = () => run(() => socket.call('integrations.bindings', { op: 'reset', area: 'deployment' }, projectId));
@@ -146,7 +149,7 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
         options={[
           { value: 'external', label: 'Handled externally', icon: 'send', description: 'TeamCity, GitHub Actions… Relay stops after code lands.' },
           { value: 'tag', label: 'Git tag', icon: 'tag', description: `Relay tags each release vX.Y.Z on ${target} and pushes it.` },
-          { value: 'docker', label: 'Docker registry', icon: 'package', description: 'Relay builds an image and pushes it to a registry.' },
+          { value: 'docker', label: 'Docker registry', icon: 'package', description: 'Relay builds an image and pushes it to a registry.', disabled: dockerNote !== null, hint: dockerNote ?? undefined },
           { value: 'command', label: 'Shell command', icon: 'terminal', description: 'Relay runs your release script in a clean worktree.' },
         ]}
       />

@@ -13,6 +13,7 @@ import { Input } from './relay/Form';
 import { PanelRow, SettingRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusBadge } from './relay/Status';
+import { ghHint, useHostTools } from './host-tools';
 import { filled, useDraft, useRemote } from './SettingsPanel';
 
 type Answer = RpcOutput<'release.settings'>;
@@ -92,7 +93,8 @@ function TargetBranch({ saved, busy, set }: { readonly saved: string; readonly b
 
 function DeliveryMode({ settings, target, github, busy, set }: { readonly settings: Settings; readonly target: string; readonly github: Github | undefined; readonly busy: boolean; readonly set: Save }) {
   // no status at all (no repository or target yet) reads as gh not connected
-  const prReady = github?.connected ?? false;
+  const hint = ghHint(useHostTools().gh);
+  const prReady = (github?.connected ?? false) && hint === null;
   const mode = settings.deliveryMode ?? 'direct';
   return (
     <>
@@ -106,6 +108,7 @@ function DeliveryMode({ settings, target, github, busy, set }: { readonly settin
           {
             value: 'pull_request', label: 'Pull request', disabled: !prReady, badge: <GithubBadge github={github} />,
             description: prReady ? 'One GitHub pull request per slice.' : 'Sign in to gh on the host to use pull requests.',
+            hint: hint ?? undefined,
           },
           { value: 'milestone_branch', label: 'Milestone branch', description: 'Slices collect on a milestone branch that lands once, when the milestone is done.' },
         ]}

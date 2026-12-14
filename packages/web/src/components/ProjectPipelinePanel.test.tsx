@@ -30,7 +30,7 @@ function render() {
     calls: (name: string) => named(name).map((message) => message.call?.input),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
-    show: (name: string, value: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev: 1, view: { name, value } }),
+    show: (name: string, value: object, rev = 1) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev, view: { name, value } }),
   };
 }
 
@@ -259,4 +259,36 @@ test.each([
   const screen = await setup();
   await screen.show('preview', { ...PREVIEW, config });
   expect([document.querySelector('[role="radiogroup"][aria-label="Preview"]'), document.body.textContent]).toEqual([null, expect.stringContaining(`Set by Lead as a ${kind} preview`)]);
+});
+
+const tool = (state: string) => ({ installed: state !== 'missing', state, version: null, detail: null });
+const docker = (state: string) => ({ ...tool(state), daemonRunning: state === 'ready', composeAvailable: state === 'ready', viaSidecar: false });
+const host = (gh: string, dockerState: string) => ({ version: '1', updateAvailable: null, capabilities: { gh: tool(gh), docker: docker(dockerState) } });
+const hints = () => Array.from(document.querySelectorAll('p.small.border-warning\\/30')).map((each) => each.textContent);
+
+test('a missing gh disables Pull request with an install hint, and it re-enables once the host reports gh ready', async () => {
+  const screen = await setup({ connected: true });
+  await screen.show('host', host('missing', 'ready'));
+  expect([radio('Delivery mode', 'Pull request').disabled, hints()]).toEqual([true, [expect.stringContaining('gh auth login')]]);
+  await screen.show('host', host('ready', 'ready'), 2);
+  expect([radio('Delivery mode', 'Pull request').disabled, hints()]).toEqual([false, []]);
+});
+
+test('a missing Docker disables the Docker registry and Docker Compose cards with hints, and re-enables when it runs', async () => {
+  const screen = await setup();
+  await screen.show('preview', PREVIEW);
+  await screen.show('host', host('ready', 'missing'));
+  expect([radio('Publisher', 'Docker registry').disabled, radio('Preview', 'Docker Compose').disabled]).toEqual([true, true]);
+  expect(hints()).toEqual([expect.stringContaining('Git tag'), expect.stringContaining('Local dev server')]);
+  await screen.show('host', host('ready', 'not_running'), 2);
+  expect(hints()[0]).toContain('isn’t running');
+  await screen.show('host', host('ready', 'ready'), 3);
+  expect([radio('Publisher', 'Docker registry').disabled, radio('Preview', 'Docker Compose').disabled, hints()]).toEqual([false, false, []]);
+});
+
+test('a saved Docker publisher and a saved compose preview stay selectable when Docker is missing', async () => {
+  const screen = await setup({ target: { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'o/a' } });
+  await screen.show('preview', { ...PREVIEW, config: COMPOSE });
+  await screen.show('host', host('ready', 'missing'));
+  expect([radio('Publisher', 'Docker registry').disabled, radio('Preview', 'Docker Compose').disabled, hints()]).toEqual([false, false, []]);
 });

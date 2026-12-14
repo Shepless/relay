@@ -9,6 +9,8 @@ interface ChoiceCard<T extends string> {
   readonly icon?: IconName;
   readonly badge?: ReactNode;
   readonly disabled?: boolean;
+  /** Guidance shown at full opacity under a dimmed, disabled card, so why it is unavailable stays readable. */
+  readonly hint?: ReactNode;
 }
 
 interface ChoiceCardsProps<T extends string> {
@@ -56,6 +58,12 @@ export function ChoiceCards<T extends string>({ label, value, options, onChoose,
                 {option.description === undefined ? null : <span className="small break-words text-muted-foreground">{option.description}</span>}
               </span>
             </button>
+            {option.hint === undefined ? null : (
+              <p className="small mx-3 mb-3 flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-2">
+                <Icon name="triangle-alert" className="mt-0.5 shrink-0 text-warning" />
+                <span className="min-w-0 break-words">{option.hint}</span>
+              </p>
+            )}
           </div>
         );
       })}

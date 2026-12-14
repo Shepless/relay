@@ -12,6 +12,7 @@ import { Skeleton, TextLink } from './relay/Extras';
 import { Field, Input, Switch } from './relay/Form';
 import { PanelRow, SettingRow } from './relay/Panel';
 import { StatusBadge } from './relay/Status';
+import { dockerHint, useHostTools } from './host-tools';
 import { filled, useDraft } from './SettingsPanel';
 
 type Preview = RpcOutput<'preview.status'>;
@@ -90,6 +91,7 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
   const seed = useMemo(() => draftOf(saved), [saved]);
   const [draft, setDraft] = useDraft(seed ?? BLANK);
   const [startNew, setStartNew] = useState(false);
+  const composeNote = saved?.kind === 'web-compose' ? null : dockerHint(useHostTools().docker, 'Local dev server');
   const [state, setState] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
   if (seed === null) {
     return <PipelineStage {...HEADER}><PanelRow><small className="caption text-muted-foreground">Set by Lead as a {saved?.kind} preview</small></PanelRow></PipelineStage>;
@@ -112,7 +114,7 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
         onChoose={(kind) => setDraft({ ...draft, kind })}
         options={[
           { value: 'local', label: 'Local dev server', icon: 'monitor' },
-          { value: 'compose', label: 'Docker Compose', icon: 'layers' },
+          { value: 'compose', label: 'Docker Compose', icon: 'layers', disabled: composeNote !== null, hint: composeNote ?? undefined },
           { value: 'url', label: 'External URL', icon: 'link-2' },
           // a saved preview cannot be cleared through `preview.configure`, so Off is only a place to stay while none is set up
           { value: 'off', label: 'Off', icon: 'monitor-off', disabled: saved !== null },
