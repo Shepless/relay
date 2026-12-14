@@ -77,6 +77,14 @@ function connectionsOf(all: readonly IntegrationConnection[]) {
   }));
 }
 
+/** The Docker registry card's lock, badge and hint while Docker is unusable; a saved Docker publisher stays selectable so the owner can still see and edit it. */
+function dockerCardOf(saved: Target, docker: Parameters<typeof dockerHint>[0]) {
+  const hint = saved.integrationKey === 'relay' ? dockerHint(docker, 'Handled externally or Git tag') : undefined;
+  if (hint === undefined) return {};
+  const badge = <StatusBadge tone="planned" icon={false}>{docker?.installed === false ? 'Docker not installed' : 'Docker not running'}</StatusBadge>;
+  return { disabled: true, hint, badge };
+}
+
 interface Props {
   readonly projectId: string;
   readonly target: string;
@@ -135,8 +143,6 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
   const suggested = source === 'detected' && saved.mode !== 'none';
   // A suggested target is accepted by saving it as it stands; one with a problem waits for an edit that fixes it.
   const savable = next !== null && (dirty || (suggested && problem === null));
-  // a saved Docker publisher stays selectable so the owner can still see and edit it
-  const dockerNote = saved.integrationKey === 'relay' ? dockerHint(docker, 'Handled externally or Git tag') : undefined;
   const run = (call: () => Promise<Bindings>) => void bindings.run(call);
   const save = () => next !== null && run(() => socket.call('integrations.bindings', { op: 'save', binding: next }, projectId));
   const reset = () => run(() => socket.call('integrations.bindings', { op: 'reset', area: 'deployment' }, projectId));
@@ -150,7 +156,7 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
         options={[
           { value: 'external', label: 'Handled externally', icon: 'send', description: 'TeamCity, GitHub Actions… Relay stops after code lands.' },
           { value: 'tag', label: 'Git tag', icon: 'tag', description: `Relay tags each release vX.Y.Z on ${target} and pushes it.` },
-          { value: 'docker', label: 'Docker registry', icon: 'package', description: 'Relay builds an image and pushes it to a registry.', disabled: dockerNote !== undefined, hint: dockerNote },
+          { value: 'docker', label: 'Docker registry', icon: 'package', description: 'Relay builds an image and pushes it to a registry.', ...dockerCardOf(saved, docker) },
           { value: 'command', label: 'Shell command', icon: 'terminal', description: 'Relay runs your release script in a clean worktree.' },
         ]}
       />

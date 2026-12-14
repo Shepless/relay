@@ -262,28 +262,44 @@ test.each([
 });
 
 const tool = (state: string) => ({ installed: state !== 'missing', state, version: null, detail: null });
-const docker = (state: string) => ({ ...tool(state), daemonRunning: state === 'ready', composeAvailable: state === 'ready', viaSidecar: false });
-const host = (gh: string, dockerState: string) => ({ version: '1', updateAvailable: null, capabilities: { gh: tool(gh), docker: docker(dockerState) } });
-const hints = () => Array.from(document.querySelectorAll('p.small.border-warning\\/30')).map((each) => each.textContent);
+/** The probe's Docker reading: `no_compose` is a running Docker without its Compose plugin, which it reports as `missing`. */
+const docker = (state: 'missing' | 'not_running' | 'no_compose' | 'ready') => ({
+  installed: state !== 'missing', state: state === 'no_compose' ? 'missing' : state, version: null, detail: null,
+  daemonRunning: state === 'ready' || state === 'no_compose', composeAvailable: state === 'ready', viaSidecar: false,
+});
+const host = (gh: string, dockerState: Parameters<typeof docker>[0]) => ({ version: '1', updateAvailable: null, capabilities: { gh: tool(gh), docker: docker(dockerState) } });
+/** Each radio's hint, read through its `aria-describedby`, in page order. */
+const hints = () => Array.from(document.querySelectorAll('[role="radio"][aria-describedby]')).map((each) => document.getElementById(each.getAttribute('aria-describedby') ?? '')?.textContent);
 
-test('a missing gh disables Pull request with an install hint, and it re-enables once the host reports gh ready', async () => {
+test('a missing gh disables Pull request with an install hint and gh badge, and it re-enables once the host reports gh ready', async () => {
   const screen = await setup({ connected: true });
   await screen.show('host', host('missing', 'ready'));
-  expect([radio('Delivery mode', 'Pull request').disabled, hints()]).toEqual([true, [expect.stringContaining('gh auth login')]]);
-  await screen.show('host', host('ready', 'ready'), 2);
-  expect([radio('Delivery mode', 'Pull request').disabled, hints()]).toEqual([false, []]);
+  expect([radio('Delivery mode', 'Pull request').disabled, radio('Delivery mode', 'Pull request').textContent, hints()])
+    .toEqual([true, 'Pull requestgh not installedOne GitHub pull request per slice.', [expect.stringContaining('gh auth login')]]);
+  await screen.show('host', host('needs_auth', 'ready'), 2);
+  expect(radio('Delivery mode', 'Pull request').textContent).toContain('gh not signed in');
+  await screen.show('host', host('ready', 'ready'), 3);
+  expect([radio('Delivery mode', 'Pull request').disabled, radio('Delivery mode', 'Pull request').textContent, hints()]).toEqual([false, expect.stringContaining('Connected'), []]);
 });
 
-test('a missing Docker disables the Docker registry and Docker Compose cards with hints, and re-enables when it runs', async () => {
+test('a missing Docker disables the Docker registry card with a badge and the Docker Compose tile with a hint beneath the row, and re-enables when it runs', async () => {
   const screen = await setup();
   await screen.show('preview', PREVIEW);
   await screen.show('host', host('ready', 'missing'));
-  expect([radio('Publisher', 'Docker registry').disabled, radio('Preview', 'Docker Compose').disabled]).toEqual([true, true]);
-  expect(hints()).toEqual([expect.stringContaining('Git tag'), expect.stringContaining('Local dev server')]);
+  expect([radio('Publisher', 'Docker registry').disabled, radio('Publisher', 'Docker registry').textContent, radio('Preview', 'Docker Compose').disabled, radio('Preview', 'Docker Compose').textContent])
+    .toEqual([true, expect.stringContaining('Docker not installed'), true, 'Docker Compose']);
+  expect(hints()).toEqual([expect.stringContaining('Git tag'), expect.stringMatching(/^Docker Compose: .*Local dev server/)]);
   await screen.show('host', host('ready', 'not_running'), 2);
-  expect(hints()[0]).toContain('isn’t running');
+  expect([radio('Publisher', 'Docker registry').textContent, hints()[0]]).toEqual([expect.stringContaining('Docker not running'), expect.stringContaining('isn’t running')]);
   await screen.show('host', host('ready', 'ready'), 3);
   expect([radio('Publisher', 'Docker registry').disabled, radio('Preview', 'Docker Compose').disabled, hints()]).toEqual([false, false, []]);
+});
+
+test('a running Docker without Compose keeps Docker registry open and locks only Docker Compose', async () => {
+  const screen = await setup();
+  await screen.show('preview', PREVIEW);
+  await screen.show('host', host('ready', 'no_compose'));
+  expect([radio('Publisher', 'Docker registry').disabled, radio('Preview', 'Docker Compose').disabled, hints()]).toEqual([false, true, [expect.stringContaining('Docker Compose isn’t available')]]);
 });
 
 test('a saved Docker publisher and a saved compose preview stay selectable when Docker is missing', async () => {

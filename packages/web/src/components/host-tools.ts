@@ -16,9 +16,14 @@ export function ghHint(gh: Capabilities['gh'] | undefined): string | undefined {
     : 'Run gh auth login on this machine to use pull requests.';
 }
 
-/** Why Docker cannot be used and what to do instead, or undefined when it is ready or unknown. `fallback` names what works without it. */
-export function dockerHint(docker: Capabilities['docker'] | undefined, fallback: string): string | undefined {
-  if (docker === undefined || docker.state === 'ready') return undefined;
-  const why = docker.state === 'missing' ? 'Docker isn’t installed on this machine — install Docker Desktop or OrbStack' : 'Docker isn’t running — start Docker Desktop or OrbStack';
-  return `${why}, or use ${fallback}.`;
+/**
+ * Why Docker cannot be used and what to do instead (`fallback` names what works without it), or undefined when it is
+ * usable or unknown. Read from `installed`/`daemonRunning`/`composeAvailable`, not `state`: the probe reports a running
+ * Docker without its Compose plugin as `missing`, which only blocks callers that `requireCompose`.
+ */
+export function dockerHint(docker: Capabilities['docker'] | undefined, fallback: string, requireCompose = false): string | undefined {
+  if (docker === undefined) return undefined;
+  if (!docker.installed) return `Docker isn’t installed on this machine — install Docker Desktop or OrbStack, or use ${fallback}.`;
+  if (!docker.daemonRunning) return `Docker isn’t running — start Docker Desktop or OrbStack, or use ${fallback}.`;
+  return requireCompose && !docker.composeAvailable ? `Docker Compose isn’t available — install the Docker Compose plugin, or use ${fallback}.` : undefined;
 }

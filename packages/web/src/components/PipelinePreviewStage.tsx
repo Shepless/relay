@@ -70,7 +70,7 @@ const sameDraft = (a: Draft, b: Draft): boolean => FIELDS.every((field) => a[fie
 
 /** A saved Compose preview stays selectable so the owner can still see and edit it. */
 function composeHintOf(saved: PreviewConfig | null, docker: Parameters<typeof dockerHint>[0]): string | undefined {
-  return saved?.kind === 'web-compose' ? undefined : dockerHint(docker, 'Local dev server');
+  return saved?.kind === 'web-compose' ? undefined : dockerHint(docker, 'Local dev server', true);
 }
 
 const HEADER = { step: 3, title: 'Preview', sub: 'How you open and try running changes.' } as const;

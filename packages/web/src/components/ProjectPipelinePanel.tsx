@@ -93,7 +93,8 @@ function TargetBranch({ saved, busy, set }: { readonly saved: string; readonly b
 
 function DeliveryMode({ settings, target, github, busy, set }: { readonly settings: Settings; readonly target: string; readonly github: Github | undefined; readonly busy: boolean; readonly set: Save }) {
   // no status at all (no repository or target yet) reads as gh not connected
-  const hint = ghHint(useHostTools().gh);
+  const { gh } = useHostTools();
+  const hint = ghHint(gh);
   const prReady = (github?.connected ?? false) && hint === undefined;
   const mode = settings.deliveryMode ?? 'direct';
   return (
@@ -106,8 +107,9 @@ function DeliveryMode({ settings, target, github, busy, set }: { readonly settin
         options={[
           { value: 'direct', label: `Direct to ${target}`, description: `Completed slices merge straight onto ${target} through Relay’s merge queue.` },
           {
-            value: 'pull_request', label: 'Pull request', disabled: !prReady, badge: <GithubBadge github={github} />,
-            description: prReady ? 'One GitHub pull request per slice.' : 'Sign in to gh on the host to use pull requests.',
+            value: 'pull_request', label: 'Pull request', disabled: !prReady, badge: <GithubBadge github={github} gh={gh} />,
+            // with a host hint, the hint says what to do and the description keeps saying what the option is
+            description: prReady || hint !== undefined ? 'One GitHub pull request per slice.' : 'Sign in to gh on the host to use pull requests.',
             hint,
           },
           { value: 'milestone_branch', label: 'Milestone branch', description: 'Slices collect on a milestone branch that lands once, when the milestone is done.' },
@@ -131,8 +133,10 @@ function DeliveryMode({ settings, target, github, busy, set }: { readonly settin
   );
 }
 
-/** The live `gh` sign-in that the pull-request choices depend on. */
-function GithubBadge({ github }: { readonly github: Github | undefined }) {
+/** The live `gh` sign-in that the pull-request choices depend on; the host's own `gh` check wins while it is not ready. */
+function GithubBadge({ github, gh }: { readonly github: Github | undefined; readonly gh: ReturnType<typeof useHostTools>['gh'] }) {
+  if (gh?.state === 'missing') return <StatusBadge tone="needs_user">gh not installed</StatusBadge>;
+  if (gh?.state === 'needs_auth') return <StatusBadge tone="needs_user">gh not signed in</StatusBadge>;
   if (github?.connected) return <StatusBadge tone="completed">{github.repo === null ? 'Connected' : `Connected · ${github.repo}`}</StatusBadge>;
   return <StatusBadge tone="needs_user">{github?.reason ?? 'gh not connected'}</StatusBadge>;
 }
