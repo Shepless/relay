@@ -48,9 +48,9 @@ export class TriggerWake {
   }
 
   /**
-   * Wakes each cold project whose schedule has come due; resolves with the projects it woke. A hint buys one attempt:
-   * it is cleared before the wake, so a project that cannot start is not woken again every sweep, and the engine that
-   * does start reports its next due time afresh.
+   * Wakes each cold project whose schedule has come due; resolves with the projects it woke. The due time is cleared
+   * once the wake succeeds (the engine then reports its next one afresh); a wake that fails keeps it, so the next sweep
+   * tries again.
    */
   sweep(): Promise<string[]> {
     this.sweeping ??= this.wakeDue().finally(() => (this.sweeping = null));
@@ -72,22 +72,30 @@ export class TriggerWake {
   }
 
   private async wakeDue(): Promise<string[]> {
-    const { engines, exists } = this.options;
+    const { engines, exists, now } = this.options;
     const woken: string[] = [];
-    for (const [projectId, hint] of [...this.hints]) {
+    for (const projectId of [...this.hints.keys()]) {
+      // read live: an earlier wake in this sweep may have let engines report newer hints
+      const hint = this.hints.get(projectId);
+      if (!hint) continue;
       if (!exists(projectId)) {
         this.hints.delete(projectId);
         continue;
       }
+      const due = hint.nextScheduleAt;
       // an engine that runs fires its own schedule
-      if (hint.nextScheduleAt === null || hint.nextScheduleAt > this.options.now() || engines.state(projectId) !== 'cold') continue;
-      this.keep(projectId, { ...hint, nextScheduleAt: null });
-      woken.push(projectId);
+      if (due === null || due > now() || engines.state(projectId) !== 'cold') continue;
       try {
         await engines.wake(projectId);
       } catch (error) {
+        // the schedule stays, in memory and global.db, so a later sweep tries again
         console.error(`relay-server: could not wake project ${projectId} for its due trigger:`, error);
+        continue;
       }
+      woken.push(projectId);
+      // the started engine reports afresh; clear only the due time it was woken for, never a newer one it already sent
+      const current = this.hints.get(projectId);
+      if (current?.nextScheduleAt === due) this.keep(projectId, { ...current, nextScheduleAt: null });
     }
     return woken;
   }

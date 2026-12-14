@@ -83,6 +83,8 @@ const QUERY_MS = 30_000;
 const GIT_MS = 120_000;
 const KEY_LABEL = 'relay.release.key';
 const COMMIT_LABEL = 'relay.release.commit';
+const DEFAULT_DOCKERFILE = 'Dockerfile';
+const DEFAULT_CONTEXT = '.';
 
 // Every value below ends up as a Docker argument: none may start with `-`, and none may hold a space or `=`.
 const REGISTRY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[1-9][0-9]{0,4})?$/;
@@ -122,15 +124,28 @@ function releaseRequestOf(body: Record<string, unknown>): ReleaseRequest {
     version: field(body, 'version', SEMVER, 128),
     commitId: field(body, 'commitId', COMMIT, 64),
     idempotencyKey: field(body, 'idempotencyKey', IDEMPOTENCY_KEY, 128),
-    dockerfile: optionalPath(body, 'dockerfile', 'Dockerfile'),
-    context: optionalPath(body, 'context', '.'),
+    dockerfile: optionalPath(body, 'dockerfile', DEFAULT_DOCKERFILE),
+    context: optionalPath(body, 'context', DEFAULT_CONTEXT),
     worktreePath: body['worktreePath'] === undefined ? null : field(body, 'worktreePath', PATH_ARG, 1024),
   };
 }
 
-/** The job id: the same project, key, phase and commit always name the same job. */
-export const releaseJobId = (projectId: string, request: Pick<ReleaseRequest, 'idempotencyKey' | 'phase' | 'commitId'>): string =>
-  createHash('sha256').update(`${projectId}:${request.idempotencyKey}:${request.phase}:${request.commitId}`).digest('hex').slice(0, 24);
+/**
+ * The job id: the same project, key, phase, commit and build recipe (registry, image, version, Dockerfile, context)
+ * always name the same job, so a retry whose recipe changed builds afresh instead of attaching to a stale success.
+ * A JSON array keeps the fields unambiguous whatever characters they hold.
+ */
+export const releaseJobId = (
+  projectId: string,
+  request: Pick<ReleaseRequest, 'idempotencyKey' | 'phase' | 'commitId' | 'registry' | 'image' | 'version'> & Partial<Pick<ReleaseRequest, 'dockerfile' | 'context'>>,
+): string =>
+  createHash('sha256')
+    .update(JSON.stringify([
+      projectId, request.idempotencyKey, request.phase, request.commitId, request.registry, request.image, request.version,
+      request.dockerfile ?? DEFAULT_DOCKERFILE, request.context ?? DEFAULT_CONTEXT,
+    ]))
+    .digest('hex')
+    .slice(0, 24);
 
 type Semver = readonly [number, number, number, readonly string[]];
 

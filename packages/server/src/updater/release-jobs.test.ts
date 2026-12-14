@@ -129,12 +129,16 @@ describe('input validation', () => {
     expect(releases.get('p-a', job.id).state).toBe('succeeded');
   });
 
-  test('the job id is the first 24 hex characters of sha256(projectId:idempotencyKey:phase:commitId)', () => {
-    expect(releaseJobId('p-a', REQUEST)).toMatch(/^[0-9a-f]{24}$/);
-    expect(releaseJobId('p-a', REQUEST)).toBe(releaseJobId('p-a', { ...REQUEST }));
-    expect(releaseJobId('p-b', REQUEST)).not.toBe(releaseJobId('p-a', REQUEST));
-    expect(releaseJobId('p-a', { ...REQUEST, phase: 'push' })).not.toBe(releaseJobId('p-a', REQUEST));
-    expect(releaseJobId('p-a', { ...REQUEST, commitId: 'abc1234def0' })).not.toBe(releaseJobId('p-a', REQUEST));
+  test('the job id hashes the project, key, phase, commit and build recipe, so a changed recipe names a new job', () => {
+    const id = releaseJobId('p-a', REQUEST);
+    expect(id).toMatch(/^[0-9a-f]{24}$/);
+    expect(releaseJobId('p-a', { ...REQUEST, dockerfile: 'Dockerfile', context: '.' })).toBe(id);
+    const changes: Partial<Parameters<typeof releaseJobId>[1]>[] = [
+      { phase: 'push' }, { commitId: 'abc1234def0' }, { registry: 'localhost:5001' }, { image: 'relay/other' }, { version: '1.4.1' },
+      { dockerfile: 'Other.Dockerfile' }, { context: 'app' },
+    ];
+    const changed = [releaseJobId('p-b', REQUEST), ...changes.map((change) => releaseJobId('p-a', { ...REQUEST, ...change }))];
+    expect(new Set([id, ...changed]).size).toBe(changed.length + 1);
   });
 });
 

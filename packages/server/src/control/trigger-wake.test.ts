@@ -32,24 +32,40 @@ test('a cold project whose schedule is due is woken once per hint, and one not y
   expect(fake.wake.mock.calls).toEqual([['p-a']]);
 });
 
-test('a project that cannot start is not woken again until its engine reports afresh, and a removed project is forgotten', async () => {
-  const fake = engines({}, true);
-  const wakeUp = wakeOf(fake, ['p-a']);
+test('a project that cannot start keeps its schedule, in memory and global.db, until a wake succeeds; a removed project is forgotten', async () => {
+  const store = controlStore({ now: 1 });
+  const states: Record<string, EngineState> = {};
+  const fake = engines(states, true);
+  const wakeUp = new TriggerWake({ engines: fake, exists: (projectId) => projectId === 'p-a', now: () => NOW, persistence: store.triggerHints });
   const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   wakeUp.hint('p-a', { nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
   wakeUp.hint('p-gone', { nextScheduleAt: NOW - 1, hasPreviewTrigger: true });
 
-  expect(await wakeUp.sweep()).toEqual(['p-a']);
   expect(await wakeUp.sweep()).toEqual([]);
-  wakeUp.hint('p-a', { nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
-  expect(await wakeUp.sweep()).toEqual(['p-a']);
+  expect(await wakeUp.sweep()).toEqual([]);
   expect(fake.wake.mock.calls).toEqual([['p-a'], ['p-a']]);
   expect(error).toHaveBeenCalledTimes(2);
   error.mockRestore();
+  expect(store.triggerHints.list().get('p-a')).toEqual({ nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
 
   // `p-gone` was dropped by the sweep: a failed preview of it wakes nothing
   wakeUp.unhealthy('p-gone', 'web failed');
   expect(fake.wake).toHaveBeenCalledTimes(2);
+});
+
+test('a hint the engine sends while its wake is under way is kept, not cleared by the wake that finished', async () => {
+  const store = controlStore({ now: 1 });
+  const states: Record<string, EngineState> = {};
+  const fake = engines(states);
+  const wakeUp = new TriggerWake({ engines: fake, exists: () => true, now: () => NOW, persistence: store.triggerHints });
+  fake.wake.mockImplementationOnce(async (projectId: string) => {
+    states[projectId] = 'active';
+    wakeUp.hint(projectId, { nextScheduleAt: NOW + 60_000, hasPreviewTrigger: true });
+  });
+  wakeUp.hint('p-a', { nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
+
+  expect(await wakeUp.sweep()).toEqual(['p-a']);
+  expect(store.triggerHints.list()).toEqual(new Map([['p-a', { nextScheduleAt: NOW + 60_000, hasPreviewTrigger: true }]]));
 });
 
 test('a failed preview goes straight to a running engine, wakes a cold one only when it watches for it, and leaves any other asleep', async () => {
