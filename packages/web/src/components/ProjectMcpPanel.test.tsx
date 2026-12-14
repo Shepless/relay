@@ -61,7 +61,14 @@ test('servers start off with a count; switching on sends enabled, shows the defa
 
   act(() => toggle('linear').click());
   await screen.answer([{ serverId: 'pg', scope: 'lead_and_playbooks' }, { serverId: 'linear', scope: 'all_agents' }]);
-  expect([document.querySelector('header')?.textContent, alert()]).toEqual(['External MCP servers2 of 2 onManage in System settings → Integrations', undefined]);
+  expect([document.querySelector('header')?.textContent, alert()]).toEqual(['4Agent ToolsConnections whose tools this project’s agents may call. Off by default.2 of 2 onManage connections', undefined]);
+});
+
+test('a sign-in-required server is switched off and says where to sign in', async () => {
+  const screen = render();
+  await screen.servers([server('sentry', { status: 'untested', authMode: 'oauth', oauth: { status: 'auth_required', clientId: null, clientRegistration: null, hasClientSecret: false, scope: null, expiresAt: null, lastError: null } })]);
+  await screen.answer([]);
+  expect([toggle('sentry').disabled, document.body.textContent?.includes('Sign in under Connections first')]).toEqual([true, true]);
 });
 
 test('a scope change is sent for an enabled server; a server that cannot attach may only be switched off', async () => {
@@ -72,7 +79,9 @@ test('a scope change is sent for an enabled server; a server that cannot attach 
   expect(screen.calls().at(-1)).toEqual({ op: 'set', serverId: 'pg', enabled: true, scope: 'all_agents' });
   expect([scopeDisabled('pg'), scopeDisabled('gone')]).toEqual([[true, true], [true, true]]);
   expect(toggle('sentry').disabled).toBe(true);
-  expect(document.body.textContent).toContain('Fix its connection in System settings first');
+  expect(Array.from(document.querySelectorAll('input')).some((input) => input.placeholder.length > 0)).toBe(false); // no per-tool instruction box
+  expect(document.body.textContent).not.toContain('Events');
+  expect(document.body.textContent).toContain('Fix its connection first');
   expect([toggle('gone').disabled, toggle('gone').getAttribute('aria-checked')]).toEqual([false, 'true']);
 });
 
@@ -91,7 +100,7 @@ test('no servers says where to add them', async () => {
   const screen = render();
   await screen.servers([]);
   await screen.answer([]);
-  expect(document.body.textContent).toContain('Add MCP servers in System settings → Integrations to enable them for this project.');
+  expect(document.body.textContent).toContain('Add connections with tools in System Settings to enable them for this project.');
   act(() => (Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Open System settings') as HTMLButtonElement).click());
   expect(window.location.hash).toBe('#/settings/integrations?from=p1');
 });

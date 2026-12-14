@@ -1,8 +1,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { Fragment, useState, type ReactNode } from 'react';
 import { RetentionSelect } from '../components/CleanupSheet';
-import { ProjectDeliveryPanel } from '../components/ProjectDeliveryPanel';
-import { ProjectIntegrationsPanel } from '../components/ProjectIntegrationsPanel';
+import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
 import { Button } from '../components/relay/Button';
 import { Input } from '../components/relay/Form';
@@ -22,29 +21,31 @@ import { Button as SolidButton } from '../ui/button';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
 
-type Tab = 'general' | 'delivery' | 'integrations' | 'engine';
+type Tab = 'general' | 'pipeline' | 'engine';
 type Tests = RpcOutput<'pipeline.tests'>;
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
 
-/** `short` is the phone label: four full labels would overflow the equal-width tabs at 390px. */
+/** `short` is the phone label: the full engine label would overflow the equal-width tabs at 390px. */
 const TABS: readonly { readonly value: Tab; readonly label: string; readonly short: string }[] = [
   { value: 'general', label: 'General', short: 'General' },
-  { value: 'delivery', label: 'Delivery & Releases', short: 'Delivery' },
-  { value: 'integrations', label: 'Integrations', short: 'Integrations' },
+  { value: 'pipeline', label: 'Pipeline', short: 'Pipeline' },
   { value: 'engine', label: 'Backups & Engine', short: 'Engine' },
 ];
 const STANDING = { passing: { tone: 'completed', text: 'Passing' }, failing: { tone: 'failed', text: 'Failing' } } as const;
 
 const isTab = (value: string | null): value is Tab => TABS.some((tab) => tab.value === value);
+/** The tabs `?tab=` used to name, folded into Pipeline so links already shared keep working. */
+const LEGACY_TABS = new Set(['delivery', 'integrations']);
+const tabOf = (asked: string | null): Tab => (isTab(asked) ? asked : LEGACY_TABS.has(asked ?? '') ? 'pipeline' : 'general');
 
 /**
- * One project's settings in four tabs (kept in the URL as `?tab=`): General (house rules link, checks), Delivery & Releases
- * (target branch, delivery mode, release policy), Integrations (each Area's integration) and Backups & Engine. The tabs sit in the top bar on a desktop and under it on a phone.
+ * One project's settings in three tabs (kept in the URL as `?tab=`): General (house rules link, checks), Pipeline
+ * (code & PRs, builds & releases, preview, agent tools) and Backups & Engine. The tabs sit in the top bar on a desktop and under it on a phone.
  */
 export function ProjectSettings({ projectId }: { readonly projectId: string }) {
   const phone = useMediaQuery(BELOW_MD);
   const asked = useLocation().params.get('tab');
-  const tab = isTab(asked) ? asked : 'general';
+  const tab = tabOf(asked);
   const choose = (next: string) => isTab(next) && navigate(projectHref(projectId, 'settings', { tab: next }));
   const scope = useProjectScope(projectId);
   const tabs = <Tabs items={TABS.map(({ value, label, short }) => ({ value, label: phone ? short : label }))} value={tab} onValueChange={choose} variant={phone ? 'equal' : 'bar'} />;
@@ -55,8 +56,7 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
       <Page width="narrow" gap={4}>
         {phone && <Text variant="small" muted>{scope}</Text>}
         {tab === 'general' && <Fragment key={projectId}><HouseRulesLink projectId={projectId} /><FileRetention projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
-        {tab === 'integrations' && <ProjectIntegrationsPanel key={projectId} projectId={projectId} />}
-        {tab === 'delivery' && <ProjectDeliveryPanel key={projectId} projectId={projectId} />}
+        {tab === 'pipeline' && <ProjectPipelinePanel key={projectId} projectId={projectId} />}
         {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} /></Fragment>}
       </Page>
     </>

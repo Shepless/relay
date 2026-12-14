@@ -1,4 +1,4 @@
-// Project settings → Integrations → External MCP servers: each project opts into the host's MCP servers one by one (off by
+// Project settings → Pipeline → stage 4, Agent Tools: each project opts into the host's MCP servers one by one (off by
 // default) and picks which roles see an enabled one. Servers come from the live `integrations` view; the opt-ins are
 // `integrations.mcpBindings`, applied optimistically and rolled back for that server alone when the host refuses.
 import { MCP_ROLE_SCOPES, mcpAttachable, mcpCardStatus, mcpIsLarge, type McpRoleScope, type McpServer, type RpcOutput } from '@relay-v3/contract';
@@ -12,7 +12,8 @@ import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Switch } from './relay/Form';
 import { Icon } from './relay/Icon';
-import { Panel, PanelRow } from './relay/Panel';
+import { PanelRow } from './relay/Panel';
+import { PipelineStage } from './PipelineStage';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusBadge } from './relay/Status';
 
@@ -35,7 +36,7 @@ function restored(current: Bound, serverId: string, before: McpRoleScope | undef
 const BLOCKED_TONE = { error: 'failed', auth_required: 'needs_user' } as const;
 
 function offNote(server: McpServer, attachable: boolean): string {
-  if (!attachable) return 'Fix its connection in System settings first';
+  if (!attachable) return mcpCardStatus(server) === 'auth_required' ? 'Sign in under Connections first' : 'Fix its connection first';
   return mcpIsLarge(server) ? 'Off — large toolset, best kept on Lead & Playbooks' : 'Off — agents in this project can’t see it';
 }
 
@@ -87,7 +88,7 @@ function Empty({ projectId }: { readonly projectId: string }) {
   return (
     <PanelRow className="flex-col justify-center py-6 text-center">
       <Icon name="plug" className="text-muted-foreground" />
-      <p className="small text-muted-foreground">Add MCP servers in System settings → Integrations to enable them for this project.</p>
+      <p className="small text-muted-foreground">Add connections with tools in System Settings to enable them for this project.</p>
       <Button size="sm" iconRight="external-link" onClick={() => navigate(settingsHref('integrations', projectId))}>Open System settings</Button>
     </PanelRow>
   );
@@ -137,13 +138,15 @@ function useMcpBindings(projectId: string) {
 }
 
 function ManageLink({ projectId, className }: { readonly projectId: string; readonly className?: string }) {
-  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsHref('integrations', projectId)}>Manage in System settings → Integrations</a>;
+  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsHref('integrations', projectId)}>Manage connections</a>;
 }
 
-function headerOf(servers: readonly McpServer[], bound: Bound, projectId: string) {
-  if (servers.length === 0) return {};
+const HEADER = { step: 4, title: 'Agent Tools', sub: 'Connections whose tools this project’s agents may call. Off by default.' } as const;
+
+function actionsOf(servers: readonly McpServer[], bound: Bound, projectId: string) {
+  if (servers.length === 0) return null;
   const on = servers.filter(({ id }) => bound.has(id)).length;
-  return { count: `${on} of ${servers.length} on`, actions: <ManageLink projectId={projectId} className="hidden md:inline" /> };
+  return <><span className="text-xs font-medium tabular-nums text-muted-foreground">{on} of {servers.length} on</span><ManageLink projectId={projectId} className="hidden md:inline" /></>;
 }
 
 export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
@@ -151,13 +154,13 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
   const { bound, error, busy, read, change } = useMcpBindings(projectId);
   if (servers === null || bound === null) {
     return (
-      <Panel title="External MCP servers">
+      <PipelineStage {...HEADER}>
         {error === null ? <PanelRow><Skeleton className="h-8 w-full" /></PanelRow> : bound === null && <ReadError error={error} onRetry={read} />}
-      </Panel>
+      </PipelineStage>
     );
   }
   return (
-    <Panel title="External MCP servers" {...headerOf(servers, bound, projectId)}>
+    <PipelineStage {...HEADER} actions={actionsOf(servers, bound, projectId)}>
       {servers.length === 0 && <Empty projectId={projectId} />}
       {servers.map((server) => (
         <ServerRow
@@ -169,6 +172,6 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
       ))}
       {servers.length > 0 && <PanelRow className="md:hidden"><ManageLink projectId={projectId} /></PanelRow>}
       {error !== null && <PanelRow><p role="alert" className="small text-destructive">{error}</p></PanelRow>}
-    </Panel>
+    </PipelineStage>
   );
 }
