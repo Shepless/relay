@@ -144,10 +144,23 @@ export async function uninstallService(ctx: ServiceContext): Promise<void> {
   throw unsupported(ctx);
 }
 
-/** Starts the installed service if stopped (`relay start`); a no-op when it already runs. */
+/** Starts the installed service if stopped (`relay start`, or after {@link stopService}); a no-op when it already runs. */
 export async function startService(ctx: ServiceContext): Promise<void> {
   if (ctx.platform === 'linux') return mustRun(ctx, 'systemctl', ['--user', 'start', SERVICE_UNIT]);
-  if (ctx.platform === 'darwin') return mustRun(ctx, 'launchctl', ['kickstart', guiTarget(ctx)]);
+  if (ctx.platform === 'darwin') {
+    await ctx.run('launchctl', ['bootstrap', `gui/${ctx.uid}`, plistPath(ctx.home)]); // already loaded is fine
+    return mustRun(ctx, 'launchctl', ['kickstart', guiTarget(ctx)]);
+  }
+  throw unsupported(ctx);
+}
+
+/** Stops the service and keeps it stopped (launchd's KeepAlive would revive a killed job, so the agent is booted out). */
+export async function stopService(ctx: ServiceContext): Promise<void> {
+  if (ctx.platform === 'linux') return mustRun(ctx, 'systemctl', ['--user', 'stop', SERVICE_UNIT]);
+  if (ctx.platform === 'darwin') {
+    await ctx.run('launchctl', ['bootout', guiTarget(ctx)]); // not loaded is already stopped
+    return;
+  }
   throw unsupported(ctx);
 }
 

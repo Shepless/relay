@@ -9,8 +9,8 @@ import { basename, join } from 'node:path';
 import type { BackupResult } from '../updater/backup';
 import type { SoakConfig } from '../updater/config';
 import { soakHealthy, type Clock } from '../updater/health';
-import type { HealthSample, InstallMode, Layout } from './runtime';
-import { restartService, type RunCommand, type ServiceContext } from './service';
+import { isInstallMode, parsePort, type HealthSample, type InstallMode, type Layout } from './runtime';
+import { startService, stopService, type RunCommand, type ServiceContext } from './service';
 
 const RELEASES_REPO = 'Shepless/relay';
 const KEEP_VERSIONS = 3;
@@ -120,9 +120,10 @@ interface ApplyPlan {
 export const applyArgs = (plan: ApplyPlan): string[] => ['_apply-update', plan.from, plan.to, String(plan.port), plan.mode];
 
 export function parseApplyArgs(args: readonly string[]): ApplyPlan {
-  const [from, to, port, mode] = args;
-  if (!from || !to || !Number.isInteger(Number(port)) || !mode) throw new Error('usage: relay _apply-update <from> <to> <port> <mode>');
-  return { from, to, port: Number(port), mode: mode as InstallMode };
+  const [from, to, portText, mode] = args;
+  const port = parsePort(portText);
+  if (!from || !to || port === null || !isInstallMode(mode)) throw new Error('usage: relay _apply-update <from> <to> <port 1-65535> <install mode>');
+  return { from, to, port, mode };
 }
 
 /** Starts `_apply-update` from the running (old) CLI, detached so restarting the server cannot take it down. */
@@ -132,13 +133,19 @@ export function spawnApply(nodePath: string, cli: string, plan: ApplyPlan, launc
 
 type UpdateStatus = 'succeeded' | 'rolled_back' | 'failed';
 
+/** Stops and starts the running Relay; `stop` returns only once the old process has exited and released its databases. */
+interface ServerControl {
+  stop(): Promise<void>;
+  start(): Promise<void>;
+}
+
 export interface ApplyDeps {
   readonly layout: Layout;
   readonly clock: Clock;
   readonly health: (port: number) => Promise<HealthSample | null>;
   readonly backup: (home: string, backupDir: string, keep: number) => Promise<BackupResult>;
   readonly restore: (backup: string, home: string) => Promise<number>;
-  readonly restart: () => Promise<void>;
+  readonly server: ServerControl;
   readonly pidAlive: (pid: number) => boolean;
 }
 
@@ -174,10 +181,12 @@ async function pruneVersions(versionsDir: string, keep: readonly string[]): Prom
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** The server is stopped before its databases are restored: overwriting a live WAL database would corrupt it. */
 async function rollback(deps: ApplyDeps, plan: ApplyPlan, prevTarget: string, backup: string): Promise<void> {
+  await deps.server.stop();
   await swapCurrent(deps.layout, prevTarget);
   await deps.restore(backup, deps.layout.dataHome);
-  await deps.restart();
+  await deps.server.start();
   // the previous version answering is what shows the rollback to the UI
   await soakHealthy(async () => (await deps.health(plan.port))?.ok === true, SOAK, deps.clock);
 }
@@ -205,14 +214,19 @@ export async function applyUpdate(deps: ApplyDeps, plan: ApplyPlan): Promise<Upd
     }
     try {
       await swapCurrent(layout, join(layout.versionsDir, plan.to));
-      await deps.restart();
+      await deps.server.stop();
+      await deps.server.start();
       const healthy = await soakHealthy(async () => {
         const seen = await deps.health(plan.port);
         return seen?.ok === true && seen.version === plan.to && seen.bootId !== before?.bootId;
       }, SOAK, deps.clock);
       if (!healthy) throw new Error(`Relay v${plan.to} did not pass the health soak`);
     } catch (error) {
-      await rollback(deps, plan, prevTarget, backupPath);
+      try {
+        await rollback(deps, plan, prevTarget, backupPath);
+      } catch (rollbackError) {
+        return await finish('failed', `${errorText(error)}; rollback failed: ${errorText(rollbackError)}`);
+      }
       return await finish('rolled_back', errorText(error));
     }
     await pruneVersions(layout.versionsDir, [plan.to, basename(prevTarget)]);
@@ -231,18 +245,21 @@ export interface DirectOps {
   readonly writePid: (pid: number) => Promise<void>;
 }
 
-/** Restarts for `mode`: the user service when there is one, else SIGTERM the recorded pid and start `relay-server.mjs` detached. */
-export function restartFor(mode: InstallMode, service: ServiceContext, direct: DirectOps, clock: Clock): () => Promise<void> {
-  if (mode === 'native-systemd' || mode === 'native-launchd') return () => restartService(service);
-  return async () => {
-    const pid = await direct.readPid();
-    if (pid !== null && direct.alive(pid)) {
+/** Controls Relay for `mode`: the user service when there is one, else SIGTERM the recorded pid and start `relay-server.mjs` detached. */
+export function serverControlFor(mode: InstallMode, service: ServiceContext, direct: DirectOps, clock: Clock): ServerControl {
+  if (mode === 'native-systemd' || mode === 'native-launchd') return { stop: () => stopService(service), start: () => startService(service) };
+  return {
+    stop: async () => {
+      const pid = await direct.readPid();
+      if (pid === null || !direct.alive(pid)) return;
       direct.kill(pid);
       const deadline = clock.now() + STOP_WAIT_MS;
       while (direct.alive(pid) && clock.now() < deadline) await clock.sleep(200);
       if (direct.alive(pid)) throw new Error(`Relay (pid ${pid}) did not stop within ${STOP_WAIT_MS / 1000}s`);
-    }
-    const started = direct.spawnServer();
-    if (started !== null) await direct.writePid(started);
+    },
+    start: async () => {
+      const started = direct.spawnServer();
+      if (started !== null) await direct.writePid(started);
+    },
   };
 }

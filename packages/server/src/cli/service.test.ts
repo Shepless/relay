@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { plistPath, unitPath } from './runtime';
-import { installService, renderLaunchdPlist, renderSystemdUnit, restartService, serviceStatus, startService, uninstallService, type ServiceContext } from './service';
+import { installService, renderLaunchdPlist, renderSystemdUnit, restartService, serviceStatus, startService, stopService, uninstallService, type ServiceContext } from './service';
 
 function context(platform: NodeJS.Platform, fail: (line: string) => boolean = () => false) {
   const calls: string[] = [];
@@ -46,15 +46,16 @@ test('systemd install writes the unit, enables it, and only warns when linger is
   expect(await installService(context('linux').ctx)).toBeNull();
 });
 
-test('systemd status, start, restart and uninstall drive systemctl and remove the unit', async () => {
+test('systemd status, start, stop, restart and uninstall drive systemctl and remove the unit', async () => {
   const { ctx, calls } = context('linux', (line) => line.includes('is-active'));
   await installService(ctx);
   expect(await serviceStatus(ctx)).toEqual({ installed: true, enabled: true, active: false });
   await startService(ctx);
+  await stopService(ctx);
   await restartService(ctx);
   await uninstallService(ctx);
   expect(existsSync(unitPath(ctx.home))).toBe(false);
-  expect(calls.slice(-4)).toEqual(['systemctl --user start relay.service', 'systemctl --user restart relay.service', 'systemctl --user disable --now relay.service', 'systemctl --user daemon-reload']);
+  expect(calls.slice(-5)).toEqual(['systemctl --user start relay.service', 'systemctl --user stop relay.service', 'systemctl --user restart relay.service', 'systemctl --user disable --now relay.service', 'systemctl --user daemon-reload']);
   expect(await serviceStatus(ctx)).toMatchObject({ installed: false });
 });
 
@@ -66,6 +67,10 @@ test('launchd install boots out any old agent, bootstraps the new one, and unins
   expect(await serviceStatus(ctx)).toEqual({ installed: true, enabled: true, active: true });
   await restartService(ctx);
   expect(calls.at(-1)).toBe('launchctl kickstart -k gui/501/dev.relay.server');
+  calls.length = 0;
+  await stopService(ctx); // booted out, so KeepAlive cannot revive it mid-restore
+  await startService(ctx); // bootstrapped again, then kicked
+  expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', `launchctl bootstrap gui/501 ${plistPath(ctx.home)}`, 'launchctl kickstart gui/501/dev.relay.server']);
   await uninstallService(ctx);
   expect(existsSync(plistPath(ctx.home))).toBe(false);
 });

@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { backupRelay, restoreDatabases } from '../updater/backup';
 import { realClock } from '../updater/health';
-import { readToken, resetAccess } from './auth-cli';
+import { noDataMessage, readToken, resetAccess, storedPort } from './auth-cli';
 import { fetchHealth, layoutOf, MIN_NODE, nodeVersionOk, openBrowser, portOf, detectInstallMode, realProbe, type InstallMode } from './runtime';
-import { applyUpdate, latestRelease, parseApplyArgs, restartFor, spawnApply, stageRelease, type DirectOps } from './self-update';
+import { applyUpdate, latestRelease, parseApplyArgs, serverControlFor, spawnApply, stageRelease, type DirectOps } from './self-update';
 import { installService, restartService, serviceStatus, startService, uninstallService, type CommandResult, type ServiceContext } from './service';
 
 /** Replaced by esbuild's `define` in scripts/build.mjs. */
@@ -21,10 +21,11 @@ const SCRIPT = fileURLToPath(import.meta.url);
 const HELP = `relay [start [path]] | serve | service install|status|uninstall | update [--check] [--version <v>] | auth token|reset | --version`;
 const env = process.env;
 const layout = layoutOf(env);
-const port = portOf(env);
 const out = (line: string): void => void process.stdout.write(`${line}\n`);
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 const mode = (): InstallMode => detectInstallMode(realProbe(SCRIPT));
+/** Read when a command needs it, not at load: the UI can move the port (saved in `global.db`) at any time. */
+const localPort = (): number => portOf(env, () => storedPort(layout.dataHome));
 
 function execRun(cmd: string, args: readonly string[]): Promise<CommandResult> {
   return new Promise((done) => {
@@ -53,7 +54,7 @@ const pidAlive = (pid: number): boolean => {
 const serverEntry = (): string => join(dirname(SCRIPT), 'relay-server.mjs');
 const isNativeService = (m: InstallMode): boolean => m === 'native-systemd' || m === 'native-launchd';
 
-async function waitHealthy(ms: number): Promise<boolean> {
+async function waitHealthy(port: number, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if ((await fetchHealth(port))?.ok) return true;
@@ -77,22 +78,27 @@ async function serve(extraEnv: Readonly<Record<string, string>>, onListening?: (
   onListening?.();
   return new Promise((done) => {
     child.on('exit', (code) => {
-      void rm(layout.pidFile, { force: true }).then(() => done(code ?? 1));
+      // `_apply-update` may already have recorded the server that replaces this one; only our own pid is ours to clear
+      void readFile(layout.pidFile, 'utf8')
+        .then((pid) => (pid.trim() === String(child.pid) ? rm(layout.pidFile, { force: true }) : undefined))
+        .catch(() => undefined) // no pidfile left: nothing to clear
+        .then(() => done(code ?? 1));
     });
   });
 }
 
 async function start(path: string | undefined): Promise<number> {
+  const port = localPort();
   const url = `http://127.0.0.1:${port}`;
   if ((await fetchHealth(port))?.ok) return reveal(url), 0;
   const ctx = serviceContext();
   if (isNativeService(mode()) && (await serviceStatus(ctx)).installed) {
     await startService(ctx);
-    if (!(await waitHealthy(15_000))) return out('Relay did not become healthy within 15 s; see `relay service status`.'), 1;
+    if (!(await waitHealthy(port, 15_000))) return out('Relay did not become healthy within 15 s; see `relay service status`.'), 1;
     return reveal(url), 0;
   }
   const extra = path ? { RELAY_INITIAL_PROJECT_PATH: resolve(path) } : {};
-  return serve(extra, () => void waitHealthy(30_000).then((ok) => ok && reveal(url)));
+  return serve(extra, () => void waitHealthy(port, 30_000).then((ok) => ok && reveal(url)));
 }
 
 async function service(action: string | undefined): Promise<number> {
@@ -125,7 +131,7 @@ async function update(argv: readonly string[]): Promise<number> {
   if (release.version === VERSION || (!found.newer && !values.version)) return out(`Relay v${VERSION} is up to date.`), 0;
   if (!existsSync(layout.currentLink)) return out(`Relay is not installed under ${layout.installDir}; reinstall with install.sh to enable updates.`), 1;
   await stageRelease({ fetchFn: fetch, run: execRun, layout }, release);
-  spawnApply(process.execPath, SCRIPT, { from: VERSION, to: release.version, port, mode: current });
+  spawnApply(process.execPath, SCRIPT, { from: VERSION, to: release.version, port: localPort(), mode: current });
   out(`Updating to v${release.version} in the background; it backs up first and rolls back if the new version is unhealthy. See ${layout.stateFile}.`);
   return 0;
 }
@@ -147,7 +153,7 @@ function directOps(): DirectOps {
 async function applyDetached(argv: readonly string[]): Promise<number> {
   const plan = parseApplyArgs(argv);
   const status = await applyUpdate(
-    { layout, clock: realClock, health: (p) => fetchHealth(p), backup: backupRelay, restore: restoreDatabases, restart: restartFor(plan.mode, serviceContext(), directOps(), realClock), pidAlive },
+    { layout, clock: realClock, health: (p) => fetchHealth(p), backup: backupRelay, restore: restoreDatabases, server: serverControlFor(plan.mode, serviceContext(), directOps(), realClock), pidAlive },
     plan,
   );
   return status === 'succeeded' ? 0 : 1;
@@ -161,6 +167,7 @@ async function auth(action: string | undefined): Promise<number> {
   }
   if (action !== 'reset') return out('usage: relay auth token|reset'), 1;
   const was = resetAccess(layout.dataHome);
+  if (was === null) return out(noDataMessage(layout.dataHome)), 1;
   out(`Access reset to local-only (was: ${was}); the token and Cloudflare settings are cleared.`);
   const ctx = serviceContext();
   if (isNativeService(mode()) && (await serviceStatus(ctx)).active) {

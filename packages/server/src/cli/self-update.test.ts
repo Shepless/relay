@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { fakeClock } from '../updater/fixture';
 import { layoutOf, type HealthSample, type Layout } from './runtime';
-import { applyArgs, applyUpdate, latestRelease, parseApplyArgs, restartFor, spawnApply, stageRelease, type ApplyDeps, type DirectOps, type ReleaseInfo } from './self-update';
+import { applyArgs, applyUpdate, latestRelease, parseApplyArgs, serverControlFor, spawnApply, stageRelease, type ApplyDeps, type DirectOps, type ReleaseInfo } from './self-update';
 import type { ServiceContext } from './service';
 
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status });
@@ -84,10 +84,13 @@ function applyHarness(layout: Layout, newVersion: string | null) {
     health,
     backup: async () => (calls.push('backup'), { path: '/backups/b1', projects: 0 }),
     restore: async (backup) => (calls.push(`restore ${backup}`), 1),
-    restart: async () => {
-      boot += 1;
-      running = readlinkSync(layout.currentLink).split('/').pop() === '3.33.0' && newVersion ? newVersion : '3.32.0';
-      calls.push(`restart -> ${running}`);
+    server: {
+      stop: async () => void calls.push('stop'),
+      start: async () => {
+        boot += 1;
+        running = readlinkSync(layout.currentLink).split('/').pop() === '3.33.0' && newVersion ? newVersion : '3.32.0';
+        calls.push(`start -> ${running}`);
+      },
     },
     pidAlive: () => false,
   };
@@ -99,20 +102,29 @@ test('a healthy update swaps the symlink, records success, prunes to the newest 
   const { deps, calls } = applyHarness(layout, '3.33.0');
   expect(await applyUpdate(deps, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('succeeded');
   expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.33.0'));
-  expect(calls).toEqual(['backup', 'restart -> 3.33.0']);
+  expect(calls).toEqual(['backup', 'stop', 'start -> 3.33.0']);
   expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.31.0', '3.32.0', '3.33.0']);
   expect(JSON.parse(readFileSync(layout.stateFile, 'utf8'))).toMatchObject({ status: 'succeeded', from: '3.32.0', to: '3.33.0' });
   expect(existsSync(layout.lockFile)).toBe(false);
 });
 
-test('a new version that never reports healthy rolls the symlink and databases back and restarts the old one', async () => {
+test('a new version that never reports healthy is stopped before the databases are restored, then the old one is started', async () => {
   const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
   const { deps, calls } = applyHarness(layout, '3.32.0'); // the new release keeps answering as the old version: its soak fails
   expect(await applyUpdate(deps, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('rolled_back');
   expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.32.0'));
-  expect(calls).toEqual(['backup', 'restart -> 3.32.0', 'restore /backups/b1', 'restart -> 3.32.0']);
+  expect(calls).toEqual(['backup', 'stop', 'start -> 3.32.0', 'stop', 'restore /backups/b1', 'start -> 3.32.0']);
   expect(JSON.parse(readFileSync(layout.stateFile, 'utf8'))).toMatchObject({ status: 'rolled_back', error: expect.stringContaining('health soak') });
   expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.33.0']);
+});
+
+test('a rollback that itself fails is recorded as failed with both errors and frees the lock', async () => {
+  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+  const { deps } = applyHarness(layout, '3.32.0');
+  const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
+  expect(await applyUpdate({ ...deps, restore: async () => Promise.reject(new Error('backup unreadable')) }, plan)).toBe('failed');
+  expect(JSON.parse(readFileSync(layout.stateFile, 'utf8')).error).toMatch(/health soak.*rollback failed: backup unreadable/);
+  expect(existsSync(layout.lockFile)).toBe(false);
 });
 
 test('a failed backup changes nothing, and a live lock refuses a second update while a stale one is taken over', async () => {
@@ -132,13 +144,15 @@ test('a failed backup changes nothing, and a live lock refuses a second update w
 test('the apply plan survives the command line and is spawned detached from the running CLI', () => {
   const plan = { from: '3.32.0', to: '3.33.0', port: 4170, mode: 'native-systemd' } as const;
   expect(parseApplyArgs(applyArgs(plan).slice(1))).toEqual(plan);
-  expect(() => parseApplyArgs(['3.32.0'])).toThrow(/usage/);
+  for (const bad of [['3.32.0'], ['3.32.0', '3.33.0', '', 'native-direct'], ['3.32.0', '3.33.0', '70000', 'native-direct'], ['3.32.0', '3.33.0', '4170', 'nonsense']]) {
+    expect(() => parseApplyArgs(bad)).toThrow(/usage/);
+  }
   const spawned: unknown[][] = [];
   spawnApply('/node', '/old/dist/relay-cli.mjs', plan, ((...args: unknown[]) => (spawned.push(args), { unref: () => undefined })) as never);
   expect(spawned).toEqual([['/node', ['/old/dist/relay-cli.mjs', '_apply-update', '3.32.0', '3.33.0', '4170', 'native-systemd'], { detached: true, stdio: 'ignore' }]]);
 });
 
-test('a service install restarts through the service manager; a direct one stops the old pid and starts the new server', async () => {
+test('a service install stops and starts through the service manager; a direct one stops the old pid and starts the new server', async () => {
   const log: string[] = [];
   const service = { platform: 'linux', run: async (cmd: string, args: readonly string[]) => (log.push([cmd, ...args].join(' ')), { code: 0, stdout: '' }) } as unknown as ServiceContext;
   let up = true;
@@ -150,11 +164,16 @@ test('a service install restarts through the service manager; a direct one stops
     writePid: async (pid) => void log.push(`pid ${pid}`),
   };
   const clock = { now: fakeClock().now, sleep: async () => void (up = false) };
-  await restartFor('native-systemd', service, direct, fakeClock())();
-  expect(log).toEqual(['systemctl --user restart relay.service']);
+  const systemd = serverControlFor('native-systemd', service, direct, fakeClock());
+  await systemd.stop();
+  await systemd.start();
+  expect(log).toEqual(['systemctl --user stop relay.service', 'systemctl --user start relay.service']);
   log.length = 0;
-  await restartFor('native-direct', service, direct, clock)();
+  const plain = serverControlFor('native-direct', service, direct, clock);
+  await plain.stop();
+  await plain.stop(); // already stopped: nothing to kill
+  await plain.start();
   expect(log).toEqual(['kill 77', 'spawn', 'pid 88']);
   up = true;
-  await expect(restartFor('native-direct', service, direct, fakeClock())()).rejects.toThrow(/did not stop/);
+  await expect(serverControlFor('native-direct', service, direct, fakeClock()).stop()).rejects.toThrow(/did not stop/);
 });

@@ -36,7 +36,14 @@ test('each of the five install modes is detected, in precedence order', () => {
 test('layout and port follow the server\'s own variables', () => {
   expect(layoutOf({}, '/h')).toMatchObject({ installDir: '/h/.relay', currentLink: '/h/.relay/current', lockFile: '/h/.relay/update.lock', dataHome: '/h/.relay-v3' });
   expect(layoutOf({ RELAY_INSTALL_DIR: '/opt/r', RELAY_GLOBAL_DB: '/data/global.db' }, '/h')).toMatchObject({ installDir: '/opt/r', dataHome: '/data' });
-  expect([portOf({}), portOf({ PORT: '8080' }), portOf({ RELAY_SERVER_PORT: '9000' }), portOf({ PORT: 'abc' })]).toEqual([4170, 8080, 9000, 4170]);
+  const none = () => null;
+  expect([portOf({}, none), portOf({ PORT: '8080' }, none), portOf({ RELAY_SERVER_PORT: '9000' }, none), portOf({ PORT: 'abc' }, none), portOf({ PORT: '70000' }, none)]).toEqual([4170, 8080, 9000, 4170, 4170]);
+  expect(portOf({ RELAY_PORT: '5000', PORT: '8080', RELAY_SERVER_PORT: '9000' }, none)).toBe(5000); // RELAY_PORT > PORT > RELAY_SERVER_PORT
+  expect(portOf({ PORT: '8080', RELAY_SERVER_PORT: '9000' }, none)).toBe(8080);
+  let read = 0;
+  expect(portOf({}, () => (read++, 4321))).toBe(4321); // the port the UI saved, when no variable manages it
+  expect(portOf({ PORT: '8080' }, () => (read++, 4321))).toBe(8080);
+  expect(read).toBe(1);
 });
 
 test('health is read from the loopback answer, and nothing answering is null', async () => {

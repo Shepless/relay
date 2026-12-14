@@ -54,10 +54,25 @@ export function layoutOf(env: Env, home: string = homedir()): Layout {
   };
 }
 
-/** The loopback port a local Relay listens on: the same variables the server reads, else the host-access default. */
-export function portOf(env: Env): number {
-  const port = Number(env['PORT'] || env['RELAY_PORT'] || env['RELAY_SERVER_PORT'] || DEFAULT_PORT);
-  return Number.isInteger(port) && port > 0 ? port : DEFAULT_PORT;
+export const isInstallMode = (value: string | undefined): value is InstallMode => INSTALL_MODES.some((mode) => mode === value);
+
+/** A TCP port from text: a whole number in 1..65535, else null. */
+export function parsePort(text: string | undefined): number | null {
+  if (!text || !/^\d+$/.test(text)) return null;
+  const port = Number(text);
+  return port >= 1 && port <= 65535 ? port : null;
+}
+
+/**
+ * The loopback port a local Relay listens on: `RELAY_PORT` > `PORT` > `RELAY_SERVER_PORT` (env-managed), else the port
+ * saved in `host_access` (`stored`, read only when no variable is set), else 4170.
+ */
+export function portOf(env: Env, stored: () => number | null): number {
+  for (const name of ['RELAY_PORT', 'PORT', 'RELAY_SERVER_PORT']) {
+    const port = parsePort(env[name]);
+    if (port !== null) return port;
+  }
+  return stored() ?? DEFAULT_PORT;
 }
 
 /** The machine facts install detection reads, injectable so each mode is provable without that machine. */
@@ -93,8 +108,7 @@ export function plistPath(home: string): string {
 export function detectInstallMode(probe: Probe): InstallMode {
   const { env, platform, home } = probe;
   const forced = env['RELAY_INSTALL_MODE'];
-  const mode = INSTALL_MODES.find((candidate) => candidate === forced);
-  if (mode) return mode;
+  if (isInstallMode(forced)) return forced;
   if (probe.exists('/.dockerenv') || sidecarConfigured(env)) return 'docker';
   const real = probe.exists(probe.scriptPath) ? probe.realpath(probe.scriptPath) : probe.scriptPath;
   if (HOMEBREW_PREFIXES.some((prefix) => real.startsWith(prefix))) return 'homebrew';

@@ -1,10 +1,10 @@
 import { openGlobalStore } from '@relay-v3/storage';
-import { copyFileSync, mkdtempSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { SecretBox, loadIntegrationKey } from '../control/secret-box';
-import { readToken, resetAccess } from './auth-cli';
+import { readToken, resetAccess, storedPort } from './auth-cli';
 
 /** A data home holding a real `global.db` and `integrations.key`, with the token sealed as the server seals it. */
 async function homeWithToken(token: string | null) {
@@ -39,4 +39,12 @@ test('`auth reset` returns the host to local-only and clears the token', async (
   const { conn, store } = openGlobalStore(join(home, 'global.db'));
   expect(store.hostAccess.get()).toMatchObject({ listenMode: 'local', authMode: 'local', tokenBlob: null, cookieSecretBlob: null });
   conn.db.close();
+});
+
+test('without a `global.db` reset and the saved port report null and create nothing; with one the saved port is read', async () => {
+  const empty = mkdtempSync(join(tmpdir(), 'relay-auth-empty-'));
+  expect(resetAccess(empty)).toBeNull();
+  expect(storedPort(empty)).toBeNull();
+  expect(existsSync(join(empty, 'global.db'))).toBe(false);
+  expect(storedPort(await homeWithToken(null))).toBe(4170);
 });
