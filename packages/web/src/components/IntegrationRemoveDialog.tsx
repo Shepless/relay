@@ -85,7 +85,7 @@ export function McpRemoveDialog({ server, onClose }: { readonly server: McpServe
     <RemoveShell
       title={`Remove ${server.name}?`}
       description="Its saved headers, environment values and sign-in are deleted from this server."
-      warning={used === 0 ? 'No project uses it.' : `${used} ${used === 1 ? 'project uses' : 'projects use'} it and lose its tools in new agent sessions.`}
+      warning={used === 0 ? 'No project uses it.' : `${used === 1 ? '1 project uses it and loses' : `${used} projects use it and lose`} its tools in new agent sessions.`}
       remove={() => socket.call('integrations.mcp', { op: 'remove', id: server.id })}
       onClose={onClose}
     />

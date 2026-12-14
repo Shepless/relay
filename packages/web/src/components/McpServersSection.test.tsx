@@ -39,7 +39,7 @@ const server = (id: string, extra: Partial<McpServer> = {}): McpServer => ({
   entries: [{ kind: 'header', key: 'Authorization', hint: '••••9f2a', sealed: true, value: null }], oauth: null, defaultScope: 'lead_and_playbooks',
   status: 'connected', toolCount: 14, toolNames: [], lastTestedAt: Date.now() - 240_000, lastError: null, usedByProjects: 2, createdAt: 0, updatedAt: 0, ...extra,
 });
-const oauth = (status: 'connected' | 'auth_required' | 'error') => ({ status, clientId: null, clientRegistration: null, hasClientSecret: false, scope: null, expiresAt: null, lastError: null });
+const oauth = (status: 'connected' | 'auth_required' | 'error', lastError: string | null = null) => ({ status, clientId: null, clientRegistration: null, hasClientSecret: false, scope: null, expiresAt: null, lastError });
 
 const card = (name: string) => document.querySelector<HTMLElement>(`article[aria-label="${name} MCP server"]`) ?? (() => { throw new Error(`no card ${name}`); })();
 const button = (text: string, scope: ParentNode = document) => {
@@ -75,6 +75,9 @@ test('each card shows its transport, status, tools, auth chip and footer; ≥ 25
     server('notion', { authMode: 'oauth', entries: [], oauth: oauth('auth_required'), status: 'untested' }),
     server('github', { toolCount: 48, usedByProjects: 1 }),
     server('db', { transport: 'stdio', url: null, command: 'pg-mcp', args: ['--ro'], authMode: 'none', entries: [{ kind: 'env', key: 'DATABASE_URL', hint: '••••41c0', sealed: true, value: null }] }),
+    server('bare', { authMode: 'headers', entries: [], status: 'untested' }),
+    server('mixed', { authMode: 'oauth', oauth: oauth('connected'), entries: [{ kind: 'header', key: 'X-Team', hint: 'core', sealed: false, value: null }] }),
+    server('expired', { authMode: 'oauth', entries: [], oauth: oauth('error', 'refresh token revoked'), status: 'connected', lastError: null }),
   ]);
   const text = (name: string) => card(name).textContent ?? '';
   const badge = (name: string) => card(name).querySelector('[data-tone]')?.textContent;
@@ -95,6 +98,15 @@ test('each card shows its transport, status, tools, auth chip and footer; ≥ 25
   expect(text('db')).toContain('Command');
   expect(text('db')).toContain('pg-mcp --ro');
   expect(text('db')).toContain('Spawns per session');
+  expect(text('bare')).toContain('Headers');
+  expect(text('bare')).not.toContain('No auth');
+  expect(text('mixed')).toContain('OAuth');
+  expect(text('mixed')).toContain('X-Team · core');
+  // a failed OAuth refresh is recorded on `oauth` only; the card still says what went wrong
+  expect(badge('expired')).toBe('Error');
+  expect(text('expired')).toContain('refresh token revoked');
+  expect(text('expired')).not.toContain('Used by');
+  expect(button('Reconnect', card('expired'))).toBeDefined();
 });
 
 test('Test spins and disables while pending, and a refused call is reported on that card only', async () => {
@@ -109,12 +121,24 @@ test('Test spins and disables while pending, and a refused call is reported on t
   expect(button('Test', card('a')).disabled).toBe(false);
 });
 
+test('Test reports a failure the server answered but did not record, and stays quiet when the card already shows it', async () => {
+  const screen = render([server('a'), server('b')]);
+  const result = { ok: false, message: 'Sign in first', toolCount: null, toolNames: [], httpKind: null, authRequired: true, testedAt: 1 };
+  click('Test', card('a'));
+  await screen.answer({ servers: [server('a'), server('b')], testResult: result });
+  expect(card('a').querySelector('[role="alert"]')?.textContent).toBe('Test failed: Sign in first');
+  click('Test', card('b'));
+  await screen.answer({ servers: [server('a'), server('b', { status: 'error', lastError: 'Sign in first' })], testResult: result });
+  expect(card('b').querySelector('[role="alert"]')).toBeNull();
+});
+
 test('Sign in opens a tab in the click and points it at the authorization URL; a failure closes it and says why', async () => {
-  const tab = { location: { href: '' }, close: vi.fn() };
+  const tab = { location: { href: '' }, close: vi.fn(), closed: false, opener: window as unknown };
   vi.stubGlobal('open', vi.fn(() => tab));
   const screen = render([server('notion', { authMode: 'oauth', entries: [], oauth: oauth('auth_required'), status: 'untested' })]);
   click('Sign in');
   expect(window.open).toHaveBeenCalledWith('', '_blank');
+  expect(tab.opener).toBeNull();
   expect(screen.calls()).toEqual([{ op: 'oauthStart', id: 'notion', redirectOrigin: window.location.origin }]);
   await screen.answer({ servers: [], authorizationUrl: 'https://auth.example.com/authorize?x=1' });
   expect(tab.location.href).toBe('https://auth.example.com/authorize?x=1');
@@ -134,7 +158,7 @@ test('a blocked tab shows the URL as a link and a paste field that finishes the 
   expect(card('notion').querySelector('a')?.getAttribute('href')).toBe('https://auth.example.com/authorize');
   const input = card('notion').querySelector('input') as HTMLInputElement;
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'http://localhost/cb?code=1');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, '  http://localhost/cb?code=1 ');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   click('Finish', card('notion'));

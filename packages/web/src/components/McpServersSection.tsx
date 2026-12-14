@@ -67,12 +67,15 @@ export function McpServersSection({ servers, onAdd, onEdit }: SectionProps) {
   );
 }
 
-/** The one line naming how the server authenticates: its first sealed or plain entry, OAuth, or nothing. */
+/** How the server authenticates: OAuth (alongside any custom header it also sends), its first sealed or plain entry, or the bare mode. */
 function AuthChip({ server }: { readonly server: McpServer }) {
   const entry = server.entries[0];
-  if (entry !== undefined) return <Chip icon="key-round" code>{`${entry.key} · ${entry.hint}`}</Chip>;
+  const entryChip = entry !== undefined && <Chip icon="key-round" code>{`${entry.key} · ${entry.hint}`}</Chip>;
+  if (server.authMode === 'oauth') return <><Chip icon="shield">OAuth</Chip>{entryChip}</>;
+  if (entryChip !== false) return entryChip;
   if (server.transport === 'stdio') return null;
-  return <Chip icon="shield">{server.authMode === 'oauth' ? 'OAuth' : 'No auth'}</Chip>;
+  // a headers server added without any header yet (e.g. by Lead's mcp_add) is not the same as one that needs none
+  return <Chip icon="shield">{server.authMode === 'headers' ? 'Headers' : 'No auth'}</Chip>;
 }
 
 function ToolsBadge({ server }: { readonly server: McpServer }) {
@@ -100,6 +103,12 @@ function McpCard({ server, onEdit, onRemove }: CardProps) {
     setTesting(true);
     setError(null);
     socket.call('integrations.mcp', { op: 'test', id: server.id })
+      .then(({ servers, testResult }) => {
+        if (testResult === undefined || testResult.ok) return;
+        // some failures (probe cap, OAuth not signed in) are answered but not recorded on the server, so the card must say them
+        const saved = servers.find((each) => each.id === server.id);
+        if (saved?.status !== 'error' || saved.lastError !== testResult.message) setError(`Test failed: ${testResult.message}`);
+      })
       .catch((failure: unknown) => setError(`Test failed: ${messageOf(failure)}`))
       .finally(() => setTesting(false));
   };
@@ -128,8 +137,8 @@ function McpCard({ server, onEdit, onRemove }: CardProps) {
       {mcpIsLarge(server) && <Text variant="small" as="p" className="text-warning">Large toolset — keep on Lead &amp; Playbooks only to save context.</Text>}
       <Divider />
       <Row gap={2} wrap>
-        <Footer server={server} />
-        <SignIn server={server} status={status} />
+        <Footer server={server} status={status} />
+        {needsSignIn(server, status) && <SignIn server={server} />}
         <Button size="sm" icon="refresh-cw" loading={testing} disabled={testing} onClick={runTest}>{testing ? 'Testing…' : 'Test'}</Button>
       </Row>
       {error !== null && <Text variant="small" as="p" className="break-words text-destructive"><span role="alert">{error}</span></Text>}
@@ -137,39 +146,47 @@ function McpCard({ server, onEdit, onRemove }: CardProps) {
   );
 }
 
-function Footer({ server }: { readonly server: McpServer }) {
-  if (server.status === 'error' && server.lastError !== null) {
-    return <Text variant="small" as="p" className="min-w-0 flex-1 break-words text-destructive">{server.lastError}</Text>;
+interface StatusProps {
+  readonly server: McpServer;
+  readonly status: ReturnType<typeof mcpCardStatus>;
+}
+
+/** An OAuth refresh failure lives on `oauth`, leaving the server's own probe status untouched. */
+const oauthFailed = (server: McpServer) => server.authMode === 'oauth' && server.oauth?.status === 'error';
+
+function Footer({ server, status }: StatusProps) {
+  const error = status === 'error' ? (oauthFailed(server) ? (server.oauth?.lastError ?? server.lastError) : server.lastError) : null;
+  if (error !== null) {
+    return <Text variant="small" as="p" className="min-w-0 flex-1 break-words text-destructive">{error}</Text>;
   }
   const used = `Used by ${server.usedByProjects} ${server.usedByProjects === 1 ? 'project' : 'projects'}`;
   return <Text variant="small" muted as="p" className="min-w-0 flex-1">{used} · {server.lastTestedAt === null ? 'not tested yet' : `tested ${ago(server.lastTestedAt)}`}</Text>;
 }
 
-interface SignInProps {
-  readonly server: McpServer;
-  readonly status: ReturnType<typeof mcpCardStatus>;
-}
+const needsSignIn = (server: McpServer, status: StatusProps['status']) => status === 'auth_required' || oauthFailed(server);
 
 /**
  * OAuth sign-in. The tab opens synchronously in the click so popup blockers allow it; if it was blocked the authorization
  * address is shown as a link instead, with a field to paste the address the server sent the owner back to.
  */
-function SignIn({ server, status }: SignInProps) {
+function SignIn({ server }: { readonly server: McpServer }) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [blockedUrl, setBlockedUrl] = useState<string | null>(null);
   const [pasted, setPasted] = useState('');
-  const reconnect = server.authMode === 'oauth' && server.oauth?.status === 'error';
-  if (status !== 'auth_required' && !reconnect) return null;
+  const reconnect = oauthFailed(server);
   const start = () => {
     const tab = window.open('', '_blank');
+    // the third-party sign-in page must not be able to script this one
+    if (tab !== null) tab.opener = null;
     setBusy(true);
     setError(null);
+    setBlockedUrl(null);
     socket.call('integrations.mcp', { op: 'oauthStart', id: server.id, redirectOrigin: window.location.origin }).then(
       ({ authorizationUrl }) => {
         if (authorizationUrl === undefined) throw new Error('the server gave no sign-in address');
-        if (tab === null) setBlockedUrl(authorizationUrl);
+        if (tab === null || tab.closed) setBlockedUrl(authorizationUrl);
         else tab.location.href = authorizationUrl;
       },
     ).catch((failure: unknown) => {
@@ -180,7 +197,7 @@ function SignIn({ server, status }: SignInProps) {
   const finish = () => {
     setBusy(true);
     setError(null);
-    socket.call('integrations.mcp', { op: 'oauthFinish', id: server.id, callbackUrl: pasted })
+    socket.call('integrations.mcp', { op: 'oauthFinish', id: server.id, callbackUrl: pasted.trim() })
       .then(() => { setBlockedUrl(null); setPasted(''); })
       .catch((failure: unknown) => setError(`Sign-in failed: ${messageOf(failure)}`))
       .finally(() => setBusy(false));
