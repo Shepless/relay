@@ -3,8 +3,11 @@ import { useCallback, useMemo, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
-import { GateControl, RUN_STYLE, StepRow, StopRun, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
-import { StatusBadge } from './relay/Status';
+import { GateBar, StopBar } from './PlaybookGateBar';
+import { RUN_STYLE, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
+import { Badge } from './relay/Badge';
+import { Button } from './relay/Button';
+import { StatusBadge, StatusIcon, STEP_STATUS_TONE } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { OpenedRecord } from './records';
 import { duration } from './SliceStepTrack';
@@ -44,15 +47,15 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
         onOpenChange={(open) => !open && onClose()}
         kind="inspector"
         className="max-md:h-[92vh]"
-        breadcrumb={run?.workflowSlug}
         title={title}
         badges={run === null ? undefined : <RunBadges run={run} />}
+        footer={run === null ? undefined : <RunFooter run={run} actions={actions} />}
       >
         <div className="flex min-w-0 flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
           {run === null ? (
             <p className="text-muted-foreground">{rail === null ? 'Loading the playbook…' : 'This run is no longer on the rail.'}</p>
           ) : (
-            <RunBody run={run} actions={actions} openRecord={openRecord} onOpenStep={setOpenedStep} />
+            <RunBody run={run} openRecord={openRecord} onOpenStep={setOpenedStep} />
           )}
           {recordError !== null && <p role="alert" className="small break-words text-destructive">{recordError}</p>}
         </div>
@@ -82,49 +85,111 @@ function useWatchedStep(run: Run | null, openedStep: Step | null, title: string)
   }, [openedStep, run, title]);
 }
 
+/** `ui_design` → `Ui design`: the workflow's slug as a readable pill. */
+const workflowWord = (slug: string) => {
+  const words = slug.replace(/[_-]+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+const runningStep = (run: Run) => run.steps.find((step) => step.status === 'running');
+const routeOf = (step: Step) => (step.model === undefined ? null : step.runner === undefined ? step.model : `${step.model} · ${step.runner}`);
+
 function RunBadges({ run }: { readonly run: Run }) {
   const style = RUN_STYLE[run.state];
+  const now = useNow(run.state === 'running');
+  const active = runningStep(run);
+  const route = active === undefined ? null : routeOf(active);
   return (
-    <>
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <Badge variant="outline">{workflowWord(run.workflowSlug)}</Badge>
       <StatusBadge tone={style.tone} icon={false}>{style.word}</StatusBadge>
+      <span className="caption text-muted-foreground">{duration((run.state === 'running' ? now : run.updatedAt) - run.createdAt)}</span>
       <span className="caption text-muted-foreground">{run.steps.filter((step) => step.status === 'succeeded').length}/{run.steps.length} steps</span>
-    </>
+      {route !== null && <Badge variant="outline">{route}</Badge>}
+    </div>
+  );
+}
+
+/** The sticky bar: Stop while running, the gate's answers while it waits. */
+function RunFooter({ run, actions }: { readonly run: Run; readonly actions: PlaybookSlideOverProps['actions'] }) {
+  if (run.state === 'running') return <StopBar runId={run.runId} stop={actions.stop} />;
+  if (run.state === 'awaiting_gate') return <GateBar runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />;
+  return null;
+}
+
+/** The whole objective in a framed card; a long one folds to a few lines (at a word, never mid-word) and unfolds on ask. */
+function ObjectiveCard({ objective }: { readonly objective: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = objective.length > 280;
+  return (
+    <section aria-label="Objective" className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card px-3 py-2.5">
+      <h3 className="caption uppercase tracking-wide text-muted-foreground">Objective</h3>
+      <p className={`small whitespace-pre-wrap [overflow-wrap:anywhere] ${long && !expanded ? 'line-clamp-4' : ''}`}>{objective}</p>
+      {long && <Button variant="ghost" size="sm" className="self-start" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'Show all'}</Button>}
+    </section>
   );
 }
 
 interface RunBodyProps {
   readonly run: Run;
-  readonly actions: PlaybookSlideOverProps['actions'];
   readonly openRecord: (path: string) => void;
   readonly onOpenStep: (step: Step) => void;
 }
 
-function RunBody({ run, actions, openRecord, onOpenStep }: RunBodyProps) {
+function RunBody({ run, openRecord, onOpenStep }: RunBodyProps) {
   const now = useNow(run.steps.some((step) => step.status === 'running'));
   return (
     <>
-      {run.objective !== '' && <p className="small break-words text-muted-foreground">{run.objective}</p>}
-      <ol className="-mx-2 flex min-w-0 flex-col gap-1" aria-label="Steps">
-        {run.steps.map((step) => (
-          <li key={step.name} className="min-w-0">
-            <StepRow step={step} onOpen={step.sessionId === null ? null : () => onOpenStep(step)} />
-            {step.startedAt !== null && <p className="caption pl-4 text-muted-foreground">{duration((step.endedAt ?? now) - step.startedAt)}</p>}
-            {step.gateNote !== undefined && <p className="caption pl-4 break-words text-muted-foreground">Your note: {step.gateNote}</p>}
-            {step.artifacts.length > 0 && (
-              <ul className="flex min-w-0 flex-col gap-0.5 pl-4">
-                {step.artifacts.map((artifact) => (
-                  <li key={artifact.path} className="min-w-0">
-                    <RecordRow artifact={artifact} openRecord={openRecord} />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </li>
+      {run.objective !== '' && <ObjectiveCard objective={run.objective} />}
+      <ol className="flex min-w-0 flex-col" aria-label="Steps">
+        {run.steps.map((step, index) => (
+          <StepItem key={step.name} step={step} number={index + 1} last={index === run.steps.length - 1} now={now} openRecord={openRecord} onOpen={step.sessionId === null ? null : () => onOpenStep(step)} />
         ))}
       </ol>
       {run.error !== null && <p role="alert" className="small break-words text-destructive">{run.error}</p>}
-      {run.state === 'running' && <StopRun runId={run.runId} stop={actions.stop} />}
-      {run.state === 'awaiting_gate' && <GateControl runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />}
     </>
+  );
+}
+
+interface StepItemProps {
+  readonly step: Step;
+  readonly number: number;
+  readonly last: boolean;
+  readonly now: number;
+  readonly openRecord: (path: string) => void;
+  readonly onOpen: (() => void) | null;
+}
+
+const STEP_WORD: Readonly<Record<Step['status'], string>> = { pending: 'Pending', running: 'Running', waiting: 'Waiting for approval', succeeded: 'Succeeded', failed: 'Failed', stopped: 'Stopped' };
+
+/** One step on the vertical stepper: status icon on the connector line, name, route pill, time, what it said and kept. */
+function StepItem({ step, number, last, now, openRecord, onOpen }: StepItemProps) {
+  const route = routeOf(step);
+  return (
+    <li className="flex min-w-0 gap-3">
+      <div className="flex flex-col items-center">
+        <span role="img" aria-label={STEP_WORD[step.status]} className="inline-flex pt-0.5"><StatusIcon tone={STEP_STATUS_TONE[step.status]} /></span>
+        {!last && <span aria-hidden="true" className="mt-1 w-px flex-1 bg-border" />}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-1 pb-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="small min-w-0 break-words font-medium">{number}. {step.name}</span>
+          {route !== null && <Badge variant="outline">{route}</Badge>}
+          {step.startedAt !== null && <span className="caption text-muted-foreground">{duration((step.endedAt ?? now) - step.startedAt)}</span>}
+          {onOpen !== null && <Button variant="ghost" size="sm" className="ml-auto" onClick={onOpen} aria-label={`Open ${step.name} transcript`}>Transcript</Button>}
+        </div>
+        {step.summary !== undefined && step.summary !== '' && <p className="small break-words text-muted-foreground">{step.summary}</p>}
+        {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
+        {step.artifacts.length > 0 && (
+          <ul className="flex min-w-0 flex-col gap-1">
+            {step.artifacts.map((artifact) => (
+              <li key={artifact.path} className="min-w-0 rounded-md border border-border bg-card">
+                <RecordRow artifact={artifact} openRecord={openRecord} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </li>
   );
 }

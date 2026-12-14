@@ -19,9 +19,9 @@ const step = (name: string, type: string, status: string, over: object = {}) => 
 const REPORT = { type: 'report', title: 'Launch research', path: 'reports/launch-research.md' };
 /** A playbook run as the `workRail` view carries it: one step done (kept a report, ran in a session), then the gate. */
 const run = (state: string, over: object = {}) => ({
-  runId: RUN, workflowSlug: 'research', title: 'Plan the launch', objective: 'Find the best launch week', state, error: null, createdAt: 0, updatedAt: 0,
+  runId: RUN, workflowSlug: 'ui_design', title: 'Plan the launch', objective: 'Find the best launch week', state, error: null, createdAt: 0, updatedAt: 0,
   steps: [
-    step('research', 'agent', 'succeeded', { sessionId: SESSION, artifacts: [REPORT], startedAt: 1_000, endedAt: 66_000 }),
+    step('research', 'agent', 'succeeded', { sessionId: SESSION, artifacts: [REPORT], startedAt: 1_000, endedAt: 66_000, model: 'opus-5', runner: 'claude', summary: 'Found week 12' }),
     step('approve plan', 'gate', state === 'awaiting_gate' ? 'waiting' : 'succeeded', { gateNote: state === 'awaiting_gate' ? undefined : 'Go' }),
   ],
   ...over,
@@ -88,7 +88,12 @@ test('a run opens as an inspector sheet that follows the workRail view: loading,
   expect(title()).toBe('Plan the launch');
   expect(header()).toContain('Waiting for approval');
   expect(header()).toContain('1/2 steps');
-  expect(text()).toContain('Find the best launch week');
+  expect(header()).toContain('Ui design');
+  expect(header()).not.toContain('ui_design');
+  expect(dialog()?.querySelector('section[aria-label="Objective"]')?.textContent).toContain('Find the best launch week');
+  expect(text()).toContain('opus-5 · claude');
+  expect(text()).toContain('Found week 12');
+  expect(text()).not.toContain('agent');
   const steps = Array.from(dialog()!.querySelectorAll('ol[aria-label="Steps"] > li'));
   expect(steps.map((each) => each.querySelector('[role="img"]')?.getAttribute('aria-label'))).toEqual(['Succeeded', 'Waiting for approval']);
   expect(steps[0]?.textContent).toContain('1m'); // endedAt - startedAt
@@ -120,24 +125,33 @@ test('a kept record opens in the viewer from its row, and a step that ran opens 
   expect(sheets).toEqual(['Plan the launch', 'Plan the launch · research']);
 });
 
-test('at its gate the run asks Approve, Redo the step before it (note required) or Stop, then offers Stop alone once running again', async () => {
+test('a long objective is whole in the card and folds on ask', () => {
+  const screen = open();
+  const objective = 'word '.repeat(100).trim();
+  screen.show(run('completed', { objective }));
+  expect(dialog()?.querySelector('section[aria-label="Objective"]')?.textContent).toContain(objective);
+  act(() => button('Show all').click());
+  expect(button('Show less')).toBeDefined();
+});
+
+test('at its gate the sticky bar asks Approve, Request changes to the step before it (note required) or Stop, then offers Stop alone once running again', async () => {
   const screen = open();
   screen.show(run('awaiting_gate'));
   expect(button('Stop')).toBeDefined();
-  expect(button('Redo research')).toBeDefined();
-
-  act(() => button('Redo research').click());
-  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Say what research should change, then redo it.');
+  act(() => button('Request changes').click());
+  expect(dialog()?.querySelector('textarea')).not.toBeNull();
+  act(() => button('Request changes').click());
+  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Say what research should change, then send it back.');
   expect(screen.actions.resolveGate).not.toHaveBeenCalled();
 
-  await act(async () => button(/Approve/).click());
+  await act(async () => button('Approve').click());
   expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, true, undefined);
   await act(async () => button('Stop').click());
   expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, false, undefined);
 
   screen.show(run('running', { steps: [step('research', 'agent', 'running', { startedAt: 1_000 })] }));
   expect(dialog()?.querySelector('textarea')).toBeNull();
-  expect(button(/Approve/)).toBeUndefined();
+  expect(button('Approve')).toBeUndefined();
   await act(async () => button('Stop').click());
   expect(screen.actions.stop).toHaveBeenCalledWith(RUN);
 });

@@ -127,7 +127,7 @@ export function StepRow({ step, onOpen }: { readonly step: PlaybookStep; readonl
 }
 
 /** One ask at a time: busy while it is out, and why it failed if it did. The card itself shows the outcome once the engine rewrites it. */
-function useAsk() {
+export function useAsk() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ask = (send: () => Promise<unknown>) => {
@@ -158,7 +158,7 @@ export function StopRun({ runId, stop }: { readonly runId: RunId; readonly stop:
 }
 
 /** The step an owner can send back at the gate the run waits at: the last non-gate step before it, as the engine picks it; null when none precedes it. */
-const redoStepOf = (steps: readonly { readonly name: string; readonly type: string; readonly status: string }[]): string | null => {
+export const redoStepOf = (steps: readonly { readonly name: string; readonly type: string; readonly status: string }[]): string | null => {
   const gateAt = steps.findIndex((step) => step.type === 'gate' && step.status === 'waiting');
   return gateAt < 0 ? null : (steps.slice(0, gateAt).findLast((step) => step.type !== 'gate')?.name ?? null);
 };
