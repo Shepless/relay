@@ -45,7 +45,8 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const repository = name.trim();
-  const cloneFolder = (typedFolder ?? folderOf(url)).trim();
+  const cloneInput = typedFolder ?? folderOf(url);
+  const cloneFolder = cloneInput.trim();
   const ready = isReady(source, { folder, parent, repository, url, cloneFolder, projectsDir });
   const requestOf = () => {
     if (source === 'folder') return { op: 'folder', path: folder.trim() } as const;
@@ -83,7 +84,7 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
   return (
     <Modal size="dialog" open onOpenChange={(next) => !next && !busy && onClose()} title="Add project" description="Add a folder you already have, or start a new repository">
       {browsing ? (
-        <FolderPicker start={chosen.startsWith('/') ? chosen : (projectsDir ?? '~')} projectsDir={projectsDir} allowCreate={source === 'init'} onPick={picked} onCancel={() => setBrowsing(false)} />
+        <FolderPicker start={browseStart(chosen, projectsDir)} projectsDir={projectsDir} allowCreate={source === 'init'} onPick={picked} onCancel={() => setBrowsing(false)} />
       ) : (
         <form onSubmit={add} className="flex flex-col gap-3 px-4 py-3 text-sm">
           {/* The source is locked while an add runs, so its result always lands on the tab that started it. */}
@@ -91,7 +92,7 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
           {source === 'folder' ? (
             <PathField label="Folder" value={folder} onChange={setFolder} onBrowse={() => setBrowsing(true)} />
           ) : source === 'clone' ? (
-            <CloneFields url={url} onUrl={setUrl} folder={typedFolder ?? folderOf(url)} onFolder={setTypedFolder} projectsDir={projectsDir} hostLoaded={host !== null} branch={branch} onBranch={setBranch} />
+            <CloneFields url={url} onUrl={setUrl} folder={cloneInput} onFolder={setTypedFolder} projectsDir={projectsDir} hostLoaded={host !== null} branch={branch} onBranch={setBranch} />
           ) : (
             <>
               <PathField label="Parent folder" value={parent} onChange={setParent} onBrowse={() => setBrowsing(true)} />
@@ -113,6 +114,11 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
       )}
     </Modal>
   );
+}
+
+/** Where `Browse` opens: the typed absolute path if one is there, else the projects folder, else the host user's home. */
+function browseStart(chosen: string, projectsDir: string | undefined): string {
+  return chosen.startsWith('/') ? chosen : (projectsDir ?? '~');
 }
 
 /** A single new folder's name: not empty and not a path. */

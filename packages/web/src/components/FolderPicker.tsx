@@ -41,11 +41,18 @@ interface FolderPickerProps {
   readonly onCancel: () => void;
 }
 
+/** Filters a loaded folder listing by hidden-folder visibility and the typed query; returns `null` while loading. */
+function visibleFolders(shown: Listing | null, filter: string, showHidden: boolean): readonly FolderEntry[] | null {
+  if (shown === null) return null;
+  const needle = filter.trim().toLowerCase();
+  return shown.folders.filter((entry) => (showHidden || !entry.name.startsWith('.')) && entry.name.toLowerCase().includes(needle));
+}
+
 /**
  * Walks the host's folders (`global.projects.browse`) to choose one: breadcrumbs, quick jumps, a filter, git
  * repositories marked and selectable in one click. `onPick` gets the chosen folder.
  */
-export function FolderPicker({ start, projectsDir, allowCreate = false, onPick, onCancel }: FolderPickerProps) {
+export function FolderPicker({ start, projectsDir, allowCreate, onPick, onCancel }: FolderPickerProps) {
   const socket = useTransport();
   const [path, setPath] = useState(start);
   const [listing, setListing] = useState<Listing | null>(null);
@@ -74,27 +81,43 @@ export function FolderPicker({ start, projectsDir, allowCreate = false, onPick, 
   const shown = listing?.of === path ? listing : null;
   const here = shown?.path ?? path;
   const failure = problem ?? shown?.problem ?? null;
-  const needle = filter.trim().toLowerCase();
-  const visible = shown === null ? null : shown.folders.filter((entry) => (showHidden || !entry.name.startsWith('.')) && entry.name.toLowerCase().includes(needle));
+  const visible = visibleFolders(shown, filter, showHidden);
   return (
     <div className="flex flex-col gap-3 px-4 py-3 text-sm">
       <div className="flex items-center gap-2">
         <IconButton icon="arrow-up" label="Go up one folder" variant="outline" disabled={here === '/'} onClick={() => open(parentOf(here))} />
         <Breadcrumbs path={here} onOpen={open} />
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {projectsDir !== undefined && <Button size="sm" onClick={() => open(projectsDir)}>Projects</Button>}
-        {homeDir !== null && <Button size="sm" onClick={() => open(homeDir)}>Home</Button>}
-        <Input aria-label="Filter folders" placeholder="Filter folders" value={filter} onChange={(event) => setFilter(event.target.value)} className="min-w-32 flex-1" />
-        <Checkbox checked={showHidden} onCheckedChange={setShowHidden}>Show hidden</Checkbox>
-      </div>
+      <FilterBar projectsDir={projectsDir} homeDir={homeDir} filter={filter} showHidden={showHidden} onOpen={open} onFilter={setFilter} onShowHidden={setShowHidden} />
       <FolderList folders={visible} onOpen={(name) => open(joinPath(here, name))} onSelect={(name) => onPick(joinPath(here, name))} />
-      {allowCreate && <NewFolder parent={here} onProblem={setProblem} onCreated={open} />}
+      {allowCreate === true && <NewFolder parent={here} onProblem={setProblem} onCreated={open} />}
       {failure !== null && <p role="alert" className="text-destructive">{failure}</p>}
       <div className="flex justify-end gap-2">
         <Button onClick={onCancel}>Cancel</Button>
         <Button variant="primary" onClick={() => onPick(here)}>Use this folder</Button>
       </div>
+    </div>
+  );
+}
+
+interface FilterBarProps {
+  readonly projectsDir: string | undefined;
+  readonly homeDir: string | null;
+  readonly filter: string;
+  readonly showHidden: boolean;
+  readonly onOpen: (path: string) => void;
+  readonly onFilter: (value: string) => void;
+  readonly onShowHidden: (checked: boolean) => void;
+}
+
+/** Quick-jump chips (`Projects` and `Home`), instant folder filter, and hidden-dotfolder toggle. */
+function FilterBar({ projectsDir, homeDir, filter, showHidden, onOpen, onFilter, onShowHidden }: FilterBarProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {projectsDir !== undefined && <Button size="sm" onClick={() => onOpen(projectsDir)}>Projects</Button>}
+      {homeDir !== null && <Button size="sm" onClick={() => onOpen(homeDir)}>Home</Button>}
+      <Input aria-label="Filter folders" placeholder="Filter folders" value={filter} onChange={(event) => onFilter(event.target.value)} className="min-w-32 flex-1" />
+      <Checkbox checked={showHidden} onCheckedChange={onShowHidden}>Show hidden</Checkbox>
     </div>
   );
 }
