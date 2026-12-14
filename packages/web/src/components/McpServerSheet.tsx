@@ -65,17 +65,19 @@ interface Draft {
   readonly scope: McpRoleScope;
 }
 
-const draftOf = (server: McpServer | null): Draft => ({
-  name: server?.name ?? '',
-  transport: server?.transport ?? 'http',
-  url: server?.url ?? '',
-  authMode: server?.authMode ?? 'none',
+const BLANK_DRAFT: Draft = { name: '', transport: 'http', url: '', authMode: 'none', headers: [], command: '', args: '', env: [], scope: 'lead_and_playbooks' };
+
+const draftOf = (server: McpServer | null): Draft => server === null ? BLANK_DRAFT : {
+  name: server.name,
+  transport: server.transport,
+  url: server.url ?? '',
+  authMode: server.authMode,
   headers: entryRowsOf(server, 'header'),
-  command: server?.command ?? '',
-  args: (server?.args ?? []).map(quoteArg).join(' '),
+  command: server.command ?? '',
+  args: server.args.map(quoteArg).join(' '),
   env: entryRowsOf(server, 'env'),
-  scope: server?.defaultScope ?? 'lead_and_playbooks',
-});
+  scope: server.defaultScope,
+};
 
 function configOf(draft: Draft): McpConfig {
   if (draft.transport === 'http') {
@@ -95,29 +97,14 @@ interface SheetProps {
   readonly onClose: () => void;
 }
 
-/** Add / Edit one external MCP server: connection, auth, sealed secrets, default role scope and a live Test connection. */
-export function McpServerSheet({ server, onClose }: SheetProps) {
+/** Saves the draft (Add, or Edit once an id exists), then optionally starts OAuth sign-in in a tab opened in the click. */
+function useSave(server: McpServer | null, draft: Draft, onClose: () => void) {
   const socket = useTransport();
-  const [draft, setDraft] = useState(() => draftOf(server));
   // once an Add has landed, the sheet is editing that server, so a retry never adds a second one
   const [savedId, setSavedId] = useState<string | null>(null);
   const id = server?.id ?? savedId;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [test, setTest] = useState<TestState>({ phase: 'idle' });
-  const set = (change: Partial<Draft>) => setDraft((current) => ({ ...current, ...change }));
-
-  const nameProblem = mcpNameProblem(draft.name);
-  const urlProblem = connectionProblem(draft);
-  const signInOnSave = draft.transport === 'http' && draft.authMode === 'oauth' && server?.authMode !== 'oauth';
-  const invalid = nameProblem !== null || urlProblem !== null;
-
-  const runTest = () => {
-    setTest({ phase: 'running' });
-    socket.call('integrations.mcp', { op: 'test', ...(id !== null && { id }), config: configOf(draft) })
-      .then(({ testResult }) => setTest(testResult === undefined ? { phase: 'idle' } : { phase: 'done', result: testResult }))
-      .catch((failure: unknown) => setTest({ phase: 'failed', message: messageOf(failure) }));
-  };
 
   const save = (thenSignIn: boolean) => {
     // the tab opens in the click so popup blockers allow it; the sign-in page must not be able to script this one
@@ -148,21 +135,51 @@ export function McpServerSheet({ server, onClose }: SheetProps) {
       .finally(() => setSaving(false));
   };
 
+  return { id, saving, error, save };
+}
+
+/** Add / Edit one external MCP server: connection, auth, sealed secrets, default role scope and a live Test connection. */
+export function McpServerSheet({ server, onClose }: SheetProps) {
+  const socket = useTransport();
+  const [draft, setDraft] = useState(() => draftOf(server));
+  const { id, saving, error, save } = useSave(server, draft, onClose);
+  const [test, setTest] = useState<TestState>({ phase: 'idle' });
+  const set = (change: Partial<Draft>) => setDraft((current) => ({ ...current, ...change }));
+
+  const nameProblem = mcpNameProblem(draft.name);
+  const urlProblem = connectionProblem(draft);
+  const signInOnSave = draft.transport === 'http' && draft.authMode === 'oauth' && server?.authMode !== 'oauth';
+  const httpWithoutOAuth = draft.transport === 'http' && draft.authMode !== 'oauth';
+
+  const runTest = () => {
+    setTest({ phase: 'running' });
+    socket.call('integrations.mcp', { op: 'test', ...(id !== null && { id }), config: configOf(draft) })
+      .then(({ testResult }) => setTest(testResult === undefined ? { phase: 'idle' } : { phase: 'done', result: testResult }))
+      .catch((failure: unknown) => setTest({ phase: 'failed', message: messageOf(failure) }));
+  };
+  const switchToOAuth = () => {
+    set({ authMode: 'oauth' });
+    setTest({ phase: 'idle' });
+  };
+
   const footer = (
-    <>
-      <Button block onClick={onClose}>Cancel</Button>
-      <Button block icon="refresh-cw" loading={test.phase === 'running'} disabled={urlProblem !== null || saving} onClick={runTest}>Test connection</Button>
-      <Button block variant="primary" loading={saving} disabled={invalid || saving} onClick={() => save(signInOnSave)}>{signInOnSave ? 'Save & sign in' : 'Save'}</Button>
-    </>
+    <SheetFooter
+      testing={test.phase === 'running'}
+      saving={saving}
+      canTest={urlProblem === null}
+      canSave={nameProblem === null && urlProblem === null}
+      signInOnSave={signInOnSave}
+      onCancel={onClose}
+      onTest={runTest}
+      onSave={() => save(signInOnSave)}
+    />
   );
 
   return (
-    <Sheet open kind="form" title={server === null && savedId === null ? 'Add MCP server' : 'Edit MCP server'} breadcrumb="MCP servers" onOpenChange={(open) => !open && onClose()} footer={footer}>
+    <Sheet open kind="form" title={id === null ? 'Add MCP server' : 'Edit MCP server'} breadcrumb="MCP servers" onOpenChange={(open) => { if (!open) onClose(); }} footer={footer}>
       <Column gap={4} className="px-4 py-4 md:px-6">
         {error !== null && <div role="alert"><Callout tone="destructive" icon="octagon-x" title="Could not save" description={error} /></div>}
-        <Field label="Name" hint={`Agents see its tools as ${mcpSlugOf(draft.name) || 'name'}__*. Names starting relay- are reserved.`} {...(draft.name !== '' && nameProblem !== null && { error: nameProblem })}>
-          <Input value={draft.name} invalid={draft.name !== '' && nameProblem !== null} placeholder="Linear" onChange={(event) => set({ name: event.target.value })} />
-        </Field>
+        <NameField name={draft.name} problem={nameProblem} onChange={(name) => set({ name })} />
         <Column gap={2}>
           <Text variant="small" muted>Transport</Text>
           <TransportPicker value={draft.transport} locked={id !== null} onChange={(transport) => set({ transport })} />
@@ -171,9 +188,39 @@ export function McpServerSheet({ server, onClose }: SheetProps) {
           ? <HttpFields draft={draft} problem={urlProblem} server={server} set={set} />
           : <StdioFields draft={draft} problem={urlProblem} set={set} />}
         <ScopeCards value={draft.scope} onChange={(scope) => set({ scope })} />
-        <TestPanel state={test} onSwitchToOAuth={draft.transport === 'http' && draft.authMode !== 'oauth' ? () => { set({ authMode: 'oauth' }); setTest({ phase: 'idle' }); } : null} />
+        <TestPanel state={test} onSwitchToOAuth={httpWithoutOAuth ? switchToOAuth : null} />
       </Column>
     </Sheet>
+  );
+}
+
+interface FooterProps {
+  readonly testing: boolean;
+  readonly saving: boolean;
+  readonly canTest: boolean;
+  readonly canSave: boolean;
+  readonly signInOnSave: boolean;
+  readonly onCancel: () => void;
+  readonly onTest: () => void;
+  readonly onSave: () => void;
+}
+
+function SheetFooter({ testing, saving, canTest, canSave, signInOnSave, onCancel, onTest, onSave }: FooterProps) {
+  return (
+    <>
+      <Button block onClick={onCancel}>Cancel</Button>
+      <Button block icon="refresh-cw" loading={testing} disabled={!canTest || saving} onClick={onTest}>Test connection</Button>
+      <Button block variant="primary" loading={saving} disabled={!canSave || saving} onClick={onSave}>{signInOnSave ? 'Save & sign in' : 'Save'}</Button>
+    </>
+  );
+}
+
+function NameField({ name, problem, onChange }: { readonly name: string; readonly problem: string | null; readonly onChange: (name: string) => void }) {
+  const shown = name !== '' && problem !== null;
+  return (
+    <Field label="Name" hint={`Agents see its tools as ${mcpSlugOf(name) || 'name'}__*. Names starting relay- are reserved.`} {...(shown && { error: problem })}>
+      <Input value={name} invalid={shown} placeholder="Linear" onChange={(event) => onChange(event.target.value)} />
+    </Field>
   );
 }
 
@@ -280,27 +327,29 @@ function TestPanel({ state, onSwitchToOAuth }: { readonly state: TestState; read
   if (state.phase === 'running') return <div role="status"><Callout tone="neutral" icon="refresh-cw" title="Connecting… listing tools" /></div>;
   if (state.phase === 'failed') return <div role="alert"><Callout tone="destructive" icon="octagon-x" title="Couldn’t connect" description={state.message} /></div>;
   const { result } = state;
-  if (!result.ok) {
-    const switchable = result.authRequired && onSwitchToOAuth !== null;
-    return (
-      <div role="alert">
-        <Callout
-          tone="destructive"
-          icon="octagon-x"
-          title="Couldn’t connect"
-          description={result.message}
-          {...(switchable && { actions: <Button size="sm" onClick={onSwitchToOAuth}>Switch to OAuth</Button> })}
-        >
-          {switchable && <Text variant="small" as="p">This server offers OAuth sign-in</Text>}
-        </Callout>
-      </div>
-    );
-  }
+  if (!result.ok) return <TestFailure message={result.message} onSwitchToOAuth={result.authRequired ? onSwitchToOAuth : null} />;
   const count = result.toolCount ?? result.toolNames.length;
   return (
     <div role="status">
       <Callout tone="neutral" icon="circle-check" title={`Connected · ${count} ${count === 1 ? 'tool' : 'tools'} discovered`} actions={result.toolNames.length > 0 && <Button size="sm" variant="ghost" onClick={() => setShowTools(!showTools)}>{showTools ? 'Hide tool names' : 'Show tool names'}</Button>}>
         {showTools && <Text variant="small" as="p" className="break-words font-mono">{result.toolNames.join(' ')}</Text>}
+      </Callout>
+    </div>
+  );
+}
+
+/** A failed probe; a 401 from an HTTP server not yet on OAuth offers the switch. */
+function TestFailure({ message, onSwitchToOAuth }: { readonly message: string; readonly onSwitchToOAuth: (() => void) | null }) {
+  return (
+    <div role="alert">
+      <Callout
+        tone="destructive"
+        icon="octagon-x"
+        title="Couldn’t connect"
+        description={message}
+        {...(onSwitchToOAuth !== null && { actions: <Button size="sm" onClick={onSwitchToOAuth}>Switch to OAuth</Button> })}
+      >
+        {onSwitchToOAuth !== null && <Text variant="small" as="p">This server offers OAuth sign-in</Text>}
       </Callout>
     </div>
   );

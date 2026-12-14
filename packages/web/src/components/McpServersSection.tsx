@@ -34,15 +34,34 @@ export function McpServersSection({ servers }: SectionProps) {
   const [sheet, setSheet] = useState<'new' | string | null>(null);
   const onAdd = () => setSheet('new');
   const editing = sheet === null || sheet === 'new' ? null : (servers?.find((each) => each.id === sheet) ?? null);
-  let body;
+  return (
+    <>
+      <Section title="MCP servers" {...(servers !== null && { count: servers.length })} hint="Tools AI agents can call on demand — enabled per project">
+        {servers !== null && servers.length > 0 && <ButtonGroup><Button size="sm" icon="plus" onClick={onAdd}>Add MCP server</Button></ButtonGroup>}
+        <SectionBody servers={servers} onAdd={onAdd} onEdit={(server) => setSheet(server.id)} onRemove={setRemoving} />
+      </Section>
+      {removing !== null && <McpRemoveDialog key={removing.id} server={removing} onClose={() => setRemoving(null)} />}
+      {sheet !== null && (sheet === 'new' || editing !== null) && <McpServerSheet key={sheet} server={editing} onClose={() => setSheet(null)} />}
+    </>
+  );
+}
+
+interface BodyProps extends SectionProps {
+  readonly onAdd: () => void;
+  readonly onEdit: (server: McpServer) => void;
+  readonly onRemove: (server: McpServer) => void;
+}
+
+function SectionBody({ servers, onAdd, onEdit, onRemove }: BodyProps) {
   if (servers === null) {
-    body = (
+    return (
       <div aria-busy="true">
         <Grid cols={2}>{[0, 1].map((index) => <Skeleton key={index} className="h-28 w-full" />)}</Grid>
       </div>
     );
-  } else if (servers.length === 0) {
-    body = (
+  }
+  if (servers.length === 0) {
+    return (
       <EmptyState
         size="panel"
         icon="plug"
@@ -51,22 +70,11 @@ export function McpServersSection({ servers }: SectionProps) {
         action={<Button size="sm" icon="plus" onClick={onAdd}>Add MCP server</Button>}
       />
     );
-  } else {
-    body = (
-      <Grid cols={2}>
-        {servers.map((server) => <McpCard key={server.id} server={server} onEdit={() => setSheet(server.id)} onRemove={() => setRemoving(server)} />)}
-      </Grid>
-    );
   }
   return (
-    <>
-      <Section title="MCP servers" {...(servers !== null && { count: servers.length })} hint="Tools AI agents can call on demand — enabled per project">
-        {servers !== null && servers.length > 0 && <ButtonGroup><Button size="sm" icon="plus" onClick={onAdd}>Add MCP server</Button></ButtonGroup>}
-        {body}
-      </Section>
-      {removing !== null && <McpRemoveDialog key={removing.id} server={removing} onClose={() => setRemoving(null)} />}
-      {sheet !== null && (sheet === 'new' || editing !== null) && <McpServerSheet key={sheet} server={editing} onClose={() => setSheet(null)} />}
-    </>
+    <Grid cols={2}>
+      {servers.map((server) => <McpCard key={server.id} server={server} onEdit={() => onEdit(server)} onRemove={() => onRemove(server)} />)}
+    </Grid>
   );
 }
 
