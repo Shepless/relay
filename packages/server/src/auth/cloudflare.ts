@@ -199,10 +199,22 @@ function normalizeHost(input: string): string | null {
 function isInternalAddress(address: string): boolean {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1];
   const ip = mapped ?? address.toLowerCase();
-  if (isIP(ip) === 4) {
-    const [a, b] = ip.split('.').map(Number) as [number, number];
-    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  }
+  return isIP(ip) === 4 ? isInternalV4(ip) : isInternalV6(ip);
+}
+
+/** IPv4 ranges as `[first octet, second-octet low, second-octet high]`: unspecified, private, loopback, CGNAT, link-local. */
+const INTERNAL_V4: readonly (readonly [number, number, number])[] = [
+  [0, 0, 255], [10, 0, 255], [127, 0, 255], [100, 64, 127], [169, 254, 254], [172, 16, 31], [192, 168, 168],
+];
+
+function isInternalV4(ip: string): boolean {
+  const [a, b] = ip.split('.').map(Number) as [number, number];
+  // 224+ is multicast and reserved
+  return a >= 224 || INTERNAL_V4.some(([first, low, high]) => a === first && b >= low && b <= high);
+}
+
+/** Unspecified, loopback, ULA (fc00::/7), link-local (fe80::/10) and multicast (ff00::/8). */
+function isInternalV6(ip: string): boolean {
   if (ip === '::' || ip === '::1') return true;
   const first = parseInt(ip.split(':')[0] || '0', 16);
   return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00;
@@ -216,6 +228,11 @@ async function fetchJson(url: string): Promise<{ status: number; body: unknown }
   return { status: response.status, body: response.ok ? await response.json() : null };
 }
 
+function signingKeyCount(body: unknown): number {
+  const keys = (body as { keys?: JsonWebKey[] } | null)?.keys ?? [];
+  return keys.filter((jwk) => jwk.kty === 'RSA' && typeof jwk['kid'] === 'string').length;
+}
+
 /** Checks that a team's Access certs URL answers, without letting a typed hostname reach this host's own network. */
 export async function testCloudflareCerts(input: string, deps: CertTestDeps = {}): Promise<CertTest> {
   const host = normalizeHost(input);
@@ -226,8 +243,7 @@ export async function testCloudflareCerts(input: string, deps: CertTestDeps = {}
     if (addresses.length === 0 || addresses.some(isInternalAddress)) return { ok: false, url, error: `${host} resolves to a private or local address` };
     const { status, body } = await (deps.fetchJson ?? fetchJson)(url);
     if (status !== 200) return { ok: false, url, error: `The certs URL answered ${status}` };
-    const keys = (body as { keys?: JsonWebKey[] } | null)?.keys ?? [];
-    const keyCount = keys.filter((jwk) => jwk.kty === 'RSA' && typeof jwk['kid'] === 'string').length;
+    const keyCount = signingKeyCount(body);
     return keyCount > 0 ? { ok: true, url, keyCount } : { ok: false, url, error: 'The certs URL answered, but holds no signing keys' };
   } catch (error) {
     return { ok: false, url, error: error instanceof Error ? error.message : String(error) };

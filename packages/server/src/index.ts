@@ -65,21 +65,26 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
   };
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     // Pathname only: a cache-busting `?t=` must still reach health, not the (authenticated) routes
-    const isHealth = req.method === 'GET' && (req.url ?? '').split('?', 1)[0] === '/api/health';
-    if (isHealth && isLoopback(req.socket.remoteAddress)) return answerHealth(res);
     const path = (req.url ?? '').split('?', 1)[0] ?? '';
-    if (authGate && req.method === 'POST' && (path === '/api/auth/unlock' || path === '/api/auth/logout')) return guardSession(authGate, path, req, res);
+    const isHealth = req.method === 'GET' && path === '/api/health';
+    if (isHealth && isLoopback(req.socket.remoteAddress)) return answerHealth(res);
+    if (authGate && isSessionRoute(req, path)) return guardSession(authGate, path, req, res);
     const admitted = await admit(auth, req);
-    if (!admitted.ok) {
-      const signInPage = authGate !== undefined && admitted.status === 401 && req.method === 'GET' && !path.startsWith('/api/') && wantsHtml(req);
-      return signInPage ? unlockPage(res) : json(res, admitted.status, { error: admitted.error });
-    }
+    if (!admitted.ok) return refuseRequest(admitted, authGate !== undefined, path, req, res);
     if (isHealth) return answerHealth(res);
     await serve(req, res);
   };
 }
 
-const wantsHtml = (req: IncomingMessage): boolean => (req.headers.accept ?? '').includes('text/html');
+const isSessionRoute = (req: IncomingMessage, path: string): boolean =>
+  req.method === 'POST' && (path === '/api/auth/unlock' || path === '/api/auth/logout');
+
+/** A browser page load that is not signed in gets the token unlock page (token mode only); anything else gets JSON. */
+function refuseRequest(refusal: { status: number; error: string }, gated: boolean, path: string, req: IncomingMessage, res: ServerResponse): void {
+  const pageLoad = req.method === 'GET' && !path.startsWith('/api/') && (req.headers.accept ?? '').includes('text/html');
+  if (gated && refusal.status === 401 && pageLoad) return unlockPage(res);
+  json(res, refusal.status, { error: refusal.error });
+}
 
 /** Unlock and logout run before the sign-in check; logout also refuses another site's page, as it changes this browser's session. */
 async function guardSession(gate: TokenGate, path: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
