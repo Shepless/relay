@@ -118,13 +118,14 @@ const CONTEXT = `SELECT context_used AS used, context_size AS size, coalesce(tel
   WHERE session_id = ? AND context_used IS NOT NULL AND context_size IS NOT NULL ORDER BY ordinal DESC LIMIT 1`;
 
 /**
- * What each runner and model has used in chat `?`, over its finished turns (a stopped or failed turn's partial usage is not the thread's):
- * `partial` counts those that reported none, so a total can say it undercounts. One walk of the chat's turns by `(session_id, ordinal)`.
+ * What each runner and model has used in chat `?1`, over its ended turns (a failed or stopped turn burned what it used too, as the host
+ * ledger counts it, and a v2 turn's own end states are ended ones): `partial` counts those that reported none, so a total can say it
+ * undercounts. A turn kept with no runner is the chat's (`?2`), grouped as such so one route never shows twice. One walk of the chat's turns by `(session_id, ordinal)`.
  */
 const THREAD_USAGE = `SELECT coalesce(runner_kind, ?2) AS runner, model_id AS model, count(*) AS turns, sum(input_tokens) AS inputTokens, sum(output_tokens) AS outputTokens,
     sum(cache_read_tokens) AS cacheReadTokens, sum(cache_write_tokens) AS cacheWriteTokens, sum(cost_usd) AS costUsd,
     sum(coalesce(telemetry_quality, 'partial') = 'partial') AS partialTurns, max(id) AS lastTurnId
-  FROM turns WHERE session_id = ?1 AND state = 'done' GROUP BY runner_kind, model_id ORDER BY min(ordinal)`;
+  FROM turns WHERE session_id = ?1 AND state NOT IN ('queued', 'running') GROUP BY coalesce(runner_kind, ?2), model_id ORDER BY min(ordinal)`;
 
 /**
  * What was typed into chats (`SENT_ALL`) or into one chat (`SENT_IN`, through its user-message index), newest first,

@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { EFFORTS, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
-import { addCompacted, compactPrompt, handoffSummaryWithMeta, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
+import { addCompacted, compactPrompt, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
 import type { PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
@@ -282,11 +282,15 @@ export class ChatRunner {
     return { prompt: withHandOver(summary?.text ?? '', body), summary };
   }
 
-  /** An answered turn on `acp`: the conversation it ran on is kept (a thread opened new for it is saved), and the chat's pending moves have now run. */
+  /**
+   * An answered turn on `acp`: the conversation it ran on is kept (a thread opened new for it is saved), and the chat's pending moves have now run.
+   * A long handoff's blob is written first, and only when a move will keep it, so the transaction does SQLite work alone.
+   */
   private ran(sessionId: string, turnId: number, acp: AcpSession, handoff: HandoffSource): void {
     const { conn, blobs } = this.options;
     acp.saveThread();
-    conn.transaction(() => conn.prepare(TURN_DONE).get(turnId) && markSwitched(conn, sessionId, turnId, this.now(), () => prepareHandoff(conn, blobs, sessionId, handoff)));
+    const blob = hasPendingSwitch(conn, sessionId, turnId) ? handoffBlob(blobs, handoff) : null;
+    conn.transaction(() => conn.prepare(TURN_DONE).get(turnId) && markSwitched(conn, sessionId, turnId, this.now(), () => prepareHandoff(conn, sessionId, handoff, blob)));
   }
 
   /** Whether turn `turnId` still runs; stopped as it was taken, while its approval ran or its prompt was made, nothing is sent and its runner is ended as the stop would have. */
@@ -356,7 +360,8 @@ export class ChatRunner {
         else if (end.state === 'done' && !halted() && conn.prepare(TURN_DONE).get(turnId)) {
           if (mode === 'handoff') { acp.saveThread(); saved = true; }
           const source: HandoffSource = mode === 'native' ? { strategy: 'native_compact', turnId } : { strategy: 'fresh_handoff', turnId, ...summary, attachedDocs };
-          addCompacted(conn, sessionId, turnId, route, this.now(), () => prepareHandoff(conn, this.options.blobs, sessionId, source));
+          const blob = handoffBlob(this.options.blobs, source); // written before the transaction that keeps it
+          addCompacted(conn, sessionId, turnId, route, this.now(), () => prepareHandoff(conn, sessionId, source, blob));
         }
       };
       const done = send().catch((error: unknown) => this.fail(sessionId, turnId, reasonOf(error)));

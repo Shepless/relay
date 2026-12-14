@@ -44,7 +44,7 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   };
   expect(patches(sent, 'chats')).toEqual([{ type: 'view.patch', subId: 'chats', rev: 1, view: { name: 'chats', value: { chats: [summary], folders: [], more: false } } }]);
   expect(patches(sent, 'needs')[0]?.view).toEqual({ name: 'needs', value: { needs: [] } });
-  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' }, draftText: '', context: null, threadUsage: expect.objectContaining({ totalTurns: 0, byModel: [] }) });
+  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' }, draftText: '', context: null, threadUsage: expect.objectContaining({ asOfTurnId: 1, totalTurns: 1 }) });
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: lead });
   const transcript = await rpc(engine, 'chat.transcript', { sessionId: lead });
   expect(transcript).not.toHaveProperty('turns');

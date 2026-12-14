@@ -135,14 +135,20 @@ export function addCompacted(conn: Pick<SqlConnection, 'prepare' | 'transaction'
 }
 
 /**
- * Marks the chat's pending moves switched as turn `?3` runs: only those since the latest turn that completed began (a
- * failed or stopped turn never ran on a move), so the read covers that turn's items, not the whole chat.
+ * The chat's (`chat`) pending moves turn `turn` runs on: only those since the latest turn that completed began (a failed or
+ * stopped turn never ran on a move), so the read covers that turn's items, not the whole chat.
  */
-const SWITCHED = `UPDATE items SET payload_json = json_set(payload_json, '$.status', 'switched'), revision = revision + 1, updated_at = ?1
-  WHERE session_id = ?2 AND kind = 'model_switch' AND json_extract(payload_json, '$.status') = 'pending'
+const pendingSwitches = (chat: string, turn: string): string => `session_id = ${chat} AND kind = 'model_switch' AND json_extract(payload_json, '$.status') = 'pending'
     AND ordinal > coalesce((SELECT min(i.ordinal) FROM items AS i WHERE i.turn_id = (SELECT id FROM turns
-      WHERE session_id = ?2 AND id <> ?3 AND state IN ('done', 'completed') ORDER BY ordinal DESC LIMIT 1)), 0)
-  RETURNING id`;
+      WHERE session_id = ${chat} AND id <> ${turn} AND state IN ('done', 'completed') ORDER BY ordinal DESC LIMIT 1)), 0)`;
+const SWITCHED = `UPDATE items SET payload_json = json_set(payload_json, '$.status', 'switched'), revision = revision + 1, updated_at = ?1
+  WHERE ${pendingSwitches('?2', '?3')} RETURNING id`;
+const HAS_PENDING = `SELECT 1 AS yes FROM items WHERE ${pendingSwitches('?1', '?2')} LIMIT 1`;
+
+/** Whether chat `sessionId` has a move turn `turnId` would run on, so a handoff's blob is written (before its transaction) only when there is one to keep it. */
+export function hasPendingSwitch(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, turnId: number): boolean {
+  return conn.prepare(HAS_PENDING).get(sessionId, turnId) !== undefined;
+}
 
 const SET_HANDOFF = "UPDATE items SET payload_json = json_set(payload_json, '$.handoff', json(?1)) WHERE id = ?2";
 
@@ -312,7 +318,7 @@ export function compactPrompt(summary: string, mode: 'native' | 'handoff', instr
 const HANDOFF_MESSAGES = 20;
 const HANDOFF_BYTES = 8 * 1024;
 const HANDOFF_HEADER = 'This conversation carries on from an earlier session. The latest of it:\n\n';
-const RECENT_MESSAGES = `SELECT i.turn_id AS turnId, t.state AS turnState, i.kind AS kind, i.payload_json AS payload, b.hash AS hash FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
+const RECENT_MESSAGES = `SELECT i.ordinal AS ordinal, i.turn_id AS turnId, t.state AS turnState, i.kind AS kind, i.payload_json AS payload, b.hash AS hash FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
   LEFT JOIN turns AS t ON t.id = i.turn_id
   WHERE i.session_id = ?1 AND i.hidden = 0 AND i.kind IN ('user_message', 'assistant_message', 'agent_message_chunk') AND i.turn_id IS NOT ?2
     AND (i.turn_id IS NULL OR i.turn_id IS NOT (SELECT supersedes_turn_id FROM turns WHERE id = ?2)) AND t.state IS NOT 'queued'
@@ -327,9 +333,10 @@ export function handoffSummary(conn: Pick<SqlConnection, 'prepare'>, readBlob: R
   return handoffSummaryWithMeta(conn, readBlob, sessionId, exceptTurn).text;
 }
 
-/** `handoffSummary`, and how many distinct finished turns its messages came from (what a handoff records as carried). */
+/** `handoffSummary`, and how many distinct finished turns of the current session its messages came from (what a handoff records as carried of the turns it could drop). */
 export function handoffSummaryWithMeta(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null): { text: string; carriedTurns: number } {
-  const rows = conn.prepare(RECENT_MESSAGES).all(sessionId, exceptTurn) as unknown as { turnId: number | null; turnState: string | null; kind: string; payload: string | null; hash: string | null }[];
+  const rows = conn.prepare(RECENT_MESSAGES).all(sessionId, exceptTurn) as unknown as { ordinal: number; turnId: number | null; turnState: string | null; kind: string; payload: string | null; hash: string | null }[];
+  const since = epochStart(conn, sessionId);
   const lines: string[] = [];
   const turns = new Set<number>();
   let budget = HANDOFF_BYTES - Buffer.byteLength(HANDOFF_HEADER, 'utf8');
@@ -340,7 +347,8 @@ export function handoffSummaryWithMeta(conn: Pick<SqlConnection, 'prepare'>, rea
     if (said === '') continue;
     const line = clip(`${who}: ${said}`, budget);
     lines.unshift(line);
-    if (row.turnId !== null && row.turnState === 'done') turns.add(row.turnId); // a failed or stopped turn is not one the dropped count was taken from
+    // A failed or stopped turn, or one an earlier session already left, is not one the dropped count was taken from.
+    if (row.turnId !== null && row.turnState === 'done' && row.ordinal > since) turns.add(row.turnId);
     budget -= Buffer.byteLength(line, 'utf8') + 2;
     if (budget < 4) break; // room for no more than the mark of a cut
   }
@@ -351,8 +359,16 @@ export function handoffSummaryWithMeta(conn: Pick<SqlConnection, 'prepare'>, rea
 /** The tokens the chat held before turn `?2`: its latest earlier finished turn's measured context, else what that turn used. */
 const PRIOR_CONTEXT = `SELECT coalesce(context_used, input_tokens + cache_read_tokens + cache_write_tokens + output_tokens) AS tokens FROM turns
   WHERE session_id = ?1 AND state = 'done' AND ordinal < (SELECT ordinal FROM turns WHERE id = ?2) ORDER BY ordinal DESC LIMIT 1`;
-const PRIOR_TURNS = "SELECT count(*) AS n FROM turns WHERE session_id = ?1 AND state = 'done' AND id < ?2";
-const PRIOR_TOOL_CALLS = "SELECT count(*) AS n FROM items WHERE session_id = ?1 AND kind = 'tool_call' AND turn_id < ?2";
+/**
+ * Where chat `?1`'s current session began: the ordinal of its latest move that started one afresh (a summary told to a fresh
+ * session, or a `/compact`), 0 when none has. One reverse seek of the chat's items, as long as the session it bounds.
+ */
+const EPOCH_START = `SELECT ordinal FROM items WHERE session_id = ?1 AND kind = 'model_switch'
+  AND json_extract(payload_json, '$.handoff.strategy') IN ('fresh_handoff', 'native_compact') ORDER BY ordinal DESC LIMIT 1`;
+/** The finished turns before turn `?2` of the current session (`?3`, from EPOCH_START): those with an item past its start, through `items_turn`. */
+const PRIOR_TURNS = `SELECT count(*) AS n FROM turns AS t WHERE t.session_id = ?1 AND t.state = 'done' AND t.id < ?2
+  AND EXISTS (SELECT 1 FROM items AS i WHERE i.turn_id = t.id AND i.ordinal > ?3)`;
+const PRIOR_TOOL_CALLS = "SELECT count(*) AS n FROM items WHERE session_id = ?1 AND ordinal > ?3 AND kind = 'tool_call' AND turn_id < ?2";
 const TURN_CONTEXT = 'SELECT context_used AS tokens FROM turns WHERE id = ?';
 /** A carried summary is kept inline up to this many bytes; past it, only a preview is, and the whole is in `blobs/`. */
 const HANDOFF_INLINE_BYTES = 2048;
@@ -364,28 +380,37 @@ export type HandoffSource =
   | { readonly strategy: 'native_compact'; readonly turnId: number }
   | { readonly strategy: 'fresh_handoff'; readonly turnId: number; readonly text: string; readonly carriedTurns: number; readonly attachedDocs: readonly string[] };
 
-const countOf = (conn: Pick<SqlConnection, 'prepare'>, sql: string, sessionId: string, turnId: number): number =>
-  Number((conn.prepare(sql).get(sessionId, turnId) as { n: number }).n);
+const epochStart = (conn: Pick<SqlConnection, 'prepare'>, sessionId: string): number =>
+  Number((conn.prepare(EPOCH_START).get(sessionId) as { ordinal: number } | undefined)?.ordinal ?? 0);
+const countOf = (conn: Pick<SqlConnection, 'prepare'>, sql: string, sessionId: string, turnId: number, since: number): number =>
+  Number((conn.prepare(sql).get(sessionId, turnId, since) as { n: number }).n);
+
+/** Where a fresh handoff's summary past HANDOFF_INLINE_BYTES is kept whole: written to `blobs/` (as `{ carriedSummary }`) before the transaction that keeps the switch, so no file is written under the write lock. */
+export function handoffBlob(blobs: Pick<BlobStore, 'put'>, source: HandoffSource): PreparedHandoff['blob'] {
+  if (source.strategy !== 'fresh_handoff' || Buffer.byteLength(source.text, 'utf8') <= HANDOFF_INLINE_BYTES) return null;
+  return blobs.put(JSON.stringify({ carriedSummary: source.text }));
+}
 
 /**
  * The structured handoff of `source`: the context before it, what was carried, and what the fresh session left behind (the
- * earlier turns and tool calls its summary dropped). A summary past HANDOFF_INLINE_BYTES is put in `blobs/` (as `{ carriedSummary }`) and
- * kept inline as a preview. Put inside the caller's transaction, a blob whose transaction fails stays unreferenced until the orphan sweep.
+ * current session's earlier turns and tool calls its summary dropped; those of a session an earlier move or compaction
+ * already left were dropped then). A summary kept whole in `blob` (from `handoffBlob`) is kept inline as a preview. SQLite reads only,
+ * so it runs inside the caller's transaction; a blob whose transaction fails stays unreferenced until the orphan sweep.
  */
-export function prepareHandoff(conn: Pick<SqlConnection, 'prepare'>, blobs: Pick<BlobStore, 'put'>, sessionId: string, source: HandoffSource): PreparedHandoff {
+export function prepareHandoff(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, source: HandoffSource, blob: PreparedHandoff['blob'] = null): PreparedHandoff {
   const { turnId } = source;
   const beforeTokens = (conn.prepare(PRIOR_CONTEXT).get(sessionId, turnId) as { tokens: number | null } | undefined)?.tokens ?? null;
   if (source.strategy === 'same_provider_switch') {
     return { handoff: { beforeTokens, carriedTokens: beforeTokens, droppedTurns: 0, droppedToolCalls: 0, attachedDocs: [], strategy: source.strategy }, blob: null };
   }
-  const droppedToolCalls = countOf(conn, PRIOR_TOOL_CALLS, sessionId, turnId);
-  const priorTurns = countOf(conn, PRIOR_TURNS, sessionId, turnId);
+  const since = epochStart(conn, sessionId);
+  const droppedToolCalls = countOf(conn, PRIOR_TOOL_CALLS, sessionId, turnId, since);
+  const priorTurns = countOf(conn, PRIOR_TURNS, sessionId, turnId, since);
   if (source.strategy === 'native_compact') {
     const carriedTokens = (conn.prepare(TURN_CONTEXT).get(turnId) as { tokens: number | null } | undefined)?.tokens ?? null;
     return { handoff: { beforeTokens, carriedTokens, droppedTurns: priorTurns, droppedToolCalls, attachedDocs: [], strategy: source.strategy }, blob: null };
   }
   const { text, carriedTurns, attachedDocs } = source;
-  const blob = Buffer.byteLength(text, 'utf8') > HANDOFF_INLINE_BYTES ? blobs.put(JSON.stringify({ carriedSummary: text })) : null;
   const shown = blob === null ? text : clip(text, HANDOFF_PREVIEW_BYTES);
   return {
     handoff: {

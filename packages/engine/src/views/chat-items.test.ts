@@ -1,6 +1,6 @@
 import { RPC_CATALOG, type EngineToServer, type SessionId } from '@relay-v3/contract';
 import { afterEach, expect, test, vi } from 'vitest';
-import { addModelSwitch, prepareHandoff } from './chat-items';
+import { addModelSwitch, handoffBlob, handoffSummaryWithMeta, prepareHandoff, type HandoffSource } from './chat-items';
 import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
@@ -176,7 +176,7 @@ test('a switch from before handoffs, or with an unreadable one, reads without a 
   for (const item of switches ?? []) expect(item).not.toHaveProperty('handoff');
 });
 
-test('a handoff counts the finished turns and tool calls before it that its summary dropped, keeps a long summary in blobs/, and a deleted chat takes that blob with it', async () => {
+test('a handoff counts the finished turns and tool calls before it that its summary dropped, keeps a long summary in blobs/ the transcript never reads but itemBlob does, and a deleted chat takes that blob with it', async () => {
   const engine = testEngine();
   made.push(engine);
   seedMigratedChat(engine.conn, engine.blobs, 'Planned.');
@@ -186,34 +186,66 @@ test('a handoff counts the finished turns and tool calls before it that its summ
     INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES
       ('${sessionId}', 10, 'a', 1, 'tool_call', '{}', 1, 1), ('${sessionId}', 11, 'b', 2, 'tool_call', '{}', 1, 1), ('${sessionId}', 13, 'c', 3, 'tool_call', '{}', 1, 1)`);
   const text = 'y'.repeat(3000);
-  const { handoff, blob } = prepareHandoff(engine.conn, engine.blobs, sessionId, { strategy: 'fresh_handoff', turnId: 13, text, carriedTurns: 1, attachedDocs: ['Global rules'] });
+  const source: HandoffSource = { strategy: 'fresh_handoff', turnId: 13, text, carriedTurns: 1, attachedDocs: ['Global rules'] };
+  const { handoff, blob } = prepareHandoff(engine.conn, sessionId, source, handoffBlob(engine.blobs, source));
   expect(handoff).toMatchObject({ beforeTokens: 900, carriedTokens: 750, droppedTurns: 1, droppedToolCalls: 2, attachedDocs: ['Global rules'], handoffBlobHash: blob?.hash });
   expect(handoff.carriedSummary).toHaveLength(512 - 2); // cut to 512 bytes with its mark
   expect(JSON.parse(engine.blobs.read(blob?.hash as string))).toEqual({ carriedSummary: text });
 
-  engine.conn.transaction(() => addModelSwitch(engine.conn, sessionId, { ...SWITCH, status: 'switched', handoff }, 5, 13, blob));
+  const switchId = engine.conn.transaction(() => addModelSwitch(engine.conn, sessionId, { ...SWITCH, status: 'switched', handoff }, 5, 13, blob));
   expect(blob).not.toBeNull();
+  const read = vi.fn((hash: string) => engine.blobs.read(hash));
+  const shown = new ChatReads(engine.conn, read).transcriptPage(sessionId as SessionId, {}).items?.find((item) => item.id === switchId);
+  expect(shown).toMatchObject({ kind: 'model_switch', handoff: { carriedSummary: handoff.carriedSummary, handoffBlobHash: blob?.hash } });
+  expect(read).not.toHaveBeenCalledWith(blob?.hash);
+  expect(await rpc(engine, 'chat.itemBlob', { sessionId, itemId: switchId })).toEqual({ text });
   engine.conn.db.exec("UPDATE turns SET state = 'done' WHERE id = 13");
   await rpc(engine, 'chat.end', { how: 'delete', sessionIds: [sessionId] });
   expect(engine.blobs.list()).not.toContain(blob?.hash);
 });
 
-test('chat.item totals what each runner and model used over finished turns, noting turns that reported none', async () => {
+test('a second compaction or switch counts only what its own session dropped, never turns or tool calls an earlier one already left', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Researcher' });
+  const compacted = { ...SWITCH, toRunner: 'claude', toModel: 'opus', reason: 'compacted', handoff: { strategy: 'native_compact', droppedTurns: 1, droppedToolCalls: 1, attachedDocs: [] } };
+  // Turn 10 ran before the `/compact` turn 11 started a new session; turn 12 ran in it, and turn 13 now compacts (or moves) again.
+  engine.conn.db.exec(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at, context_used) VALUES
+      (10, '${sessionId}', 1, 'owner', 'done', 1, 500), (11, '${sessionId}', 2, 'owner', 'done', 1, 100), (12, '${sessionId}', 3, 'owner', 'done', 1, 300), (13, '${sessionId}', 4, 'owner', 'running', 1, 150);
+    INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES
+      ('${sessionId}', 10, 'a', 1, 'user_message', '{"text":"first"}', 1, 1), ('${sessionId}', 10, 'b', 2, 'tool_call', '{}', 1, 1),
+      ('${sessionId}', 11, 'c', 3, 'user_message', '{"text":"/compact"}', 1, 1), ('${sessionId}', 11, 'd', 4, 'model_switch', '${JSON.stringify(compacted)}', 1, 1),
+      ('${sessionId}', 12, 'e', 5, 'user_message', '{"text":"second"}', 1, 1), ('${sessionId}', 12, 'f', 6, 'tool_call', '{}', 1, 1)`);
+
+  expect(prepareHandoff(engine.conn, sessionId, { strategy: 'native_compact', turnId: 13 }).handoff)
+    .toMatchObject({ beforeTokens: 300, carriedTokens: 150, droppedTurns: 1, droppedToolCalls: 1 });
+  const summary = handoffSummaryWithMeta(engine.conn, (hash) => engine.blobs.read(hash), sessionId, 13);
+  expect(summary.carriedTurns).toBe(1); // turn 12's message; turn 10's, though still told, was dropped by the earlier compaction
+  expect(prepareHandoff(engine.conn, sessionId, { strategy: 'fresh_handoff', turnId: 13, ...summary, attachedDocs: [] }).handoff)
+    .toMatchObject({ droppedTurns: 0, droppedToolCalls: 1 });
+});
+
+test('chat.item totals what each runner and model used over ended turns (failed, stopped and v2 ones too), a turn with no runner as the chat\'s, noting turns that reported none', async () => {
   const engine = testEngine();
   made.push(engine);
   seedMigratedChat(engine.conn, engine.blobs, 'Planned.');
-  expect((await rpc(engine, 'chat.item', { sessionId: lead })).threadUsage).toMatchObject({ asOfTurnId: null, totalTurns: 0, byModel: [] });
+  const migrated = { runner: 'claude', model: null, turns: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, partialTurns: 1 };
+  // The migrated v2 turn ended `completed`, with no runner or model of its own.
+  expect((await rpc(engine, 'chat.item', { sessionId: lead })).threadUsage).toMatchObject({ asOfTurnId: 1, totalTurns: 1, byModel: [migrated] });
   engine.conn.db.exec(`INSERT INTO turns (id, session_id, ordinal, source, state, runner_kind, model_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, telemetry_quality, created_at) VALUES
     (20, '${lead}', 20, 'owner', 'done', 'claude', 'opus', 100, 10, 50, 5, 0.5, 'full', 1),
-    (21, '${lead}', 21, 'owner', 'done', 'claude', 'opus', 200, 20, 0, 0, 0.25, 'full', 1),
+    (21, '${lead}', 21, 'owner', 'done', NULL, 'opus', 200, 20, 0, 0, 0.25, 'full', 1),
     (22, '${lead}', 22, 'owner', 'done', 'codex', 'gpt-5', 40, 4, 0, 0, 0, NULL, 1),
-    (23, '${lead}', 23, 'owner', 'failed', 'codex', 'gpt-5', 999, 9, 0, 0, 9, 'full', 1)`);
+    (23, '${lead}', 23, 'owner', 'failed', 'codex', 'gpt-5', 999, 9, 0, 0, 9, 'full', 1),
+    (24, '${lead}', 24, 'owner', 'stopped', 'codex', 'gpt-5', 1, 1, 0, 0, 0, 'full', 1),
+    (25, '${lead}', 25, 'owner', 'running', 'codex', 'gpt-5', 5, 5, 0, 0, 5, 'full', 1)`);
   const usage = (await rpc(engine, 'chat.item', { sessionId: lead })).threadUsage;
   expect(usage).toEqual({
-    asOfTurnId: 22, totalTurns: 3, totalInputTokens: 340, totalOutputTokens: 34, totalCacheReadTokens: 50, totalCacheWriteTokens: 5, totalCostUsd: 0.75, hasPartialTelemetry: true,
+    asOfTurnId: 24, totalTurns: 6, totalInputTokens: 1340, totalOutputTokens: 44, totalCacheReadTokens: 50, totalCacheWriteTokens: 5, totalCostUsd: 9.75, hasPartialTelemetry: true,
     byModel: [
+      migrated,
       { runner: 'claude', model: 'opus', turns: 2, inputTokens: 300, outputTokens: 30, cacheReadTokens: 50, cacheWriteTokens: 5, costUsd: 0.75, partialTurns: 0 },
-      { runner: 'codex', model: 'gpt-5', turns: 1, inputTokens: 40, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, partialTurns: 1 },
+      { runner: 'codex', model: 'gpt-5', turns: 3, inputTokens: 1040, outputTokens: 14, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 9, partialTurns: 1 },
     ],
   });
 });
