@@ -84,6 +84,27 @@ const hostAccessView = object({
   envManaged: object({ any: boolean(), port: boolean(), host: boolean(), cloudflare: boolean(), previewDomain: boolean(), vars: array(name) }),
 });
 
+const installMode = oneOf(['native-systemd', 'native-launchd', 'native-direct', 'homebrew', 'docker']);
+const toolState = oneOf(['ready', 'needs_auth', 'not_running', 'missing']);
+/** One probed command-line tool: whether it runs, what it said, and (an AI CLI on a fresh install) that Relay added its subscription. */
+const hostToolStatus = object({ installed: boolean(), state: toolState, version: nullable(string()), detail: nullable(string()), autoAdded: optional(boolean()) });
+const dockerStatus = object({ installed: boolean(), state: toolState, version: nullable(string()), daemonRunning: boolean(), composeAvailable: boolean(), viaSidecar: boolean(), detail: nullable(string()) });
+const hostCapabilities = object({ claude: hostToolStatus, codex: hostToolStatus, agy: hostToolStatus, git: hostToolStatus, gh: hostToolStatus, docker: dockerStatus });
+const serviceStatus = object({ mode: installMode, installed: boolean(), enabled: boolean(), running: boolean(), unitName: nullable(name) });
+const onboardingState = object({ required: boolean(), dismissedAt: nullable(timestamp), initialPath: nullable(string()) });
+
+/**
+ * What the `host` view and `global.server.status` both say of how this host is installed and what it can reach; every
+ * field is optional so a server that cannot tell leaves it out.
+ */
+export const hostFacts = {
+  installMode: optional(installMode),
+  service: optional(serviceStatus),
+  onboarding: optional(onboardingState),
+  capabilities: optional(object({ gh: hostToolStatus, docker: dockerStatus })),
+  updateInfo: optional(object({ checkedAt: nullable(timestamp), releaseNotesUrl: nullable(string()), updating: boolean(), stage: nullable(string()) })),
+};
+
 /** The owner's part of adding a project: what Relay found looks right or is changed, the plan in or out, add, cancel, and the answers to failing tests. */
 const addingAction = oneOf(['run-ok', 'run-save', 'test-save', 'plan-in', 'plan-out', 'add', 'cancel', 'retry', 'fix-slice', 'no-tests', 'output']);
 const addingText = optional(string());
@@ -170,6 +191,7 @@ export const GLOBAL_PROCEDURES = {
       localRegistry: optional(name),
       /** The folder new clones land in (`RELAY_PROJECTS_DIR`); omitted when the host has none. */
       projectsDir: optional(name),
+      ...hostFacts,
     }),
   ),
   /** The host-wide house rules every project's agents follow (`<home>/rules.md`), read or replaced; none yet reads as empty. */
@@ -195,6 +217,19 @@ export const GLOBAL_PROCEDURES = {
       token: optional(name),
       certTest: optional(object({ ok: boolean(), url: string(), keyCount: optional(count), error: optional(string()) })),
     }),
+  ),
+  /**
+   * What this host has installed (the three AI CLIs, git, gh, Docker), how Relay is installed and run, and whether the
+   * first-run wizard is due. `probe` answers a cached scan (`refresh` scans again); `autoAdd` signs a fresh install's
+   * ready AI CLIs up as subscriptions, and `dismissOnboarding` ends the wizard: both are the owner's alone.
+   */
+  'global.host.environment': procedure(
+    discriminated(
+      'op',
+      object({ op: literal('probe'), refresh: optional(boolean()), autoAdd: optional(boolean()) }),
+      object({ op: literal('dismissOnboarding') }),
+    ),
+    object({ probedAt: timestamp, capabilities: hostCapabilities, installMode, service: serviceStatus, onboarding: onboardingState }),
   ),
   'global.server.act': procedure(object({ action: oneOf(['backup', 'checkUpdates', 'dockerPrune', 'restart', 'update']) }), done),
   'global.settings.get': procedure(none, object({ settings })),

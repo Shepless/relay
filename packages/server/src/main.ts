@@ -5,17 +5,18 @@ import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
-import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
+import { cpus, freemem, homedir, loadavg, totalmem, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AuthFlowManager } from './control/auth-flows';
 import { engineArgs, pushMcp } from './control/engines';
 import { coreOverridesOf, ResourceGovernor } from './control/governor';
 import { effectiveAccess, HostAccessService, MutableAuthProvider, type EnvOverrides } from './control/host-access';
+import { HostProbe, serviceStateOf } from './control/host-probe';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
-import { answerHostCall, globalHandlers, hostAccessHandlers, hostInfoReader, integrationHandlers, mcpBindingServices, mcpHandlers, serverHandlers } from './control/rpcs';
+import { answerHostCall, globalHandlers, hostAccessHandlers, hostEnvironmentHandlers, hostInfoReader, integrationHandlers, mcpBindingServices, mcpHandlers, serverHandlers } from './control/rpcs';
 import { McpServersService } from './control/mcp-servers';
 import { McpOAuth } from './mcp/oauth-flows';
 import { resolveForProject } from './mcp/resolve';
@@ -262,11 +263,12 @@ const sidecar = updaterToken === '' ? null : new UpdaterClient({ baseUrl: update
 const projectPath = (projectId: string): string | null => store.projects.get(projectId)?.path ?? null;
 const worktreesRoot = (projectId: string): string => join(projectDataDir(home, projectId), 'worktrees');
 const cliPath = join(dirname(fileURLToPath(import.meta.url)), 'relay-cli.mjs');
+const installMode = detectInstallMode(realProbe(cliPath));
 const updater: HostUpdater =
   sidecar ??
   new NativeSelfUpdater({
     layout: layoutOf(process.env, homedir()),
-    mode: detectInstallMode(realProbe(cliPath)),
+    mode: installMode,
     version: env.version,
     cliPath,
     nodePath: process.execPath,
@@ -398,6 +400,25 @@ previewSweep.unref();
 let notifySubscriptions = (): void => undefined;
 const authFlows = new AuthFlowManager({ now: Date.now, onChange: () => notifySubscriptions() });
 const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools(), Date.now, subscriptionSecrets, authFlows);
+/** One shared, cached scan of the host's tools: the `host` view, `global.server.status` and `global.host.environment` all read it. */
+const environment = hostEnvironmentHandlers({
+  probe: new HostProbe({
+    run: dockerRun,
+    subscriptions,
+    labelOf: (providerKey) => store.subscriptions.builtIn(providerKey)?.label,
+    sidecarConfigured: sidecar !== null,
+    service: () => serviceStateOf(installMode, { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, entry: cliPath, run: execRun }),
+    now: Date.now,
+  }),
+  store,
+  installMode,
+  initialPath: process.env['RELAY_INITIAL_PROJECT_PATH'] || null,
+  now: Date.now,
+  changed: () => {
+    hostView.changed();
+    serverView.changed();
+  },
+});
 const bootId = randomUUID();
 let announcedStop = false;
 /** Tells every open tab the server is stopping, once; the multiplexer is built below, before any call can run this. */
@@ -412,6 +433,7 @@ const hostPlane = {
   version: env.version,
   localRegistry: env.localRegistry,
   projectsDir: env.projectsDir,
+  hostFacts: environment.facts,
 };
 const handlers = {
   ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases, projectsDir: env.projectsDir }),
@@ -440,6 +462,7 @@ const handlers = {
   ...integrationHandlers(integrations, mcpServers),
   ...mcpHandlers(mcpServers, mcpOAuth),
   ...hostAccessHandlers(() => access),
+  ...environment.handlers,
 };
 // every tool is probed and its usage read in the background: the server listens at once, and a tool that cannot be asked is logged
 subscriptions.warmUp();

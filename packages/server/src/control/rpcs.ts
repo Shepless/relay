@@ -8,7 +8,9 @@ import { CodedError, type ProjectServices } from '../ws/project-served';
 import { integrationsListing } from '../ws/system-views';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
 import { pushTo, pushWorkflows, type ActiveEngines } from './engines';
+import type { InstallMode } from '../cli/runtime';
 import type { HostAccessService } from './host-access';
+import type { HostProbe } from './host-probe';
 import type { McpOAuth } from '../mcp/oauth-flows';
 import type { IntegrationsService } from './integrations';
 import type { McpServersService } from './mcp-servers';
@@ -68,6 +70,8 @@ interface ServerPlane {
   /** Relay's home: each project's data under `projects/<id>/`, its snapshots under `project-backups/<id>/`. */
   readonly home: string;
   readonly version: string;
+  /** How this host is installed and what it can reach (see {@link hostEnvironmentReader}); left out where it cannot tell. */
+  readonly hostFacts?: () => Promise<HostFacts>;
   /** The host's local Docker registry as `host[:port]` (normalized `RELAY_REGISTRY`); undefined when none is configured. */
   readonly localRegistry?: string | undefined;
   /** The folder new clones land in (`RELAY_PROJECTS_DIR`); undefined when none is configured. */
@@ -194,7 +198,9 @@ type HostInfo = Extract<ViewPatch['view'], { name: 'host' }>['value'];
  * What seldom changes about the host (its version, an update to install, its local registry), read without any
  * telemetry. The update check still answers when the update connection cannot be used: none is offered, saying why in the log.
  */
-export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth' | 'version' | 'localRegistry' | 'projectsDir'>): () => Promise<HostInfo> {
+export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth' | 'version' | 'localRegistry' | 'projectsDir' | 'hostFacts'>): () => Promise<HostInfo> {
+  /** When this reader last had an answer from the update source (its own cache may be a few minutes older). */
+  let checkedAt: number | null = null;
   const sidecarStatus = (): Promise<UpdaterStatus | null> => {
     let source: UpdateSource | undefined;
     try {
@@ -206,8 +212,11 @@ export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth'
     return plane.updater.status(source);
   };
   return async () => {
-    const sidecar = await sidecarStatus();
+    const [sidecar, facts] = await Promise.all([sidecarStatus(), plane.hostFacts?.()]);
+    if (sidecar !== null) checkedAt = Date.now();
     return {
+      ...facts,
+      updateInfo: { checkedAt, releaseNotesUrl: null, updating: sidecar?.busy ?? false, stage: null },
       version: plane.version,
       updateAvailable: sidecar?.updateAvailable && isNewerVersion(sidecar.latestVersion, plane.version, true) ? targetOf(sidecar) || sidecar.image || null : null,
       ...(plane.localRegistry === undefined ? {} : { localRegistry: plane.localRegistry }),
@@ -297,6 +306,56 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
       if (input.op === 'list') return { backups: await backups.list(input.projectId) };
       if (input.op === 'create') return { backups: await backups.create(input.projectId) };
       return { backups: await backups.restore(input.projectId, input.backupId, (install) => engines.whileStopped(input.projectId, install)) };
+    },
+  };
+}
+
+type Environment = RpcOutput<'global.host.environment'>;
+/** The part of the environment the `host` view and `global.server.status` carry. */
+type HostFacts = Pick<Environment, 'installMode' | 'service' | 'onboarding'> & { readonly capabilities: Pick<Environment['capabilities'], 'gh' | 'docker'> };
+
+interface EnvironmentPlane {
+  readonly probe: Pick<HostProbe, 'probe'>;
+  readonly store: Pick<GlobalStore, 'projects' | 'subscriptions' | 'hostAccess'>;
+  readonly installMode: InstallMode;
+  /** `RELAY_INITIAL_PROJECT_PATH`: the folder `relay start <path>` was given, which the wizard offers first. */
+  readonly initialPath: string | null;
+  readonly now: () => number;
+  /** Tells open tabs the `host` view moved on: a fresh scan, or the wizard dismissed. */
+  readonly changed: () => void;
+}
+
+/** The first-run wizard is due on a host with no project or subscription whose owner has not dismissed it. */
+function onboardingOf({ store, initialPath }: EnvironmentPlane): Environment['onboarding'] {
+  const { onboardingDismissedAt: dismissedAt } = store.hostAccess.get();
+  return { required: dismissedAt === null && store.projects.count() === 0 && store.subscriptions.list().length === 0, dismissedAt, initialPath };
+}
+
+/** `global.host.environment`, and the slice of it the `host` view and `global.server.status` show. */
+export function hostEnvironmentHandlers(plane: EnvironmentPlane): {
+  readonly handlers: { readonly 'global.host.environment': RpcHandler<'global.host.environment'> };
+  readonly facts: () => Promise<HostFacts>;
+} {
+  const read = async (options: { readonly refresh?: boolean; readonly autoAdd?: boolean }): Promise<Environment> => {
+    const { probedAt, capabilities, service } = await plane.probe.probe(options);
+    return { probedAt, capabilities, installMode: plane.installMode, service, onboarding: onboardingOf(plane) };
+  };
+  return {
+    handlers: {
+      'global.host.environment': async (input) => {
+        if (input.op === 'dismissOnboarding') {
+          if (plane.store.hostAccess.get().onboardingDismissedAt === null) plane.store.hostAccess.dismissOnboarding(plane.now());
+          plane.changed();
+          return read({});
+        }
+        const environment = await read(input);
+        if (input.refresh === true || input.autoAdd === true) plane.changed();
+        return environment;
+      },
+    },
+    facts: async () => {
+      const { installMode, service, onboarding, capabilities } = await read({});
+      return { installMode, service, onboarding, capabilities: { gh: capabilities.gh, docker: capabilities.docker } };
     },
   };
 }
@@ -570,6 +629,13 @@ function accessWeakening(change: Extract<RpcInput<'global.host.access'>, { op: '
   return null;
 }
 
+/** An engine (and so Lead) reads the environment, but signing up AI CLIs and ending the wizard stay the owner's, in the browser. */
+function assertEngineEnvironmentOp(input: RpcInput<'global.host.environment'>): void {
+  if (input.op === 'dismissOnboarding' || input.autoAdd === true) {
+    throw new CodedError('invalid', 'Setting up AI tools on first run and dismissing the setup wizard may only be done by the owner in the browser');
+  }
+}
+
 async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
   switch (call.name) {
     case 'host.release.job':
@@ -607,6 +673,8 @@ function assertEngineGlobalCall(projectId: string, call: Extract<HostCall, { nam
       return assertEngineSubscriptionOp(call.input);
     case 'global.subscriptions.signIn':
       return assertEngineSignInOp(call.input.op);
+    case 'global.host.environment':
+      return assertEngineEnvironmentOp(call.input);
     default:
       return;
   }

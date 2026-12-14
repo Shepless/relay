@@ -1,0 +1,89 @@
+import { expect, test, vi } from 'vitest';
+import type { RunCommand } from '../updater/commands';
+import { HostProbe, serviceStateOf, type HostProbeDeps } from './host-probe';
+
+const service = { mode: 'native-direct', installed: false, enabled: false, running: false, unitName: null } as const;
+
+/** A host that has every tool except those in `missing`; `failing` names the commands (joined) that exit non-zero. */
+function probeOf(options: { missing?: string[]; failing?: string[]; sidecar?: boolean; signedIn?: string[]; existing?: string[] } = {}) {
+  const missing = new Set(options.missing ?? []);
+  const failing = new Set(options.failing ?? []);
+  const run = vi.fn<RunCommand>(async (cmd, args) => {
+    const ok = !missing.has(cmd) && !failing.has([cmd, ...args].join(' '));
+    return { code: ok ? 0 : 1, output: ok ? `${cmd} 1.2.3\nmore` : 'nope' };
+  });
+  let subscriptions = (options.existing ?? []).map((providerKey) => ({ id: providerKey, providerKey, auth: { signedIn: true } }));
+  const service$ = {
+    list: () => subscriptions,
+    add: vi.fn((input: { providerKey: string }) => void (subscriptions = [...subscriptions, { id: input.providerKey, providerKey: input.providerKey, auth: { signedIn: false } }])),
+    probe: vi.fn(async (id?: string) => {
+      subscriptions = subscriptions.map((subscription) => ({ ...subscription, auth: { signedIn: subscription.id === id ? (options.signedIn ?? []).includes(subscription.providerKey) : subscription.auth.signedIn } }));
+      return { models: [], subscriptions };
+    }),
+    remove: vi.fn((id: string) => void (subscriptions = subscriptions.filter((subscription) => subscription.id !== id))),
+  };
+  let now = 1_000;
+  const deps = { run, subscriptions: service$, labelOf: () => 'Label', sidecarConfigured: options.sidecar ?? false, service: async () => service, now: () => now } as unknown as HostProbeDeps;
+  return { probe: new HostProbe(deps), run, subscriptions: service$, tick: (ms: number) => (now += ms) };
+}
+
+test('a scan asks the six tools at once, is shared by concurrent callers and kept for a minute unless refreshed', async () => {
+  const { probe, run, tick } = probeOf();
+  const [first, second] = await Promise.all([probe.probe(), probe.probe()]);
+  expect(second).toStrictEqual(first);
+  const asked = run.mock.calls.length;
+  expect(run.mock.calls.filter(([, args]) => args[0] === '--version').map(([cmd]) => cmd).sort()).toEqual(['agy', 'claude', 'codex', 'docker', 'gh', 'git']);
+  tick(59_999);
+  await probe.probe();
+  expect(run).toHaveBeenCalledTimes(asked);
+  tick(1);
+  await probe.probe();
+  expect(run.mock.calls.length).toBe(asked * 2);
+  await probe.probe({ refresh: true });
+  expect(run.mock.calls.length).toBe(asked * 3);
+});
+
+test('each tool reads as missing, needing sign-in or ready from what it answered', async () => {
+  const { capabilities } = await probeOf({ missing: ['codex', 'git'], failing: ['gh auth status', 'docker info --format {{.ServerVersion}}'] }).probe.probe();
+  expect(capabilities.codex).toMatchObject({ installed: false, state: 'missing', version: null });
+  expect(capabilities.git.state).toBe('missing');
+  expect(capabilities.claude).toMatchObject({ installed: true, state: 'needs_auth', version: 'claude 1.2.3' });
+  expect(capabilities.gh).toMatchObject({ installed: true, state: 'needs_auth', detail: 'nope' });
+  expect(capabilities.docker).toMatchObject({ installed: true, state: 'not_running', daemonRunning: false, viaSidecar: false });
+  expect((await probeOf({ missing: ['docker'] }).probe.probe()).capabilities.docker).toMatchObject({ installed: false, state: 'missing' });
+  expect((await probeOf({ failing: ['docker compose version --short'] }).probe.probe()).capabilities.docker).toMatchObject({ state: 'missing', daemonRunning: true, composeAvailable: false });
+});
+
+test('a configured sidecar stands for Docker without asking this host', async () => {
+  const { probe, run } = probeOf({ sidecar: true });
+  expect((await probe.probe()).capabilities.docker).toMatchObject({ state: 'ready', viaSidecar: true });
+  expect(run.mock.calls.some(([cmd]) => cmd === 'docker')).toBe(false);
+});
+
+test('autoAdd signs up only installed, signed-in AI CLIs without a subscription, and a repeat adds nothing', async () => {
+  const { probe, subscriptions } = probeOf({ missing: ['agy'], signedIn: ['claude'], existing: ['codex'] });
+  const { capabilities } = await probe.probe({ autoAdd: true });
+  // claude signed in and kept; codex already had one; agy is not installed
+  expect(subscriptions.add).toHaveBeenCalledTimes(1);
+  expect(capabilities.claude).toMatchObject({ state: 'ready', autoAdded: true });
+  expect(capabilities.codex).toMatchObject({ state: 'ready' });
+  expect(capabilities.codex).not.toHaveProperty('autoAdded');
+  expect((await probe.probe({ autoAdd: true })).capabilities.claude).not.toHaveProperty('autoAdded');
+  expect(subscriptions.add).toHaveBeenCalledTimes(1);
+});
+
+test('an AI CLI that is not signed in is taken out again, so nothing half-set-up is left behind', async () => {
+  const { probe, subscriptions } = probeOf({ signedIn: [] });
+  const { capabilities } = await probe.probe({ autoAdd: true });
+  expect(subscriptions.add).toHaveBeenCalledTimes(3);
+  expect(subscriptions.list()).toEqual([]);
+  expect(capabilities.claude).toMatchObject({ state: 'needs_auth' });
+});
+
+test('the service is reported for a native user service and as not installed for any other way of running', async () => {
+  const run = vi.fn(async () => ({ code: 0, stdout: '' }));
+  const ctx = { platform: 'linux', home: '/nowhere', user: 'u', uid: 1, nodePath: '/node', entry: '/cli', run } as const;
+  expect(await serviceStateOf('docker', ctx)).toEqual({ mode: 'docker', installed: false, enabled: false, running: false, unitName: null });
+  expect(await serviceStateOf('native-systemd', { ...ctx, platform: 'win32' })).toMatchObject({ mode: 'native-systemd', installed: false, unitName: null });
+  expect(await serviceStateOf('native-systemd', ctx)).toMatchObject({ enabled: true, running: true, unitName: 'relay.service' });
+});

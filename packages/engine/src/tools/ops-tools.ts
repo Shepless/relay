@@ -136,8 +136,11 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
       conn.transaction(() => (conn.prepare(DISMISS).run(String(at), at), conn.changed('standing_consents', 'health:dismissedAt')));
       return { dismissedAt: at };
     }
-    const server = await places.host({ name: 'global.server.status', input: {} })
-      .catch((error: unknown) => ({ unreachable: error instanceof Error ? error.message : String(error) }));
+    const unreachable = (error: unknown) => ({ unreachable: error instanceof Error ? error.message : String(error) });
+    const [server, environment] = await Promise.all([
+      places.host({ name: 'global.server.status', input: {} }).catch(unreachable),
+      places.host({ name: 'global.host.environment', input: { op: 'probe', refresh: args.refreshProbe === true } }).catch(unreachable),
+    ]);
     const dismissed = conn.prepare(DISMISSED).get() as { value: string } | undefined;
     const { orphanedProcesses, liveProcessSessions } = findOrphanedProcesses(conn);
     const mediaTools = server !== null && typeof server === 'object' && 'mediaTools' in server && server.mediaTools !== undefined
@@ -154,6 +157,7 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
       heldSlices: conn.prepare(HELD).all(),
       mediaTools,
       server,
+      environment,
       dismissedAt: dismissed === undefined ? null : Number(dismissed.value),
     };
   };

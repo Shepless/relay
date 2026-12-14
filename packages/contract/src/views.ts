@@ -1,4 +1,5 @@
 import { RPC_CATALOG } from './rpc/catalog';
+import { hostFacts } from './rpc/global';
 import { integrationsListing } from './rpc/integrations';
 import { STEP_OUTPUT_KINDS } from './pipeline';
 import { count, lifecycleState, milestoneId, name, runId, sessionId, sliceHold, sliceId, timestamp } from './rpc/common';
@@ -43,7 +44,7 @@ const subscriptions = systemView('subscriptions', RPC_CATALOG['global.subscripti
 /** The host's live telemetry (CPU, memory, disk, engines, governor): re-read every few seconds while followed. */
 const server = systemView('server', RPC_CATALOG['global.server.status'].output);
 /** What seldom changes about the host (its version, an update to install, its local registry): re-read every few minutes. */
-const host = systemView('host', object({ version: name, updateAvailable: nullable(name), localRegistry: optional(name), projectsDir: optional(name) }));
+const host = systemView('host', object({ version: name, updateAvailable: nullable(name), localRegistry: optional(name), projectsDir: optional(name), ...hostFacts }));
 const integrations = systemView('integrations', integrationsListing);
 /** One step of a slice's workflow, with how it stands. */
 const scopeStep = object({ name, type: name, status: oneOf(['pending', 'running', 'succeeded', 'failed', 'waiting', 'skipped']) });

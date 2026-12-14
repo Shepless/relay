@@ -111,6 +111,7 @@ const HOST_RPCS = [
   'global.server.status',
   'global.rules',
   'global.host.access',
+  'global.host.environment',
   'integrations.connections',
   'integrations.mcp',
   'integrations.mcpBindings',

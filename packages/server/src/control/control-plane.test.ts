@@ -17,7 +17,7 @@ import { controlStore, fakeEngines, fakeTools, probeAnswer, testGovernor } from 
 import { IntegrationsService } from './integrations';
 import { McpServersService } from './mcp-servers';
 import { resolveForProject } from '../mcp/resolve';
-import { answerHostCall, hostAccessHandlers, integrationHandlers, serverHandlers, type HostRoutes } from './rpcs';
+import { answerHostCall, hostAccessHandlers, hostEnvironmentHandlers, integrationHandlers, serverHandlers, type HostRoutes } from './rpcs';
 import { SecretBox } from './secret-box';
 import { pushSnapshots } from '../supervisor/ipc-bridge';
 import { CodedError } from '../ws/project-served';
@@ -394,6 +394,7 @@ test('server status answers without the sidecar, and each maintenance action rea
   const h = host();
   expect(await h.rpc['global.server.status']({})).toEqual({
     version: '3.0.0', uptimeMs: 42, diskFreeBytes: 7, updateAvailable: null,
+    updateInfo: { checkedAt: null, releaseNotesUrl: null, updating: false, stage: null },
     cpu: { percent: 25, load1m: 1.5, cores: 4 },
     memory: { usedBytes: 12e9, totalBytes: 16e9, rssBytes: 2e8 },
     disk: { freeBytes: 7, totalBytes: 10, usedBytes: 3 },
@@ -545,8 +546,20 @@ const access = {
   testCertificates: vi.fn(async (teamDomain: string) => ({ ok: false, url: teamDomain.trim(), error: 'Enter a public team domain' })),
 };
 
+const toolsNow = { installed: true, state: 'ready' as const, version: '1', detail: null };
+const probe = vi.fn(async () => ({
+  probedAt: 1,
+  capabilities: { claude: toolsNow, codex: toolsNow, agy: toolsNow, git: toolsNow, gh: toolsNow, docker: { ...toolsNow, daemonRunning: true, composeAvailable: true, viaSidecar: false } },
+  service: { mode: 'native-direct' as const, installed: false, enabled: false, running: false, unitName: null },
+}));
+/** A host with no project or subscription yet, as a fresh install is. */
+const freshStore = () => openGlobalStore(':memory:', () => 0).store;
+const environmentOf = (store: ReturnType<typeof freshStore>) =>
+  hostEnvironmentHandlers({ probe: { probe }, store, installMode: 'native-direct', initialPath: null, now: () => 7, changed: () => undefined }).handlers;
+
 test("an engine's host calls reach only its own project: its preview is configured, another project's workflows are refused", async () => {
   const h = host();
+  const fresh = freshStore();
   const engines = fakeEngines([]);
   const handlers = {
     ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc,
@@ -555,6 +568,7 @@ test("an engine's host calls reach only its own project: its preview is configur
     },
     ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32))), new McpServersService(h.store, new SecretBox(Buffer.alloc(32), 1, 'mcp_secret'))),
     ...hostAccessHandlers(() => access),
+    ...environmentOf(fresh),
   };
   const configure = vi.fn(async () => ({ ok: true as const }));
   const routes = { handlers, project: { rpcs: { 'preview.configure': configure }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
@@ -588,6 +602,12 @@ test("an engine's host calls reach only its own project: its preview is configur
     type: 'host.error',
     error: { code: 'invalid' },
   });
+
+  // an engine reads the environment, but neither signs up AI CLIs on first run nor ends the owner's wizard
+  expect(await answerOf({ name: 'global.host.environment', input: { op: 'probe', refresh: true } })).toMatchObject({ type: 'host.answer', answer: { output: { installMode: 'native-direct', onboarding: { required: true } } } });
+  expect(probe).toHaveBeenLastCalledWith({ op: 'probe', refresh: true });
+  for (const input of [{ op: 'probe', autoAdd: true }, { op: 'dismissOnboarding' }]) expect(await answerOf({ name: 'global.host.environment', input })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  expect(fresh.hostAccess.get().onboardingDismissedAt).toBeNull();
 
   // an engine reads the access and tightens it, but never reveals or rotates the token or weakens who is let in
   expect(await answerOf({ name: 'global.host.access', input: { op: 'get' } })).toMatchObject({ answer: { output: { access: { authMode: 'cloudflare' } } } });
@@ -627,6 +647,19 @@ test("the owner's global.host.access is not limited as an engine's is: the raw t
   const cloudflare = { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: [] };
   expect(await owner({ op: 'set', authMode: 'local', cloudflare })).not.toHaveProperty('token');
   expect(access.set).toHaveBeenCalledWith(expect.objectContaining({ authMode: 'local', cfTeamDomain: 'team.cloudflareaccess.com', cfAudience: ['aud'], cfAllowedEmails: [] }));
+});
+
+test("the owner's global.host.environment ends the wizard once, and a host with a project or subscription never shows it", async () => {
+  const changed = vi.fn();
+  const { handlers, facts } = hostEnvironmentHandlers({ probe: { probe }, store: freshStore(), installMode: 'native-systemd', initialPath: '/work', now: () => 7, changed });
+  const environment = handlers['global.host.environment'];
+  expect(await environment({ op: 'probe', autoAdd: true })).toMatchObject({ installMode: 'native-systemd', onboarding: { required: true, dismissedAt: null, initialPath: '/work' } });
+  expect(probe).toHaveBeenLastCalledWith({ op: 'probe', autoAdd: true });
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(await environment({ op: 'dismissOnboarding' })).toMatchObject({ onboarding: { required: false, dismissedAt: 7 } });
+  expect(await handlers['global.host.environment']({ op: 'dismissOnboarding' })).toMatchObject({ onboarding: { dismissedAt: 7 } });
+  // the `host` view and status carry only the part they show
+  expect(Object.keys((await facts()).capabilities)).toEqual(['gh', 'docker']);
 });
 
 test('global.rules reads none as empty and saves atomically through a temp file it never leaves behind', async () => {
@@ -688,7 +721,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   const notHere = async (): Promise<never> => {
     throw new Error('not reached by a workflow change');
   };
-  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'integrations.mcp': notHere, 'global.rules': notHere, 'global.host.access': notHere };
+  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'integrations.mcp': notHere, 'global.rules': notHere, 'global.host.access': notHere, 'global.host.environment': notHere };
   const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
   let callId = 0;
   /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */

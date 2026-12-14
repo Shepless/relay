@@ -764,8 +764,19 @@ test('global.host.access takes each op and answers the access with a token only 
   expect(output.safeParse({ access, token: 'rly_x' })).toMatchObject({ ok: true });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 94, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(94);
+test('global.host.environment takes a probe or the wizard dismissal and answers every tool, the service and onboarding', () => {
+  const { input, output } = RPC_CATALOG['global.host.environment'];
+  for (const value of [{ op: 'probe' }, { op: 'probe', refresh: true, autoAdd: true }, { op: 'dismissOnboarding' }]) expect(input.safeParse(value), value.op).toMatchObject({ ok: true });
+  expect(input.safeParse({ op: 'forget' })).toMatchObject({ ok: false });
+  const tool = { installed: true, state: 'ready', version: '1.0', detail: null };
+  const capabilities = { claude: tool, codex: tool, agy: { ...tool, autoAdded: true }, git: tool, gh: tool, docker: { ...tool, daemonRunning: true, composeAvailable: true, viaSidecar: false } };
+  const answer = { probedAt: 1, capabilities, installMode: 'native-systemd', service: { mode: 'native-systemd', installed: true, enabled: true, running: true, unitName: 'relay.service' }, onboarding: { required: false, dismissedAt: 2, initialPath: null } };
+  expect(output.safeParse(answer)).toMatchObject({ ok: true });
+  expect(output.safeParse({ ...answer, installMode: 'snap' })).toMatchObject({ ok: false });
+});
+
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 95, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(95);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

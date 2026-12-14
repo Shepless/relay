@@ -105,6 +105,8 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'integrations.mcp#op=oauthFinish.callbackUrl': MCP_CREDENTIAL_OWNER_ONLY,
   'global.host.access#op=revealToken': ACCESS_TOKEN_OWNER_ONLY,
   'global.host.access#op=rotateToken': ACCESS_TOKEN_OWNER_ONLY,
+  'global.host.environment#op=probe.autoAdd': 'First-run CLI auto-setup is a browser onboarding action; Lead manages subscriptions explicitly with subscription.',
+  'global.host.environment#op=dismissOnboarding': 'Dismissing the first-run wizard is the owner\'s alone, in the browser.',
   'global.workflows.change#op=reset.projectId': 'A project override is reset by removing it: workflow remove with projectScoped, which the owner approves.',
   'chat.list#folder': 'The chat rail\'s own folder filter: chat list answers every chat.',
   'chat.list#before': 'The chat rail\'s lazy paging: chat list answers every chat.',
@@ -191,6 +193,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.settings.get': { settings: { theme: 'carbon', governorTestSlots: null } },
   'global.rules': { content: '- Be plain' },
   'global.host.access': { access: { listenMode: 'local', authMode: 'local' }, certTest: { ok: true, url: 'https://team.cloudflareaccess.com/cdn-cgi/access/certs', keyCount: 2 } },
+  'global.host.environment': { probedAt: 1, capabilities: {}, installMode: 'native-direct', service: {}, onboarding: { required: false } },
   'integrations.connections': { catalog: [], mcpServers: [], connections: [{ id: 'c1', label: 'Hub', config: { registry: 'docker.io', username: 'me' } }] },
   'integrations.mcp': { servers: [{ id: 'm1', name: 'Docs', transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'oauth', entries: [{ kind: 'header', key: 'X-Team', sealed: true }], usedByProjects: 1 }] },
   'integrations.mcpBindings': { bindings: [] },
@@ -514,7 +517,11 @@ const PLAN: readonly Plan[] = [
   },
   { tool: 'project', calls: one({ action: 'remove', work: 'later', data: 'keep' }) },
   { tool: 'git_status', calls: () => [{}, { sliceId: S1, includeDiff: true, path: 'a.ts' }, { releaseId: 'rel-1', path: 'a.ts' }], proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },
-  { tool: 'relay_health', calls: one() },
+  {
+    tool: 'relay_health',
+    calls: () => [{}, { refreshProbe: true }],
+    proves: () => expect(reached.filter(({ name }) => name === 'global.host.environment').map(({ input }) => input)).toEqual([{ op: 'probe', refresh: false }, { op: 'probe', refresh: true }]),
+  },
   {
     tool: 'efficiency_report',
     calls: (parity) => {

@@ -663,7 +663,7 @@ export const TOOL_SCHEMAS = {
     path: text('With includeDiff or releaseId: return only this relative file path\'s diff.'),
   }),
   git_tidy: actionTool('Tidy git', 'Tidy git: drop a stash, remove a copy, or commit first.', ACTION_SETS.git_tidy),
-  relay_health: tool('Relay health', 'What Relay noticed going wrong with itself.', {}, { dismiss: bool('Dismiss what it shows now.') }),
+  relay_health: tool('Relay health', 'What Relay noticed going wrong with itself.', {}, { dismiss: bool('Dismiss what it shows now.'), refreshProbe: bool('Scan the host\'s tools (AI CLIs, git, gh, Docker) again instead of reading the last scan.') }),
   efficiency_report: tool('Efficiency report', 'What the steps cost, ranked by model, how each check command ran by phase, where the money and time went, how dispatches failed and were judged, each model\'s cache use, the newest releases, and suggestions for spending less; the last 30 days by default. With `releaseId`, that release\'s slices instead; with `sliceId`, that slice\'s step waterfall.', {}, {
     workflowSlug: str('Only this workflow.'), workflowKind: choice(WORKFLOW_KINDS, 'Only workflows of this kind.'), stepName: str('Only this step.'),
     sliceKind: choice(SLICE_KINDS, 'Only slices of this kind.'),
