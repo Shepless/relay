@@ -68,6 +68,11 @@ function configOf(draft: Draft, saved: PreviewConfig | null): PreviewConfig | nu
 const FIELDS = ['kind', 'command', 'composeFile', 'primaryService', 'url'] as const;
 const sameDraft = (a: Draft, b: Draft): boolean => FIELDS.every((field) => a[field] === b[field]);
 
+/** A saved Compose preview stays selectable so the owner can still see and edit it. */
+function composeHintOf(saved: PreviewConfig | null, docker: Parameters<typeof dockerHint>[0]): string | undefined {
+  return saved?.kind === 'web-compose' ? undefined : dockerHint(docker, 'Local dev server');
+}
+
 const HEADER = { step: 3, title: 'Preview', sub: 'How you open and try running changes.' } as const;
 
 export function PipelinePreviewStage({ projectId }: { readonly projectId: string }) {
@@ -91,7 +96,7 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
   const seed = useMemo(() => draftOf(saved), [saved]);
   const [draft, setDraft] = useDraft(seed ?? BLANK);
   const [startNew, setStartNew] = useState(false);
-  const composeNote = saved?.kind === 'web-compose' ? null : dockerHint(useHostTools().docker, 'Local dev server');
+  const composeNote = composeHintOf(saved, useHostTools().docker);
   const [state, setState] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
   if (seed === null) {
     return <PipelineStage {...HEADER}><PanelRow><small className="caption text-muted-foreground">Set by Lead as a {saved?.kind} preview</small></PanelRow></PipelineStage>;
@@ -114,7 +119,7 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
         onChoose={(kind) => setDraft({ ...draft, kind })}
         options={[
           { value: 'local', label: 'Local dev server', icon: 'monitor' },
-          { value: 'compose', label: 'Docker Compose', icon: 'layers', disabled: composeNote !== null, hint: composeNote ?? undefined },
+          { value: 'compose', label: 'Docker Compose', icon: 'layers', disabled: composeNote !== undefined, hint: composeNote },
           { value: 'url', label: 'External URL', icon: 'link-2' },
           // a saved preview cannot be cleared through `preview.configure`, so Off is only a place to stay while none is set up
           { value: 'off', label: 'Off', icon: 'monitor-off', disabled: saved !== null },

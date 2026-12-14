@@ -128,6 +128,7 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
   readonly bindings: Remote<Bindings>;
 }) {
   const socket = useTransport();
+  const { docker } = useHostTools();
   const { target: saved, source, problem } = deployment;
   const { draft, setDraft, connections, missing, next } = useDeploymentDraft(saved);
   const dirty = next !== null && !sameTarget(next, saved);
@@ -135,7 +136,7 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
   // A suggested target is accepted by saving it as it stands; one with a problem waits for an edit that fixes it.
   const savable = next !== null && (dirty || (suggested && problem === null));
   // a saved Docker publisher stays selectable so the owner can still see and edit it
-  const dockerNote = saved.integrationKey === 'relay' ? dockerHint(useHostTools().docker, 'Handled externally or Git tag') : null;
+  const dockerNote = saved.integrationKey === 'relay' ? dockerHint(docker, 'Handled externally or Git tag') : undefined;
   const run = (call: () => Promise<Bindings>) => void bindings.run(call);
   const save = () => next !== null && run(() => socket.call('integrations.bindings', { op: 'save', binding: next }, projectId));
   const reset = () => run(() => socket.call('integrations.bindings', { op: 'reset', area: 'deployment' }, projectId));
@@ -149,7 +150,7 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
         options={[
           { value: 'external', label: 'Handled externally', icon: 'send', description: 'TeamCity, GitHub Actions… Relay stops after code lands.' },
           { value: 'tag', label: 'Git tag', icon: 'tag', description: `Relay tags each release vX.Y.Z on ${target} and pushes it.` },
-          { value: 'docker', label: 'Docker registry', icon: 'package', description: 'Relay builds an image and pushes it to a registry.', disabled: dockerNote !== null, hint: dockerNote ?? undefined },
+          { value: 'docker', label: 'Docker registry', icon: 'package', description: 'Relay builds an image and pushes it to a registry.', disabled: dockerNote !== undefined, hint: dockerNote },
           { value: 'command', label: 'Shell command', icon: 'terminal', description: 'Relay runs your release script in a clean worktree.' },
         ]}
       />
