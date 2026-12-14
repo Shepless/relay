@@ -290,6 +290,18 @@ export class McpServersStore {
     });
   }
 
+  /** The full sign-in state (endpoints, registration, expiry) that `saveOauth` writes; the public view omits the endpoints. */
+  oauthMeta(id: string): OauthMeta | undefined {
+    return this.conn
+      .prepare(
+        `SELECT auth_status AS status, issuer, authorization_endpoint AS authorizationEndpoint, token_endpoint AS tokenEndpoint,
+          registration_endpoint AS registrationEndpoint, resource, client_id AS clientId, client_registration AS clientRegistration,
+          redirect_uri AS redirectUri, scope, obtained_at AS obtainedAt, expires_at AS expiresAt, last_error AS lastError
+        FROM mcp_oauth WHERE server_id = ?`,
+      )
+      .get(id) as unknown as OauthMeta | undefined;
+  }
+
   /** Forgets the sign-in: its state and every OAuth value; false when there was none. */
   clearOauth(id: string): boolean {
     return this.conn.transaction(() => {
