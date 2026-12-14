@@ -3,11 +3,11 @@ import { useMemo } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
-import { RailGroup, RailNote } from './lead-rail-parts';
+import { RailCard, RailGroup, RailNote } from './lead-rail-parts';
 import { RUN_STYLE } from './PlaybookRunCard';
 import type { RunningAgent } from './lead-chat-state';
 import { StatusRow } from './relay/Panel';
-import { SLICE_STATUS_TONE, StatusBadge, workTypeFromSlug, type StatusTone } from './relay/Status';
+import { SLICE_STATUS_TONE, StatusBadge, type StatusTone } from './relay/Status';
 import { TextLink } from './relay/Extras';
 import { duration } from './SliceStepTrack';
 
@@ -64,33 +64,76 @@ export function useRailWork(projectId: string): RailWork | null {
 
 const AGENT_TONE: Readonly<Record<RunningAgent['state'], StatusTone>> = { running: 'building', done: 'completed', failed: 'failed' };
 
-/** A slice as a rail row: its status glyph and work type, opening it on a click. */
-function SliceRow({ slice, status, meta, cue, onOpenSlice }: RailSlice & { readonly meta?: string | undefined; readonly cue?: string; readonly onOpenSlice: (sliceId: SliceId) => void }) {
+const sentence = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
+const joined = (parts: readonly (string | undefined)[]): string | undefined => parts.filter(Boolean).join(' · ') || undefined;
+
+interface SliceCardProps extends RailSlice {
+  /** The right of the card's top line: a queue position, an age. */
+  readonly cue?: string;
+  /** Shows the live step, its elapsed time and model (an active slice). */
+  readonly now?: number;
+  /** What follows the status label when the slice is not live: a hold's reason, an age. */
+  readonly detail?: string;
+  readonly onOpenSlice: (sliceId: SliceId) => void;
+}
+
+/** A slice as a rail card: its milestone, a 2-line title and, when queued, no status line at all. */
+export function SliceCard({ slice, status, cue, now, detail, onOpenSlice }: SliceCardProps) {
+  const queued = status.kind === 'queued';
+  const live = sliceLiveFacts(slice, now);
   return (
-    <StatusRow
-      layout="stacked"
+    <RailCard
+      kind="slice"
       tone={SLICE_STATUS_TONE[status.kind]}
       title={slice.title}
-      workType={workTypeFromSlug(slice.workflowSlug)}
-      meta={meta}
-      cue={cue}
+      tags={slice.milestoneCode === null ? [] : [slice.milestoneCode]}
+      {...(cue === undefined ? {} : { cue })}
+      {...(queued ? { dim: true } : { status: { label: live?.label ?? status.label, ...optionalDetail(live === undefined ? detail : live.detail) } })}
+      {...(live?.progress === undefined ? {} : { progress: live.progress })}
       onClick={() => onOpenSlice(slice.sliceId)}
     />
   );
 }
 
-/** A playbook run as a rail row, opening its inspector; `cue` is what the group says of it (its wait, its age). */
-export function PlaybookRow({ run, cue, onOpenPlaybook }: { readonly run: RailPlaybook; readonly cue: string; readonly onOpenPlaybook: (runId: RunId) => void }) {
+/** An active slice's live step: its name, how long it has run and on what model, and its place in the workflow. */
+function sliceLiveFacts(slice: WorkRailSlice, now: number | undefined) {
+  if (now === undefined || slice.currentStep === null) return undefined;
+  const elapsed = slice.stepStartedAt === undefined ? undefined : duration(now - slice.stepStartedAt);
+  const progress = slice.stepIndex !== undefined && slice.stepTotal ? { step: slice.stepIndex + 1, total: slice.stepTotal } : undefined;
+  return { label: sentence(slice.currentStep), detail: joined([elapsed, slice.activeModel]), progress };
+}
+
+const optionalDetail = (detail: string | undefined) => (detail === undefined ? {} : { detail });
+
+/** The first line of a run's objective, cut to a card's two lines: the run's own subject, not the workflow's name. */
+function subjectOf(run: RailPlaybook): string {
+  const line = run.objective.trim().split('\n')[0] ?? '';
+  return line === '' ? run.title : line.length > SUBJECT_MAX ? `${line.slice(0, SUBJECT_MAX - 1)}…` : line;
+}
+const SUBJECT_MAX = 140;
+
+/** A run's status line: the step it waits at or runs, then its workflow, step counter, model and elapsed time. */
+function playbookStatus(run: RailPlaybook, now: number) {
   const waiting = run.steps.find((step) => step.status === 'waiting');
   const active = waiting ?? run.steps.find((step) => step.status === 'running');
+  const position = active === undefined ? 0 : run.steps.indexOf(active) + 1;
+  if (active === undefined || (waiting === undefined && run.state !== 'running')) return { status: { label: RUN_STYLE[run.state].word, ...optionalDetail(run.title) }, position };
+  const elapsed = waiting !== undefined || active.startedAt === null ? undefined : duration(now - active.startedAt);
+  const label = waiting === undefined ? sentence(active.name) : 'Waiting at gate';
+  return { status: { label, ...optionalDetail(joined([run.title, `${position}/${run.steps.length}`, active.model, elapsed])) }, position };
+}
+
+/** A playbook run as a rail card, opening its inspector; `cue` is what the group says of it (its wait, its age). */
+export function PlaybookRow({ run, cue, now, onOpenPlaybook }: { readonly run: RailPlaybook; readonly cue: string; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void }) {
+  const { status, position } = playbookStatus(run, now);
   return (
-    <StatusRow
-      layout="stacked"
+    <RailCard
+      kind="playbook"
       tone={RUN_STYLE[run.state].tone}
-      title={run.title}
-      meta={active?.name ?? RUN_STYLE[run.state].word}
+      title={subjectOf(run)}
       cue={cue}
-      {...(waiting === undefined ? {} : { badge: <StatusBadge tone="needs_user" icon={false}>Gate</StatusBadge> })}
+      status={status}
+      {...(run.state === 'running' && position > 0 ? { progress: { step: position, total: run.steps.length } } : {})}
       onClick={() => onOpenPlaybook(run.runId)}
     />
   );
@@ -107,17 +150,17 @@ interface ActiveProps {
 
 /** Active: the slices in flight, the playbook runs, then the other agents working for Lead; a click opens the slice, the run or the agent's transcript. */
 export function ActiveWork({ running, playbooks, agents, onOpenSlice, onOpenPlaybook, onOpenAgent }: ActiveProps) {
-  const ticking = playbooks.length > 0 || agents.some((agent) => agent.state === 'running');
+  const ticking = running.length > 0 || playbooks.length > 0 || agents.some((agent) => agent.state === 'running');
   const now = useNow(ticking);
   const count = running.length + playbooks.length + agents.length;
   if (count === 0) return null;
   return (
     <RailGroup title="Active" count={count}>
       {running.map((item) => (
-        <SliceRow key={item.slice.sliceId} {...item} meta={item.slice.currentStep ?? undefined} onOpenSlice={onOpenSlice} />
+        <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} />
       ))}
       {playbooks.map((run) => (
-        <PlaybookRow key={run.runId} run={run} cue={duration(now - run.createdAt)} onOpenPlaybook={onOpenPlaybook} />
+        <PlaybookRow key={run.runId} run={run} cue={duration(now - run.createdAt)} now={now} onOpenPlaybook={onOpenPlaybook} />
       ))}
       {agents.map((agent) => (
         <StatusRow
@@ -141,7 +184,7 @@ export function QueuedWork({ queued, onOpenSlice }: { readonly queued: readonly 
   return (
     <RailGroup title="Queued" count={queued.length}>
       {queued.map((item) => (
-        <SliceRow key={item.slice.sliceId} {...item} cue={item.status.kind === 'queued' && item.status.queuePosition !== null ? `#${item.status.queuePosition}` : item.status.label} onOpenSlice={onOpenSlice} />
+        <SliceCard key={item.slice.sliceId} {...item} cue={item.status.kind === 'queued' && item.status.queuePosition !== null ? `#${item.status.queuePosition}` : item.status.label} onOpenSlice={onOpenSlice} />
       ))}
     </RailGroup>
   );
@@ -167,10 +210,10 @@ export function RecentWork({ recent, playbooks, shipped, onOpenWork, onOpenRelea
   return (
     <RailGroup title="Recent" count={count} action={<TextLink onClick={onOpenWork}>Open Work</TextLink>}>
       {recent.map((item) => (
-        <SliceRow key={item.slice.sliceId} {...item} cue={duration(now - item.slice.updatedAt)} onOpenSlice={onOpenSlice} />
+        <SliceCard key={item.slice.sliceId} {...item} detail={`${duration(now - item.slice.updatedAt)} ago`} onOpenSlice={onOpenSlice} />
       ))}
       {playbooks.map((run) => (
-        <PlaybookRow key={run.runId} run={run} cue={duration(now - run.updatedAt)} onOpenPlaybook={onOpenPlaybook} />
+        <PlaybookRow key={run.runId} run={run} cue={duration(now - run.updatedAt)} now={now} onOpenPlaybook={onOpenPlaybook} />
       ))}
       {shipped.map((release) => (
         <StatusRow

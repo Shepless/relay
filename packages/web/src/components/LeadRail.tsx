@@ -4,10 +4,10 @@ import { navigate, projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { RailGroup, RailNote } from './lead-rail-parts';
-import { ActiveWork, PlaybookRow, QueuedWork, RecentWork, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
+import { ActiveWork, PlaybookRow, QueuedWork, RecentWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
 import { StatusRow } from './relay/Panel';
-import { SLICE_STATUS_TONE, StatusBadge, workTypeFromSlug } from './relay/Status';
+import { StatusBadge } from './relay/Status';
 import { Rail, Sheet } from './relay/Templates';
 import { Tabs } from './relay/Tabs';
 import { duration } from './SliceStepTrack';
@@ -146,8 +146,8 @@ function useRailView({ projectId, needs, leadChats, runningAgents, onOpenChat, o
             {facts.needs.map((need) => (
               <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
             ))}
-            {ownerSlices.map((owned) => <OwnerSliceRow key={owned.slice.sliceId} {...owned} onOpenSlice={onOpenSlice} />)}
-            {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} cue={waiting(run.updatedAt)} onOpenPlaybook={onOpenPlaybook} />)}
+            {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} {...('reason' in owned.status ? { detail: owned.status.reason } : {})} onOpenSlice={onOpenSlice} />)}
+            {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} cue={waiting(run.updatedAt)} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
           </RailGroup>
         )}
         <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
@@ -182,22 +182,6 @@ function GateRow({ release, onOpenReleases }: { readonly release: Release; reado
       badge={<StatusBadge tone="needs_user">Gate</StatusBadge>}
       cue={waiting(release.updatedAt)}
       onClick={onOpenReleases}
-    />
-  );
-}
-
-/** A slice waiting on the owner that no need names (held at a gate, or for a decision only they can make). */
-function OwnerSliceRow({ slice, status, onOpenSlice }: RailSlice & { readonly onOpenSlice: (sliceId: SliceId) => void }) {
-  const tone = SLICE_STATUS_TONE[status.kind];
-  return (
-    <StatusRow
-      layout="stacked"
-      tone={tone}
-      title={slice.title}
-      workType={workTypeFromSlug(slice.workflowSlug)}
-      badge={<StatusBadge tone={tone} icon={false}>{status.label}</StatusBadge>}
-      meta={'reason' in status ? status.reason : undefined}
-      onClick={() => onOpenSlice(slice.sliceId)}
     />
   );
 }
