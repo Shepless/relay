@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -161,6 +161,6 @@ test("projects.browse 'inspect' reads a repository's name, branch and check comm
   writeFileSync(join(root, 'go.mod'), 'module example.test/app\n');
   const path = realpathSync(root);
   const answer = await handlers(undefined)['global.projects.browse']({ op: 'inspect', path: root });
-  expect(answer).toEqual({ path, entries: [{ name: '.git', isDir: true }, { name: 'go.mod', isDir: false }], inspection: { path, name: 'app', branch: 'main', checkCommand: 'go test ./...' } });
+  expect(answer).toEqual({ path, homeDir: homedir(), isGitRepo: true, entries: [{ name: '.git', isDir: true, isGitRepo: false }, { name: 'go.mod', isDir: false }], inspection: { path, name: 'app', branch: 'main', checkCommand: 'go test ./...' } });
   await expect(handlers(undefined)['global.projects.browse']({ op: 'inspect', path: dir })).rejects.toThrow();
 });

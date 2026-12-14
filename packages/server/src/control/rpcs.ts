@@ -166,10 +166,10 @@ function projectHandlers({ store, projectsDir }: ControlPlane) {
     'global.projects.browse': async (input: RpcInput<'global.projects.browse'>) => {
       if (input.op === 'inspect') {
         const inspection = await inspectFolder(input.path);
-        return { path: inspection.path, entries: await listFolder(inspection.path), inspection };
+        return { ...(await listFolder(inspection.path)), inspection };
       }
       if (input.op === 'mkdir') await makeFolder(input.path);
-      return { path: input.path, entries: await listFolder(input.path) };
+      return listFolder(input.path);
     },
   };
 }

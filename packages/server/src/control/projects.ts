@@ -1,7 +1,8 @@
 // The project folders the control plane makes, reads and checks: plain fs and git, run asynchronously so a slow disk
 // never stalls the server's event loop.
 import { execFile } from 'node:child_process';
-import { mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { access, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { isAbsolute, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { withoutHostSecrets } from '../providers/launch';
@@ -19,16 +20,36 @@ function absolute(path: string): string {
   return path;
 }
 
-/** The folder's entries, folders first, then by name. */
-export async function listFolder(path: string): Promise<{ name: string; isDir: boolean }[]> {
-  const entries = await readdir(absolute(path), { withFileTypes: true });
-  return entries
-    .map((entry) => ({ name: entry.name, isDir: entry.isDirectory() }))
-    .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
+/** `~` and `~/…` mean the host user's home folder; any other path is returned as given. */
+export function expandHome(path: string): string {
+  if (path === '~') return homedir();
+  return path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
+}
+
+/** Whether `path` holds a `.git` entry (folder or worktree file); a read that fails (permissions, a dangling link) is "no". */
+const hasGit = (path: string): Promise<boolean> => access(join(path, '.git')).then(() => true, () => false);
+
+export interface FolderListing {
+  readonly path: string;
+  readonly homeDir: string;
+  readonly isGitRepo: boolean;
+  readonly entries: { name: string; isDir: boolean; isGitRepo?: boolean }[];
+}
+
+/** The folder resolved from `~`, whether it is a repository, and its entries: git repositories first, then other folders, then files, each by name. */
+export async function listFolder(requested: string): Promise<FolderListing> {
+  const path = absolute(expandHome(requested));
+  const [isGitRepo, children] = await Promise.all([hasGit(path), readdir(path, { withFileTypes: true })]);
+  const entries = await Promise.all(
+    children.map(async (entry) => (entry.isDirectory() ? { name: entry.name, isDir: true, isGitRepo: await hasGit(join(path, entry.name)) } : { name: entry.name, isDir: false })),
+  );
+  const rank = (entry: { isDir: boolean; isGitRepo?: boolean }) => (entry.isGitRepo === true ? 0 : entry.isDir ? 1 : 2);
+  entries.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  return { path, homeDir: homedir(), isGitRepo, entries };
 }
 
 export async function makeFolder(path: string): Promise<void> {
-  await mkdir(absolute(path), { recursive: true });
+  await mkdir(absolute(expandHome(path)), { recursive: true });
 }
 
 /**

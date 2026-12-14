@@ -258,7 +258,8 @@ function FolderFields({ folder, projectsDir, inspection, onFolder }: { readonly 
   if (browsing) {
     return (
       <FolderPicker
-        start={typed.startsWith('/') ? typed : (projectsDir ?? '/')}
+        start={typed.startsWith('/') ? typed : (projectsDir ?? '~')}
+        projectsDir={projectsDir}
         onPick={(path) => {
           onFolder(path);
           setBrowsing(false);

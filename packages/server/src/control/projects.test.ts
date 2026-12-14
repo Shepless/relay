@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { cloneRepository } from './projects';
+import { cloneRepository, listFolder } from './projects';
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
@@ -96,4 +96,20 @@ test('git runs without the sidecar token, though the server holds it', async () 
   const seen = readFileSync(dump, 'utf8');
   expect(seen).toContain('GIT_TERMINAL_PROMPT=0');
   expect(seen).not.toMatch(/sentinel-/);
+});
+
+test('listFolder expands ~, flags git repositories without running git, and sorts repositories before folders before files', async () => {
+  const base = join(dir, 'browse');
+  mkdirSync(join(base, 'zeta', '.git'), { recursive: true });
+  mkdirSync(join(base, 'alpha'));
+  writeFileSync(join(base, 'a.txt'), 'a');
+  const listing = await listFolder(base);
+  expect(listing).toEqual({
+    path: base,
+    homeDir: homedir(),
+    isGitRepo: false,
+    entries: [{ name: 'zeta', isDir: true, isGitRepo: true }, { name: 'alpha', isDir: true, isGitRepo: false }, { name: 'a.txt', isDir: false }],
+  });
+  expect((await listFolder('~')).path).toBe(homedir());
+  expect((await listFolder(join(base, 'zeta'))).isGitRepo).toBe(true);
 });

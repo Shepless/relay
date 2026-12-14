@@ -26,7 +26,6 @@ const type = (input: HTMLInputElement, text: string) =>
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 const radios = () => Array.from(document.querySelectorAll('[aria-label="Source"] [role="radio"]')).map((each) => `${each.textContent}${each.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
-const folders = () => Array.from(document.querySelectorAll('ul[aria-label="Folders"] button'), (each) => each.textContent);
 const alert = () => dialog()?.querySelector('[role="alert"]')?.textContent;
 
 afterEach(() => {
@@ -131,25 +130,30 @@ test('a clone folder edit wins over the derived one, and no branch is sent when 
   expect(window.location.hash).toBe('#/p/p12/lead');
 });
 
-test('Browse walks the host\'s folders, makes a new one, and fills the field with the folder chosen', async () => {
+test('Browse opens at the projects folder, never "/", and a new repository may make its folder on the way', async () => {
+  const wire = open();
+  click('New repository');
+  click('Browse');
+  expect(wire.calls('global.projects.browse')).toEqual([{ op: 'list', path: '~' }]);
+  await wire.answer('global.projects.browse', { path: '/home/me', entries: [] });
+  click('New folder');
+  type(document.querySelector<HTMLInputElement>('input[aria-label="New folder name"]') as HTMLInputElement, 'src');
+  click('Create folder');
+  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'mkdir', path: '/home/me/src' });
+  await wire.answer('global.projects.browse', { path: '/home/me/src', entries: [] });
+  await wire.answer('global.projects.browse', { path: '/home/me/src', entries: [] });
+  click('Use this folder');
+  expect(field('Parent folder').value).toBe('/home/me/src');
+});
+
+test('an existing folder is browsed from where it is typed, with no way to make a folder', async () => {
   const wire = open();
   type(field('Folder'), '/work');
   click('Browse');
   expect(wire.calls('global.projects.browse')).toEqual([{ op: 'list', path: '/work' }]);
-  expect(document.querySelector('ul[aria-label="Folders"]')?.getAttribute('aria-busy')).toBe('true');
-  await wire.answer('global.projects.browse', { path: '/work', entries: [{ name: 'argus', isDir: true }, { name: 'notes.md', isDir: false }] });
-  expect(folders()).toEqual(['argus']);
+  await wire.answer('global.projects.browse', { path: '/work', entries: [{ name: 'argus', isDir: true }] });
+  expect(Array.from(document.querySelectorAll('button'), (each) => each.textContent)).not.toContain('New folder');
   click('argus');
-  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'list', path: '/work/argus' });
-  await wire.answer('global.projects.browse', { path: '/work/argus', entries: [] });
-  expect(document.body.textContent).toContain('No folders here');
-  type(document.querySelector<HTMLInputElement>('input[aria-label="New folder name"]') as HTMLInputElement, 'src');
-  click('Create folder');
-  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'mkdir', path: '/work/argus/src' });
-  await wire.answer('global.projects.browse', { path: '/work/argus/src', entries: [] });
-  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'list', path: '/work/argus/src' });
-  await wire.answer('global.projects.browse', { path: '/work/argus/src', entries: [{ name: 'deep', isDir: true }] });
-  click('Go up one folder');
   await wire.answer('global.projects.browse', { path: '/work/argus', entries: [] });
   click('Use this folder');
   expect(field('Folder').value).toBe('/work/argus');

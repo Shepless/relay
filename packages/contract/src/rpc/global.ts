@@ -156,7 +156,11 @@ export const GLOBAL_PROCEDURES = {
     discriminated('op', object({ op: literal('list'), path: name }), object({ op: literal('mkdir'), path: name }), object({ op: literal('inspect'), path: name })),
     object({
       path: name,
-      entries: array(object({ name, isDir: boolean() })),
+      /** The host user's home folder, where `~` leads. */
+      homeDir: optional(name),
+      /** Whether `path` holds a `.git`, read without running git. */
+      isGitRepo: optional(boolean()),
+      entries: array(object({ name, isDir: boolean(), isGitRepo: optional(boolean()) })),
       /** Only for `inspect`: what the git repository at `path` is, read from its manifest. */
       inspection: optional(object({ path: name, name, branch: nullable(name), checkCommand: nullable(name) })),
     }),

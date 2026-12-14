@@ -83,7 +83,7 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
   return (
     <Modal size="dialog" open onOpenChange={(next) => !next && !busy && onClose()} title="Add project" description="Add a folder you already have, or start a new repository">
       {browsing ? (
-        <FolderPicker start={chosen.startsWith('/') ? chosen : '/'} onPick={picked} onCancel={() => setBrowsing(false)} />
+        <FolderPicker start={chosen.startsWith('/') ? chosen : (projectsDir ?? '~')} projectsDir={projectsDir} allowCreate={source === 'init'} onPick={picked} onCancel={() => setBrowsing(false)} />
       ) : (
         <form onSubmit={add} className="flex flex-col gap-3 px-4 py-3 text-sm">
           {/* The source is locked while an add runs, so its result always lands on the tab that started it. */}
