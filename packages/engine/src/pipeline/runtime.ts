@@ -1,8 +1,8 @@
 // What the pipeline needs after a crash, read and written in `project.db`: the slice's `pipeline_runtime` row, its
 // run (with the workflow snapshot it started on) and its step dispatches. Every write here runs inside the caller's
 // `BEGIN IMMEDIATE`, beside the lifecycle move it belongs to; nothing the runner needs lives only in memory.
-import { isId, type DispatchId, type HoldCode, type StoredDispatchCostSource, type LifecycleState, type ReviewVerdict, type SliceHold, type StepFailureKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
+import { isId, type DispatchHandoffKind, type DispatchId, type HoldCode, type StoredDispatchCostSource, type LifecycleState, type ReviewVerdict, type SliceHold, type StepFailureKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { approves, type CheckRuling, type LookClosely } from './dual-review';
 import { REBASE_REPAIR, RESOLVE_CONFLICT, type RepairLane } from './policy';
@@ -295,6 +295,46 @@ export function rollUpTurns(conn: SqlConnection, dispatchId: string): void {
   conn.prepare(ROLL_UP_TURNS).run(t.inputTokens, t.outputTokens, t.cacheReadTokens, t.cacheWriteTokens, t.thoughtTokens,
     t.costUsd, t.costSource, t.activeMs, t.waitMs, t.telemetryQuality, dispatchId);
   conn.changed('step_dispatches', dispatchId);
+}
+
+/** A handoff longer than this lives in `blobs/` (named by `handoff_blob_hash`); a shorter one stays in `config_json`. */
+const HANDOFF_INLINE_BYTES = 2048;
+const HANDOFF_PREVIEW_BYTES = 300;
+
+/** The handoff `$.handoff` keeps: its kind, size and preview, plus the whole text only when it is short. */
+export interface StoredHandoff {
+  readonly kind: DispatchHandoffKind;
+  readonly tokens: number;
+  readonly preview: string;
+  readonly fromStep: string | null;
+  readonly inlineText?: string;
+}
+
+const SET_HANDOFF = `UPDATE step_dispatches SET handoff_blob_hash = ?, config_json = json_set(coalesce(config_json, '{}'), '$.handoff', json(?)) WHERE id = ?`;
+
+/** `text` cut to at most `max` UTF-8 bytes, never mid-character. */
+function clipUtf8(text: string, max: number): string {
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= max) return text;
+  return buffer.subarray(0, max).toString('utf8').replace(/\uFFFD+$/u, '');
+}
+
+/**
+ * Keeps what step `dispatchId` was handed by the one before it: a preview and size in `config_json` for the lists, and the
+ * whole text inline when short, else in a blob named by `handoff_blob_hash` (so the orphan sweep keeps it). The blob is
+ * written before the transaction, never inside it. Call outside a transaction.
+ */
+export function recordDispatchHandoff(
+  conn: SqlConnection, blobs: Pick<BlobStore, 'put'>, dispatchId: string, input: { kind: DispatchHandoffKind; text: string; fromStep: string | null },
+): void {
+  const { kind, text, fromStep } = input;
+  const external = Buffer.byteLength(text, 'utf8') > HANDOFF_INLINE_BYTES;
+  const hash = external ? blobs.put(text).hash : null;
+  const stored: StoredHandoff = { kind, tokens: Math.ceil(text.length / 4), preview: clipUtf8(text, HANDOFF_PREVIEW_BYTES), fromStep, ...(external ? {} : { inlineText: text }) };
+  conn.transaction(() => {
+    conn.prepare(SET_HANDOFF).run(hash, JSON.stringify(stored), dispatchId);
+    conn.changed('step_dispatches', dispatchId);
+  });
 }
 
 interface RouteRow { runner: StepSlotConfig['runner']; model: string; effort: StepSlotConfig['effort'] | null; speed: StepSlotConfig['speed'] | null }

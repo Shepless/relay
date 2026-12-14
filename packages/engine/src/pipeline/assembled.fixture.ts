@@ -14,6 +14,7 @@ import type { ToolCaller, ToolOutcome } from '../tools/server';
 import { taskDoneTool } from '../tools/task-done';
 import { workerReadTool } from '../tools/worker-read';
 import { ChatQueue } from '../views/chat-queue';
+import { projectHandlers } from '../views/project-handlers';
 import { wakeDelivery } from '../views/chat-writes';
 import type { LeaseClient, Snapshots } from '../views/session';
 import { liveAdapters } from './adapters';
@@ -158,7 +159,7 @@ export function assembleEngine(options: {
   });
   const queue = new ChatQueue(conn, blobs, Date.now);
   const scheduler = new WakeScheduler(conn, { busy: (id) => chat.busy(id), deliver: wakeDelivery(conn, queue, chat) }, blobs);
-  const tools = new ToolServer({ worker_read: workerReadTool({ conn, blobs }), task_done: taskDoneTool(conn, Date.now), verdict: verdictTool(conn) });
+  const tools = new ToolServer({ worker_read: workerReadTool({ conn, blobs, pipeline: projectHandlers(conn, Date.now, blobs) }), task_done: taskDoneTool(conn, Date.now), verdict: verdictTool(conn) });
   const leadToken = tools.grant(LEAD_CALLER);
   const adapters = liveAdapters({
     conn, blobs, worktrees, spawn, tools: mcp, snapshots, now: Date.now, recordsDir: join(options.root, 'records'),

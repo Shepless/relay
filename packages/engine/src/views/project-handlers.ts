@@ -77,7 +77,7 @@ function eventDetail({ data, toState }: Pick<EventRow, 'data' | 'toState'>): str
   return parts.length > 0 ? parts.join(' · ') : toState ?? '';
 }
 
-type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.search' | 'roadmap.item' | 'roadmap.remove' | 'roadmap.attach' | 'roadmap.detach' | 'roadmap.archiveMilestone' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
+type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.search' | 'roadmap.item' | 'roadmap.remove' | 'roadmap.attach' | 'roadmap.detach' | 'roadmap.archiveMilestone' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs' | 'pipeline.dispatchHandoff'
   | 'efficiency.stepRankings' | 'efficiency.runMeasures' | 'efficiency.report' | 'efficiency.releaseSlices' | 'efficiency.sliceWaterfall'>;
 
 /** `recordsDir`: the project's kept records, which `roadmap.attach` finds the record in; without it, attaching is refused. */
@@ -125,6 +125,7 @@ export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: 
     },
     'pipeline.slice': (input) => Promise.resolve(existingSlice(conn, input, blobs)),
     'pipeline.runs': (input) => Promise.resolve(listRuns(conn, input)),
+    'pipeline.dispatchHandoff': ({ dispatchId }) => Promise.resolve(dispatchHandoff(conn, blobs, dispatchId)),
     'efficiency.stepRankings': (filter) => Promise.resolve({ rows: efficiency.stepRankings(filter) }),
     'efficiency.runMeasures': ({ runId }) => Promise.resolve(efficiency.runMeasures(runId)),
     'efficiency.report': (input) => Promise.resolve(efficiencyReport(conn, now, input)),
@@ -156,7 +157,12 @@ const statusSql = (alias = ''): string => {
 /** A step's worker session (the dispatch's latest, through `sessions_dispatch`), its agent (else the runner the route stamped) and the
  * attempt's times. */
 const STEP_SESSION = 's.id AS sessionId, coalesce(s.agent_name, d.runner_kind) AS agent, d.created_at AS startedAt, d.ended_at AS endedAt, '
-  + 'd.runner_kind AS runner, d.model_id AS model, d.summary AS summary, d.attempt AS attempt';
+  + 'd.runner_kind AS runner, d.model_id AS model, d.summary AS summary, d.attempt AS attempt, d.effort AS effort, '
+  + 'd.input_tokens AS inputTokens, d.output_tokens AS outputTokens, d.cache_read_tokens AS cacheReadTokens, d.cache_write_tokens AS cacheWriteTokens, '
+  + 'd.thought_tokens AS thoughtTokens, d.cost_usd AS costUsd, d.telemetry_quality = \'partial\' AS partialTelemetry, '
+  // Only the compact parts of `$.handoff`: its inline text and blob are read by `pipeline.dispatchHandoff`, never by a list.
+  + "json_extract(d.config_json, '$.handoff.kind') AS handoffKind, json_extract(d.config_json, '$.handoff.tokens') AS handoffTokens, "
+  + "json_extract(d.config_json, '$.handoff.preview') AS handoffPreview, json_extract(d.config_json, '$.handoff.fromStep') AS handoffFrom";
 /** The latest attempt at each step of one run, in the order the steps first ran: each a seek on the unique `(run_id, step_name, attempt)` key. */
 const STEPS = `SELECT d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status,
     CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs, ${STEP_SESSION}
@@ -205,8 +211,21 @@ type Check = SliceDetail['checks'][number];
 type StepRow = {
   dispatchId: string; name: string; type: string; status: string; durationMs: number | null;
   sessionId: SessionId | null; agent: string | null; startedAt: number; endedAt: number | null;
-  runner: string | null; model: string | null; summary: string | null; attempt: number;
+  runner: string | null; model: string | null; summary: string | null; attempt: number; effort: string | null;
+  inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; thoughtTokens: number; costUsd: number;
+  partialTelemetry: number; handoffKind: HandoffKind | null; handoffTokens: number | null; handoffPreview: string | null; handoffFrom: string | null;
 };
+type HandoffKind = NonNullable<NonNullable<SliceDetail['steps'][number]['handoff']>['kind']>;
+
+/** A step row as the owner and Lead read it: `handoff` is its compact summary, present only when the step was handed one. */
+function stepOf<T extends Pick<StepRow, 'dispatchId' | 'partialTelemetry' | 'handoffKind' | 'handoffTokens' | 'handoffPreview' | 'handoffFrom'>>(
+  { handoffKind, handoffTokens, handoffPreview, handoffFrom, partialTelemetry, ...step }: T,
+) {
+  return {
+    ...step, dispatchId: step.dispatchId as DispatchId, partialTelemetry: partialTelemetry === 1,
+    ...(handoffKind === null ? {} : { handoff: { kind: handoffKind, tokens: handoffTokens ?? 0, preview: handoffPreview ?? '', fromStep: handoffFrom } }),
+  };
+}
 type Evidence = SliceDetail['evidence'][number];
 type Revision = SliceDetail['revisions'][number];
 
@@ -231,8 +250,7 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     sliceId: row.sliceId, state: row.state, hold: holdOf(row), holdDetail: parsed(row.holdDetail), nextRetryAt: row.nextRetryAt,
     workflowSlug: row.workflowSlug, currentStep: row.currentStep,
     // A slice put back to planned (or queued again) waits to be built afresh: its stopped run's steps are not its track.
-    steps: latest === null || row.state === 'planned' || row.state === 'queued' ? [] : (conn.prepare(STEPS).all(latest) as StepRow[])
-      .map(({ dispatchId, ...step }) => ({ ...step, dispatchId: dispatchId as DispatchId })),
+    steps: latest === null || row.state === 'planned' || row.state === 'queued' ? [] : (conn.prepare(STEPS).all(latest) as StepRow[]).map(stepOf),
     checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks),
     tasksDone: tasks.map((task) => task.position), ...(attachments.length === 0 ? {} : { attachments }),
     events: events.slice(0, limit).map((event) => ({ at: event.at, kind: event.kind, detail: eventDetail(event) })), more: events.length > limit,
@@ -396,12 +414,26 @@ export const RUNS = {
   all: `${RUN_COLUMNS} WHERE r.created_at < ? ${NEWEST}`,
 } as const;
 
+const HANDOFF = `SELECT json_extract(config_json, '$.handoff.kind') AS kind, json_extract(config_json, '$.handoff.tokens') AS tokens,
+    json_extract(config_json, '$.handoff.fromStep') AS fromStep, json_extract(config_json, '$.handoff.inlineText') AS inlineText,
+    handoff_blob_hash AS hash FROM step_dispatches WHERE id = ?`;
+
+/** The full text step `dispatchId` was handed: inline, else from its blob; empty (no kind) for a step from before handoffs were kept. */
+function dispatchHandoff(conn: Pick<SqlConnection, 'prepare'>, blobs: Blobs, dispatchId: DispatchId): RpcOutput<'pipeline.dispatchHandoff'> {
+  const row = conn.prepare(HANDOFF).get(dispatchId) as
+    { kind: HandoffKind | null; tokens: number | null; fromStep: string | null; inlineText: string | null; hash: string | null } | undefined;
+  if (!row) throw new Error(`No dispatch ${dispatchId}`);
+  if (row.hash !== null && !blobs) throw new Error('this engine keeps no blobs');
+  const text = row.hash !== null && blobs ? blobs.read(row.hash) : row.inlineText ?? '';
+  return { dispatchId, kind: row.kind, tokens: row.tokens ?? 0, text, fromStep: row.fromStep };
+}
+
 /** Each run with its steps, all read by one batched statement however many runs there are. */
 function withSteps(conn: Pick<SqlConnection, 'prepare'>, runs: Run[]): Run[] {
   if (runs.length === 0) return runs;
   const rows = conn.prepare(RUNS_STEPS).all(JSON.stringify(runs.map((run) => run.runId))) as unknown as (Omit<StepRow, 'durationMs'> & { runId: string })[];
   const byRun = new Map<string, Run['steps']>();
-  for (const { runId, dispatchId, ...step } of rows) byRun.set(runId, [...(byRun.get(runId) ?? []), { ...step, dispatchId: dispatchId as DispatchId }]);
+  for (const { runId, ...step } of rows) byRun.set(runId, [...(byRun.get(runId) ?? []), stepOf(step)]);
   return runs.map((run) => ({ ...run, steps: byRun.get(run.runId) ?? [] }));
 }
 

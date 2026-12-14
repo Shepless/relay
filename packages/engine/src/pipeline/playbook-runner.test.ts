@@ -155,6 +155,9 @@ function cardOf(conn: SqlConnection, runId: string): { count: number; revision: 
 const mailTo = (conn: SqlConnection): string[] =>
   (conn.prepare('SELECT body FROM agent_mail WHERE recipient_session_id = ? ORDER BY id').all(LEAD) as { body: string }[]).map((row) => row.body);
 /** The section of a step's prompt that hands on what the steps before left. */
+/** What each model step of the run was handed, in order: its kind and the step it came from, as `$.handoff` kept them. */
+const handoffsOf = (conn: SqlConnection, runId: string) => conn.prepare(`SELECT step_name AS step, json_extract(config_json, '$.handoff.kind') AS kind,
+    json_extract(config_json, '$.handoff.fromStep') AS "from" FROM step_dispatches WHERE run_id = ? AND step_type <> 'gate' ORDER BY rowid`).all(runId).map((row) => ({ ...row }));
 const handoffIn = (prompt: string): string => /## Handed on by the steps before\n\n([\s\S]*?)\n\n# Step/.exec(prompt)?.[1] ?? '';
 
 test('a playbook runs its enabled steps in order, each handed what the steps before left, keeps each typed output, rewrites its one card, and mails Lead only when Lead started it', async () => {
@@ -190,6 +193,9 @@ test('a playbook runs its enabled steps in order, each handed what the steps bef
     ] },
   });
   expect(h.conn.prepare("SELECT step_name AS step, verdict FROM step_dispatches WHERE run_id = ? AND step_type = 'review'").all(runId)).toEqual([{ step: 'critique', verdict: 'approve_with_fixes' }]);
+  expect(handoffsOf(h.conn, runId)).toEqual([
+    { step: 'investigate', kind: 'plan', from: null }, { step: 'draft', kind: 'step_output', from: 'investigate' }, { step: 'critique', kind: 'step_output', from: 'draft' },
+  ]);
   // each step names the session its attempt ran in, so the card can open its transcript
   const stepSessions = h.conn.prepare('SELECT d.step_name AS name, s.id AS sessionId FROM step_dispatches AS d JOIN sessions AS s ON s.dispatch_id = d.id WHERE d.run_id = ? ORDER BY d.rowid').all(runId);
   expect(cardOf(h.conn, runId).card.steps.map(({ name, sessionId }) => ({ name, sessionId }))).toEqual(stepSessions.map((row) => ({ ...row })));
@@ -487,6 +493,7 @@ test('a playbook parks at its human gate with nothing open and tells Lead and th
   await waitUntil(ended(h.conn, runId));
 
   expect(h.prompts.map((each) => each.step)).toEqual(['investigate', 'design']);
+  expect(handoffsOf(h.conn, runId)).toEqual([{ step: 'investigate', kind: 'plan', from: null }, { step: 'design', kind: 'gate_note', from: 'human_gate' }]);
   expect(handoffIn(h.prompts[1]!.text)).toContain('### human_gate\nApproved by the owner.\n\nOwner guidance:\nUse option B');
   expect(dispatchesOf(h.conn, runId).map((each) => (each as { step: string }).step)).toEqual(['investigate', 'human_gate', 'design']);
   expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'completed', steps: [{ status: 'succeeded' }, { status: 'succeeded', gateNote: 'Use option B' }, { status: 'succeeded' }] });

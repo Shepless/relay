@@ -35,7 +35,7 @@ import { workerReadTool } from './worker-read';
 const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide', 'release.cut', 'release.editNotes', 'release.landMilestone',
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
   'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
-  'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff'] as const;
+  'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff', 'pipeline.dispatchHandoff'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
 type FilesProcedure = 'files.list' | 'files.readDoc' | 'files.saveDoc' | 'files.cleanup' | 'files.settings';
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
@@ -478,7 +478,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       releaseTools(procedures),
       pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
       opsTools({ conn, repoDir, worktrees, host, procedures, now }),
-      { worker_read: workerReadTool({ conn, blobs }), task_done: taskDoneTool(conn, now) },
+      { worker_read: workerReadTool({ conn, blobs, pipeline: procedures }), task_done: taskDoneTool(conn, now) },
       hostTools({ conn, bridge, projectId, repoDir, recordsDir: places.recordsDir, snapshots, pipeline: procedures, triggers: procedures, now }),
       approvalTools(approvals),
     ),

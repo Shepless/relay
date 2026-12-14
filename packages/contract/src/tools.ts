@@ -121,7 +121,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   chat_history: look(CHAT, ['chat.transcript', 'chat.search']),
   chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
   // Step dispatches of slices, playbooks, A/B tests and releases
-  worker_read: look(LEAD, ['pipeline.runs']),
+  worker_read: look(LEAD, ['pipeline.runs', 'pipeline.dispatchHandoff']),
   // The running product: only `exec` is a worker's
   preview_read: look(ANY, ['preview.status', 'preview.logs', 'preview.detect']),
   preview: destroy(ANY, ['preview.control', 'preview.configure'], OUTSIDE,

@@ -7,6 +7,8 @@ import { tempRepo } from '../git/fixture';
 import { addSlice, testProject } from '../pipeline/fixture';
 import type { ToolCaller } from './server';
 import { taskDoneTool } from './task-done';
+import { recordDispatchHandoff } from '../pipeline/runtime';
+import { projectHandlers } from '../views/project-handlers';
 import { workerReadTool } from './worker-read';
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
@@ -54,22 +56,22 @@ function setup() {
     VALUES ('s1', ?, ?, ?, 1, ?, 100, ?, 50, 300, 7, ?)`);
   for (let n = 1; n <= 7; n += 1) check.run(TEST_D, `npm test #${n}`, 'failed', n, n === 7 ? big : null, 10 + n);
   check.run(MERGE_D, 'npm run check', 'passed', 0, null, 30);
-  return { conn, read: workerReadTool({ conn, blobs }), taskDone: taskDoneTool(conn, () => 50) };
+  return { conn, blobs, read: workerReadTool({ conn, blobs, pipeline: projectHandlers(conn, () => 1, blobs) }), taskDone: taskDoneTool(conn, () => 50) };
 }
 
 type Read = { kind: string; stepType: string; state: string; items: { ordinal: number }[]; more: { before: number } | null; checkRuns: Record<string, unknown>[] } & Record<string, unknown>;
 
-test('worker_read reads a coordinated worker, even one another chat started', () => {
+test('worker_read reads a coordinated worker, even one another chat started', async () => {
   const { read } = setup();
-  const worker = read({ dispatchId: WORKER_D }, lead) as Read;
+  const worker = await read({ dispatchId: WORKER_D }, lead) as Read;
   expect(worker).toMatchObject({ kind: 'worker', runId: 'rw', sliceId: null, stepName: 'rw/t1', role: 'build', attempt: 1, state: 'running',
     route: { runner: 'claude', model: 'sonnet', effort: 'high' }, sessionId: 'sw', more: null, checkRuns: [] });
   expect(worker.items).toMatchObject([{ kind: 'assistant_message' }]);
 });
 
-test('worker_read reads a pipeline model step: its outcome, findings and a bounded page of its transcript', () => {
+test('worker_read reads a pipeline model step: its outcome, findings and a bounded page of its transcript', async () => {
   const { read } = setup();
-  const step = read({ dispatchId: BUILD_D }, lead) as Read;
+  const step = await read({ dispatchId: BUILD_D }, lead) as Read;
   expect(step).toMatchObject({ kind: 'pipeline', runId: 'rs', sliceId: 's1', stepName: 'build', stepType: 'agent', attempt: 2, state: 'failed',
     route: { runner: 'codex', model: 'gpt', effort: 'medium' }, verdict: null, failureKind: 'runner_error', lastError: 'Runner died',
     summary: 'Half done', findings: [{ title: 'x' }], checkRuns: [] });
@@ -77,21 +79,21 @@ test('worker_read reads a pipeline model step: its outcome, findings and a bound
   expect(step.more).toEqual({ before: 211 });
 });
 
-test('worker_read caps limit at 200 and pages back through before', () => {
+test('worker_read caps limit at 200 and pages back through before', async () => {
   const { read } = setup();
-  const capped = read({ dispatchId: BUILD_D, limit: 1000 }, lead) as Read;
+  const capped = await read({ dispatchId: BUILD_D, limit: 1000 }, lead) as Read;
   expect(capped.items).toHaveLength(200);
   expect(capped.items[0]?.ordinal).toBe(61);
   expect(capped.more).toEqual({ before: 61 });
-  const older = read({ dispatchId: BUILD_D, limit: 200, before: 61 }, lead) as Read;
+  const older = await read({ dispatchId: BUILD_D, limit: 200, before: 61 }, lead) as Read;
   expect(older.items.map((each) => each.ordinal)).toEqual(Array.from({ length: 60 }, (_, n) => n + 1));
   expect(older.more).toBeNull();
-  expect(() => read({ dispatchId: BUILD_D, limit: 0 }, lead)).toThrow('limit');
+  await expect(read({ dispatchId: BUILD_D, limit: 0 }, lead)).rejects.toThrow('limit');
 });
 
-test('worker_read reads a command step\'s newest 5 check runs with a 4 KB output tail, and a merge step\'s', () => {
+test('worker_read reads a command step\'s newest 5 check runs with a 4 KB output tail, and a merge step\'s', async () => {
   const { read } = setup();
-  const step = read({ dispatchId: TEST_D }, lead) as Read;
+  const step = await read({ dispatchId: TEST_D }, lead) as Read;
   expect(step).toMatchObject({ kind: 'pipeline', stepType: 'command', route: null, failureKind: 'tests_failed', items: [], more: null });
   expect(step.checkRuns.map((run) => run.command)).toEqual(['npm test #7', 'npm test #6', 'npm test #5', 'npm test #4', 'npm test #3']);
   const [newest] = step.checkRuns;
@@ -99,8 +101,19 @@ test('worker_read reads a command step\'s newest 5 check runs with a 4 KB output
   expect(newest?.outputTail).toHaveLength(4096);
   expect(String(newest?.outputTail).endsWith('TAIL')).toBe(true);
   expect(step.checkRuns[1]?.outputTail).toBeNull();
-  expect(read({ dispatchId: MERGE_D }, lead)).toMatchObject({ stepType: 'merge', state: 'completed', checkRuns: [{ command: 'npm run check', outcome: 'passed' }] });
-  expect(() => read({ dispatchId: '00000000-0000-4000-8000-000000000dff' }, lead)).toThrow('No dispatch');
+  expect(await read({ dispatchId: MERGE_D }, lead)).toMatchObject({ stepType: 'merge', state: 'completed', checkRuns: [{ command: 'npm run check', outcome: 'passed' }] });
+  await expect(read({ dispatchId: '00000000-0000-4000-8000-000000000dff' }, lead)).rejects.toThrow('No dispatch');
+});
+
+test('worker_read adds the full handoff only when asked: inline, from its blob, or empty for a step from before handoffs', async () => {
+  const { conn, blobs, read } = setup();
+  const long = 'é'.repeat(1500);
+  recordDispatchHandoff(conn, blobs, WORKER_D, { kind: 'plan', text: 'Do it', fromStep: null });
+  recordDispatchHandoff(conn, blobs, BUILD_D, { kind: 'review_to_repair', text: long, fromStep: 'review' });
+  expect(await read({ dispatchId: BUILD_D }, lead)).not.toHaveProperty('handoff');
+  expect(await read({ dispatchId: WORKER_D, includeHandoff: true }, lead)).toMatchObject({ handoff: { kind: 'plan', text: 'Do it', fromStep: null } });
+  expect(await read({ dispatchId: BUILD_D, includeHandoff: true }, lead)).toMatchObject({ handoff: { kind: 'review_to_repair', text: long, tokens: 375, fromStep: 'review' } });
+  expect(await read({ dispatchId: TEST_D, includeHandoff: true }, lead)).toMatchObject({ handoff: { kind: null, text: '', tokens: 0 } });
 });
 
 test('task_done is shown to a slice\'s builder only, and ticks the task of the slice it builds', () => {

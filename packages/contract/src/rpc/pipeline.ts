@@ -1,5 +1,5 @@
 import { ABTEST_APPLY_TARGETS, ABTEST_STEPS, abTestCandidate, abTestCard, abTestStart } from '../abtest';
-import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
 import {
   count,
   dispatchId,
@@ -23,6 +23,14 @@ import {
   toSlice,
 } from './common';
 
+/** What a step was handed from the one before it, by the role it plays. */
+const DISPATCH_HANDOFF_KINDS = ['plan', 'build_to_review', 'review_to_repair', 'gate_note', 'step_output'] as const;
+const dispatchHandoffKind = oneOf(DISPATCH_HANDOFF_KINDS);
+export type DispatchHandoffKind = (typeof DISPATCH_HANDOFF_KINDS)[number];
+
+/** The compact handoff a step carries: a preview only (at most 300 bytes); the full text is read lazily with `pipeline.dispatchHandoff`. */
+const stepHandoffSummary = object({ kind: dispatchHandoffKind, tokens: count, preview: string(), fromStep: optional(nullable(name)) });
+
 /** One step's latest attempt; `sessionId` is the worker session that ran it (null when none was recorded), with its agent and the attempt's times. */
 const stepFields = {
   sessionId: optional(nullable(sessionId)),
@@ -34,6 +42,16 @@ const stepFields = {
   model: optional(nullable(string())),
   summary: optional(nullable(string())),
   attempt: optional(count),
+  /** The attempt's reasoning effort and what it spent; `partialTelemetry` when some of its turns reported no usage. */
+  effort: optional(nullable(string())),
+  inputTokens: optional(count),
+  outputTokens: optional(count),
+  cacheReadTokens: optional(count),
+  cacheWriteTokens: optional(count),
+  thoughtTokens: optional(count),
+  costUsd: optional(number({ min: 0 })),
+  partialTelemetry: optional(boolean()),
+  handoff: optional(stepHandoffSummary),
 };
 
 const runSummary = object({
@@ -187,6 +205,11 @@ export const PIPELINE_PROCEDURES = {
       object({ scope: literal('one'), runId }),
     ),
     object({ runs: array(runSummary), more: boolean() }),
+  ),
+  /** The full text a step was handed (`text` is '' and `kind` null for a step from before handoffs were kept). */
+  'pipeline.dispatchHandoff': procedure(
+    object({ dispatchId }),
+    object({ dispatchId, kind: nullable(dispatchHandoffKind), tokens: count, text: string(), fromStep: nullable(name) }),
   ),
   /** The project check: read it, set it, or `run` it on the repository as it is, keeping the outcome as `HEAD`'s baseline. */
   'pipeline.tests': procedure(

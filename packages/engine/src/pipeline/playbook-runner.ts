@@ -9,7 +9,7 @@
 // overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on. The owner may
 // also send the step before the gate back (`revise`): that step's succeeded dispatch becomes `outcome = 'revised'`, the gate
 // keeps their note as a `revised` dispatch of its own, and the redo is handed both, so a restart in the redo resumes the same way.
-import { enabledSteps, isId, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, isId, type DispatchHandoffKind, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
@@ -30,7 +30,7 @@ import { keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { DONE_STEPS, gateRevisions, parkedGate, type ParkedGate } from './parked-gate';
 import { toEnd, type StepResult } from './runner';
-import { RuntimeStore } from './runtime';
+import { recordDispatchHandoff, RuntimeStore } from './runtime';
 import { stepIdentity } from './step-prompts';
 
 type StopActor = 'owner' | 'lead' | 'relay';
@@ -637,6 +637,7 @@ export class PlaybookRunner {
       signal.addEventListener('abort', kill, { once: true });
       try {
         const task = this.task(run, step, prior);
+        recordDispatchHandoff(conn, blobs, dispatchId, { ...this.handoffClass(run, step, prior), text: task });
         const end = await acp.prompt(await promptOf(this.options, { sessionId, instructions: agent.instructions, task }), 'step');
         const usage = turnUsage(conn, dispatchId, route.model, end.usage);
         if (end.state === 'failed') return { result: { outcome: 'failed', route, usage, summary: end.stopReason ?? 'The runner failed' }, artifacts: [] };
@@ -675,6 +676,15 @@ export class PlaybookRunner {
     }
     const named = artifacts.map(({ type, title, path }) => `Kept ${type} "${title}": ${path}`);
     return { result: { outcome: 'succeeded', summary: clip([...named, said].filter(Boolean).join('\n'), OUTPUT_MAX_BYTES) }, artifacts };
+  }
+
+  /** What `step` is handed: the plan first, the owner's note after a gate or a send-back, else what the step before it left. */
+  private handoffClass(run: Run, step: WorkflowStep, prior: readonly Handed[]): { kind: DispatchHandoffKind; fromStep: string | null } {
+    const fromStep = prior.at(-1)?.step ?? null;
+    if (prior.length === 0) return { kind: 'plan', fromStep: null };
+    const steps = enabledSteps(run.playbook);
+    const before = steps[steps.findIndex((each) => each.step_name === step.step_name) - 1];
+    return { kind: before?.step_type === 'gate' || this.revisionsFor(run, step) !== '' ? 'gate_note' : 'step_output', fromStep };
   }
 
   /** What a model step is asked: the playbook's objective, what the steps before handed on, and its own step with how it says it is done. */

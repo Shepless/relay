@@ -637,6 +637,7 @@ export const TOOL_SCHEMAS = {
   // Step dispatches of slices, playbooks, A/B tests and releases
   worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a slice, playbook, A/B test or release step, or a past worker\'s (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
     limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),
+    includeHandoff: bool('Also read the full text this step was handed by the one before it (default: left out).'),
   }),
   // The running product
   preview_read: actionTool('Read preview', 'Look at the running product: its status, its log, a snapshot of a page, or what its repository suggests it runs.', ACTION_SETS.preview_read),

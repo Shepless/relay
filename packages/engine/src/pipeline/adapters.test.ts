@@ -74,6 +74,11 @@ test('a review step is prompted with its core mechanics, its brief, the rules an
   expect(prompts[0]).toMatch(/independent, adversarial reviewer[\s\S]*- Be plain\.[\s\S]*- v3 only\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*This step's brief:\nCheck the plan's acceptance\.[\s\S]*relay `verdict` tool/);
   expect(prompts[0]).toContain('- docs/style.md — Style guide.');
   expect(prompts[0]).not.toContain('Style details.');
+  // The review is recorded as handed the build's work; its full text is the step's ask, kept inline or in the blob its hash names.
+  const kept = conn.prepare("SELECT json_extract(config_json, '$.handoff.kind') AS kind, json_extract(config_json, '$.handoff.inlineText') AS inline, handoff_blob_hash AS hash FROM step_dispatches WHERE id = ?").get(DISPATCH) as { kind: string; inline: string | null; hash: string | null };
+  expect(kept.kind).toBe('build_to_review');
+  expect(kept.inline !== null || kept.hash !== null).toBe(true);
+  expect(prompts[0]).toContain(kept.inline ?? new BlobStore(join(dir, 'blobs')).read(kept.hash as string));
   // The docs given whole are recorded against the step's own session.
   expect(conn.prepare('SELECT s.agent_name AS agent, k.pack_name AS pack FROM knowledge_deliveries AS k JOIN sessions AS s ON s.id = k.session_id ORDER BY pack').all())
     .toEqual([{ agent: 'review', pack: 'docs/engine.md' }]);

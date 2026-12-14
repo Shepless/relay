@@ -2,7 +2,7 @@
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
-import type { DeploymentTarget, DispatchId, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
+import type { DeploymentTarget, DispatchHandoffKind, DispatchId, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -37,7 +37,7 @@ import { checkCommand, insertCheckRun, type CheckResult } from './project-check'
 import { runCommand, type CommandResult } from './run-command';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
-import { RuntimeStore, type SliceRuntime } from './runtime';
+import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
 import { checkRepairScope, pathsIn, type ScopeInput } from './scope-guard';
 import { stepIdentity } from './step-prompts';
 import { buildSliceTask } from './slice-prompt';
@@ -119,6 +119,9 @@ const FAILING_LINE = /\bFAIL(?:ED)?\b|\bnot ok\b|\berror TS\d+|AssertionError/;
 const REPLAN_NOTES = `SELECT d.summary FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.id = p.replan_dispatch_id
   WHERE p.run_id = ? AND d.outcome = 'succeeded'`;
 /** The owner's latest change request or feedback on the run that no later build or repair has succeeded on (ordered by event id, never by clock). */
+/** The step a review is handed: the run's latest finished build or repair. */
+const BUILT_BEFORE = `SELECT step_name AS step FROM step_dispatches
+  WHERE run_id = ? AND step_type IN ('agent', 'repair') AND ended_at IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`;
 const OWNER_FEEDBACK = `SELECT e.kind, json_extract(e.data_json, '$.note') AS note FROM pipeline_events AS e
   WHERE e.run_id = ? AND e.kind IN ('gate_changes_requested', 'owner_feedback')
     AND NOT EXISTS (
@@ -487,6 +490,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     const builds = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
     const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined, route);
     const ask = conflicted ? resolveTask(conflicted) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed);
+    if (!conflicted) recordDispatchHandoff(deps.conn, deps.blobs, context.dispatchId, { ...handoffOf(deps.conn, context), text: ask });
     const task = await buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build', ask);
     const end = await acp.prompt(await promptOf(deps, { sessionId, instructions: agent.instructions, task }), 'step');
     const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
@@ -650,6 +654,16 @@ function repairTask(
   const lead = `${rebased}${why}`.trimEnd();
   const { brief, asked, notes, boundary, done } = sections;
   return `Repair this slice's work in this folder.${lead ? ` ${lead}` : ''}${brief}${apply}${asked}${scope}${notes}${boundary}\n\n${done}`;
+}
+
+/** What a delivery step is handed and from which step: the build's work to a review, a failure or the owner's note to a repair, else the plan. */
+function handoffOf(conn: SqlConnection, context: StepContext): { kind: DispatchHandoffKind; fromStep: string | null } {
+  const { step_type: type } = context.step;
+  const stepBefore = (sql: string): string | null => (conn.prepare(sql).get(context.runId) as { step: string } | undefined)?.step ?? null;
+  if (type === 'review') return { kind: 'build_to_review', fromStep: stepBefore(BUILT_BEFORE) };
+  const feedback = type === 'repair' || type === 'agent' ? ownerFeedback(conn, context.runId) : null;
+  if (feedback) return { kind: 'gate_note', fromStep: null };
+  return type === 'repair' ? { kind: 'review_to_repair', fromStep: stepBefore(LAST_FAILURE) } : { kind: 'plan', fromStep: null };
 }
 
 /** The owner's pending feedback for the run's next build or repair (null when none). */

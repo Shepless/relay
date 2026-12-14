@@ -1,4 +1,5 @@
-import type { EngineToServer, RpcInput, RpcOutput, SliceId } from '@relay-v3/contract';
+import { recordDispatchHandoff } from '../pipeline/runtime';
+import type { EngineToServer, RpcInput, RpcOutput, DispatchId, SliceId } from '@relay-v3/contract';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,6 +41,11 @@ const settle = (): Promise<void> => new Promise(setImmediate);
  * A slice with two checks, one run whose build ran the tests that met the first check and whose review, passed once
  * and now run again, approved it.
  */
+/** What a step that ran nothing spent, as the lists read it. */
+const UNUSED = { effort: null, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, costUsd: 0, partialTelemetry: false };
+/** What seeded dispatch `d1` spent and was handed: the compact summary only, never its inline text. */
+const BUILD_USE = { effort: 'high', inputTokens: 120, outputTokens: 30, cacheReadTokens: 10, cacheWriteTokens: 5, thoughtTokens: 2, costUsd: 0.5, partialTelemetry: true,
+  handoff: { kind: 'plan', tokens: 9, preview: 'Do the build', fromStep: null } };
 const SEED = `INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Views', 1, 1, 1);
   INSERT INTO slices (id, milestone_id, title, position, state, spec_markdown, created_at, updated_at)
     VALUES ('${SLICE}', 'm1', 'Chats', 1, 'active', '# Chats', 1, 1),
@@ -56,6 +62,9 @@ const SEED = `INSERT INTO milestones (id, title, position, created_at, updated_a
     VALUES ('d1', '${RUN}', 'build', 'agent', 1, 'claude', 'opus', 'feature', 'delivery', 'succeeded', 0.5, 1000, 'done', NULL, 10, 20, 20),
       ('d0', '${RUN}', 'review', 'review', 1, NULL, NULL, 'feature', 'delivery', 'succeeded', 0, 0, 'done', NULL, 22, 24, 24),
       ('d2', '${RUN}', 'review', 'review', 2, NULL, NULL, 'feature', 'delivery', NULL, 0, 0, 'running', 'approve', 25, 25, NULL);
+  UPDATE step_dispatches SET effort = 'high', input_tokens = 120, output_tokens = 30, cache_read_tokens = 10, cache_write_tokens = 5, thought_tokens = 2,
+    telemetry_quality = 'partial',
+    config_json = '{"handoff":{"kind":"plan","tokens":9,"preview":"Do the build","fromStep":null,"inlineText":"Do the build in full"}}' WHERE id = 'd1';
   INSERT INTO check_runs (id, slice_id, dispatch_id, acceptance_check_id, command, outcome, passed, failed, created_at)
     VALUES (1, '${SLICE}', 'd1', 1, 'npm test', 'passed', 3, 0, 15);
   UPDATE step_dispatches SET head_commit = 'b1d0c0de' WHERE id = 'd1';
@@ -82,8 +91,8 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
     holdDetail: { code: 'check_did_not_run', stepName: 'tests', lastError: 'npm missing' }, nextRetryAt: 40,
     workflowSlug: 'feature', currentStep: null,
     steps: [
-      { name: 'build', type: 'agent', status: 'succeeded', durationMs: 10, dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20, runner: 'claude', model: 'opus', summary: null, attempt: 1 },
-      { name: 'review', type: 'review', status: 'running', durationMs: null, dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null, runner: null, model: null, summary: null, attempt: 2 },
+      { name: 'build', type: 'agent', status: 'succeeded', durationMs: 10, dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20, runner: 'claude', model: 'opus', summary: null, attempt: 1, ...BUILD_USE },
+      { name: 'review', type: 'review', status: 'running', durationMs: null, dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null, runner: null, model: null, summary: null, attempt: 2, ...UNUSED },
     ],
     checks: [
       { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 15 },
@@ -109,10 +118,10 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
   const run = {
     runId: RUN, sliceId: SLICE, sessionId: null, step: 'review', status: 'running', startedAt: 1, endedAt: null,
     steps: [
-      { name: 'build', type: 'agent', status: 'succeeded', dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20, runner: 'claude', model: 'opus', summary: null, attempt: 1 },
+      { name: 'build', type: 'agent', status: 'succeeded', dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20, runner: 'claude', model: 'opus', summary: null, attempt: 1, ...BUILD_USE },
       // Both dual-review lanes, each with its own transcript.
-      { name: 'review', type: 'review', status: 'succeeded', dispatchId: 'd0', sessionId: 'sess-review-1', agent: 'reviewer', startedAt: 22, endedAt: 24, runner: null, model: null, summary: null, attempt: 1 },
-      { name: 'review', type: 'review', status: 'running', dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null, runner: null, model: null, summary: null, attempt: 2 },
+      { name: 'review', type: 'review', status: 'succeeded', dispatchId: 'd0', sessionId: 'sess-review-1', agent: 'reviewer', startedAt: 22, endedAt: 24, runner: null, model: null, summary: null, attempt: 1, ...UNUSED },
+      { name: 'review', type: 'review', status: 'running', dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null, runner: null, model: null, summary: null, attempt: 2, ...UNUSED },
     ],
   };
   expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE })).toEqual({ runs: [run], more: false });
@@ -145,6 +154,24 @@ test('efficiency drill-downs answer one release\'s slices and one slice\'s water
   expect(plan.milestones.flatMap((milestone) => milestone.slices).map(({ sliceId, releaseId }) => [sliceId, releaseId]).find(([id]) => id === SLICE)).toEqual([SLICE, 'rel-1']);
   await expect(rpc(engine, 'efficiency.releaseSlices', { releaseId: 'nope' })).rejects.toThrow('No release nope');
   await expect(rpc(engine, 'efficiency.sliceWaterfall', { sliceId: SPARE.replace('a2', 'ff') as never })).rejects.toThrow('No slice');
+});
+
+test('pipeline.dispatchHandoff reads a step\'s inline text, a blob-backed one, and none for a step from before handoffs', async () => {
+  const engine = engineOf();
+  engine.conn.db.exec(SEED);
+  const [inline, blobbed, legacy] = ['e1', 'e2', 'e3'].map((n) => `00000000-0000-4000-8000-0000000000${n}` as DispatchId) as [DispatchId, DispatchId, DispatchId];
+  for (const [n, id] of [inline, blobbed, legacy].entries()) {
+    engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES ('${id}', '${RUN}', 'extra${n}', 'agent', 1, 'done', 50, 50)`);
+  }
+  const long = 'x'.repeat(5000);
+  recordDispatchHandoff(engine.conn, engine.blobs, inline, { kind: 'plan', text: 'Do the build', fromStep: null });
+  recordDispatchHandoff(engine.conn, engine.blobs, blobbed, { kind: 'build_to_review', text: long, fromStep: 'build' });
+  expect(await rpc(engine, 'pipeline.dispatchHandoff', { dispatchId: inline })).toEqual({ dispatchId: inline, kind: 'plan', tokens: 3, text: 'Do the build', fromStep: null });
+  expect(await rpc(engine, 'pipeline.dispatchHandoff', { dispatchId: blobbed })).toMatchObject({ kind: 'build_to_review', tokens: 1250, text: long, fromStep: 'build' });
+  expect(await rpc(engine, 'pipeline.dispatchHandoff', { dispatchId: legacy })).toEqual({ dispatchId: legacy, kind: null, tokens: 0, text: '', fromStep: null });
+  await expect(rpc(engine, 'pipeline.dispatchHandoff', { dispatchId: '00000000-0000-4000-8000-0000000000ff' as DispatchId })).rejects.toThrow('No dispatch');
+  const steps = (await rpc(engine, 'pipeline.runs', { scope: 'one', runId: RUN as never })).runs[0]?.steps ?? [];
+  expect(steps.find((step) => step.dispatchId === blobbed)?.handoff).toEqual({ kind: 'build_to_review', tokens: 1250, preview: 'x'.repeat(300), fromStep: 'build' });
 });
 
 test('a slice tells its events from what they recorded, its reviews\' summaries and findings, its persisted check rulings, and none of a put-back run\'s steps', async () => {
@@ -181,7 +208,7 @@ test('a slice tells its events from what they recorded, its reviews\' summaries 
   // A clock stepped back never gives a negative duration.
   engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
       VALUES ('d3', '${HELD_RUN}', 'build', 'agent', 1, 'stopped', 30, 30, 28);`);
-  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([{ name: 'build', type: 'agent', status: 'stopped', durationMs: 0, dispatchId: 'd3', sessionId: null, agent: null, startedAt: 30, endedAt: 28, runner: null, model: null, summary: null, attempt: 1 }]);
+  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([{ name: 'build', type: 'agent', status: 'stopped', durationMs: 0, dispatchId: 'd3', sessionId: null, agent: null, startedAt: 30, endedAt: 28, runner: null, model: null, summary: null, attempt: 1, ...UNUSED }]);
   for (const state of ['planned', 'queued']) {
     engine.conn.db.exec(`UPDATE slices SET state = '${state}' WHERE id = '${SLICE}'`);
     expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([]);

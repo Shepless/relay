@@ -200,7 +200,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
 };
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
-  'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
+  'pipeline.dispatchHandoff': { dispatchId: DISPATCH, kind: 'plan', tokens: 1, text: 'Do it', fromStep: null }, 'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
   'files.list': { files: [], retentionDays: 30 }, 'files.delete': { deleted: ['qa/shot.png'], detached: 0, freedBytes: 3 },
   'files.cleanup': {
     buckets: {
@@ -532,7 +532,15 @@ const PLAN: readonly Plan[] = [
       ];
     },
   },
-  { tool: 'worker_read', calls: one({ dispatchId: DISPATCH }), proves: ([worker]) => expect(worker).toMatchObject({ dispatchId: DISPATCH, state: 'running' }) },
+  {
+    tool: 'worker_read',
+    calls: () => [{ dispatchId: DISPATCH }, { dispatchId: DISPATCH, includeHandoff: true }],
+    proves: ([worker, withHandoff]) => {
+      expect(worker).toMatchObject({ dispatchId: DISPATCH, state: 'running' });
+      expect(worker).not.toHaveProperty('handoff');
+      expect(withHandoff).toMatchObject({ handoff: { dispatchId: DISPATCH, kind: 'plan', text: 'Do it' } });
+    },
+  },
   {
     tool: 'chat',
     calls: () => [...acts('list', {}, { includeArchived: true }), ...acts('read', { chatIds: [LEAD] }), ...acts('send', { chatIds: [LEAD], text: 'Go on' }), ...acts('steer', { chatIds: [LEAD], text: 'Hi' }), ...acts('stop', { chatIds: [LEAD] })],
