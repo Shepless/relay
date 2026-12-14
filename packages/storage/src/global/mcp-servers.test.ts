@@ -117,7 +117,7 @@ test('bindings count into usedByProjects, enabledFor lists attachable servers on
   expect(mcp.setBinding('p1', 's2', null)).toBe(false);
 });
 
-test('resolvable returns only the project\'s own servers with their sealed rows', () => {
+test('resolvable returns only the project\'s own attachable servers with their sealed rows', () => {
   const { mcp } = seeded();
   mcp.save({ ...http, entries: [{ kind: 'header', key: 'X-Key', sealed: true, secret: sealed('k1') }] });
   mcp.save({ ...stdio, entries: [{ kind: 'env', key: 'TOKEN', sealed: true, secret: sealed('k2') }] });
@@ -129,6 +129,17 @@ test('resolvable returns only the project\'s own servers with their sealed rows'
   expect(mcp.resolvable('p2', ['s2'])[0]).toMatchObject({ id: 's2', command: 'npx', args: ['-y', 'srv'], transport: 'stdio' });
   expect(mcp.resolvable('p1', [])).toEqual([]);
   expect(mcp.resolvable('p1', ['s2'])).toEqual([]);
+
+  // Enabled, but failed since, or OAuth and not (or no longer) signed in: not attachable, so not resolved.
+  mcp.save({ ...http, id: 's3', name: 'Auth', slug: 'auth', authMode: 'oauth', entries: [] });
+  mcp.setBinding('p1', 's3', 'all_agents');
+  expect(mcp.resolvable('p1', ['s3'])).toEqual([]);
+  mcp.saveOauth('s3', META, [{ key: 'access_token', secret: sealed('at') }]);
+  expect(mcp.resolvable('p1', ['s3']).map((server) => server.id)).toEqual(['s3']);
+  mcp.saveOauth('s3', { ...META, status: 'auth_required' }, []);
+  expect(mcp.resolvable('p1', ['s3'])).toEqual([]);
+  mcp.recordTest('s1', { ...OK, status: 'error', error: 'down' });
+  expect(mcp.resolvable('p1', ['s1'])).toEqual([]);
 });
 
 test('reads stay inside their query budgets and use no unintended scan', async () => {

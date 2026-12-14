@@ -109,6 +109,9 @@ const OAUTH_SELECT = `SELECT server_id AS serverId, auth_status AS status, clien
 const SECRET_FULL_SELECT = `SELECT server_id AS serverId, kind, key, secret_blob AS blob, key_version AS keyVersion, secret_hint AS hint, sealed
   FROM mcp_server_secrets`;
 
+// Who an agent can attach now: not failed, and signed in when OAuth. Callers join `mcp_oauth o` on `o.server_id = s.id`.
+const ATTACHABLE = "s.status <> 'error' AND (s.auth_mode <> 'oauth' OR o.auth_status = 'connected')";
+
 const placeholders = (count: number): string => Array.from({ length: count }, () => '?').join(', ');
 
 function secretOf(row: SecretFullRow): SecretRow {
@@ -183,16 +186,16 @@ export class McpServersStore {
       const reset =
         !stored || stored.url !== input.url || stored.command !== input.command || stored.argsJson !== args || stored.authMode !== input.authMode ||
         removed.length > 0 || input.entries.some((entry) => entry.secret);
-      this.upsertServer(input, args, reset);
-      for (const row of removed) this.conn.prepare('DELETE FROM mcp_server_secrets WHERE server_id = ? AND kind = ? AND key = ?').run(input.id, row.kind, row.key);
       const at = this.now();
+      this.upsertServer(input, args, reset, at);
+      for (const row of removed) this.conn.prepare('DELETE FROM mcp_server_secrets WHERE server_id = ? AND kind = ? AND key = ?').run(input.id, row.kind, row.key);
       for (const entry of input.entries) this.writeEntry(input.id, entry, at);
       this.conn.changed(SERVERS, input.id);
       if (removed.length > 0 || input.entries.length > 0) this.conn.changed(SECRETS, input.id);
     });
   }
 
-  private upsertServer(input: McpServerInput, args: string, reset: boolean): void {
+  private upsertServer(input: McpServerInput, args: string, reset: boolean, at: number): void {
     this.conn
       .prepare(
         `INSERT INTO mcp_servers (id, name, slug, transport, url, auth_mode, command, args_json, default_scope, created_at, updated_at)
@@ -206,12 +209,17 @@ export class McpServersStore {
           last_tested_at = CASE WHEN ?11 = 1 THEN NULL ELSE last_tested_at END,
           last_error = CASE WHEN ?11 = 1 THEN NULL ELSE last_error END`,
       )
-      .run(input.id, input.name, input.slug, input.transport, input.url, input.authMode, input.command, args, input.defaultScope, this.now(), flag(reset));
+      .run(input.id, input.name, input.slug, input.transport, input.url, input.authMode, input.command, args, input.defaultScope, at, flag(reset));
   }
 
   private writeEntry(serverId: string, { kind, key, sealed, secret }: { kind: SecretRow['kind']; key: string; sealed: boolean; secret?: SealedValue }, at: number): void {
     if (!secret) {
-      const kept = this.conn.prepare('UPDATE mcp_server_secrets SET sealed = ? WHERE server_id = ? AND kind = ? AND key = ?').run(flag(sealed), serverId, kind, key);
+      const kept = this.conn
+        .prepare(
+          `UPDATE mcp_server_secrets SET sealed = ?1, updated_at = CASE WHEN sealed = ?1 THEN updated_at ELSE ?2 END
+          WHERE server_id = ?3 AND kind = ?4 AND key = ?5`,
+        )
+        .run(flag(sealed), at, serverId, kind, key);
       if (Number(kept.changes) === 0) throw new Error(`no stored value to keep for ${kind} ${key}`);
       return;
     }
@@ -323,20 +331,23 @@ export class McpServersStore {
       .prepare(
         `SELECT s.id, s.slug, b.scope FROM project_mcp_servers b JOIN mcp_servers s ON s.id = b.server_id
           LEFT JOIN mcp_oauth o ON o.server_id = s.id
-        WHERE b.project_id = ? AND s.status <> 'error' AND (s.auth_mode <> 'oauth' OR o.auth_status = 'connected') ORDER BY s.slug`,
+        WHERE b.project_id = ? AND ${ATTACHABLE} ORDER BY s.slug`,
       )
       .all(projectId) as unknown as { id: string; slug: string; scope: McpRoleScope }[];
   }
 
-  /** Those of `ids` the project has switched on, with every sealed row, in two queries; another project's servers never come back. */
+  /**
+   * Those of `ids` the project has switched on and an agent can attach now, with every sealed row, in two queries. Another
+   * project's servers, and any that failed or lost their sign-in since the engine was told of them, never come back.
+   */
   resolvable(projectId: string, ids: readonly string[]): ResolvableServer[] {
     if (ids.length === 0) return [];
     const params: SQLInputValue[] = [projectId, ...ids];
     const servers = this.conn
       .prepare(
         `SELECT s.id, s.slug, s.transport, s.url, s.http_kind AS httpKind, s.auth_mode AS authMode, s.command, s.args_json AS argsJson,
-          b.scope FROM project_mcp_servers b JOIN mcp_servers s ON s.id = b.server_id
-        WHERE b.project_id = ? AND s.id IN (${placeholders(ids.length)}) ORDER BY s.slug`,
+          b.scope FROM project_mcp_servers b JOIN mcp_servers s ON s.id = b.server_id LEFT JOIN mcp_oauth o ON o.server_id = s.id
+        WHERE b.project_id = ? AND s.id IN (${placeholders(ids.length)}) AND ${ATTACHABLE} ORDER BY s.slug`,
       )
       .all(...params) as unknown as (Omit<ResolvableServer, 'args' | 'secrets'> & { argsJson: string })[];
     if (servers.length === 0) return [];
