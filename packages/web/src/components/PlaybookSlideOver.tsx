@@ -1,6 +1,6 @@
-import { recordUrlOf, type RunId } from '@relay-v3/contract';
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { useLastReady, useView } from '../transport/react';
+import { recordUrlOf, type RpcOutput, type RunId } from '@relay-v3/contract';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
 import { GateBar, StopBar } from './PlaybookGateBar';
@@ -11,10 +11,13 @@ import { StatusBadge, StatusIcon, STEP_STATUS_TONE } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { OpenedRecord } from './records';
 import { duration } from './SliceStepTrack';
+import { StepHandoffPill } from './StepHandoffPill';
+import { StepTokenBadge } from './StepTokenBadge';
 import { RecordRow } from './TurnArtifactsCard';
 
 type Run = ViewValue<'workRail'>['playbooks'][number];
 type Step = Run['steps'][number];
+type Dispatch = NonNullable<RpcOutput<'pipeline.runs'>['runs'][number]['steps']>[number];
 
 interface PlaybookSlideOverProps {
   readonly projectId: string;
@@ -40,6 +43,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
   const { record, recordError, setRecordError, openRecord, closeRecord } = useOpenedRecord();
   const title = run === null ? 'Playbook' : subjectOf(run);
   const watched = useWatchedStep(run, openedStep, title);
+  const details = usePlaybookRunDetails(projectId, runId, runKeyOf(run));
   return (
     <>
       <Sheet
@@ -55,7 +59,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
           {run === null ? (
             <p className="text-muted-foreground">{rail === null ? 'Loading the playbook…' : 'This run is no longer on the rail.'}</p>
           ) : (
-            <RunBody run={run} openRecord={openRecord} onOpenStep={setOpenedStep} />
+            <RunBody projectId={projectId} run={run} details={details} openRecord={openRecord} onOpenStep={setOpenedStep} />
           )}
           {recordError !== null && <p role="alert" className="small break-words text-destructive">{recordError}</p>}
         </div>
@@ -64,6 +68,39 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
       <AgentTranscriptSlideOver projectId={projectId} agent={watched} onClose={() => setOpenedStep(null)} />
     </>
   );
+}
+
+/** Re-fetch only when the run's state or a step's status/end changes, never on the rail's other patches. */
+const runKeyOf = (run: Run | null) => (run === null ? '' : `${run.state}|${run.steps.map((step) => `${step.status}:${step.endedAt ?? ''}`).join(',')}`);
+
+interface RunDetails {
+  /** Each step name's latest dispatch (its tokens and handoff), as `pipeline.runs` last read them. */
+  readonly byStep: ReadonlyMap<string, Dispatch>;
+  readonly failed: boolean;
+}
+
+/**
+ * The run's dispatches (tokens, handoffs) read lazily with `pipeline.runs({ scope: 'one' })`: this only mounts while the
+ * sheet is open, and `runKey` re-reads it as steps transition. A failed read keeps what was shown and says so quietly.
+ */
+function usePlaybookRunDetails(projectId: string, runId: RunId, runKey: string): RunDetails {
+  const socket = useTransport();
+  const [details, setDetails] = useState<RunDetails>({ byStep: new Map(), failed: false });
+  useEffect(() => {
+    if (runKey === '') return; // the run is not on the rail yet
+    let current = true;
+    socket.call('pipeline.runs', { scope: 'one', runId }, projectId).then(
+      (out) => {
+        if (!current) return;
+        const byStep = new Map<string, Dispatch>();
+        for (const dispatch of [...(out.runs[0]?.steps ?? [])].sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity))) byStep.set(dispatch.name, dispatch);
+        setDetails({ byStep, failed: false });
+      },
+      () => current && setDetails((previous) => ({ ...previous, failed: true })),
+    );
+    return () => { current = false; };
+  }, [socket, projectId, runId, runKey]);
+  return details;
 }
 
 /** The kept record open in the viewer, and why it failed to open (said in the sheet). */
@@ -146,19 +183,22 @@ function ObjectiveCard({ objective }: { readonly objective: string }) {
 }
 
 interface RunBodyProps {
+  readonly projectId: string;
   readonly run: Run;
+  readonly details: RunDetails;
   readonly openRecord: (path: string) => void;
   readonly onOpenStep: (step: Step) => void;
 }
 
-function RunBody({ run, openRecord, onOpenStep }: RunBodyProps) {
+function RunBody({ projectId, run, details, openRecord, onOpenStep }: RunBodyProps) {
   const now = useNow(run.steps.some((step) => step.status === 'running'));
   return (
     <>
       {run.objective !== '' && <ObjectiveCard objective={run.objective} />}
+      {details.failed && <p className="caption text-muted-foreground">Token and handoff details are unavailable right now.</p>}
       <ol className="flex min-w-0 flex-col" aria-label="Steps">
         {run.steps.map((step, index) => (
-          <StepItem key={step.name} step={step} number={index + 1} last={index === run.steps.length - 1} now={now} openRecord={openRecord} onOpen={step.sessionId === null ? null : () => onOpenStep(step)} />
+          <StepItem key={step.name} step={step} dispatch={details.byStep.get(step.name)} projectId={projectId} number={index + 1} last={index === run.steps.length - 1} now={now} openRecord={openRecord} onOpen={step.sessionId === null ? null : () => onOpenStep(step)} />
         ))}
       </ol>
       {run.error !== null && <p role="alert" className="small break-words text-destructive">{run.error}</p>}
@@ -168,6 +208,8 @@ function RunBody({ run, openRecord, onOpenStep }: RunBodyProps) {
 
 interface StepItemProps {
   readonly step: Step;
+  readonly projectId: string;
+  readonly dispatch: Dispatch | undefined;
   readonly number: number;
   readonly last: boolean;
   readonly now: number;
@@ -178,7 +220,7 @@ interface StepItemProps {
 const STEP_WORD: Readonly<Record<Step['status'], string>> = { pending: 'Pending', running: 'Running', waiting: 'Waiting for approval', succeeded: 'Succeeded', failed: 'Failed', stopped: 'Stopped' };
 
 /** One step on the vertical stepper: status icon on the connector line, name, route pill, time, what it said and kept. */
-function StepItem({ step, number, last, now, openRecord, onOpen }: StepItemProps) {
+function StepItem({ step, projectId, dispatch, number, last, now, openRecord, onOpen }: StepItemProps) {
   const route = routeOf(step);
   return (
     <li className="flex min-w-0 gap-3">
@@ -193,6 +235,8 @@ function StepItem({ step, number, last, now, openRecord, onOpen }: StepItemProps
           {step.startedAt !== null && <span className="caption text-muted-foreground">{duration((step.endedAt ?? now) - step.startedAt)}</span>}
           {onOpen !== null && <Button variant="ghost" size="sm" className="ml-auto" onClick={onOpen} aria-label={`Open ${step.name} transcript`}>Transcript</Button>}
         </div>
+        {dispatch !== undefined && <StepTokenBadge step={dispatch} className="self-start" />}
+        {dispatch?.handoff != null && dispatch.dispatchId != null && <StepHandoffPill projectId={projectId} dispatchId={dispatch.dispatchId} handoff={dispatch.handoff} />}
         {step.summary !== undefined && step.summary !== '' && <p className="small break-words text-muted-foreground">{step.summary}</p>}
         {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
         {step.artifacts.length > 0 && (

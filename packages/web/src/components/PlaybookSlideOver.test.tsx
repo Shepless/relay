@@ -9,7 +9,7 @@ import { PlaybookSlideOver } from './PlaybookSlideOver';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Sent = { readonly type: string; readonly subId?: string; readonly view?: { readonly name: string } };
+type Sent = { readonly type: string; readonly callId?: number; readonly subId?: string; readonly view?: { readonly name: string }; readonly call?: { readonly name: string } };
 
 const RUN = '11111111-2222-4333-8444-555555555555' as RunId;
 const SESSION = '66666666-6666-4666-8666-666666666666' as SessionId;
@@ -58,7 +58,17 @@ function open(runId: RunId | null = RUN) {
       type: 'view.patch', subId: sent.find((message) => message.view?.name === 'workRail')?.subId, rev: (rev += 1),
       view: { name: 'workRail', value: { active: [], queued: [], recent: [], playbooks } },
     })));
-  return { sent, actions, show, closed: () => closed };
+  const calls = () => sent.filter((message) => message.type === 'rpc.call');
+  /** Answers the latest `pipeline.runs` call with these dispatches, or fails it. */
+  const answerRuns = (steps: object[] | Error) =>
+    act(async () => {
+      const callId = calls().at(-1)?.callId;
+      events?.message(JSON.stringify(steps instanceof Error
+        ? { type: 'rpc.error', callId, error: { code: 'internal', message: steps.message } }
+        : { type: 'rpc.answer', callId, answer: { name: 'pipeline.runs', output: { runs: [{ runId: RUN, sliceId: null, sessionId: null, step: 'research', status: 'succeeded', startedAt: 1, endedAt: 2, steps }], more: false } } }));
+      await Promise.resolve();
+    });
+  return { sent, actions, show, calls, answerRuns, closed: () => closed };
 }
 
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
@@ -163,4 +173,41 @@ test('at its gate the sticky bar asks Approve, Request changes to the step befor
   expect(button('Approve')).toBeUndefined();
   await act(async () => button('Stop').click());
   expect(screen.actions.stop).toHaveBeenCalledWith(RUN);
+});
+
+const DISPATCH = '77777777-7777-4777-8777-777777777777';
+const dispatch = (name: string, over: object = {}) => ({ name, type: 'agent', status: 'succeeded', startedAt: 1_000, dispatchId: DISPATCH, ...over });
+
+test('each step shows its latest dispatch\'s tokens and a handoff pill that unfolds, read from pipeline.runs by run id', async () => {
+  const screen = open();
+  screen.show(run('awaiting_gate'));
+  expect(screen.calls().map((message) => message.call)).toEqual([{ name: 'pipeline.runs', input: { scope: 'one', runId: RUN } }]);
+  await screen.answerRuns([
+    dispatch('research', { dispatchId: '88888888-8888-4888-8888-888888888888', startedAt: 500, inputTokens: 1 }),
+    dispatch('research', { inputTokens: 12_000, outputTokens: 3_100, handoff: { kind: 'plan', tokens: 900, preview: 'Plan first', fromStep: null } }),
+  ]);
+  const first = dialog()!.querySelector('ol[aria-label="Steps"] > li')!;
+  expect(first.querySelector('[data-step-tokens]')?.textContent).toBe('12.0k in · 0% cached · 3.1k out');
+  act(() => first.querySelector<HTMLButtonElement>('[data-handoff] button')!.click());
+  expect(first.textContent).toContain('Plan first');
+  expect(dialog()!.querySelectorAll('[data-step-tokens]')).toHaveLength(1);
+});
+
+test('pipeline.runs is read once on open, re-read only when a step transitions, and a failure is a quiet caption', async () => {
+  const screen = open();
+  screen.show(run('awaiting_gate'));
+  screen.show(run('awaiting_gate', { updatedAt: 5 })); // an unrelated rail patch
+  expect(screen.calls()).toHaveLength(1);
+  await screen.answerRuns(new Error('boom'));
+  expect(text()).toContain('Token and handoff details are unavailable right now.');
+  expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+  expect(text()).toContain('Found week 12');
+  screen.show(run('completed'));
+  expect(screen.calls()).toHaveLength(2);
+  await screen.answerRuns([dispatch('research', { inputTokens: 10 })]);
+  expect(text()).not.toContain('unavailable');
+});
+
+test('a closed slide-over never calls pipeline.runs', () => {
+  expect(open(null).calls()).toEqual([]);
 });
