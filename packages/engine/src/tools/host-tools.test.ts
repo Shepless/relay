@@ -34,7 +34,9 @@ const WORKFLOWS = [
 const SETTINGS = { theme: 'carbon', leadDefault: null, spillWatermarkPercent: 90, governorReservedCores: 1, governorTestSlots: null, governorCoresPerTest: 2 };
 /** What the host answers a call: its registry, workflows and settings, or done. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
-  'integrations.mcp': { servers: [{ id: 'm1', transport: 'http', url: 'https://a.example.com', authMode: 'none', entries: [] }, { id: 'm2', transport: 'stdio', url: null, authMode: 'none', entries: [] }] },
+  'integrations.mcp': { servers: [{ id: 'm1', transport: 'http', url: 'https://a.example.com', authMode: 'none', entries: [] }, { id: 'm2', transport: 'stdio', url: null, authMode: 'none', entries: [] }, {
+    id: 'm3', transport: 'http', url: 'https://h.example.com', authMode: 'headers', entries: [{ kind: 'header', key: 'Authorization' }, { kind: 'header', key: 'X-Team' }],
+  }] },
   'global.subscriptions.registry': REGISTRY, 'global.workflows.list': { workflows: WORKFLOWS }, 'global.settings.get': { settings: SETTINGS },
   'global.subscriptions.signIn': {
     status: 'waiting',
@@ -262,6 +264,11 @@ test('integration mcp_add and mcp_edit name the owner\'s next step, and an edit 
   const edited = await call('integration', { action: 'mcp_edit', serverId: 'm1', name: 'Docs 2' });
   expect(edited.value).toMatchObject({ next: expect.stringContaining('Ask the owner') });
   await expect(call('integration', { action: 'mcp_edit', serverId: 'm2', url: 'https://x.example.com' })).rejects.toThrow('local command');
+  // a mode switch re-sends only the stored header names the target mode allows: none under none, no Authorization under OAuth
+  const configOf = async (authMode: string) => ((await call('integration', { action: 'mcp_edit', serverId: 'm3', authMode })).sent
+    .find((each) => (each as { input: { op: string } }).input.op === 'edit') as { input: { config: unknown } }).input.config;
+  expect(await configOf('none')).toEqual({ transport: 'http', url: 'https://h.example.com', authMode: 'none' });
+  expect(await configOf('oauth')).toEqual({ transport: 'http', url: 'https://h.example.com', authMode: 'oauth', headers: [{ key: 'X-Team' }] });
 });
 
 test('workflow remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {

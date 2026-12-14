@@ -276,7 +276,11 @@ test('integration mcp_remove checks the server exists, puts up a card, and remov
   await expect(p.tools.integration?.({ action: 'mcp_remove', serverId: 'nope' }, LEAD)).rejects.toThrow('No MCP server nope');
   expect(await p.tools.integration?.({ action: 'mcp_remove', serverId: 'm1' }, LEAD))
     .toMatchObject({ awaitingOwner: true, card: 'Remove the MCP server "Docs" and its stored credentials? 2 projects use it.' });
-  expect(host.mock.calls.filter(([, input]) => (input as { op: string }).op === 'remove')).toEqual([]);
+  const removes = () => host.mock.calls.filter(([, input]) => (input as { op: string }).op === 'remove');
+  expect(removes()).toEqual([]);
+  p.answer({ [p.cards()[0]!.title]: 'Remove MCP server' });
+  await executeApproval(p.places, LEAD_CHAT);
+  expect(removes()).toEqual([['integrations.mcp', { op: 'remove', id: 'm1' }]]);
 });
 
 test('an approved card put up before M46/07 under a retired tool name is not run, and its answer and Lead\'s note say so', async () => {

@@ -443,6 +443,17 @@ type McpScope = NonNullable<Extract<HostInput<'integrations.mcp'>, { op: 'add' }
 const OWNER_MCP_NEXT = 'Ask the owner to add any header token, OAuth sign-in or local command in System → Integrations; none is ever given to Lead.';
 
 /**
+ * The stored header names an edit re-sends for the target sign-in mode: none under `none` (headers need the Headers
+ * or OAuth mode), and no `Authorization` under `oauth` (OAuth supplies it), mirroring the server's own checks.
+ */
+function keptHeaders(entries: readonly { kind: string; key: string }[], authMode: Extract<McpConfig, { transport: 'http' }>['authMode']): { key: string }[] {
+  if (authMode === 'none') return [];
+  return entries
+    .filter((entry) => entry.kind === 'header' && !(authMode === 'oauth' && entry.key.toLowerCase() === 'authorization'))
+    .map((entry) => ({ key: entry.key }));
+}
+
+/**
  * `integration`'s external MCP actions, over `integrations.mcp` and `integrations.mcpBindings`. Lead manages HTTP
  * servers only: no credential, sign-in or command is taken, and an edit re-sends the stored header names without values.
  */
@@ -463,10 +474,11 @@ function mcpActions(bridge: HostBridge): Record<string, ToolHandler> {
       if (args.url !== undefined || args.authMode !== undefined) {
         const was = await stored();
         if (was.transport !== 'http') fail('A local command server is changed by the owner in System → Integrations');
-        const headers = was.entries.filter((entry) => entry.kind === 'header').map((entry) => ({ key: entry.key }));
+        const authMode = (args.authMode as 'none' | 'oauth' | undefined) ?? was.authMode;
+        const headers = keptHeaders(was.entries, authMode);
         config = {
           transport: 'http', url: (args.url as string | undefined) ?? was.url ?? fail('url must be given'),
-          authMode: (args.authMode as 'none' | 'oauth' | undefined) ?? was.authMode, ...(headers.length > 0 ? { headers } : {}),
+          authMode, ...(headers.length > 0 ? { headers } : {}),
         };
       }
       const { server } = await mcp({ op: 'edit', id: id(args), ...defined({ name: args.name as string | undefined, config }), ...scope(args) });
