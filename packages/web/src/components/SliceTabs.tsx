@@ -351,7 +351,7 @@ function TimelineTab({ projectId, runs, onOpenTranscript }: { readonly projectId
         <Panel key={run.runId} title={`Attempt ${at + 1}`} count={when(run.startedAt)}>
           <PanelRow top>
             <ol aria-label={`Attempt ${at + 1} steps`} className="flex w-full flex-col">
-              {stepsOf(run).map((step, index) => <TimelineStep key={`${step.name}-${index}`} projectId={projectId} step={step} onOpen={onOpenTranscript} />)}
+              {stepsOf(run).map((step, index) => <TimelineStep key={step.dispatchId ?? `${step.name}-${index}`} projectId={projectId} step={step} onOpen={onOpenTranscript} />)}
             </ol>
           </PanelRow>
           <PanelRow><StatusBadge tone={RUN_TONE[run.status]} icon={false}>{cap(run.status)}</StatusBadge></PanelRow>

@@ -1,5 +1,5 @@
 import type { DispatchHandoffKind, DispatchId, RpcOutput } from '@relay-v3/contract';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
@@ -20,29 +20,45 @@ const KIND_LABEL: Readonly<Record<DispatchHandoffKind, string>> = {
 };
 
 type Full = { readonly status: 'idle' } | { readonly status: 'loading' } | { readonly status: 'error'; readonly message: string } | { readonly status: 'ready'; readonly text: string };
+interface PillState { readonly key: string; readonly open: boolean; readonly full: Full }
 
-/** What a step was handed from the one before it, folded to a pill; its full text is read once, on the first open, never on render. */
+/**
+ * What a step was handed from the one before it, folded to a pill; its full text is read once, on the first open,
+ * never on render. State belongs to one `projectId:dispatchId`: a new dispatch starts folded and unread, and an
+ * answer arriving after the pill moved on (or unmounted) is dropped.
+ */
 export function StepHandoffPill({ projectId, dispatchId, handoff }: { readonly projectId: string; readonly dispatchId: DispatchId; readonly handoff: StepHandoff }) {
   const socket = useTransport();
-  const [open, setOpen] = useState(false);
-  const [full, setFull] = useState<Full>({ status: 'idle' });
-  const inFlight = useRef(false);
+  const key = `${projectId}:${dispatchId}`;
+  const fresh: PillState = { key, open: false, full: { status: 'idle' } };
+  const [stored, setStored] = useState<PillState>(fresh);
+  const { open, full } = stored.key === key ? stored : fresh;
+  const live = useRef<string | null>(key);
+  const inFlight = useRef<string | null>(null);
+  useEffect(() => {
+    live.current = key;
+    return () => { live.current = null; };
+  }, [key]);
+  const update = (forKey: string, change: Partial<PillState>) =>
+    setStored((previous) => ({ ...(previous.key === forKey ? previous : { key: forKey, open: false, full: { status: 'idle' } }), ...change }));
   const load = () => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setFull({ status: 'loading' });
+    if (inFlight.current === key) return;
+    const requestKey = key;
+    inFlight.current = requestKey;
+    update(requestKey, { full: { status: 'loading' } });
     socket.call('pipeline.dispatchHandoff', { dispatchId }, projectId).then(
-      (out: RpcOutput<'pipeline.dispatchHandoff'>) => setFull({ status: 'ready', text: out.text }),
+      (out: RpcOutput<'pipeline.dispatchHandoff'>) => {
+        if (live.current === requestKey) update(requestKey, { full: { status: 'ready', text: out.text } });
+      },
       (error: unknown) => {
-        inFlight.current = false; // a failed read may be tried again
-        setFull({ status: 'error', message: messageOf(error) });
+        if (inFlight.current === requestKey) inFlight.current = null; // a failed read may be tried again
+        if (live.current === requestKey) update(requestKey, { full: { status: 'error', message: messageOf(error) } });
       },
     );
   };
   const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    if (next && full.status === 'idle') load();
+    update(key, { open: !open });
+    if (!open && full.status === 'idle') load();
   };
   const label = `Handoff${handoff.fromStep == null ? '' : ` from ${handoff.fromStep}`}: ${compactTokens(handoff.tokens)} tokens, ${KIND_LABEL[handoff.kind]}`;
   return (
@@ -62,7 +78,7 @@ export function StepHandoffPill({ projectId, dispatchId, handoff }: { readonly p
         <div role="region" aria-label="Handoff text" className="mt-2 flex flex-col gap-2 rounded-lg border bg-background p-3">
           {full.status === 'ready' ? (
             <>
-              <pre className="font-mono text-xs break-words whitespace-pre-wrap">{full.text === '' ? handoff.preview : full.text}</pre>
+              <pre className="max-h-64 overflow-y-auto font-mono text-xs break-words whitespace-pre-wrap">{full.text === '' ? handoff.preview : full.text}</pre>
               <div><CopyButton text={full.text === '' ? handoff.preview : full.text} label="Copy handoff" /></div>
             </>
           ) : full.status === 'error' ? (
@@ -72,7 +88,7 @@ export function StepHandoffPill({ projectId, dispatchId, handoff }: { readonly p
             </div>
           ) : (
             <>
-              <pre className="font-mono text-xs break-words whitespace-pre-wrap text-muted-foreground">{handoff.preview}</pre>
+              <pre className="max-h-64 overflow-y-auto font-mono text-xs break-words whitespace-pre-wrap text-muted-foreground">{handoff.preview}</pre>
               <p className="text-xs text-muted-foreground">Loading the full handoff…</p>
             </>
           )}

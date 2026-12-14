@@ -2,12 +2,13 @@
 export const exactTokens = (count: number): string => Math.round(count).toLocaleString('en-US');
 
 /**
- * The share of a step's input served from cache, or null when it cannot be said honestly: no input, or a step with
- * partial telemetry that saw no cache reads (its cached turns may simply not have reported). A partial step that did
- * report cache reads is a lower bound, so it is marked `approx`.
+ * The share of a step's prompt served from cache, over the same denominator as every other Relay cache figure
+ * (`input + cacheRead + cacheWrite`), or null when it cannot be said honestly: no prompt, or a step with partial
+ * telemetry that saw no cache reads (its cached turns may simply not have reported). A partial step that did report
+ * cache reads is a lower bound, so it is marked `approx`.
  */
-export function cacheHitPercent(input: number, cacheRead: number, partial: boolean): { readonly percent: number; readonly approx: boolean } | null {
-  const total = input + cacheRead;
+export function cacheHitPercent(input: number, cacheRead: number, cacheWrite: number, partial: boolean): { readonly percent: number; readonly approx: boolean } | null {
+  const total = input + cacheRead + cacheWrite;
   if (total === 0 || (partial && cacheRead === 0)) return null;
   return { percent: Math.round((cacheRead / total) * 100), approx: partial };
 }
