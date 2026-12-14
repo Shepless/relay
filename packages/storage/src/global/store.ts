@@ -10,6 +10,7 @@ import { Projects } from './projects';
 import { PushSubscriptions } from './push-subscriptions';
 import { SettingsStore } from './settings';
 import { SubscriptionsStore } from './subscriptions';
+import { TokenUsageStore } from './token-usage';
 import { TriggerHints } from './trigger-hints';
 import { Workflows } from './workflows';
 
@@ -25,6 +26,7 @@ export class GlobalStore {
   readonly settings: SettingsStore;
   readonly leases: Leases;
   readonly triggerHints: TriggerHints;
+  readonly tokenUsage: TokenUsageStore;
   readonly workflows: Workflows;
 
   /** `now` is the clock for stored times and lease expiry, in epoch milliseconds. */
@@ -39,6 +41,7 @@ export class GlobalStore {
     this.settings = new SettingsStore(conn);
     this.leases = new Leases(conn, now);
     this.triggerHints = new TriggerHints(conn);
+    this.tokenUsage = new TokenUsageStore(conn, now);
     this.workflows = new Workflows(conn, now);
   }
 }

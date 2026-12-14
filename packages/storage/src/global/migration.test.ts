@@ -45,6 +45,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 24, name: 'mcp_servers' },
     { version: 25, name: 'theme_tints_and_accent' },
     { version: 26, name: 'host_access_and_onboarding' },
+    { version: 27, name: 'token_usage_ledger' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -55,7 +56,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   expect(tables).toEqual(
     [
       'agents', 'concurrency_leases', 'host_access', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'schema_migrations', 'settings',
-      'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'trigger_wake_hints', 'workflow_step_models', 'workflow_steps', 'workflows',
+      'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'token_usage_daily', 'token_usage_inflight_turns', 'token_usage_watermarks', 'trigger_wake_hints', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
   expect(db.prepare('SELECT count(*) AS rows FROM settings').get()).toEqual({ rows: 1 });
@@ -551,4 +552,17 @@ test('migration 026 stamps onboarding on a host that already holds a project and
   const fresh = migratedGlobalDb();
   expect(fresh.prepare('SELECT onboarding_dismissed_at AS at FROM host_access').get()).toEqual({ at: null });
   expect(() => fresh.prepare("UPDATE host_access SET listen_mode = 'network'").run()).toThrow(/CHECK/);
+});
+
+test('migration 027 adds the token usage ledger to a pre-027 host cleanly and rejects malformed rows', () => {
+  const upgraded = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 26));
+  upgraded.prepare("INSERT INTO projects (id, name, title, path, position, created_at, updated_at) VALUES ('p1', 'A', 'A', '/w/a', 1, 1, 1)").run();
+  migrate(plainConnection(upgraded), GLOBAL_MIGRATIONS);
+  expect(upgraded.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(upgraded.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+  const insert = (day: string, role: string) =>
+    upgraded.prepare("INSERT INTO token_usage_daily (day_utc, project_id, subscription_id, runner, role) VALUES (?, 'p1', 's', 'claude', ?)").run(day, role);
+  expect(() => insert('2026-1-1', 'lead')).toThrow(/CHECK/);
+  expect(() => insert('2026-12-14', 'qa')).toThrow(/CHECK/);
+  expect(() => upgraded.prepare("INSERT INTO token_usage_inflight_turns (project_id, turn_id) VALUES ('nope', 1)").run()).toThrow(/FOREIGN KEY/);
 });
