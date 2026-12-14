@@ -3,6 +3,7 @@
 // and every container it reports is checked to be this project's own preview container before it is shown or used.
 import { ADAPTER_CAPABILITIES, type PreviewAdapter, type PreviewStart, type RpcOutput } from '@relay-v3/contract';
 import { PreviewError } from './errors';
+import type { LocalComposeBackend } from './local-compose';
 import { snapshotPage } from './snapshot';
 
 type Adapter = PreviewAdapter;
@@ -49,8 +50,14 @@ export interface SidecarOptions {
   };
 }
 
+/** Runs Compose directly on this host (no sidecar) through a `LocalComposeBackend`. */
+export interface LocalOptions {
+  readonly mode: 'local';
+  readonly backend: LocalComposeBackend;
+}
+
 /**
- * A Web/Compose preview of each project, run by the sidecar. It remembers each running preview's upstream so the
+ * A Web/Compose preview of each project, run by the sidecar or, in local mode, directly by Docker on this host. It remembers each running preview's upstream so the
  * proxy reaches it without a sidecar call per request; any answer from the sidecar refreshes it.
  */
 export class WebComposeAdapter implements PreviewAdapter {
@@ -61,13 +68,17 @@ export class WebComposeAdapter implements PreviewAdapter {
 
   private readonly baseUrl: string;
   private readonly timeouts: { readonly readMs: number; readonly execMs: number; readonly lifecycleMs: number };
+  private readonly sidecar: SidecarOptions | null;
+  private readonly local: LocalComposeBackend | null;
 
-  constructor(private readonly sidecar: SidecarOptions) {
-    this.baseUrl = sidecar.baseUrl.replace(/\/+$/, '');
+  constructor(options: SidecarOptions | LocalOptions) {
+    this.local = 'mode' in options ? options.backend : null;
+    this.sidecar = 'mode' in options ? null : options;
+    this.baseUrl = this.sidecar?.baseUrl.replace(/\/+$/, '') ?? '';
     this.timeouts = {
-      readMs: sidecar.timeouts?.readMs ?? READ_TIMEOUT_MS,
-      execMs: sidecar.timeouts?.execMs ?? EXEC_TIMEOUT_MS,
-      lifecycleMs: sidecar.timeouts?.lifecycleMs ?? LIFECYCLE_TIMEOUT_MS,
+      readMs: this.sidecar?.timeouts?.readMs ?? READ_TIMEOUT_MS,
+      execMs: this.sidecar?.timeouts?.execMs ?? EXEC_TIMEOUT_MS,
+      lifecycleMs: this.sidecar?.timeouts?.lifecycleMs ?? LIFECYCLE_TIMEOUT_MS,
     };
   }
 
@@ -85,17 +96,18 @@ export class WebComposeAdapter implements PreviewAdapter {
   async start(projectId: string, { config, folder, target, rebuild }: PreviewStart): Promise<Status> {
     if (config.kind !== 'web-compose') throw new PreviewError('invalid', `A web-compose preview cannot run a ${config.kind} config`);
     const body = { composeFile: config.composeFile, primaryService: config.primaryService, ...(target === null ? {} : { folder }), rebuild: rebuild === true };
-    return this.shown(projectId, await this.call('POST', projectId, '/start', this.timeouts.lifecycleMs, body));
+    return this.shown(projectId, await (this.local ? this.local.start(projectId, body) : this.call('POST', projectId, '/start', this.timeouts.lifecycleMs, body)));
   }
 
   /** Restarts one service, only once that service is proved to be this project's preview container. */
   async restartService(projectId: string, service: string): Promise<Status> {
     const found = await this.container(projectId, service);
-    return this.shown(projectId, await this.call('POST', projectId, '/restart-service', this.timeouts.lifecycleMs, { service: found.service }));
+    const answer = this.local ? await this.local.restartService(projectId, found.service) : await this.call('POST', projectId, '/restart-service', this.timeouts.lifecycleMs, { service: found.service });
+    return this.shown(projectId, answer);
   }
 
   async stop(projectId: string): Promise<Status> {
-    return this.shown(projectId, await this.call('POST', projectId, '/stop', this.timeouts.lifecycleMs));
+    return this.shown(projectId, await (this.local ? this.local.stop(projectId) : this.call('POST', projectId, '/stop', this.timeouts.lifecycleMs)));
   }
 
   /**
@@ -104,7 +116,7 @@ export class WebComposeAdapter implements PreviewAdapter {
    */
   async status(projectId: string): Promise<Status> {
     try {
-      return this.shown(projectId, await this.call('GET', projectId, '', this.timeouts.readMs));
+      return this.shown(projectId, await this.read(projectId));
     } catch (error) {
       if (!(error instanceof PreviewError && error.code === 'notFound')) throw error;
       this.upstreams.delete(projectId);
@@ -113,12 +125,14 @@ export class WebComposeAdapter implements PreviewAdapter {
   }
 
   async refresh(projectId: string): Promise<Status> {
-    return this.shown(projectId, await this.call('POST', projectId, '/refresh', this.timeouts.lifecycleMs));
+    return this.shown(projectId, await (this.local ? this.local.refresh(projectId) : this.call('POST', projectId, '/refresh', this.timeouts.lifecycleMs)));
   }
 
   async logs(projectId: string, query: LogsQuery): Promise<{ lines: string[] }> {
+    const service = query.service === undefined ? undefined : (await this.container(projectId, query.service)).service;
+    if (this.local) return this.local.logs(projectId, service ?? null, query.lines ?? 200);
     const params = new URLSearchParams();
-    if (query.service !== undefined) params.set('service', (await this.container(projectId, query.service)).service);
+    if (service !== undefined) params.set('service', service);
     if (query.lines !== undefined) params.set('lines', String(query.lines));
     const answer = await this.call('GET', projectId, `/logs?${params}`, this.timeouts.readMs);
     const lines = (answer as { lines?: unknown } | null)?.lines;
@@ -133,19 +147,23 @@ export class WebComposeAdapter implements PreviewAdapter {
   /** Runs `command` in the service's container, only once that container is proved to be this project's preview. */
   async exec(projectId: string, request: ExecRequest): Promise<{ exitCode: number; output: string }> {
     const container = await this.container(projectId, request.service);
-    const answer = (await this.call('POST', projectId, '/exec', this.timeouts.execMs, { containerId: container.id, command: request.command })) as { exitCode?: unknown; output?: unknown } | null;
+    const answer = (await (this.local ? this.local.exec(projectId, container.id, request.command) : this.call('POST', projectId, '/exec', this.timeouts.execMs, { containerId: container.id, command: request.command }))) as { exitCode?: unknown; output?: unknown } | null;
     if (!Number.isInteger(answer?.exitCode) || typeof answer?.output !== 'string') throw sidecarBroke('exec');
     return { exitCode: answer.exitCode as number, output: answer.output };
   }
 
   /** The service's container, refused unless it is a preview container of this very project. */
   private async container(projectId: string, service: string): Promise<SidecarContainer> {
-    const preview = parsePreview(await this.call('GET', projectId, '', this.timeouts.readMs));
+    const preview = parsePreview(await this.read(projectId));
     const found = preview.containers.find((container) => container.service === service);
     if (!found) throw new PreviewError('notFound', `The preview has no service ${service}`);
     if (!found.preview) throw new PreviewError('invalid', `${service} is not a preview container`);
     if (found.project !== projectId) throw new PreviewError('invalid', `${service} belongs to another project's preview`);
     return found;
+  }
+
+  private read(projectId: string): Promise<unknown> {
+    return this.local ? this.local.status(projectId) : this.call('GET', projectId, '', this.timeouts.readMs);
   }
 
   /** The sidecar's answer as the preview's status, with only this project's own preview containers as its services. */
@@ -161,7 +179,7 @@ export class WebComposeAdapter implements PreviewAdapter {
 
   private async call(method: 'GET' | 'POST', projectId: string, path: string, timeoutMs: number, body?: object): Promise<unknown> {
     const url = `${this.baseUrl}/previews/${encodeURIComponent(projectId)}${path}`;
-    const headers: Record<string, string> = { 'x-docker-token': this.sidecar.token };
+    const headers: Record<string, string> = { 'x-docker-token': this.sidecar?.token ?? '' };
     if (body) headers['content-type'] = 'application/json';
     let answer: Response;
     let text: string;
