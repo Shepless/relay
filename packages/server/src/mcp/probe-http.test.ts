@@ -40,7 +40,7 @@ describe('probeHttp streamable', () => {
       if (c.method === 'DELETE') return new Response(null, { status: 204 });
       if (c.body?.method === 'initialize') return json(INIT_RESULT, { headers: { 'mcp-session-id': 'sess-1' } });
       if (c.body?.method === 'notifications/initialized') return new Response(null, { status: 202 });
-      return json({ jsonrpc: '2.0', id: c.body?.id, result: tools(['a', 'b']) });
+      return json({ jsonrpc: '2.0', id: c.body?.id, result: { tools: [{ name: 'a' }, null, 7, { name: 'b' }] } });
     });
     const result = await probe(fetchImpl, { 'X-Api-Key': 'k' });
     expect(result).toMatchObject({ ok: true, toolCount: 2, toolNames: ['a', 'b'], httpKind: 'http', authRequired: false });
@@ -88,9 +88,9 @@ describe('probeHttp streamable', () => {
     expect(result.toolNames).toHaveLength(500);
   });
 
-  it('keeps WWW-Authenticate on 401', async () => {
+  it('keeps WWW-Authenticate on 401 without reading a never-ending body', async () => {
     const www = 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"';
-    const { fetchImpl } = script(() => new Response('no', { status: 401, headers: { 'www-authenticate': www } }));
+    const { fetchImpl } = script(() => new Response(new ReadableStream(), { status: 401, headers: { 'www-authenticate': www } }));
     expect(await probe(fetchImpl)).toMatchObject({ ok: false, authRequired: true, wwwAuthenticate: expect.stringContaining('resource_metadata=') });
   });
 
@@ -124,9 +124,10 @@ describe('probeHttp legacy SSE', () => {
     script((c) => {
       if (c.method === 'POST' && c.url === URL_) return new Response('Method Not Allowed', { status: 405 });
       if (c.method === 'GET') {
+        legacyCancelled = false;
         const encoder = new TextEncoder();
         let controller!: ReadableStreamDefaultController<Uint8Array>;
-        const body = new ReadableStream<Uint8Array>({ start: (ctrl) => (controller = ctrl) });
+        const body = new ReadableStream<Uint8Array>({ start: (ctrl) => (controller = ctrl), cancel: () => void (legacyCancelled = true) });
         legacyPush = (text) => controller.enqueue(encoder.encode(text));
         legacyPush(`event: endpoint\ndata: ${endpoint}\n\n`);
         return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
@@ -136,6 +137,7 @@ describe('probeHttp legacy SSE', () => {
       return new Response('Accepted', { status: 202 });
     });
   let legacyPush: (text: string) => void = () => undefined;
+  let legacyCancelled = false;
 
   it('falls back on 405 and reads replies from the stream', async () => {
     const { calls, fetchImpl } = legacy('/messages?sessionId=1');
@@ -147,6 +149,7 @@ describe('probeHttp legacy SSE', () => {
     const { calls, fetchImpl } = legacy('https://evil.example.net/messages');
     expect(await probe(fetchImpl)).toMatchObject({ ok: false, message: expect.stringContaining('different origin') });
     expect(calls.some((c) => c.url.includes('evil.example.net'))).toBe(false);
+    expect(legacyCancelled).toBe(true);
   });
 });
 

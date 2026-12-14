@@ -102,10 +102,17 @@ function replyOf(message: RpcMessage | null | undefined, method: string): RpcMes
 }
 
 async function failFromStatus(res: BoundedResponse): Promise<never> {
-  const body = await res.read();
-  const www = res.headers.get('www-authenticate');
-  if (res.status === 401) throw new ProbeFailure('Authentication required', true, www);
-  throw new ProbeFailure(`HTTP ${res.status}${body ? `: ${body}` : ''}`);
+  // A 401 body is irrelevant and may be huge or never end; OAuth discovery needs only the header.
+  if (res.status === 401) {
+    res.close();
+    throw new ProbeFailure('Authentication required', true, res.headers.get('www-authenticate'));
+  }
+  try {
+    const body = await res.read();
+    throw new ProbeFailure(`HTTP ${res.status}${body ? `: ${body}` : ''}`);
+  } finally {
+    res.close();
+  }
 }
 
 function requestHeaders(base: Record<string, string>, session: Session, extra: Record<string, string>): Record<string, string> {
@@ -152,7 +159,7 @@ function streamableTransport(url: string, headers: Record<string, string>, deps:
       }
       if (res.status < 200 || res.status >= 300) return failFromStatus(res);
       if (method === 'initialize') session.id = res.headers.get('mcp-session-id') ?? undefined;
-      const streamed = (res.headers.get('content-type') ?? '').includes('text/event-stream');
+      const streamed = (res.headers.get('content-type') ?? '').toLowerCase().includes('text/event-stream');
       const text = await res.read(streamed ? (t) => findReply(t, id) !== undefined : undefined);
       res.close();
       const message = streamed ? findReply(text, id) : parseMessage(text);
@@ -180,10 +187,17 @@ function streamableTransport(url: string, headers: Record<string, string>, deps:
 async function legacySseTransport(url: string, headers: Record<string, string>, deps: ProbeHttpDeps, signal: AbortSignal): Promise<Transport> {
   const stream = await boundedFetch(deps.fetch, url, { method: 'GET', headers: { ...headers, Accept: 'text/event-stream' } }, { signal });
   if (stream.status !== 200) return failFromStatus(stream);
-  const announced = findEndpoint(await stream.read((t) => findEndpoint(t) !== undefined));
-  if (!announced) throw new ProbeFailure('SSE server sent no endpoint event');
-  const endpoint = new URL(announced, url);
-  if (endpoint.origin !== new URL(url).origin) throw new ProbeFailure('SSE endpoint points to a different origin');
+  let endpoint: URL;
+  try {
+    const announced = findEndpoint(await stream.read((t) => findEndpoint(t) !== undefined));
+    if (!announced) throw new ProbeFailure('SSE server sent no endpoint event');
+    endpoint = new URL(announced, url);
+    if (endpoint.origin !== new URL(url).origin) throw new ProbeFailure('SSE endpoint points to a different origin');
+  } catch (error) {
+    // connect() only closes a transport it received, so a failed setup must release the stream here.
+    stream.close();
+    throw error;
+  }
   const session: Session = {};
   let nextId = 1;
   const post = async (body: string) => {
@@ -214,8 +228,11 @@ async function listTools(transport: Transport): Promise<string[]> {
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES && names.length < MAX_TOOLS; page++) {
     const { result } = await transport.request('tools/list', cursor ? { cursor } : {});
-    const tools = Array.isArray(result?.tools) ? (result.tools as { name?: unknown }[]) : [];
-    for (const tool of tools) if (typeof tool.name === 'string') names.push(tool.name);
+    const tools: unknown[] = Array.isArray(result?.tools) ? result.tools : [];
+    for (const tool of tools) {
+      const name = typeof tool === 'object' && tool !== null ? (tool as { name?: unknown }).name : undefined;
+      if (typeof name === 'string') names.push(name);
+    }
     const next = result?.nextCursor;
     if (typeof next !== 'string' || next === '') break;
     cursor = next;
