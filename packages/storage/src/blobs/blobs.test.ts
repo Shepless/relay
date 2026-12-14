@@ -52,6 +52,9 @@ test('large payloads go to deduplicated blobs named by item_blobs, and the sweep
   db.prepare('UPDATE check_runs SET output_hash = ? WHERE id = 1').run(checkOutput);
   const mailBody = blobs.put('a long report '.repeat(400)).hash;
   db.prepare('UPDATE agent_mail SET body_hash = ? WHERE id = 1').run(mailBody);
+  db.exec("INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('rh', 'Run', '[]', 'done', 1, 1)");
+  const handoff = blobs.put('step handoff '.repeat(400)).hash;
+  db.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, handoff_blob_hash, created_at, updated_at) VALUES ('dh', 'rh', 'build', 'agent', 'done', ?, 1, 1)").run(handoff);
   const stray = blobs.put('left by a failed write '.repeat(400)).hash;
   payloads.write(11, '{}'); // item 11 shrinks back inline; item 12 still holds the shared blob
 
@@ -61,13 +64,16 @@ test('large payloads go to deduplicated blobs named by item_blobs, and the sweep
     sweepOrphanBlobs(plainConnection(counted), blobs),
   );
   expect(swept).toBe(1);
-  expect(blobs.list().sort()).toEqual([checkOutput, mailBody, blobs.put(LARGE).hash].sort());
+  expect(blobs.list().sort()).toEqual([checkOutput, mailBody, handoff, blobs.put(LARGE).hash].sort());
   expect(blobs.list()).not.toContain(stray);
 
   // Removing the mail reference frees its blob on the next sweep while check_runs and item_blobs keep theirs.
   db.exec('DELETE FROM agent_mail WHERE id = 1');
   expect(sweepOrphanBlobs(plainConnection(db), blobs)).toBe(1);
-  expect(blobs.list().sort()).toEqual([checkOutput, blobs.put(LARGE).hash].sort());
+  expect(blobs.list().sort()).toEqual([checkOutput, handoff, blobs.put(LARGE).hash].sort());
+  db.exec('DELETE FROM step_dispatches');
+  expect(sweepOrphanBlobs(plainConnection(db), blobs)).toBe(1);
+  expect(blobs.list()).not.toContain(handoff);
 
   // The project's limit decides: 3000 bytes stays inline under the default 4096 and goes to a blob under 2048.
   const middling = JSON.stringify({ text: 'm'.repeat(3000) });

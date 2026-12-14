@@ -57,6 +57,7 @@ test('project.db migrates once, idempotently, into 29 strict tables and one FTS5
     { version: 25, name: 'unified_files_and_retention' },
     { version: 26, name: 'pipeline_repair_lanes' },
     { version: 27, name: 'decoupled_releases_and_delivery' },
+    { version: 28, name: 'dispatch_handoff_blob' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -730,6 +731,23 @@ test('025 carries a 024 project over: attachments keep their rows, all 5 file ki
   db.exec('UPDATE project_settings SET file_retention_days = NULL');
   db.exec('UPDATE project_settings SET file_retention_days = 1');
   for (const days of ['0', '-5']) expect(() => db.exec(`UPDATE project_settings SET file_retention_days = ${days}`), days).toThrow(/CHECK/);
+  db.close();
+});
+
+test('028 carries a 027 project over: dispatches keep their rows, a handoff hash is NULL or 64 chars, and its partial index covers the sweep probe', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 27));
+  seedProject(db);
+  db.exec("INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r28', 'Run', '[]', 'done', 1, 1)");
+  db.exec("INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d28', 'r28', 'build', 'agent', 'done', 1, 1)");
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 27);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare("SELECT handoff_blob_hash AS h FROM step_dispatches WHERE id = 'd28'").get()).toEqual({ h: null });
+  db.exec(`UPDATE step_dispatches SET handoff_blob_hash = '${'a'.repeat(64)}'`);
+  for (const bad of ['abc', '', 'a'.repeat(65)]) expect(() => db.exec(`UPDATE step_dispatches SET handoff_blob_hash = '${bad}'`), bad).toThrow(/CHECK/);
+  expect(
+    (db.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM step_dispatches WHERE handoff_blob_hash = 'x'").all() as { detail: string }[]).map((row) => row.detail).join('\n'),
+  ).toMatch(/USING COVERING INDEX step_dispatches_handoff_hash/);
   db.close();
 });
 
