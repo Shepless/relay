@@ -132,19 +132,9 @@ export class McpOAuth {
   }
 
   private async refreshToken(serverId: string, meta: Meta, current: string | null): Promise<string | null> {
-    const server = this.store.mcpServers.get(serverId);
-    const refreshToken = this.openSecret(serverId, 'refresh_token');
-    if (!server?.url || !meta.tokenEndpoint || !meta.clientId || refreshToken === null) return this.reject(serverId, meta, 'Sign in again: the stored sign-in cannot be refreshed');
-    const secret = meta.clientRegistration === 'manual' ? this.openSecret(serverId, 'client_secret') : null;
-    const endpoints: OAuthEndpoints = {
-      resource: meta.resource ?? server.url,
-      authorizationEndpoint: meta.authorizationEndpoint ?? '',
-      tokenEndpoint: meta.tokenEndpoint,
-      registrationEndpoint: meta.registrationEndpoint,
-      tokenAuthMethods: [],
-      scope: meta.scope,
-    };
-    const outcome = await refresh(this.deps, endpoints, { clientId: meta.clientId, ...(secret === null ? {} : { clientSecret: secret }) }, refreshToken);
+    const input = this.refreshInput(serverId, meta);
+    if (input === null) return this.reject(serverId, meta, 'Sign in again: the stored sign-in cannot be refreshed');
+    const outcome = await refresh(this.deps, input.endpoints, input.client, input.refreshToken);
     const now = this.deps.now();
     if (outcome.kind === 'reauthorise') return this.reject(serverId, meta, 'Sign in again: the server revoked this sign-in');
     if (outcome.kind === 'transient') {
@@ -156,6 +146,23 @@ export class McpOAuth {
     // The rotated refresh token and the new access token are one write: a crash can never keep an invalidated token.
     this.store.mcpServers.saveOauth(serverId, { ...meta, status: 'connected', obtainedAt: now, expiresAt: expiryOf(now, tokens.expiresInSeconds), lastError: null }, this.sealed(serverId, tokens.accessToken, tokens.refreshToken));
     return tokens.accessToken;
+  }
+
+  /** What a refresh request needs from the stored sign-in; null when something it needs is missing. */
+  private refreshInput(serverId: string, meta: Meta): { endpoints: OAuthEndpoints; client: { clientId: string; clientSecret?: string }; refreshToken: string } | null {
+    const server = this.store.mcpServers.get(serverId);
+    const refreshToken = this.openSecret(serverId, 'refresh_token');
+    if (!server?.url || !meta.tokenEndpoint || !meta.clientId || refreshToken === null) return null;
+    const secret = meta.clientRegistration === 'manual' ? this.openSecret(serverId, 'client_secret') : null;
+    const endpoints: OAuthEndpoints = {
+      resource: meta.resource ?? server.url,
+      authorizationEndpoint: meta.authorizationEndpoint ?? '',
+      tokenEndpoint: meta.tokenEndpoint,
+      registrationEndpoint: meta.registrationEndpoint,
+      tokenAuthMethods: [],
+      scope: meta.scope,
+    };
+    return { endpoints, client: { clientId: meta.clientId, ...(secret === null ? {} : { clientSecret: secret }) }, refreshToken };
   }
 
   private reject(serverId: string, meta: Meta, message: string): null {
