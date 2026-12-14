@@ -152,6 +152,13 @@ function ownUrl(value: string | undefined, host: string | undefined): URL | null
   }
 }
 
+/** The protocol the browser used: the first `X-Forwarded-Proto` when it is http(s) (behind an edge proxy), else the socket's. */
+function protocolOf(req: IncomingMessage): 'http' | 'https' {
+  const forwarded = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]?.trim().toLowerCase();
+  if (forwarded === 'http' || forwarded === 'https') return forwarded;
+  return (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
+}
+
 /**
  * Relay's own page origin(s) as seen by this request: those of `relayHosts` (the hostnames Relay itself is served at,
  * beside the preview hosts under its domain) when the preview is on its own host, else the request's own host (path
@@ -160,11 +167,9 @@ function ownUrl(value: string | undefined, host: string | undefined): URL | null
 export function relayOriginsOf(req: IncomingMessage, relayHosts: Iterable<string> | null): string[] {
   const host = req.headers.host;
   if (host === undefined || host === '' || /[\s/?#@\\]/.test(host)) return [];
-  const forwarded = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]?.trim().toLowerCase();
-  const protocol = forwarded === 'http' || forwarded === 'https' ? forwarded : (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
   let own: URL;
   try {
-    own = new URL(`${protocol}://${host}`);
+    own = new URL(`${protocolOf(req)}://${host}`);
   } catch {
     return [];
   }
