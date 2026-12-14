@@ -228,7 +228,7 @@ const ACTION_SETS = {
       verbose: bool('The full plan, as before: every slice with its outcome line, finished ones too, and every attachment ("status").'),
     },
     actions: {
-      status: { does: 'Every unreleased milestone with its slice counts and its unfinished slices (with the running step\'s elapsed time); outcome lines and finished slices only when a state or milestoneId is set, or verbose.', takes: ['milestoneId', 'state', 'includeShipped', 'includeArchived', 'verbose'] },
+      status: { does: 'Every unreleased milestone with its slice counts and its unfinished or held slices (with the running step\'s elapsed time); finished slices too when a state or milestoneId is set; outcome lines and full details only with verbose.', takes: ['milestoneId', 'state', 'includeShipped', 'includeArchived', 'verbose'] },
       slice: { does: 'One slice in full: its plan and where it stands.', needs: ['sliceId'] },
       milestone: { does: 'One milestone in full: its code, purpose, status, slices and decisions.', needs: ['milestoneId'] },
       releases: { does: 'The releases, open and shipped, newest first, with the slices ready for the next one.' },

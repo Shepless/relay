@@ -346,6 +346,12 @@ async function asLead(engine: Awaited<ReturnType<typeof leadEngine>>, name: stri
   return outcome.value as Record<string, unknown>;
 }
 
+/** A milestone as compact `roadmap status` shows it. */
+type Shown = { counts: Record<string, number>; attachmentCount: number; slices?: Record<string, unknown>[] };
+/** Field `key` of each slice a shown milestone lists, or null when it carries no slice array. */
+const sliceField = (shown: Shown | undefined, key = 'sliceId'): unknown[] | null => shown?.slices?.map((slice) => slice[key]) ?? null;
+const countsOf = (shown: Shown | undefined): Record<string, number> | undefined => shown?.counts;
+
 test('the roadmap tools number new milestones M<n>, keep deps existing and acyclic, give a milestone in full, decisions UUIDs, and filter the plan', async () => {
   const engine = await leadEngine(async () => undefined);
   const save = (args: Record<string, unknown>) => asLead(engine, 'slice', { action: 'save', plan: PLAN, ...args });
@@ -399,25 +405,39 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   await asLead(engine, 'milestone', { action: 'unarchive', milestoneId: OLD });
   expect(await codes({})).toEqual(['M8', 'M9']);
   engine.conn.db.exec(`UPDATE slices SET state = 'planned' WHERE id = '${String(a)}'`);
-  // Compact by default: counts and unfinished slices, no outcome line and never the plan; outcomes return once the read is narrowed, the whole plan with verbose.
-  type Shown = { counts: Record<string, number>; attachmentCount: number; slices?: Record<string, unknown>[] };
+  // Compact by default: every milestone's counts over all 5 states, its unfinished slices without outcome or plan, and no slice array when none is unfinished.
   const shownOf = async (args: Record<string, unknown>) => (await asLead(engine, 'roadmap', { action: 'status', ...args })).milestones as Shown[];
-  const [compact] = await shownOf({});
-  expect(compact).toMatchObject({ counts: { total: 3, planned: 3 }, attachmentCount: 0 });
-  expect(compact?.slices?.every((slice) => !('outcome' in slice))).toBe(true);
-  expect(JSON.stringify(compact)).not.toContain('Build it');
-  expect(JSON.stringify(await shownOf({ state: 'planned' }))).toContain('It works.');
-  expect(JSON.stringify(await shownOf({ milestoneId: views.milestoneId }))).toContain('It works.');
+  const none = { planned: 0, queued: 0, active: 0, completed: 0, released: 0 };
+  const [compact, empty] = await shownOf({});
+  expect(compact).toEqual({ milestoneId: views.milestoneId, code: 'M8', title: 'Views', status: 'scoped', counts: { ...none, planned: 3 }, attachmentCount: 0, slices: [
+    { sliceId: a, title: 'A', state: 'planned', currentStep: null, hold: null, deps: [] },
+    { sliceId: b, title: 'B', state: 'planned', currentStep: null, hold: null, deps: [a] },
+    { sliceId: c, title: 'C', state: 'planned', currentStep: null, hold: null, deps: [a] },
+  ] });
+  expect([sliceField(empty), sliceField((await shownOf({ milestoneId: board.milestoneId }))[0])]).toEqual([null, []]);
+  // A shipped milestone's released slices show only when the read is narrowed to it or to their state.
+  const [shipped] = await shownOf({ includeShipped: true });
+  expect([countsOf(shipped), sliceField(shipped)]).toEqual([{ ...none, released: 1 }, null]);
+  expect(sliceField((await shownOf({ milestoneId: OLD }))[0])).toEqual([SLICE]);
+  expect(sliceField((await shownOf({ state: 'released', includeShipped: true }))[0])).toEqual([SLICE]);
+  // The full plan with verbose: outcome lines, never the plan itself.
   const verbose = JSON.stringify(await shownOf({ verbose: true }));
-  expect([verbose.includes('It works.'), verbose.includes('## Acceptance'), verbose.includes('Build it')]).toEqual([true, false, false]);
-  // A slice with an open step dispatch shows how long that step has run.
-  engine.conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run-a', '${String(a)}', 'x', '{}', 'running', 1, 1);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES ('d-a', 'run-a', 'build', 'agent', 1, 'running', 2, 2)`);
-  expect((await shownOf({}))[0]?.slices?.map((slice) => slice.stepElapsedMs)).toEqual([40, undefined, undefined]);
-  // A released slice drops out of the compact list but still counts.
-  engine.conn.db.exec(`UPDATE slices SET state = 'released' WHERE id = '${String(c)}'`);
-  const [afterRelease] = await shownOf({});
-  expect([afterRelease?.counts.released, afterRelease?.slices?.length]).toEqual([1, 2]);
+  expect([verbose.includes('It works.'), verbose.includes('Show all of it'), verbose.includes('## Acceptance'), verbose.includes('Build it')]).toEqual([true, true, false, false]);
+  expect(JSON.stringify(await shownOf({ state: 'planned' }))).not.toContain('It works.');
+  // An active slice shows how long its step has run since its earliest open dispatch (a dual review has two); a planned one with an open dispatch shows none.
+  engine.conn.db.exec(`UPDATE slices SET state = 'active' WHERE id = '${String(a)}';
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run-a', '${String(a)}', 'x', '{}', 'running', 1, 1), ('run-b', '${String(b)}', 'x', '{}', 'running', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES
+      ('d-a1', 'run-a', 'review', 'agent', 1, 'running', 2, 2), ('d-a2', 'run-a', 'review-rival', 'agent', 1, 'running', 30, 30), ('d-b', 'run-b', 'build', 'agent', 1, 'running', 5, 5)`);
+  expect(sliceField((await shownOf({}))[0], 'stepElapsedMs')).toEqual([40, undefined, undefined]);
+  // A state filter narrows the slices, never the counts.
+  const [planned] = await shownOf({ state: 'planned' });
+  expect([countsOf(planned), sliceField(planned)]).toEqual([{ ...none, planned: 2, active: 1 }, [b, c]]);
+  // A released slice drops out of the compact list but still counts; a held completed one stays in it.
+  engine.conn.db.exec(`UPDATE slices SET state = 'released' WHERE id = '${String(c)}';
+    UPDATE slices SET state = 'completed', hold_code = 'merge_failed', hold_message = 'Merge failed', hold_since = 5 WHERE id = '${String(b)}'`);
+  const [settled] = await shownOf({});
+  expect([countsOf(settled), sliceField(settled)]).toEqual([{ ...none, active: 1, completed: 1, released: 1 }, [a, b]]);
 });
 
 test('chat_history pages the chat newest last under a limit clamped to 200, back through more.before, and refuses a cursor on a search', async () => {

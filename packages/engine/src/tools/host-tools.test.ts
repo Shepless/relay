@@ -76,7 +76,7 @@ function lead() {
       queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: hostOutput(message.call.name) } as never }));
     }
   });
-  const snapshots = { workflows: null, config: null, quota: { subscriptions: SUBSCRIPTIONS } } as never;
+  const snapshots: { workflows: unknown; config: null; quota: unknown } = { workflows: null, config: null, quota: { subscriptions: SUBSCRIPTIONS } };
   /** The pipeline procedures each playbook call reached, with what it was asked. */
   const procedures: { name: string; input: unknown }[] = [];
   const pipeline = {
@@ -85,7 +85,7 @@ function lead() {
   } as never;
   const triggers = Object.fromEntries(['list', 'save', 'remove', 'toggle', 'test', 'runs', 'markRead'].map((name) =>
     [`triggers.${name}`, (input: unknown) => (procedures.push({ name: `triggers.${name}`, input }), Promise.resolve({ ok: true as const }))])) as never;
-  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', recordsDir: '/records', snapshots: () => snapshots, pipeline, triggers, now: () => 5 })));
+  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', recordsDir: '/records', snapshots: () => snapshots as never, pipeline, triggers, now: () => 5 })));
   const token = server.grant({ role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   /** Calls `tool` and answers its value, with what it sent over IPC (the preview command or host call alone). */
   const call = async (tool: string, args: Record<string, unknown>) => {
@@ -94,7 +94,7 @@ function lead() {
     if (!outcome.ok) throw new Error(outcome.error);
     return { value: outcome.value, sent: sent.slice(from).map((m) => (m.type === 'host.call' ? m.call : m.type === 'preview.command' ? m.command : m)) };
   };
-  return { conn, call, sent, procedures };
+  return { conn, call, sent, procedures, snapshots };
 }
 
 test('HostBridge pairs preview and host answers with their calls by callId, in any order, and close refuses what waits and what comes after', async () => {
@@ -128,7 +128,7 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
 });
 
 test('the host-backed tools reach the host only over the bridge, and keep the project\'s own settings in project.db', async () => {
-  const { conn, call, sent } = lead();
+  const { conn, call, sent, snapshots } = lead();
   const routes: [string, Record<string, unknown>, unknown[]][] = [
     ['preview_read', { action: 'logs', service: 'web', lines: 5 }, [{ tool: 'logs', input: { service: 'web', lines: 5 } }]],
     ['preview', { action: 'exec', service: 'web', command: 'ls' }, [{ tool: 'exec', input: { service: 'web', command: 'ls' } }]],
@@ -199,6 +199,14 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     sent: [{ tool: 'status', input: {} }],
   });
   expect(await call('ai_tools', {})).toEqual({ value: { subscriptions: SUBSCRIPTIONS, workflows: null }, sent: [] });
+  // a pushed workflow's step briefs are left out unless asked for, in a clone: the snapshot keeps them
+  const briefed = { ...QUICK, steps: [{ ...STEP, brief: 'Build it well.' }] };
+  snapshots.workflows = { workflows: [briefed] };
+  expect([(await call('ai_tools', {})).value, (await call('ai_tools', { includeBriefs: true })).value]).toEqual([
+    { subscriptions: SUBSCRIPTIONS, workflows: [{ ...QUICK, steps: [STEP] }] }, { subscriptions: SUBSCRIPTIONS, workflows: [briefed] },
+  ]);
+  expect(briefed.steps[0]?.brief).toBe('Build it well.');
+  snapshots.workflows = null;
   expect(await call('ai_tools', { include: ['workflows', 'presets'] })).toEqual({
     value: { workflows: null, presets: [], fetchedAt: null }, sent: [{ name: 'global.subscriptions.registry', input: {} }],
   });
