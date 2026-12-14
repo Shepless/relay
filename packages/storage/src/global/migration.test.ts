@@ -42,6 +42,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 21, name: 'parallel_reviewers' },
     { version: 22, name: 'subscription_secrets' },
     { version: 23, name: 'trigger_wake_hints' },
+    { version: 24, name: 'mcp_servers' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -51,7 +52,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
   expect(tables).toEqual(
     [
-      'agents', 'concurrency_leases', 'integration_connections', 'previews', 'projects', 'push_subscriptions', 'schema_migrations', 'settings',
+      'agents', 'concurrency_leases', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'schema_migrations', 'settings',
       'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'trigger_wake_hints', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
@@ -499,4 +500,31 @@ test('022 adds subscription_secrets with an indexed primary key and refreshes un
   expect(plan.map(({ detail }) => detail)).toEqual([
     expect.stringMatching(/^SEARCH subscription_secrets USING (INDEX sqlite_autoindex_subscription_secrets_1|PRIMARY KEY) \(subscription_id=\?\)/),
   ]);
+});
+
+test('024 adds the strict MCP server tables, cascades them from servers and projects, and refuses reserved slugs and mixed transports', () => {
+  const db = migratedGlobalDb();
+  db.exec(`INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p1', 'P', '/p', 0, 1, 'P', 1)`);
+  const server = (id: string, slug: string, transport: string, url: string | null, command: string | null, auth = 'none') =>
+    db
+      .prepare('INSERT INTO mcp_servers (id, name, slug, transport, url, command, auth_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)')
+      .run(id, id, slug, transport, url, command, auth);
+  server('s1', 'docs', 'http', 'https://x.test/mcp', null, 'headers');
+  server('s2', 'local', 'stdio', null, 'npx');
+  db.exec(`INSERT INTO mcp_server_secrets (server_id, kind, key, secret_blob, secret_hint, created_at, updated_at) VALUES ('s1', 'header', 'Authorization', x'00', '…ab', 1, 1);
+    INSERT INTO mcp_oauth (server_id, auth_status, updated_at) VALUES ('s1', 'connected', 1);
+    INSERT INTO project_mcp_servers (project_id, server_id, scope, created_at, updated_at) VALUES ('p1', 's1', 'all_agents', 1, 1), ('p1', 's2', 'all_agents', 1, 1)`);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  expect(() => server('s3', 'relay', 'stdio', null, 'x')).toThrow(/CHECK/);
+  expect(() => server('s3', 'relay-x', 'stdio', null, 'x')).toThrow(/CHECK/);
+  expect(() => server('s3', 'a', 'http', 'https://x.test', 'cmd')).toThrow(/CHECK/);
+  expect(() => server('s3', 'b', 'stdio', null, 'cmd', 'headers')).toThrow(/CHECK/);
+  expect(() => server('s3', 'docs', 'stdio', null, 'cmd')).toThrow(/UNIQUE/);
+
+  db.exec("DELETE FROM mcp_servers WHERE id = 's1'");
+  for (const table of ['mcp_server_secrets', 'mcp_oauth']) expect(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+  expect(db.prepare('SELECT server_id FROM project_mcp_servers').all()).toEqual([{ server_id: 's2' }]);
+  db.exec("DELETE FROM projects WHERE id = 'p1'");
+  expect(db.prepare('SELECT count(*) AS n FROM project_mcp_servers').get()).toEqual({ n: 0 });
 });
