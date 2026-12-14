@@ -1,0 +1,159 @@
+// The `relay service` commands: a `systemd --user` unit on Linux and a `launchd` LaunchAgent on macOS, each written
+// from a pure renderer and driven through an injected command runner so tests never touch the real service manager.
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { LAUNCHD_LABEL, SERVICE_UNIT, plistPath, unitPath } from './runtime';
+
+export interface CommandResult {
+  readonly code: number;
+  readonly stdout: string;
+}
+
+/** Runs `cmd` with `args` (never through a shell) and reports its exit code; a command that cannot start is code 127. */
+export type RunCommand = (cmd: string, args: readonly string[]) => Promise<CommandResult>;
+
+export interface ServiceContext {
+  readonly platform: NodeJS.Platform;
+  readonly home: string;
+  readonly user: string;
+  readonly uid: number;
+  readonly nodePath: string;
+  /** The `relay-cli.mjs` the service runs `serve` from; the `current` symlink path so an update takes effect on restart. */
+  readonly entry: string;
+  readonly run: RunCommand;
+}
+
+interface ServiceStatus {
+  readonly installed: boolean;
+  readonly enabled: boolean;
+  readonly active: boolean;
+}
+
+const guiTarget = (ctx: ServiceContext): string => `gui/${ctx.uid}/${LAUNCHD_LABEL}`;
+const logDir = (home: string): string => join(home, 'Library', 'Logs', 'Relay');
+const xml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const quoteUnit = (text: string): string => `"${text.replace(/(["\\])/g, '\\$1')}"`;
+
+export function renderSystemdUnit(nodePath: string, entry: string): string {
+  return `[Unit]
+Description=Relay
+After=network-online.target
+
+[Service]
+ExecStart=${quoteUnit(nodePath)} ${quoteUnit(entry)} serve
+Restart=on-failure
+RestartSec=3
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+export function renderLaunchdPlist(nodePath: string, entry: string, home: string): string {
+  const args = [nodePath, entry, 'serve'].map((arg) => `    <string>${xml(arg)}</string>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${LAUNCHD_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+${args}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NODE_ENV</key>
+    <string>production</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>${xml(join(logDir(home), 'relay.out.log'))}</string>
+  <key>StandardErrorPath</key>
+  <string>${xml(join(logDir(home), 'relay.err.log'))}</string>
+</dict>
+</plist>
+`;
+}
+
+function unsupported(ctx: ServiceContext): Error {
+  return new Error(`Relay has no user service for ${ctx.platform}; run \`relay serve\` under your own supervisor`);
+}
+
+async function mustRun(ctx: ServiceContext, cmd: string, args: readonly string[]): Promise<void> {
+  const result = await ctx.run(cmd, args);
+  if (result.code !== 0) throw new Error(`${cmd} ${args.join(' ')} failed with exit code ${result.code}`);
+}
+
+/** Writes the unit or agent and starts it; returns a non-fatal warning (e.g. linger refused) when there is one. */
+export async function installService(ctx: ServiceContext): Promise<string | null> {
+  if (ctx.platform === 'linux') {
+    await mkdir(dirname(unitPath(ctx.home)), { recursive: true });
+    await writeFile(unitPath(ctx.home), renderSystemdUnit(ctx.nodePath, ctx.entry));
+    await mustRun(ctx, 'systemctl', ['--user', 'daemon-reload']);
+    await mustRun(ctx, 'systemctl', ['--user', 'enable', '--now', SERVICE_UNIT]);
+    // linger keeps the user service running after logout; polkit may refuse it, which only costs that
+    const linger = await ctx.run('loginctl', ['enable-linger', ctx.user]);
+    return linger.code === 0 ? null : 'Could not enable linger: Relay will stop when you log out (try `sudo loginctl enable-linger $USER`).';
+  }
+  if (ctx.platform === 'darwin') {
+    await mkdir(dirname(plistPath(ctx.home)), { recursive: true });
+    await mkdir(logDir(ctx.home), { recursive: true });
+    await writeFile(plistPath(ctx.home), renderLaunchdPlist(ctx.nodePath, ctx.entry, ctx.home));
+    await ctx.run('launchctl', ['bootout', guiTarget(ctx)]); // not loaded yet is fine
+    await mustRun(ctx, 'launchctl', ['bootstrap', `gui/${ctx.uid}`, plistPath(ctx.home)]);
+    return null;
+  }
+  throw unsupported(ctx);
+}
+
+export async function serviceStatus(ctx: ServiceContext): Promise<ServiceStatus> {
+  if (ctx.platform === 'linux') {
+    const installed = await readFile(unitPath(ctx.home)).then(() => true, () => false);
+    const enabled = (await ctx.run('systemctl', ['--user', 'is-enabled', SERVICE_UNIT])).code === 0;
+    const active = (await ctx.run('systemctl', ['--user', 'is-active', SERVICE_UNIT])).code === 0;
+    return { installed, enabled, active };
+  }
+  if (ctx.platform === 'darwin') {
+    const installed = await readFile(plistPath(ctx.home)).then(() => true, () => false);
+    const active = installed && (await ctx.run('launchctl', ['print', guiTarget(ctx)])).code === 0;
+    return { installed, enabled: installed, active };
+  }
+  throw unsupported(ctx);
+}
+
+export async function uninstallService(ctx: ServiceContext): Promise<void> {
+  if (ctx.platform === 'linux') {
+    await ctx.run('systemctl', ['--user', 'disable', '--now', SERVICE_UNIT]);
+    await rm(unitPath(ctx.home), { force: true });
+    await mustRun(ctx, 'systemctl', ['--user', 'daemon-reload']);
+    return;
+  }
+  if (ctx.platform === 'darwin') {
+    await ctx.run('launchctl', ['bootout', guiTarget(ctx)]);
+    await rm(plistPath(ctx.home), { force: true });
+    return;
+  }
+  throw unsupported(ctx);
+}
+
+/** Starts the installed service if stopped (`relay start`); a no-op when it already runs. */
+export async function startService(ctx: ServiceContext): Promise<void> {
+  if (ctx.platform === 'linux') return mustRun(ctx, 'systemctl', ['--user', 'start', SERVICE_UNIT]);
+  if (ctx.platform === 'darwin') return mustRun(ctx, 'launchctl', ['kickstart', guiTarget(ctx)]);
+  throw unsupported(ctx);
+}
+
+/** Restarts the installed service onto whatever `entry` now points at. */
+export async function restartService(ctx: ServiceContext): Promise<void> {
+  if (ctx.platform === 'linux') return mustRun(ctx, 'systemctl', ['--user', 'restart', SERVICE_UNIT]);
+  if (ctx.platform === 'darwin') return mustRun(ctx, 'launchctl', ['kickstart', '-k', guiTarget(ctx)]);
+  throw unsupported(ctx);
+}

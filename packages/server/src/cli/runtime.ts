@@ -1,0 +1,140 @@
+// What the `relay` CLI learns about the machine it runs on: the Node it needs, how Relay was installed, where its files
+// live, whether a running Relay answers, and a best-effort browser opener. Every read of the machine is injected.
+import { spawn } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+export const MIN_NODE = [22, 13, 0] as const;
+const INSTALL_MODES = ['native-systemd', 'native-launchd', 'native-direct', 'homebrew', 'docker'] as const;
+export type InstallMode = (typeof INSTALL_MODES)[number];
+export const SERVICE_UNIT = 'relay.service';
+export const LAUNCHD_LABEL = 'dev.relay.server';
+const DEFAULT_PORT = 4170;
+const HOMEBREW_PREFIXES = ['/opt/homebrew/', '/usr/local/Cellar/', '/home/linuxbrew/.linuxbrew/'];
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+/** Whether `version` (`process.versions.node`) is at least {@link MIN_NODE}. */
+export function nodeVersionOk(version: string): boolean {
+  const parts = version.split('.').map(Number);
+  for (let at = 0; at < MIN_NODE.length; at++) {
+    const have = parts[at] ?? 0;
+    if (have !== MIN_NODE[at]) return have > (MIN_NODE[at] ?? 0);
+  }
+  return true;
+}
+
+/** The paths of a native install under `~/.relay` (or `RELAY_INSTALL_DIR`), and the data home the server owns. */
+export interface Layout {
+  readonly installDir: string;
+  readonly versionsDir: string;
+  readonly currentLink: string;
+  readonly lockFile: string;
+  readonly stateFile: string;
+  readonly pidFile: string;
+  readonly backupsDir: string;
+  /** Relay's data home: `global.db`, `integrations.key` and `projects/`. */
+  readonly dataHome: string;
+}
+
+export function layoutOf(env: Env, home: string = homedir()): Layout {
+  const installDir = env['RELAY_INSTALL_DIR'] || join(home, '.relay');
+  const globalDb = env['RELAY_GLOBAL_DB'];
+  const dataHome = globalDb ? dirname(globalDb) : join(home, '.relay-v3');
+  return {
+    installDir,
+    versionsDir: join(installDir, 'versions'),
+    currentLink: join(installDir, 'current'),
+    lockFile: join(installDir, 'update.lock'),
+    stateFile: join(installDir, 'update-state.json'),
+    pidFile: join(installDir, 'relay.pid'),
+    backupsDir: join(installDir, 'backups'),
+    dataHome,
+  };
+}
+
+/** The loopback port a local Relay listens on: the same variables the server reads, else the host-access default. */
+export function portOf(env: Env): number {
+  const port = Number(env['PORT'] || env['RELAY_PORT'] || env['RELAY_SERVER_PORT'] || DEFAULT_PORT);
+  return Number.isInteger(port) && port > 0 ? port : DEFAULT_PORT;
+}
+
+/** The machine facts install detection reads, injectable so each mode is provable without that machine. */
+export interface Probe {
+  readonly env: Env;
+  readonly platform: NodeJS.Platform;
+  readonly home: string;
+  readonly scriptPath: string;
+  exists(path: string): boolean;
+  realpath(path: string): string;
+}
+
+export const realProbe = (scriptPath: string, env: Env = process.env): Probe => ({
+  env,
+  platform: process.platform,
+  home: homedir(),
+  scriptPath,
+  exists: existsSync,
+  realpath: (path) => realpathSync(path),
+});
+
+const sidecarConfigured = (env: Env): boolean => Boolean((env['RELAY_DOCKER_URL'] || env['RELAY_UPDATER_URL']) && (env['RELAY_DOCKER_TOKEN'] || env['RELAY_UPDATER_TOKEN']));
+
+export function unitPath(home: string): string {
+  return join(home, '.config', 'systemd', 'user', SERVICE_UNIT);
+}
+
+export function plistPath(home: string): string {
+  return join(home, 'Library', 'LaunchAgents', `${LAUNCHD_LABEL}.plist`);
+}
+
+/** How this Relay was installed, first match wins: override, container, Homebrew, systemd user unit, launchd agent, else a plain run. */
+export function detectInstallMode(probe: Probe): InstallMode {
+  const { env, platform, home } = probe;
+  const forced = env['RELAY_INSTALL_MODE'];
+  const mode = INSTALL_MODES.find((candidate) => candidate === forced);
+  if (mode) return mode;
+  if (probe.exists('/.dockerenv') || sidecarConfigured(env)) return 'docker';
+  const real = probe.exists(probe.scriptPath) ? probe.realpath(probe.scriptPath) : probe.scriptPath;
+  if (HOMEBREW_PREFIXES.some((prefix) => real.startsWith(prefix))) return 'homebrew';
+  if (platform === 'linux' && (env['INVOCATION_ID'] || probe.exists(unitPath(home)))) return 'native-systemd';
+  if (platform === 'darwin' && (env['XPC_SERVICE_NAME'] === LAUNCHD_LABEL || probe.exists(plistPath(home)))) return 'native-launchd';
+  return 'native-direct';
+}
+
+/** What one look at `/api/health` showed. */
+export interface HealthSample {
+  readonly ok: boolean;
+  readonly version: string | null;
+  readonly bootId: string | null;
+}
+
+/** One bounded look at a Relay's `/api/health`; null when nothing answers or the answer is not JSON. */
+export async function fetchHealth(port: number, fetchFn: typeof fetch = fetch): Promise<HealthSample | null> {
+  try {
+    const answer = await fetchFn(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2_000) });
+    const body = (await answer.json()) as { ok?: unknown; version?: unknown; bootId?: unknown } | null;
+    return {
+      ok: answer.status === 200 && body?.ok === true,
+      version: typeof body?.version === 'string' ? body.version : null,
+      bootId: typeof body?.bootId === 'string' ? body.bootId : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Opens `url` in the default browser; never throws, because a headless host has none. Returns whether one was launched. */
+export function openBrowser(url: string, platform: NodeJS.Platform = process.platform, launch: typeof spawn = spawn): boolean {
+  const opener = platform === 'darwin' ? 'open' : platform === 'linux' ? 'xdg-open' : null;
+  if (!opener) return false;
+  try {
+    const child = launch(opener, [url], { stdio: 'ignore', detached: true });
+    child.on('error', () => undefined);
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,160 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test } from 'vitest';
+import { fakeClock } from '../updater/fixture';
+import { layoutOf, type HealthSample, type Layout } from './runtime';
+import { applyArgs, applyUpdate, latestRelease, parseApplyArgs, restartFor, spawnApply, stageRelease, type ApplyDeps, type DirectOps, type ReleaseInfo } from './self-update';
+import type { ServiceContext } from './service';
+
+const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status });
+const run = async (cmd: string, args: readonly string[]) => {
+  try {
+    return { code: 0, stdout: execFileSync(cmd, [...args]).toString() };
+  } catch {
+    return { code: 1, stdout: '' };
+  }
+};
+
+function installDir(versions: readonly string[], current: string): Layout {
+  const layout = layoutOf({ RELAY_INSTALL_DIR: mkdtempSync(join(tmpdir(), 'relay-inst-')), RELAY_GLOBAL_DB: join(mkdtempSync(join(tmpdir(), 'relay-data-')), 'global.db') });
+  mkdirSync(layout.versionsDir, { recursive: true });
+  for (const version of versions) mkdirSync(join(layout.versionsDir, version));
+  symlinkSync(join(layout.versionsDir, current), layout.currentLink);
+  return layout;
+}
+
+test('the latest release is read from GitHub, compared by semver, and ignored without both assets', async () => {
+  const assets = [
+    { name: 'relay-v3.33.0.tar.gz', browser_download_url: 'https://dl/tar' },
+    { name: 'SHA256SUMS.txt', browser_download_url: 'https://dl/sums' },
+  ];
+  const seen: string[] = [];
+  const fetchFn = (async (url: string | URL | Request) => (seen.push(String(url)), json({ tag_name: 'v3.33.0', assets }))) as typeof fetch;
+  expect(await latestRelease(fetchFn, '3.32.0')).toEqual({ release: { version: '3.33.0', tarballUrl: 'https://dl/tar', sumsUrl: 'https://dl/sums' }, newer: true });
+  expect((await latestRelease(fetchFn, '3.33.0'))?.newer).toBe(false);
+  await latestRelease(fetchFn, '3.32.0', 'v3.33.0');
+  expect(seen).toEqual(expect.arrayContaining([expect.stringMatching(/releases\/latest$/), expect.stringMatching(/releases\/tags\/v3\.33\.0$/)]));
+  expect(await latestRelease((async () => json({ tag_name: 'v3.33.0', assets: [] })) as typeof fetch, '3.32.0')).toBeNull();
+  await expect(latestRelease((async () => json({}, 403)) as typeof fetch, '3.32.0')).rejects.toThrow(/403/);
+});
+
+/** A real release tarball and the checksum file that lists it. */
+function releaseFiles(version: string, sumFor?: string) {
+  const src = mkdtempSync(join(tmpdir(), 'relay-pack-'));
+  mkdirSync(join(src, 'dist'));
+  writeFileSync(join(src, 'dist', 'relay-server.mjs'), 'server');
+  writeFileSync(join(src, 'dist', 'relay-cli.mjs'), 'cli');
+  const tarball = join(src, 'out.tar.gz');
+  execFileSync('tar', ['-czf', tarball, '-C', src, 'dist']);
+  const bytes = readFileSync(tarball);
+  const digest = sumFor ?? createHash('sha256').update(bytes).digest('hex');
+  const release: ReleaseInfo = { version, tarballUrl: 'https://dl/tar', sumsUrl: 'https://dl/sums' };
+  const fetchFn = (async (url: string | URL | Request) => new Response(String(url).endsWith('tar') ? bytes : `${digest}  relay-v${version}.tar.gz\n`)) as typeof fetch;
+  return { release, fetchFn };
+}
+
+test('a verified release is extracted into versions/<ver> and leaves no staging folder', async () => {
+  const layout = installDir(['3.32.0'], '3.32.0');
+  const { release, fetchFn } = releaseFiles('3.33.0');
+  const dir = await stageRelease({ fetchFn, run, layout }, release);
+  expect(readFileSync(join(dir, 'dist', 'relay-cli.mjs'), 'utf8')).toBe('cli');
+  expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.33.0']);
+});
+
+test('a SHA-256 mismatch aborts before anything is extracted', async () => {
+  const layout = installDir(['3.32.0'], '3.32.0');
+  const { release, fetchFn } = releaseFiles('3.33.0', 'a'.repeat(64));
+  const extracted: string[] = [];
+  await expect(stageRelease({ fetchFn, run: async (cmd) => (extracted.push(cmd), { code: 0, stdout: '' }), layout }, release)).rejects.toThrow(/SHA-256 mismatch/);
+  expect(extracted).toEqual([]);
+  expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
+});
+
+function applyHarness(layout: Layout, newVersion: string | null) {
+  const calls: string[] = [];
+  let running = '3.32.0';
+  let boot = 0;
+  const health = async (): Promise<HealthSample> => ({ ok: true, version: running, bootId: `boot-${boot}` });
+  const deps: ApplyDeps = {
+    layout,
+    clock: fakeClock(),
+    health,
+    backup: async () => (calls.push('backup'), { path: '/backups/b1', projects: 0 }),
+    restore: async (backup) => (calls.push(`restore ${backup}`), 1),
+    restart: async () => {
+      boot += 1;
+      running = readlinkSync(layout.currentLink).split('/').pop() === '3.33.0' && newVersion ? newVersion : '3.32.0';
+      calls.push(`restart -> ${running}`);
+    },
+    pidAlive: () => false,
+  };
+  return { deps, calls };
+}
+
+test('a healthy update swaps the symlink, records success, prunes to the newest three plus current and previous, and frees the lock', async () => {
+  const layout = installDir(['3.28.0', '3.29.0', '3.30.0', '3.31.0', '3.32.0', '3.33.0'], '3.32.0');
+  const { deps, calls } = applyHarness(layout, '3.33.0');
+  expect(await applyUpdate(deps, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('succeeded');
+  expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.33.0'));
+  expect(calls).toEqual(['backup', 'restart -> 3.33.0']);
+  expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.31.0', '3.32.0', '3.33.0']);
+  expect(JSON.parse(readFileSync(layout.stateFile, 'utf8'))).toMatchObject({ status: 'succeeded', from: '3.32.0', to: '3.33.0' });
+  expect(existsSync(layout.lockFile)).toBe(false);
+});
+
+test('a new version that never reports healthy rolls the symlink and databases back and restarts the old one', async () => {
+  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+  const { deps, calls } = applyHarness(layout, '3.32.0'); // the new release keeps answering as the old version: its soak fails
+  expect(await applyUpdate(deps, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('rolled_back');
+  expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.32.0'));
+  expect(calls).toEqual(['backup', 'restart -> 3.32.0', 'restore /backups/b1', 'restart -> 3.32.0']);
+  expect(JSON.parse(readFileSync(layout.stateFile, 'utf8'))).toMatchObject({ status: 'rolled_back', error: expect.stringContaining('health soak') });
+  expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.33.0']);
+});
+
+test('a failed backup changes nothing, and a live lock refuses a second update while a stale one is taken over', async () => {
+  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+  const { deps } = applyHarness(layout, '3.33.0');
+  const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
+  expect(await applyUpdate({ ...deps, backup: async () => Promise.reject(new Error('disk full')) }, plan)).toBe('failed');
+  expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.32.0'));
+  expect(JSON.parse(readFileSync(layout.stateFile, 'utf8')).error).toMatch(/disk full/);
+
+  writeFileSync(layout.lockFile, '4242');
+  await expect(applyUpdate({ ...deps, pidAlive: () => true }, plan)).rejects.toThrow(/already running/);
+  expect(existsSync(layout.lockFile)).toBe(true); // the live holder's lock is left alone
+  expect(await applyUpdate(deps, plan)).toBe('succeeded');
+});
+
+test('the apply plan survives the command line and is spawned detached from the running CLI', () => {
+  const plan = { from: '3.32.0', to: '3.33.0', port: 4170, mode: 'native-systemd' } as const;
+  expect(parseApplyArgs(applyArgs(plan).slice(1))).toEqual(plan);
+  expect(() => parseApplyArgs(['3.32.0'])).toThrow(/usage/);
+  const spawned: unknown[][] = [];
+  spawnApply('/node', '/old/dist/relay-cli.mjs', plan, ((...args: unknown[]) => (spawned.push(args), { unref: () => undefined })) as never);
+  expect(spawned).toEqual([['/node', ['/old/dist/relay-cli.mjs', '_apply-update', '3.32.0', '3.33.0', '4170', 'native-systemd'], { detached: true, stdio: 'ignore' }]]);
+});
+
+test('a service install restarts through the service manager; a direct one stops the old pid and starts the new server', async () => {
+  const log: string[] = [];
+  const service = { platform: 'linux', run: async (cmd: string, args: readonly string[]) => (log.push([cmd, ...args].join(' ')), { code: 0, stdout: '' }) } as unknown as ServiceContext;
+  let up = true;
+  const direct: DirectOps = {
+    readPid: async () => 77,
+    kill: (pid) => void log.push(`kill ${pid}`),
+    alive: () => up,
+    spawnServer: () => (log.push('spawn'), 88),
+    writePid: async (pid) => void log.push(`pid ${pid}`),
+  };
+  const clock = { now: fakeClock().now, sleep: async () => void (up = false) };
+  await restartFor('native-systemd', service, direct, fakeClock())();
+  expect(log).toEqual(['systemctl --user restart relay.service']);
+  log.length = 0;
+  await restartFor('native-direct', service, direct, clock)();
+  expect(log).toEqual(['kill 77', 'spawn', 'pid 88']);
+  up = true;
+  await expect(restartFor('native-direct', service, direct, fakeClock())()).rejects.toThrow(/did not stop/);
+});

@@ -1,0 +1,60 @@
+import { expect, test } from 'vitest';
+import { detectInstallMode, fetchHealth, layoutOf, nodeVersionOk, openBrowser, plistPath, portOf, unitPath, type Probe } from './runtime';
+
+const probe = (over: Partial<Probe> & { files?: readonly string[]; real?: string } = {}): Probe => ({
+  env: {},
+  platform: 'linux',
+  home: '/home/me',
+  scriptPath: '/home/me/.relay/versions/3.33.0/dist/relay-cli.mjs',
+  exists: (path) => over.files?.includes(path) ?? false,
+  realpath: () => over.real ?? '/home/me/.relay/versions/3.33.0/dist/relay-cli.mjs',
+  ...over,
+});
+
+test('Node 22.13 is the floor', () => {
+  expect(['22.13.0', '22.14.1', '23.0.0', '24.1.0'].map(nodeVersionOk)).toEqual([true, true, true, true]);
+  expect(['22.12.9', '20.18.0', '22.5.0'].map(nodeVersionOk)).toEqual([false, false, false]);
+});
+
+test('each of the five install modes is detected, in precedence order', () => {
+  const home = '/home/me';
+  const sidecar = { RELAY_UPDATER_URL: 'http://x', RELAY_DOCKER_TOKEN: 't' };
+  expect(detectInstallMode(probe({ files: ['/.dockerenv'] }))).toBe('docker');
+  expect(detectInstallMode(probe({ env: sidecar }))).toBe('docker');
+  expect(detectInstallMode(probe({ env: { RELAY_DOCKER_URL: 'http://x' } }))).toBe('native-direct'); // a URL without its token is not a sidecar
+  expect(detectInstallMode(probe({ files: ['/x/relay'], scriptPath: '/x/relay', real: '/opt/homebrew/Cellar/relay/3/dist/relay-cli.mjs' }))).toBe('homebrew');
+  expect(detectInstallMode(probe({ env: { INVOCATION_ID: 'abc' } }))).toBe('native-systemd');
+  expect(detectInstallMode(probe({ files: [unitPath(home)] }))).toBe('native-systemd');
+  expect(detectInstallMode(probe({ platform: 'darwin', env: { XPC_SERVICE_NAME: 'dev.relay.server' } }))).toBe('native-launchd');
+  expect(detectInstallMode(probe({ platform: 'darwin', files: [plistPath(home)] }))).toBe('native-launchd');
+  expect(detectInstallMode(probe({ platform: 'darwin', env: { INVOCATION_ID: 'abc' } }))).toBe('native-direct');
+  expect(detectInstallMode(probe())).toBe('native-direct');
+  expect(detectInstallMode(probe({ files: ['/.dockerenv'], env: { RELAY_INSTALL_MODE: 'homebrew' } }))).toBe('homebrew'); // the override wins
+  expect(detectInstallMode(probe({ env: { RELAY_INSTALL_MODE: 'nonsense' } }))).toBe('native-direct');
+});
+
+test('layout and port follow the server\'s own variables', () => {
+  expect(layoutOf({}, '/h')).toMatchObject({ installDir: '/h/.relay', currentLink: '/h/.relay/current', lockFile: '/h/.relay/update.lock', dataHome: '/h/.relay-v3' });
+  expect(layoutOf({ RELAY_INSTALL_DIR: '/opt/r', RELAY_GLOBAL_DB: '/data/global.db' }, '/h')).toMatchObject({ installDir: '/opt/r', dataHome: '/data' });
+  expect([portOf({}), portOf({ PORT: '8080' }), portOf({ RELAY_SERVER_PORT: '9000' }), portOf({ PORT: 'abc' })]).toEqual([4170, 8080, 9000, 4170]);
+});
+
+test('health is read from the loopback answer, and nothing answering is null', async () => {
+  const answer = (status: number, body: unknown) => (async (url: string | URL | Request) => {
+    expect(String(url)).toBe('http://127.0.0.1:4170/api/health');
+    return new Response(JSON.stringify(body), { status });
+  }) as typeof fetch;
+  expect(await fetchHealth(4170, answer(200, { ok: true, version: '3.33.0', bootId: 'b1' }))).toEqual({ ok: true, version: '3.33.0', bootId: 'b1' });
+  expect(await fetchHealth(4170, answer(503, { ok: false }))).toEqual({ ok: false, version: null, bootId: null });
+  expect(await fetchHealth(4170, (async () => Promise.reject(new Error('refused'))) as typeof fetch)).toBeNull();
+});
+
+test('the browser opener picks the platform command and never throws', () => {
+  const calls: string[][] = [];
+  const launch = ((cmd: string, args: string[]) => (calls.push([cmd, ...args]), { on: () => undefined, unref: () => undefined })) as never;
+  expect(openBrowser('http://x', 'darwin', launch)).toBe(true);
+  expect(openBrowser('http://x', 'linux', launch)).toBe(true);
+  expect(openBrowser('http://x', 'win32', launch)).toBe(false);
+  expect(calls).toEqual([['open', 'http://x'], ['xdg-open', 'http://x']]);
+  expect(openBrowser('http://x', 'linux', (() => { throw new Error('ENOENT'); }) as never)).toBe(false);
+});

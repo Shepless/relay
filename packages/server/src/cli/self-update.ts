@@ -1,0 +1,248 @@
+// Relay's native self-updater. `stageRelease` downloads a GitHub Release and proves its SHA-256 before a byte is
+// extracted; `applyUpdate` (run detached as `relay _apply-update`, so it outlives the server it restarts) backs up,
+// swaps the `current` symlink atomically, restarts, soaks `/api/health`, and rolls symlink and databases back on failure.
+import { compareSemver, isNewerVersion, parseSemver } from '@relay-v3/contract';
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import type { BackupResult } from '../updater/backup';
+import type { SoakConfig } from '../updater/config';
+import { soakHealthy, type Clock } from '../updater/health';
+import type { HealthSample, InstallMode, Layout } from './runtime';
+import { restartService, type RunCommand, type ServiceContext } from './service';
+
+const RELEASES_REPO = 'Shepless/relay';
+const KEEP_VERSIONS = 3;
+const BACKUPS_KEPT = 10;
+const DOWNLOAD_TIMEOUT_MS = 300_000;
+const STOP_WAIT_MS = 10_000;
+const SOAK: SoakConfig = { timeoutMs: 30_000, soakMs: 2_000, pollMs: 1_000, needed: 2 };
+
+export interface ReleaseInfo {
+  readonly version: string;
+  readonly tarballUrl: string;
+  readonly sumsUrl: string;
+}
+
+interface LatestRelease {
+  readonly release: ReleaseInfo;
+  readonly newer: boolean;
+}
+
+interface GithubRelease {
+  readonly tag_name?: unknown;
+  readonly assets?: readonly { readonly name?: unknown; readonly browser_download_url?: unknown }[];
+}
+
+/** The newest GitHub Release (or `version`'s) and whether it beats `running`; null when it has no tarball and checksum file for its tag. */
+export async function latestRelease(fetchFn: typeof fetch, running: string, version?: string, repo: string = RELEASES_REPO): Promise<LatestRelease | null> {
+  const which = version ? `tags/v${version.replace(/^v/, '')}` : 'latest';
+  const answer = await fetchFn(`https://api.github.com/repos/${repo}/releases/${which}`, {
+    headers: { accept: 'application/vnd.github+json' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!answer.ok) throw new Error(`GitHub Releases answered ${answer.status}`);
+  const body = (await answer.json()) as GithubRelease;
+  const tag = typeof body.tag_name === 'string' ? body.tag_name : '';
+  if (!parseSemver(tag)) return null;
+  const found = tag.replace(/^v/, '');
+  const urlOf = (name: string): string | null => {
+    const asset = body.assets?.find((candidate) => candidate.name === name);
+    return typeof asset?.browser_download_url === 'string' ? asset.browser_download_url : null;
+  };
+  const tarballUrl = urlOf(`relay-v${found}.tar.gz`);
+  const sumsUrl = urlOf('SHA256SUMS.txt');
+  if (!tarballUrl || !sumsUrl) return null;
+  return { release: { version: found, tarballUrl, sumsUrl }, newer: isNewerVersion(found, running, false) };
+}
+
+/** The hex digest `SHA256SUMS.txt` lists for `file` (`<hex>  <file>` lines, `*` marking binary mode). */
+function checksumFor(sums: string, file: string): string | null {
+  for (const line of sums.split('\n')) {
+    const match = /^([0-9a-f]{64})\s+\*?(.+?)\s*$/i.exec(line);
+    if (match && match[2] === file) return (match[1] ?? '').toLowerCase();
+  }
+  return null;
+}
+
+interface StageDeps {
+  readonly fetchFn: typeof fetch;
+  readonly run: RunCommand;
+  readonly layout: Layout;
+}
+
+async function download(fetchFn: typeof fetch, url: string): Promise<Buffer> {
+  const answer = await fetchFn(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+  if (!answer.ok) throw new Error(`Downloading ${url} answered ${answer.status}`);
+  return Buffer.from(await answer.arrayBuffer());
+}
+
+const exists = (path: string): Promise<boolean> => readFile(path).then(() => true, () => false);
+
+/** Downloads, verifies the SHA-256, extracts and renames into `versions/<ver>`; any failure leaves no staging folder behind. */
+export async function stageRelease(deps: StageDeps, release: ReleaseInfo): Promise<string> {
+  const { layout } = deps;
+  const final = join(layout.versionsDir, release.version);
+  const staging = join(layout.versionsDir, `.staging-${release.version}-${randomBytes(4).toString('hex')}`);
+  await mkdir(staging, { recursive: true });
+  try {
+    const [tarball, sums] = await Promise.all([download(deps.fetchFn, release.tarballUrl), download(deps.fetchFn, release.sumsUrl)]);
+    const expected = checksumFor(sums.toString('utf8'), `relay-v${release.version}.tar.gz`);
+    if (!expected) throw new Error(`SHA256SUMS.txt has no entry for relay-v${release.version}.tar.gz`);
+    const actual = createHash('sha256').update(tarball).digest('hex');
+    if (actual !== expected) throw new Error(`SHA-256 mismatch for relay-v${release.version}.tar.gz: expected ${expected}, got ${actual}`);
+    const archive = join(staging, 'release.tar.gz');
+    await writeFile(archive, tarball);
+    const unpacked = join(staging, 'unpacked');
+    await mkdir(unpacked);
+    const tar = await deps.run('tar', ['-xzf', archive, '-C', unpacked]);
+    if (tar.code !== 0) throw new Error(`tar failed with exit code ${tar.code}`);
+    for (const file of ['dist/relay-server.mjs', 'dist/relay-cli.mjs']) {
+      if (!(await exists(join(unpacked, file)))) throw new Error(`The release is missing ${file}`);
+    }
+    await rm(final, { recursive: true, force: true });
+    await rename(unpacked, final);
+    return final;
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+/** What `_apply-update` needs, passed on its command line by the process that staged the release. */
+interface ApplyPlan {
+  readonly from: string;
+  readonly to: string;
+  readonly port: number;
+  readonly mode: InstallMode;
+}
+
+export const applyArgs = (plan: ApplyPlan): string[] => ['_apply-update', plan.from, plan.to, String(plan.port), plan.mode];
+
+export function parseApplyArgs(args: readonly string[]): ApplyPlan {
+  const [from, to, port, mode] = args;
+  if (!from || !to || !Number.isInteger(Number(port)) || !mode) throw new Error('usage: relay _apply-update <from> <to> <port> <mode>');
+  return { from, to, port: Number(port), mode: mode as InstallMode };
+}
+
+/** Starts `_apply-update` from the running (old) CLI, detached so restarting the server cannot take it down. */
+export function spawnApply(nodePath: string, cli: string, plan: ApplyPlan, launch: typeof spawn = spawn): void {
+  launch(nodePath, [cli, ...applyArgs(plan)], { detached: true, stdio: 'ignore' }).unref();
+}
+
+type UpdateStatus = 'succeeded' | 'rolled_back' | 'failed';
+
+export interface ApplyDeps {
+  readonly layout: Layout;
+  readonly clock: Clock;
+  readonly health: (port: number) => Promise<HealthSample | null>;
+  readonly backup: (home: string, backupDir: string, keep: number) => Promise<BackupResult>;
+  readonly restore: (backup: string, home: string) => Promise<number>;
+  readonly restart: () => Promise<void>;
+  readonly pidAlive: (pid: number) => boolean;
+}
+
+async function acquireLock(file: string, deps: ApplyDeps): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await writeFile(file, String(process.pid), { flag: 'wx' });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const holder = Number(await readFile(file, 'utf8').catch(() => '0'));
+      if (attempt > 0 || (holder > 0 && deps.pidAlive(holder))) throw new Error('Another Relay update is already running');
+      await rm(file, { force: true }); // its owner is gone: a stale lock
+    }
+  }
+}
+
+/** Points `current` at `target` in one rename, so a reader sees the old or the new version, never neither. */
+async function swapCurrent(layout: Layout, target: string): Promise<void> {
+  const staged = `${layout.currentLink}.next`;
+  await rm(staged, { force: true });
+  await symlink(target, staged);
+  await rename(staged, layout.currentLink);
+}
+
+/** Removes all but the newest {@link KEEP_VERSIONS} versions, and never the `keep` ones (current and previous). */
+async function pruneVersions(versionsDir: string, keep: readonly string[]): Promise<void> {
+  const rank = (name: string) => parseSemver(name) ?? [0, 0, 0] as const;
+  const names = (await readdir(versionsDir)).filter((name) => parseSemver(name) !== null);
+  const kept = new Set([...names.sort((a, b) => compareSemver(rank(b), rank(a))).slice(0, KEEP_VERSIONS), ...keep]);
+  for (const name of names) if (!kept.has(name)) await rm(join(versionsDir, name), { recursive: true, force: true });
+}
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+async function rollback(deps: ApplyDeps, plan: ApplyPlan, prevTarget: string, backup: string): Promise<void> {
+  await swapCurrent(deps.layout, prevTarget);
+  await deps.restore(backup, deps.layout.dataHome);
+  await deps.restart();
+  // the previous version answering is what shows the rollback to the UI
+  await soakHealthy(async () => (await deps.health(plan.port))?.ok === true, SOAK, deps.clock);
+}
+
+/**
+ * Runs one update under the exclusive lock. The pre-update backup is the rollback's source; a failure at any step after
+ * the swap (restart, soak, a throw) puts `current`, the databases and the process back on the previous version.
+ */
+export async function applyUpdate(deps: ApplyDeps, plan: ApplyPlan): Promise<UpdateStatus> {
+  const { layout } = deps;
+  await mkdir(layout.installDir, { recursive: true });
+  await acquireLock(layout.lockFile, deps);
+  const finish = async (status: UpdateStatus, error?: string): Promise<UpdateStatus> => {
+    await writeFile(layout.stateFile, JSON.stringify({ status, from: plan.from, to: plan.to, at: deps.clock.now(), ...(error ? { error } : {}) }));
+    return status;
+  };
+  try {
+    const prevTarget = await readlink(layout.currentLink);
+    const before = await deps.health(plan.port);
+    let backupPath: string;
+    try {
+      backupPath = (await deps.backup(layout.dataHome, layout.backupsDir, BACKUPS_KEPT)).path;
+    } catch (error) {
+      return await finish('failed', `Backup failed, nothing was changed: ${errorText(error)}`);
+    }
+    try {
+      await swapCurrent(layout, join(layout.versionsDir, plan.to));
+      await deps.restart();
+      const healthy = await soakHealthy(async () => {
+        const seen = await deps.health(plan.port);
+        return seen?.ok === true && seen.version === plan.to && seen.bootId !== before?.bootId;
+      }, SOAK, deps.clock);
+      if (!healthy) throw new Error(`Relay v${plan.to} did not pass the health soak`);
+    } catch (error) {
+      await rollback(deps, plan, prevTarget, backupPath);
+      return await finish('rolled_back', errorText(error));
+    }
+    await pruneVersions(layout.versionsDir, [plan.to, basename(prevTarget)]);
+    return await finish('succeeded');
+  } finally {
+    await rm(layout.lockFile, { force: true });
+  }
+}
+
+/** What it takes to stop and start a Relay that no service manager owns. */
+export interface DirectOps {
+  readonly readPid: () => Promise<number | null>;
+  readonly kill: (pid: number) => void;
+  readonly alive: (pid: number) => boolean;
+  readonly spawnServer: () => number | null;
+  readonly writePid: (pid: number) => Promise<void>;
+}
+
+/** Restarts for `mode`: the user service when there is one, else SIGTERM the recorded pid and start `relay-server.mjs` detached. */
+export function restartFor(mode: InstallMode, service: ServiceContext, direct: DirectOps, clock: Clock): () => Promise<void> {
+  if (mode === 'native-systemd' || mode === 'native-launchd') return () => restartService(service);
+  return async () => {
+    const pid = await direct.readPid();
+    if (pid !== null && direct.alive(pid)) {
+      direct.kill(pid);
+      const deadline = clock.now() + STOP_WAIT_MS;
+      while (direct.alive(pid) && clock.now() < deadline) await clock.sleep(200);
+      if (direct.alive(pid)) throw new Error(`Relay (pid ${pid}) did not stop within ${STOP_WAIT_MS / 1000}s`);
+    }
+    const started = direct.spawnServer();
+    if (started !== null) await direct.writePid(started);
+  };
+}

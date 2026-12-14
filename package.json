@@ -1,6 +1,7 @@
 {
   "name": "relay-v3",
   "version": "3.32.0",
+  "bin": { "relay": "./dist/relay-cli.mjs" },
   "private": true,
   "type": "module",
   "engines": {

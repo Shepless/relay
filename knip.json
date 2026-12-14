@@ -14,7 +14,7 @@
       "entry": ["src/migrator/cli.ts"]
     },
     "packages/server": {
-      "entry": ["src/main.ts", "src/updater/main.ts"]
+      "entry": ["src/main.ts", "src/updater/main.ts", "src/cli/main.ts"]
     },
     "packages/web": {
       "entry": ["public/sw.js"]

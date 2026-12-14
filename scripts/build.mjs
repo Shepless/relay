@@ -2,7 +2,7 @@
 // One command builds Relay v3: esbuild bundles the Node programs and Vite builds the web app, into dist/.
 import { build as esbuild } from 'esbuild';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { chmodSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build as vite } from 'vite';
@@ -17,6 +17,7 @@ const NODE_PROGRAMS = {
   'relay-docker': 'packages/server/src/updater/main.ts',
   'relay-visual-qa': 'packages/engine/src/visual-qa/cli.ts',
 };
+const CLI_PROGRAM = { 'relay-cli': 'packages/server/src/cli/main.ts' };
 
 /** The release being built: RELAY_VERSION, else the latest git tag, else the root package.json version (e.g. no .git in Docker). */
 function buildVersion() {
@@ -33,10 +34,10 @@ function buildVersion() {
 
 const started = performance.now();
 const version = buildVersion();
-await Promise.all([
+const nodeBuild = (programs, extra = {}) =>
   esbuild({
     absWorkingDir: ROOT,
-    entryPoints: Object.entries(NODE_PROGRAMS).map(([out, entry]) => ({ in: entry, out })),
+    entryPoints: Object.entries(programs).map(([out, entry]) => ({ in: entry, out })),
     outdir: DIST,
     outExtension: { '.js': '.mjs' },
     bundle: true,
@@ -46,8 +47,13 @@ await Promise.all([
     sourcemap: true,
     define: { __RELAY_BUILD_VERSION__: JSON.stringify(version) },
     logLevel: 'warning',
-  }),
+    ...extra,
+  });
+await Promise.all([
+  nodeBuild(NODE_PROGRAMS),
+  // the `relay` command is run directly (package.json `bin`), so it carries its own shebang and is executable
+  nodeBuild(CLI_PROGRAM, { banner: { js: '#!/usr/bin/env node' } }).then(() => chmodSync(join(DIST, 'relay-cli.mjs'), 0o755)),
   vite({ configFile: join(ROOT, 'packages/web/vite.config.ts') }),
 ]);
 const seconds = ((performance.now() - started) / 1000).toFixed(2);
-console.log(`Built ${Object.keys(NODE_PROGRAMS).join(', ')} and web into dist/ (v${version}) in ${seconds}s`);
+console.log(`Built ${Object.keys({ ...NODE_PROGRAMS, ...CLI_PROGRAM }).join(', ')} and web into dist/ (v${version}) in ${seconds}s`);
