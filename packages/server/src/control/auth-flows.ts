@@ -1,10 +1,6 @@
 // Server-owned state machine for interactive subscription sign-in flows: at most one active flow per subscription and
 // 4 host-wide, piped stdio with detached process-group teardown, strict timeouts, and redacted diagnostics.
 import { launchConfigProblems, type RpcOutput, type SubscriptionAuthFlow } from '@relay-v3/contract';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
   createBuiltinAuthDrivers,
   redactAuthOutput,
@@ -17,10 +13,11 @@ import {
   type AuthProcessSpawner,
 } from '../providers/auth-drivers';
 import { messageOf } from '../providers/json';
-import { sanitizeEnv, validateLaunch } from '../providers/launch';
+import { killDetached, spawnDetached } from '../providers/detached';
 import { CodedError } from '../ws/project-served';
 
 export { redactAuthOutput, type AuthDriver, type AuthDriverContext, type AuthProcess };
+export { killDetached as killAuthProcess };
 
 const MAX_CONCURRENT_FLOWS = 4;
 const INITIAL_PROMPT_TIMEOUT_MS = 15_000;
@@ -66,66 +63,6 @@ function resolveLimits(options: Partial<AuthFlowLimits>): AuthFlowLimits {
 function safeAuthCommand(command: string): boolean {
   const [program = '', ...args] = command.trim().split(/\s+/);
   return launchConfigProblems({ command: program, args, env: {} }).length === 0;
-}
-
-/** Spawns an auth CLI in a fresh temp folder, detached so its whole process group can be torn down cleanly. */
-function spawnAuthProcess(command: string, args: readonly string[], env: Readonly<Record<string, string>>): AuthProcess {
-  validateLaunch({ command, args, env });
-  const cwd = mkdtempSync(join(tmpdir(), 'relay-auth-'));
-  let cleaned = false;
-  const cleanup = (): void => {
-    if (cleaned) return;
-    cleaned = true;
-    rmSync(cwd, { recursive: true, force: true });
-  };
-  const child = spawn(command, [...args], {
-    cwd,
-    shell: false,
-    detached: true,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: sanitizeEnv(process.env, env),
-  });
-  // Prevent unhandled EPIPE errors from crashing relay-server if the auth CLI closes stdin before submit() writes.
-  child.stdin?.on('error', () => undefined);
-  let hasExited = false;
-  const exited = new Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>((resolve) => {
-    const finish = (code: number | null, signal: NodeJS.Signals | null): void => {
-      if (hasExited) return;
-      hasExited = true;
-      cleanup();
-      resolve({ code, signal });
-    };
-    child.once('close', finish);
-    child.once('error', () => finish(null, null));
-  });
-  return {
-    pid: child.pid,
-    stdin: child.stdin,
-    stdout: child.stdout,
-    stderr: child.stderr,
-    exited,
-    kill: (signal = 'SIGTERM') => {
-      if (hasExited) return;
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, signal);
-        else child.kill(signal);
-      } catch {
-        // ESRCH when the process group already exited
-      }
-    },
-  };
-}
-
-/** Sends SIGTERM to a detached auth process group, escalating to SIGKILL after `graceMs`. */
-export async function killAuthProcess(proc: AuthProcess, graceMs = KILL_GRACE_MS): Promise<void> {
-  proc.kill('SIGTERM');
-  const timer = setTimeout(() => proc.kill('SIGKILL'), graceMs);
-  timer.unref();
-  try {
-    await proc.exited;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /** Fallback driver for ACP tools without a dedicated CLI auth driver: tries ACP auth, else returns a safe command. */
@@ -212,7 +149,7 @@ export class AuthFlowManager {
     this.now = options.now ?? Date.now;
     this.onChange = options.onChange ?? (() => undefined);
     this.drivers = options.drivers ?? createBuiltinAuthDrivers(this.now);
-    this.spawnAuth = options.spawnAuth ?? spawnAuthProcess;
+    this.spawnAuth = options.spawnAuth ?? ((command, args, env) => spawnDetached(command, args, env, 'relay-auth-'));
     this.limits = resolveLimits(options);
   }
 
@@ -456,7 +393,7 @@ export class AuthFlowManager {
   private async teardownHandle(handle: AuthDriverHandle, invokeCancel: boolean): Promise<void> {
     const tasks: Promise<unknown>[] = [];
     if (invokeCancel && handle.cancel) tasks.push(Promise.resolve().then(() => handle.cancel!()));
-    if (handle.process) tasks.push(killAuthProcess(handle.process, this.limits.killGraceMs));
+    if (handle.process) tasks.push(killDetached(handle.process, this.limits.killGraceMs));
     await Promise.allSettled(tasks);
   }
 

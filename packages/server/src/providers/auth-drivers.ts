@@ -1,6 +1,7 @@
 // Built-in piped-stdio CLI auth drivers for Claude, Antigravity, and Codex (zero PTY): parses native headless login
 // output, enforces provider OAuth URL allowlists, strips ANSI, redacts secrets, and syncs Codex API-key credentials.
 import { isAllowedAuthUrl, type Subscription, type SubscriptionAuthInteraction } from '@relay-v3/contract';
+import type { DetachedProcess } from './detached';
 import { asObject, messageOf } from './json';
 import type { AcpProbe, ProviderTools } from './types';
 
@@ -32,15 +33,7 @@ const CLAUDE_METHOD_FLAGS: Readonly<Record<string, string>> = {
   sso: '--sso',
 };
 
-/** A detached auth CLI child process with piped stdio and a single settled exit promise. */
-export interface AuthProcess {
-  readonly pid: number | undefined;
-  readonly stdin: NodeJS.WritableStream | null;
-  readonly stdout: NodeJS.ReadableStream | null;
-  readonly stderr: NodeJS.ReadableStream | null;
-  readonly exited: Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>;
-  kill(signal?: NodeJS.Signals): void;
-}
+export type AuthProcess = DetachedProcess;
 
 export type AuthProcessSpawner = (command: string, args: readonly string[], env: Readonly<Record<string, string>>) => AuthProcess;
 
