@@ -173,7 +173,7 @@ class VerifiedTokens {
   }
 }
 
-export interface CertTest {
+interface CertTest {
   readonly ok: boolean;
   readonly url: string;
   readonly keyCount?: number;
@@ -196,7 +196,7 @@ function normalizeHost(input: string): string | null {
 }
 
 /** Whether an address is one the server must never be made to call: this host, its network, or a non-unicast one. */
-export function isInternalAddress(address: string): boolean {
+function isInternalAddress(address: string): boolean {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1];
   const ip = mapped ?? address.toLowerCase();
   if (isIP(ip) === 4) {

@@ -10,8 +10,8 @@ import type { PreviewUpgrade } from './previews/manager';
 import { isOwnOrigin, refuseUpgrade } from './previews/proxy';
 
 export { bearerProvider, localProvider, type AuthProvider } from './auth/provider';
-export { cloudflareAccessProvider, testCloudflareCerts } from './auth/cloudflare';
-export { tokenProvider, type TokenGate } from './auth/token';
+export { cloudflareAccessProvider } from './auth/cloudflare';
+export { tokenProvider } from './auth/token';
 export { LeaseArbiter } from './control/leases';
 export { SubscriptionService } from './control/subscriptions';
 export type { ProviderTools } from './providers/types';
