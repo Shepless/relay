@@ -199,8 +199,12 @@ type HostInfo = Extract<ViewPatch['view'], { name: 'host' }>['value'];
  * telemetry. The update check still answers when the update connection cannot be used: none is offered, saying why in the log.
  */
 export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth' | 'version' | 'localRegistry' | 'projectsDir' | 'hostFacts'>): () => Promise<HostInfo> {
-  /** When this reader last had an answer from the update source (its own cache may be a few minutes older). */
+  /**
+   * Since when the update source has given its current answer. It moves only when that answer does, so a poll that
+   * learns nothing new leaves the `host` view unchanged and it is not re-sent.
+   */
   let checkedAt: number | null = null;
+  let lastAnswer: string | null = null;
   const sidecarStatus = (): Promise<UpdaterStatus | null> => {
     let source: UpdateSource | undefined;
     try {
@@ -213,10 +217,11 @@ export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth'
   };
   return async () => {
     const [sidecar, facts] = await Promise.all([sidecarStatus(), plane.hostFacts?.()]);
-    if (sidecar !== null) checkedAt = Date.now();
+    const answer = sidecar === null ? null : JSON.stringify(sidecar);
+    if (answer !== null && answer !== lastAnswer) [checkedAt, lastAnswer] = [Date.now(), answer];
     return {
-      ...facts,
-      updateInfo: { checkedAt, releaseNotesUrl: null, updating: sidecar?.busy ?? false, stage: null },
+      // the environment and update progress come with the host's facts; a plane that cannot read them shows neither
+      ...(facts === undefined ? {} : { ...facts, updateInfo: { checkedAt, releaseNotesUrl: null, updating: sidecar?.busy ?? false, stage: null } }),
       version: plane.version,
       updateAvailable: sidecar?.updateAvailable && isNewerVersion(sidecar.latestVersion, plane.version, true) ? targetOf(sidecar) || sidecar.image || null : null,
       ...(plane.localRegistry === undefined ? {} : { localRegistry: plane.localRegistry }),

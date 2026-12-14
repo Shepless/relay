@@ -394,7 +394,6 @@ test('server status answers without the sidecar, and each maintenance action rea
   const h = host();
   expect(await h.rpc['global.server.status']({})).toEqual({
     version: '3.0.0', uptimeMs: 42, diskFreeBytes: 7, updateAvailable: null,
-    updateInfo: { checkedAt: null, releaseNotesUrl: null, updating: false, stage: null },
     cpu: { percent: 25, load1m: 1.5, cores: 4 },
     memory: { usedBytes: 12e9, totalBytes: 16e9, rssBytes: 2e8 },
     disk: { freeBytes: 7, totalBytes: 10, usedBytes: 3 },
