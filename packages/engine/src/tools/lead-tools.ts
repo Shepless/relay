@@ -16,6 +16,7 @@ import { settleCards } from '../views/chat-queue';
 import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
 import { projectHandlers, releasesSource } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
+import { readActiveDispatches } from './active-dispatches';
 import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
 import { hostTools } from './host-tools';
@@ -272,6 +273,15 @@ function releaseTools(procedures: Pick<Procedures, 'release.cut' | 'release.edit
 /** The roadmap tools: the plan (filtered as asked), one slice or milestone in full, and milestones, slices and decisions saved. A new milestone takes the next
  * `M<n>` code; a slice's plan must be valid, its workflow one the host has, its `deps` exist and make no cycle, or nothing is written. Each save (by id: an
  * edit) is posted to the caller's turn as a `roadmap_change`: nowhere outside one, the write standing. */
+/** When each running slice's newest open step began, from the open dispatches (a dual review has two at once). */
+function stepStarts(conn: SqlConnection): Map<string, number> {
+  const started = new Map<string, number>();
+  for (const { sliceId, startedAt } of readActiveDispatches(conn)) {
+    if (sliceId !== null && startedAt > (started.get(sliceId) ?? -1)) started.set(sliceId, startedAt);
+  }
+  return started;
+}
+
 function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows']): ToolParts {
   const roadmap = new RoadmapStore(conn, now);
   const project = projectHandlers(conn, now, blobs, recordsDir);
@@ -328,7 +338,22 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
           .filter((each) => only !== undefined || args.includeShipped === true || each.archivedAt != null || each.status !== 'shipped')
           .map((each) => (state === undefined ? each : { ...each, slices: each.slices.filter((slice) => slice.state === state) }))
           .filter((each) => state === undefined || each.slices.length > 0);
-        return { milestones: shown };
+        if (args.verbose === true) return { milestones: shown };
+        // Compact: finished slices and outcome lines only when the caller narrowed the read to a state or a milestone.
+        const narrowed = state !== undefined || only !== undefined;
+        const startedAt = stepStarts(conn);
+        const at = now();
+        return {
+          milestones: shown.map(({ slices, attachments, ...milestone }) => {
+            const counts: Record<string, number> = { total: slices.length };
+            for (const slice of slices) counts[slice.state] = (counts[slice.state] ?? 0) + 1;
+            const listed = slices.filter((slice) => narrowed || (slice.state !== 'completed' && slice.state !== 'released')).map(({ outcome, ...slice }) => {
+              const began = startedAt.get(slice.sliceId);
+              return { ...slice, ...(narrowed ? { outcome } : {}), ...(began === undefined ? {} : { stepElapsedMs: Math.max(0, at - began) }) };
+            });
+            return { ...milestone, counts, attachmentCount: attachments?.length ?? 0, ...(listed.length > 0 ? { slices: listed } : {}) };
+          }),
+        };
       },
       /** A slice's plan with where it stands. */
       slice: async (args) => {

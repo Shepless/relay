@@ -399,9 +399,25 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   await asLead(engine, 'milestone', { action: 'unarchive', milestoneId: OLD });
   expect(await codes({})).toEqual(['M8', 'M9']);
   engine.conn.db.exec(`UPDATE slices SET state = 'planned' WHERE id = '${String(a)}'`);
-  // Compact: each slice carries its outcome line, never its plan, which roadmap `milestone` / `slice` reads in full.
-  const status = JSON.stringify(await asLead(engine, 'roadmap', { action: 'status' }));
-  expect([status.includes('It works.'), status.includes('## Acceptance'), status.includes('Build it')]).toEqual([true, false, false]);
+  // Compact by default: counts and unfinished slices, no outcome line and never the plan; outcomes return once the read is narrowed, the whole plan with verbose.
+  type Shown = { counts: Record<string, number>; attachmentCount: number; slices?: Record<string, unknown>[] };
+  const shownOf = async (args: Record<string, unknown>) => (await asLead(engine, 'roadmap', { action: 'status', ...args })).milestones as Shown[];
+  const [compact] = await shownOf({});
+  expect(compact).toMatchObject({ counts: { total: 3, planned: 3 }, attachmentCount: 0 });
+  expect(compact?.slices?.every((slice) => !('outcome' in slice))).toBe(true);
+  expect(JSON.stringify(compact)).not.toContain('Build it');
+  expect(JSON.stringify(await shownOf({ state: 'planned' }))).toContain('It works.');
+  expect(JSON.stringify(await shownOf({ milestoneId: views.milestoneId }))).toContain('It works.');
+  const verbose = JSON.stringify(await shownOf({ verbose: true }));
+  expect([verbose.includes('It works.'), verbose.includes('## Acceptance'), verbose.includes('Build it')]).toEqual([true, false, false]);
+  // A slice with an open step dispatch shows how long that step has run.
+  engine.conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run-a', '${String(a)}', 'x', '{}', 'running', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES ('d-a', 'run-a', 'build', 'agent', 1, 'running', 2, 2)`);
+  expect((await shownOf({}))[0]?.slices?.map((slice) => slice.stepElapsedMs)).toEqual([40, undefined, undefined]);
+  // A released slice drops out of the compact list but still counts.
+  engine.conn.db.exec(`UPDATE slices SET state = 'released' WHERE id = '${String(c)}'`);
+  const [afterRelease] = await shownOf({});
+  expect([afterRelease?.counts.released, afterRelease?.slices?.length]).toEqual([1, 2]);
 });
 
 test('chat_history pages the chat newest last under a limit clamped to 200, back through more.before, and refuses a cursor on a search', async () => {

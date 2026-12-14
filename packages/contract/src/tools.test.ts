@@ -89,6 +89,8 @@ test('every tool names its fields, and a tool whose fields are all optional take
   expect(tools.filter(([, tool]) => Object.keys(tool.inputSchema.properties).length === 0).map(([name]) => name)).toEqual([]);
   for (const name of ['ai_tools', 'tests_run', 'git_status']) expect(issues(name, {}), name).toBeNull();
   expect(issues('roadmap', { action: 'status' })).toBeNull();
+  expect(issues('roadmap', { action: 'status', verbose: true })).toBeNull();
+  expect(issues('ai_tools', { includeBriefs: true })).toBeNull();
   expect(issues('ai_tools', { do: 'list' })).toEqual(['do: unknown field']);
   expect(issues('ai_tools', { include: ['presets', 'registry', 'settings'] })).toBeNull();
   expect(issues('ai_tools', { include: ['agents'] })).toEqual(['include[0]: expected one of subscriptions, workflows, presets, registry, settings, got "agents"']);

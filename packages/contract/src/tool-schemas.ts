@@ -225,9 +225,10 @@ const ACTION_SETS = {
       milestoneId: text('The milestone: only it ("status"), or the one read in full ("milestone").'), sliceId: text('The slice read in full ("slice").'),
       state: choice(LIFECYCLE_STATES, 'Only slices in this state ("status").'), includeShipped: bool('Also the milestones already released ("status").'),
       includeArchived: bool('Also the archived milestones, after the rest ("status").'),
+      verbose: bool('The full plan, as before: every slice with its outcome line, finished ones too, and every attachment ("status").'),
     },
     actions: {
-      status: { does: 'Every unreleased milestone and its slices, each with where it stands and its outcome line.', takes: ['milestoneId', 'state', 'includeShipped', 'includeArchived'] },
+      status: { does: 'Every unreleased milestone with its slice counts and its unfinished slices (with the running step\'s elapsed time); outcome lines and finished slices only when a state or milestoneId is set, or verbose.', takes: ['milestoneId', 'state', 'includeShipped', 'includeArchived', 'verbose'] },
       slice: { does: 'One slice in full: its plan and where it stands.', needs: ['sliceId'] },
       milestone: { does: 'One milestone in full: its code, purpose, status, slices and decisions.', needs: ['milestoneId'] },
       releases: { does: 'The releases, open and shipped, newest first, with the slices ready for the next one.' },
@@ -609,6 +610,7 @@ export const TOOL_SCHEMAS = {
   ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents a subscription can be added '
     + 'from, and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores and test slots), only when asked.', {}, {
     include: list(choice(['subscriptions', 'workflows', 'presets', 'registry', 'settings'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
+    includeBriefs: bool('Keep each workflow step\'s full brief (default: left out).'),
   }),
   workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), A/B test a challenger model on a delivery step, or manage the triggers that run a playbook on an event or a schedule.', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),

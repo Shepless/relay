@@ -258,7 +258,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       const include = (args.include as readonly string[] | undefined) ?? ['subscriptions', 'workflows'];
       const fromHost = include.includes('presets') || include.includes('registry') ? await bridge.host('global.subscriptions.registry', {}) : null;
       const hostSettings = include.includes('settings') ? await bridge.host('global.settings.get', {}) : null;
-      const parts: Record<string, unknown> = { ...listed(places.snapshots()), ...fromHost, ...hostSettings };
+      const parts: Record<string, unknown> = { ...listed(places.snapshots(), args.includeBriefs === true), ...fromHost, ...hostSettings };
       return { ...Object.fromEntries(include.map((part) => [part, parts[part]])), ...(fromHost === null ? {} : { fetchedAt: fromHost.fetchedAt }) };
     },
     workflow: {
@@ -455,6 +455,10 @@ function bindingActions(bindings: RpcHandlerMap['integrations.bindings']): Recor
 }
 
 /** The subscriptions and workflows as the host last pushed them; null for one not pushed yet. */
-function listed(snapshots: Readonly<Snapshots>): Record<string, unknown> {
-  return { subscriptions: snapshots.quota?.subscriptions ?? null, workflows: snapshots.workflows?.workflows ?? null };
+function listed(snapshots: Readonly<Snapshots>, includeBriefs: boolean): Record<string, unknown> {
+  const stored = snapshots.workflows?.workflows ?? null;
+  // Shallow clones: the pushed snapshot keeps its briefs for every other reader.
+  const workflows = includeBriefs || stored === null ? stored
+    : stored.map((workflow) => ({ ...workflow, steps: workflow.steps.map(({ brief: _brief, ...step }) => step) }));
+  return { subscriptions: snapshots.quota?.subscriptions ?? null, workflows };
 }

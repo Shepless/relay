@@ -382,8 +382,12 @@ const PLAN: readonly Plan[] = [
   { tool: 'preview_read', calls: () => [{ action: 'status' }, { action: 'logs', lines: 5 }, { action: 'logs', service: 'web' }, { action: 'detect' }] },
   {
     tool: 'ai_tools',
-    calls: () => [{}, { include: ['presets', 'registry', 'settings'] }],
-    proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([RESEARCH]),
+    calls: () => [{}, { include: ['presets', 'registry', 'settings'] }, { includeBriefs: true }],
+    proves: ([tools, , full]) => {
+      // Briefs are left out by default, and only in the clone: the pushed snapshot keeps them.
+      const stripped = { ...RESEARCH, steps: RESEARCH.steps.map(({ brief: _brief, ...step }) => step) };
+      expect([(tools as { workflows: unknown }).workflows, (full as { workflows: unknown }).workflows]).toEqual([[stripped], [RESEARCH]]);
+    },
   },
   {
     tool: 'workflow',
