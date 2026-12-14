@@ -18,6 +18,7 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
   const conn = dispatchProject();
   const clock = testClock();
   const sent: EngineToServer[] = [];
+  const usage: unknown[] = [];
   const tools = new ToolServer({});
   const calls: string[] = [];
   const configured: unknown[] = [];
@@ -58,6 +59,7 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
     caller: { role: 'worker', sessionId: 'w1', dispatchId: DISPATCH }, cwd: '/wt/1', command: ['claude-acp', '--stdio'],
     tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     lease: { leaseId: 'lease-1', kind: 'agent', send: (message) => sent.push(message) }, now: clock.now,
+    onTurnUsage: (event) => usage.push(event),
   });
   expect(calls).toEqual(['initialize', 'session/new', 'session/set_config_option', 'session/set_config_option']);
   expect(configured).toEqual(['model', 'effort']);
@@ -75,6 +77,14 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
       dispatch: DISPATCH, state: 'done', runner: 'claude', model: 'opus', effort: 'high', input: 4, output: 17, cacheRead: 23696, cacheWrite: 29926,
       thought: 0, cost: 0.7782450000000001, used: 26830, size: 1000000, active: 31_150, wait: 0, quality: 'full',
     }]);
+  // A delivery turn, counted whole once recorded: the cache denominator is everything sent (4 + 23696 + 29926), none else is running.
+  expect(usage).toEqual([{
+    turnId: 1, minActiveTurnId: null,
+    bucket: {
+      dayUtc: new Date(clock.now()).toISOString().slice(0, 10), subscriptionId: 'claude', runner: 'claude', model: 'opus', role: 'delivery', turns: 1,
+      inputTokens: 4, cacheReadTokens: 23696, cacheWriteTokens: 29926, cacheDenomTokens: 53_626, outputTokens: 17, costUsd: 0.7782450000000001, partialTurns: 0,
+    },
+  }]);
   expect(conn.prepare('SELECT dispatch_id AS dispatch, slice_id AS slice, path, added, removed FROM file_changes').all())
     .toEqual([{ dispatch: DISPATCH, slice: 's1', path: 'src/a.ts', added: 2, removed: 1 }]);
   expect(conn.prepare('SELECT kind, revision FROM items WHERE session_id = ? ORDER BY ordinal').all('w1'))

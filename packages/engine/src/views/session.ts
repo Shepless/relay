@@ -10,6 +10,7 @@ import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns, type SideQuestions } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
 import { ChatReads, OWNER_HELD, searchChat } from './chat-reads';
+import { backfillTurnUsage, type UsageWatermark } from '../acp/usage-sync';
 import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
@@ -296,7 +297,8 @@ export class EngineSession {
     'view.unsub': ({ subId }) => this.hub.unsubscribe(subId),
     'lifecycle.drain': () => this.drain(),
     'lifecycle.shutdown': () => this.drain(),
-    'lifecycle.wake': () => undefined, // already awake
+    // Already awake; the host's token ledger is told of any finished turn it missed (after `recover()` closed stale running ones).
+    'lifecycle.wake': ({ usageWatermark }) => usageWatermark && this.backfillUsage(usageWatermark),
     'event.internal': ({ event, detail, at }) => this.options.triggers?.onEvent(event, { detail, at: new Date(at).toISOString() }),
     // The contract has no stream error to send: a stream this engine does not serve is the server's to route elsewhere.
     'stream.sub': ({ subId, stream }) => (this.streams.serves(stream) ? this.streams.subscribe(subId, stream) : undefined),
@@ -307,6 +309,15 @@ export class EngineSession {
     'host.answer': (reply) => this.options.bridge?.receive(reply),
     'host.error': (reply) => this.options.bridge?.receive(reply),
   };
+
+  private backfillUsage(watermark: UsageWatermark): void {
+    const providers = new Map((this.snapshots.quota?.subscriptions ?? []).map((subscription) => [subscription.id, subscription.providerKey]));
+    try {
+      backfillTurnUsage(this.options.conn, watermark, this.now(), this.options.send, (subscriptionId) => providers.get(subscriptionId) ?? subscriptionId);
+    } catch (error) {
+      console.error('relay-engine: backfilling token usage failed', error);
+    }
+  }
 
   /** Handles one message from the server, checked in full unless `checkInFull` is false (then by its type alone); one that fails is refused with the reason. */
   async receive(raw: unknown): Promise<void> {

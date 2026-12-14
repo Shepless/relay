@@ -56,6 +56,7 @@ interface PlaybookRunnerOptions {
   readonly onNotify?: (event: NotifyEvent) => void;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
+  readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
   readonly assemble?: PromptAssembler;
   readonly leases?: LeaseClient;
   readonly now?: () => number;
@@ -630,6 +631,7 @@ export class PlaybookRunner {
         dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
         caller: { role: 'worker', sessionId, dispatchId }, ...(run.playbook.usesWorktree && budget ? { budget } : {}),
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
+        ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
       }, signal);
       live.acp = acp;
       onSession(sessionId);

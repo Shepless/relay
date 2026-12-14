@@ -67,6 +67,8 @@ export interface LiveDeps {
   readonly releasePollMs?: number;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
+  /** Told of each finished turn, for the host's token ledger. */
+  readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
 }
 
 /** The live adapters: model steps, command check, merge queue, release steps, and `settled` to await in-flight work. */
@@ -483,6 +485,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
     caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),
     ...(deps.onAuthFailed ? { onAuthFailed: deps.onAuthFailed } : {}),
+    ...(deps.onTurnUsage ? { onTurnUsage: deps.onTurnUsage } : {}),
   }, context.signal);
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });
@@ -856,6 +859,7 @@ async function agentNotes(deps: LiveDeps, context: ReleaseStepContext, draft: { 
         dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
         caller: { role: 'worker', sessionId, dispatchId: context.dispatchId as DispatchId }, ...(budget ? { budget } : {}),
         ...(deps.onAuthFailed ? { onAuthFailed: deps.onAuthFailed } : {}),
+        ...(deps.onTurnUsage ? { onTurnUsage: deps.onTurnUsage } : {}),
       }, signal);
       const stop = (): void => acp.kill();
       signal.addEventListener('abort', stop, { once: true });

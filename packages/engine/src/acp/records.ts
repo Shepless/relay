@@ -6,12 +6,14 @@
 import { estimateCost, type DispatchId, type RunnerDialect, type StoredTurnCostSource } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { SQLInputValue } from 'node:sqlite';
+import { USAGE_ROLE_JOINS, usageRoleSql, type UsageBucket } from './usage-sync';
 
 const OPEN_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, speed, dispatch_id, state, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
   ON CONFLICT (id) DO UPDATE SET runner_kind = excluded.runner_kind, model_id = excluded.model_id, effort = excluded.effort,
     speed = excluded.speed, dispatch_id = excluded.dispatch_id, updated_at = excluded.updated_at`;
 const SET_THREAD = 'UPDATE sessions SET external_thread_id = ?, updated_at = ? WHERE id = ?';
+const ROLE_OF = `SELECT ${usageRoleSql} AS role FROM sessions AS s ${USAGE_ROLE_JOINS} WHERE s.id = ?`;
 const SLICE_OF = 'SELECT r.slice_id AS sliceId FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?';
 
 /** A pid left by a process that died with the engine is reused by the new one. */
@@ -44,13 +46,22 @@ const ADD_FILE_CHANGE = `INSERT INTO file_changes (turn_id, dispatch_id, slice_i
   ON CONFLICT (turn_id, path) DO UPDATE SET added = added + excluded.added, removed = removed + excluded.removed, at = excluded.at
   RETURNING id`;
 
+/** A finished turn as the host's token ledger counts it: its id and its day's bucket of one turn. */
+export interface TurnUsage {
+  readonly turnId: number;
+  readonly bucket: UsageBucket;
+}
+
 type NormalizedUsage = ReturnType<RunnerDialect['normalizeUsage']>;
 
 /** Who a session is, as its row records it. */
 export interface SessionIdentity {
   readonly sessionId: string;
   readonly agentName: string;
+  /** The subscription the session runs on (`sessions.runner_kind`). */
   readonly runner: string;
+  /** The provider of that subscription; the subscription's own id when not given (a built-in's is its provider's). */
+  readonly providerKey?: string;
   readonly model: string;
   readonly effort: string | null;
   readonly speed: string | null;
@@ -101,6 +112,8 @@ export class SessionRecords {
   private readonly payloads: ItemPayloads;
   /** The slice the session's dispatch belongs to, read once: every file change carries it. */
   private readonly sliceId: string | null;
+  /** What the session's turns count under in the host's token ledger, resolved once. */
+  private readonly role: UsageBucket['role'];
 
   constructor(private readonly conn: SqlConnection, blobs: BlobStore, private readonly who: SessionIdentity, private readonly now: () => number) {
     this.payloads = new ItemPayloads(conn, blobs, now);
@@ -108,6 +121,7 @@ export class SessionRecords {
     this.writeSession(OPEN_SESSION, who.sessionId, who.agentName, who.runner, who.model, who.effort, who.speed, who.dispatchId, at, at);
     this.sliceId = who.dispatchId === null ? null
       : ((conn.prepare(SLICE_OF).get(who.dispatchId) as { sliceId: string | null } | undefined)?.sliceId ?? null);
+    this.role = (conn.prepare(ROLE_OF).get(who.sessionId) as { role: UsageBucket['role'] }).role;
   }
 
   threadStarted(externalThreadId: string): void {
@@ -139,15 +153,27 @@ export class SessionRecords {
     this.write('turns', turnId, STAMP_TURN, runner, model, effort, turnId);
   }
 
-  finishTurn(turnId: number, end: TurnEnd, measures: TurnMeasures): void {
+  /** Records how turn `turnId` ended; returns what it adds to the host's token ledger. */
+  finishTurn(turnId: number, end: TurnEnd, measures: TurnMeasures): TurnUsage {
     const { promptStartedAt, context } = measures;
     const at = this.now();
     const tokens = tokensOf(end.usage);
     const cost = turnCost(this.who.model, context?.costUsd ?? null, tokens);
+    const quality = end.usage?.quality ?? 'partial';
     this.write('turns', turnId, FINISH_TURN, end.state, end.stopReason, tokens.inputTokens, tokens.outputTokens,
       tokens.cacheReadTokens, tokens.cacheWriteTokens, tokens.thoughtTokens, cost.usd, cost.source,
-      context?.used ?? null, context?.size ?? null, Math.max(0, at - promptStartedAt), promptStartedAt, end.usage?.quality ?? 'partial', at, turnId,
+      context?.used ?? null, context?.size ?? null, Math.max(0, at - promptStartedAt), promptStartedAt, quality, at, turnId,
     );
+    // Cache hits are measured only over turns that reported cache telemetry.
+    const cacheDenomTokens = quality === 'full' || tokens.cacheReadTokens > 0 ? tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheWriteTokens : 0;
+    return {
+      turnId,
+      bucket: {
+        dayUtc: new Date(at).toISOString().slice(0, 10), subscriptionId: this.who.runner, runner: this.who.providerKey ?? this.who.runner, model: this.who.model, role: this.role,
+        turns: 1, inputTokens: tokens.inputTokens, cacheReadTokens: tokens.cacheReadTokens, cacheWriteTokens: tokens.cacheWriteTokens, cacheDenomTokens,
+        outputTokens: tokens.outputTokens, costUsd: cost.usd, partialTurns: quality === 'full' ? 0 : 1,
+      },
+    };
   }
 
   /** Writes item `key` of `turnId`; a revision of an item seen before merges onto what it held. */

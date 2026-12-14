@@ -17,7 +17,10 @@ import { CAPTURED, mockRunner } from './fixture';
 import type { AcpSessionOptions, RunnerProcess } from './session';
 
 const made: { remove: () => void | Promise<void> }[] = [];
+/** Every `usage.turn` payload the chat runners told the host's ledger of, as `main.ts` would send them. */
+const usageEvents: Parameters<NonNullable<AcpSessionOptions['onTurnUsage']>>[0][] = [];
 afterEach(async () => {
+  usageEvents.length = 0;
   for (const entry of made.splice(0).reverse()) await entry.remove();
 });
 
@@ -112,6 +115,7 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
     secrets: () => engine().session.snapshots.secrets ?? {},
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     defaultRoute: () => defaultLeadRoute(engine().session.snapshots),
+    onTurnUsage: (event) => usageEvents.push(event),
   });
 }
 
@@ -158,6 +162,8 @@ test('an owner message runs live in the chat\'s ACP session, streaming each item
   // The queued owner turn is stamped with what it ran on once it ran.
   expect(engine.conn.prepare('SELECT state, runner_kind AS runner, model_id AS model FROM turns WHERE session_id = ?').all(lead))
     .toEqual([{ state: 'done', runner: 'claude', model: 'opus' }]);
+  // The finished turn went to the host's token ledger as Lead's own.
+  expect(usageEvents).toMatchObject([{ minActiveTurnId: null, bucket: { subscriptionId: 'claude', runner: 'claude', model: 'opus', role: 'lead', turns: 1 } }]);
 
   // Answered by option only, by files only (its text left empty) and by both, several files to a question.
   const answers = {

@@ -7,8 +7,9 @@ import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
 import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
-import { SessionRecords, type TurnContext, type TurnEnd } from './records';
+import { SessionRecords, type TurnContext, type TurnEnd, type TurnUsage } from './records';
 import { TurnStream } from './stream';
+import { minActiveTurnId } from './usage-sync';
 
 /** The runner child process, as much of it as a session uses (a `ChildProcess` is one). */
 export interface RunnerProcess {
@@ -65,6 +66,8 @@ export interface AcpSessionOptions {
   readonly onIdle?: (sessionId: string) => void;
   /** Told once when the runner rejects authentication, so the host can mark the subscription `auth_required`. */
   readonly onAuthFailed?: (subscriptionId: string, reason: string) => void;
+  /** Told of each finished turn once it is recorded, for the host's token ledger; it must not block or throw. */
+  readonly onTurnUsage?: (event: TurnUsage & { readonly minActiveTurnId: number | null }) => void;
   readonly now?: () => number;
 }
 
@@ -139,7 +142,7 @@ export class AcpSession {
     this.lastRenew = this.now();
     this.runtime = new RuntimeStore(conn);
     this.records = new SessionRecords(conn, blobs, {
-      sessionId: caller.sessionId, agentName: options.agentName, runner: route.runner, model: route.model,
+      sessionId: caller.sessionId, agentName: options.agentName, runner: route.runner, providerKey: options.dialect.providerKey, model: route.model,
       effort: route.effort ?? null, speed: route.speed ?? null, dispatchId: caller.dispatchId,
     }, this.now);
     const [program = '', ...args] = command;
@@ -236,7 +239,8 @@ export class AcpSession {
     } finally {
       try {
         stream.flush();
-        this.records.finishTurn(turnId, end, { promptStartedAt, context: this.context });
+        const usage = this.records.finishTurn(turnId, end, { promptStartedAt, context: this.context });
+        this.reportUsage(usage);
       } finally {
         this.stream = null;
         this.options.onIdle?.(this.options.caller.sessionId);
@@ -308,6 +312,15 @@ export class AcpSession {
     } catch (error) {
       this.notifyAuthFailed(error);
       throw error;
+    }
+  }
+
+  /** Tells the host's token ledger of a finished turn; a failure to is logged, never the turn's. */
+  private reportUsage(usage: TurnUsage): void {
+    try {
+      this.options.onTurnUsage?.({ ...usage, minActiveTurnId: minActiveTurnId(this.options.conn) });
+    } catch (error) {
+      console.error(`relay-engine: reporting usage of turn ${usage.turnId} failed`, error);
     }
   }
 

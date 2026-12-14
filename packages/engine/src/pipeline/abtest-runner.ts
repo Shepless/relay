@@ -57,6 +57,7 @@ interface AbTestRunnerOptions {
   readonly onMail: (sessionId: string) => void;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
+  readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
   /** The project's `records/` folder, where a slice's attached records are named from. */
   readonly recordsDir?: string;
   readonly assemble?: PromptAssembler;
@@ -561,6 +562,7 @@ export class AbTestRunner {
       dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
       caller: { role: 'worker', sessionId, dispatchId }, ...(budget ? { budget } : {}),
       ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
+      ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
     }, signal);
     onSession(sessionId);
     const kill = (): void => acp.kill();

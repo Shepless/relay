@@ -45,6 +45,7 @@ interface ChatRunnerOptions {
   readonly onIdle?: (sessionId: string) => void;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
+  readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
   /** Global concurrency leases (`chat`, apart from slice builds' `agent` leases) held while a chat or compaction turn runs. */
   readonly leases?: LeaseClient;
   readonly now?: () => number;
@@ -418,6 +419,7 @@ export class ChatRunner {
         dialect: dialectFor(runner.providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
         caller: { role, sessionId, dispatchId: null },
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
+        ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
       }, starting.signal);
       this.live.set(sessionId, { acp, route: key });
       void acp.exited.then(() => { if (this.live.get(sessionId)?.acp === acp) this.live.delete(sessionId); });
