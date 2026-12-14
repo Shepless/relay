@@ -122,6 +122,8 @@ export interface Snapshots {
   config: Snapshot<'snapshot.config'>['config'] | null;
   /** Decrypted per-subscription env secrets held in engine memory only; never persisted or exposed to views or tools. */
   secrets?: Snapshot<'snapshot.secrets'>['secrets'];
+  /** The external MCP servers switched on for this project that can attach now: descriptors only, never a credential. */
+  mcp?: Snapshot<'snapshot.mcp'>['servers'];
 }
 
 export interface EngineSessionOptions {
@@ -283,6 +285,7 @@ export class EngineSession {
     },
     'snapshot.config': ({ config }) => void (this.snapshots.config = config),
     'snapshot.secrets': ({ secrets }) => void (this.snapshots.secrets = secrets),
+    'snapshot.mcp': ({ servers }) => void (this.snapshots.mcp = servers),
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
     'lease.grant': ({ requestId, leaseId, resourceBudget }) => this.answerLease(requestId, { granted: true, leaseId, resourceBudget }),
     'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, { granted: false, reason }),

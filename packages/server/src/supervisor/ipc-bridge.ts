@@ -1,7 +1,7 @@
 import { engineToServer, type EngineToServer, type ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { ChildProcess } from 'node:child_process';
-import { pushQuota, pushSecrets, pushTo, pushWorkflows, type ActiveEngines, type Catalog, type SecretsSnapshot } from '../control/engines';
+import { pushMcp, pushQuota, pushSecrets, pushTo, pushWorkflows, type ActiveEngines, type Catalog, type SecretsSnapshot } from '../control/engines';
 import type { LeaseArbiter } from '../control/leases';
 
 /** What the supervisor needs of an engine process: a forked `relay-engine` with its IPC channel. */
@@ -142,7 +142,7 @@ function writeSummary(store: GlobalStore, projectId: string, summary: Extract<En
   store.projects.setSummary(projectId, { ...summary, title });
 }
 
-/** Sends one engine the host's snapshots it needs before work: config, its effective workflows, secrets and quota. */
+/** Sends one engine the host's snapshots it needs before work: config, its effective workflows, secrets, quota and attachable MCP servers. */
 export function pushSnapshots(
   store: GlobalStore,
   catalog: Catalog,
@@ -156,4 +156,5 @@ export function pushSnapshots(
   pushWorkflows(store, only, catalog, projectId);
   pushSecrets(secrets, only, projectId);
   pushQuota(store, only);
+  pushMcp(store, only, projectId);
 }

@@ -1,7 +1,8 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 import { count, modelAvailability, name, none, pressureLevel, runId, sessionId, sliceId, timestamp, workflowSchema } from './rpc/common';
+import { MCP_ROLE_SCOPES, resolvedMcpServer } from './mcp';
 import { previewSurface } from './preview-config';
-import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, refine, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
 
@@ -155,22 +156,35 @@ const releaseJobOutput = object({
 type ReleaseJobInput = Infer<typeof releaseJobInput>;
 export type ReleaseJobOutput = Infer<typeof releaseJobOutput>;
 
+/**
+ * The external MCP servers an engine is about to open a session with, unsealed (engine-only, never in `RPC_CATALOG`).
+ * Plaintext crosses IPC only in this answer; the server answers for the calling engine's own project alone.
+ */
+const mcpResolveInput = object({ serverIds: refine(array(name), (ids) => (ids.length >= 1 && ids.length <= 32 ? null : 'expected 1 to 32 server ids')) });
+const mcpResolveOutput = object({ servers: array(resolvedMcpServer) });
+type McpResolveInput = Infer<typeof mcpResolveInput>;
+type McpResolveOutput = Infer<typeof mcpResolveOutput>;
+
 type HostCall =
   | { [N in HostRpc]: { readonly name: N; readonly input: RpcInput<N> } }[HostRpc]
-  | { readonly name: 'host.release.job'; readonly input: ReleaseJobInput };
+  | { readonly name: 'host.release.job'; readonly input: ReleaseJobInput }
+  | { readonly name: 'host.mcp.resolve'; readonly input: McpResolveInput };
 type HostAnswer =
   | { [N in HostRpc]: { readonly name: N; readonly output: RpcOutput<N> } }[HostRpc]
-  | { readonly name: 'host.release.job'; readonly output: ReleaseJobOutput };
+  | { readonly name: 'host.release.job'; readonly output: ReleaseJobOutput }
+  | { readonly name: 'host.mcp.resolve'; readonly output: McpResolveOutput };
 
 const hostCall = byProcedure<HostCall>(
   HOST_RPCS,
   (rpc) => object({ name: literal(rpc), input: RPC_CATALOG[rpc].input }),
   object({ name: literal('host.release.job'), input: releaseJobInput }),
+  object({ name: literal('host.mcp.resolve'), input: mcpResolveInput }),
 );
 const hostAnswer = byProcedure<HostAnswer>(
   HOST_RPCS,
   (rpc) => object({ name: literal(rpc), output: RPC_CATALOG[rpc].output }),
   object({ name: literal('host.release.job'), output: releaseJobOutput }),
+  object({ name: literal('host.mcp.resolve'), output: mcpResolveOutput }),
 );
 
 /** Sent by the server: lifecycle, the host's snapshots, lease answers, preview tool and host call answers, and the client calls and subscriptions it forwards. */
@@ -190,6 +204,8 @@ export const serverToEngine = discriminated(
   object({ type: literal('quota.carryOn'), subscriptionId: optional(name) }),
   /** The project's effective workflows (its overrides over the host's), with the host's model catalog for preflight. */
   object({ type: literal('snapshot.workflows'), workflows: array(workflowSchema), catalog: array(modelAvailability) }),
+  /** The external MCP servers switched on for this project that can attach now. Never a URL, header, env value or token. */
+  object({ type: literal('snapshot.mcp'), servers: array(object({ id: name, slug: name, scope: oneOf(MCP_ROLE_SCOPES) })) }),
   /** `resourceBudget`: what the job may use, when the server's governor sized it. */
   object({ type: literal('lease.grant'), requestId: name, leaseId: name, resourceBudget: optional(resourceBudget) }),
   /**

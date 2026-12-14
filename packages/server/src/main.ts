@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { cloudflareAccessProvider } from './auth/cloudflare';
 import { localProvider } from './auth/provider';
 import { AuthFlowManager } from './control/auth-flows';
-import { engineArgs } from './control/engines';
+import { engineArgs, pushMcp } from './control/engines';
 import { coreOverridesOf, ResourceGovernor } from './control/governor';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
@@ -20,6 +20,7 @@ import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pre
 import { answerHostCall, globalHandlers, hostInfoReader, integrationHandlers, mcpBindingServices, mcpHandlers, serverHandlers } from './control/rpcs';
 import { McpServersService } from './control/mcp-servers';
 import { McpOAuth } from './mcp/oauth-flows';
+import { resolveForProject } from './mcp/resolve';
 import { SecretBox, loadIntegrationKey } from './control/secret-box';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
@@ -241,6 +242,9 @@ const mcpBox = new SecretBox(hostKey, 1, 'mcp_secret');
 const mcpOAuth = new McpOAuth(store, mcpBox);
 const mcpServers = new McpServersService(store, mcpBox, { version: env.version, bearerFor: (serverId) => mcpOAuth.ensureFresh(serverId, 60_000) });
 
+/** Unseals a project's MCP servers for its engine's host call, with OAuth tokens refreshed to the session's headroom. */
+const mcpResolver = { resolve: (projectId: string, serverIds: readonly string[]) => resolveForProject({ store, box: mcpBox, ensureFresh: (id, minTtlMs) => mcpOAuth.ensureFresh(id, minTtlMs) }, projectId, serverIds) };
+
 // one governor for every hosted project: live host pressure sizes each kind's cap and each grant's budget
 const hostCpus = usableCpus();
 const pressure = new HostPressureMonitor({
@@ -279,7 +283,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
     if (message.type === 'sync.triggers') triggerWake.hint(projectId, message);
     else if (message.type === 'subscription.authFailed') subscriptions.reportAuthFailure(message.subscriptionId, message.reason);
     else if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
-    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases: updater, integrations, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases: updater, integrations, mcp: mcpResolver, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
@@ -428,6 +432,7 @@ const checkUpdateAvailable = (): void => {
 };
 const stopUpdateChecks = repeat(15 * 60_000, checkUpdateAvailable);
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
+const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_server_secrets', 'mcp_oauth']);
 conn.onChange((change) => {
   const { table, entityId } = change;
   // a preview's row is keyed by its project
@@ -435,6 +440,9 @@ conn.onChange((change) => {
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
   if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
   watchUpdateStatus(change);
+  // a binding is one project's; any other MCP write may change what every active engine can attach
+  if (table === 'project_mcp_servers') pushMcp(store, supervisor, String(entityId));
+  else if (MCP_TABLES.has(table)) pushMcp(store, supervisor);
   const view = viewOfTable(table);
   if (view) mux.changed(view);
 });

@@ -42,3 +42,8 @@ export function pushQuota(store: GlobalStore, engines: ActiveEngines): void {
 export function engineArgs(dataDir: string, repoDir: string): string[] {
   return ['--project-dir', dataDir, '--repo-dir', repoDir];
 }
+
+/** Pushes each targeted active engine the servers its project switched on and that can attach now: descriptors only, one read per active engine. */
+export function pushMcp(store: GlobalStore, engines: ActiveEngines, projectId?: string): void {
+  pushTo(engines, projectId, (target) => ({ type: 'snapshot.mcp', servers: store.mcpServers.enabledFor(target) }));
+}

@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, isNewerVersion, type EngineToServer, type ReleaseJobOutput, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine, type ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, isNewerVersion, type EngineToServer, type ReleaseJobOutput, type ResolvedMcpServer, type RpcHandler, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToEngine, type ViewPatch } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -421,7 +421,7 @@ type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
 type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
 type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
 /** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
-type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | ServedPreviewName>;
+type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.mcp.resolve' | ServedPreviewName>;
 
 /** The host procedures the server-served preview answers, not a host handler. */
 type ServedPreviewName = 'preview.configure' | 'preview.detect';
@@ -434,6 +434,8 @@ export interface HostRoutes {
   readonly releases: Pick<UpdaterClient, 'startReleaseJob' | 'pollReleaseJob' | 'cancelReleaseJob'>;
   /** Resolves a release job's `connectionId` to credentials, here alone: the engine only ever names the connection. */
   readonly integrations: Pick<IntegrationsService, 'resolveRegistryAuth'>;
+  /** Unseals MCP servers for an engine about to open a session, here alone: plaintext never rests in an engine. */
+  readonly mcp: { resolve(projectId: string, serverIds: readonly string[]): Promise<ResolvedMcpServer[]> };
   /** Called whenever a push job is seen succeeded: a newly published image makes the update status cache stale. */
   readonly onReleasePushed?: () => void;
 }
@@ -467,6 +469,8 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
   switch (call.name) {
     case 'host.release.job':
       return { name: call.name, output: await observedReleaseJob(routes, projectId, call.input) };
+    case 'host.mcp.resolve':
+      return { name: call.name, output: { servers: await routes.mcp.resolve(projectId, call.input.serverIds) } };
     case 'preview.configure':
       return { name: call.name, output: await servedPreview(routes, projectId, call.name, call.input) };
     case 'preview.detect':

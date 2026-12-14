@@ -236,3 +236,19 @@ test('host.release.job is an engine-only host call: start, poll and cancel round
   const wrongStatus: ReleaseJobOutput = { ...job, status: 'done' };
   expect(wrongStatus).toBeDefined();
 });
+
+test('host.mcp.resolve is an engine-only host call of 1 to 32 ids, and snapshot.mcp carries descriptors alone', () => {
+  const call = (serverIds: unknown) => ({ type: 'host.call', callId: 3, call: { name: 'host.mcp.resolve', input: { serverIds } } });
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `s${i}`);
+  roundTrips(engineToServer, [call(['s1']), call(ids(32))], [
+    [call(ids(33)), '$.call.input.serverIds'],
+    [call([]), '$.call.input.serverIds'],
+  ]);
+  const server = { transport: 'http', id: 's1', slug: 'docs', url: 'https://m.example.com/mcp', headers: [{ name: 'X-Key', value: 'k' }] };
+  const answer = (servers: unknown) => ({ type: 'host.answer', callId: 3, answer: { name: 'host.mcp.resolve', output: { servers } } });
+  roundTrips(serverToEngine, [answer([server]), answer([])], [[answer([{ ...server, url: undefined }]), '$.answer.output.servers[0].url']]);
+  roundTrips(serverToEngine, [{ type: 'snapshot.mcp', servers: [{ id: 's1', slug: 'docs', scope: 'all_agents' }] }], [
+    [{ type: 'snapshot.mcp', servers: [{ id: 's1', slug: 'docs', scope: 'everyone' }] }, '$.servers[0].scope'],
+  ]);
+  expect(serverToEngine.safeParse({ type: 'rpc.call', callId: 1, call: { name: 'host.mcp.resolve', input: { serverIds: ['s1'] } } })).toMatchObject({ ok: false });
+});

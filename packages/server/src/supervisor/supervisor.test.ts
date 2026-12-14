@@ -89,7 +89,7 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
 
   expect(spawn).toHaveBeenCalledTimes(1);
   const types = () => engine('p-a').sent.map((message) => serverToEngine.parse(message).type);
-  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.secrets', 'snapshot.quota']);
+  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.secrets', 'snapshot.quota', 'snapshot.mcp']);
   expect(engine('p-a').sent[2]).toEqual({ type: 'snapshot.secrets', secrets: { claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } } });
 
   const subscriptions = new SubscriptionService(store, supervisor, fakeTools());
@@ -99,7 +99,7 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
   await rpc['global.workflows.change']({ op: 'save', projectId: 'p-a', workflow: { ...feature, title: 'A feature' } });
   await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'claude', label: 'Claude' });
 
-  expect(types().slice(4)).toEqual(['snapshot.workflows', 'snapshot.quota']);
+  expect(types().slice(5)).toEqual(['snapshot.workflows', 'snapshot.quota']);
   expect(supervisor.state('p-b')).toBe('cold');
 });
 
