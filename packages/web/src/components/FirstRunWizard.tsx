@@ -5,6 +5,7 @@ import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { RelayLogo } from '../ui/relay-logo';
 import { folderOf } from './AddProjectModal';
+import { FolderPicker } from './FolderPicker';
 import { Badge, Monogram } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Callout } from './relay/Extras';
@@ -244,12 +245,31 @@ function useInspection(path: string, active: boolean): Inspection {
   return result;
 }
 
-function FolderFields({ folder, inspection, onFolder }: { readonly folder: string; readonly inspection: Inspection; readonly onFolder: (folder: string) => void }) {
+function FolderFields({ folder, projectsDir, inspection, onFolder }: { readonly folder: string; readonly projectsDir: string | undefined; readonly inspection: Inspection; readonly onFolder: (folder: string) => void }) {
+  const [browsing, setBrowsing] = useState(false);
+  const typed = folder.trim();
+  if (browsing) {
+    return (
+      <FolderPicker
+        start={typed.startsWith('/') ? typed : (projectsDir ?? '/')}
+        onPick={(path) => {
+          onFolder(path);
+          setBrowsing(false);
+        }}
+        onCancel={() => setBrowsing(false)}
+      />
+    );
+  }
   return (
     <Column gap={3}>
-      <Field label="Folder" {...(inspection.status === 'error' ? { error: inspection.message } : {})}>
-        <Input code value={folder} invalid={inspection.status === 'error'} onChange={(event) => onFolder(event.target.value)} />
-      </Field>
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <Field label="Folder" hint="Pick an existing git repository on this machine." {...(inspection.status === 'error' ? { error: inspection.message } : {})}>
+            <Input code placeholder={projectsDir ? `${projectsDir}/my-app` : '~/Development/my-app'} value={folder} invalid={inspection.status === 'error'} onChange={(event) => onFolder(event.target.value)} />
+          </Field>
+        </div>
+        <Button onClick={() => setBrowsing(true)}>Browse…</Button>
+      </div>
       {inspection.status === 'found' && (
         <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'} · check command ${inspection.checkCommand ?? 'none detected'}`} />
       )}
@@ -314,7 +334,7 @@ function ProjectStep({ initialPath, projectsDir, onBack, onSkip, onAdded }: Proj
       </Column>
       <SegmentedControl aria-label="Project source" items={SOURCES} value={source} onValueChange={(value) => setSource(value as Source)} />
       {source === 'folder' ? (
-        <FolderFields folder={folder} inspection={inspection} onFolder={setFolder} />
+        <FolderFields folder={folder} projectsDir={projectsDir} inspection={inspection} onFolder={setFolder} />
       ) : (
         <CloneFields url={url} cloneFolder={cloneFolder} projectsDir={projectsDir} onUrl={setUrl} />
       )}

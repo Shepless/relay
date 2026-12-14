@@ -49,7 +49,7 @@ test('each tool reads as missing, needing sign-in or ready from what it answered
   expect(capabilities.git.state).toBe('missing');
   expect(capabilities.claude).toMatchObject({ installed: true, state: 'needs_auth', version: 'claude 1.2.3' });
   expect(capabilities.gh).toMatchObject({ installed: true, state: 'needs_auth', detail: 'nope' });
-  expect(capabilities.docker).toMatchObject({ installed: true, state: 'not_running', daemonRunning: false, viaSidecar: false });
+  expect(capabilities.docker).toMatchObject({ installed: true, state: 'not_running', daemonRunning: false, viaSidecar: false, detail: "Docker is installed, but the daemon isn't running. Start Docker Desktop or the docker service." });
   expect((await probeOf({ missing: ['docker'] }).probe.probe()).capabilities.docker).toMatchObject({ installed: false, state: 'missing' });
   expect((await probeOf({ failing: ['docker compose version --short'] }).probe.probe()).capabilities.docker).toMatchObject({ state: 'missing', daemonRunning: true, composeAvailable: false });
 });

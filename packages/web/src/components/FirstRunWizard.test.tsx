@@ -109,3 +109,19 @@ test('a folder that is not a repository shows the reason and keeps Add & continu
   expect(text()).toContain('No git repository at ~/nowhere.');
   expect(button('Add & continue').disabled).toBe(true);
 });
+
+test('Browse… opens the folder picker at the projects folder and a picked folder is inspected', async () => {
+  vi.useFakeTimers();
+  const app = render(null);
+  click('Continue');
+  expect(document.querySelector('input')?.getAttribute('placeholder')).toBe('/home/me/projects/my-app');
+  expect(text()).toContain('Pick an existing git repository on this machine.');
+  click('Browse…');
+  expect(inputOf(app.calls('global.projects.browse')[0])).toEqual({ op: 'list', path: '/home/me/projects' });
+  await app.answer('global.projects.browse', { path: '/home/me/projects', entries: [{ name: 'my-app', isDir: true }] });
+  click('my-app');
+  click('Use this folder');
+  expect((document.querySelector('input') as HTMLInputElement).value).toBe('/home/me/projects/my-app');
+  await act(async () => void vi.advanceTimersByTime(300));
+  expect(inputOf(app.calls('global.projects.browse').at(-1))).toEqual({ op: 'inspect', path: '/home/me/projects/my-app' });
+});

@@ -17,6 +17,7 @@ const AI_CLIS = ['claude', 'codex', 'agy'] as const;
 type AiCli = (typeof AI_CLIS)[number];
 const CACHE_MS = 60_000;
 const QUICK_MS = 3_000;
+const DAEMON_DOWN = "Docker is installed, but the daemon isn't running. Start Docker Desktop or the docker service.";
 const SLOW_MS = 5_000;
 const MAX_DETAIL = 200;
 
@@ -118,7 +119,7 @@ export class HostProbe {
     ]);
     const [daemonRunning, composeAvailable] = [info.code === 0, compose.code === 0];
     const state = !daemonRunning ? 'not_running' : composeAvailable ? 'ready' : 'missing';
-    const detail = !daemonRunning ? firstLine(info.output) : composeAvailable ? null : 'Docker Compose is not available';
+    const detail = !daemonRunning ? DAEMON_DOWN : composeAvailable ? null : 'Docker Compose is not available';
     return { installed: true, state, version: found.version, daemonRunning, composeAvailable, viaSidecar: false, detail };
   }
 
