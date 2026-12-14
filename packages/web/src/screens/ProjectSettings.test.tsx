@@ -60,7 +60,6 @@ const tabs = () => Array.from(document.querySelectorAll('[role="tab"]')).map((ta
 const openTab = (label: string) => act(() => void Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => tab.textContent === label)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
 /** The panel whose header starts with `title`. */
 const region = (title: string) => Array.from(document.querySelectorAll('section')).find((panel) => panel.querySelector(':scope > header')?.firstChild?.textContent === title) ?? null;
-const headerOf = (panel: Element | null) => panel?.querySelector(':scope > header')?.textContent;
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const field = (label: string) => document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`input[aria-label="${label}"], textarea[aria-label="${label}"]`) as HTMLInputElement | HTMLTextAreaElement;
 const type = (label: string, text: string) =>
