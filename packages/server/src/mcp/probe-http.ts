@@ -223,16 +223,22 @@ async function legacySseTransport(url: string, headers: Record<string, string>, 
   };
 }
 
+function appendToolNames(result: Record<string, unknown> | undefined, into: string[]): void {
+  if (!Array.isArray(result?.tools)) return;
+  for (const tool of result.tools as unknown[]) {
+    if (typeof tool === 'object' && tool !== null) {
+      const name = (tool as { name?: unknown }).name;
+      if (typeof name === 'string') into.push(name);
+    }
+  }
+}
+
 async function listTools(transport: Transport): Promise<string[]> {
   const names: string[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES && names.length < MAX_TOOLS; page++) {
     const { result } = await transport.request('tools/list', cursor ? { cursor } : {});
-    const tools: unknown[] = Array.isArray(result?.tools) ? result.tools : [];
-    for (const tool of tools) {
-      const name = typeof tool === 'object' && tool !== null ? (tool as { name?: unknown }).name : undefined;
-      if (typeof name === 'string') names.push(name);
-    }
+    appendToolNames(result, names);
     const next = result?.nextCursor;
     if (typeof next !== 'string' || next === '') break;
     cursor = next;
