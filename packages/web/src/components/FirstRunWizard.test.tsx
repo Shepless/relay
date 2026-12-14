@@ -83,7 +83,7 @@ test('walks the three steps: scan with auto-add, debounced folder inspection, th
   await app.answer('global.projects.browse', { path: '/home/me/dev/my-app', entries: [], inspection: { path: '/home/me/dev/my-app', name: 'my-app', branch: 'main', checkCommand: 'npm run check' } });
   expect(text()).toContain('Found my-app');
   click('Add & continue');
-  expect(app.calls('global.projects.add')[0]?.call?.input).toEqual({ op: 'folder', path: '~/dev/my-app' });
+  expect(app.calls('global.projects.add')[0]?.call?.input).toEqual({ op: 'folder', path: '/home/me/dev/my-app' });
   await app.answer('global.projects.add', { projectId: 'p1', said: null });
 
   expect(text()).toContain('Optional');

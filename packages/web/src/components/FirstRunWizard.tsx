@@ -1,5 +1,5 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { homeHref, navigate, projectHref, settingsHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -71,14 +71,22 @@ export function FirstRunWizard({ initialPath, projectsDir, dockerInstalled, onCl
   const [step, setStep] = useState<Step>(1);
   const [addedProjectId, setAddedProjectId] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  // A ref, not state: a double-click lands before any re-render, so only a ref sees the first call in flight.
+  const dismissing = useRef(false);
   // Dismissal is persisted before leaving, so a reload never brings the wizard back.
   const finish = (to?: string) => {
+    if (dismissing.current) return;
+    dismissing.current = true;
+    setFailure(null);
     socket.call('global.host.environment', { op: 'dismissOnboarding' }).then(
       () => {
         onClose();
         if (to !== undefined) navigate(to);
       },
-      (error: unknown) => setFailure(messageOf(error)),
+      (error: unknown) => {
+        dismissing.current = false;
+        setFailure(messageOf(error));
+      },
     );
   };
   const openRelay = () => finish(addedProjectId === null ? homeHref() : projectHref(addedProjectId, 'work'));
@@ -160,9 +168,8 @@ function MachineStep({ onSkip, onNext }: { readonly onSkip: () => void; readonly
         <Text variant="small" muted>Relay looked for the tools it works with. Anything missing is optional — you can add it later.</Text>
       </Column>
       <Row gap={2} wrap>
-        {capabilities === null ? (
-          <Text variant="small" muted><Icon name="loader-circle" size={14} className="mr-1 inline motion-safe:animate-spin" />Checking this machine…</Text>
-        ) : (
+        {probe === null && <Text variant="small" muted><Icon name="loader-circle" size={14} className="mr-1 inline motion-safe:animate-spin" />Checking this machine…</Text>}
+        {capabilities !== null && (
           <>
             <StatusBadge tone="completed">{tools.filter((tool) => tool.state === 'ready').length} of {tools.length} ready</StatusBadge>
             {tools.some((tool) => tool.state === 'needs_auth') && <StatusBadge tone="needs_user">{tools.filter((tool) => tool.state === 'needs_auth').length} needs sign-in</StatusBadge>}
@@ -209,7 +216,8 @@ function ToolRow({ label, optional, hint, tool }: { readonly label: string; read
   );
 }
 
-type Inspection = { readonly status: 'idle' } | { readonly status: 'checking' } | { readonly status: 'found'; readonly name: string; readonly branch: string | null; readonly checkCommand: string | null } | { readonly status: 'error'; readonly message: string };
+// `path` is the server's resolved absolute path (`~` expanded): `global.projects.add` accepts only absolute paths.
+type Inspection = { readonly status: 'idle' } | { readonly status: 'checking' } | { readonly status: 'found'; readonly path: string; readonly name: string; readonly branch: string | null; readonly checkCommand: string | null } | { readonly status: 'error'; readonly message: string };
 
 /** What `global.projects.browse` finds at `path`, asked 300 ms after the owner stops typing. */
 function useInspection(path: string, active: boolean): Inspection {
@@ -224,7 +232,7 @@ function useInspection(path: string, active: boolean): Inspection {
       socket.call('global.projects.browse', { op: 'inspect', path: trimmed }).then(
         ({ inspection }) => {
           if (!current) return;
-          setResult(inspection === undefined ? { status: 'error', message: `No git repository at ${trimmed}.` } : { status: 'found', name: inspection.name, branch: inspection.branch, checkCommand: inspection.checkCommand });
+          setResult(inspection === undefined ? { status: 'error', message: `No git repository at ${trimmed}.` } : { status: 'found', path: inspection.path, name: inspection.name, branch: inspection.branch, checkCommand: inspection.checkCommand });
         },
         (error: unknown) => current && setResult({ status: 'error', message: messageOf(error) }),
       );
@@ -254,11 +262,13 @@ function ProjectStep({ initialPath, projectsDir, onBack, onSkip, onAdded }: Proj
   const [failure, setFailure] = useState<string | null>(null);
   const inspection = useInspection(folder, source === 'folder');
   const cloneFolder = folderOf(url);
-  const ready = source === 'folder' ? inspection.status === 'found' : projectsDir !== undefined && cloneFolder !== '';
+  const found = inspection.status === 'found' ? inspection.path : null;
+  const ready = source === 'folder' ? found !== null : projectsDir !== undefined && cloneFolder !== '';
   const add = () => {
+    if (source === 'folder' && found === null) return;
     setBusy(true);
     setFailure(null);
-    const request = source === 'folder' ? ({ op: 'folder', path: folder.trim() } as const) : ({ op: 'clone', url: url.trim(), folder: cloneFolder } as const);
+    const request = source === 'folder' && found !== null ? ({ op: 'folder', path: found } as const) : ({ op: 'clone', url: url.trim(), folder: cloneFolder } as const);
     socket.call('global.projects.add', request).then(
       ({ projectId, said }) => {
         if (projectId !== null) return onAdded(projectId);

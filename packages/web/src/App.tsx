@@ -31,6 +31,9 @@ const Documents = lazy(() => import('./screens/Documents').then((module) => ({ d
 const Triggers = lazy(() => import('./screens/Triggers').then((module) => ({ default: module.Triggers })));
 const Efficiency = lazy(() => import('./screens/Efficiency').then((module) => ({ default: module.Efficiency })));
 
+// Module-scoped so its identity is stable: the sign-out effect depends on it and must not re-run on every render.
+const reloadPage = () => window.location.reload();
+
 interface AppProps {
   readonly socket: RelaySocket;
   readonly themePreference: ThemePreference;
@@ -42,7 +45,7 @@ interface AppProps {
  * The web app: the shell around the place the location hash names. Once the server announces an update or restart,
  * the update splash replaces all of it, so no half-empty shell paints while the server is away.
  */
-export function App({ socket, themePreference, reload = () => window.location.reload() }: AppProps) {
+export function App({ socket, themePreference, reload = reloadPage }: AppProps) {
   const lifecycle = useStore(socket.lifecycle, whole);
   const connection = useStore(socket.connection, whole);
   // Latched: the first announcement holds the splash until the page reloads, whatever the socket does meanwhile.
