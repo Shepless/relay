@@ -73,7 +73,7 @@ const MAX_NAMES_BYTES = 4_000;
 const HEADER_KEY = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RESERVED_HEADERS = new Set(['host', 'content-length', 'content-type', 'accept', 'connection', 'transfer-encoding', 'mcp-session-id', 'mcp-protocol-version']);
-const UNREADABLE = "Re-enter the values of this server: they cannot be read with this host's key";
+export const UNREADABLE = "Re-enter the values of this server: they cannot be read with this host's key";
 const BUSY = 'Too many tests running — try again in a moment';
 const SIGN_IN = 'Sign in to this server first';
 
