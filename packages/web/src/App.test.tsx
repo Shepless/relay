@@ -31,8 +31,11 @@ afterEach(() => {
   window.history.replaceState(null, '', '#');
 });
 
-/** The app at `hash` over a socket whose views the test patches by name. */
-function renderApp(hash: string) {
+/** An existing install's `host` view, which the app waits for before painting anything. */
+const EXISTING_HOST = { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: 1, initialPath: null } };
+
+/** The app at `hash` over a socket whose views the test patches by name; its host view is answered at once unless `host` is false. */
+function renderApp(hash: string, { host = true }: { readonly host?: boolean } = {}) {
   window.history.replaceState(null, '', hash);
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(code?: number): void } | undefined;
@@ -45,11 +48,12 @@ function renderApp(hash: string) {
   const reload = vi.fn();
   act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} reload={reload} />));
   let rev = 0;
-  const patch = (name: string, value: object) =>
-    act(async () => {
-      const subId = sent.findLast((message) => message.type === 'view.sub' && message.view?.name === name)?.subId;
-      events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name, value } }));
-    });
+  const send = (name: string, value: object) => {
+    const subId = sent.findLast((message) => message.type === 'view.sub' && message.view?.name === name)?.subId;
+    events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name, value } }));
+  };
+  const patch = (name: string, value: object) => act(async () => send(name, value));
+  if (host) act(() => send('host', EXISTING_HOST));
   const projects = (...ids: string[]) =>
     patch('projects', { projects: ids.map((projectId) => ({ projectId, engine: 'cold', summary: { title: projectId, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } })) });
   return { root, events, sent, patch, projects, reload, socket };
@@ -107,6 +111,20 @@ test('the shell shows the version and update from the slow host view, and only H
   expect(followed()).toContain('host');
   expect(followed()).not.toContain('server');
   expect(document.body.textContent).toContain('3.20.0');
+  act(() => app.root.unmount());
+});
+
+test('nothing of the app paints until the host view arrives, and a fresh install sees the wizard without Home behind it', async () => {
+  const app = renderApp('#/home', { host: false });
+  await app.projects('p1');
+  await settle();
+  expect(document.body.textContent).not.toContain('Home page');
+  expect(document.querySelector('header')).toBeNull();
+  await app.patch('host', { ...EXISTING_HOST, onboarding: { required: true, dismissedAt: null, initialPath: null } });
+  await settle();
+  expect(document.querySelector('[aria-label="First-run setup"]')).not.toBeNull();
+  expect(document.body.textContent).not.toContain('Home page');
+  expect(document.querySelector('header')).toBeNull();
   act(() => app.root.unmount());
 });
 
@@ -251,13 +269,13 @@ test('in Settings opened from a project the quick switcher offers no project scr
 });
 
 test('the first-run wizard latches open when a fresh install is announced, stays through step 1 flipping it off, and never shows for an existing install', async () => {
-  const fresh = renderApp('#/home');
+  const fresh = renderApp('#/home', { host: false });
   await fresh.patch('host', { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: null, initialPath: null } });
   await settle();
   expect(document.querySelector('[aria-label="First-run setup"]')).toBeNull();
   act(() => fresh.root.unmount());
 
-  const app = renderApp('#/home');
+  const app = renderApp('#/home', { host: false });
   await app.patch('host', { version: '3.20.0', updateAvailable: null, onboarding: { required: true, dismissedAt: null, initialPath: '~/dev' } });
   await settle();
   expect(document.querySelector('[aria-label="First-run setup"]')).not.toBeNull();

@@ -105,7 +105,7 @@ export function FirstRunWizard({ initialPath, projectsDir, dockerInstalled, onCl
         </Row>
         <Stepper step={step} />
         {failure !== null && <Callout tone="attention" icon="triangle-alert" title="Relay could not save your choice" description={failure} />}
-        {step === 1 && <MachineStep onSkip={() => finish()} onNext={() => setStep(2)} />}
+        {step === 1 && <MachineStep onNext={() => setStep(2)} />}
         {step === 2 && (
           <ProjectStep
             initialPath={initialPath}
@@ -143,15 +143,15 @@ function Footer({ children }: { readonly children: ReactNode }) {
   return <Row gap={2} wrap className="border-t border-border pt-4">{children}</Row>;
 }
 
-function MachineStep({ onSkip, onNext }: { readonly onSkip: () => void; readonly onNext: () => void }) {
+function MachineStep({ onNext }: { readonly onNext: () => void }) {
   const socket = useTransport();
   const [probe, setProbe] = useState<{ readonly capabilities: Capabilities } | { readonly error: string } | null>(null);
   const [round, setRound] = useState(0);
-  // Every round (mount, Check again) re-probes the machine; the first also adds the AI CLIs it finds as subscriptions.
+  // The first round reuses the scan the server warmed at boot; Check again forces a fresh one. Every round adds the AI CLIs it finds as subscriptions.
   useEffect(() => {
     let current = true;
     setProbe(null);
-    socket.call('global.host.environment', { op: 'probe', refresh: true, autoAdd: true }).then(
+    socket.call('global.host.environment', { op: 'probe', refresh: round > 0, autoAdd: true }).then(
       ({ capabilities }) => current && setProbe({ capabilities }),
       (error: unknown) => current && setProbe({ error: messageOf(error) }),
     );
@@ -191,7 +191,6 @@ function MachineStep({ onSkip, onNext }: { readonly onSkip: () => void; readonly
           </Column>
         ))}
       <Footer>
-        <Button variant="ghost" onClick={onSkip}>Skip setup</Button>
         <span className="flex-1" />
         <Button variant="primary" iconRight="arrow-right" onClick={onNext}>Continue</Button>
       </Footer>

@@ -401,15 +401,16 @@ let notifySubscriptions = (): void => undefined;
 const authFlows = new AuthFlowManager({ now: Date.now, onChange: () => notifySubscriptions() });
 const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools(), Date.now, subscriptionSecrets, authFlows);
 /** One shared, cached scan of the host's tools: the `host` view, `global.server.status` and `global.host.environment` all read it. */
+const hostProbe = new HostProbe({
+  run: dockerRun,
+  subscriptions,
+  labelOf: (providerKey) => store.subscriptions.builtIn(providerKey)?.label,
+  sidecarConfigured: sidecar !== null,
+  service: () => serviceStateOf(installMode, { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, entry: cliPath, run: execRun }),
+  now: Date.now,
+});
 const environment = hostEnvironmentHandlers({
-  probe: new HostProbe({
-    run: dockerRun,
-    subscriptions,
-    labelOf: (providerKey) => store.subscriptions.builtIn(providerKey)?.label,
-    sidecarConfigured: sidecar !== null,
-    service: () => serviceStateOf(installMode, { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, entry: cliPath, run: execRun }),
-    now: Date.now,
-  }),
+  probe: hostProbe,
   store,
   installMode,
   initialPath: process.env['RELAY_INITIAL_PROJECT_PATH'] || null,
@@ -466,6 +467,8 @@ const handlers = {
 };
 // every tool is probed and its usage read in the background: the server listens at once, and a tool that cannot be asked is logged
 subscriptions.warmUp();
+// the first tab's `host` view reads the cached scan instead of waiting on a cold CLI scan
+void hostProbe.probe().catch(() => undefined);
 
 /** Repeats `run` every `ms` without keeping the process alive. */
 const repeat = (ms: number, run: () => void): (() => void) => {

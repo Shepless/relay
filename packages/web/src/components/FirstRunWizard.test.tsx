@@ -65,7 +65,9 @@ afterEach(() => {
 test('walks the three steps: scan with auto-add, debounced folder inspection, then connections and dismissal', async () => {
   vi.useFakeTimers();
   const app = render('~/dev/my-app');
-  expect(app.calls('global.host.environment')[0]?.call?.input).toEqual({ op: 'probe', refresh: true, autoAdd: true });
+  expect(app.calls('global.host.environment')[0]?.call?.input).toEqual({ op: 'probe', refresh: false, autoAdd: true });
+  // one Skip setup, in the header, on every step
+  expect(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent === 'Skip setup')).toHaveLength(1);
   expect(text()).toContain('Checking this machine');
   await app.answer('global.host.environment', environment(1));
   expect(text()).toContain('3 of 6 ready');
@@ -73,6 +75,7 @@ test('walks the three steps: scan with auto-add, debounced folder inspection, th
   expect(text()).toContain('Connected · auto-added');
   click('Check again');
   expect(app.calls('global.host.environment')).toHaveLength(2);
+  expect(app.calls('global.host.environment')[1]?.call?.input).toEqual({ op: 'probe', refresh: true, autoAdd: true });
 
   await app.answer('global.host.environment', environment(2));
   click('Continue');

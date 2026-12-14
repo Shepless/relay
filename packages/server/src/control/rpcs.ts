@@ -329,7 +329,7 @@ type HostFacts = Pick<Environment, 'installMode' | 'service' | 'onboarding'> & {
 
 interface EnvironmentPlane {
   readonly probe: Pick<HostProbe, 'probe'>;
-  readonly store: Pick<GlobalStore, 'projects' | 'subscriptions' | 'hostAccess'>;
+  readonly store: Pick<GlobalStore, 'hostAccess'>;
   readonly installMode: InstallMode;
   /** `RELAY_INITIAL_PROJECT_PATH`: the folder `relay start <path>` was given, which the wizard offers first. */
   readonly initialPath: string | null;
@@ -338,10 +338,13 @@ interface EnvironmentPlane {
   readonly changed: () => void;
 }
 
-/** The first-run wizard is due on a host with no project or subscription whose owner has not dismissed it. */
+/**
+ * The first-run wizard is due until its owner dismisses it. It never reads project or subscription counts, since the
+ * wizard's own steps add both; migration 026 stamps hosts that already had either, so upgrades never see it.
+ */
 function onboardingOf({ store, initialPath }: EnvironmentPlane): Environment['onboarding'] {
   const { onboardingDismissedAt: dismissedAt } = store.hostAccess.get();
-  return { required: dismissedAt === null && store.projects.count() === 0 && store.subscriptions.list().length === 0, dismissedAt, initialPath };
+  return { required: dismissedAt === null, dismissedAt, initialPath };
 }
 
 /** `global.host.environment`, and the slice of it the `host` view and `global.server.status` show. */

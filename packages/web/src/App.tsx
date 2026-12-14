@@ -127,8 +127,10 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
   const version = host?.version ?? null;
   const [switcher, openSwitcher] = usePhoneSwitcher();
   const contextId = projectId ?? fromProjectId;
+  // Nothing of the app paints before the host answers: on a fresh install the first thing seen is the wizard, never Home.
+  if (host === null) return <div className="min-h-dvh bg-background" />;
   return (
-    <>
+    <FirstRunGate host={host}>
       {projectId !== null && <UnreadWatchers key={projectId} projectId={projectId} onChange={markUnread} />}
       <AppShell
         location={location}
@@ -143,22 +145,26 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
         <Page location={location} projectId={projectId} fromProjectId={fromProjectId} version={version} updateTo={updateTo} themePreference={themePreference} />
       </AppShell>
       {switcher(contextId)}
-      <FirstRunGate host={host} />
       <QuickSwitcher projects={projects?.projects ?? []} projectId={projectId} settingsFromId={contextId} updateTo={updateTo} />
-    </>
+    </FirstRunGate>
   );
 }
 
+interface FirstRunGateProps {
+  readonly host: ViewValue<'host'>;
+  /** The app, rendered only while the wizard is not open. */
+  readonly children: ReactNode;
+}
+
 /**
- * The first-run wizard, latched open the first time the host says a fresh install needs it, so adding the AI CLIs in
- * step 1 (which flips `required` off) never closes steps 2 and 3. Only its own dismissal closes it.
+ * The first-run wizard, which replaces the app until its owner finishes or skips it. It is due until dismissed, so a
+ * reload reopens it; once open it stays through step 1 adding the AI CLIs, and only its own dismissal closes it.
  */
-function FirstRunGate({ host }: { readonly host: ViewValue<'host'> | null }) {
+function FirstRunGate({ host, children }: FirstRunGateProps) {
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
-  const required = host?.onboarding?.required === true;
-  if (required && !open && !dismissed) setOpen(true);
-  if (!open || host === null) return null;
+  if (host.onboarding?.required === true && !open && !dismissed) setOpen(true);
+  if (!open) return children;
   const close = () => {
     setOpen(false);
     setDismissed(true);

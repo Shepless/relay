@@ -648,13 +648,18 @@ test("the owner's global.host.access is not limited as an engine's is: the raw t
   expect(access.set).toHaveBeenCalledWith(expect.objectContaining({ authMode: 'local', cfTeamDomain: 'team.cloudflareaccess.com', cfAudience: ['aud'], cfAllowedEmails: [] }));
 });
 
-test("the owner's global.host.environment ends the wizard once, and a host with a project or subscription never shows it", async () => {
+test("the owner's global.host.environment keeps the wizard due through its own project and subscription adds, and ends it once", async () => {
   const changed = vi.fn();
-  const { handlers, facts } = hostEnvironmentHandlers({ probe: { probe }, store: freshStore(), installMode: 'native-systemd', initialPath: '/work', now: () => 7, changed });
+  const store = freshStore();
+  const { handlers, facts } = hostEnvironmentHandlers({ probe: { probe }, store, installMode: 'native-systemd', initialPath: '/work', now: () => 7, changed });
   const environment = handlers['global.host.environment'];
   expect(await environment({ op: 'probe', autoAdd: true })).toMatchObject({ installMode: 'native-systemd', onboarding: { required: true, dismissedAt: null, initialPath: '/work' } });
   expect(probe).toHaveBeenLastCalledWith({ op: 'probe', autoAdd: true });
   expect(changed).toHaveBeenCalledTimes(1);
+  // steps 1 and 2 add subscriptions and a project; only the owner's dismissal ends the wizard, so a reload reopens it
+  store.subscriptions.save({ id: 't0', label: 'T0', providerKey: 'acp', launch: customTool });
+  store.projects.add({ id: 'p-w', name: 'W', path: '/work', position: 0 });
+  expect(await environment({ op: 'probe' })).toMatchObject({ onboarding: { required: true, dismissedAt: null } });
   expect(await environment({ op: 'dismissOnboarding' })).toMatchObject({ onboarding: { required: false, dismissedAt: 7 } });
   expect(await handlers['global.host.environment']({ op: 'dismissOnboarding' })).toMatchObject({ onboarding: { dismissedAt: 7 } });
   // the `host` view and status carry only the part they show
