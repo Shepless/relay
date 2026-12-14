@@ -386,8 +386,8 @@ test('Checks shows each check with its evidence folded; Timeline lists each run 
       { name: 'build', type: 'agent', status: 'running', startedAt: 500_000, sessionId: '66666666-6666-4666-8666-666666666666', model: 'sonnet', runner: 'claude' },
     ] },
     { runId: '55555555-5555-4555-8555-555555555555', sliceId: SLICE, sessionId: null, step: 'review', status: 'failed', startedAt: 100_000, endedAt: 280_000, steps: [
-      { name: 'review', type: 'review', status: 'failed', startedAt: 160_000, endedAt: 220_000, summary: 'Add a test', model: 'opus', runner: 'claude' },
-      { name: 'build', type: 'agent', status: 'succeeded', startedAt: 100_000, endedAt: 150_000, model: 'sonnet', runner: 'claude' },
+      { name: 'review', type: 'review', status: 'failed', startedAt: 160_000, endedAt: 220_000, summary: 'Add a test', model: 'opus', runner: 'claude', dispatchId: '88888888-8888-4888-8888-888888888888', handoff: { kind: 'build_to_review', tokens: 1_200, preview: 'diff head', fromStep: 'build' } },
+      { name: 'build', type: 'agent', status: 'succeeded', startedAt: 100_000, endedAt: 150_000, model: 'sonnet', runner: 'claude', inputTokens: 12_000, outputTokens: 3_100, cacheReadTokens: 88_000 },
     ] },
   ] });
   tab('Checks');
@@ -405,7 +405,8 @@ test('Checks shows each check with its evidence folded; Timeline lists each run 
   expect(Array.from(document.querySelectorAll('[role="dialog"] section > header'), (head) => /^Attempt \d/.exec(head.textContent ?? '')?.[0])).toEqual(['Attempt 1', 'Attempt 2']);
   // the oldest attempt first; its steps in the order they started, with who ran them, how long, and what they concluded
   const steps = (n: number) => Array.from(document.querySelectorAll(`ol[aria-label="Attempt ${n} steps"] li`), (each) => each.textContent);
-  expect(steps(1)).toEqual(['Buildsonnet · claude50s', 'Reviewopus · claude1mAdd a test']);
+  expect(steps(1)).toEqual(['Buildsonnet · claude50s12.0k in · 88% cached · 3.1k out', 'Reviewopus · claude1mHandoff · 1.2k tokens · diff + commitAdd a test']);
+  expect(screen.calls('pipeline.dispatchHandoff')).toEqual([]); // read only when a handoff is opened
   expect(steps(2)).toEqual(['Buildsonnet · claudeView transcript']);
 });
 

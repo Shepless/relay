@@ -10,6 +10,8 @@ import { Checkbox } from './relay/Form';
 import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
 import { SliceStatusBadge, StatusBadge, StatusIcon, STEP_STATUS_TONE, type StatusTone } from './relay/Status';
 import { DiffCount, type SliceDiff } from './diff/SliceChangesTab';
+import { StepHandoffPill } from './StepHandoffPill';
+import { StepTokenBadge } from './StepTokenBadge';
 import { duration, type TranscriptStep } from './SliceStepTrack';
 import { messageOf } from '../transport/error';
 
@@ -69,7 +71,7 @@ interface SliceTabPanelProps {
 
 export function SliceTabPanel({ projectId, tab, onTab, detail, status, plan, runs, deps, onOpenSlice, onError, onOpenTranscript, place, milestoneLabel }: SliceTabPanelProps) {
   const read = useMemo(() => (plan === undefined ? null : readPlan(plan)), [plan]);
-  if (tab === 'timeline') return <TimelineTab runs={runs} onOpenTranscript={onOpenTranscript} />;
+  if (tab === 'timeline') return <TimelineTab projectId={projectId} runs={runs} onOpenTranscript={onOpenTranscript} />;
   if (tab === 'changes') return null; // drawn by the slide-over, which owns the diff's state
   if (read === null) return <p className="text-muted-foreground">Loading the plan…</p>;
   if (tab === 'checks') return <ChecksTab detail={detail} checks={read.checkItems} />;
@@ -309,7 +311,7 @@ function outcomeOf(summary: string | null | undefined): { readonly line: string;
 }
 
 /** One dispatch: its status glyph and name, who ran it and for how long, what it concluded, and where to read it. */
-function TimelineStep({ step, onOpen }: { readonly step: RunStep; readonly onOpen: (step: TranscriptStep) => void }) {
+function TimelineStep({ projectId, step, onOpen }: { readonly projectId: string; readonly step: RunStep; readonly onOpen: (step: TranscriptStep) => void }) {
   const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
   const outcome = outcomeOf(step.summary);
   return (
@@ -321,6 +323,8 @@ function TimelineStep({ step, onOpen }: { readonly step: RunStep; readonly onOpe
         {step.model != null && <ModelPill model={step.model} runner={step.runner} />}
         {took !== null && <span className="text-xs text-muted-foreground tabular-nums">{took}</span>}
       </div>
+      <StepTokenBadge step={step} className="self-start" />
+      {step.handoff != null && step.dispatchId != null && <StepHandoffPill projectId={projectId} dispatchId={step.dispatchId} handoff={step.handoff} />}
       {outcome.line !== '' && <p className="text-xs text-muted-foreground">{outcome.line}</p>}
       <div className="flex flex-wrap gap-2">
         {step.sessionId != null && <button type="button" className={pill} onClick={() => onOpen(step)}>View transcript</button>}
@@ -331,7 +335,7 @@ function TimelineStep({ step, onOpen }: { readonly step: RunStep; readonly onOpe
 }
 
 /** Every run, oldest first, as a vertical stepper of the steps it dispatched: what happened, in the order it happened. */
-function TimelineTab({ runs, onOpenTranscript }: { readonly runs: readonly Run[] | null; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
+function TimelineTab({ projectId, runs, onOpenTranscript }: { readonly projectId: string; readonly runs: readonly Run[] | null; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
   if (runs === null) return <p className="text-muted-foreground">Loading the runs…</p>;
   if (runs.length === 0) return <EmptyState size="inline" description="No runs yet." />;
   return (
@@ -340,7 +344,7 @@ function TimelineTab({ runs, onOpenTranscript }: { readonly runs: readonly Run[]
         <Panel key={run.runId} title={`Attempt ${at + 1}`} count={when(run.startedAt)}>
           <PanelRow top>
             <ol aria-label={`Attempt ${at + 1} steps`} className="flex w-full flex-col">
-              {stepsOf(run).map((step, index) => <TimelineStep key={`${step.name}-${index}`} step={step} onOpen={onOpenTranscript} />)}
+              {stepsOf(run).map((step, index) => <TimelineStep key={`${step.name}-${index}`} projectId={projectId} step={step} onOpen={onOpenTranscript} />)}
             </ol>
           </PanelRow>
           <PanelRow><StatusBadge tone={RUN_TONE[run.status]} icon={false}>{cap(run.status)}</StatusBadge></PanelRow>
