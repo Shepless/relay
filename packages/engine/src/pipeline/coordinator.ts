@@ -125,6 +125,14 @@ const REBUILD_REASON = 'Nothing committed to merge: rebuild needed';
 const REPAIRABLE_AT = new Set(['command', 'review']);
 
 /**
+ * Only a held failure is retried: resetting an unheld slice's counters would clear its merge place mid-flight, and a
+ * gate parked on the owner is settled by `resolveGate`.
+ */
+function assertHeldAtStep(sliceId: string, rt: SliceRuntime): void {
+  if (rt.hold === null || rt.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step: there is nothing to retry`);
+}
+
+/**
  * The lane repairs a retry starts with: none used, unless the effective resumed step is the workflow's repair step,
  * which spends the first in the lane of the held step (preserving `rt.repairLane` when already held at `repair`,
  * and using `review` when entering `repair` from a held `review`).
@@ -445,8 +453,7 @@ export class PipelineCoordinator {
       const at = this.now();
       if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
       const building = this.building(sliceId);
-      // Only a held failure is retried: resetting an unheld slice's counters would clear its merge place mid-flight, and a gate is settled by `resolveGate`.
-      if (building.hold === null || building.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step: there is nothing to retry`);
+      assertHeldAtStep(sliceId, building);
       const rt = this.refreshModels(building);
       const plan = this.retryRestart(rt, note);
       const kind = plan ? plan.kind : null;

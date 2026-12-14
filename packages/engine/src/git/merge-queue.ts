@@ -77,7 +77,17 @@ export function sliceCommitMessage(title: string | null | undefined, sliceId: st
 const failed = (summary: string, failureKind?: FailureKind, files?: readonly string[]): StepResult =>
   ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}), ...(files ? { files } : {}) });
 /** Nothing to land: no retry can make commits appear, so the merge holds at once (an empty build, not a conflict) and a retry rebuilds. */
-const rebuildNeeded = (why: string): StepResult => failed(`Nothing committed to merge: rebuild needed (${why})`, 'empty_build');
+/** Asks GitHub to merge pull request `number`, and says whether it merged at once and how the step reads. */
+async function autoMergeOutcome(repo: string, run: RunCommand, number: number): Promise<{ state: 'open' | 'merged'; summary: string }> {
+  const auto = await enableAutoMerge(repo, run, number);
+  const opened = `Opened pull request #${number}`;
+  if (!auto.ok) return { state: 'open', summary: `${opened} (auto-merge not enabled: ${auto.reason})` };
+  if (auto.value.kind === 'unavailable') return { state: 'open', summary: `${opened} (auto-merge not enabled: ${auto.value.reason})` };
+  if (auto.value.kind === 'merged') return { state: 'merged', summary: `Merged pull request #${number}` };
+  return { state: 'open', summary: `${opened}, merging when its checks pass` };
+}
+
+const rebuildNeeded =(why: string): StepResult => failed(`Nothing committed to merge: rebuild needed (${why})`, 'empty_build');
 const ALREADY_MERGED: StepResult = { outcome: 'succeeded', summary: 'Already merged before a restart' };
 
 export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAdapter {
@@ -261,18 +271,9 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       if (!pushed.ok) return { ok: false, reason: `Could not push ${branch}: ${pushed.reason}` };
       const pr = await upsertPullRequest(repo, run, { head: branch, base: lane.target, title: title.trim() || `Relay: ${context.sliceId}`, body: `Slice: ${context.sliceId}\n\nOpened by Relay.` });
       if (!pr.ok) return { ok: false, reason: `Could not open the pull request: ${pr.reason}` };
-      let state: 'open' | 'merged' = 'open';
-      let summary = `Opened pull request #${pr.value.number}`;
-      if (lane.autoMerge) {
-        const auto = await enableAutoMerge(repo, run, pr.value.number);
-        if (auto.ok && auto.value.kind === 'merged') {
-          state = 'merged';
-          summary = `Merged pull request #${pr.value.number}`;
-        }
-        else if (auto.ok && auto.value.kind === 'auto') summary = `Opened pull request #${pr.value.number}, merging when its checks pass`;
-        else if (!auto.ok) summary += ` (auto-merge not enabled: ${auto.reason})`;
-        else if (auto.value.kind === 'unavailable') summary += ` (auto-merge not enabled: ${auto.value.reason})`;
-      }
+      const { state, summary } = lane.autoMerge
+        ? await autoMergeOutcome(repo, run, pr.value.number)
+        : { state: 'open' as const, summary: `Opened pull request #${pr.value.number}` };
       conn.transaction(() => {
         conn.prepare(SET_DELIVERY).run(branch, pr.value.number, pr.value.url, state, state === 'merged' ? lane.target : null, context.sliceId);
         conn.changed('slices', context.sliceId);
