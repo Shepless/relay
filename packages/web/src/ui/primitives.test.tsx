@@ -149,3 +149,16 @@ test('SheetContent side="left" is a full-height left drawer at every width, whil
   );
   expect(document.querySelector('[data-slot="sheet-content"]')?.className).toContain('max-md:bottom-0');
 });
+
+test('ToggleGroup hugs its items by default and a caller w-full replaces w-fit', () => {
+  const { host } = mount(
+    <>
+      <ToggleGroup type="single" aria-label="Fit"><ToggleGroupItem value="a">A</ToggleGroupItem></ToggleGroup>
+      <ToggleGroup type="single" aria-label="Full" className="flex w-full"><ToggleGroupItem value="a">A</ToggleGroupItem></ToggleGroup>
+    </>,
+  );
+  const [fit, full] = Array.from(host.querySelectorAll('[data-slot="toggle-group"]')) as HTMLElement[];
+  expect(fit?.classList.contains('w-fit') && fit.classList.contains('max-w-full')).toBe(true);
+  expect(full?.classList.contains('w-full')).toBe(true);
+  expect(full?.classList.contains('w-fit')).toBe(false);
+});

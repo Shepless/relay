@@ -613,3 +613,17 @@ test('a step track step given a click is a button that fires it; one without sta
   act(() => (buttons[0] as HTMLElement).click());
   expect(open).toHaveBeenCalledTimes(1);
 });
+
+test('SegmentedControl hugs its options at sm and md, and size touch spans the full width', () => {
+  const items = [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }];
+  const host = mount(
+    <>
+      <SegmentedControl items={items} value="a" aria-label="Md" />
+      <SegmentedControl items={items} value="a" aria-label="Sm" size="sm" />
+      <SegmentedControl items={items} value="a" aria-label="Touch" size="touch" />
+    </>,
+  );
+  const [md, sm, touch] = all(host, '[data-slot="toggle-group"]') as [HTMLElement, HTMLElement, HTMLElement];
+  expect([md, sm].map((el) => el.classList.contains('w-fit'))).toEqual([true, true]);
+  expect([touch.classList.contains('w-full'), touch.classList.contains('w-fit')]).toEqual([true, false]);
+});

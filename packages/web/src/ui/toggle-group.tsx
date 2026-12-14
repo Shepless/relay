@@ -4,7 +4,7 @@ import { cn } from './cn';
 
 /** shadcn/ui's ToggleGroup on Radix as Relay's segmented control: a quiet borderless track with a raised pressed item. */
 export function ToggleGroup({ className, ...props }: ComponentProps<typeof ToggleGroupPrimitive.Root>) {
-  return <ToggleGroupPrimitive.Root data-slot="toggle-group" className={cn('inline-flex shrink-0 gap-0.5 rounded-md bg-foreground/[0.06] p-0.5', className)} {...props} />;
+  return <ToggleGroupPrimitive.Root data-slot="toggle-group" className={cn('inline-flex w-fit max-w-full shrink-0 gap-0.5 rounded-md bg-foreground/[0.06] p-0.5', className)} {...props} />;
 }
 
 export function ToggleGroupItem({ className, ...props }: ComponentProps<typeof ToggleGroupPrimitive.Item>) {
