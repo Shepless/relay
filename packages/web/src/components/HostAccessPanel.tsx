@@ -89,13 +89,7 @@ function AccessForm({ access, saved, saving, error, onApply, onRotate }: AccessF
   const editable = !(envManaged.host && envManaged.cloudflare && envManaged.previewDomain);
   return (
     <Panel title="Access & Network" actions={envManaged.any ? <Badge variant="outline" title={envManaged.vars.join(', ')}><Icon name="terminal" size={12} />Set by environment</Badge> : null}>
-      {envManaged.any && (
-        <PanelRow top>
-          <div className="min-w-0 flex-1">
-            <Callout tone="neutral" icon="terminal" title="Managed by environment" description={<>{envManaged.vars.map((name) => <Fragment key={name}><code className="break-all">{name}</code>{' '}</Fragment>)}{envManaged.vars.length === 1 ? 'is' : 'are'} set where Relay starts. Unset {envManaged.vars.length === 1 ? 'it' : 'them'} to edit these settings here.</>} />
-          </div>
-        </PanelRow>
-      )}
+      {envManaged.any && <EnvBanner vars={envManaged.vars} />}
       <ChoiceCards
         label="Who can reach Relay"
         value={form.reach}
@@ -108,18 +102,44 @@ function AccessForm({ access, saved, saving, error, onApply, onRotate }: AccessF
         ]}
       />
       {form.reach === 'network' && <NetworkRows access={access} form={form} saving={saving} onChange={set} onRotate={onRotate} />}
-      <PanelRow>
-        {error !== null ? <span role="alert" className="small min-w-0 flex-1 text-destructive">{error}</span> : (
-          <span className="small min-w-0 flex-1 text-muted-foreground">{problem ?? (editable ? 'Applies at once — Relay rebinds its listener, no restart needed.' : 'Read-only while set by environment.')}</span>
-        )}
-        {editable && (
-          <>
-            <Button size="sm" variant="ghost" disabled={!dirty || saving} onClick={() => setForm(saved)}>Discard</Button>
-            <Button size="sm" variant="primary" loading={saving} disabled={!dirty || problem !== null} onClick={() => void onApply(changeOf(form, access))}>Save &amp; apply</Button>
-          </>
-        )}
-      </PanelRow>
+      <AccessFooter editable={editable} dirty={dirty} saving={saving} error={error} problem={problem} onDiscard={() => setForm(saved)} onSave={() => void onApply(changeOf(form, access))} />
     </Panel>
+  );
+}
+
+function EnvBanner({ vars }: { readonly vars: readonly string[] }) {
+  const single = vars.length === 1;
+  return (
+    <PanelRow top>
+      <div className="min-w-0 flex-1">
+        <Callout tone="neutral" icon="terminal" title="Managed by environment" description={<>{vars.map((name) => <Fragment key={name}><code className="break-all">{name}</code>{' '}</Fragment>)}{single ? 'is' : 'are'} set where Relay starts. Unset {single ? 'it' : 'them'} to edit these settings here.</>} />
+      </div>
+    </PanelRow>
+  );
+}
+
+interface AccessFooterProps {
+  readonly editable: boolean;
+  readonly dirty: boolean;
+  readonly saving: boolean;
+  readonly error: string | null;
+  readonly problem: string | null;
+  readonly onDiscard: () => void;
+  readonly onSave: () => void;
+}
+
+function AccessFooter({ editable, dirty, saving, error, problem, onDiscard, onSave }: AccessFooterProps) {
+  const hint = problem ?? (editable ? 'Applies at once — Relay rebinds its listener, no restart needed.' : 'Read-only while set by environment.');
+  return (
+    <PanelRow>
+      {error !== null ? <span role="alert" className="small min-w-0 flex-1 text-destructive">{error}</span> : <span className="small min-w-0 flex-1 text-muted-foreground">{hint}</span>}
+      {editable && (
+        <>
+          <Button size="sm" variant="ghost" disabled={!dirty || saving} onClick={onDiscard}>Discard</Button>
+          <Button size="sm" variant="primary" loading={saving} disabled={!dirty || problem !== null} onClick={onSave}>Save &amp; apply</Button>
+        </>
+      )}
+    </PanelRow>
   );
 }
 

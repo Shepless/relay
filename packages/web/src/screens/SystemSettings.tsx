@@ -388,6 +388,11 @@ function useServerStatus(): ServerStatus | 'loading' | 'unreachable' {
 
 /** The words for an update's state, in the page header and the Updates panel alike. */
 const updateText = (version: string | null): string => (version === null ? 'Up to date' : `Update available · v${version.replace(/^v/, '')}`);
+const isUpdateAction = (action: ServerAction | null): action is 'checkUpdates' | 'update' => action === 'checkUpdates' || action === 'update';
+const serverHeaderMeta = (known: ServerStatus | null, phone: boolean): ReactNode => {
+  const text = known === null ? undefined : updateText(known.updateAvailable);
+  return phone ? text : withHostScope(text);
+};
 
 /** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-docker`; risky actions ask first. */
 function Server({ settings }: { readonly settings: SettingsState }) {
@@ -411,15 +416,14 @@ function Server({ settings }: { readonly settings: SettingsState }) {
   const known = typeof status === 'object' ? status : null;
   const idle = known !== null && busy === null;
   const phone = useMediaQuery(BELOW_MD);
-  const headerStatus = known === null ? undefined : updateText(known.updateAvailable);
   // Each outcome is said in the panel whose button asked for it.
-  const updateOutcome = outcome !== null && (outcome.action === 'checkUpdates' || outcome.action === 'update') ? outcome : null;
+  const updateOutcome = outcome !== null && isUpdateAction(outcome.action) ? outcome : null;
   return (
     <>
-      <PageHeader title="Server & Updates" meta={phone ? headerStatus : withHostScope(headerStatus)} />
+      <PageHeader title="Server & Updates" meta={serverHeaderMeta(known, phone)} />
       <HostPanel status={status} />
       <HostAccessPanel />
-      <UpdatesAndServicePanel status={known} busy={busy === 'checkUpdates' || busy === 'update' ? busy : null} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} outcome={updateOutcome} registry={<UpdateConnectionRow settings={settings} />} />
+      <UpdatesAndServicePanel status={known} busy={isUpdateAction(busy) ? busy : null} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} outcome={updateOutcome} registry={<UpdateConnectionRow settings={settings} />} />
       {known?.governor !== undefined && <GovernorPanel governor={known.governor} settings={settings} />}
       {known?.mediaTools !== undefined && <MediaToolsPanel mediaTools={known.mediaTools} />}
       <UpkeepPanel idle={idle} busy={busy} outcome={updateOutcome === null ? outcome : null} onBackup={() => act('backup')} onAsk={setConfirming} />

@@ -40,20 +40,30 @@ interface UpdatesAndServicePanelProps {
   readonly registry: ReactNode;
 }
 
+const usesRegistry = (mode: InstallMode | undefined): boolean => mode === 'docker' || mode === undefined;
+
 /** How this host is installed and kept current: the install-mode badge, the version and its update, and the start-at-login service. */
 export function UpdatesAndServicePanel({ status, busy, disabled, onCheck, onUpdate, outcome, registry }: UpdatesAndServicePanelProps) {
-  const said = outcome === null ? null : <PanelRow><span role={outcome.ok ? 'status' : 'alert'} className={outcome.ok ? 'small text-muted-foreground' : 'small text-destructive'}>{outcome.text}</span></PanelRow>;
-  if (status === null) return <Panel title="Updates & Service">{registry}{said}</Panel>;
+  if (status === null) return <Panel title="Updates & Service">{registry}<OutcomeRow outcome={outcome} /></Panel>;
   const { installMode, service, updateInfo } = status;
   const updating = busy === 'update' || updateInfo?.updating === true;
   return (
     <Panel title="Updates & Service" actions={installMode === undefined ? null : <Badge>{MODE_LABEL[installMode]}</Badge>}>
       <VersionRow current={status.version} checkedAt={updateInfo?.checkedAt ?? null} checking={busy === 'checkUpdates'} disabled={disabled || updating} onCheck={onCheck} />
-      {(installMode === 'docker' || installMode === undefined) && registry}
+      {usesRegistry(installMode) && registry}
       <UpdateState status={status} updating={updating} disabled={disabled} onUpdate={onUpdate} />
       {service !== undefined && installMode !== 'docker' && <ServiceRow service={service} />}
-      {said}
+      <OutcomeRow outcome={outcome} />
     </Panel>
+  );
+}
+
+function OutcomeRow({ outcome }: { readonly outcome: UpdatesAndServicePanelProps['outcome'] }) {
+  if (outcome === null) return null;
+  return (
+    <PanelRow>
+      <span role={outcome.ok ? 'status' : 'alert'} className={outcome.ok ? 'small text-muted-foreground' : 'small text-destructive'}>{outcome.text}</span>
+    </PanelRow>
   );
 }
 
