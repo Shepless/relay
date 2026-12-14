@@ -100,7 +100,7 @@ test('no servers says where to add them', async () => {
   const screen = render();
   await screen.servers([]);
   await screen.answer([]);
-  expect(document.body.textContent).toContain('Add connections with tools in System Settings to enable them for this project.');
-  act(() => (Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Open System settings') as HTMLButtonElement).click());
-  expect(window.location.hash).toBe('#/settings/integrations?from=p1');
+  expect(document.body.textContent).toContain('Add connections with tools in System Settings → Connections to enable them for this project.');
+  act(() => (Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Open Connections') as HTMLButtonElement).click());
+  expect(window.location.hash).toBe('#/settings/connections?from=p1');
 });

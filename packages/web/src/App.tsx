@@ -264,7 +264,7 @@ interface SettingsPageProps {
 const SETTINGS_PAGES: Record<SettingsSection, (props: SettingsPageProps) => ReactNode> = {
   general: ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
   subscriptions: () => <Subscriptions />,
-  integrations: () => <Integrations />,
+  connections: () => <Integrations />,
   workflows: ({ fromProjectId }) => <Workflows key={fromProjectId ?? 'none'} projectId={fromProjectId} />,
   server: ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
 };

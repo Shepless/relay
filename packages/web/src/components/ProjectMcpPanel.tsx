@@ -88,8 +88,8 @@ function Empty({ projectId }: { readonly projectId: string }) {
   return (
     <PanelRow className="flex-col justify-center py-6 text-center">
       <Icon name="plug" className="text-muted-foreground" />
-      <p className="small text-muted-foreground">Add connections with tools in System Settings to enable them for this project.</p>
-      <Button size="sm" iconRight="external-link" onClick={() => navigate(settingsHref('integrations', projectId))}>Open System settings</Button>
+      <p className="small text-muted-foreground">Add connections with tools in System Settings → Connections to enable them for this project.</p>
+      <Button size="sm" iconRight="external-link" onClick={() => navigate(settingsHref('connections', projectId))}>Open Connections</Button>
     </PanelRow>
   );
 }
@@ -138,7 +138,7 @@ function useMcpBindings(projectId: string) {
 }
 
 function ManageLink({ projectId, className }: { readonly projectId: string; readonly className?: string }) {
-  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsHref('integrations', projectId)}>Manage connections</a>;
+  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsHref('connections', projectId)}>Manage connections</a>;
 }
 
 const HEADER = { step: 4, title: 'Agent Tools', sub: 'Connections whose tools this project’s agents may call. Off by default.' } as const;

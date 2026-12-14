@@ -205,7 +205,7 @@ function PublisherFields({ draft, onChange, connections, missing, projectId, tar
 }
 
 function RegistrySelect({ draft, onChange, connections, invalid, projectId }: { readonly draft: Draft; readonly onChange: (draft: Draft) => void; readonly connections: Connections; readonly invalid: boolean; readonly projectId: string }) {
-  const choose = (registry: string) => (registry === MANAGE ? navigate(settingsHref('integrations', projectId)) : onChange({ ...draft, registry }));
+  const choose = (registry: string) => (registry === MANAGE ? navigate(settingsHref('connections', projectId)) : onChange({ ...draft, registry }));
   return (
     <Select value={invalid ? '' : draft.registry} onValueChange={choose}>
       <SelectTrigger aria-label="Registry connection" aria-invalid={invalid} className="w-full max-w-full min-w-0 aria-invalid:border-destructive">

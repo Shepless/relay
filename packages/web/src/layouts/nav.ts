@@ -29,7 +29,7 @@ export const PROJECT_NAV = [
 export const SETTINGS_NAV = [
   { id: 'general', label: 'General' },
   { id: 'subscriptions', label: 'Subscriptions' },
-  { id: 'integrations', label: 'Integrations' },
+  { id: 'connections', label: 'Connections' },
   { id: 'workflows', label: 'Workflows' },
   { id: 'server', label: 'Server & Updates' },
 ] as const satisfies readonly NavItem<string>[];
@@ -56,7 +56,7 @@ const SCREEN_ALIASES: Readonly<Record<string, ProjectScreen>> = { knowledge: 'do
 const LEGACY_SCREENS = new Set<string>(['lead', 'work', 'releases', 'preview', 'triggers', 'documents', 'efficiency', 'knowledge', 'project-settings']);
 /** The old flat host-wide pages (and the retired Agents page, now part of Workflows) and the Settings section each became. */
 const LEGACY_SECTIONS: Readonly<Record<string, SettingsSection>> = {
-  'system-settings': 'general', subscriptions: 'subscriptions', integrations: 'integrations', workflows: 'workflows', agents: 'workflows',
+  'system-settings': 'general', subscriptions: 'subscriptions', integrations: 'connections', connections: 'connections', workflows: 'workflows', agents: 'workflows',
 };
 
 const isScreen = (value: string): value is ProjectScreen => SCREENS.has(value);

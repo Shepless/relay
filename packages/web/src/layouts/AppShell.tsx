@@ -37,7 +37,7 @@ const NONE: ReadonlySet<ProjectScreen> = new Set();
 /** The glyph of each page; `nav.ts` names the pages, the sidebar and drawer draw them from the Relay icon set. The gear is System settings' alone. */
 export const NAV_ICON: Readonly<Record<ProjectScreen | SettingsSection, IconName>> = {
   lead: 'messages-square', work: 'square-kanban', releases: 'rocket', preview: 'monitor-play', triggers: 'zap', documents: 'file-text', efficiency: 'gauge', settings: 'wrench',
-  general: 'sliders-horizontal', subscriptions: 'key-round', integrations: 'plug', workflows: 'workflow', server: 'server',
+  general: 'sliders-horizontal', subscriptions: 'key-round', connections: 'plug', workflows: 'workflow', server: 'server',
 };
 
 /** `3.20.0` as `v3.20.0`; a version that is not semver is shown as it is. */

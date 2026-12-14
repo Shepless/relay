@@ -36,14 +36,17 @@ test('aliases and partial hashes resolve to their place and name the canonical h
   expect(canonical('#/settings?from=p1')).toBeUndefined();
   expect(canonical('#/settings/nope?from=p1')).toBe('#/settings/general?from=p1');
   expect(canonical('#/system-settings')).toBe('#/settings/general');
-  expect(['subscriptions', 'integrations', 'workflows'].map((name) => canonical(`#/${name}`))).toEqual(
-    ['subscriptions', 'integrations', 'workflows'].map((name) => `#/settings/${name}`),
+  expect(['subscriptions', 'workflows'].map((name) => canonical(`#/${name}`))).toEqual(['#/settings/subscriptions', '#/settings/workflows']);
+  // Integrations became Connections; its old spellings keep ?from= and land on the new one.
+  expect(['#/integrations', '#/settings/integrations', '#/settings/integrations?from=p1'].map(canonical)).toEqual(
+    ['#/settings/connections', '#/settings/connections', '#/settings/connections?from=p1'],
   );
+  expect(canonical('#/settings/connections')).toBeUndefined();
   // The retired Agents screen lives on as Workflows, keeping ?from=.
   expect(['#/agents', '#/settings/agents'].flatMap((hash) => [canonical(hash), canonical(`${hash}?from=p1`)])).toEqual(
     ['#/settings/workflows', '#/settings/workflows?from=p1', '#/settings/workflows', '#/settings/workflows?from=p1'],
   );
-  expect(SETTINGS_NAV.map((item) => item.label)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Server & Updates']);
+  expect(SETTINGS_NAV.map((item) => item.label)).toEqual(['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates']);
 });
 
 test('the project pages fall into three consecutive sidebar groups', () => {

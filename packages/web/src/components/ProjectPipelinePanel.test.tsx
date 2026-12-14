@@ -177,7 +177,7 @@ test('the registry Select lists Local, each connection (failing one badged) and 
   act(() => void combobox('Registry connection').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
   expect(options().map((option) => option.textContent)).toEqual(['Local registry', 'Manage connections →']);
   act(() => (options()[1] as HTMLElement).click());
-  expect(window.location.hash).toBe('#/settings/integrations?from=p1');
+  expect(window.location.hash).toBe('#/settings/connections?from=p1');
 });
 
 test('Handled externally hides the release policy as not used; any other publisher saves the policy through release.settings', async () => {

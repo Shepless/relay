@@ -67,7 +67,7 @@ export function IntegrationRemoveDialog({ connection, onClose }: { readonly conn
       description="Its saved token is deleted from this server."
       warning={
         <>
-          Projects that deploy through it can’t push until you pick another connection in their Project Settings → Integrations.
+          Projects that deploy through it can’t push until you pick another connection in their Project Settings → Pipeline.
           {updatesUseIt && ' Relay updates use it too, and fail until you pick another update registry connection in System Settings.'}
         </>
       }

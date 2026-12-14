@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { INTEGRATION_CATALOG } from '@relay-v3/contract';
+import { INTEGRATION_CATALOG, type McpServer } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { Integrations } from './Integrations';
@@ -44,13 +44,23 @@ const connection = (id: string, label: string, extra: object = {}) => ({
 const listing = { catalog: INTEGRATION_CATALOG, connections: [], mcpServers: [] };
 
 const find = <T extends Element>(selector: string, scope: ParentNode = document) => scope.querySelector<T>(selector) ?? (() => { throw new Error(`no ${selector}`); })();
-const card = (label: string) => find<HTMLElement>(`article[aria-label="${label}"]`);
+const card = (label: string) => find<HTMLElement>(`article[aria-label="${label}, container registry"]`);
+const mcpCard = (name: string) => find<HTMLElement>(`article[aria-label="${name}, agent tools"]`);
+const server = (id: string, extra: Partial<McpServer> = {}): McpServer => ({
+  id, name: id, slug: id, transport: 'http', url: `https://mcp.example.com/${id}`, httpKind: 'http', authMode: 'headers', command: null, args: [],
+  entries: [{ kind: 'header', key: 'Authorization', hint: '••••9f2a', sealed: true, value: null }], oauth: null, defaultScope: 'lead_and_playbooks',
+  status: 'connected', toolCount: 14, toolNames: [], lastTestedAt: Date.now() - 240_000, lastError: null, usedByProjects: 2, createdAt: 0, updatedAt: 0, ...extra,
+});
+const oauth = (status: 'connected' | 'auth_required' | 'error', lastError: string | null = null) => ({ status, clientId: null, clientRegistration: null, hasClientSecret: false, scope: null, expiresAt: null, lastError });
 const button = (text: string, scope: ParentNode = document) => {
   const found = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text || each.getAttribute('aria-label') === text);
   if (found === undefined) throw new Error(`no button ${text}`);
   return found;
 };
 const click = (text: string, scope?: ParentNode) => act(() => button(text, scope).click());
+/** A catalog entry's button also holds its badge and description, so it is found by the title it starts with. */
+const entry = (title: string) => act(() => void (Array.from(dialog()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find((each) => each.textContent?.startsWith(title)) ?? (() => { throw new Error(`no entry ${title}`); })()).click());
+const addRegistry = () => { click('Add connection'); entry('Docker / OCI registry'); };
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const field = (label: string) => Array.from(document.querySelectorAll('label')).find((each) => each.textContent?.startsWith(label))?.querySelector('input') as HTMLInputElement;
 const fill = (label: string, value: string) =>
@@ -65,17 +75,18 @@ const pick = async (menu: string, item: string) => {
   if (found === undefined) throw new Error(`no menu item ${item}`);
   await act(async () => found.click());
 };
-const section = (title: string) => Array.from(document.querySelectorAll('section')).find((each) => each.querySelector('h2')?.textContent?.startsWith(title)) ?? (() => { throw new Error(`no section ${title}`); })();
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
 });
 
-test('Built in and Connected render as sections of cards in their state; loading, empty and error states each say so', async () => {
+test('registry cards render in their state; loading, empty and error states each say so', async () => {
   const screen = renderIntegrations();
-  expect(find('[role="status"]').textContent).toBe('Loading integrations…');
+  expect(find('[role="status"]').textContent).toBe('Loading connections…');
   expect(document.body.textContent).toContain('Applies to all projects on this host');
+  expect(find('h1').textContent).toContain('Connections');
 
   await screen.show([
     connection('hub', 'Docker Hub · shepless'),
@@ -86,20 +97,15 @@ test('Built in and Connected render as sections of cards in their state; loading
   const badge = (label: string) => find('[data-tone]', card(label)).textContent;
   expect(['Docker Hub · shepless', 'GHCR · acme-ci', 'Harbor · deploy-bot', 'Quay · build'].map(badge)).toEqual(['Connected', 'Error', 'Needs token', 'Untested']);
   expect(card('Docker Hub · shepless').textContent).toContain('Docker · docker.io · shepless');
-  expect(card('Docker Hub · shepless').textContent).toContain('Token ••••a1b2 · tested 4m ago');
+  expect(card('Docker Hub · shepless').textContent).toContain('Container registry');
+  expect(card('Docker Hub · shepless').textContent).toContain('Token · ••••a1b2');
+  expect(card('Docker Hub · shepless').textContent).toContain('Tested 4m ago');
   expect(card('GHCR · acme-ci').textContent).toContain('401 Unauthorized: the token was refused. · ');
-  expect(card('Quay · build').textContent).toContain('Token ••••77de · not tested yet');
+  expect(card('Quay · build').textContent).toContain('Not tested yet');
   expect(Array.from(card('Harbor · deploy-bot').querySelectorAll('button')).map((each) => each.textContent)).toEqual(['', 'Add token']);
-
-  // the sections carry their counts; built-in integrations are always Ready and need no setup
-  expect(section('Built in').querySelector('h2')?.textContent).toBe('Built in2No setup needed');
-  expect(section('Connected').querySelector('h2')?.textContent).toBe('Connected4');
-  expect(Array.from(section('Built in').querySelectorAll('article')).map((each) => each.querySelector('h3')?.textContent)).toEqual(['Relay', 'Local Docker']);
-  expect(Array.from(section('Built in').querySelectorAll('[data-tone]')).map((each) => each.textContent)).toEqual(['Ready', 'Ready']);
-  const marks = (scope: ParentNode) => Array.from(scope.querySelectorAll('[data-brand-tile]')).map((tile) => tile.getAttribute('data-brand-tile'));
-  expect(marks(section('Built in'))).toEqual(['relay', 'docker']); // each wears its real brand mark
-  expect(marks(card('Docker Hub · shepless'))).toEqual(['docker']);
-  expect(document.body.textContent).not.toContain('Available');
+  expect(find('section h2').textContent).toBe('All connections4Registries for releases and tools for agents, in one place');
+  expect(document.body.textContent).not.toContain('Built in');
+  expect(Array.from(card('Docker Hub · shepless').querySelectorAll('[data-brand-tile]')).map((tile) => tile.getAttribute('data-brand-tile'))).toEqual(['docker']);
 
   // a card's Test signs in to the saved connection: it waits meanwhile, and a refused call says so
   click('Test', card('Docker Hub · shepless'));
@@ -108,15 +114,84 @@ test('Built in and Connected render as sections of cards in their state; loading
   await screen.fail('integrations.connections', 'server busy');
   expect(find('[role="alert"]').textContent).toBe('Test failed: server busy');
 
-  // with no connections the Connected section says so; Built in stays
   await screen.show([]);
-  expect(section('Connected').textContent).toContain('No connections yet');
-  expect(section('Built in').querySelectorAll('article')).toHaveLength(2);
+  expect(find('section').textContent).toContain('No connections yet');
+  click('Add connection', find('section'));
+  expect(dialog()?.textContent).toContain('Docker / OCI registry');
 
   const failed = renderIntegrations();
   failed.drop();
-  expect(document.body.textContent).toContain('Couldn’t load integrations');
+  expect(document.body.textContent).toContain('Couldn’t load connections');
   expect(button('Try again')).toBeDefined();
+});
+
+test('agent tool cards share the grid: capability badge, amber large toolset, auth chips and status', async () => {
+  const screen = renderIntegrations();
+  await screen.show([connection('hub', 'Docker Hub · shepless')], [
+    server('linear'),
+    server('fresh', { status: 'untested', toolCount: null, lastTestedAt: null, entries: [], authMode: 'none' }),
+    server('broken', { status: 'error', lastError: 'connection refused' }),
+    server('github', { toolCount: 48, usedByProjects: 1 }),
+    server('db', { transport: 'stdio', url: null, command: 'pg-mcp', args: ['--ro'], authMode: 'none', entries: [] }),
+    server('bare', { authMode: 'headers', entries: [], status: 'untested' }),
+    server('mixed', { authMode: 'oauth', oauth: oauth('connected'), entries: [{ kind: 'header', key: 'X-Team', hint: 'core', sealed: false, value: null }] }),
+    server('expired', { authMode: 'oauth', entries: [], oauth: oauth('error', 'refresh token revoked'), status: 'connected', lastError: null }),
+  ]);
+  const text = (name: string) => mcpCard(name).textContent ?? '';
+  expect(find('section h2').textContent).toContain('9');
+  expect(text('linear')).toContain('Agent tools · 14 tools');
+  expect(text('linear')).toContain('Authorization · ••••9f2a');
+  expect(text('linear')).toContain('Used by 2 projects · tested 4m ago');
+  expect(text('linear')).not.toContain('Large toolset');
+  expect(text('fresh')).toContain('No auth');
+  expect(text('fresh')).toContain('not tested yet');
+  expect(text('broken')).toContain('connection refused');
+  expect(text('github')).toContain('Agent tools · 48 tools');
+  expect(text('github')).toContain('Large toolset — keep it on Lead & Playbooks to save context.');
+  expect(mcpCard('github').querySelector('.text-warning')).not.toBeNull();
+  expect(text('db')).toContain('pg-mcp --ro');
+  expect(text('db')).toContain('Spawns per session');
+  expect(text('bare')).toContain('Headers');
+  expect(text('mixed')).toContain('X-Team · core');
+  // a failed OAuth refresh is recorded on `oauth` only; the card still says what went wrong
+  expect(find('[data-tone]', mcpCard('expired')).textContent).toBe('Error');
+  expect(text('expired')).toContain('refresh token revoked');
+  expect(button('Reconnect', mcpCard('expired'))).toBeDefined();
+  expect(card('Docker Hub · shepless').textContent).toContain('Container registry');
+});
+
+test('MCP Test is reported on its card only, and Sign in opens a tab in the click and points it at the authorization URL', async () => {
+  const tab = { location: { href: '' }, close: vi.fn(), closed: false, opener: window as unknown };
+  vi.stubGlobal('open', vi.fn(() => tab));
+  const screen = renderIntegrations();
+  await screen.show([], [server('a'), server('b'), server('notion', { authMode: 'oauth', entries: [], oauth: oauth('auth_required'), status: 'untested' })]);
+  click('Test', mcpCard('a'));
+  expect(screen.calls('integrations.mcp')).toEqual([{ op: 'test', id: 'a' }]);
+  expect(button('Testing…', mcpCard('a')).disabled).toBe(true);
+  await screen.fail('integrations.mcp', 'refused');
+  expect(find('[role="alert"]', mcpCard('a')).textContent).toBe('Test failed: refused');
+  expect(mcpCard('b').querySelector('[role="alert"]')).toBeNull();
+
+  click('Sign in', mcpCard('notion'));
+  expect(window.open).toHaveBeenCalledWith('', '_blank');
+  expect(tab.opener).toBeNull();
+  expect(screen.calls('integrations.mcp').at(-1)).toEqual({ op: 'oauthStart', id: 'notion', redirectOrigin: window.location.origin });
+  await screen.answer('integrations.mcp', { servers: [], authorizationUrl: 'https://auth.example.com/authorize?x=1' });
+  expect(tab.location.href).toBe('https://auth.example.com/authorize?x=1');
+});
+
+test('Add connection opens the catalog: Docker / OCI registry opens the registry modal, a preset or Custom opens the MCP form', async () => {
+  const screen = renderIntegrations();
+  await screen.show([]);
+  click('Add connection');
+  expect(dialog()?.textContent).toContain('Popular agent tools');
+  entry('Docker / OCI registry');
+  expect(dialog()?.textContent).not.toContain('Popular agent tools');
+  expect(dialog()).not.toBeNull();
+  click('Cancel');
+  click('Add connection');
+  entry('Custom MCP server');
+  expect(dialog()?.textContent).toContain('Add MCP server');
 });
 
 test('Remove asks first, warning about deploying projects and, when it is the update connection, Relay updates', async () => {
@@ -141,7 +216,7 @@ test('the modal has exactly the picker, host, label, username and token: Add sta
   const screen = renderIntegrations();
   await screen.show([connection('harbor', 'Harbor · deploy-bot', { status: 'needs_secret', config: { registry: 'registry.example.com:8443', username: 'deploy-bot', scheme: 'http' }, hasSecret: false, secretHint: null }), connection('hub', 'Docker Hub · shepless')]);
 
-  click('Add integration');
+  addRegistry();
   const labels = () => Array.from((dialog() as HTMLElement).querySelectorAll('label')).map((each) => each.firstChild?.textContent);
   expect(labels()).toEqual(['Integration', 'Registry host', 'Label', 'Username', 'Access token']);
   expect(dialog()?.querySelector('[role="combobox"]')?.textContent).toBe('Docker'); // the Integration picker, on the only addable one
@@ -212,7 +287,7 @@ test('the modal has exactly the picker, host, label, username and token: Add sta
 test('a passed Test is recorded on the new connection, and a failing follow-up test never blocks the save', async () => {
   const screen = renderIntegrations();
   await screen.show([connection('hub', 'Docker Hub · shepless')]);
-  click('Add integration');
+  addRegistry();
   expect(dialog()?.textContent).toContain('Add integration');
   expect(dialog()?.querySelector('[role="combobox"]')?.textContent).toBe('Docker');
 
@@ -238,16 +313,17 @@ test('a passed Test is recorded on the new connection, and a failing follow-up t
   expect(dialog()).toBeNull();
 });
 
-test('the MCP servers section sits below Connected, counts the host\'s servers and removes one through the shared confirm', async () => {
+test('an MCP card\'s Edit opens the sheet on the stored server and Remove… confirms before removing it', async () => {
   const screen = renderIntegrations();
-  await screen.show([], [{
-    id: 'linear', name: 'Linear', slug: 'linear', transport: 'http', url: 'https://mcp.linear.app/sse', httpKind: 'sse', authMode: 'headers', command: null, args: [],
-    entries: [], oauth: null, defaultScope: 'lead_and_playbooks', status: 'connected', toolCount: 14, toolNames: [], lastTestedAt: null, lastError: null, usedByProjects: 2, createdAt: 0, updatedAt: 0,
-  }]);
-  expect(Array.from(document.querySelectorAll('section h2')).map((each) => each.textContent?.slice(0, 11))).toEqual(['Built in2No', 'Connected0', 'MCP servers']);
-  expect(section('MCP servers').querySelector('h2')?.textContent).toContain('1');
-  await pick('Linear actions', 'Remove…');
-  expect(dialog()?.textContent).toContain('Remove Linear?');
+  await screen.show([], [server('linear')]);
+  await pick('linear actions', 'Edit');
+  expect(dialog()?.textContent).toContain('Edit MCP server');
+  click('Cancel');
+  await pick('linear actions', 'Remove…');
+  expect(dialog()?.textContent).toContain('Remove linear?');
+  expect(dialog()?.textContent).toContain('2 projects use it');
   click('Remove', dialog() as HTMLElement);
   expect(screen.calls('integrations.mcp')).toEqual([{ op: 'remove', id: 'linear' }]);
+  await screen.answer('integrations.mcp', { servers: [] });
+  expect(dialog()).toBeNull();
 });

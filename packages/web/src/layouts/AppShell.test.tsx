@@ -122,7 +122,7 @@ test('desktop Settings has a Back to the project (or Home) and the five sections
   const rail = find('nav[aria-label="Settings"]');
   const [back, ...sections] = buttons(rail);
   expect(back?.textContent).toBe('Back to RelayEsc');
-  expect(sections.map((button) => button.textContent)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Server & Updates']);
+  expect(sections.map((button) => button.textContent)).toEqual(['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates']);
   expect(find('[aria-current="page"]', rail).textContent).toBe('Workflows');
   expect(dots(rail, 'Update available')).toBe(1);
   click(sections[4] as HTMLElement);
@@ -237,7 +237,7 @@ test('on a phone the Settings root lists the five sections, a tap pushes one und
   expect(document.body.textContent).toContain('Applies to all projects on this host');
   const list = find('nav[aria-label="Settings sections"]');
   const rows = buttons(list);
-  expect(rows.map((button) => button.textContent)).toEqual(['General', 'Subscriptions', 'Integrations', 'Workflows', 'Server & Updates']);
+  expect(rows.map((button) => button.textContent)).toEqual(['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates']);
   expect(dots(list, 'Update available')).toBe(1);
   expect(document.body.textContent).toContain('v3.20.0');
   click(buttons(find('header')).find((button) => button.getAttribute('aria-label') === 'Back to Relay') as HTMLElement);

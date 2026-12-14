@@ -2,16 +2,14 @@ import { mcpCardStatus, mcpIsLarge, type McpServer } from '@relay-v3/contract';
 import { useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { McpRemoveDialog } from './IntegrationRemoveDialog';
-import { McpServerSheet } from './McpServerSheet';
 import { oauthFailed, SignIn } from './McpSignIn';
 import { Badge } from './relay/Badge';
-import { Button, ButtonGroup } from './relay/Button';
-import { Chip, Section, Skeleton } from './relay/Extras';
+import { Button } from './relay/Button';
+import { Chip } from './relay/Extras';
 import { Icon } from './relay/Icon';
-import { Column, Divider, Grid, Row, Text } from './relay/Layout';
+import { Column, Divider, Row, Text } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
-import { Card, EmptyState, IconTile } from './relay/Panel';
+import { Card, IconTile } from './relay/Panel';
 import { StatusBadge, type StatusTone } from './relay/Status';
 import { ago } from './WorkBoard';
 
@@ -21,62 +19,6 @@ const STATUS: Readonly<Record<ReturnType<typeof mcpCardStatus>, { readonly label
   error: { label: 'Error', tone: 'failed' },
   auth_required: { label: 'Sign-in needed', tone: 'needs_user' },
 };
-
-interface SectionProps {
-  /** The servers from the `integrations` view; null until it has a value. */
-  readonly servers: readonly McpServer[] | null;
-}
-
-/** The host's external MCP servers: what each is, whether it works, and Add, Edit, Test, Sign in and Remove. */
-export function McpServersSection({ servers }: SectionProps) {
-  const [removing, setRemoving] = useState<McpServer | null>(null);
-  // the id, not the server, so the open sheet follows the live view (an OAuth sign-in lands while it is open)
-  const [sheet, setSheet] = useState<'new' | string | null>(null);
-  const onAdd = () => setSheet('new');
-  const editing = sheet === null || sheet === 'new' ? null : (servers?.find((each) => each.id === sheet) ?? null);
-  return (
-    <>
-      <Section title="MCP servers" {...(servers !== null && { count: servers.length })} hint="Tools AI agents can call on demand — enabled per project">
-        {servers !== null && servers.length > 0 && <ButtonGroup><Button size="sm" icon="plus" onClick={onAdd}>Add MCP server</Button></ButtonGroup>}
-        <SectionBody servers={servers} onAdd={onAdd} onEdit={(server) => setSheet(server.id)} onRemove={setRemoving} />
-      </Section>
-      {removing !== null && <McpRemoveDialog key={removing.id} server={removing} onClose={() => setRemoving(null)} />}
-      {sheet !== null && (sheet === 'new' || editing !== null) && <McpServerSheet key={sheet} server={editing} onClose={() => setSheet(null)} />}
-    </>
-  );
-}
-
-interface BodyProps extends SectionProps {
-  readonly onAdd: () => void;
-  readonly onEdit: (server: McpServer) => void;
-  readonly onRemove: (server: McpServer) => void;
-}
-
-function SectionBody({ servers, onAdd, onEdit, onRemove }: BodyProps) {
-  if (servers === null) {
-    return (
-      <div aria-busy="true">
-        <Grid cols={2}>{[0, 1].map((index) => <Skeleton key={index} className="h-28 w-full" />)}</Grid>
-      </div>
-    );
-  }
-  if (servers.length === 0) {
-    return (
-      <EmptyState
-        size="panel"
-        icon="plug"
-        title="No MCP servers yet"
-        description="Add a server to give AI agents extra tools they can call on demand. Each project switches on the ones it wants."
-        action={<Button size="sm" icon="plus" onClick={onAdd}>Add MCP server</Button>}
-      />
-    );
-  }
-  return (
-    <Grid cols={2}>
-      {servers.map((server) => <McpCard key={server.id} server={server} onEdit={() => onEdit(server)} onRemove={() => onRemove(server)} />)}
-    </Grid>
-  );
-}
 
 /** How the server authenticates: OAuth (alongside any custom header it also sends), its first sealed or plain entry, or the bare mode. */
 function AuthChip({ server }: { readonly server: McpServer }) {
@@ -89,12 +31,12 @@ function AuthChip({ server }: { readonly server: McpServer }) {
   return <Chip icon="shield">{server.authMode === 'headers' ? 'Headers' : 'No auth'}</Chip>;
 }
 
-function ToolsBadge({ server }: { readonly server: McpServer }) {
-  if (server.toolCount === null) return null;
-  const label = `${server.toolCount} ${server.toolCount === 1 ? 'tool' : 'tools'}`;
+/** The capability badge: Agent tools, with its tool count once probed; amber when the toolset is large. */
+function CapabilityBadge({ server }: { readonly server: McpServer }) {
+  const label = server.toolCount === null ? 'Agent tools' : `Agent tools · ${server.toolCount} ${server.toolCount === 1 ? 'tool' : 'tools'}`;
   return mcpIsLarge(server)
     ? <Badge className="bg-warning/12 text-warning"><Icon name="triangle-alert" size={12} />{label}</Badge>
-    : <Badge>{label}</Badge>;
+    : <Badge><Icon name="wrench" size={12} />{label}</Badge>;
 }
 
 interface CardProps {
@@ -103,7 +45,8 @@ interface CardProps {
   readonly onRemove: () => void;
 }
 
-function McpCard({ server, onEdit, onRemove }: CardProps) {
+/** One external MCP server as a connection card: what it is, whether it works, and Test, Sign in, Edit and Remove. */
+export function McpCard({ server, onEdit, onRemove }: CardProps) {
   const status = mcpCardStatus(server);
   const badge = STATUS[status];
   const [testing, setTesting] = useState(false);
@@ -129,7 +72,7 @@ function McpCard({ server, onEdit, onRemove }: CardProps) {
     { id: 'remove', label: 'Remove…', icon: 'trash-2', destructive: true, onSelect: onRemove } as const,
   ];
   return (
-    <Card aria-label={`${server.name} MCP server`}>
+    <Card aria-label={`${server.name}, agent tools`}>
       <Row gap={3}>
         <IconTile icon={server.transport === 'http' ? 'globe' : 'terminal'} size="lg" />
         <Column gap={0} className="min-w-0 flex-1">
@@ -140,12 +83,11 @@ function McpCard({ server, onEdit, onRemove }: CardProps) {
         <ActionMenu label={`${server.name} actions`} variant="ghost" size="sm" items={items} />
       </Row>
       <Row gap={2} wrap>
-        <Badge variant="outline">{server.transport === 'http' ? 'HTTP' : 'Command'}</Badge>
-        <ToolsBadge server={server} />
+        <CapabilityBadge server={server} />
         <AuthChip server={server} />
         {server.transport === 'stdio' && <Text variant="small" muted>Spawns per session</Text>}
       </Row>
-      {mcpIsLarge(server) && <Text variant="small" as="p" className="text-warning">Large toolset — keep on Lead &amp; Playbooks only to save context.</Text>}
+      {mcpIsLarge(server) && <Text variant="small" as="p" className="text-warning">Large toolset — keep it on Lead &amp; Playbooks to save context.</Text>}
       <Divider />
       <Row gap={2} wrap>
         <Footer server={server} status={status} />
