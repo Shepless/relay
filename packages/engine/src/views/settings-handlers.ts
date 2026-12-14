@@ -6,7 +6,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
-import { syncOpenPrStates } from '../git/milestone-branch';
+import { syncOpenPrStates, type MergedPullRequests } from '../git/milestone-branch';
 import { checkoutMismatch, validateTargetBranch } from '../git/target-branch';
 import type { Worktrees } from '../git/worktrees';
 import { retentionDaysOf } from '../files/store';
@@ -56,11 +56,11 @@ type SettingsProcedures = Pick<RpcHandlerMap,
  * its GitHub remote are; without it, none of those can be found. `check`: where a run of the project check keeps its
  * output, what stops it (the session's drain), the clock its outcome is kept by, and the `test` lease it runs under
  * (contained by the lease's budget); without it, the check cannot run. `worktrees`: with them, reading the pull requests
- * also settles the open ones GitHub has merged or closed.
+ * also settles the open ones GitHub has merged or closed, telling `onMerged` which merged.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
   check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased },
-  env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees): SettingsProcedures {
+  env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees, onMerged?: (merged: MergedPullRequests) => void): SettingsProcedures {
   const read = (sql: string): string | null => (conn.prepare(sql).get() as { value: string | null }).value;
   const write = (column: 'house_rules' | 'check_command', value: string | null): void => {
     conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(value);
@@ -69,7 +69,8 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     if (repoDir === undefined) return refused('This engine was not told where the repository is');
     const standing = await probeGitHub(repoDir, run);
     if (!standing.canOpen || worktrees === undefined) return standing;
-    const synced = await syncOpenPrStates({ conn, worktrees, run });
+    const synced = await syncOpenPrStates({ conn, worktrees, run, now: check?.now ?? Date.now });
+    if (synced.ok) onMerged?.(synced.merged);
     return synced.ok ? standing : { ...standing, reason: synced.reason };
   };
   /** The target branch cannot move under a slice in the merge queue: it lands on the branch the target names now. */

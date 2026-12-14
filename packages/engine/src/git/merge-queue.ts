@@ -7,18 +7,15 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { FailureKind } from '../pipeline/policy';
 import { pendingResolution } from '../pipeline/resolve-conflict';
+import type { LandedRange } from '../pipeline/revert';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit } from './git';
 import { enableAutoMerge, pushBranch, runCommand, upsertPullRequest, type RunCommand } from './github';
-import { ensureMilestoneBranch, fastForwardBranch } from './milestone-branch';
+import { ensureMilestoneBranch, fastForwardBranch, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
 /** A slice that reached `main`: the commits main moved between and the paths that changed, for the dirty-path watchers. */
-export interface Landed {
-  readonly sliceId: string;
-  readonly from: string;
-  readonly to: string;
-  readonly paths: readonly string[];
+export interface Landed extends LandedRange {
   /** False when the tested tree landed as it was (main had not moved); true when it was rebased and tested again. */
   readonly retested: boolean;
 }
@@ -216,39 +213,42 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   }
 
   /**
-   * Lands the build's `tip` where its lane says, marks the build merged, removes it and, for `direct`, announces what
-   * changed on main. A dispatch already aborted (and settled as failed by the runner) stops here, before anything moves.
+   * Lands the build's `tip` where its lane says, marks the build merged, removes it and, for `direct` (or a pull request merged
+   * at once), announces what changed on the target branch. A dispatch already aborted (and settled as failed by the runner) stops here, before anything moves.
    */
   private async finish(context: StepContext, build: Worktree, lane: Lane, tip: string, retested: boolean): Promise<StepResult> {
     context.signal.throwIfAborted();
     const { conn, worktrees } = this.options;
     const from = lane.base;
     let summary = retested ? 'Rebased, tested again and merged' : 'Merged as tested';
+    let landed: LandedRange | null = null;
     // Commits the lane already holds need no pull request: the slice is landed on the target as it stands.
     if (lane.mode === 'pull_request' && tip !== from) {
       const delivered = await this.deliverPullRequest(context, build, lane, tip);
       if (!delivered.ok) return failed(delivered.reason);
       summary = delivered.summary;
+      landed = delivered.landed && { sliceId: context.sliceId, ...delivered.landed };
     } else {
       const refused = lane.branch && tip !== from ? await fastForwardBranch(worktrees.project.repoDir, lane.branch, from, tip, lane.worktreeDir) : null;
       if (refused) return failed(refused);
       conn.transaction(() => (conn.prepare(SET_LANDED).run(lane.branch ?? lane.target, context.sliceId), conn.changed('slices', context.sliceId)));
+      if (lane.mode === 'direct') landed = { sliceId: context.sliceId, from, to: tip, paths: tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip) };
     }
     worktrees.setState(build, 'merged');
     await worktrees.remove(build, 'merged');
-    if (lane.mode === 'direct') {
-      const paths = tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip);
-      this.emit('landed', { sliceId: context.sliceId, from, to: tip, paths, retested });
-    }
+    if (landed) this.emit('landed', { ...landed, retested });
     return { outcome: 'succeeded', summary };
   }
 
   /**
    * Pushes the slice's commits as `relay/slice-<id>`, opens (or updates) its pull request on the target branch and, when
    * the project merges by itself, asks GitHub to merge it. A repository that refuses auto-merge leaves the pull request
-   * open for the owner; a failed push or pull request fails the step, which a retry repeats safely.
+   * open for the owner; a failed push or pull request fails the step, which a retry repeats safely. One merged at once has
+   * its commits fetched and the local target branch fast-forwarded to them, and says what the target moved by.
    */
-  private async deliverPullRequest(context: StepContext, build: Worktree, lane: Lane, tip: string): Promise<{ ok: true; summary: string } | { ok: false; reason: string }> {
+  private async deliverPullRequest(
+    context: StepContext, build: Worktree, lane: Lane, tip: string,
+  ): Promise<{ ok: true; summary: string; landed: Omit<LandedRange, 'sliceId'> | null } | { ok: false; reason: string }> {
     const { conn, worktrees } = this.options;
     const run = this.options.run ?? runCommand;
     const repo = worktrees.project.repoDir;
@@ -277,7 +277,8 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
         conn.prepare(SET_DELIVERY).run(branch, pr.value.number, pr.value.url, state, state === 'merged' ? lane.target : null, context.sliceId);
         conn.changed('slices', context.sliceId);
       });
-      return { ok: true, summary };
+      const moved = state === 'merged' ? await syncTargetBranch(repo, run, lane.target) : null;
+      return { ok: true, summary, landed: moved && { ...moved, paths: await changedPaths(repo, moved.from, moved.to) } };
     } finally {
       await gitTest(repo, ['branch', '-D', branch]);
     }

@@ -2,7 +2,6 @@
 import { isId, readPlan, validatePlan, type SliceId } from '@relay-v3/contract';
 import { RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import type { Landed } from '../git/merge-queue';
 
 /** Whether milestone row `milestone` has been released (derived from its slices, as a train release may ship it): it then takes no more slices. */
 export const RELEASED = (milestone: string): string =>
@@ -44,12 +43,25 @@ const newId = (): string => {
   return id;
 };
 
+/** Where a slice landed: the commits the target branch moved between and the paths that changed. */
+export interface LandedRange {
+  readonly sliceId: string;
+  readonly from: string;
+  readonly to: string;
+  readonly paths: readonly string[];
+}
+
+/** Writes where a slice landed, inside the caller's transaction (which also announces the slice's change). */
+export function writeLanded(conn: SqlConnection, at: number, { sliceId, from, to, paths }: LandedRange): void {
+  conn.prepare(LANDED).run(from, to, JSON.stringify(paths), at, sliceId);
+}
+
 /** Keeps where a slice landed on main (a landing a restart found already done moved nothing, and keeps the first). */
-export function recordLanded(conn: SqlConnection, now: () => number, { sliceId, from, to, paths }: Landed): void {
-  if (from === to) return;
+export function recordLanded(conn: SqlConnection, now: () => number, landed: LandedRange): void {
+  if (landed.from === landed.to) return;
   conn.transaction(() => {
-    conn.prepare(LANDED).run(from, to, JSON.stringify(paths), now(), sliceId);
-    conn.changed('slices', sliceId);
+    writeLanded(conn, now(), landed);
+    conn.changed('slices', landed.sliceId);
   });
 }
 

@@ -299,7 +299,7 @@ test('direct mode records the target branch as where a slice landed', async () =
   expect(slice(conn, 's1')).toMatchObject({ landed: 'main', state: null, number: null });
 });
 
-test('pull_request mode pushes the slice, opens, edits and auto-merges its pull request, and never moves main', async () => {
+test('pull_request mode pushes the slice, opens, edits and auto-merges its pull request, and moves main only to what GitHub merged at once', async () => {
   const origin = addOrigin(repo.root, repo.repo);
   const conn = testProject();
   setSettings(conn, "delivery_mode = 'pull_request'");
@@ -308,7 +308,18 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
   };
   let current = 's1';
   let autoReply: { ok: true; stdout: string } | { ok: false; reason: string } = { ok: true, stdout: '' };
+  // GitHub's squash merge, as another clone pushing its result to origin's main.
+  const github = join(repo.root, 'github');
+  const squashed = (): { ok: true; stdout: string } => {
+    sh(repo.root, 'clone', '--quiet', origin, github);
+    sh(github, 'config', 'user.name', 'GitHub');
+    sh(github, 'config', 'user.email', 'github@relay.invalid');
+    commit(github, { 'c.txt': 'c' }, 'c (#9)');
+    sh(github, 'push', '--quiet', 'origin', 'main');
+    return { ok: true, stdout: '' };
+  };
   const { run, calls } = fakeGitHub((args) => {
+    if (args === 'pr merge 9 --squash --delete-branch') return squashed();
     if (args.startsWith('pr list')) return replies[current];
     if (args.startsWith('pr create')) return { ok: true, stdout: 'https://github.com/o/r/pull/7\n' };
     if (args.startsWith('pr edit')) return { ok: true, stdout: '' };
@@ -341,11 +352,13 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
   const afterAuto = calls.length;
   expect(await runner.run('s3')).toEqual({ status: 'done' });
   expect(calls.slice(afterAuto).some((call) => call.startsWith('gh pr edit 9'))).toBe(true);
-  expect(calls.at(-1)).toBe('gh pr merge 9 --squash --delete-branch');
+  expect(calls.at(-2)).toBe('gh pr merge 9 --squash --delete-branch');
   expect(slice(conn, 's3')).toMatchObject({ number: 9, state: 'merged', landed: 'main' });
 
-  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
-  expect(landed).toEqual([]);
+  // Fetched and fast-forwarded (main is checked out, so its files follow), and recorded as where the slice landed.
+  const merged = sh(github, 'rev-parse', 'HEAD');
+  expect([sh(repo.repo, 'rev-parse', 'main'), read(repo.repo, 'c.txt')]).toEqual([merged, 'c']);
+  expect(landed).toEqual([{ sliceId: 's3', from: main, to: merged, paths: ['c.txt'], retested: false }]);
   expect(sh(repo.repo, 'branch', '--list', 'relay/slice-*')).toBe('');
   expect(worktrees.buildFor(String(runtimeRow(conn, 's1').run_id))).toBeUndefined();
 });

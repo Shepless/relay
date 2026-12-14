@@ -15,6 +15,7 @@ import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
 import { gitHandlers } from './git-handlers';
 import { ViewHub, type ViewSources } from './hub';
+import type { MergedPullRequests } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import { planSource, roadmapPlan } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
@@ -148,9 +149,10 @@ export interface EngineSessionOptions {
   readonly version: string;
   /**
    * The live pipeline: told to carry on whenever the host's workflows or quota arrive, and closed by the drain (after
-   * the chats' runners, before the database). Its procedures come in through `handlers`.
+   * the chats' runners, before the database). Its procedures come in through `handlers`; it is also told which pull
+   * requests a settings read found merged, so the releases follow.
    */
-  readonly pipeline?: { resume(): void; close(): Promise<void> };
+  readonly pipeline?: { resume(): void; close(): Promise<void>; pullRequestsMerged(merged: MergedPullRequests): void };
   /**
    * The agents' one hop to the host (`HostBridge`): given every preview and host reply, and closed first by the drain,
    * so a tool call still waiting on the host is refused rather than left hanging.
@@ -249,7 +251,7 @@ export class EngineSession {
       ...projectHandlers(conn, this.now, options.blobs, options.recordsDir),
       ...settingsHandlers(conn, options.repoDir, undefined, {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
-      }, process.env, options.worktrees),
+      }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged)),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
       ...(options.repoDir && options.worktrees ? gitHandlers({ conn, repoDir: options.repoDir, worktrees: options.worktrees, signal: this.stopCalls.signal }) : {}),
       ...recordsHandlers(options, this.now, onDeleted, chat),

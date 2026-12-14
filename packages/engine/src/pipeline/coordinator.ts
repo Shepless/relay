@@ -2,7 +2,7 @@
 import type { ReviewVerdict, RpcHandlerMap, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
-import { landMilestoneBranch } from '../git/milestone-branch';
+import { landMilestoneBranch, type MergedPullRequests } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
 import { preflight } from '../routing/router';
@@ -444,7 +444,10 @@ export class PipelineCoordinator {
     const state = this.conn.transaction(() => {
       const at = this.now();
       if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
-      const rt = this.refreshModels(this.building(sliceId));
+      const building = this.building(sliceId);
+      // Only a held failure is retried: resetting an unheld slice's counters would clear its merge place mid-flight, and a gate is settled by `resolveGate`.
+      if (building.hold === null || building.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step: there is nothing to retry`);
+      const rt = this.refreshModels(building);
       const plan = this.retryRestart(rt, note);
       const kind = plan ? plan.kind : null;
       const restartAt = plan ? plan.step : null;
@@ -712,6 +715,15 @@ export class PipelineCoordinator {
     const body = outcomeNote(row, outcome, at);
     this.conn.transaction(() => keepMail(this.conn, { runId: row.runId, from: null, to, kind: 'report', body, at }, this.options.blobs));
     this.options.onMail?.(to);
+  }
+
+  /** Pull requests a sync found merged put their slices (or a milestone's) on the target branch: the releases they complete are prepared. */
+  pullRequestsMerged({ sliceIds, milestoneIds }: MergedPullRequests): void {
+    for (const sliceId of sliceIds) {
+      const releaseId = this.releases.sliceDone(sliceId);
+      if (releaseId) this.prepareRelease(releaseId);
+    }
+    for (const milestoneId of milestoneIds) this.milestoneLanded(milestoneId);
   }
 
   /** Its slices now sit on the target branch: under `auto_on_milestone` the milestone's release is prepared, as a last slice's merge would. */

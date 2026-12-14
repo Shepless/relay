@@ -46,6 +46,8 @@ const LIVE_OF_RUN = `SELECT ${COLUMNS} FROM worktrees WHERE run_id = ? AND remov
 const LIVE_IN_STATE = `SELECT ${COLUMNS} FROM worktrees WHERE kind = ? AND state = ? AND removed_at IS NULL`;
 const FIRST_IN_STATE = `${LIVE_IN_STATE} LIMIT 1`;
 const COUNT_LIVE = 'SELECT count(*) AS n FROM worktrees WHERE kind = ? AND removed_at IS NULL';
+/** Detached build worktrees (replays, a release's clean tree): none is alive when the engine starts, so any still live was leaked by a crash. */
+const LIVE_DETACHED = `SELECT ${COLUMNS} FROM worktrees WHERE kind = 'build' AND branch IS NULL AND removed_at IS NULL`;
 const LIVE_IDS = 'SELECT id FROM worktrees WHERE kind = ? AND removed_at IS NULL';
 const FREE_LOOKS = "UPDATE worktrees SET state = 'idle' WHERE kind = 'look' AND state = 'busy' AND removed_at IS NULL";
 
@@ -61,6 +63,9 @@ interface WorktreeSpec {
 
 /** The project's git service: its main branch, and the worktrees made from it. */
 export class Worktrees {
+  /** Milestone worktrees being made, by milestone: parallel slices of one milestone share the one in flight rather than each clearing the other's half-made folder. */
+  private readonly milestoneBuilds = new Map<string, Promise<Worktree>>();
+
   constructor(
     private readonly conn: SqlConnection,
     readonly project: GitProject,
@@ -102,7 +107,15 @@ export class Worktrees {
    * the id `milestone-<id>` and tied to no run, so `recover` keeps it. One already there is returned as it is; one whose
    * folder was lost is checked out again on the same branch, its commits intact.
    */
-  async ensureMilestoneWorktree(milestoneId: string, branch: string, baseCommit: string): Promise<Worktree> {
+  ensureMilestoneWorktree(milestoneId: string, branch: string, baseCommit: string): Promise<Worktree> {
+    const running = this.milestoneBuilds.get(milestoneId);
+    if (running) return running;
+    const made = this.makeMilestoneWorktree(milestoneId, branch, baseCommit).finally(() => this.milestoneBuilds.delete(milestoneId));
+    this.milestoneBuilds.set(milestoneId, made);
+    return made;
+  }
+
+  private async makeMilestoneWorktree(milestoneId: string, branch: string, baseCommit: string): Promise<Worktree> {
     const id = milestoneWorktreeId(milestoneId);
     const live = this.conn.prepare(LIVE_BY_ID).get(id) as Worktree | undefined;
     if (live?.state === 'ready' && existsSync(live.path)) return live;
@@ -282,7 +295,8 @@ export class Worktrees {
   /**
    * Run once when the engine starts: a worktree a crash left half made, or a clone left half pruned, is removed (a
    * milestone worktree's branch is kept, as it may hold the milestone's commits), and a look clone the dead engine had
-   * lent out is idle again (it is reset before anyone reads it), and a folder no live row owns is deleted.
+   * lent out is idle again (it is reset before anyone reads it), a detached build worktree (a replay, or a release's clean
+   * tree) the dead engine never removed is removed, and a folder no live row owns is deleted.
    */
   async recover(): Promise<void> {
     for (const kind of ['build', 'look'] as const) {
@@ -291,6 +305,7 @@ export class Worktrees {
       }
     }
     for (const clone of this.live('look', 'removing')) await this.remove(clone);
+    for (const detached of this.conn.prepare(LIVE_DETACHED).all() as unknown as Worktree[]) await this.remove(detached);
     this.conn.transaction(() => this.conn.prepare(FREE_LOOKS).run());
     await this.sweepOrphans();
   }

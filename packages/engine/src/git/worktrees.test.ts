@@ -280,6 +280,29 @@ test('an install whose lease is refused fails the setup without running', async 
   expect(sh(repo.repo, 'branch', '--list', 'relay/*')).toBe('');
 });
 
+test('recover removes detached build worktrees a crash left (a release\'s clean tree), keeping branch builds', async () => {
+  const { conn, worktrees, runId } = setup();
+  const build = await worktrees.createBuild(runId, 'relay/s1');
+  const clean = await worktrees.createReplay(null, sh(repo.repo, 'rev-parse', 'HEAD'), { install: false });
+
+  await worktrees.recover();
+
+  expect([existsSync(clean.path), conn.prepare('SELECT state FROM worktrees WHERE id = ?').get(clean.id)]).toEqual([false, { state: 'removed' }]);
+  expect(worktrees.buildFor(runId)).toMatchObject({ id: build.id, state: 'ready' });
+});
+
+test('parallel slices of one milestone share the one milestone worktree being made, not clearing each other\'s', async () => {
+  const { worktrees } = setup();
+  const base = sh(repo.repo, 'rev-parse', 'main');
+  const made = await Promise.all([1, 2, 3].map(() => worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base)));
+  expect(made.map((each) => each.state)).toEqual(['ready', 'ready', 'ready']);
+  expect(new Set(made.map((each) => each.path)).size).toBe(1);
+  expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(2);
+  // Once settled, nothing stays in flight: a lost folder is made again.
+  rmSync(made[0]!.path, { recursive: true });
+  expect(existsSync((await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base)).path)).toBe(true);
+});
+
 test('a milestone worktree is made on its branch, survives recover, is revived when its folder is lost, and is removed with its branch', async () => {
   const { conn, worktrees } = setup();
   const base = sh(repo.repo, 'rev-parse', 'main');

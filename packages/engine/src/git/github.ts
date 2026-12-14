@@ -159,6 +159,8 @@ export interface SyncedPullRequest extends PullRequestRef {
   readonly head: string;
   readonly base: string;
   readonly state: 'open' | 'merged' | 'closed';
+  /** The commit a merged pull request left on its base (`gh`'s `mergeCommit.oid`); null while not merged. */
+  readonly mergeCommit: string | null;
 }
 
 const STATES: Record<string, SyncedPullRequest['state']> = { OPEN: 'open', MERGED: 'merged', CLOSED: 'closed' };
@@ -169,12 +171,13 @@ function syncedPullRequestOf(row: unknown): SyncedPullRequest | null {
   const state = typeof row.state === 'string' ? STATES[row.state] : undefined;
   if (!state || typeof row.number !== 'number' || typeof row.url !== 'string') return null;
   if (typeof row.headRefName !== 'string' || typeof row.baseRefName !== 'string') return null;
-  return { number: row.number, url: row.url, head: row.headRefName, base: row.baseRefName, state };
+  const mergeCommit = isRecord(row.mergeCommit) && typeof row.mergeCommit.oid === 'string' ? row.mergeCommit.oid : null;
+  return { number: row.number, url: row.url, head: row.headRefName, base: row.baseRefName, state, mergeCommit };
 }
 
 /** The most recent pull requests in any state, for settling which of Relay's open ones have merged. */
 export async function listPullRequestsForSync(repoDir: string, run: RunCommand): Promise<Outcome<SyncedPullRequest[]>> {
-  const list = await run('gh', ['pr', 'list', '--state', 'all', '--json', 'number,url,state,headRefName,baseRefName', '--limit', String(SYNC_LIMIT)], repoDir);
+  const list = await run('gh', ['pr', 'list', '--state', 'all', '--json', 'number,url,state,headRefName,baseRefName,mergeCommit', '--limit', String(SYNC_LIMIT)], repoDir);
   if (!list.ok) return list;
   const rows = parseJson(list.stdout);
   const pulls = Array.isArray(rows) ? rows.map(syncedPullRequestOf) : [null];

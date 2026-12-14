@@ -221,7 +221,7 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
       } },
     },
     milestoneLanding: {
-      conn: deps.conn, worktrees: deps.worktrees, run: runGitHub,
+      conn: deps.conn, worktrees: deps.worktrees, run: runGitHub, now: deps.now,
       retest: (worktree, signal) => runCheck(deps, worktree.path, signal, () => undefined),
     },
     settled: (key) => calls.settled(key),

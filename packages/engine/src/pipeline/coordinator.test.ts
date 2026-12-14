@@ -369,6 +369,33 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.conn.prepare('SELECT state FROM runs WHERE slice_id = ?').get(ids.s3)).toEqual({ state: 'stopped' });
   });
 
+  test('retry refuses a slice that is running unheld or parked at an owner gate, leaving its counters and merge place alone', async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'gated' }), { build: ['hang'] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'build'));
+    const runtime = (id: Name): unknown => e.conn.prepare('SELECT * FROM pipeline_runtime WHERE slice_id = ?').get(ids[id]);
+    e.conn.prepare('UPDATE pipeline_runtime SET retry_count = 2, merge_queue_seq = 5 WHERE slice_id = ?').run(ids.s1);
+    const running1 = runtime('s1');
+    await expect(rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never })).rejects.toThrow(/not held at a step/);
+    expect(runtime('s1')).toEqual(running1);
+
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'waiting_owner');
+    await expect(rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow(/not held at a step/);
+    await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'retry' })).rejects.toThrow(/not held at a step/);
+    expect(sliceRow(e.conn, ids.s2).hold?.code).toBe('waiting_owner');
+  });
+
+  test('pull requests a sync found merged prepare the milestone release their slice completes', async () => {
+    const e = await engine(project({ s1: 'docs' }));
+    await e.connect();
+    e.conn.prepare("UPDATE slices SET state = 'completed', pr_state = 'merged', landed_branch = 'main' WHERE id = ?").run(ids.s1);
+    e.pipeline.pullRequestsMerged({ sliceIds: [ids.s1], milestoneIds: [] });
+    await until(() => releaseState(e) === 'awaiting_gate', true);
+    expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });
+  });
+
   test("the owner's answers at a gate and at a held failure move the slice on", async () => {
     const e = await engine(project({ s1: 'gated', s2: 'docs' }), { test: ['ok', 'fail', 'fail', 'fail'] });
     await e.connect();

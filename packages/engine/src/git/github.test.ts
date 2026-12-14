@@ -81,13 +81,13 @@ test('enableAutoMerge: auto, repository auto-merge off, and nothing left to wait
 });
 
 test('listPullRequestsForSync maps states and refuses output it cannot read', async () => {
-  const json = '[{"baseRefName":"main","headRefName":"relay/slice-ab12cd34","number":42,"state":"MERGED","url":"https://github.com/octo/widgets/pull/42"},{"baseRefName":"main","headRefName":"feature","number":43,"state":"OPEN","url":"https://github.com/octo/widgets/pull/43"}]';
+  const json = '[{"baseRefName":"main","headRefName":"relay/slice-ab12cd34","mergeCommit":{"oid":"0a1b2c"},"number":42,"state":"MERGED","url":"https://github.com/octo/widgets/pull/42"},{"baseRefName":"main","headRefName":"feature","mergeCommit":null,"number":43,"state":"OPEN","url":"https://github.com/octo/widgets/pull/43"}]';
   const { run, calls } = fake(out(json));
   expect(await listPullRequestsForSync('/r', run)).toEqual({
     ok: true,
     value: [
-      { number: 42, url: 'https://github.com/octo/widgets/pull/42', head: 'relay/slice-ab12cd34', base: 'main', state: 'merged' },
-      { number: 43, url: 'https://github.com/octo/widgets/pull/43', head: 'feature', base: 'main', state: 'open' },
+      { number: 42, url: 'https://github.com/octo/widgets/pull/42', head: 'relay/slice-ab12cd34', base: 'main', state: 'merged', mergeCommit: '0a1b2c' },
+      { number: 43, url: 'https://github.com/octo/widgets/pull/43', head: 'feature', base: 'main', state: 'open', mergeCommit: null },
     ],
   });
   expect(calls[0]!.args.slice(0, 4)).toEqual(['pr', 'list', '--state', 'all']);

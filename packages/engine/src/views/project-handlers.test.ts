@@ -338,7 +338,8 @@ test('release.pullRequests settles open pull requests GitHub merged or closed, r
   let listed: Awaited<ReturnType<RunCommand>> = { ok: true, stdout: JSON.stringify([row(11, 'MERGED'), row(12, 'CLOSED'), row(13, 'OPEN')]) };
   const github = fakeGitHub((args) => (args === 'auth status' ? { ok: true, stdout: '' }
     : args.startsWith('pr list --state open') ? { ok: true, stdout: '[]' } : args.startsWith('pr list --state all') ? listed : undefined));
-  const handlers = settingsHandlers(engine.conn, repo, github.run, undefined, process.env, testWorktrees(engine.conn, root, repo));
+  const merged: unknown[] = [];
+  const handlers = settingsHandlers(engine.conn, repo, github.run, undefined, process.env, testWorktrees(engine.conn, root, repo), (found) => merged.push(found));
   await engine.session.receive({ type: 'view.sub', subId: 'plan', view: { name: 'plan', projectId: 'p1' } });
   const delivery = (plan: RpcOutput<'roadmap.get'>) => plan.milestones.map(({ branchName, prNumber, prUrl, prState, slices }) => ({
     branchName, prNumber, prUrl, prState,
@@ -361,6 +362,7 @@ test('release.pullRequests settles open pull requests GitHub merged or closed, r
   expect(engine.conn.prepare('SELECT id, pr_state AS state, landed_branch AS landed FROM slices ORDER BY position').all()).toEqual([
     { id: SLICE, state: 'merged', landed: 'main' }, { id: SPARE, state: 'closed', landed: null },
   ]);
+  expect(merged).toEqual([{ sliceIds: [SLICE], milestoneIds: [] }]);
   await settle();
   expect(delivery(patches(engine.sent, 'plan').at(-1) as RpcOutput<'roadmap.get'>)[0]?.slices).toEqual([
     { deliveryBranch: 'relay/chats', prNumber: 11, prState: 'merged', landedBranch: 'main' },
