@@ -44,6 +44,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 23, name: 'trigger_wake_hints' },
     { version: 24, name: 'mcp_servers' },
     { version: 25, name: 'theme_tints_and_accent' },
+    { version: 26, name: 'host_access_and_onboarding' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -53,7 +54,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
   expect(tables).toEqual(
     [
-      'agents', 'concurrency_leases', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'schema_migrations', 'settings',
+      'agents', 'concurrency_leases', 'host_access', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'schema_migrations', 'settings',
       'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'trigger_wake_hints', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
@@ -538,4 +539,16 @@ test('025 adds the accent column defaulting to violet, refuses an unknown accent
   expect(() => db.exec("UPDATE settings SET accent = 'pink'")).toThrow(/CHECK/);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+});
+
+test('migration 026 stamps onboarding on a host that already holds a project and leaves a fresh one undismissed', () => {
+  const upgraded = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 25));
+  upgraded.prepare("INSERT INTO projects (id, name, title, path, position, created_at, updated_at) VALUES ('p1', 'A', 'A', '/w/a', 1, 1, 1)").run();
+  migrate(plainConnection(upgraded), GLOBAL_MIGRATIONS);
+  expect(upgraded.prepare('SELECT onboarding_dismissed_at AS at FROM host_access').get()).toEqual({ at: expect.any(Number) });
+  expect(upgraded.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  const fresh = migratedGlobalDb();
+  expect(fresh.prepare('SELECT onboarding_dismissed_at AS at FROM host_access').get()).toEqual({ at: null });
+  expect(() => fresh.prepare("UPDATE host_access SET listen_mode = 'network'").run()).toThrow(/CHECK/);
 });

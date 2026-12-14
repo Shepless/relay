@@ -24,6 +24,7 @@ import subscriptionSecrets from './022_subscription_secrets';
 import triggerWakeHints from './023_trigger_wake_hints';
 import mcpServers from './024_mcp_servers';
 import themeTintsAndAccent from './025_theme_tints_and_accent';
+import hostAccessAndOnboarding from './026_host_access_and_onboarding';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -52,4 +53,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 23, name: 'trigger_wake_hints', sql: triggerWakeHints },
   { version: 24, name: 'mcp_servers', sql: mcpServers },
   { version: 25, name: 'theme_tints_and_accent', sql: themeTintsAndAccent },
+  { version: 26, name: 'host_access_and_onboarding', sql: hostAccessAndOnboarding },
 ];
