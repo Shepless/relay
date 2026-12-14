@@ -70,7 +70,9 @@ export class LiveHttpServer {
       commit();
     } catch (error) {
       if (this.current !== previous && this.current) this.discard(this.current.server);
-      this.current = samePort ? await this.restore(previous) : previous;
+      // a same-port move released `previous` already; nothing is served until the restore succeeds
+      this.current = samePort ? null : previous;
+      if (samePort) this.current = await this.restore(previous);
       throw new CodedError('failed', `Could not listen on ${host}:${port}: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!samePort) this.release(previous.server);

@@ -52,7 +52,10 @@ test('the environment wins: its port, host, Cloudflare setup and preview domain 
   await service.listen();
   // Cloudflare from the environment is a network deployment, as the Docker image was before
   expect(live.listen).toHaveBeenCalledWith('0.0.0.0', 8080);
-  expect(service.get()).toMatchObject({ authMode: 'cloudflare', port: 8080, previewDomain: 'p.example.com', envManaged: { port: true, host: true, cloudflare: true, previewDomain: true } });
+  expect(service.get()).toMatchObject({
+    authMode: 'cloudflare', bindHost: '0.0.0.0', port: 8080, previewDomain: 'p.example.com',
+    envManaged: { any: true, port: true, host: true, cloudflare: true, previewDomain: true, vars: ['PORT', 'RELAY_CF_TEAM_DOMAIN', 'RELAY_PREVIEW_DOMAIN'] },
+  });
 
   await expect(service.set({ port: 9090 })).rejects.toThrow('Managed by environment: unset PORT to edit in UI');
   await expect(service.set({ authMode: 'token' })).rejects.toThrow('unset RELAY_CF_TEAM_DOMAIN');
@@ -105,6 +108,41 @@ test('rotating the token invalidates earlier cookies and disconnects remote sock
   expect(await auth.authenticate({ headers: { cookie: oldCookie }, remoteAddress: '203.0.113.9' })).toBeNull();
   expect(mux.disconnectRemote).toHaveBeenCalledWith(4401, 'Access token rotated');
   await expect(setup().service.rotateToken()).rejects.toThrow('not on');
+});
+
+test('a token stored before the environment set Cloudflare Access is not rotated, so Cloudflare tabs stay connected', async () => {
+  const cloudflare: EnvOverrides = { ...NO_ENV, cloudflare: { value: { teamDomain: 't.cloudflareaccess.com', audience: ['aud'], allowedEmails: [] }, name: 'RELAY_CF_TEAM_DOMAIN' } };
+  const { service, store, mux } = setup(cloudflare);
+  store.save({ authMode: 'token' });
+  await expect(service.rotateToken()).rejects.toThrow('not on');
+  expect(store.get().tokenGeneration).toBe(1);
+  expect(mux.disconnectRemote).not.toHaveBeenCalled();
+});
+
+test('changes run one at a time: a save made while a bind is in flight builds on the one before it', async () => {
+  const { service, store, live, auth } = setup();
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const rebind = live.rebind.getMockImplementation();
+  live.rebind.mockImplementationOnce(async (host, port, commit) => (await gate, rebind?.(host, port, commit)));
+  const first = service.set({ listenMode: 'network', authMode: 'token' });
+  const second = service.set({ port: 4171 });
+  await Promise.resolve();
+  release();
+  await Promise.all([first, second]);
+  expect(live.rebind).toHaveBeenLastCalledWith('0.0.0.0', 4171, expect.any(Function));
+  expect(store.get()).toMatchObject({ listenMode: 'network', authMode: 'token', port: 4171 });
+  expect(await auth.authenticate(REMOTE)).toBeNull();
+});
+
+test('a save that leaves the sign-in as it was keeps the live token sessions', async () => {
+  const { service, auth } = setup();
+  await service.set({ authMode: 'token' });
+  const gate = auth.gate();
+  await unlock(auth, service.revealToken());
+  await service.set({ previewDomain: 'p.example.com', port: 4171 });
+  expect(auth.gate()).toBe(gate);
+  expect(service.get().activeSessionCount).toBe(1);
 });
 
 test('a failed bind keeps the stored choice, the sign-in and the preview domain as they were', async () => {

@@ -89,6 +89,17 @@ export function effectiveAccess(row: HostAccess, env: EnvOverrides): Effective {
   };
 }
 
+/** Which settings the environment fixes, and the variables that fix them, for the Access panel's read-only notes. */
+function envManagedOf(env: EnvOverrides) {
+  const vars = [env.port, env.host, env.cloudflare, env.previewDomain].flatMap((managed) => (managed ? [managed.name] : []));
+  // Cloudflare from the environment fixes the listen mode too (see listenModeOf)
+  return { any: vars.length > 0, port: env.port !== null, host: env.host !== null || env.cloudflare !== null, cloudflare: env.cloudflare !== null, previewDomain: env.previewDomain !== null, vars };
+}
+
+/** Whether `before` and `after` let in the same people, so the live sign-in (its sessions, rate limits and key cache) is kept. */
+const sameAuth = (before: Effective, after: Effective, patch: HostAccessPatch): boolean =>
+  before.authMode === after.authMode && JSON.stringify(before.cloudflare) === JSON.stringify(after.cloudflare) && patch.tokenBlob === undefined;
+
 const trimmedCsv = (items: readonly string[]): string | null => joinCsv(items.map((item) => item.trim()).filter((item) => item !== ''));
 const hostnameOrNull = (value: string | null): string | null => value?.trim().toLowerCase() || null;
 
@@ -147,6 +158,9 @@ interface Secrets {
 }
 
 export class HostAccessService {
+  /** Changes run one at a time: each reads the row the previous one committed, never one still being bound. */
+  private queue: Promise<unknown> = Promise.resolve();
+
   constructor(private readonly deps: HostAccessDeps) {}
 
   /** Applies the stored sign-in and starts listening where the stored choice and the environment say. */
@@ -161,9 +175,9 @@ export class HostAccessService {
   get() {
     const row = this.deps.store.get();
     const now = effectiveAccess(row, this.deps.env);
-    const { env } = this.deps;
     return {
       listenMode: now.listenMode,
+      bindHost: now.bindHost,
       port: now.port,
       authMode: now.authMode,
       tokenHint: row.tokenHint,
@@ -172,12 +186,16 @@ export class HostAccessService {
       cloudflare: now.cloudflare,
       previewDomain: now.previewDomain,
       onboardingDismissedAt: row.onboardingDismissedAt,
-      envManaged: { port: env.port !== null, host: env.host !== null || env.cloudflare !== null, cloudflare: env.cloudflare !== null, previewDomain: env.previewDomain !== null },
+      envManaged: envManagedOf(this.deps.env),
     };
   }
 
   /** Validates `change`, then moves the listener, the sign-in and the preview domain together; a bind failure changes nothing. */
-  async set(change: AccessChange): Promise<ReturnType<HostAccessService['get']>> {
+  set(change: AccessChange): Promise<ReturnType<HostAccessService['get']>> {
+    return this.serialized(() => this.change(change));
+  }
+
+  private async change(change: AccessChange): Promise<ReturnType<HostAccessService['get']>> {
     const row = this.deps.store.get();
     const before = effectiveAccess(row, this.deps.env);
     const patch = this.patchOf(row, this.withoutManaged(change, before));
@@ -196,9 +214,14 @@ export class HostAccessService {
   }
 
   /** A new token and cookie secret: every browser signed in with the old one is signed out at once. */
-  async rotateToken(): Promise<ReturnType<HostAccessService['get']>> {
+  rotateToken(): Promise<ReturnType<HostAccessService['get']>> {
+    return this.serialized(async () => this.rotate());
+  }
+
+  private rotate(): ReturnType<HostAccessService['get']> {
     const row = this.deps.store.get();
-    if (row.authMode !== 'token') throw new CodedError('conflict', 'Access token sign-in is not on');
+    // the effective mode: a stored token choice under an environment Cloudflare setup is not the live sign-in
+    if (effectiveAccess(row, this.deps.env).authMode !== 'token') throw new CodedError('conflict', 'Access token sign-in is not on');
     const patch = { ...this.sealedSecrets(), tokenGeneration: row.tokenGeneration + 1 };
     const next = { ...row, ...patch };
     const after = effectiveAccess(next, this.deps.env);
@@ -212,6 +235,12 @@ export class HostAccessService {
     }
     this.deps.mux.disconnectRemote(SIGNED_OUT, 'Access token rotated');
     return this.get();
+  }
+
+  private serialized<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(work);
+    this.queue = run.catch(() => undefined);
+    return run;
   }
 
   testCertificates(input: string): ReturnType<typeof testCloudflareCerts> {
@@ -275,7 +304,7 @@ export class HostAccessService {
     const moved = address === null || address.host !== after.bindHost || address.port !== after.port;
     const commit = (): void => void this.deps.store.save(patch);
     // the sign-in is in place before a wider listener opens, and put back if the bind or the save fails
-    this.applyAuth(next, after);
+    if (!sameAuth(before, after, patch)) this.applyAuth(next, after);
     try {
       if (moved) await this.deps.live.rebind(after.bindHost, after.port, commit);
       else commit();

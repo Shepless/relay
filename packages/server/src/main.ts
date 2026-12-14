@@ -138,11 +138,12 @@ function portOverride(vars: EnvVars): EnvOverrides['port'] {
  * `RELAY_SERVER_PORT` and `RELAY_PREVIEW_HOST`, so each is read when its v3 name is unset.
  */
 export function accessOverrides(vars: EnvVars): EnvOverrides {
-  const teamDomain = vars['RELAY_CF_TEAM_DOMAIN']?.trim();
+  // hostnames are case-insensitive and validated lowercase, so an env-managed one is lowercased like a stored one
+  const teamDomain = vars['RELAY_CF_TEAM_DOMAIN']?.trim().toLowerCase();
   const audience = parseCsv(vars['RELAY_CF_AUDIENCE']);
   const host = vars['RELAY_HOST']?.trim();
   const previewDomain = vars['RELAY_PREVIEW_DOMAIN']?.trim()
-    ? { value: vars['RELAY_PREVIEW_DOMAIN'].trim(), name: 'RELAY_PREVIEW_DOMAIN' }
+    ? { value: vars['RELAY_PREVIEW_DOMAIN'].trim().toLowerCase(), name: 'RELAY_PREVIEW_DOMAIN' }
     : legacyPreviewDomain(vars['RELAY_PREVIEW_HOST'])
       ? { value: legacyPreviewDomain(vars['RELAY_PREVIEW_HOST']), name: 'RELAY_PREVIEW_HOST' }
       : null;
@@ -182,9 +183,9 @@ export function resolveServerEnv(vars: EnvVars) {
  * (`preview.localhost`) is the domain itself and stays.
  */
 function legacyPreviewDomain(host: string | undefined): string {
-  const trimmed = host?.trim() ?? '';
+  const trimmed = host?.trim().toLowerCase() ?? '';
   const rest = trimmed.slice('preview.'.length);
-  return trimmed.toLowerCase().startsWith('preview.') && rest.includes('.') ? rest : trimmed;
+  return trimmed.startsWith('preview.') && rest.includes('.') ? rest : trimmed;
 }
 
 /** `RELAY_REGISTRY` as `host[:port]`; unset or blank is none, and one that is no registry is logged and left out. */

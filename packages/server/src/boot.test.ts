@@ -47,6 +47,9 @@ test('a v2 host\'s RELAY_SERVER_PORT and RELAY_PREVIEW_HOST are read when PORT a
   expect(previewOf({ RELAY_PREVIEW_HOST: 'preview.shepless.uk' })?.value).toBe('shepless.uk');
   expect(previewOf({ RELAY_PREVIEW_DOMAIN: 'preview.shepless.uk', RELAY_PREVIEW_HOST: 'preview.other.uk' })?.value).toBe('preview.shepless.uk');
   expect(previewOf({ RELAY_PREVIEW_HOST: 'preview.localhost' })?.value).toBe('preview.localhost');
+  // hostnames are validated lowercase, so a capitalized one from the environment is lowercased
+  expect(previewOf({ RELAY_PREVIEW_DOMAIN: ' Relay.Example.com ' })?.value).toBe('relay.example.com');
+  expect(previewOf({ RELAY_PREVIEW_HOST: 'Preview.Shepless.UK' })?.value).toBe('shepless.uk');
   // the image stamps an empty RELAY_VERSION when built without one
   expect(resolveServerEnv({ RELAY_VERSION: '' }).version).toBe(resolveServerEnv({}).version);
   expect(resolveServerEnv({}).version).not.toBe('');
@@ -135,6 +138,6 @@ test('the environment fixes the port, host, preview domain and Cloudflare Access
   expect(accessOverrides({ RELAY_HOST: ' 0.0.0.0 ' }).host).toEqual({ value: '0.0.0.0', name: 'RELAY_HOST' });
   // Cloudflare Access needs a team domain and an audience; RELAY_CF_ALLOWED_EMAILS narrows it
   expect(accessOverrides({ RELAY_CF_TEAM_DOMAIN: 't.example', RELAY_CF_AUDIENCE: ' , ' }).cloudflare).toBeNull();
-  expect(accessOverrides({ RELAY_CF_TEAM_DOMAIN: 't.example', RELAY_CF_AUDIENCE: 'a1,a2', RELAY_CF_ALLOWED_EMAILS: 'me@x.test' }).cloudflare?.value)
+  expect(accessOverrides({ RELAY_CF_TEAM_DOMAIN: 'T.Example', RELAY_CF_AUDIENCE: 'a1,a2', RELAY_CF_ALLOWED_EMAILS: 'me@x.test' }).cloudflare?.value)
     .toEqual({ teamDomain: 't.example', audience: ['a1', 'a2'], allowedEmails: ['me@x.test'] });
 });
