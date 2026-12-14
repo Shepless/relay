@@ -30,7 +30,7 @@ test('the global store reads back what it writes in every table (subscriptions i
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k1', auth: 'a1' });
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' });
 
-    store.settings.set({ theme: 'carbon', notifyEvents: { failures: false }, leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
+    store.settings.set({ theme: 'espresso', accent: 'rose', notifyEvents: { failures: false }, leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
     store.settings.set({ notify: false, spillWatermarkPercent: 60, governorTestSlots: 3 }); // a field left out is kept
   });
 
@@ -56,7 +56,7 @@ test('the global store reads back what it writes in every table (subscriptions i
       expect(store.projects.list().map((project) => project.id)).toEqual(['p1', 'p2']);
       expect(store.pushSubscriptions.list()).toEqual([{ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' }]);
       expect(store.settings.get()).toMatchObject({
-        theme: 'carbon', notify: false, notifyEvents: { failures: false, questions: true },
+        theme: 'espresso', accent: 'rose', notify: false, notifyEvents: { failures: false, questions: true },
         leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' }, spillWatermarkPercent: 60,
         governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null,
       });

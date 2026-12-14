@@ -55,6 +55,7 @@ const PROJECT_COLUMNS: Readonly<Record<string, (value: string) => string | numbe
 /** The host's settings, each as its value is read from text; the contract checks it before it is sent. */
 const HOST_SETTINGS: Readonly<Record<string, (value: string) => SettingsChanges>> = {
   theme: (value) => ({ theme: value.trim() as NonNullable<SettingsChanges['theme']> }),
+  accent: (value) => ({ accent: value.trim() as NonNullable<SettingsChanges['accent']> }),
   notify: (value) => ({ notify: onOff(value) }),
   spillWatermarkPercent: (value) => ({ spillWatermarkPercent: wholeNumber(value, 1) }),
   leadDefault: (value) => ({ leadDefault: JSON.parse(value) as NonNullable<SettingsChanges['leadDefault']> | null }),

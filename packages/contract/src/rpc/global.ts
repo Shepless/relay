@@ -37,7 +37,8 @@ const governor = object({
  * usage percent at which work spills sideways to another subscription.
  */
 const settings = object({
-  theme: optional(oneOf(['original', 'graphite', 'carbon'])),
+  theme: optional(oneOf(['original', 'graphite', 'carbon', 'midnight', 'forest', 'espresso'])),
+  accent: optional(oneOf(['violet', 'amber', 'sky', 'emerald', 'rose', 'silver'])),
   notify,
   notifyEvents: optional(
     object({

@@ -1,4 +1,4 @@
-import { applyTheme, keepTheme, savedTheme, type Theme } from '../styles/theme';
+import { applyTheme, isTint, keepTheme, savedTheme, type Theme } from '../styles/theme';
 import { optimistic } from '../transport/rpc';
 import { Store } from '../transport/store';
 import type { RelaySocket } from '../transport/ws';
@@ -50,7 +50,7 @@ export class ThemePreference {
     const { settings } = await this.target.rpc.call('global.settings.get', {});
     if (this.confirmedSeq > 0) return;
     const fallback = this.confirmed;
-    this.confirmed = { tint: settings.theme ?? fallback.tint };
+    this.confirmed = { tint: isTint(settings.theme) ? settings.theme : fallback.tint };
     if (this.chosenSeq === 0) this.show(this.confirmed);
   }
 

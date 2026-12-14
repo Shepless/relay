@@ -19,7 +19,7 @@ const STORAGE_KEY = 'relay.theme';
 
 type KeyValueStore = Pick<Storage, 'getItem' | 'setItem'>;
 
-const isTint = (value: unknown): value is Tint => TINTS.some((tint) => tint === value);
+export const isTint = (value: unknown): value is Tint => TINTS.some((tint) => tint === value);
 
 /** Sets the tint on the root element; tokens.css does the rest. */
 export function applyTheme(root: HTMLElement, theme: Theme): void {

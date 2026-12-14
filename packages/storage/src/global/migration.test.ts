@@ -43,6 +43,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 22, name: 'subscription_secrets' },
     { version: 23, name: 'trigger_wake_hints' },
     { version: 24, name: 'mcp_servers' },
+    { version: 25, name: 'theme_tints_and_accent' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -527,4 +528,14 @@ test('024 adds the strict MCP server tables, cascades them from servers and proj
   expect(db.prepare('SELECT server_id FROM project_mcp_servers').all()).toEqual([{ server_id: 's2' }]);
   db.exec("DELETE FROM projects WHERE id = 'p1'");
   expect(db.prepare('SELECT count(*) AS n FROM project_mcp_servers').get()).toEqual({ n: 0 });
+});
+
+test('025 adds the accent column defaulting to violet, refuses an unknown accent, and keeps the stored theme', () => {
+  const db = migratedGlobalDb();
+  expect(db.prepare('SELECT theme, accent FROM settings').get()).toEqual({ theme: 'original', accent: 'violet' });
+  db.exec("UPDATE settings SET theme = 'forest', accent = 'silver'");
+  expect(db.prepare('SELECT theme, accent FROM settings').get()).toEqual({ theme: 'forest', accent: 'silver' });
+  expect(() => db.exec("UPDATE settings SET accent = 'pink'")).toThrow(/CHECK/);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
 });
