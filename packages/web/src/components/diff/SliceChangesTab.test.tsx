@@ -126,6 +126,13 @@ test('files start folded to their header with a change badge and counts; a file 
   expect(document.querySelectorAll('section[aria-label] code')).toHaveLength(8);
   click('Collapse all');
   expect(text()).not.toContain('first();');
+  // a Viewed file reads as collapsed, and opening it from its name row unticks Viewed
+  click('Expand src/a.ts');
+  act(() => (document.querySelectorAll<HTMLElement>('[role="checkbox"]')[0] as HTMLElement).click());
+  expect(button('Expand src/a.ts').getAttribute('aria-expanded')).toBe('false');
+  click('Expand src/a.ts');
+  expect(text()).toContain('first();');
+  expect(document.querySelectorAll('[role="checkbox"]')[0]?.getAttribute('aria-checked')).toBe('false');
 });
 
 test('added and removed lines carry a tinted wash, a gutter stripe and a signal-coloured sign', () => {

@@ -175,8 +175,8 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
       {diff.worktree !== null && <div className="flex justify-end"><PreviewSliceButton projectId={projectId} worktree={diff.worktree} /></div>}
       <QaProofStrip projectId={projectId} attachments={attachments} />
       <LookClosely items={looks} open={looking} onToggle={() => setLooking((now) => !now)} onJump={(item) => setFocus({ path: item.file, line: item.line })} />
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1"><JumpList diff={diff} comments={countByPath(drafts)} /></div>
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1 max-md:basis-full"><JumpList diff={diff} comments={countByPath(drafts)} /></div>
         <Button onClick={() => setOpen(allOpen ? new Set() : new Set(full.files.map((file) => file.path)))}>{allOpen ? 'Collapse all' : 'Expand all'}</Button>
         {/* the inline files unmount and forget which jump they handled, so a kept focus would re-fire on return */}
         <Button icon="maximize-2" onClick={() => { setFocus(null); setExpanded(true); }}>Full screen</Button>

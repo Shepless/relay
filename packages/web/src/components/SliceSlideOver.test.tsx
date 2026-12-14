@@ -409,6 +409,24 @@ test('Checks shows each check with its evidence folded; Timeline lists each run 
   expect(steps(2)).toEqual(['Buildsonnet · claudeView transcript']);
 });
 
+test('a by-hand check says so; Timeline waits for the runs, then reads an interrupted or timed-out step as failed', async () => {
+  const screen = await open(PLAN.replace('(proof: tests | id: gate-check)', '(proof: by hand | id: gate-check)'));
+  await screen.show(detail({ checks: [{ checkId: 'gate-check', n: 1, status: 'unknown', reason: null, evidence: [], ruledBy: 'tests', ruledAt: 1 }] }));
+  tab('Checks');
+  expect(document.querySelector('[data-check="gate-check"]')?.textContent).toContain('By hand');
+  tab('Timeline');
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent ?? '';
+  expect(dialog()).toContain('Loading the runs');
+  expect(dialog()).not.toContain('No runs yet');
+  await screen.answer('pipeline.runs', { more: false, runs: [
+    { runId: '55555555-5555-4555-8555-555555555555', sliceId: SLICE, sessionId: null, step: 'test', status: 'failed', startedAt: 100_000, endedAt: 280_000, steps: [
+      { name: 'build', type: 'agent', status: 'interrupted', startedAt: 100_000, endedAt: 150_000 },
+      { name: 'test', type: 'test', status: 'timed_out', startedAt: 160_000, endedAt: 220_000 },
+    ] },
+  ] });
+  expect(Array.from(document.querySelectorAll('ol[aria-label="Attempt 1 steps"] li > span > span[data-tone]'), (each) => each.getAttribute('data-tone'))).toEqual(['failed', 'failed']);
+});
+
 test('the hold card and its controls belong to Overview; the tab row counts the checks and the other tabs leave the card behind', async () => {
   const screen = await open();
   await screen.show(detail({

@@ -69,10 +69,10 @@ interface SliceTabPanelProps {
 
 export function SliceTabPanel({ projectId, tab, onTab, detail, status, plan, runs, deps, onOpenSlice, onError, onOpenTranscript, place, milestoneLabel }: SliceTabPanelProps) {
   const read = useMemo(() => (plan === undefined ? null : readPlan(plan)), [plan]);
-  if (tab === 'timeline') return <TimelineTab runs={runs ?? []} onOpenTranscript={onOpenTranscript} />;
+  if (tab === 'timeline') return <TimelineTab runs={runs} onOpenTranscript={onOpenTranscript} />;
   if (tab === 'changes') return null; // drawn by the slide-over, which owns the diff's state
   if (read === null) return <p className="text-muted-foreground">Loading the plan…</p>;
-  if (tab === 'checks') return <ChecksTab detail={detail} checks={read.checks} />;
+  if (tab === 'checks') return <ChecksTab detail={detail} checks={read.checkItems} />;
   if (tab === 'plan') {
     return (
       <>
@@ -222,7 +222,8 @@ function VerdictCard({ detail }: { readonly detail: Detail }) {
 /** `model · runner`, as a step or reviewer is said everywhere in the drawer. */
 const ModelPill = ({ model, runner }: { readonly model: string; readonly runner: string | null | undefined }) => <Chip code>{runner == null ? model : `${model} · ${runner}`}</Chip>;
 
-function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly checks: Plan['checks'] }) {
+function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly checks: Plan['checkItems'] }) {
+  const planned = new Map(checks.map((item) => [item.id, item]));
   const byCheck = new Map<string | null, Detail['evidence'][number][]>();
   for (const each of detail.evidence) byCheck.set(each.checkId, [...(byCheck.get(each.checkId) ?? []), each]);
   const loose = byCheck.get(null) ?? [];
@@ -233,9 +234,11 @@ function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly check
           {detail.checks.map((check) => {
             const items = byCheck.get(check.checkId) ?? [];
             const reason = check.reason ?? (check.status === 'unknown' ? 'Not ruled yet' : null);
+            const item = planned.get(check.checkId);
             return (
               <div key={check.checkId} data-check={check.checkId}>
-                <StatusRow layout="stacked" tone={CHECK[check.status][1]} code={check.n} title={checks.get(check.checkId) ?? check.checkId} badge={<SaidBadge said={CHECK[check.status]} />} />
+                <StatusRow layout="stacked" tone={CHECK[check.status][1]} code={check.n} title={item?.text ?? check.checkId}
+                  badge={<span className="flex flex-wrap items-center gap-1.5">{item?.proof === 'by hand' && <Chip>By hand</Chip>}<SaidBadge said={CHECK[check.status]} /></span>} />
                 {(reason !== null || items.length > 0) && (
                   <Under>
                     {reason !== null && <span className="text-xs text-muted-foreground">{reason}</span>}
@@ -282,7 +285,8 @@ function Evidence({ items }: { readonly items: readonly Detail['evidence'][numbe
 }
 
 const RUN_TONE: Readonly<Record<Run['status'], StatusTone>> = { running: 'building', succeeded: 'completed', failed: 'failed', stopped: 'archived' };
-const STEP_TONE: Readonly<Record<string, StatusTone>> = STEP_STATUS_TONE;
+/** Dispatch outcomes as the server reports them: an interrupted or timed-out step did not finish, so it reads as failed. */
+const STEP_TONE: Readonly<Record<string, StatusTone>> = { ...STEP_STATUS_TONE, interrupted: 'failed', timed_out: 'failed' };
 const LONG = 160;
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
@@ -327,7 +331,8 @@ function TimelineStep({ step, onOpen }: { readonly step: RunStep; readonly onOpe
 }
 
 /** Every run, oldest first, as a vertical stepper of the steps it dispatched: what happened, in the order it happened. */
-function TimelineTab({ runs, onOpenTranscript }: { readonly runs: readonly Run[]; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
+function TimelineTab({ runs, onOpenTranscript }: { readonly runs: readonly Run[] | null; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
+  if (runs === null) return <p className="text-muted-foreground">Loading the runs…</p>;
   if (runs.length === 0) return <EmptyState size="inline" description="No runs yet." />;
   return (
     <>

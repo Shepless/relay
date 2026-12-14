@@ -57,6 +57,14 @@ function ChangeBadge({ status }: { readonly status: DiffFileData['status'] }) {
   return <span title={status} className={`inline-flex size-5 shrink-0 items-center justify-center rounded-sm bg-secondary font-mono text-[11px] font-bold ${tone}`}>{letter}</span>;
 }
 
+/** The change badge and path; rtl on the clipping box ellipsises the start of a long path, so the filename stays visible. */
+const FileName = ({ file }: { readonly file: DiffFileData }) => (
+  <span className="flex min-w-0 flex-1 items-center gap-3 text-foreground">
+    <ChangeBadge status={file.status} />
+    <span className="min-w-0 flex-1 truncate text-left font-mono text-xs [direction:rtl]" title={file.path}><bdi>{file.oldPath === null ? file.path : `${file.oldPath} → ${file.path}`}</bdi></span>
+  </span>
+);
+
 export interface FileSearch {
   readonly byLine: ReadonlyMap<string, readonly DiffMatch[]>;
   readonly current: DiffMatch | null;
@@ -158,20 +166,23 @@ function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, look
     handled.current = focus;
     (document.getElementById(lineId(id, focus.line)) ?? document.getElementById(id))?.scrollIntoView({ block: 'center' });
   }, [focus, viewed, onViewed, folded, onFold, file.path, id]);
+  const collapsed = viewed || folded;
   return (
     <section id={id} aria-label={file.path} className="shrink-0 overflow-hidden rounded-lg border border-border bg-card">
       <header className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-        {onFold !== undefined && (
-          <button type="button" aria-expanded={!folded} aria-label={`${folded ? 'Expand' : 'Collapse'} ${file.path}`} onClick={() => onFold(file.path, !folded)}
-            className="-ml-1 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:text-foreground max-md:size-11"><Icon name={folded ? 'chevron-right' : 'chevron-down'} size={14} /></button>
+        {onFold === undefined ? <FileName file={file} /> : (
+          // the whole name row toggles, as the mock-up's summary row does; a Viewed file reads as collapsed and opening it unticks Viewed
+          <button type="button" aria-expanded={!collapsed} aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${file.path}`}
+            onClick={() => { if (collapsed && viewed) onViewed(file.path, false); onFold(file.path, !collapsed); }}
+            className="-ml-1 flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
+            <span className="flex size-7 shrink-0 items-center justify-center"><Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={14} /></span>
+            <FileName file={file} />
+          </button>
         )}
-        <ChangeBadge status={file.status} />
-        {/* rtl on the clipping box ellipsises the start of a long path, so the filename stays visible */}
-        <span className="min-w-0 flex-1 truncate text-left font-mono text-xs [direction:rtl]" title={file.path}><bdi>{file.oldPath === null ? file.path : `${file.oldPath} → ${file.path}`}</bdi></span>
         <DiffStat additions={file.additions} deletions={file.deletions} />
         <Checkbox checked={viewed} onCheckedChange={(on) => onViewed(file.path, on)}>Viewed</Checkbox>
       </header>
-      {!viewed && !folded && (
+      {!collapsed && (
         <div className="border-t border-border">
           {file.binary ? <EmptyState size="inline" description="Binary file, not shown." /> : <Hunks id={id} file={file} controls={controls} onLine={onLine} looks={looks} layout={layout} search={search} />}
           {file.truncated && <Truncated file={file} loaded={loaded} load={async () => onLoaded(await load(file.path))} />}
