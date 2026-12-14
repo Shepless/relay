@@ -49,6 +49,39 @@ test('a chosen tint shows at once and is saved; a failed save rolls back to the 
   expect(shown()).toEqual(everywhere({ tint: 'carbon', accent: 'violet' }));
 });
 
+test('overlapping tint and highlight saves settle each axis on its own', async () => {
+  // The tint fails while the highlight is saved: only the tint goes back.
+  const first = preference();
+  const carbon = first.theme.choose({ tint: 'carbon', accent: 'violet' });
+  const rose = first.theme.choose({ tint: 'carbon', accent: 'rose' });
+  expect(first.calls[1]).toEqual(['global.settings.set', { changes: { accent: 'rose' } }]);
+  first.replies[0]?.reject(new RpcFailure('failed', 'disk full'));
+  await expect(carbon).rejects.toThrow('disk full');
+  first.replies[1]?.resolve({ ok: true });
+  await rose;
+  expect(first.shown()).toEqual(everywhere({ tint: 'original', accent: 'rose' }));
+
+  // The highlight fails first, then the tint is saved: the saved tint stays shown.
+  const second = preference();
+  const midnight = second.theme.choose({ tint: 'midnight', accent: 'violet' });
+  const amber = second.theme.choose({ tint: 'midnight', accent: 'amber' });
+  second.replies[1]?.reject(new RpcFailure('failed', 'disk full'));
+  await expect(amber).rejects.toThrow('disk full');
+  second.replies[0]?.resolve({ ok: true });
+  await midnight;
+  expect(second.shown()).toEqual(everywhere({ tint: 'midnight', accent: 'violet' }));
+
+  // A tint confirmed before the server's settings arrive still lets the server's highlight load.
+  const third = preference();
+  const loading = third.theme.loadFromServer();
+  const forest = third.theme.choose({ tint: 'forest', accent: 'violet' });
+  third.replies[1]?.resolve({ ok: true });
+  await forest;
+  third.replies[0]?.resolve({ settings: { theme: 'carbon', accent: 'sky' } });
+  await loading;
+  expect(third.shown()).toEqual(everywhere({ tint: 'forest', accent: 'sky' }));
+});
+
 test("the server's saved tint replaces this device's after mount, a late reply never overrides a choice, but is what that choice's failed save rolls back to", async () => {
   const fresh = preference();
   const loading = fresh.theme.loadFromServer();
@@ -61,7 +94,8 @@ test("the server's saved tint replaces this device's after mount, a late reply n
   const graphite = racing.theme.choose({ tint: 'graphite', accent: 'violet' });
   racing.replies[0]?.resolve({ settings: { theme: 'carbon', accent: 'rose' } });
   await slow;
-  expect(racing.shown().store).toEqual({ tint: 'graphite', accent: 'violet' });
+  // The chosen tint stays; the untouched highlight takes the server's value.
+  expect(racing.shown().store).toEqual({ tint: 'graphite', accent: 'rose' });
 
   // That choice then fails to save: what the server answered comes back, not what this device remembered.
   racing.replies[1]?.reject(new RpcFailure('failed', 'disk full'));

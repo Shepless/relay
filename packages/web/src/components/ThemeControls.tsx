@@ -64,7 +64,7 @@ function AccentChip({ accent, checked, onSelect }: { readonly accent: Accent; re
       <input type="radio" name="highlight" value={accent} checked={checked} onChange={onSelect} className={RADIO} />
       <span
         data-accent={accent}
-        className={cn('flex min-h-11 min-w-0 items-center gap-2 rounded-lg border bg-background px-2.5 text-sm font-medium transition-colors hover:border-input peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary md:min-h-9', checked ? 'border-primary bg-secondary' : 'border-border')}
+        className={cn('flex min-h-11 min-w-0 items-center gap-2 rounded-lg border bg-background px-2.5 text-sm font-medium transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary md:min-h-9', checked ? 'border-primary bg-secondary' : 'border-border hover:border-input')}
       >
         <span className={cn('grid size-4 shrink-0 place-items-center rounded-full bg-primary', checked && 'ring-2 ring-primary ring-offset-2 ring-offset-secondary')}>
           {checked ? <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="size-2.5 text-background"><path d="M2.5 6.2l2.3 2.3 4.7-4.9" /></svg> : null}
@@ -79,13 +79,14 @@ function AccentChip({ accent, checked, onSelect }: { readonly accent: Accent; re
 export function ThemeControls({ preference }: { readonly preference: ThemePreference }) {
   const theme = useStore(preference.theme, whole);
   const [error, setError] = useState<string | null>(null);
-  // Only the latest choice may report a failure: an earlier one's late rejection would describe a theme no longer chosen.
-  const latest = useRef(0);
-  const choose = (next: Theme) => {
-    const choice = ++latest.current;
+  // Only the latest choice on an axis may report its failure: an earlier one's late rejection would describe a value no
+  // longer chosen. Each axis counts on its own, so a click on one never silences a failed save of the other.
+  const latest = useRef<Record<keyof Theme, number>>({ tint: 0, accent: 0 });
+  const choose = (axis: keyof Theme, next: Theme) => {
+    const choice = ++latest.current[axis];
     setError(null);
     preference.choose(next).catch((failure: unknown) => {
-      if (choice !== latest.current) return;
+      if (choice !== latest.current[axis]) return;
       setError(`The theme could not be saved: ${failure instanceof Error ? failure.message : String(failure)}`);
     });
   };
@@ -99,7 +100,7 @@ export function ThemeControls({ preference }: { readonly preference: ThemePrefer
         control={
           <fieldset aria-label="Surface tint" className="m-0 grid min-w-0 grid-cols-2 gap-2.5 border-0 p-0 md:grid-cols-3">
             {TINTS.map((tint) => (
-              <TintCard key={tint} tint={tint} checked={theme.tint === tint} onSelect={() => choose({ ...theme, tint })} />
+              <TintCard key={tint} tint={tint} checked={theme.tint === tint} onSelect={() => choose('tint', { ...theme, tint })} />
             ))}
           </fieldset>
         }
@@ -111,7 +112,7 @@ export function ThemeControls({ preference }: { readonly preference: ThemePrefer
         control={
           <fieldset aria-label="Highlight" className="m-0 grid min-w-0 grid-cols-2 gap-1.5 border-0 p-0 md:grid-cols-3">
             {ACCENTS.map((accent) => (
-              <AccentChip key={accent} accent={accent} checked={theme.accent === accent} onSelect={() => choose({ ...theme, accent })} />
+              <AccentChip key={accent} accent={accent} checked={theme.accent === accent} onSelect={() => choose('accent', { ...theme, accent })} />
             ))}
           </fieldset>
         }
