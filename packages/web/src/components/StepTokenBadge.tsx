@@ -3,7 +3,7 @@ import { cn } from '../ui/cn';
 import { compactTokens, dollars } from './efficiency/format';
 import { cacheHitPercent, exactTokens } from './format-tokens';
 
-export interface StepTokens {
+interface StepTokens {
   readonly inputTokens?: number | undefined;
   readonly outputTokens?: number | undefined;
   readonly cacheReadTokens?: number | undefined;
@@ -24,9 +24,6 @@ export function StepTokenBadge({ step, className }: { readonly step: StepTokens;
   const partial = step.partialTelemetry === true;
   const hit = cacheHitPercent(input, cacheRead, partial);
   const approx = partial ? '≈ ' : '';
-  const rows: readonly (readonly [string, number | undefined])[] = [
-    ['Input', inputTokens], ['Output', outputTokens], ['Cache read', step.cacheReadTokens], ['Cache write', step.cacheWriteTokens], ['Thinking', step.thoughtTokens],
-  ];
   return (
     <Popover {...hover.root}>
       <PopoverTrigger
@@ -40,14 +37,26 @@ export function StepTokenBadge({ step, className }: { readonly step: StepTokens;
         {' · '}<b className="font-medium text-foreground">{approx}{compactTokens(output)}</b> out
       </PopoverTrigger>
       <PopoverContent {...hover.content} align="start" className="flex min-w-48 flex-col gap-1">
-        {partial && <p className="text-warning">Some turns reported no usage, so these are lower bounds.</p>}
-        <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 tabular-nums">
-          {rows.filter(([, count]) => count !== undefined).map(([label, count]) => (
-            <div key={label} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="text-right">{exactTokens(count ?? 0)}</dd></div>
-          ))}
-          {step.costUsd !== undefined && <div className="contents"><dt className="text-muted-foreground">Cost</dt><dd className="text-right">{dollars(step.costUsd)}</dd></div>}
-        </dl>
+        <TokenBreakdown step={step} partial={partial} />
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** The popover body: every figure the step reported, exactly, and its cost when known. */
+function TokenBreakdown({ step, partial }: { readonly step: StepTokens; readonly partial: boolean }) {
+  const rows: readonly (readonly [string, number | undefined])[] = [
+    ['Input', step.inputTokens], ['Output', step.outputTokens], ['Cache read', step.cacheReadTokens], ['Cache write', step.cacheWriteTokens], ['Thinking', step.thoughtTokens],
+  ];
+  return (
+    <>
+      {partial && <p className="text-warning">Some turns reported no usage, so these are lower bounds.</p>}
+      <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 tabular-nums">
+        {rows.filter(([, count]) => count !== undefined).map(([label, count]) => (
+          <div key={label} className="contents"><dt className="text-muted-foreground">{label}</dt><dd className="text-right">{exactTokens(count ?? 0)}</dd></div>
+        ))}
+        {step.costUsd !== undefined && <div className="contents"><dt className="text-muted-foreground">Cost</dt><dd className="text-right">{dollars(step.costUsd)}</dd></div>}
+      </dl>
+    </>
   );
 }

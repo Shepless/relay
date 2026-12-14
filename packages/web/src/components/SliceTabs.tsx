@@ -310,19 +310,26 @@ function outcomeOf(summary: string | null | undefined): { readonly line: string;
   return { line: long ? `${first.slice(0, LONG)}…` : first, full: long ? text : null };
 }
 
+/** A step's heading line: its name, which attempt it was, the model that ran it and how long it took. */
+function TimelineStepHeader({ step }: { readonly step: RunStep }) {
+  const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <b className="text-[13px]">{cap(step.name)}</b>
+      {(step.attempt ?? 1) > 1 && <span className="text-xs text-muted-foreground">{`attempt ${step.attempt}`}</span>}
+      {step.model != null && <ModelPill model={step.model} runner={step.runner} />}
+      {took !== null && <span className="text-xs text-muted-foreground tabular-nums">{took}</span>}
+    </div>
+  );
+}
+
 /** One dispatch: its status glyph and name, who ran it and for how long, what it concluded, and where to read it. */
 function TimelineStep({ projectId, step, onOpen }: { readonly projectId: string; readonly step: RunStep; readonly onOpen: (step: TranscriptStep) => void }) {
-  const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
   const outcome = outcomeOf(step.summary);
   return (
     <li data-step={step.name} className="relative flex flex-col gap-1 pb-4 pl-7 last:pb-0">
       <span className="absolute top-0.5 left-0"><StatusIcon tone={STEP_TONE[step.status] ?? 'planned'} /></span>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <b className="text-[13px]">{cap(step.name)}</b>
-        {(step.attempt ?? 1) > 1 && <span className="text-xs text-muted-foreground">{`attempt ${step.attempt}`}</span>}
-        {step.model != null && <ModelPill model={step.model} runner={step.runner} />}
-        {took !== null && <span className="text-xs text-muted-foreground tabular-nums">{took}</span>}
-      </div>
+      <TimelineStepHeader step={step} />
       <StepTokenBadge step={step} className="self-start" />
       {step.handoff != null && step.dispatchId != null && <StepHandoffPill projectId={projectId} dispatchId={step.dispatchId} handoff={step.handoff} />}
       {outcome.line !== '' && <p className="text-xs text-muted-foreground">{outcome.line}</p>}

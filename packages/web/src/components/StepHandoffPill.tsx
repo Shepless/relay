@@ -8,7 +8,7 @@ import { Icon } from './relay/Icon';
 import { CopyButton } from './CodeBlock';
 import { compactTokens } from './efficiency/format';
 
-export interface StepHandoff {
+interface StepHandoff {
   readonly kind: DispatchHandoffKind;
   readonly tokens: number;
   readonly preview: string;
