@@ -123,12 +123,12 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
   const fromProjectId = known(location.kind === 'settings' ? location.fromProjectId : null);
   const [unreadScreens, markUnread] = useUnreadScreens();
   const settingsCloseHref = useSettingsCloseHref(location, projectId, fromProjectId);
-  const updateTo = host?.updateAvailable ?? null;
-  const version = host?.version ?? null;
   const [switcher, openSwitcher] = usePhoneSwitcher();
   const contextId = projectId ?? fromProjectId;
   // Nothing of the app paints before the host answers: on a fresh install the first thing seen is the wizard, never Home.
   if (host === null) return <div className="min-h-dvh bg-background" />;
+  const updateTo = host.updateAvailable;
+  const version = host.version;
   return (
     <FirstRunGate host={host}>
       {projectId !== null && <UnreadWatchers key={projectId} projectId={projectId} onChange={markUnread} />}

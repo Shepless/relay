@@ -47,6 +47,7 @@ function render(initialPath: string | null) {
   return { onClose, calls, answer };
 }
 
+const inputOf = (message: Sent | undefined) => message?.call?.input;
 const text = () => document.body.textContent ?? '';
 const button = (label: string) => {
   const found = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim().startsWith(label));
@@ -65,7 +66,7 @@ afterEach(() => {
 test('walks the three steps: scan with auto-add, debounced folder inspection, then connections and dismissal', async () => {
   vi.useFakeTimers();
   const app = render('~/dev/my-app');
-  expect(app.calls('global.host.environment')[0]?.call?.input).toEqual({ op: 'probe', refresh: false, autoAdd: true });
+  expect(inputOf(app.calls('global.host.environment')[0])).toEqual({ op: 'probe', refresh: false, autoAdd: true });
   // one Skip setup, in the header, on every step
   expect(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent === 'Skip setup')).toHaveLength(1);
   expect(text()).toContain('Checking this machine');
@@ -75,25 +76,25 @@ test('walks the three steps: scan with auto-add, debounced folder inspection, th
   expect(text()).toContain('Connected · auto-added');
   click('Check again');
   expect(app.calls('global.host.environment')).toHaveLength(2);
-  expect(app.calls('global.host.environment')[1]?.call?.input).toEqual({ op: 'probe', refresh: true, autoAdd: true });
+  expect(inputOf(app.calls('global.host.environment')[1])).toEqual({ op: 'probe', refresh: true, autoAdd: true });
 
   await app.answer('global.host.environment', environment(2));
   click('Continue');
   expect(button('Add & continue').disabled).toBe(true);
   expect(app.calls('global.projects.browse')).toHaveLength(0);
   await act(async () => void vi.advanceTimersByTime(300));
-  expect(app.calls('global.projects.browse')[0]?.call?.input).toEqual({ op: 'inspect', path: '~/dev/my-app' });
+  expect(inputOf(app.calls('global.projects.browse')[0])).toEqual({ op: 'inspect', path: '~/dev/my-app' });
   await app.answer('global.projects.browse', { path: '/home/me/dev/my-app', entries: [], inspection: { path: '/home/me/dev/my-app', name: 'my-app', branch: 'main', checkCommand: 'npm run check' } });
   expect(text()).toContain('Found my-app');
   click('Add & continue');
-  expect(app.calls('global.projects.add')[0]?.call?.input).toEqual({ op: 'folder', path: '/home/me/dev/my-app' });
+  expect(inputOf(app.calls('global.projects.add')[0])).toEqual({ op: 'folder', path: '/home/me/dev/my-app' });
   await app.answer('global.projects.add', { projectId: 'p1', said: null });
 
   expect(text()).toContain('Optional');
   const registry = Array.from(document.querySelectorAll('div')).find((each) => each.textContent?.startsWith('Docker RegistryPush'));
   expect(registry?.querySelector('button')?.disabled).toBe(true);
   click('Open Relay');
-  expect(app.calls('global.host.environment').at(-1)?.call?.input).toEqual({ op: 'dismissOnboarding' });
+  expect(inputOf(app.calls('global.host.environment').at(-1))).toEqual({ op: 'dismissOnboarding' });
   await app.answer('global.host.environment', environment(3, 3));
   expect(app.onClose).toHaveBeenCalledOnce();
   expect(window.location.hash).toBe('#/p/p1/work');
