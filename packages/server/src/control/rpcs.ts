@@ -8,7 +8,9 @@ import { CodedError, type ProjectServices } from '../ws/project-served';
 import { integrationsListing } from '../ws/system-views';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
 import { pushTo, pushWorkflows, type ActiveEngines } from './engines';
+import type { McpOAuth } from '../mcp/oauth-flows';
 import type { IntegrationsService } from './integrations';
+import type { McpServersService } from './mcp-servers';
 import { checkRepository, cloneRepository, initRepository, listFolder, makeFolder } from './projects';
 import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
@@ -289,8 +291,11 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
  * `integrations.connections`: every op answers the listing as it now stands, which the `integrations` view also pushes
  * once the write commits. A test of a saved connection records its outcome on the connection, so the listing shows it.
  */
-export function integrationHandlers(integrations: IntegrationsService): { readonly 'integrations.connections': RpcHandler<'integrations.connections'> } {
-  const listing = () => integrationsListing(integrations.list());
+export function integrationHandlers(
+  integrations: IntegrationsService,
+  mcp: McpServersService,
+): { readonly 'integrations.connections': RpcHandler<'integrations.connections'> } {
+  const listing = () => integrationsListing(integrations.list(), mcp.list());
   return {
     'integrations.connections': async (input) => {
       switch (input.op) {
@@ -305,6 +310,54 @@ export function integrationHandlers(integrations: IntegrationsService): { readon
           return listing();
         case 'test':
           return { testResult: await integrations.test(input), ...listing() };
+      }
+    },
+  };
+}
+
+/** The `state`, `code` and `error` of the address the authorization server sent the owner back to. */
+function callbackOf(callbackUrl: string): { state: string; code?: string; error?: string } {
+  let params: URLSearchParams;
+  try {
+    params = new URL(callbackUrl).searchParams;
+  } catch {
+    throw new CodedError('invalid', 'That is not the address the sign-in sent you back to');
+  }
+  const state = params.get('state');
+  if (state === null) throw new CodedError('invalid', 'That address carries no sign-in state');
+  return { state, ...(params.get('code') === null ? {} : { code: params.get('code')! }), ...(params.get('error') === null ? {} : { error: params.get('error')! }) };
+}
+
+/** `integrations.mcp`: every op answers the servers as they now stand, which the `integrations` view also pushes once the write commits. */
+export function mcpHandlers(mcp: McpServersService, oauth: McpOAuth): { readonly 'integrations.mcp': RpcHandler<'integrations.mcp'> } {
+  const servers = () => ({ servers: mcp.list() });
+  const withServer = (id: string) => ({ ...servers(), server: mcp.list().find((server) => server.id === id) });
+  return {
+    'integrations.mcp': async (input) => {
+      switch (input.op) {
+        case 'list':
+          return servers();
+        case 'add': {
+          const server = mcp.add(input);
+          return { ...servers(), server };
+        }
+        case 'edit':
+          return { ...servers(), server: mcp.edit(input) };
+        case 'remove':
+          mcp.remove(input.id);
+          return servers();
+        case 'test':
+          return { testResult: await mcp.test(input), ...servers() };
+        case 'oauthStart':
+          return { ...servers(), ...(await oauth.start(input.id, input.redirectOrigin)) };
+        case 'oauthFinish': {
+          const { serverId } = await oauth.finish(callbackOf(input.callbackUrl));
+          if (serverId !== input.id) throw new CodedError('invalid', 'That sign-in was for a different server');
+          return withServer(serverId);
+        }
+        case 'oauthDisconnect':
+          oauth.disconnect(input.id);
+          return withServer(input.id);
       }
     },
   };

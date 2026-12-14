@@ -138,6 +138,7 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
 const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
   roadmap: ['pipeline.runs'],
+  integration: ['integrations.mcp'], // closed in M88 G2
   efficiency_report: ['efficiency.runMeasures', 'efficiency.stepRankings'], // efficiency.report reads the rankings itself
 };
 
@@ -176,7 +177,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
   'global.settings.get': { settings: { theme: 'carbon', governorTestSlots: null } },
   'global.rules': { content: '- Be plain' },
-  'integrations.connections': { catalog: [], connections: [{ id: 'c1', label: 'Hub', config: { registry: 'docker.io', username: 'me' } }] },
+  'integrations.connections': { catalog: [], mcpServers: [], connections: [{ id: 'c1', label: 'Hub', config: { registry: 'docker.io', username: 'me' } }] },
 };
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {

@@ -262,6 +262,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
         areas: { deployment: { label: 'Docker / OCI Registry', strategy: 'oci_registry', authenticated: true } },
       }],
       connections: [CONNECTION],
+      mcpServers: [],
       connection: CONNECTION,
       testResult: { ok: false, status: null, message: 'Unreachable', testedAt: 3 },
     },
@@ -278,6 +279,13 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     },
     bad: { op: 'reset', area: 'billing' },
     badPath: '$.area',
+  },
+  {
+    name: 'integrations.mcp',
+    input: { op: 'add', name: 'Docs', config: { transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'headers', headers: [{ key: 'X-Api-Key', value: 'k' }] } },
+    output: { servers: [] },
+    bad: { op: 'add', name: 'Docs', config: { transport: 'ssh', command: 'x' } },
+    badPath: '$.config.transport',
   },
   { name: 'triggers.markRead', input: { triggerId: TRIGGER }, output: { ok: true }, bad: { triggerId: 't-1' }, badPath: '$.triggerId' },
   {
@@ -746,8 +754,8 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
   expect(viewSub.safeParse({ type: 'view.sub', subId: 's1', view: { name: 'triggers' } })).toMatchObject({ ok: false, issues: [{ path: '$.view.projectId' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 91, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(91);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 92, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(92);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

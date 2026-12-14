@@ -17,7 +17,9 @@ import { coreOverridesOf, ResourceGovernor } from './control/governor';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
-import { answerHostCall, globalHandlers, hostInfoReader, integrationHandlers, serverHandlers } from './control/rpcs';
+import { answerHostCall, globalHandlers, hostInfoReader, integrationHandlers, mcpHandlers, serverHandlers } from './control/rpcs';
+import { McpServersService } from './control/mcp-servers';
+import { McpOAuth } from './mcp/oauth-flows';
 import { SecretBox, loadIntegrationKey } from './control/secret-box';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
@@ -234,6 +236,9 @@ const updater = new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, no
 const hostKey = await loadIntegrationKey(home);
 const integrations = new IntegrationsService(store, new SecretBox(hostKey));
 const subscriptionSecrets = new SecretBox(hostKey, 1, 'subscription_secret');
+const mcpBox = new SecretBox(hostKey, 1, 'mcp_secret');
+const mcpOAuth = new McpOAuth(store, mcpBox);
+const mcpServers = new McpServersService(store, mcpBox, { version: env.version, bearerFor: (serverId) => mcpOAuth.ensureFresh(serverId, 60_000) });
 
 // one governor for every hosted project: live host pressure sizes each kind's cap and each grant's budget
 const hostCpus = usableCpus();
@@ -374,7 +379,8 @@ const handlers = {
     // without the sidecar, the server stops once this answer is sent, and whatever runs it starts it again
     restart: async () => (updaterToken === '' ? void setImmediate(() => void stop()) : updater.restart()),
   }),
-  ...integrationHandlers(integrations),
+  ...integrationHandlers(integrations, mcpServers),
+  ...mcpHandlers(mcpServers, mcpOAuth),
 };
 // every tool is probed and its usage read in the background: the server listens at once, and a tool that cannot be asked is logged
 subscriptions.warmUp();
@@ -396,7 +402,7 @@ const served: ProjectServices = { ...previewServed, views: { ...previewServed.vi
 const mux = new Multiplexer({
   global: handlers,
   engines: supervisor,
-  readView: systemViews(store, (projectId) => supervisor.state(projectId), () => subscriptions.list()),
+  readView: systemViews(store, (projectId) => supervisor.state(projectId), () => subscriptions.list(), () => mcpServers.list()),
   project: served,
   polled: { server: serverView, host: hostView },
 });

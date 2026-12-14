@@ -1,4 +1,5 @@
-import { INTEGRATION_CATALOG, type IntegrationConnection, type Subscription, type ViewPatch, type ViewSub } from '@relay-v3/contract';
+import { INTEGRATION_CATALOG, type IntegrationConnection,
+  type McpServer, type Subscription, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { EngineState } from '../supervisor/lifecycle';
 
@@ -15,6 +16,10 @@ const VIEW_OF_TABLE: Readonly<Record<string, SystemViewName>> = {
   workflows: 'workflows',
   subscriptions: 'subscriptions',
   integration_connections: 'integrations',
+  mcp_servers: 'integrations',
+  mcp_server_secrets: 'integrations',
+  mcp_oauth: 'integrations',
+  project_mcp_servers: 'integrations',
 };
 
 export const viewOfTable = (table: string): SystemViewName | undefined => VIEW_OF_TABLE[table];
@@ -23,13 +28,18 @@ export const isSystemView = (ref: ViewRef): ref is Extract<ViewRef, { name: Syst
   (SERVED as readonly string[]).includes(ref.name) && !('projectId' in ref);
 
 /** The integrations Relay knows beside the host's connections to them, as the view and `integrations.connections` answer them. */
-export const integrationsListing = (connections: readonly IntegrationConnection[]) => ({ catalog: INTEGRATION_CATALOG, connections });
+export const integrationsListing = (connections: readonly IntegrationConnection[], mcpServers: readonly McpServer[]) => ({
+  catalog: INTEGRATION_CATALOG,
+  connections,
+  mcpServers,
+});
 
 /** Reads one served view's whole value: one query per view, however many sockets follow it. */
 export function systemViews(
   store: GlobalStore,
   engineState: (projectId: string) => EngineState,
   listSubscriptions: () => Subscription[] = () => store.subscriptions.list(),
+  listMcpServers: () => McpServer[] = () => store.mcpServers.list(),
 ): (name: SystemViewName) => ViewValue {
   return (name) => {
     switch (name) {
@@ -43,7 +53,7 @@ export function systemViews(
       case 'subscriptions':
         return { name, value: { subscriptions: listSubscriptions() } };
       case 'integrations':
-        return { name, value: integrationsListing(store.integrations.list()) };
+        return { name, value: integrationsListing(store.integrations.list(), listMcpServers()) };
     }
   };
 }

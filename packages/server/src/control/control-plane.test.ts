@@ -14,6 +14,7 @@ import { AuthFlowManager } from './auth-flows';
 import { engineArgs } from './engines';
 import { controlStore, fakeEngines, fakeTools, probeAnswer, testGovernor } from './fixture';
 import { IntegrationsService } from './integrations';
+import { McpServersService } from './mcp-servers';
 import { answerHostCall, integrationHandlers, serverHandlers, type HostRoutes } from './rpcs';
 import { SecretBox } from './secret-box';
 import { ProjectBackups, UpdaterClient, type UpdateSource } from './server-ops';
@@ -439,7 +440,7 @@ test('status and update read and pull Relay\'s image with the update connection\
 test('integrations.connections answers its listing on every op, from the window or an engine, and the integrations view is patched live without a secret', async () => {
   const { store, conn } = openGlobalStore(':memory:', () => 1_000);
   let id = 0;
-  const rpc = integrationHandlers(new IntegrationsService(store, new SecretBox(Buffer.alloc(32)), fetch, () => 2_000, () => `c${++id}`));
+  const rpc = integrationHandlers(new IntegrationsService(store, new SecretBox(Buffer.alloc(32)), fetch, () => 2_000, () => `c${++id}`), new McpServersService(store, new SecretBox(Buffer.alloc(32), 1, 'mcp_secret')));
   const mux = new Multiplexer({
     global: rpc as never, readView: systemViews(store, () => 'active'), project: { rpcs: {}, views: {}, streams: {} },
     engines: { hold: async () => () => undefined, send: () => undefined },
@@ -513,7 +514,7 @@ test("an engine's host calls reach only its own project: its preview is configur
   const engines = fakeEngines([]);
   const handlers = {
     ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc,
-    ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32)))),
+    ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32))), new McpServersService(h.store, new SecretBox(Buffer.alloc(32), 1, 'mcp_secret'))),
   };
   const configure = vi.fn(async () => ({ ok: true as const }));
   const routes = { handlers, project: { rpcs: { 'preview.configure': configure }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations };

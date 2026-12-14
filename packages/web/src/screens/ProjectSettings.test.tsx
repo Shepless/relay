@@ -189,7 +189,7 @@ test('Checks accepts the detected command in one click, then runs the saved chec
 
 test('Integrations offers every deployment from the catalog and the connections in one Select, saves a connection binding, the preview recipe as a config', async () => {
   const screen = await openIntegrations(TAG);
-  await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me'), connection('ghcr', 'GHCR · ci', 'error')] });
+  await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me'), connection('ghcr', 'GHCR · ci', 'error')], mcpServers: [] });
   expect(deployWith().textContent).toBe('Relay · Git Tag');
   act(() => void deployWith().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
   expect(Array.from(document.querySelectorAll('[data-slot="select-label"]')).map((label) => label.textContent)).toEqual(['Built-in', 'Connected']);
@@ -346,7 +346,7 @@ test('Deployment says what is wrong with a target and keeps Save off until an ed
 
 test('Deployment warns when its bound connection was removed and asks for another provider', async () => {
   const screen = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'gone', registry: 'docker.io', image: 'me/app' });
-  await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')] });
+  await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')], mcpServers: [] });
   const deployment = region('Deployment') as HTMLElement;
   expect(headerOf(deployment)).toBe('DeploymentConnection removed');
   expect(deployment.querySelector('[role="alert"]')?.textContent).toContain('was removed, so releases can’t push');
@@ -357,7 +357,7 @@ test('Deployment warns when its bound connection was removed and asks for anothe
 
 test('Deploy with Local Docker starts from the host registry, never a connection\'s docker.io, and keeps a saved custom one', async () => {
   const screen = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'hub', registry: 'docker.io', image: 'me/app' });
-  await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')] });
+  await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')], mcpServers: [] });
   // the slow host view, never the 5-second server telemetry
   expect(screen.views().map(({ name }) => name)).toContain('host');
   expect(screen.views().map(({ name }) => name)).not.toContain('server');
@@ -369,7 +369,7 @@ test('Deploy with Local Docker starts from the host registry, never a connection
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
   const bare = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'hub', registry: 'docker.io', image: 'me/app' });
-  await bare.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')] });
+  await bare.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')], mcpServers: [] });
   pick('Local Docker');
   expect(field('Registry').value).toBe('localhost:5000');
 
@@ -382,7 +382,7 @@ test('Deploy with Local Docker starts from the host registry, never a connection
 
 test('Manage connections opens Settings → Integrations from this project', async () => {
   const screen = await openIntegrations({ integrationKey: 'docker-registry', connectionId: 'gone', registry: 'docker.io', image: 'me/app' });
-  await screen.show('integrations', { catalog: [], connections: [] });
+  await screen.show('integrations', { catalog: [], connections: [], mcpServers: [] });
   expect(region('Deployment')?.querySelector('[role="alert"] a')?.getAttribute('href')).toBe('#/settings/integrations?from=p1');
   pick('Manage connections');
   expect(window.location.hash).toBe('#/settings/integrations?from=p1');

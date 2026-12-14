@@ -29,7 +29,7 @@ function renderIntegrations() {
   let rev = 0;
   const latest = (name: string) => sent.findLast((message) => message.call?.name === name)?.callId;
   return {
-    show: (connections: object[]) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'integrations')?.subId, rev: ++rev, view: { name: 'integrations', value: { catalog: INTEGRATION_CATALOG, connections } } }),
+    show: (connections: object[]) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'integrations')?.subId, rev: ++rev, view: { name: 'integrations', value: { catalog: INTEGRATION_CATALOG, connections, mcpServers: [] } } }),
     calls: (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: latest(name), answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: latest(name), error: { code: 'failed', message } }),
@@ -41,7 +41,7 @@ const connection = (id: string, label: string, extra: object = {}) => ({
   id, integrationKey: 'docker-registry', label, config: { registry: 'docker.io', username: 'shepless' }, hasSecret: true, secretHint: '••••a1b2',
   status: 'connected', lastTestedAt: Date.now() - 240_000, lastError: null, createdAt: 0, updatedAt: 0, ...extra,
 });
-const listing = { catalog: INTEGRATION_CATALOG, connections: [] };
+const listing = { catalog: INTEGRATION_CATALOG, connections: [], mcpServers: [] };
 
 const find = <T extends Element>(selector: string, scope: ParentNode = document) => scope.querySelector<T>(selector) ?? (() => { throw new Error(`no ${selector}`); })();
 const card = (label: string) => find<HTMLElement>(`article[aria-label="${label}"]`);

@@ -1,12 +1,35 @@
 import { INTEGRATION_AREAS, INTEGRATION_KEYS, integrationConnectionSchema, integrationDefinitionSchema } from '../integrations';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
-import { name, procedure, timestamp } from './common';
+import { MCP_AUTH_MODES, MCP_ROLE_SCOPES, mcpServerSchema } from '../mcp';
+import { count, name, procedure, timestamp } from './common';
 
 /** A Docker / OCI registry connection's non-secret settings: the registry's host[:port], the user and how it is reached. */
 const dockerRegistryConfig = object({ registry: name, username: name, scheme: optional(oneOf(['auto', 'https', 'http'])) });
 
 /** What the `integrations` system view shows: the integrations Relay knows, and the host's connections (never a secret). */
-export const integrationsListing = object({ catalog: array(integrationDefinitionSchema), connections: array(integrationConnectionSchema) });
+export const integrationsListing = object({
+  catalog: array(integrationDefinitionSchema),
+  connections: array(integrationConnectionSchema),
+  mcpServers: array(mcpServerSchema),
+});
+
+/** One header or env row: `value` given sets it, omitted keeps the stored one (refused when none is stored); a stored row not listed is removed. */
+const mcpEntry = object({ key: name, value: optional(string()), sealed: optional(boolean()) });
+const mcpConfig = discriminated(
+  'transport',
+  object({ transport: literal('http'), url: string(1), authMode: oneOf(MCP_AUTH_MODES), headers: optional(array(mcpEntry)) }),
+  object({ transport: literal('stdio'), command: name, args: array(string()), env: optional(array(mcpEntry)) }),
+);
+const mcpTestResult = object({
+  ok: boolean(),
+  message: string(),
+  toolCount: nullable(count),
+  toolNames: array(string()),
+  httpKind: nullable(oneOf(['http', 'sse'])),
+  /** The endpoint needs a sign-in the server does not hold yet. */
+  authRequired: boolean(),
+  testedAt: timestamp,
+});
 
 const area = oneOf(INTEGRATION_AREAS);
 
@@ -51,6 +74,25 @@ export const INTEGRATION_PROCEDURES = {
       }),
     ),
     object({ ...integrationsListing.shape, connection: optional(integrationConnectionSchema), testResult: optional(testResult) }),
+  ),
+  /**
+   * The host's external MCP servers: list, add, edit, remove, test (a saved server as stored with `id` alone, or a draft
+   * `config` over the stored values of `id`) and OAuth sign-in. `oauthStart` answers the URL to open; `oauthFinish` takes
+   * the address the authorization server sent the owner back to. Every op answers the servers as they now stand.
+   */
+  'integrations.mcp': procedure(
+    discriminated(
+      'op',
+      object({ op: literal('list') }),
+      object({ op: literal('add'), name, defaultScope: optional(oneOf(MCP_ROLE_SCOPES)), config: mcpConfig }),
+      object({ op: literal('edit'), id: name, name: optional(name), defaultScope: optional(oneOf(MCP_ROLE_SCOPES)), config: optional(mcpConfig) }),
+      object({ op: literal('remove'), id: name }),
+      object({ op: literal('test'), id: optional(name), config: optional(mcpConfig) }),
+      object({ op: literal('oauthStart'), id: name, redirectOrigin: string(1) }),
+      object({ op: literal('oauthFinish'), id: name, callbackUrl: string(1) }),
+      object({ op: literal('oauthDisconnect'), id: name }),
+    ),
+    object({ servers: array(mcpServerSchema), server: optional(mcpServerSchema), testResult: optional(mcpTestResult), authorizationUrl: optional(string()) }),
   ),
   /**
    * One project's Area bindings: `get` answers every Area, `save` binds one (`binding.integrationKey` must serve its

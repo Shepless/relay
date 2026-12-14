@@ -403,7 +403,7 @@ test('Server & Updates picks the registry connection Relay updates through: None
     id, integrationKey: 'docker-registry', label, config: { registry: 'docker.io', username: 'me' }, hasSecret: true, secretHint: '••••a1b2',
     status: 'connected', lastTestedAt: null, lastError: null, createdAt: 0, updatedAt: 0,
   });
-  await screen.show('integrations', { catalog: [], connections: [registry('hub', 'Docker Hub · me'), registry('ghcr', 'GHCR · ci')] });
+  await screen.show('integrations', { catalog: [], connections: [registry('hub', 'Docker Hub · me'), registry('ghcr', 'GHCR · ci')], mcpServers: [] });
   expect(picker()?.textContent).toBe('Removed connection'); // the saved one was removed: updates fail until another is picked
 
   const options = () => Array.from(document.querySelectorAll('[role="option"]'));

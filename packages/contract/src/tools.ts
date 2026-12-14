@@ -132,7 +132,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get']),
   workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.resolve', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead'], {}, { remove: OWNER, settle_gate: OWNER }),
   subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE),
-  integration: destroy(LEAD, ['integrations.connections', 'integrations.bindings'], OUTSIDE, { remove: OWNER }),
+  integration: destroy(LEAD, ['integrations.connections', 'integrations.bindings', 'integrations.mcp'], OUTSIDE, { remove: OWNER }),
   command_run: card(LEAD, [], true, OUTSIDE),
   // Git, health and efficiency
   git_status: look(ANY, ['release.pullRequests', 'git.diff']),
