@@ -568,6 +568,15 @@ test('inside the app the one top bar holds a pulsing connection dot, the ellipsi
   await openChat(docked);
   expect(inBar('button[aria-label="Activity"]')).toBeNull();
   expect(inBar('[aria-label="Lead panel"]')).toBeNull();
+  // the docked rail is a full-height column after the top bar + page, its tab bar the top bar's height and hairline
+  const leadRail = document.querySelector('aside[aria-label="Lead panel"]')!;
+  const column = document.querySelector('header[class*="bg-background"]')!.parentElement!;
+  expect(leadRail.closest('main')).toBeNull();
+  expect(column.querySelector('main')).not.toBeNull();
+  expect(column.nextElementSibling?.contains(leadRail)).toBe(true);
+  expect(leadRail.firstElementChild?.className).toMatch(/\bh-13\b/);
+  expect(leadRail.firstElementChild?.className).toContain('border-b border-border');
+  expect(leadRail.firstElementChild?.textContent).toMatch(/Live.*Recent/);
   act(() => docked.root.unmount());
 });
 
