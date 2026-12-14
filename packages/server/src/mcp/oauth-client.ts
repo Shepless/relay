@@ -80,16 +80,25 @@ async function challengeOf(deps: OAuthDeps, mcpUrl: string): Promise<{ metadataU
     }, limits(deps));
     response.close();
     const header = response.status === 401 ? (response.headers.get('www-authenticate') ?? '') : '';
-    return { metadataUrl: /resource_metadata="([^"]*)"/.exec(header)?.[1] ?? null, scope: /\bscope="([^"]*)"/.exec(header)?.[1] ?? null };
+    // Auth-param names are case-insensitive (RFC 9110 §11.2).
+    return { metadataUrl: text(/\bresource_metadata="([^"]+)"/i.exec(header)?.[1]), scope: text(/\bscope="([^"]+)"/i.exec(header)?.[1]) };
   } catch {
     throw new OAuthError('Could not reach the server');
   }
 }
 
-/** The document's `resource` must be the MCP URL or a path prefix of it (RFC 9728 §3.3). */
-const coversMcpUrl = (resource: string, mcpUrl: string): boolean => {
-  const base = resource.replace(/\/+$/, '');
-  return mcpUrl === resource || mcpUrl === base || mcpUrl.startsWith(`${base}/`);
+/** The document's `resource` must be the MCP URL's origin with a segment-bounded path prefix of it (RFC 9728 §3.3). */
+const coversMcpUrl = (resource: string, mcp: URL): boolean => {
+  let res: URL;
+  try {
+    res = new URL(resource);
+  } catch {
+    return false;
+  }
+  if (res.origin !== mcp.origin || res.hash !== '' || (res.search !== '' && res.search !== mcp.search)) return false;
+  const resPath = res.pathname.replace(/\/+$/, '');
+  const mcpPath = mcp.pathname.replace(/\/+$/, '');
+  return mcpPath === resPath || mcpPath.startsWith(`${resPath}/`);
 };
 
 async function protectedResource(deps: OAuthDeps, mcp: URL, hint: string | null): Promise<{ issuer: string; resource: string } | null> {
@@ -101,7 +110,7 @@ async function protectedResource(deps: OAuthDeps, mcp: URL, hint: string | null)
     const issuer = Array.isArray(servers) ? text(servers[0]) : null;
     if (!doc || !issuer) continue;
     const resource = text(doc.resource) ?? mcp.href;
-    if (!coversMcpUrl(resource, mcp.href)) throw new OAuthError('The sign-in server does not belong to this MCP server');
+    if (!coversMcpUrl(resource, mcp)) throw new OAuthError('The sign-in server does not belong to this MCP server');
     return { issuer, resource };
   }
   return null;
@@ -223,15 +232,17 @@ function parseTokens(doc: Json | null): OAuthTokens | null {
 
 /** HTTP Basic unless the server lists only `client_secret_post`; a client without a secret authenticates by `client_id` alone. */
 function tokenRequest(endpoints: OAuthEndpoints, client: OAuthClient, fields: Record<string, string>): RequestInit {
-  const form = new URLSearchParams({ ...fields, client_id: client.clientId, resource: endpoints.resource });
+  const form = new URLSearchParams({ ...fields, resource: endpoints.resource });
   const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' };
-  if (client.clientSecret !== undefined) {
-    const { tokenAuthMethods } = endpoints;
-    if (tokenAuthMethods.length > 0 && !tokenAuthMethods.includes('client_secret_basic') && tokenAuthMethods.includes('client_secret_post')) {
-      form.set('client_secret', client.clientSecret);
-    } else {
-      headers.authorization = `Basic ${Buffer.from(`${encodeURIComponent(client.clientId)}:${encodeURIComponent(client.clientSecret)}`).toString('base64')}`;
-    }
+  const { clientId, clientSecret } = client;
+  const { tokenAuthMethods } = endpoints;
+  const postOnly = tokenAuthMethods.length > 0 && !tokenAuthMethods.includes('client_secret_basic') && tokenAuthMethods.includes('client_secret_post');
+  if (clientSecret !== undefined && !postOnly) {
+    // RFC 6749 §2.3: credentials go in one place only, so Basic omits `client_id` from the body.
+    headers.authorization = `Basic ${Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`).toString('base64')}`;
+  } else {
+    form.set('client_id', clientId);
+    if (clientSecret !== undefined) form.set('client_secret', clientSecret);
   }
   return { method: 'POST', headers, body: form.toString() };
 }

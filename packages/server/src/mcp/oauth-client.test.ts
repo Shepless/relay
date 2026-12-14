@@ -44,7 +44,7 @@ describe('discover', () => {
   it('follows the resource_metadata hint and reads the challenge scope', async () => {
     const hint = 'https://mcp.example.com/meta/prm.json';
     const { deps } = script({
-      [`POST ${MCP}`]: unauthorized(`Bearer resource_metadata="${hint}", scope="mcp:tools"`),
+      [`POST ${MCP}`]: unauthorized(`Bearer Resource_Metadata="${hint}", SCOPE="mcp:tools"`),
       [`GET ${hint}`]: json(PRM),
       [`GET ${AS_URL}`]: json(AS),
     });
@@ -60,7 +60,7 @@ describe('discover', () => {
 
   it('falls back to the well-known path, then the openid-configuration document', async () => {
     const { deps } = script({
-      [`POST ${MCP}`]: unauthorized('Bearer'),
+      [`POST ${MCP}`]: unauthorized('Bearer scope=""'),
       [`GET ${PRM_URL}`]: json(PRM),
       'GET https://auth.example.com/.well-known/openid-configuration': json(AS),
     });
@@ -81,9 +81,15 @@ describe('discover', () => {
     expect(found.resource).toBe(MCP);
   });
 
-  it('refuses metadata for a different resource', async () => {
-    const { deps } = script({ [`POST ${MCP}`]: unauthorized(), [`GET ${PRM_URL}`]: json({ ...PRM, resource: 'https://other.example.com/mcp' }) });
+  it.each(['https://other.example.com/mcp', 'https://', 'https:/', 'https://mcp.example.com/mc'])('refuses metadata for resource %s', async (resource) => {
+    const { deps } = script({ [`POST ${MCP}`]: unauthorized(), [`GET ${PRM_URL}`]: json({ ...PRM, resource }) });
     await expect(discover(deps, MCP)).rejects.toThrow('does not belong');
+  });
+
+  it('accepts a path-prefix resource for an MCP URL with a query', async () => {
+    const url = `${MCP}?tenant=a`;
+    const { deps } = script({ [`POST ${url}`]: unauthorized(), [`GET ${PRM_URL}`]: json({ ...PRM, resource: 'https://mcp.example.com/' }), [`GET ${AS_URL}`]: json(AS) });
+    expect((await discover(deps, url)).resource).toBe('https://mcp.example.com/');
   });
 
   it.each([
@@ -162,9 +168,10 @@ describe('exchange', () => {
     const basic = script({ [`POST ${AS.token_endpoint}`]: ok });
     await exchange(basic.deps, endpoints, { clientId: 'c', clientSecret: 's' }, grant);
     expect((basic.calls[0]?.init.headers as Record<string, string>).authorization).toBe(`Basic ${Buffer.from('c:s').toString('base64')}`);
+    expect(bodyOf(basic.calls[0] as Call).has('client_id')).toBe(false);
     const post = script({ [`POST ${AS.token_endpoint}`]: ok });
     await exchange(post.deps, { ...endpoints, tokenAuthMethods: ['client_secret_post'] }, { clientId: 'c', clientSecret: 's' }, grant);
-    expect(bodyOf(post.calls[0] as Call).get('client_secret')).toBe('s');
+    expect(Object.fromEntries(bodyOf(post.calls[0] as Call))).toMatchObject({ client_id: 'c', client_secret: 's' });
   });
 
   it('rejects a non-bearer token and reports only the error code, never the body', async () => {
