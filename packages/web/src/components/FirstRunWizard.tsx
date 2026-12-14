@@ -262,13 +262,21 @@ function FolderFields({ folder, projectsDir, inspection, onFolder }: { readonly 
   }
   return (
     <Column gap={3}>
-      <div className="flex items-end gap-2">
-        <div className="min-w-0 flex-1">
-          <Field label="Folder" hint="Pick an existing git repository on this machine." {...(inspection.status === 'error' ? { error: inspection.message } : {})}>
-            <Input code placeholder={projectsDir ? `${projectsDir}/my-app` : '~/Development/my-app'} value={folder} invalid={inspection.status === 'error'} onChange={(event) => onFolder(event.target.value)} />
-          </Field>
+      {/* The hint/error sits outside Field so Browse… aligns with the input, not the note under it. */}
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex items-end gap-2">
+          <div className="min-w-0 flex-1">
+            <Field label="Folder">
+              <Input code placeholder={projectsDir ? `${projectsDir}/my-app` : '~/Development/my-app'} value={folder} invalid={inspection.status === 'error'} onChange={(event) => onFolder(event.target.value)} />
+            </Field>
+          </div>
+          <Button onClick={() => setBrowsing(true)}>Browse…</Button>
         </div>
-        <Button onClick={() => setBrowsing(true)}>Browse…</Button>
+        {inspection.status === 'error' ? (
+          <Text variant="small" className="text-destructive">{inspection.message}</Text>
+        ) : (
+          <Text variant="small" muted>Pick an existing git repository on this machine.</Text>
+        )}
       </div>
       {inspection.status === 'found' && (
         <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'} · check command ${inspection.checkCommand ?? 'none detected'}`} />
