@@ -123,11 +123,13 @@ interface RailRow extends HoldColumns {
  */
 const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice] => {
   const { arm, unifiedCode, holdMessage, holdSince, activeRunner, activeModel, stepStartedAt, pipeline, ...shown } = row;
-  return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }), ...liveOf(row) }];
+  return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }),
+    ...liveOf({ activeRunner, activeModel, stepStartedAt, pipeline, currentStep: shown.currentStep }) }];
 };
 
 /** An active slice's running dispatch and its step's 1-based place among its workflow's enabled steps; each field only when known. */
-function liveOf({ activeRunner, activeModel, stepStartedAt, pipeline, currentStep }: RailRow): Partial<RailSlice> {
+function liveOf({ activeRunner, activeModel, stepStartedAt, pipeline, currentStep }:
+  Pick<RailRow, 'activeRunner' | 'activeModel' | 'stepStartedAt' | 'pipeline' | 'currentStep'>): Partial<RailSlice> {
   const names = pipeline === null ? [] : enabledSteps(JSON.parse(pipeline) as Workflow).map((step) => step.step_name);
   const at = currentStep === null ? -1 : names.indexOf(currentStep);
   return {
