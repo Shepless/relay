@@ -11,6 +11,7 @@ import { migrateKnowledgePacksToDocs } from './files/migrate';
 import { promptAssembler } from './files/prompt';
 import { resolveTargetBranch } from './git/target-branch';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
+import { externalMcp } from './acp/external-mcp';
 import { ProjectIntegrationsStore } from './integrations/registry';
 import { AbTestRunner } from './pipeline/abtest-runner';
 import { liveAdapters } from './pipeline/adapters';
@@ -60,6 +61,10 @@ const mcp = {
   get url(): string { return loopback.url; },
   mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)),
 };
+const external = externalMcp({
+  enabled: () => session.snapshots.mcp ?? [],
+  resolve: async (serverIds) => (await bridge.host('host.mcp.resolve', { serverIds: [...serverIds] })).servers,
+});
 const leases: LeaseClient = {
   requestLease: (kind, runId, signal) => session.requestLease(kind, runId, signal),
   renewLease: (leaseId, kind) => session.renewLease(leaseId, kind),
@@ -73,6 +78,7 @@ const runner = new ChatRunner({
   // Each chat's runner starts on its subscription's launch, as the host last pushed them.
   subscriptions: () => session.snapshots.quota?.subscriptions ?? null,
   secrets: () => session.snapshots.secrets ?? {},
+  externalMcp: external,
   tools: mcp,
   // A chat with no model yet runs on the owner's default Lead route, else the host's first available model.
   defaultRoute: () => defaultLeadRoute(session.snapshots),
@@ -107,7 +113,7 @@ const worktrees = new Worktrees(conn, {
 const integrations = new ProjectIntegrationsStore(conn);
 // Playbooks: thinking workflows run once on an objective from a chat, their steps' reports kept beside the roadmap's records.
 const playbooks = new PlaybookRunner({
-  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases, onAuthFailed,
+  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases, onAuthFailed, externalMcp: external,
   onMail: (sessionId) => scheduler.notify(sessionId),
   onNotify: (event) => send({ type: 'notify.event', ...event }),
 });
@@ -130,7 +136,7 @@ const pipeline = new PipelineCoordinator({
   },
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
-    deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, bridge, onAuthFailed,
+    deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, bridge, onAuthFailed, externalMcp: external,
   }),
 });
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool

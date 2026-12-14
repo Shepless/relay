@@ -13,6 +13,7 @@ import { enabledSteps, isId, isModelStepType, playbookCardKey, stepOutputOf, typ
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
+import type { ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
@@ -43,6 +44,8 @@ interface PlaybookRunnerOptions {
   readonly worktrees: Pick<Worktrees, 'project' | 'createBuild' | 'buildFor' | 'removeForRun' | 'changedFiles'>;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: RelayMcp;
+  /** External MCP servers a playbook step's session starts with. */
+  readonly externalMcp?: ExternalMcp;
   /** The host's latest pushes: the project's workflows, the subscriptions and the agents. */
   readonly snapshots: () => Snapshots;
   /** Where a step's reports are kept, as `artifact` keeps them. */
@@ -621,7 +624,9 @@ export class PlaybookRunner {
     const live: { acp: AcpSession | null; artifacts: Artifact[] } = { acp: null, artifacts: [] };
     this.sessions.set(sessionId, live);
     try {
+      const external = await this.options.externalMcp?.for('playbook');
       const acp = await AcpSession.start({
+        ...(external && external.servers.length > 0 ? { externalMcp: external.servers } : {}),
         conn, blobs, spawn: this.options.spawn, tools: this.options.tools, route, now: this.now, cwd, env: launch.launch.env,
         dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
         caller: { role: 'worker', sessionId, dispatchId }, ...(run.playbook.usesWorktree && budget ? { budget } : {}),

@@ -11,6 +11,8 @@ import { hostTools } from '../tools/host-tools';
 import { HostBridge } from '../tools/preview';
 import { rpc, testEngine } from '../views/fixture';
 import type { LeaseClient } from '../views/session';
+import type { ExternalMcp } from './external-mcp';
+import type { ResolvedMcpServer } from '@relay-v3/contract';
 import { CAPTURED, mockRunner } from './fixture';
 import type { AcpSessionOptions, RunnerProcess } from './session';
 
@@ -51,6 +53,7 @@ function runners(
   const framings: string[] = [];
   const ended = new Set<number>();
   const launched: unknown[][] = [];
+  const mcpServers: unknown[] = [];
   const spawn = (...launch: unknown[]): RunnerProcess => {
     launched.push(launch);
     const asked: string[] = [];
@@ -65,6 +68,7 @@ function runners(
       notification: (method) => (method === 'session/cancel' ? (asked.push(method), cancel()) : undefined),
       request: (method, params) => {
         asked.push(method);
+        if (method === 'session/new' || method === 'session/load') mcpServers.push((params as { mcpServers?: unknown }).mcpServers);
         if (method === 'initialize') return initialized().then(() => ({ agentCapabilities: { loadSession: true }, ...offered }));
         if (method === '_session/steering') return (steer(textOf(params)), { outcome: 'injected' });
         const configOptions = [{ id: 'model', category: 'model' }];
@@ -85,7 +89,7 @@ function runners(
     const which = calls.length;
     return { ...runner.child, kill: () => (ended.add(which), kill()) };
   };
-  return { calls, prompts, framings, spawn, ended, launched };
+  return { calls, prompts, framings, spawn, ended, launched, mcpServers };
 }
 
 type Engine = ReturnType<typeof testEngine>;
@@ -94,7 +98,7 @@ type Engine = ReturnType<typeof testEngine>;
  * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (running
  * approved cards' commands in `repoDir` when given); `engine` is read once it runs.
  */
-function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], repoDir?: string, leases?: LeaseClient, recordsDir?: string): ChatRunner {
+function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], repoDir?: string, leases?: LeaseClient, recordsDir?: string, externalMcp?: ExternalMcp): ChatRunner {
   const approvals = (dir: string) => ({
     conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, recordsDir: `${dir}/records`, pipeline: {} as never,
     post: () => false, snapshots: () => engine().session.snapshots,
@@ -102,6 +106,7 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
   return new ChatRunner({
     ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<number>) => executeApproval(approvals(repoDir), sessionId, only) } : {}),
     ...(leases ? { leases } : {}),
+    ...(externalMcp ? { externalMcp } : {}),
     ...(recordsDir ? { assemble: promptAssembler(conn, { recordsDir, globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }) } : {}),
     conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     secrets: () => engine().session.snapshots.secrets ?? {},
@@ -111,9 +116,9 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
 }
 
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default), running approved commands in `repoDir`. */
-async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', repoDir?: string, leases?: LeaseClient, recordsDir?: string) {
+async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', repoDir?: string, leases?: LeaseClient, recordsDir?: string, externalMcp?: ExternalMcp) {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, repoDir, leases, recordsDir)));
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, repoDir, leases, recordsDir, externalMcp)));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
@@ -831,4 +836,29 @@ test('updating snapshot.secrets retires and respawns a live chat runner without 
   const out = await aiTools({ include: ['subscriptions', 'workflows', 'secrets'] });
   expect(out.secrets).toBeUndefined();
   expect(JSON.stringify(out)).not.toContain('sk-secret-v2');
+});
+
+test('a changed external MCP fingerprint retires the live chat runner and resumes the thread with the new servers; an unchanged one reuses it', async () => {
+  const server = (token: string): ResolvedMcpServer => ({ transport: 'stdio', id: 'ext', slug: 'ext', command: 'ext-mcp', args: [], env: [{ name: 'TOKEN', value: token }] });
+  let current = { servers: [server('one')], fingerprint: 'one' };
+  const kinds: string[] = [];
+  const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }));
+  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, undefined, { for: (kind) => (kinds.push(kind), Promise.resolve(current)) });
+  const send = async (text: string): Promise<void> => {
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text });
+    await engine.runner.sent(engine.lead);
+  };
+  const names = (at: number): unknown[] => (live.mcpServers[at] as { name: string }[]).map((entry) => entry.name);
+
+  await send('First');
+  await send('Second');
+  expect(live.calls).toHaveLength(1);
+  expect(names(0)).toContain('ext');
+
+  current = { servers: [server('two')], fingerprint: 'two' };
+  await send('Third');
+  expect(live.ended).toEqual(new Set([1]));
+  expect(live.calls[1]).toContain('session/load');
+  expect(JSON.stringify(live.mcpServers[1])).toContain('two');
+  expect(kinds.every((kind) => kind === 'lead')).toBe(true);
 });

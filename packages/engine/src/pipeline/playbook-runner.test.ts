@@ -1,9 +1,10 @@
-import type { Subscription, TriggerId, Workflow, WorkflowStep } from '@relay-v3/contract';
+import type { ResolvedMcpServer, Subscription, TriggerId, Workflow, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { externalMcp, type ExternalMcp } from '../acp/external-mcp';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
@@ -45,11 +46,12 @@ interface Turn {
  * A playbook runner on a fresh project with Lead's chat, whose runners answer each step's prompt as `turns` says by step
  * (in order, one per dispatch), on `host`'s subscriptions and catalog (signed-in, unused Claude and Codex by default). Its `artifact` posts the record it keeps into the step's turn as Lead's tools do.
  */
-function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { subscriptions?: Subscription[]; catalog?: typeof catalog } = {}) {
+function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { subscriptions?: Subscription[]; catalog?: typeof catalog; externalMcp?: ExternalMcp } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-playbook-'));
   const conn = testProject();
   conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
   const prompts: { step: string; text: string }[] = [];
+  const mcpServers: { name: string }[][] = [];
   const [mailed, created, removed] = [[] as string[], [] as string[], [] as string[]];
   const notified: NotifyEvent[] = [];
   /** Runs inside the runner's notify callback, the moment a run parks at a gate. */
@@ -80,6 +82,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
       notification: () => undefined,
       request: async (method, params) => {
         if (method === 'session/new') {
+          mcpServers.push((params as { mcpServers: { name: string }[] }).mcpServers);
           token = toolTokenOf((params as { mcpServers: { env: { name: string; value: string }[] }[] }).mcpServers[0]?.env);
           return { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] };
         }
@@ -117,7 +120,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   const start = (): PlaybookRunner => {
     const runner = new PlaybookRunner({
       conn, blobs: new BlobStore(join(dir, 'blobs')), worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      snapshots, recordsDir: join(dir, 'records'), onMail: (sessionId) => mailed.push(sessionId), onNotify: (event) => (notified.push(event), hooks.onNotify?.(event)), now: () => 1_000,
+      snapshots, ...(host.externalMcp ? { externalMcp: host.externalMcp } : {}), recordsDir: join(dir, 'records'), onMail: (sessionId) => mailed.push(sessionId), onNotify: (event) => (notified.push(event), hooks.onNotify?.(event)), now: () => 1_000,
     });
     runners.push(runner);
     return runner;
@@ -127,8 +130,18 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { conn, dir, prompts, mailed, notified, hooks, created, removed, start, snapshots };
+  return { conn, dir, prompts, mcpServers, mailed, notified, hooks, created, removed, start, snapshots };
 }
+
+test('a playbook step starts with every external MCP server enabled for playbooks: those scoped to Lead and playbooks beside those for all agents', async () => {
+  const resolve = (ids: readonly string[]): Promise<ResolvedMcpServer[]> =>
+    Promise.resolve(ids.map((id) => ({ transport: 'stdio', id, slug: id, command: `${id}-mcp`, args: [], env: [] })));
+  const enabled = [{ id: 'lead-only', slug: 'lead-only', scope: 'lead_and_playbooks' as const }, { id: 'everyone', slug: 'everyone', scope: 'all_agents' as const }];
+  const h = harness([playbook([step('investigate', 'agent')])], { investigate: [{ say: 'Done.' }] }, { externalMcp: externalMcp({ enabled: () => enabled, resolve }) });
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Look', sessionId: LEAD as never, initiatedBy: 'lead' });
+  await waitUntil(ended(h.conn, runId));
+  expect(h.mcpServers.map((servers) => servers.map(({ name }) => name))).toEqual([['relay-worker', 'lead-only', 'everyone']]);
+});
 
 const ended = (conn: SqlConnection, runId: string) => () => conn.prepare('SELECT 1 FROM runs WHERE id = ? AND ended_at IS NOT NULL').get(runId) !== undefined;
 const runRow = (conn: SqlConnection, runId: string): unknown => conn.prepare('SELECT state, workflow_kind AS kind FROM runs WHERE id = ?').get(runId);

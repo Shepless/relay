@@ -19,6 +19,7 @@ import { settleQuestions } from '../tools/lead-tools';
 import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
 import { withLease, type LeaseClient } from '../views/session';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
+import type { ExternalMcp } from './external-mcp';
 import { runnerLaunch, secretEnvFor } from './spawn';
 
 interface ChatRunnerOptions {
@@ -32,6 +33,8 @@ interface ChatRunnerOptions {
   /** The folder every chat's runner works in: the project's own. */
   readonly cwd: string;
   readonly tools: RelayMcp;
+  /** The external MCP servers Lead and chats start with; its fingerprint is part of the route key so a changed set or rotated credential resumes the thread. */
+  readonly externalMcp?: ExternalMcp;
   /** The route a chat with no model yet runs on (and keeps), or null when there is none to give it. */
   readonly defaultRoute?: () => StepSlotConfig | null;
   /** Runs what chat `sessionId`'s settled approval cards titled in `only` approved, at most once each; answers a note of what ran for the next prompt, and which cards ran. */
@@ -382,7 +385,8 @@ export class ChatRunner {
     const baseEnv = Object.entries(launch.env)
       .filter(([envKey]) => !(secretEnv && Object.hasOwn(secretEnv, envKey)))
       .sort(([a], [b]) => a.localeCompare(b));
-    const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv)]);
+    const external = await this.options.externalMcp?.for(isLead(chat) ? 'lead' : 'chat');
+    const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv), external?.fingerprint ?? '']);
     if (live?.route === key && chat.thread !== null) return live.acp;
     const starting = new AbortController();
     this.starting.set(sessionId, starting);
@@ -391,6 +395,7 @@ export class ChatRunner {
       const { conn, blobs, spawn, cwd, tools } = this.options;
       const acp = await AcpSession.start({
         conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, deferThreadSave, env: launch.env,
+        ...(external && external.servers.length > 0 ? { externalMcp: external.servers } : {}),
         dialect: dialectFor(providerKey), agentName: chat.agent, command: [launch.command, ...launch.args],
         caller: { role: isLead(chat) ? 'lead' : 'chat', sessionId, dispatchId: null },
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
