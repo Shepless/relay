@@ -140,7 +140,7 @@ test('a local command is probed with its env values; its secrets stay sealed', a
 });
 
 test('enabling needs an attachable server, disabling is always allowed, and the scope follows the server default', async () => {
-  const { store, mcp, probeHttp } = setup();
+  const { mcp, probeHttp } = setup();
   mcp.add({ name: 'Docs', defaultScope: 'all_agents', config: HTTP });
   expect(mcp.setBinding('p-a', 's1', true)).toEqual([{ serverId: 's1', scope: 'all_agents' }]);
   expect(mcp.setBinding('p-a', 's1', true, 'lead_and_playbooks')).toEqual([{ serverId: 's1', scope: 'lead_and_playbooks' }]);

@@ -92,16 +92,20 @@ function boundNames(names: readonly string[]): string[] {
   return kept;
 }
 
+function headerKeyProblem(key: string, authMode: McpServer['authMode']): string | null {
+  const lower = key.toLowerCase();
+  if (!HEADER_KEY.test(key)) return `${JSON.stringify(key)} is not a valid header name`;
+  if (RESERVED_HEADERS.has(lower)) return `the ${key} header is set by Relay`;
+  if (lower === 'authorization' && authMode === 'oauth') return 'An Authorization header cannot be used with OAuth sign-in';
+  return null;
+}
+
 function entryProblem(kind: EntryKind, entry: McpEntryInput, authMode: McpServer['authMode']): string | null {
   const { key, value } = entry;
   if (key.length > MCP_LIMITS.key) return `a ${kind} name is at most ${MCP_LIMITS.key} characters`;
   if (kind === 'env' && !ENV_KEY.test(key)) return `environment variable ${JSON.stringify(key)} is not a valid name`;
-  if (kind === 'header') {
-    const lower = key.toLowerCase();
-    if (!HEADER_KEY.test(key)) return `${JSON.stringify(key)} is not a valid header name`;
-    if (RESERVED_HEADERS.has(lower)) return `the ${key} header is set by Relay`;
-    if (lower === 'authorization' && authMode === 'oauth') return 'An Authorization header cannot be used with OAuth sign-in';
-  }
+  const keyProblem = kind === 'header' ? headerKeyProblem(key, authMode) : null;
+  if (keyProblem !== null) return keyProblem;
   if (value !== undefined && (value === '' || value.length > MCP_LIMITS.value || /[\r\n]/.test(value))) {
     return `the value of ${key} must be 1 to ${MCP_LIMITS.value} characters on one line`;
   }
