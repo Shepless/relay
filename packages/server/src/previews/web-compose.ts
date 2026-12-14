@@ -56,6 +56,15 @@ export interface LocalOptions {
   readonly backend: LocalComposeBackend;
 }
 
+/** The sidecar's call timeouts, each defaulting to its limit above `relay-docker`'s own (unused in local mode). */
+function resolveTimeouts(timeouts: SidecarOptions['timeouts']): { readonly readMs: number; readonly execMs: number; readonly lifecycleMs: number } {
+  return {
+    readMs: timeouts?.readMs ?? READ_TIMEOUT_MS,
+    execMs: timeouts?.execMs ?? EXEC_TIMEOUT_MS,
+    lifecycleMs: timeouts?.lifecycleMs ?? LIFECYCLE_TIMEOUT_MS,
+  };
+}
+
 /**
  * A Web/Compose preview of each project, run by the sidecar or, in local mode, directly by Docker on this host. It remembers each running preview's upstream so the
  * proxy reaches it without a sidecar call per request; any answer from the sidecar refreshes it.
@@ -75,11 +84,7 @@ export class WebComposeAdapter implements PreviewAdapter {
     this.local = 'mode' in options ? options.backend : null;
     this.sidecar = 'mode' in options ? null : options;
     this.baseUrl = this.sidecar?.baseUrl.replace(/\/+$/, '') ?? '';
-    this.timeouts = {
-      readMs: this.sidecar?.timeouts?.readMs ?? READ_TIMEOUT_MS,
-      execMs: this.sidecar?.timeouts?.execMs ?? EXEC_TIMEOUT_MS,
-      lifecycleMs: this.sidecar?.timeouts?.lifecycleMs ?? LIFECYCLE_TIMEOUT_MS,
-    };
+    this.timeouts = resolveTimeouts(this.sidecar?.timeouts);
   }
 
   /** Where the project's running preview answers, or null when it is not running. */
