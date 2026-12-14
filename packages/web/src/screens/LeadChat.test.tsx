@@ -513,7 +513,8 @@ function feedPlaybook(screen: ReturnType<typeof renderLeadChat>) {
   screen.say({ type: 'view.patch', subId, rev: 1, view: { name: 'workRail', value: { active: [], queued: [], recent: [], playbooks: [run] } } });
 }
 const playbookRow = (scope: ParentNode) => Array.from(scope.querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Plan the launch'))!;
-const playbookSheet = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.querySelector('h2')?.textContent === 'Plan the launch');
+// the slide-over heads itself with the run's subject (its objective's first sentence), the workflow's title in a pill
+const playbookSheet = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.querySelector('h2')?.textContent === 'Find the best launch week');
 
 test('a playbook run on the docked rail opens in the live playbook slide-over, with its objective and Stop', async () => {
   screenWidth(true);
