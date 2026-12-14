@@ -189,7 +189,7 @@ const SUMMARY = `SELECT
   (SELECT count(*) FROM releases WHERE released_at IS NULL) AS releaseReady`;
 
 export class EngineSession {
-  readonly snapshots: Snapshots = { workflows: null, quota: null, config: null, secrets: {} };
+  readonly snapshots: Snapshots = { workflows: null, quota: null, config: null, secrets: {}, mcp: [] };
   private readonly hub: ViewHub;
   private readonly streams: ChatStreams;
   /** Settles the chats' approval cards whose targets were settled elsewhere. */

@@ -1,0 +1,48 @@
+// Resolves the external MCP servers a new agent session starts with: filters the host's descriptors by session kind, pulls their
+// fresh credentials on demand over IPC, and fingerprints them so a live chat notices a changed set or rotated credential.
+import { createHash } from 'node:crypto';
+import { mcpAttachesTo, type McpSessionKind, type ResolvedMcpServer } from '@relay-v3/contract';
+import type { Snapshots } from '../views/session';
+
+export interface ExternalMcp {
+  /** The external servers a session of `kind` starts with, with their fingerprint; empty (and no IPC) when none apply. */
+  for(kind: McpSessionKind): Promise<{ readonly servers: readonly ResolvedMcpServer[]; readonly fingerprint: string }>;
+}
+
+const RESOLVE_TIMEOUT_MS = 15_000;
+const NONE = { servers: [], fingerprint: '' } as const;
+
+/** SHA-256 over the resolved entries in id order, so rotation is detected without the route key holding plaintext. */
+function fingerprintOf(servers: readonly ResolvedMcpServer[]): string {
+  const sorted = [...servers].sort((a, b) => a.id.localeCompare(b.id));
+  return createHash('sha256').update(JSON.stringify(sorted)).digest('hex');
+}
+
+class ResolveTimeout extends Error {}
+
+export function externalMcp(deps: {
+  readonly enabled: () => NonNullable<Snapshots['mcp']>;
+  readonly resolve: (serverIds: readonly string[]) => Promise<readonly ResolvedMcpServer[]>;
+  readonly timeoutMs?: number;
+}): ExternalMcp {
+  const timeoutMs = deps.timeoutMs ?? RESOLVE_TIMEOUT_MS;
+  return {
+    async for(kind) {
+      const ids = deps.enabled().filter((server) => mcpAttachesTo(server.scope, kind)).map((server) => server.id);
+      if (ids.length === 0) return NONE;
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new ResolveTimeout()), timeoutMs)));
+      try {
+        const servers = await Promise.race([deps.resolve(ids), late]);
+        return { servers, fingerprint: fingerprintOf(servers) };
+      } catch (error) {
+        // Only the failure's kind is logged: a refusal's own message could echo a credential.
+        const reason = error instanceof ResolveTimeout ? 'timed out' : 'refused';
+        console.error(`relay-engine: external MCP servers could not be resolved (${reason}); the session starts without them`);
+        return NONE;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
