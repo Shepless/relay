@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { scriptedDocker } from '../updater/fixture';
 import { PreviewError } from './errors';
@@ -8,14 +11,15 @@ import { WebComposeAdapter } from './web-compose';
 const row = (id: string, project: string, preview = 'true') =>
   JSON.stringify({ id, state: 'running', status: 'Up', ports: '0.0.0.0:3000->3000/tcp', service: 'web', preview, project, primary: '' });
 
-function setup(rows: string[], isReady = true) {
+function setup(rows: string[], isReady = true, checkout = '/work/p-a') {
   const docker = scriptedDocker((args) => {
     if (args[0] === 'ps') return rows.join('\n');
+    if (args.includes('config')) return 'web';
     if (args[0] === 'inspect') return JSON.stringify({ 'relay.preview': 'true', 'relay.preview.project': 'p-a' });
     if (args[0] === 'exec') return 'done';
     return '';
   });
-  const backend = new LocalComposeBackend({ run: docker.run, projectPath: () => '/work/p-a', worktreesRoot: () => '/relay/worktrees', isReady: () => isReady });
+  const backend = new LocalComposeBackend({ run: docker.run, projectPath: () => checkout, worktreesRoot: () => '/relay/worktrees', isReady: () => isReady });
   return { docker, backend, adapter: new WebComposeAdapter({ mode: 'local', backend }) };
 }
 
@@ -62,9 +66,24 @@ describe('WebComposeAdapter in local mode', () => {
     expect(docker.calls.some((call) => call.includes('--tail 5 web'))).toBe(true);
   });
 
-  it('rejects a config that is not web-compose', async () => {
+  it('starts the checkout\'s Compose file through Docker and remembers the running upstream', async () => {
+    const checkout = mkdtempSync(join(tmpdir(), 'relay-local-compose-'));
+    try {
+      writeFileSync(join(checkout, 'compose.yml'), 'services:\n  web:\n    image: nginx\n');
+      const { adapter, docker } = setup([row('a'.repeat(12), 'p-a')], true, checkout);
+      await expect(adapter.start('p-a', { config: { kind: 'web-compose', composeFile: 'compose.yml', primaryService: 'web' }, folder: checkout, target: null, rebuild: false }))
+        .resolves.toEqual({ state: 'running', services: [{ name: 'web', state: 'running' }] });
+      expect(docker.calls.some((call) => call.includes('config --services'))).toBe(true);
+      expect(docker.calls.some((call) => call.includes('up -d --build'))).toBe(true);
+      await expect(adapter.upstream('p-a')).resolves.toBe('http://127.0.0.1:3000');
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a config that is not web-compose without running Docker', async () => {
     const { adapter, docker } = setup([row('a'.repeat(12), 'p-a')]);
-    await expect(adapter.start('p-a', { config: { kind: 'web-compose', composeFile: 'compose.yml', primaryService: 'web' }, folder: '/work/p-a', target: null, rebuild: false })).rejects.toBeInstanceOf(PreviewError);
-    expect(docker.calls.some((call) => call.includes('config --services'))).toBe(false);
+    await expect(adapter.start('p-a', { config: { kind: 'web-process', services: [{ name: 'web', command: 'npm start', port: 'auto', entry: true }], devBridge: false }, folder: '/work/p-a', target: null, rebuild: false })).rejects.toMatchObject({ code: 'invalid' });
+    expect(docker.calls).toEqual([]);
   });
 });

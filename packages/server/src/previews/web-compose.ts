@@ -1,6 +1,8 @@
-// The v3.0 Web/Compose preview adapter. The server never touches Docker: every Compose and `preview` `exec` operation is
-// asked of the `relay-docker` sidecar (the only holder of the Docker socket) over its token-authenticated HTTP API,
-// and every container it reports is checked to be this project's own preview container before it is shown or used.
+// The v3.0 Web/Compose preview adapter, in one of two modes. Sidecar mode asks every Compose and `preview` `exec`
+// operation of the `relay-docker` sidecar (the only holder of the Docker socket) over its token-authenticated HTTP API;
+// local mode, for native installs with Docker, runs them directly through `LocalComposeBackend`, which reuses the
+// sidecar's own vetting. Either way every container reported is checked to be this project's own preview container
+// before it is shown or used.
 import { ADAPTER_CAPABILITIES, type PreviewAdapter, type PreviewStart, type RpcOutput } from '@relay-v3/contract';
 import { PreviewError } from './errors';
 import type { LocalComposeBackend } from './local-compose';
