@@ -9,11 +9,16 @@ import { PreviewError } from './errors';
 /** The only variables Docker and Compose see: Relay's own secrets (`RELAY_*`) never reach a recipe or Dockerfile. */
 const DOCKER_ENV_KEYS = ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'] as const;
 
-/** A `RunCommand` whose commands see only the minimal Docker environment drawn from `env`. */
-export function dockerRunner(env: NodeJS.ProcessEnv = process.env): RunCommand {
+/** The environment Docker and Compose see: `env` less everything but {@link DOCKER_ENV_KEYS}. */
+export function dockerEnvOf(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const minimal: NodeJS.ProcessEnv = {};
   for (const key of DOCKER_ENV_KEYS) if (env[key] !== undefined) minimal[key] = env[key];
-  return commandRunner(minimal);
+  return minimal;
+}
+
+/** A `RunCommand` whose commands see only the minimal Docker environment drawn from `env`. */
+export function dockerRunner(env: NodeJS.ProcessEnv = process.env): RunCommand {
+  return commandRunner(dockerEnvOf(env));
 }
 
 export interface LocalComposeOptions extends Omit<PreviewDeps, 'run' | 'host'> {

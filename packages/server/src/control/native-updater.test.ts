@@ -1,0 +1,57 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test, vi } from 'vitest';
+import { layoutOf } from '../cli/runtime';
+import { NativeSelfUpdater, type NativeSelfUpdaterDeps } from './native-updater';
+
+let dir = '';
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const release = (tag: string) => ({ tag_name: tag, assets: [{ name: `relay-${tag}.tar.gz`, browser_download_url: 'https://x/t' }, { name: 'SHA256SUMS.txt', browser_download_url: 'https://x/s' }] });
+
+function updater(overrides: Partial<NativeSelfUpdaterDeps> = {}, tag = 'v3.40.0') {
+  dir = mkdtempSync(join(tmpdir(), 'native-updater-'));
+  const fetchFn = vi.fn(async () => Response.json(release(tag))) as unknown as typeof fetch & ReturnType<typeof vi.fn>;
+  let now = 0;
+  const deps: NativeSelfUpdaterDeps = {
+    layout: layoutOf({ RELAY_INSTALL_DIR: join(dir, 'install'), RELAY_GLOBAL_DB: join(dir, 'global.db') }, dir),
+    mode: 'native-direct', version: '3.32.0', cliPath: '/cli.mjs', nodePath: '/node', port: () => 4170,
+    fetchFn, exec: async () => ({ code: 0, stdout: '' }), now: () => now, ...overrides,
+  };
+  return { native: new NativeSelfUpdater(deps), fetchFn, tick: (ms: number) => (now += ms) };
+}
+
+test('status reads the newest release once per five minutes, unless asked fresh, and never caches a failure', async () => {
+  const { native, fetchFn, tick } = updater();
+  const expected = { image: '', latestDigest: 'v3.40.0', latestVersion: '3.40.0', updateAvailable: true, busy: false };
+  expect(await native.status()).toEqual(expected);
+  await native.status();
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  await native.status(undefined, { fresh: true });
+  tick(300_000);
+  await native.status();
+  expect(fetchFn).toHaveBeenCalledTimes(3);
+  native.invalidateStatusCache();
+  fetchFn.mockRejectedValueOnce(new Error('offline'));
+  expect(await native.status()).toBeNull();
+  expect((await native.status())?.latestVersion).toBe('3.40.0');
+});
+
+test('a release older than the running one is no update', async () => {
+  expect((await updater({}, 'v3.1.0').native.status())?.updateAvailable).toBe(false);
+});
+
+test('Homebrew and Docker installs are not updated in place, and a missing install is said so', async () => {
+  await expect(updater({ mode: 'homebrew' }).native.apply()).rejects.toMatchObject({ code: 'conflict' });
+  expect(await updater({ mode: 'docker' }).native.status()).toBeNull();
+  await expect(updater().native.apply()).rejects.toThrow('not installed');
+});
+
+test('dockerPrune says plainly when Docker is not usable', async () => {
+  const docker = vi.fn(async () => ({ code: 1, output: 'Cannot connect' }));
+  await expect(updater({ docker }).native.dockerPrune()).rejects.toThrow('Docker is not installed or running');
+  const ok = vi.fn(async () => ({ code: 0, output: '' }));
+  await updater({ docker: ok }).native.dockerPrune();
+  expect(ok.mock.calls[0]?.slice(0, 2)).toEqual(['docker', ['system', 'prune', '-f']]);
+});

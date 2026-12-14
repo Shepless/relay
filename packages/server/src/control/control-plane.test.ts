@@ -431,6 +431,10 @@ test('status and update read and pull Relay\'s image with the update connection\
   expect((await h.rpc['global.server.status']({})).updateAvailable).toBe('3.13.0');
   await h.rpc['global.server.act']({ action: 'update' });
   expect([h.updater.status.mock.calls, h.updater.apply.mock.calls]).toEqual([[[creds], [creds, { fresh: true }]], [[creds]]]);
+  // checking only reads the source afresh: nothing is applied, announced or restarted
+  await h.rpc['global.server.act']({ action: 'checkUpdates' });
+  expect(h.updater.status.mock.calls.at(-1)).toEqual([creds, { fresh: true }]);
+  expect([h.updater.apply.mock.calls.length, h.restart.mock.calls.length]).toEqual([1, 0]);
 
   const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   onTestFinished(() => error.mockRestore());

@@ -132,8 +132,13 @@ export const GLOBAL_PROCEDURES = {
     object({ projectId: nullable(name), said: nullable(string()) }),
   ),
   'global.projects.browse': procedure(
-    discriminated('op', object({ op: literal('list'), path: name }), object({ op: literal('mkdir'), path: name })),
-    object({ path: name, entries: array(object({ name, isDir: boolean() })) }),
+    discriminated('op', object({ op: literal('list'), path: name }), object({ op: literal('mkdir'), path: name }), object({ op: literal('inspect'), path: name })),
+    object({
+      path: name,
+      entries: array(object({ name, isDir: boolean() })),
+      /** Only for `inspect`: what the git repository at `path` is, read from its manifest. */
+      inspection: optional(object({ path: name, name, branch: nullable(name), checkCommand: nullable(name) })),
+    }),
   ),
   'global.projects.remove': procedure(object({ projectId: name, deleteFiles: boolean() }), done),
   'global.projects.restartEngine': procedure(object({ projectId: name }), done),
@@ -191,7 +196,7 @@ export const GLOBAL_PROCEDURES = {
       certTest: optional(object({ ok: boolean(), url: string(), keyCount: optional(count), error: optional(string()) })),
     }),
   ),
-  'global.server.act': procedure(object({ action: oneOf(['backup', 'dockerPrune', 'restart', 'update']) }), done),
+  'global.server.act': procedure(object({ action: oneOf(['backup', 'checkUpdates', 'dockerPrune', 'restart', 'update']) }), done),
   'global.settings.get': procedure(none, object({ settings })),
   'global.settings.set': procedure(object({ changes: settings }), done),
   'global.subscriptions.list': procedure(none, object({ subscriptions: array(subscriptionSchema) })),

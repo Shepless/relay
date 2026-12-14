@@ -1,5 +1,6 @@
 // The `relay service` commands: a `systemd --user` unit on Linux and a `launchd` LaunchAgent on macOS, each written
 // from a pure renderer and driven through an injected command runner so tests never touch the real service manager.
+import { execFile } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { LAUNCHD_LABEL, SERVICE_UNIT, plistPath, unitPath } from './runtime';
@@ -11,6 +12,16 @@ export interface CommandResult {
 
 /** Runs `cmd` with `args` (never through a shell) and reports its exit code; a command that cannot start is code 127. */
 export type RunCommand = (cmd: string, args: readonly string[]) => Promise<CommandResult>;
+
+/** Runs `cmd` for at most a minute; code 127 when it cannot start. */
+export function execRun(cmd: string, args: readonly string[]): Promise<CommandResult> {
+  return new Promise((done) => {
+    execFile(cmd, [...args], { timeout: 60_000 }, (error, stdout) => {
+      const code = error ? (typeof error.code === 'number' ? error.code : 127) : 0;
+      done({ code, stdout: String(stdout) });
+    });
+  });
+}
 
 export interface ServiceContext {
   readonly platform: NodeJS.Platform;

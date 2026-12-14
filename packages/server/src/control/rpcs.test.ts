@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -151,4 +151,16 @@ test('an engine changes connectors but never the program one launches', async ()
   const allowed = [{ op: 'add', providerKey: 'agy', label: 'X' }, { op: 'edit', id: 'x', label: 'Y' }, { op: 'remove', id: 'x' }, { op: 'refreshUsage', id: 'x' }, { op: 'checkUpdates', id: 'x' }, { op: 'update', id: 'x' }, { op: 'carryOn', id: 'x' }];
   for (const input of allowed) expect(await call(input)).toMatchObject({ type: 'host.answer' });
   expect(change).toHaveBeenCalledTimes(allowed.length);
+});
+
+test("projects.browse 'inspect' reads a repository's name, branch and check command, and refuses a plain folder", async () => {
+  dir = mkdtempSync(join(tmpdir(), 'rpcs-'));
+  const root = join(dir, 'app');
+  execFileSync('git', ['init', '--quiet', '-b', 'main', root]);
+  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'x'], { cwd: root });
+  writeFileSync(join(root, 'go.mod'), 'module example.test/app\n');
+  const path = realpathSync(root);
+  const answer = await handlers(undefined)['global.projects.browse']({ op: 'inspect', path: root });
+  expect(answer).toEqual({ path, entries: [{ name: '.git', isDir: true }, { name: 'go.mod', isDir: false }], inspection: { path, name: 'app', branch: 'main', checkCommand: 'go test ./...' } });
+  await expect(handlers(undefined)['global.projects.browse']({ op: 'inspect', path: dir })).rejects.toThrow();
 });

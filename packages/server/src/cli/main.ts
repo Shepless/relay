@@ -1,6 +1,6 @@
 // The `relay` command. `serve` runs the server in the foreground (what the service units run); `start` makes sure one
 // is running and opens it; the rest manage the service, updates and the host's sign-in.
-import { spawn, execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
@@ -12,7 +12,7 @@ import { realClock } from '../updater/health';
 import { noDataMessage, readToken, resetAccess, storedPort } from './auth-cli';
 import { fetchHealth, layoutOf, MIN_NODE, nodeVersionOk, openBrowser, portOf, detectInstallMode, realProbe, type InstallMode } from './runtime';
 import { applyUpdate, latestRelease, parseApplyArgs, serverControlFor, spawnApply, stageRelease, type DirectOps } from './self-update';
-import { installService, restartService, serviceStatus, startService, uninstallService, type CommandResult, type ServiceContext } from './service';
+import { execRun, installService, restartService, serviceStatus, startService, uninstallService, type ServiceContext } from './service';
 
 /** Replaced by esbuild's `define` in scripts/build.mjs. */
 declare const __RELAY_BUILD_VERSION__: string | undefined;
@@ -26,15 +26,6 @@ const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(do
 const mode = (): InstallMode => detectInstallMode(realProbe(SCRIPT));
 /** Read when a command needs it, not at load: the UI can move the port (saved in `global.db`) at any time. */
 const localPort = (): number => portOf(env, () => storedPort(layout.dataHome));
-
-function execRun(cmd: string, args: readonly string[]): Promise<CommandResult> {
-  return new Promise((done) => {
-    execFile(cmd, [...args], { timeout: 60_000 }, (error, stdout) => {
-      const code = error ? (typeof error.code === 'number' ? error.code : 127) : 0;
-      done({ code, stdout: String(stdout) });
-    });
-  });
-}
 
 /** Services run `current/` so an update takes effect on restart; a run outside an install uses the script itself. */
 function serviceContext(): ServiceContext {

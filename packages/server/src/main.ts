@@ -20,10 +20,15 @@ import { McpServersService } from './control/mcp-servers';
 import { McpOAuth } from './mcp/oauth-flows';
 import { resolveForProject } from './mcp/resolve';
 import { SecretBox, loadIntegrationKey } from './control/secret-box';
+import { LocalDockerReleases } from './control/local-docker-releases';
+import { NativeSelfUpdater, type HostUpdater } from './control/native-updater';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
 import { TriggerWake } from './control/trigger-wake';
 import { updateStatusWatch } from './control/update-status-watch';
+import { detectInstallMode, layoutOf, portOf, realProbe } from './cli/runtime';
+import { execRun } from './cli/service';
+import { globalDbProjects } from './updater/workspace';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
 import { LiveHttpServer } from './http/live-server';
@@ -35,6 +40,7 @@ import { router } from './http/router';
 import { spaFallback, spaRoutes } from './http/spa';
 import { uploadRoutes } from './http/uploads';
 import { guardedHandler, guardedUpgrade } from './index';
+import { LocalComposeBackend, dockerRunner } from './previews/local-compose';
 import { ConsoleAdapter } from './previews/console';
 import { ExternalAdapter } from './previews/external';
 import { PreviewManager } from './previews/manager';
@@ -251,7 +257,29 @@ const cpuTimes = () => {
   const sum = (pick: (times: (typeof cores)[number]['times']) => number) => cores.reduce((total, core) => total + pick(core.times), 0);
   return { idleMs: sum((t) => t.idle), totalMs: sum((t) => t.user + t.nice + t.sys + t.idle + t.irq), cores: cores.length, load1m: loadavg()[0] ?? 0 };
 };
-const updater = new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, now: Date.now, statusTtlMs: 300_000 });
+// With a `relay-docker` sidecar configured everything goes through it, as before; without one this process does the
+// same work itself: GitHub Releases for updates, local Docker for release jobs and Compose previews.
+const sidecar = updaterToken === '' ? null : new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, now: Date.now, statusTtlMs: 300_000 });
+const projectPath = globalDbProjects(env.globalDbPath);
+const worktreesRoot = (projectId: string): string => join(projectDataDir(home, projectId), 'worktrees');
+const cliPath = join(dirname(fileURLToPath(import.meta.url)), 'relay-cli.mjs');
+const updater: HostUpdater =
+  sidecar ??
+  new NativeSelfUpdater({
+    layout: layoutOf(process.env, homedir()),
+    mode: detectInstallMode(realProbe(cliPath)),
+    version: env.version,
+    cliPath,
+    nodePath: process.execPath,
+    port: () => portOf(process.env, () => store.hostAccess.get().port),
+    fetchFn: fetch,
+    exec: execRun,
+    now: Date.now,
+  });
+const dockerRun = dockerRunner();
+/** Compose previews start only where Docker answers `docker compose version`. */
+const composeReady = async (): Promise<boolean> => (await dockerRun('docker', ['compose', 'version', '--short'], 5_000)).code === 0;
+const releases = sidecar ?? (await LocalDockerReleases.boot({ projectPath, worktreesRoot }));
 // integration and subscription secrets are sealed with this host-local key, which backups never copy
 const hostKey = await loadIntegrationKey(home);
 const integrations = new IntegrationsService(store, new SecretBox(hostKey));
@@ -301,7 +329,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
     if (message.type === 'sync.triggers') triggerWake.hint(projectId, message);
     else if (message.type === 'subscription.authFailed') subscriptions.reportAuthFailure(message.subscriptionId, message.reason);
     else if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
-    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases: updater, integrations, mcp: mcpResolver, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases, integrations, mcp: mcpResolver, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
@@ -341,7 +369,9 @@ const consoles = new ConsoleAdapter();
 const previews = new PreviewManager({
   store,
   adapters: [
-    new WebComposeAdapter({ baseUrl: updaterUrl, token: updaterToken }),
+    sidecar
+      ? new WebComposeAdapter({ baseUrl: updaterUrl, token: updaterToken })
+      : new WebComposeAdapter({ mode: 'local', backend: new LocalComposeBackend({ projectPath, worktreesRoot, isReady: composeReady }) }),
     webProcesses,
     consoles,
     new ExternalAdapter(store),
@@ -400,7 +430,7 @@ const handlers = {
     disk: diskSpace,
     governor: () => leases.status(),
     // without the sidecar, the server stops once this answer is sent, and whatever runs it starts it again
-    restart: async () => (updaterToken === '' ? void setImmediate(() => void stop()) : updater.restart()),
+    restart: async () => (sidecar ? sidecar.restart() : void setImmediate(() => void stop())),
   }),
   ...integrationHandlers(integrations, mcpServers),
   ...mcpHandlers(mcpServers, mcpOAuth),

@@ -9,7 +9,7 @@ import { withoutHostSecrets } from '../providers/launch';
 const run = promisify(execFile);
 
 /** Runs git in `cwd` without a shell or a credential prompt; a failure throws with git's own message. */
-async function git(cwd: string, ...args: string[]): Promise<string> {
+export async function git(cwd: string, ...args: string[]): Promise<string> {
   const { stdout } = await run('git', args, { cwd, env: { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0' }, encoding: 'utf8' });
   return stdout;
 }

@@ -38,14 +38,14 @@ const EVENT_LABELS: Readonly<Record<EventKey, string>> = {
   sliceCompleted: 'Slice completed', updateAvailable: 'Update available', previewFailed: 'Preview failed', leadReplied: 'Lead replied',
 };
 /** The actions that ask first: what the dialog says and the button that goes ahead. */
-const CONFIRM: Readonly<Record<Exclude<ServerAction, 'backup'>, { readonly title: string; readonly body: string; readonly go: string; readonly destructive: boolean }>> = {
+const CONFIRM: Readonly<Record<Exclude<ServerAction, 'backup' | 'checkUpdates'>, { readonly title: string; readonly body: string; readonly go: string; readonly destructive: boolean }>> = {
   update: { title: 'Apply update?', body: 'Relay takes a backup, installs the update and restarts. A failed health check rolls it back.', go: 'Apply update', destructive: false },
   dockerPrune: { title: 'Prune Docker?', body: 'Stopped containers, unused images and build cache are removed to free disk.', go: 'Prune', destructive: false },
   restart: { title: 'Restart server?', body: 'Relay goes offline for a moment; running work resumes after the restart.', go: 'Restart server', destructive: true },
 };
 /** What each action says once the server took it, and what it is called when it failed. */
 const OUTCOME: Readonly<Record<ServerAction, { readonly done: string; readonly name: string }>> = {
-  backup: { done: 'Backup taken', name: 'Backup' }, dockerPrune: { done: 'Docker pruned', name: 'Prune' }, restart: { done: 'Restarting…', name: 'Restart' }, update: { done: 'Updating…', name: 'Update' },
+  backup: { done: 'Backup taken', name: 'Backup' }, checkUpdates: { done: 'Checked for updates', name: 'Check for updates' }, dockerPrune: { done: 'Docker pruned', name: 'Prune' }, restart: { done: 'Restarting…', name: 'Restart' }, update: { done: 'Updating…', name: 'Update' },
 };
 
 const clampPercent = (value: number): number => Math.min(100, Math.max(1, Math.round(Number.isFinite(value) ? value : 1)));

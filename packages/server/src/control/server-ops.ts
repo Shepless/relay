@@ -223,7 +223,7 @@ const JOB_STATES = new Set<ReleaseJobOutput['status']>(['queued', 'running', 'su
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 /** The sidecar's `{ job }` answer as the IPC contract's `ReleaseJobOutput`; a malformed one is refused, not guessed at. */
-function releaseJobOf(body: unknown): ReleaseJobOutput {
+export function releaseJobOf(body: unknown): ReleaseJobOutput {
   const job = ((body as { job?: unknown } | null)?.job ?? {}) as Record<string, unknown>;
   const { phase, state: status } = job;
   if (text(job['id']) === '' || text(job['image']) === '' || (phase !== 'build' && phase !== 'push') || !JOB_STATES.has(status as never)) {

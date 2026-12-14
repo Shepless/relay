@@ -12,6 +12,7 @@ import type { HostAccessService } from './host-access';
 import type { McpOAuth } from '../mcp/oauth-flows';
 import type { IntegrationsService } from './integrations';
 import type { McpServersService } from './mcp-servers';
+import { inspectFolder } from './folder-inspect';
 import { checkRepository, cloneRepository, initRepository, listFolder, makeFolder } from './projects';
 import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
@@ -157,6 +158,10 @@ function projectHandlers({ store, projectsDir }: ControlPlane) {
       throw new Error(`Adding a project by ${input.op} is not served yet`);
     },
     'global.projects.browse': async (input: RpcInput<'global.projects.browse'>) => {
+      if (input.op === 'inspect') {
+        const inspection = await inspectFolder(input.path);
+        return { path: inspection.path, entries: await listFolder(inspection.path), inspection };
+      }
       if (input.op === 'mkdir') await makeFolder(input.path);
       return { path: input.path, entries: await listFolder(input.path) };
     },
@@ -245,6 +250,8 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
     'global.server.act': async ({ action }: RpcInput<'global.server.act'>) => {
       if (action === 'backup') await updater.backup();
       else if (action === 'dockerPrune') await updater.dockerPrune();
+      // asked fresh, so the next `global.server.status` and `host` view say what the source holds now
+      else if (action === 'checkUpdates') await updater.status(plane.updateAuth(), { fresh: true });
       else if (action === 'update') {
         // read before the swap starts: afterwards the sidecar is busy and this server about to stop
         const source = plane.updateAuth();
