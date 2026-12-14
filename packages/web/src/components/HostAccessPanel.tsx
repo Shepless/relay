@@ -1,5 +1,5 @@
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { ConfirmModal } from '../ui/modal';
@@ -18,8 +18,8 @@ type Access = RpcOutput<'global.host.access'>['access'];
 type Change = Extract<RpcInput<'global.host.access'>, { op: 'set' }>;
 type Reach = 'local' | 'network';
 type Method = 'token' | 'cloudflare';
-/** The Test certs button's state: nothing asked, asking, or the answer. */
-type CertTest = { readonly state: 'idle' | 'busy' } | { readonly state: 'done'; readonly ok: boolean; readonly keyCount: number | undefined; readonly url: string; readonly error: string | undefined };
+/** The Test certs button's state: nothing asked, asking, or the answer — each about the team domain it was asked for. */
+type CertTest = { readonly state: 'idle' } | { readonly state: 'busy'; readonly domain: string } | { readonly state: 'done'; readonly domain: string; readonly ok: boolean; readonly keyCount: number | undefined; readonly url: string; readonly error: string | undefined };
 
 interface Form {
   readonly reach: Reach;
@@ -91,7 +91,9 @@ function AccessForm({ access, saved, saving, error, onApply, onRotate }: AccessF
     <Panel title="Access & Network" actions={envManaged.any ? <Badge variant="outline" title={envManaged.vars.join(', ')}><Icon name="terminal" size={12} />Set by environment</Badge> : null}>
       {envManaged.any && (
         <PanelRow top>
-          <Callout tone="neutral" icon="terminal" title="Managed by environment" description={<>{envManaged.vars.map((name) => <code key={name} className="mr-1">{name}</code>)}set where Relay starts. Unset them to edit these settings here.</>} />
+          <div className="min-w-0 flex-1">
+            <Callout tone="neutral" icon="terminal" title="Managed by environment" description={<>{envManaged.vars.map((name) => <Fragment key={name}><code className="break-all">{name}</code>{' '}</Fragment>)}{envManaged.vars.length === 1 ? 'is' : 'are'} set where Relay starts. Unset {envManaged.vars.length === 1 ? 'it' : 'them'} to edit these settings here.</>} />
+          </div>
         </PanelRow>
       )}
       <ChoiceCards
@@ -158,7 +160,11 @@ function TokenRow({ access, saving, onRotate }: { readonly access: Access; reado
   const copy = () => {
     setFailure(null);
     socket.call('global.host.access', { op: 'revealToken' }).then(
-      ({ token }) => (token === undefined ? undefined : navigator.clipboard?.writeText(token)),
+      ({ token }) => {
+        if (token === undefined) return undefined;
+        if (navigator.clipboard === undefined) throw new Error('No clipboard outside a secure context');
+        return navigator.clipboard.writeText(token);
+      },
     ).catch((cause: unknown) => setFailure(`Copy failed: ${messageOf(cause)}`));
   };
   const sessions = access.activeSessionCount;
@@ -169,7 +175,7 @@ function TokenRow({ access, saving, onRotate }: { readonly access: Access; reado
         <div className="flex flex-wrap items-center gap-2">
           <code aria-label="Access token" className="rounded-md bg-secondary px-2 py-1 text-xs">{access.tokenHint ?? 'Created when you save'}</code>
           <Button size="sm" icon="copy" disabled={access.tokenHint === null} onClick={copy}>Copy</Button>
-          <Button size="sm" variant="danger" icon="rotate-cw" disabled={saving || access.tokenHint === null} onClick={() => setAsking(true)}>Rotate &amp; sign out all</Button>
+          <Button size="sm" variant="danger" icon="rotate-cw" disabled={saving || access.tokenHint === null || access.authMode !== 'token'} onClick={() => setAsking(true)}>Rotate &amp; sign out all</Button>
         </div>
         <span className="small text-muted-foreground">Paste this once in each remote browser. Rotating ends every session immediately.</span>
         {failure !== null && <span role="alert" className="small text-destructive">{failure}</span>}
@@ -189,12 +195,15 @@ function TokenRow({ access, saving, onRotate }: { readonly access: Access; reado
 
 function CloudflareRows({ form, locked, onChange }: { readonly form: Form; readonly locked: boolean; readonly onChange: (patch: Partial<Form>) => void }) {
   const socket = useTransport();
-  const [test, setTest] = useState<CertTest>({ state: 'idle' });
+  const [asked, setTest] = useState<CertTest>({ state: 'idle' });
+  const domain = form.teamDomain.trim();
+  // A result speaks only for the domain it was asked about; editing Team domain hides it.
+  const test: CertTest = asked.state !== 'idle' && asked.domain === domain ? asked : { state: 'idle' };
   const run = () => {
-    setTest({ state: 'busy' });
-    socket.call('global.host.access', { op: 'testCloudflareCerts', teamDomain: form.teamDomain.trim() }).then(
-      ({ certTest }) => setTest(certTest === undefined ? { state: 'idle' } : { state: 'done', ok: certTest.ok, keyCount: certTest.keyCount, url: certTest.url, error: certTest.error }),
-      (cause: unknown) => setTest({ state: 'done', ok: false, keyCount: undefined, url: '', error: messageOf(cause) }),
+    setTest({ state: 'busy', domain });
+    socket.call('global.host.access', { op: 'testCloudflareCerts', teamDomain: domain }).then(
+      ({ certTest }) => setTest(certTest === undefined ? { state: 'idle' } : { state: 'done', domain, ok: certTest.ok, keyCount: certTest.keyCount, url: certTest.url, error: certTest.error }),
+      (cause: unknown) => setTest({ state: 'done', domain, ok: false, keyCount: undefined, url: '', error: messageOf(cause) }),
     );
   };
   const field = (label: string, key: 'teamDomain' | 'audience' | 'emails', code: boolean, hint?: string) => (
@@ -211,7 +220,7 @@ function CloudflareRows({ form, locked, onChange }: { readonly form: Form; reado
         </div>
         {field('Allowed emails', 'emails', false)}
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" icon="shield" disabled={form.teamDomain.trim() === '' || test.state === 'busy'} onClick={run}>Test certs</Button>
+          <Button size="sm" icon="shield" disabled={domain === '' || test.state === 'busy'} onClick={run}>Test certs</Button>
           {test.state === 'busy' && <span role="status" className="small flex items-center gap-1 text-info"><Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />Fetching certs…</span>}
           {test.state === 'done' && test.ok && <span role="status"><StatusBadge tone="completed">Verified · {test.keyCount ?? 0} public signing {test.keyCount === 1 ? 'key' : 'keys'} found</StatusBadge></span>}
         </div>

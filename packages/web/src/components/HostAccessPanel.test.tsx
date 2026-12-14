@@ -93,6 +93,17 @@ test('the token shows as a hint, Copy reveals the real one on demand, and Rotate
   expect(screen.calls().at(-1)).toEqual({ op: 'rotateToken' });
 });
 
+test('Copy says so when there is no clipboard, and Rotate waits until token sign-in is the one in force', async () => {
+  vi.stubGlobal('navigator', {});
+  const screen = render();
+  await screen.answer({ access: access({ tokenHint: 'rly_••••9f2a' }) });
+  choose('Network / Remote');
+  expect(button('Rotate & sign out all').disabled).toBe(true);
+  press('Copy');
+  await screen.answer({ access: access(), token: 'rly_secret' });
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Copy failed: No clipboard outside a secure context');
+});
+
 test('Cloudflare Access fails closed without a team domain and audience, tests certs, and reports verified or the error', async () => {
   const screen = render();
   await screen.answer({ access: access({ listenMode: 'network', authMode: 'cloudflare' }) });
@@ -107,6 +118,9 @@ test('Cloudflare Access fails closed without a team domain and audience, tests c
   expect(text()).toContain('Fetching certs…');
   await screen.answer({ access: access(), certTest: { ok: true, url: 'https://x/certs', keyCount: 2 } });
   expect(text()).toContain('Verified · 2 public signing keys found');
+  type('Team domain', 'typo.cloudflareaccess.com');
+  expect(text()).not.toContain('Verified');
+  type('Team domain', 'team.cloudflareaccess.com');
 
   press('Test certs');
   await screen.answer({ access: access(), certTest: { ok: false, url: 'https://x/certs', error: 'answered 404' } });
@@ -121,7 +135,7 @@ test('what the environment fixes is read-only and left out of the change', async
   const cloudflare = { teamDomain: 'team.cloudflareaccess.com', audience: ['aud1'], allowedEmails: [] };
   await screen.answer({ access: access({ listenMode: 'network', authMode: 'cloudflare', cloudflare, envManaged: { any: true, port: true, host: false, cloudflare: true, previewDomain: false, vars: ['RELAY_CF_TEAM_DOMAIN', 'RELAY_CF_AUDIENCE'] } }) });
   expect(text()).toContain('Managed by environment');
-  expect(text()).toContain('RELAY_CF_TEAM_DOMAIN');
+  expect(text()).toContain('RELAY_CF_AUDIENCE are set where Relay starts');
   expect(document.querySelector<HTMLInputElement>('input[value="team.cloudflareaccess.com"]')?.readOnly).toBe(true);
   type('Preview domain', 'p.example');
   press('Save & apply');

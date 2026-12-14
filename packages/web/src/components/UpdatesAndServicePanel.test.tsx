@@ -15,7 +15,7 @@ function show(status: Status | null, props: Partial<ComponentProps<typeof Update
   const onUpdate = vi.fn();
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  act(() => root.render(<UpdatesAndServicePanel status={status} busy={null} disabled={false} onCheck={onCheck} onUpdate={onUpdate} registry={<div>Registry picker</div>} {...props} />));
+  act(() => root.render(<UpdatesAndServicePanel status={status} busy={null} disabled={false} onCheck={onCheck} onUpdate={onUpdate} outcome={null} registry={<div>Registry picker</div>} {...props} />));
   return { onCheck, onUpdate };
 }
 const text = () => document.body.textContent ?? '';
@@ -40,7 +40,7 @@ test('a systemd install with an update waiting offers Update now and Release not
   expect([onCheck.mock.calls.length, onUpdate.mock.calls.length]).toEqual([1, 1]);
 });
 
-test('a Homebrew install never updates itself: it shows brew upgrade relay and copies it', () => {
+test('a Homebrew install never updates itself: it shows brew upgrade relay, copies it, and says when it cannot', async () => {
   const copied = vi.fn(() => Promise.resolve());
   vi.stubGlobal('navigator', { clipboard: { writeText: copied } });
   show({ version: '3.35.0', updateAvailable: '3.36.0', installMode: 'homebrew', service: service('homebrew', { unitName: null }) });
@@ -48,7 +48,13 @@ test('a Homebrew install never updates itself: it shows brew upgrade relay and c
   expect(text()).toContain('Managed by brew services');
   expect(text()).not.toContain('Update now');
   press('Copy command');
+  await act(async () => undefined);
   expect(copied).toHaveBeenCalledWith('brew upgrade relay');
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  vi.stubGlobal('navigator', {});
+  press('Copy command');
+  await act(async () => undefined);
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Copy failed: No clipboard outside a secure context');
 });
 
 test('an update in progress shows its stage and holds the buttons; up to date and a launchd agent read as such', () => {
@@ -60,8 +66,9 @@ test('an update in progress shows its stage and holds the buttons; up to date an
   expect(document.querySelector<HTMLButtonElement>('button')?.disabled).toBe(true);
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
-  show({ version: '3.36.0', updateAvailable: null, installMode: 'native-launchd' });
+  show({ version: '3.36.0', updateAvailable: null, installMode: 'native-launchd' }, { outcome: { ok: false, text: 'Check for updates failed: offline' } });
   expect(text()).toContain('Relay is up to date');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Check for updates failed: offline');
 });
 
 test('Docker keeps the registry picker and has no start-at-login row; before the view answers only the picker shows', () => {

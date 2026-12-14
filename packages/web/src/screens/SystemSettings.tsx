@@ -395,7 +395,7 @@ function Server({ settings }: { readonly settings: SettingsState }) {
   const status = useServerStatus();
   const [confirming, setConfirming] = useState<keyof typeof CONFIRM | null>(null);
   const [busy, setBusy] = useState<ServerAction | null>(null);
-  const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
+  const [outcome, setOutcome] = useState<{ readonly action: ServerAction; readonly ok: boolean; readonly text: string } | null>(null);
   const act = (action: ServerAction) => {
     setConfirming(null);
     setBusy(action);
@@ -403,8 +403,8 @@ function Server({ settings }: { readonly settings: SettingsState }) {
     socket
       .call('global.server.act', { action })
       .then(
-        () => setOutcome({ ok: true, text: OUTCOME[action].done }),
-        (error: unknown) => setOutcome({ ok: false, text: `${OUTCOME[action].name} failed: ${messageOf(error)}` }),
+        () => setOutcome({ action, ok: true, text: OUTCOME[action].done }),
+        (error: unknown) => setOutcome({ action, ok: false, text: `${OUTCOME[action].name} failed: ${messageOf(error)}` }),
       )
       .finally(() => setBusy(null));
   };
@@ -412,15 +412,17 @@ function Server({ settings }: { readonly settings: SettingsState }) {
   const idle = known !== null && busy === null;
   const phone = useMediaQuery(BELOW_MD);
   const headerStatus = known === null ? undefined : updateText(known.updateAvailable);
+  // Each outcome is said in the panel whose button asked for it.
+  const updateOutcome = outcome !== null && (outcome.action === 'checkUpdates' || outcome.action === 'update') ? outcome : null;
   return (
     <>
       <PageHeader title="Server & Updates" meta={phone ? headerStatus : withHostScope(headerStatus)} />
       <HostPanel status={status} />
       <HostAccessPanel />
-      <UpdatesAndServicePanel status={known} busy={busy === 'checkUpdates' || busy === 'update' ? busy : null} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} registry={<UpdateConnectionRow settings={settings} />} />
+      <UpdatesAndServicePanel status={known} busy={busy === 'checkUpdates' || busy === 'update' ? busy : null} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} outcome={updateOutcome} registry={<UpdateConnectionRow settings={settings} />} />
       {known?.governor !== undefined && <GovernorPanel governor={known.governor} settings={settings} />}
       {known?.mediaTools !== undefined && <MediaToolsPanel mediaTools={known.mediaTools} />}
-      <UpkeepPanel idle={idle} busy={busy} outcome={outcome} onBackup={() => act('backup')} onAsk={setConfirming} />
+      <UpkeepPanel idle={idle} busy={busy} outcome={updateOutcome === null ? outcome : null} onBackup={() => act('backup')} onAsk={setConfirming} />
       <Confirm action={confirming} onCancel={() => setConfirming(null)} onConfirm={act} />
     </>
   );

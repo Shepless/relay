@@ -1,5 +1,6 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { messageOf } from '../transport/error';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Callout } from './relay/Extras';
@@ -33,13 +34,16 @@ interface UpdatesAndServicePanelProps {
   readonly disabled: boolean;
   readonly onCheck: () => void;
   readonly onUpdate: () => void;
+  /** How the last Check now or Update ended, said here beside the buttons that asked. */
+  readonly outcome: { readonly ok: boolean; readonly text: string } | null;
   /** The registry connection picker; only an install that pulls an image (Docker, or one that cannot tell) shows it. */
   readonly registry: ReactNode;
 }
 
 /** How this host is installed and kept current: the install-mode badge, the version and its update, and the start-at-login service. */
-export function UpdatesAndServicePanel({ status, busy, disabled, onCheck, onUpdate, registry }: UpdatesAndServicePanelProps) {
-  if (status === null) return <Panel title="Updates & Service">{registry}</Panel>;
+export function UpdatesAndServicePanel({ status, busy, disabled, onCheck, onUpdate, outcome, registry }: UpdatesAndServicePanelProps) {
+  const said = outcome === null ? null : <PanelRow><span role={outcome.ok ? 'status' : 'alert'} className={outcome.ok ? 'small text-muted-foreground' : 'small text-destructive'}>{outcome.text}</span></PanelRow>;
+  if (status === null) return <Panel title="Updates & Service">{registry}{said}</Panel>;
   const { installMode, service, updateInfo } = status;
   const updating = busy === 'update' || updateInfo?.updating === true;
   return (
@@ -48,6 +52,7 @@ export function UpdatesAndServicePanel({ status, busy, disabled, onCheck, onUpda
       {(installMode === 'docker' || installMode === undefined) && registry}
       <UpdateState status={status} updating={updating} disabled={disabled} onUpdate={onUpdate} />
       {service !== undefined && installMode !== 'docker' && <ServiceRow service={service} />}
+      {said}
     </Panel>
   );
 }
@@ -72,6 +77,16 @@ function UpdateState({ status, updating, disabled, onUpdate }: { readonly status
 }
 
 function UpdateAvailable({ target, current, brew, notesUrl, disabled, onUpdate }: { readonly target: string; readonly current: string; readonly brew: boolean; readonly notesUrl: string | null; readonly disabled: boolean; readonly onUpdate: () => void }) {
+  const [copyFailure, setCopyFailure] = useState<string | null>(null);
+  const copy = () => {
+    setCopyFailure(null);
+    Promise.resolve()
+      .then(() => {
+        if (navigator.clipboard === undefined) throw new Error('No clipboard outside a secure context');
+        return navigator.clipboard.writeText(BREW_UPGRADE);
+      })
+      .catch((cause: unknown) => setCopyFailure(`Copy failed: ${messageOf(cause)}`));
+  };
   return (
     <PanelRow top>
       <div className="min-w-0 flex-1">
@@ -83,10 +98,11 @@ function UpdateAvailable({ target, current, brew, notesUrl, disabled, onUpdate }
             ? <>This install is managed by Homebrew. Run <code>{BREW_UPGRADE}</code> in a terminal; Relay restarts on the new version.</>
             : `Downloads, swaps in and health-checks the new build. If it doesn't come up healthy, Relay rolls back to ${version(current)} by itself.`}
           actions={brew
-            ? <Button size="sm" icon="copy" onClick={() => void navigator.clipboard?.writeText(BREW_UPGRADE)}>Copy command</Button>
+            ? <Button size="sm" icon="copy" onClick={copy}>Copy command</Button>
             : <Button size="sm" variant="primary" disabled={disabled} onClick={onUpdate}>Update now</Button>}
           aside={!brew && notesUrl !== null ? <a href={notesUrl} target="_blank" rel="noreferrer" className="small inline-flex items-center gap-1 text-primary hover:underline">Release notes<Icon name="external-link" size={12} /></a> : undefined}
         />
+        {copyFailure !== null && <span role="alert" className="small mt-2 block text-destructive">{copyFailure}</span>}
       </div>
     </PanelRow>
   );
