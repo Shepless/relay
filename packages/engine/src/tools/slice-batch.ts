@@ -48,9 +48,23 @@ interface BatchItem {
 }
 
 /** What a saved batch wrote: each slice in the order given. */
-export interface BatchSaved {
+interface BatchSaved {
   readonly milestoneId: string;
   readonly slices: readonly { readonly key?: string; readonly sliceId: string; readonly title: string; readonly slug: string; readonly checks: number; readonly tasks: number }[];
+}
+
+/** A batch entry's `kind`: absent (null) or one of SLICE_KINDS. */
+function kindOf(kind: string | undefined, where: string): string | null {
+  if (kind === undefined) return null;
+  if (!(SLICE_KINDS as readonly string[]).includes(kind)) throw new Error(`${where}.kind must be one of ${SLICE_KINDS.join(', ')}`);
+  return kind;
+}
+
+/** A batch entry's `deps`, deduplicated: absent (none) or a list of non-empty strings. */
+function depsOf(deps: unknown, where: string): string[] {
+  if (deps === undefined) return [];
+  if (!Array.isArray(deps) || !deps.every((dep) => typeof dep === 'string' && dep !== '')) throw new Error(`${where}.deps must be a list of keys or slice ids`);
+  return [...new Set(deps as string[])];
 }
 
 /** One batch entry, checked: a title, a valid plan, a known kind, a workflow the host has, and deps as a list of strings. */
@@ -65,13 +79,11 @@ function itemOf(raw: unknown, at: number, sent: Parameters<typeof workflowSlugOf
   };
   const [title, plan] = [field('title'), field('plan')];
   const key = args.key === undefined ? undefined : field('key');
-  const kind = args.kind === undefined ? null : field('kind');
-  if (kind !== null && !(SLICE_KINDS as readonly string[]).includes(kind)) throw new Error(`${where}.kind must be one of ${SLICE_KINDS.join(', ')}`);
-  const { deps } = args;
-  if (deps !== undefined && (!Array.isArray(deps) || !deps.every((dep) => typeof dep === 'string' && dep !== ''))) throw new Error(`${where}.deps must be a list of keys or slice ids`);
+  const kind = kindOf(args.kind === undefined ? undefined : field('kind'), where);
+  const deps = depsOf(args.deps, where);
   const valid = validatePlan(plan);
   if (!valid.ok) throw new Error(`The batch is not saved: ${where}: ${valid.errors.join(' ')}`);
-  return { key, title, plan, kind, workflow: workflowSlugOf(args, sent), deps: [...new Set((deps as string[] | undefined) ?? [])], checks: valid.checks, tasks: valid.tasks };
+  return { key, title, plan, kind, workflow: workflowSlugOf(args, sent), deps, checks: valid.checks, tasks: valid.tasks };
 }
 
 /** Throws when the batch's local deps (`edges`: slice index to the indexes it waits on) hold a cycle, by Kahn's topological sort. */
