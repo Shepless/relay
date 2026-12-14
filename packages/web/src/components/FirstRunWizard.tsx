@@ -245,6 +245,32 @@ function useInspection(path: string, active: boolean): Inspection {
   return result;
 }
 
+function FolderFields({ folder, inspection, onFolder }: { readonly folder: string; readonly inspection: Inspection; readonly onFolder: (folder: string) => void }) {
+  return (
+    <Column gap={3}>
+      <Field label="Folder" {...(inspection.status === 'error' ? { error: inspection.message } : {})}>
+        <Input code value={folder} invalid={inspection.status === 'error'} onChange={(event) => onFolder(event.target.value)} />
+      </Field>
+      {inspection.status === 'found' && (
+        <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'} · check command ${inspection.checkCommand ?? 'none detected'}`} />
+      )}
+    </Column>
+  );
+}
+
+function CloneFields({ url, cloneFolder, projectsDir, onUrl }: { readonly url: string; readonly cloneFolder: string; readonly projectsDir: string | undefined; readonly onUrl: (url: string) => void }) {
+  return (
+    <Column gap={3}>
+      <Field label="Repository URL">
+        <Input code placeholder="https://github.com/you/my-app.git" value={url} onChange={(event) => onUrl(event.target.value)} />
+      </Field>
+      <Field label="Clone into" hint={projectsDir === undefined ? 'This host has no projects folder: set RELAY_PROJECTS_DIR.' : 'Relay clones the repository, then detects its check command.'}>
+        <Input code readOnly value={projectsDir === undefined ? '' : `${projectsDir}/${cloneFolder}`} />
+      </Field>
+    </Column>
+  );
+}
+
 interface ProjectStepProps {
   readonly initialPath: string | null;
   readonly projectsDir: string | undefined;
@@ -289,23 +315,9 @@ function ProjectStep({ initialPath, projectsDir, onBack, onSkip, onAdded }: Proj
       </Column>
       <SegmentedControl aria-label="Project source" items={SOURCES} value={source} onValueChange={(value) => setSource(value as Source)} />
       {source === 'folder' ? (
-        <Column gap={3}>
-          <Field label="Folder" {...(inspection.status === 'error' ? { error: inspection.message } : {})}>
-            <Input code value={folder} invalid={inspection.status === 'error'} onChange={(event) => setFolder(event.target.value)} />
-          </Field>
-          {inspection.status === 'found' && (
-            <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'} · check command ${inspection.checkCommand ?? 'none detected'}`} />
-          )}
-        </Column>
+        <FolderFields folder={folder} inspection={inspection} onFolder={setFolder} />
       ) : (
-        <Column gap={3}>
-          <Field label="Repository URL">
-            <Input code placeholder="https://github.com/you/my-app.git" value={url} onChange={(event) => setUrl(event.target.value)} />
-          </Field>
-          <Field label="Clone into" hint={projectsDir === undefined ? 'This host has no projects folder: set RELAY_PROJECTS_DIR.' : 'Relay clones the repository, then detects its check command.'}>
-            <Input code readOnly value={projectsDir === undefined ? '' : `${projectsDir}/${cloneFolder}`} />
-          </Field>
-        </Column>
+        <CloneFields url={url} cloneFolder={cloneFolder} projectsDir={projectsDir} onUrl={setUrl} />
       )}
       {failure !== null && <Callout tone="attention" icon="triangle-alert" title="Relay could not add this project" description={failure} />}
       <Footer>
