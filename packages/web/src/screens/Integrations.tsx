@@ -43,13 +43,12 @@ function IntegrationsScreen({ onRetry }: { readonly onRetry: () => void }) {
   const phone = useMediaQuery(BELOW_MD);
   const view = useView(INTEGRATIONS);
   const listing = useLastReady(view);
-  const connections = listing?.connections ?? null;
   const [editing, setEditing] = useState<Editing | null>(null);
   const [removing, setRemoving] = useState<IntegrationConnection | null>(null);
   const add = () => setEditing({ connection: null, focusToken: false });
   let body: ReactNode;
-  if (connections !== null) {
-    body = <Listing connections={connections} mcpServers={listing?.mcpServers ?? null} onEdit={(connection, focusToken) => setEditing({ connection, focusToken })} onRemove={setRemoving} />;
+  if (listing !== null) {
+    body = <Listing connections={listing.connections} mcpServers={listing.mcpServers} onEdit={(connection, focusToken) => setEditing({ connection, focusToken })} onRemove={setRemoving} />;
   } else if (view.status === 'error') {
     body = <ReadFailure message={view.message} onRetry={onRetry} />;
   } else body = <Loading />;
@@ -97,7 +96,7 @@ function Loading() {
 
 interface ListingProps {
   readonly connections: readonly IntegrationConnection[];
-  readonly mcpServers: readonly McpServer[] | null;
+  readonly mcpServers: readonly McpServer[];
   readonly onEdit: (connection: IntegrationConnection, focusToken: boolean) => void;
   readonly onRemove: (connection: IntegrationConnection) => void;
 }
