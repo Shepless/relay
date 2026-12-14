@@ -410,12 +410,22 @@ const ACTION_SETS = {
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: str('The set-up item acted on.'),
       scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'), content: str('The rules\' whole new text.'), note: str('One rule added as the last line.'),
       work: choice(['later', 'merge', 'discard'], 'What happens to unmerged work.'), data: choice(['keep', 'delete'], 'Whether its files are kept.'),
+      listenMode: choice(['local', 'network'], 'Where the host listens: this machine only, or the network (which needs token or Cloudflare sign-in).'),
+      port: int('The port the host listens on, 1 to 65535.', 1, 65_535),
+      authMode: choice(['local', 'token', 'cloudflare'], 'Who is let in: this machine only, anyone with the access token, or Cloudflare Access.'),
+      cloudflare: { description: 'The whole Cloudflare Access setup.', ...obj({
+        teamDomain: text('The team domain, e.g. "myteam.cloudflareaccess.com".'), audience: texts('The application audience tags.'), allowedEmails: texts('The emails let in; none lets in everyone Cloudflare passes.'),
+      }) },
+      previewDomain: strOrNull('The domain previews are served under, or null to clear it.'),
+      testCloudflareDomain: str('A Cloudflare team domain whose Access certs are checked instead of reading the access settings.'),
     },
     actions: {
       set_setting: { does: 'Set one of the project\'s or the host\'s settings.', needs: ['setting', 'value'] },
       setup: { does: 'The project\'s set-up items: list them (the check item carries the command the repository suggests as detected; the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
       house_rules: { does: 'Read the house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },
       remove: { does: 'Ask the owner to remove the project.', needs: ['work', 'data'] },
+      host_access: { does: 'Read how the host listens and signs people in (the access token only as a hint), or check a Cloudflare team\'s certs.', takes: ['testCloudflareDomain'] },
+      set_host_access: { does: 'Ask the owner to change how the host listens and signs people in; a field left out is kept.', takes: ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain'] },
     },
   },
   workflow: {
@@ -633,7 +643,7 @@ export const TOOL_SCHEMAS = {
   preview: actionTool('Preview', 'Start, stop, restart, rebuild, refresh or pin the running product, set what it runs, or restart, write to or run a command in one of its services.', ACTION_SETS.preview),
   recipe: actionTool('Recipe', 'Save how the product is run or built.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
-  project: actionTool('Project', 'The project\'s settings, set-up items and house rules, and asking the owner to remove it.', ACTION_SETS.project),
+  project: actionTool('Project', 'The project\'s settings, set-up items and house rules, how the host listens and signs people in, and asking the owner to remove it.', ACTION_SETS.project),
   ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents a subscription can be added '
     + 'from, and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores and test slots), only when asked.', {}, {
     include: list(choice(['subscriptions', 'workflows', 'presets', 'registry', 'settings'], 'One part.'), 'What to list (default: subscriptions and workflows).'),

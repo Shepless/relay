@@ -15,7 +15,7 @@ import { effectiveAccess, HostAccessService, MutableAuthProvider, type EnvOverri
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
-import { answerHostCall, globalHandlers, hostInfoReader, integrationHandlers, mcpBindingServices, mcpHandlers, serverHandlers } from './control/rpcs';
+import { answerHostCall, globalHandlers, hostAccessHandlers, hostInfoReader, integrationHandlers, mcpBindingServices, mcpHandlers, serverHandlers } from './control/rpcs';
 import { McpServersService } from './control/mcp-servers';
 import { McpOAuth } from './mcp/oauth-flows';
 import { resolveForProject } from './mcp/resolve';
@@ -404,6 +404,7 @@ const handlers = {
   }),
   ...integrationHandlers(integrations, mcpServers),
   ...mcpHandlers(mcpServers, mcpOAuth),
+  ...hostAccessHandlers(() => access),
 };
 // every tool is probed and its usage read in the background: the server listens at once, and a tool that cannot be asked is logged
 subscriptions.warmUp();
@@ -502,7 +503,7 @@ const auth = new MutableAuthProvider();
 const handle = guardedHandler({ db: conn.db, auth, authGate: auth.gate, version: env.version, bootId, serve: previews.serve(routes) });
 const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)), previews.upgrades);
 const server = new LiveHttpServer((req, res) => void handle(req, res), (req, socket, head) => void upgrade(req, socket, head));
-const access = new HostAccessService({ store: store.hostAccess, box: new SecretBox(hostKey, 1, 'host_access'), env: env.access, auth, live: server, previews, mux });
+const access: HostAccessService = new HostAccessService({ store: store.hostAccess, box: new SecretBox(hostKey, 1, 'host_access'), env: env.access, auth, live: server, previews, mux });
 try {
   await access.listen();
 } catch (error) {

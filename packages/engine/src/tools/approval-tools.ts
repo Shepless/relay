@@ -15,7 +15,7 @@ import { ReleaseStore } from '../release/store';
 import { assertDeletableChats } from '../views/chat-writes';
 import { projectHandlers } from '../views/project-handlers';
 import { scopeOf } from './host-tools';
-import type { HostBridge } from './preview';
+import type { HostBridge, HostInput } from './preview';
 import { projectFileLocation } from './records';
 import type { ToolParts } from './actions';
 import type { ToolCaller, ToolHandler } from './server';
@@ -110,6 +110,16 @@ function text(args: Args, key: string): string {
   const value = args[key];
   if (typeof value !== 'string' || value.trim() === '') throw new Error(`${key} must be a non-empty string`);
   return value;
+}
+
+/** The host-access fields `project` `set_host_access` may send: the change it asks for, never a token or a cert test. */
+const ACCESS_FIELDS = ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain'] as const;
+
+/** `set_host_access`'s given fields as the procedure's `set`; refuses a call that changes nothing. */
+function accessChange(args: Args): Extract<HostInput<'global.host.access'>, { op: 'set' }> {
+  const given = ACCESS_FIELDS.filter((field) => args[field] !== undefined);
+  if (given.length === 0) throw new Error(`say what changes: ${ACCESS_FIELDS.join(', ')}`);
+  return { op: 'set', ...Object.fromEntries(given.map((field) => [field, args[field]])) };
 }
 
 /** `args[key]` as a slice id, or as a milestone id. */
@@ -425,6 +435,13 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         };
       },
       run: async ({ data }) => (await bridge.host('global.projects.remove', { projectId, deleteFiles: data === 'delete' }), 'removed'),
+    },
+    'project.set_host_access': {
+      card: (args) => {
+        const fields = Object.keys(accessChange(args)).filter((key) => key !== 'op');
+        return { title: `Change how this host listens and signs people in (${fields.join(', ')})? Browsers signed in another way are signed out.`, approveLabel: 'Change access' };
+      },
+      run: async (args) => (await bridge.host('global.host.access', accessChange(args)), 'changed'),
     },
     command_run: {
       card: (args) => {

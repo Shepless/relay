@@ -754,8 +754,18 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
   expect(viewSub.safeParse({ type: 'view.sub', subId: 's1', view: { name: 'triggers' } })).toMatchObject({ ok: false, issues: [{ path: '$.view.projectId' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 93, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(93);
+test('global.host.access takes each op and answers the access with a token only beside reveal and rotate', () => {
+  const { input, output } = RPC_CATALOG['global.host.access'];
+  for (const value of [{ op: 'get' }, { op: 'set', port: 4170, previewDomain: null }, { op: 'revealToken' }, { op: 'rotateToken' }, { op: 'testCloudflareCerts', teamDomain: 'team.cloudflareaccess.com' }]) {
+    expect(input.safeParse(value), value.op).toMatchObject({ ok: true });
+  }
+  expect(input.safeParse({ op: 'set', port: 70_000 })).toMatchObject({ ok: false });
+  const access = { listenMode: 'local', bindHost: '127.0.0.1', port: 4170, authMode: 'local', tokenHint: null, activeSessionCount: 0, cloudflare: null, previewDomain: null, envManaged: { any: false, port: false, host: false, cloudflare: false, previewDomain: false, vars: [] } };
+  expect(output.safeParse({ access, token: 'rly_x' })).toMatchObject({ ok: true });
+});
+
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 94, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(94);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

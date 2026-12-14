@@ -10,7 +10,7 @@ const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'files_read'
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'chat delete', 'command_run', 'files cleanup', 'files delete', 'integration mcp_remove', 'integration remove', 'milestone release', 'milestone remove', 'project remove',
+  'chat delete', 'command_run', 'files cleanup', 'files delete', 'integration mcp_remove', 'integration remove', 'milestone release', 'milestone remove', 'project remove', 'project set_host_access',
   'release decide', 'slice remove', 'slice_run settle', 'workflow remove', 'workflow settle_gate',
 ];
 
@@ -257,6 +257,7 @@ const HOST_CALLS = {
   'global.projects.remove': { projectId: 'p-a', deleteFiles: false },
   'global.server.status': {},
   'global.rules': { op: 'set', content: '# Rules' },
+  'global.host.access': { op: 'get' },
   'integrations.connections': { op: 'test', id: 'c1', image: 'acme/app' },
   'preview.configure': { config: { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev' }] }, startNew: false },
 };

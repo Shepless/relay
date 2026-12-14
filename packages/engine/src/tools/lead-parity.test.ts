@@ -59,6 +59,9 @@ const SECRET_OWNER_ONLY = 'Raw credentials are owner-only in the Integrations UI
 /** Why the owner alone submits one-time auth codes, callback URLs, and API keys/tokens for subscriptions. */
 const SUBSCRIPTION_SECRET_OWNER_ONLY = 'One-time auth codes, callback URLs and API keys/tokens are owner-only in Subscriptions, so raw credentials never enter Lead\'s chat transcript or runner logs.';
 
+/** Why the owner alone sees or replaces the host's access token. */
+const ACCESS_TOKEN_OWNER_ONLY = 'The raw access token is owner-only, so it never enters Lead\'s chat transcript; the host refuses revealing or rotating it from an engine too.';
+
 const MCP_CREDENTIAL_OWNER_ONLY = 'Raw credentials are owner-only: a header value, a client secret, an OAuth sign-in or a draft test of unsaved values never enters Lead\'s transcript (the host refuses them from an engine too).';
 
 /**
@@ -100,6 +103,8 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'integrations.mcp#op=oauthFinish': MCP_CREDENTIAL_OWNER_ONLY,
   'integrations.mcp#op=oauthFinish.id': MCP_CREDENTIAL_OWNER_ONLY,
   'integrations.mcp#op=oauthFinish.callbackUrl': MCP_CREDENTIAL_OWNER_ONLY,
+  'global.host.access#op=revealToken': ACCESS_TOKEN_OWNER_ONLY,
+  'global.host.access#op=rotateToken': ACCESS_TOKEN_OWNER_ONLY,
   'global.workflows.change#op=reset.projectId': 'A project override is reset by removing it: workflow remove with projectScoped, which the owner approves.',
   'chat.list#folder': 'The chat rail\'s own folder filter: chat list answers every chat.',
   'chat.list#before': 'The chat rail\'s lazy paging: chat list answers every chat.',
@@ -185,6 +190,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
   'global.settings.get': { settings: { theme: 'carbon', governorTestSlots: null } },
   'global.rules': { content: '- Be plain' },
+  'global.host.access': { access: { listenMode: 'local', authMode: 'local' }, certTest: { ok: true, url: 'https://team.cloudflareaccess.com/cdn-cgi/access/certs', keyCount: 2 } },
   'integrations.connections': { catalog: [], mcpServers: [], connections: [{ id: 'c1', label: 'Hub', config: { registry: 'docker.io', username: 'me' } }] },
   'integrations.mcp': { servers: [{ id: 'm1', name: 'Docs', transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'oauth', entries: [{ kind: 'header', key: 'X-Team', sealed: true }], usedByProjects: 1 }] },
   'integrations.mcpBindings': { bindings: [] },
@@ -369,6 +375,17 @@ const PLAN: readonly Plan[] = [
     proves: (answers) => {
       expect(answers[0]).toEqual({ scope: 'app', content: '- Be plain' });
       expect(reached).toContainEqual({ name: 'global.rules', input: { op: 'set', content: '- Be plain\n- Stay host-wide\n' } });
+    },
+  },
+  {
+    tool: 'project',
+    calls: () => [
+      { action: 'host_access' }, { action: 'host_access', testCloudflareDomain: 'team.cloudflareaccess.com' },
+      { action: 'set_host_access', listenMode: 'network', port: 4200, authMode: 'cloudflare', previewDomain: null, cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: ['me@example.com'] } },
+    ],
+    proves: async (_, p) => {
+      expect(reached.filter(({ name }) => name === 'global.host.access').map(({ input }) => (input as { op: string }).op)).toEqual(['get', 'testCloudflareCerts', 'set']);
+      await expect(p.call('project', { action: 'set_host_access' })).rejects.toThrow('say what changes');
     },
   },
   { tool: 'recipe', calls: () => [{ action: 'run', start: 'npm start' }] },

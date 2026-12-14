@@ -110,6 +110,7 @@ const HOST_RPCS = [
   'global.projects.remove',
   'global.server.status',
   'global.rules',
+  'global.host.access',
   'integrations.connections',
   'integrations.mcp',
   'integrations.mcpBindings',

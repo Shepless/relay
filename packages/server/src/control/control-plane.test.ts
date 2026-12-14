@@ -17,7 +17,7 @@ import { controlStore, fakeEngines, fakeTools, probeAnswer, testGovernor } from 
 import { IntegrationsService } from './integrations';
 import { McpServersService } from './mcp-servers';
 import { resolveForProject } from '../mcp/resolve';
-import { answerHostCall, integrationHandlers, serverHandlers, type HostRoutes } from './rpcs';
+import { answerHostCall, hostAccessHandlers, integrationHandlers, serverHandlers, type HostRoutes } from './rpcs';
 import { SecretBox } from './secret-box';
 import { pushSnapshots } from '../supervisor/ipc-bridge';
 import { ProjectBackups, UpdaterClient, type UpdateSource } from './server-ops';
@@ -515,6 +515,20 @@ test('a failed update or restart announces nothing to the tabs', async () => {
   expect(h.announce).not.toHaveBeenCalled();
 });
 
+/** A host reached over the network behind Cloudflare Access with one allowed email, as the access service reports it. */
+const accessNow = {
+  listenMode: 'network' as const, bindHost: '0.0.0.0', port: 4170, authMode: 'cloudflare' as const, tokenHint: null, tokenGeneration: 1, activeSessionCount: 0,
+  cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: ['me@example.com'] }, previewDomain: null, onboardingDismissedAt: null,
+  envManaged: { any: false, port: false, host: false, cloudflare: false, previewDomain: false, vars: [] },
+};
+const access = {
+  get: () => accessNow,
+  set: vi.fn(async () => accessNow),
+  revealToken: vi.fn(() => 'rly_secret'),
+  rotateToken: vi.fn(async () => accessNow),
+  testCertificates: vi.fn(),
+};
+
 test("an engine's host calls reach only its own project: its preview is configured, another project's workflows are refused", async () => {
   const h = host();
   const engines = fakeEngines([]);
@@ -524,6 +538,7 @@ test("an engine's host calls reach only its own project: its preview is configur
       throw new Error('not reached by a preview or workflow call');
     },
     ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32))), new McpServersService(h.store, new SecretBox(Buffer.alloc(32), 1, 'mcp_secret'))),
+    ...hostAccessHandlers(() => access),
   };
   const configure = vi.fn(async () => ({ ok: true as const }));
   const routes = { handlers, project: { rpcs: { 'preview.configure': configure }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
@@ -557,6 +572,21 @@ test("an engine's host calls reach only its own project: its preview is configur
     type: 'host.error',
     error: { code: 'invalid' },
   });
+
+  // an engine reads the access and tightens it, but never reveals or rotates the token or weakens who is let in
+  expect(await answerOf({ name: 'global.host.access', input: { op: 'get' } })).toMatchObject({ answer: { output: { access: { authMode: 'cloudflare' } } } });
+  expect(await answerOf({ name: 'global.host.access', input: { op: 'set', port: 4200 } })).toMatchObject({ type: 'host.answer' });
+  expect(access.set).toHaveBeenCalledTimes(1);
+  const weakened = [
+    { op: 'revealToken' }, { op: 'rotateToken' }, { op: 'set', authMode: 'local' }, { op: 'set', listenMode: 'network', authMode: 'local' },
+    { op: 'set', cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: [] } },
+  ];
+  for (const input of weakened) expect(await answerOf({ name: 'global.host.access', input }), JSON.stringify(input)).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  expect([access.set.mock.calls.length, access.revealToken.mock.calls.length, access.rotateToken.mock.calls.length]).toEqual([1, 0, 0]);
+  // the owner's own screens are not limited so, and the raw token comes back only for reveal and rotate
+  const owner = hostAccessHandlers(() => access)['global.host.access'];
+  expect(await owner({ op: 'revealToken' })).toMatchObject({ token: 'rly_secret' });
+  expect(await owner({ op: 'get' })).not.toHaveProperty('token');
 });
 
 test('global.rules reads none as empty and saves atomically through a temp file it never leaves behind', async () => {
@@ -618,7 +648,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   const notHere = async (): Promise<never> => {
     throw new Error('not reached by a workflow change');
   };
-  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'integrations.mcp': notHere, 'global.rules': notHere };
+  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'integrations.mcp': notHere, 'global.rules': notHere, 'global.host.access': notHere };
   const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
   let callId = 0;
   /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */

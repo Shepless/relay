@@ -8,6 +8,7 @@ import { CodedError, type ProjectServices } from '../ws/project-served';
 import { integrationsListing } from '../ws/system-views';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
 import { pushTo, pushWorkflows, type ActiveEngines } from './engines';
+import type { HostAccessService } from './host-access';
 import type { McpOAuth } from '../mcp/oauth-flows';
 import type { IntegrationsService } from './integrations';
 import type { McpServersService } from './mcp-servers';
@@ -287,6 +288,47 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
   };
 }
 
+type HostAccessView = RpcOutput<'global.host.access'>['access'];
+
+/** The part of {@link HostAccessService} the procedure runs. */
+type HostAccessApi = Pick<HostAccessService, 'get' | 'set' | 'revealToken' | 'rotateToken' | 'testCertificates'>;
+
+/** What the Access panel shows of the host's access: the token only as a hint, and never what the panel does not show. */
+function accessView(access: ReturnType<HostAccessService['get']>): HostAccessView {
+  const { listenMode, bindHost, port, authMode, tokenHint, activeSessionCount, previewDomain, envManaged } = access;
+  const cloudflare = access.cloudflare && { teamDomain: access.cloudflare.teamDomain, audience: [...access.cloudflare.audience], allowedEmails: [...access.cloudflare.allowedEmails] };
+  return { listenMode, bindHost, port, authMode, tokenHint, activeSessionCount, cloudflare, previewDomain, envManaged: { ...envManaged, vars: [...envManaged.vars] } };
+}
+
+/**
+ * `global.host.access`: every op answers the access as it now stands; the raw token comes back only from `revealToken`
+ * and `rotateToken`. The service is read when a call arrives, since it needs the multiplexer these handlers serve.
+ */
+export function hostAccessHandlers(service: () => HostAccessApi): { readonly 'global.host.access': RpcHandler<'global.host.access'> } {
+  return {
+    'global.host.access': async (input) => {
+      const access = service();
+      switch (input.op) {
+        case 'get':
+          return { access: accessView(access.get()) };
+        case 'set': {
+          const { cloudflare, op: _op, ...rest } = input;
+          const cf = cloudflare === undefined ? {} : { cfTeamDomain: cloudflare.teamDomain, cfAudience: cloudflare.audience, cfAllowedEmails: cloudflare.allowedEmails };
+          return { access: accessView(await access.set({ ...rest, ...cf })) };
+        }
+        case 'revealToken': {
+          const token = access.revealToken();
+          return { access: accessView(access.get()), token };
+        }
+        case 'rotateToken':
+          return { access: accessView(await access.rotateToken()), token: access.revealToken() };
+        case 'testCloudflareCerts':
+          return { access: accessView(access.get()), certTest: await access.testCertificates(input.teamDomain) };
+      }
+    },
+  };
+}
+
 /**
  * `integrations.connections`: every op answers the listing as it now stands, which the `integrations` view also pushes
  * once the write commits. A test of a saved connection records its outcome on the connection, so the listing shows it.
@@ -490,6 +532,22 @@ function assertEngineMcpOp(input: RpcInput<'integrations.mcp'>): void {
   if (config.headers?.some((entry) => entry.value !== undefined || entry.sealed === false)) refuse('A header value or unsealing a secret');
 }
 
+/**
+ * An engine (and so Lead) reads the access and may tighten or widen it behind a sign-in, but never reveals or rotates
+ * the token, nor weakens who is let in: those stay the owner's alone, whatever the engine sends.
+ */
+function assertEngineAccessOp(input: RpcInput<'global.host.access'>, current: HostAccessView): void {
+  const refuse = (what: string): never => {
+    throw new CodedError('invalid', `${what} may only be done by the owner in System Settings → Server & Updates`);
+  };
+  if (input.op === 'revealToken' || input.op === 'rotateToken') refuse('Revealing or rotating the access token');
+  if (input.op !== 'set') return;
+  const authMode = input.authMode ?? current.authMode;
+  if (input.authMode === 'local' && current.authMode !== 'local') refuse('Switching sign-in to this machine only');
+  if (input.listenMode === 'network' && authMode === 'local') refuse('Listening on the network without sign-in');
+  if (input.cloudflare?.allowedEmails.length === 0 && (current.cloudflare?.allowedEmails.length ?? 0) > 0) refuse('Clearing the allowed emails');
+}
+
 async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
   switch (call.name) {
     case 'host.release.job':
@@ -506,6 +564,9 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.server.status':
       return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
+    case 'global.host.access':
+      assertEngineAccessOp(call.input, (await routes.handlers[call.name]({ op: 'get' })).access);
+      return { name: call.name, output: await routes.handlers[call.name](call.input) };
     default:
       assertEngineGlobalCall(projectId, call);
       return answerGlobal(routes, call);

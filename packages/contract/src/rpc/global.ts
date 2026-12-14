@@ -66,6 +66,24 @@ const settings = object({
   updateConnectionId: optional(nullable(name)),
 });
 
+const listenMode = oneOf(['local', 'network']);
+const authMode = oneOf(['local', 'token', 'cloudflare']);
+const port = number({ integer: true, min: 1, max: 65_535 });
+const cloudflareConfig = object({ teamDomain: string(), audience: array(name), allowedEmails: array(name) });
+/** How the host listens and who it lets in, as the Access panel shows it: a token only as a hint, never the raw value. */
+const hostAccessView = object({
+  listenMode,
+  bindHost: name,
+  port,
+  authMode,
+  tokenHint: nullable(name),
+  activeSessionCount: count,
+  cloudflare: nullable(cloudflareConfig),
+  previewDomain: nullable(name),
+  /** What the environment fixes (and so the panel shows read-only), with the variables that fix it. */
+  envManaged: object({ any: boolean(), port: boolean(), host: boolean(), cloudflare: boolean(), previewDomain: boolean(), vars: array(name) }),
+});
+
 /** The owner's part of adding a project: what Relay found looks right or is changed, the plan in or out, add, cancel, and the answers to failing tests. */
 const addingAction = oneOf(['run-ok', 'run-save', 'test-save', 'plan-in', 'plan-out', 'add', 'cancel', 'retry', 'fix-slice', 'no-tests', 'output']);
 const addingText = optional(string());
@@ -153,6 +171,25 @@ export const GLOBAL_PROCEDURES = {
   'global.rules': procedure(
     discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), content: string() })),
     object({ content: string() }),
+  ),
+  /**
+   * How the host listens and signs people in: read it, change it (a field left out is kept), test a Cloudflare team's
+   * certs, or reveal or rotate the access token (the raw token comes back only for those two, and only to the owner).
+   */
+  'global.host.access': procedure(
+    discriminated(
+      'op',
+      object({ op: literal('get') }),
+      object({ op: literal('set'), listenMode: optional(listenMode), port: optional(port), authMode: optional(authMode), cloudflare: optional(cloudflareConfig), previewDomain: optional(nullable(string())) }),
+      object({ op: literal('revealToken') }),
+      object({ op: literal('rotateToken') }),
+      object({ op: literal('testCloudflareCerts'), teamDomain: name }),
+    ),
+    object({
+      access: hostAccessView,
+      token: optional(name),
+      certTest: optional(object({ ok: boolean(), url: name, keyCount: optional(count), error: optional(string()) })),
+    }),
   ),
   'global.server.act': procedure(object({ action: oneOf(['backup', 'dockerPrune', 'restart', 'update']) }), done),
   'global.settings.get': procedure(none, object({ settings })),

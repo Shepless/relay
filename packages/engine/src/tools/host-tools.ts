@@ -241,6 +241,8 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       },
     },
     project: {
+      /** How the host listens and signs people in (the token only as a hint), or a Cloudflare team's certs checked. */
+      host_access: (args) => bridge.host('global.host.access', args.testCloudflareDomain === undefined ? { op: 'get' } : { op: 'testCloudflareCerts', teamDomain: text(args, 'testCloudflareDomain') }),
       set_setting: async (args) => {
         const setting = text(args, 'setting');
         const value = args.value as string;
