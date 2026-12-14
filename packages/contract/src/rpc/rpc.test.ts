@@ -797,8 +797,8 @@ test('global.host.environment takes a probe or the wizard dismissal and answers 
   expect(output.safeParse({ ...answer, installMode: 'snap' })).toMatchObject({ ok: false });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 96, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(96);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 97, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(97);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

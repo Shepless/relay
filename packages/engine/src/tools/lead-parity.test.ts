@@ -191,6 +191,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.subscriptions.signIn': { status: 'waiting', flow: null, command: null, message: 'ok' },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
   'global.settings.get': { settings: { theme: 'carbon', governorTestSlots: null } },
+  'global.usage.summary': { days: 7 },
   'global.rules': { content: '- Be plain' },
   'global.host.access': { access: { listenMode: 'local', authMode: 'local' }, certTest: { ok: true, url: 'https://team.cloudflareaccess.com/cdn-cgi/access/certs', keyCount: 2 } },
   'global.host.environment': { probedAt: 1, capabilities: {}, installMode: 'native-direct', service: {}, onboarding: { required: false } },
@@ -413,7 +414,7 @@ const PLAN: readonly Plan[] = [
   { tool: 'preview_read', calls: () => [{ action: 'status' }, { action: 'logs', lines: 5 }, { action: 'logs', service: 'web' }, { action: 'detect' }] },
   {
     tool: 'ai_tools',
-    calls: () => [{}, { include: ['presets', 'registry', 'settings'] }, { includeBriefs: true }],
+    calls: () => [{}, { include: ['presets', 'registry', 'settings'] }, { includeBriefs: true }, { include: ['usage'], usageDays: 7 }],
     proves: ([tools, , full]) => {
       // Briefs are left out by default, and only in the clone: the pushed snapshot keeps them.
       const stripped = { ...RESEARCH, steps: RESEARCH.steps.map((step) => Object.fromEntries(Object.entries(step).filter(([key]) => key !== 'brief'))) };

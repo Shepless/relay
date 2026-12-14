@@ -255,13 +255,14 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     },
     /**
      * The host's subscriptions and workflows as it last pushed them; what a subscription can be added from, and the
-     * host's live settings (never pushed to engines), only when asked.
+     * host's live settings and host-wide token usage (neither pushed to engines), only when asked.
      */
     ai_tools: async (args) => {
       const include = (args.include as readonly string[] | undefined) ?? ['subscriptions', 'workflows'];
       const fromHost = include.includes('presets') || include.includes('registry') ? await bridge.host('global.subscriptions.registry', {}) : null;
       const hostSettings = include.includes('settings') ? await bridge.host('global.settings.get', {}) : null;
-      const parts: Record<string, unknown> = { ...listed(places.snapshots(), args.includeBriefs === true), ...fromHost, ...hostSettings };
+      const usage = include.includes('usage') ? await bridge.host('global.usage.summary', RPC_CATALOG['global.usage.summary'].input.parse(defined({ days: args.usageDays }))) : null;
+      const parts: Record<string, unknown> = { ...listed(places.snapshots(), args.includeBriefs === true), ...fromHost, ...hostSettings, usage };
       return { ...Object.fromEntries(include.map((part) => [part, parts[part]])), ...(fromHost === null ? {} : { fetchedAt: fromHost.fetchedAt }) };
     },
     workflow: {

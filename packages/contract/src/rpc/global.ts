@@ -1,6 +1,47 @@
-import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Schema } from '../schema';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema } from './subscriptions';
+
+export const USAGE_ROLES = ['lead', 'delivery', 'playbook', 'other'] as const;
+const usageRole = oneOf(USAGE_ROLES);
+// `oneOf` takes strings only, so the three windows are checked by value.
+const usageDays = refine(
+  number({ integer: true }),
+  (v): string | null => (v === 7 || v === 30 || v === 90 ? null : 'expected 7, 30 or 90'),
+) as Schema<7 | 30 | 90>;
+
+const usageCounters = {
+  turns: count,
+  inputTokens: count,
+  cacheReadTokens: count,
+  cacheWriteTokens: count,
+  outputTokens: count,
+  costUsd: number({ min: 0 }),
+  partialTurns: count,
+  /** Cache reads over what cache-reporting turns read, wrote or sent fresh; null when no turn reported cache use. */
+  cacheHitRate: nullable(number({ min: 0, max: 1 })),
+};
+
+const usageSummary = object({
+  days: usageDays,
+  sinceDayUtc: name,
+  untilDayUtc: name,
+  totals: object(usageCounters),
+  bySubscription: array(object({
+    subscriptionId: name,
+    label: string(),
+    providerKey: runner,
+    ...usageCounters,
+    byModel: array(object({ model: nullable(string()), ...usageCounters })),
+  })),
+  byProject: array(object({ projectId: name, projectName: string(), ...usageCounters })),
+  byRole: array(object({ role: usageRole, ...usageCounters })),
+  daily: array(object({
+    dayUtc: name,
+    ...usageCounters,
+    bySubscription: array(object({ subscriptionId: name, inputTokens: count, outputTokens: count, cacheReadTokens: count })),
+  })),
+});
 
 const notify = optional(boolean());
 /** The most cores a governor setting may name: past any real host, so a typo cannot store an absurd number. */
@@ -235,6 +276,8 @@ export const GLOBAL_PROCEDURES = {
     ),
     object({ probedAt: timestamp, capabilities: hostCapabilities, installMode, service: serviceStatus, onboarding: onboardingState }),
   ),
+  /** Host-wide token and cache burn over the last 7, 30 or 90 UTC days (default 30), read from the host's ledger so no project engine wakes. */
+  'global.usage.summary': procedure(object({ days: optional(usageDays) }), usageSummary),
   'global.server.act': procedure(object({ action: oneOf(['backup', 'checkUpdates', 'dockerPrune', 'restart', 'update']) }), done),
   'global.settings.get': procedure(none, object({ settings })),
   'global.settings.set': procedure(object({ changes: settings }), done),

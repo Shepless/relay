@@ -1,5 +1,6 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-import { count, modelAvailability, name, none, pressureLevel, runId, sessionId, sliceId, timestamp, workflowSchema } from './rpc/common';
+import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, sliceId, timestamp, workflowSchema } from './rpc/common';
+import { USAGE_ROLES } from './rpc/global';
 import { MCP_ROLE_SCOPES, resolvedMcpServer } from './mcp';
 import { previewSurface } from './preview-config';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, refine, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
@@ -112,6 +113,7 @@ const HOST_RPCS = [
   'global.rules',
   'global.host.access',
   'global.host.environment',
+  'global.usage.summary',
   'integrations.connections',
   'integrations.mcp',
   'integrations.mcpBindings',
@@ -199,7 +201,12 @@ const hostAnswer = byProcedure<HostAnswer>(
 /** Sent by the server: lifecycle, the host's snapshots, lease answers, preview tool and host call answers, and the client calls and subscriptions it forwards. */
 export const serverToEngine = discriminated(
   'type',
-  object({ type: literal('lifecycle.wake'), projectId: name }),
+  /** `usageWatermark`: which turns the host's token ledger already counts for this project, so the engine backfills only the rest. */
+  object({
+    type: literal('lifecycle.wake'),
+    projectId: name,
+    usageWatermark: optional(object({ lastTurnId: count, alreadyCountedTurnIds: array(count) })),
+  }),
   object({ type: literal('lifecycle.drain'), reason: oneOf(['idle', 'restart', 'update']) }),
   object({ type: literal('lifecycle.shutdown') }),
   object({ type: literal('snapshot.config'), config: RPC_CATALOG['global.settings.get'].output }),
@@ -236,6 +243,23 @@ export const serverToEngine = discriminated(
   streamUnsub,
 );
 
+/** One day's token counters for a (subscription, runner, model, role); the server files it under the sending engine's project. */
+const usageBucket = object({
+  dayUtc: refine(string(10), (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? null : 'expected YYYY-MM-DD')),
+  subscriptionId: name,
+  runner,
+  model: string(),
+  role: oneOf(USAGE_ROLES),
+  turns: number({ integer: true, min: 1 }),
+  inputTokens: count,
+  cacheReadTokens: count,
+  cacheWriteTokens: count,
+  cacheDenomTokens: count,
+  outputTokens: count,
+  costUsd: number({ min: 0 }),
+  partialTurns: count,
+});
+
 /** Sent by the engine: lifecycle, what the server caches for `/all`, lease requests, forwarded preview tool and host calls, and RPC, view and stream answers. */
 export const engineToServer = discriminated(
   'type',
@@ -258,6 +282,20 @@ export const engineToServer = discriminated(
    * Engine signal that a runner session failed due to expired or rejected authentication,
    * so the server flips the subscription to `auth_required` immediately.
    */
+  /** A finished turn for the host's token ledger; `minActiveTurnId` is the oldest turn still running (null when none). */
+  object({
+    type: literal('usage.turn'),
+    turnId: number({ integer: true, min: 1 }),
+    minActiveTurnId: nullable(number({ integer: true, min: 1 })),
+    bucket: usageBucket,
+  }),
+  /** Turns the ledger missed (a crash), in chunks; the `final` chunk moves the watermark to `upToTurnId`. */
+  object({
+    type: literal('usage.backfill'),
+    upToTurnId: count,
+    buckets: refine(array(usageBucket), (rows) => (rows.length <= 500 ? null : 'at most 500 buckets per chunk')),
+    final: boolean(),
+  }),
   object({ type: literal('subscription.authFailed'), subscriptionId: name, reason: string() }),
   /**
    * A project notification for the server to weigh against the owner's `notifyEvents` setting and send by Web Push, so

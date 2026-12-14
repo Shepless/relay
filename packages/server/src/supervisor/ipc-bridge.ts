@@ -8,7 +8,7 @@ import type { LeaseArbiter } from '../control/leases';
 export type EngineChild = Pick<ChildProcess, 'send' | 'on' | 'kill' | 'connected'>;
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
-type Handled = LeaseMessage | Extract<EngineToServer, { type: 'lifecycle.ready' | 'lifecycle.drained' | 'sync.summary' }>;
+type Handled = LeaseMessage | Extract<EngineToServer, { type: 'lifecycle.ready' | 'lifecycle.drained' | 'sync.summary' | 'usage.turn' | 'usage.backfill' }>;
 /** What the bridge does not answer itself: RPC, view and stream answers, models and preview calls, for the server's router. */
 type Routed = Exclude<EngineToServer, Handled>;
 
@@ -86,6 +86,9 @@ export class EngineLink {
     // The drain's end is the process exiting, which the supervisor watches: a failed drain sends no `drained` but still exits.
     'lifecycle.drained': () => undefined,
     'sync.summary': ({ summary }) => writeSummary(this.options.store, this.projectId, summary),
+    // fire-and-forget: a repeat of either is counted once by the ledger's watermark
+    'usage.turn': ({ turnId, minActiveTurnId, bucket }) => void this.options.store.tokenUsage.recordTurn(this.projectId, { turnId, minActiveTurnId, bucket }),
+    'usage.backfill': ({ upToTurnId, buckets, final }) => void this.options.store.tokenUsage.applyBackfill(this.projectId, { upToTurnId, buckets, final }),
     'lease.request': (message) => this.options.leases.receive(this.projectId, message),
     'lease.renew': (message) => {
       this.renewals.set(message.requestId, message.leaseId);
@@ -142,7 +145,7 @@ function writeSummary(store: GlobalStore, projectId: string, summary: Extract<En
   store.projects.setSummary(projectId, { ...summary, title });
 }
 
-/** Sends one engine the host's snapshots it needs before work: config, its effective workflows, secrets, quota and attachable MCP servers. */
+/** Sends one engine the host's snapshots it needs before work: config, its effective workflows, secrets, quota and attachable MCP servers, then its token-ledger watermark. */
 export function pushSnapshots(
   store: GlobalStore,
   catalog: Catalog,
@@ -158,4 +161,6 @@ export function pushSnapshots(
   // before quota: a quota snapshot resumes queued chats and pipelines, which must already know their MCP servers
   pushMcp(store, only, projectId);
   pushQuota(store, only);
+  // last: the engine backfills the turns this ledger missed once everything else is in place
+  send({ type: 'lifecycle.wake', projectId, usageWatermark: store.tokenUsage.watermark(projectId) });
 }

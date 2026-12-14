@@ -129,7 +129,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   recipe: change(LEAD, ['preview.configure'], SAME),
   // Settings, set-up and the host's AI tools
   project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'files.settings', 'roadmap.rules', 'global.projects.remove', 'global.host.access'], {}, { remove: OWNER, set_host_access: OWNER }),
-  ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get']),
+  ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get', 'global.usage.summary']),
   workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.resolve', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead'], {}, { remove: OWNER, settle_gate: OWNER }),
   subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE),
   integration: destroy(LEAD, ['integrations.connections', 'integrations.bindings', 'integrations.mcp', 'integrations.mcpBindings'], OUTSIDE, { remove: OWNER, mcp_remove: OWNER }),

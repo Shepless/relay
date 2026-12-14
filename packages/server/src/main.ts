@@ -390,7 +390,7 @@ const previews = new PreviewManager({
   // a merge into a running preview's checkout writes no `previews` row, so open tabs are told here
   onSourceChanged: (projectId) => mux.projectChanged('preview', projectId),
 });
-const runPreviewSweep = createSweepRunner([() => previews.checkActive(), () => previews.stopIdle(), () => triggerWake.sweep()]);
+const runPreviewSweep = createSweepRunner([() => previews.checkActive(), () => previews.stopIdle(), () => triggerWake.sweep(), async () => void store.tokenUsage.prune()]);
 const previewSweep = setInterval(() => {
   // in order, so a crash is reported before the idle sweep stops that preview; one step's failure never skips the rest
   void runPreviewSweep();

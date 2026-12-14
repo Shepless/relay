@@ -54,6 +54,25 @@ const noMcp = { resolve: () => Promise.resolve([]) };
 const sentTypes = (engines: ReturnType<typeof fakeEngines>) => engines.sent.map(([projectId, message]) => [projectId, message.type]);
 const customTool = { command: 'opencode', args: ['acp'], env: {} };
 
+test('global.usage.summary is read from global.db with no engine woken, and an engine sees only its own project by name', async () => {
+  const { store, engines, rpc } = plane([]);
+  const bucket = { dayUtc: '1970-01-01', subscriptionId: 'claude', runner: 'claude', model: 'opus', role: 'lead', turns: 1, inputTokens: 10, cacheReadTokens: 30, cacheWriteTokens: 0, cacheDenomTokens: 40, outputTokens: 5, costUsd: 0.25, partialTurns: 0 } as const;
+  for (const [turnId, projectId] of [[1, 'p-a'], [1, 'p-b'], [2, 'p-b']] as const) store.tokenUsage.recordTurn(projectId, { turnId, minActiveTurnId: null, bucket });
+
+  const owner = await rpc['global.usage.summary']({ days: 7 });
+  expect(owner.totals).toMatchObject({ turns: 3, inputTokens: 30, cacheHitRate: 0.75 });
+  expect(owner.byProject.map((row) => row.projectId).sort()).toEqual(['p-a', 'p-b']);
+  expect(engines.sent).toEqual([]);
+
+  const routes = { handlers: { ...rpc }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp } as unknown as HostRoutes;
+  const message = engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'global.usage.summary', input: { days: 7 } } }) as Extract<EngineToServer, { type: 'host.call' }>;
+  const reply = await answerHostCall(routes, 'p-a', message);
+  expect(serverToEngine.parse(reply)).toEqual(reply);
+  const seen = (reply as { answer: { output: typeof owner } }).answer.output;
+  expect(seen.totals).toEqual(owner.totals);
+  expect(seen.byProject).toMatchObject([{ projectId: 'p-a', turns: 1 }, { projectId: '__other__', projectName: 'Other projects', turns: 2, inputTokens: 20, cacheHitRate: 0.75 }]);
+});
+
 test('subscription RPCs add, edit, probe, refresh, carry on and remove any tool, pushing quota, workflows and carryOn to active engines only', async () => {
   const tools = fakeTools({ run: vi.fn(async () => ({ code: 0, stdout: 'Gemini Models\tWeekly Limit Remaining\t60%\t2026-12-11T17:00:00Z\n' })) });
   const { store, engines, rpc } = plane(['p-a'], tools);

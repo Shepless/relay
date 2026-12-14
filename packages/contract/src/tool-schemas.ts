@@ -646,9 +646,10 @@ export const TOOL_SCHEMAS = {
   // Settings, set-up and the host's AI tools
   project: actionTool('Project', 'The project\'s settings, set-up items and house rules, how the host listens and signs people in, and asking the owner to remove it.', ACTION_SETS.project),
   ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents a subscription can be added '
-    + 'from, and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores and test slots), only when asked.', {}, {
-    include: list(choice(['subscriptions', 'workflows', 'presets', 'registry', 'settings'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
+    + 'from, and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores and test slots) and host-wide token usage, only when asked.', {}, {
+    include: list(choice(['subscriptions', 'workflows', 'presets', 'registry', 'settings', 'usage'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
     includeBriefs: bool('Keep each workflow step\'s full brief (default: left out).'),
+    usageDays: int('With usage: how many UTC days of token and cache burn to total, 7, 30 or 90 (default 30).', 7, 90),
   }),
   workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), A/B test a challenger model on a delivery step, or manage the triggers that run a playbook on an event or a schedule.', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),
