@@ -56,9 +56,11 @@ export function setPendingDiffComments(projectId: string, drafts: readonly Draft
   listeners.forEach((listener) => listener());
 }
 
-/** Queues the comments as chips in Lead Chat's composer and opens it. Nothing is sent: the owner presses Send there. */
+/** Queues the comments as chips in Lead Chat's composer and opens it. Nothing is sent: the owner presses Send there. Chips already waiting stay; a comment already among them is not added twice. */
 export function enqueueLeadDiffHandoff(projectId: string, drafts: readonly Draft[]): void {
-  setPendingDiffComments(projectId, drafts);
+  const waiting = pendingDiffComments(projectId);
+  const known = new Set(waiting.map((chip) => chip.id));
+  setPendingDiffComments(projectId, [...waiting, ...drafts.filter((draft) => !known.has(draft.id))]);
   navigate(projectHref(projectId, 'lead'));
 }
 

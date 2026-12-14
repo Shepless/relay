@@ -4,7 +4,7 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TooltipProvider } from '../../ui/tooltip';
-import type { Composer, Diff, DiffFileData, DiffLineData } from './diff-state';
+import { useFullFiles, type Composer, type Diff, type DiffFileData, type DiffLineData } from './diff-state';
 import { FullScreenDiffModal } from './FullScreenDiffModal';
 import type { ThreadControls } from './LineThread';
 
@@ -34,6 +34,7 @@ afterEach(() => {
 function Harness({ onClose, onSheetChange }: { readonly onClose: () => void; readonly onSheetChange: (open: boolean) => void }) {
   const [composer, setComposer] = useState<Composer | null>(null);
   const [viewed, setViewed] = useState<ReadonlySet<string>>(new Set(['lib/y.ts']));
+  const full = useFullFiles(DIFF);
   const controls: ThreadControls = {
     drafts: [{ id: 'd1', path: 'src/x.ts', side: 'new', from: 3, to: 3, text: 'note' }], composer, onCancel: () => setComposer(null), onChange: () => undefined, onSubmit: () => undefined, onEdit: () => undefined, onDelete: () => undefined,
   };
@@ -43,7 +44,7 @@ function Harness({ onClose, onSheetChange }: { readonly onClose: () => void; rea
         <DialogPrimitive.Portal>
           <DialogPrimitive.Content aria-label="Slice" aria-describedby={undefined}>
             <DialogPrimitive.Title>Slice</DialogPrimitive.Title>
-            <FullScreenDiffModal open onClose={onClose} diff={DIFF} controls={controls} looks={[]} looking onLooking={() => undefined} footer={null} viewed={viewed}
+            <FullScreenDiffModal open onClose={onClose} diff={DIFF} full={full} controls={controls} looks={[]} looking onLooking={() => undefined} footer={null} viewed={viewed}
               onViewed={(path, on) => setViewed((now) => new Set(on ? [...now, path] : [...now].filter((each) => each !== path)))}
               load={async () => DIFF.files[0] as DiffFileData} onLine={(path, side, n) => setComposer({ path, side, from: n, to: n, text: '' })} />
           </DialogPrimitive.Content>
@@ -106,6 +107,21 @@ test('the sidebar groups files by directory with progress and comment badges, an
   expect(document.querySelector('[role="checkbox"][aria-label="Viewed lib/y.ts"]')?.getAttribute('aria-checked')).toBe('false');
   type(finder(), 'zzz');
   expect(document.body.textContent).toContain('No matches');
+});
+
+test('ticking Viewed never scrolls back to the current hit, and only Find or a step does', () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  mount();
+  type(finder(), 'needle');
+  expect(scroll).toHaveBeenCalledOnce(); // the first hit, scrolled to once
+  scroll.mockClear();
+  click('[role="checkbox"][aria-label="Viewed src/x.ts"]');
+  click('[role="checkbox"][aria-label="Viewed src/x.ts"]');
+  expect(scroll).not.toHaveBeenCalled();
+  click('button[aria-label="Next match"]');
+  expect(scroll).toHaveBeenCalledOnce();
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
 });
 
 test('Split pairs removals with additions and hatches the empty side; a phone keeps Unified and offers a file list', () => {

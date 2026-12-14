@@ -6,10 +6,11 @@ import { Button } from '../relay/Button';
 import { EmptyState } from '../relay/Panel';
 import { DiffFile } from './DiffFile';
 import { FullScreenDiffModal } from './FullScreenDiffModal';
-import { chipLabel, useDrafts, type Composer, type Diff, type DiffFileData, type Side } from './diff-state';
+import { chipLabel, useDrafts, useFullFiles, type Composer, type Diff, type DiffFileData, type Side } from './diff-state';
 import { enqueueLeadDiffHandoff } from './lead-handoff';
 import type { ThreadControls } from './LineThread';
 import { fileId, JumpList, Loading, pickLine, saveComposer, countByPath } from './SliceChangesTab';
+import { NO_LOOKS } from './LookClosely';
 import { ReviewFooter } from './ReviewFooter';
 
 interface ReleaseDiff {
@@ -78,11 +79,12 @@ function Drawer({ projectId, releaseId, diff }: { readonly projectId: string; re
     if (on) next.add(path); else next.delete(path);
     return next;
   }), []);
-  const load = async (path: string): Promise<DiffFileData> => {
+  const full = useFullFiles(diff);
+  const load = useCallback(async (path: string): Promise<DiffFileData> => {
     const file = (await socket.call('git.diff', { target: 'release', releaseId, path }, projectId)).files[0];
     if (file === undefined) throw new Error('The file is no longer in the diff.');
     return file;
-  };
+  }, [socket, releaseId, projectId]);
   const controls: ThreadControls = {
     drafts, composer, onCancel: () => setComposer(null),
     onChange: (text) => setComposer((now) => (now === null ? null : { ...now, text })),
@@ -90,7 +92,7 @@ function Drawer({ projectId, releaseId, diff }: { readonly projectId: string; re
     onEdit: (draft) => setComposer({ path: draft.path, side: draft.side, from: draft.from, to: draft.to, editId: draft.id, text: draft.text }),
     onDelete: (draft) => store.remove(draft.id),
   };
-  const onLine = (path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n));
+  const onLine = useCallback((path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n)), []);
   const footer = (
     <ReviewFooter review="lead" count={drafts.length} composing={composer !== null} busy={false} flush
       onDiscard={clear} onSendToLead={() => { enqueueLeadDiffHandoff(projectId, drafts); clear(); }} />
@@ -107,15 +109,16 @@ function Drawer({ projectId, releaseId, diff }: { readonly projectId: string; re
         <div className="min-w-0 flex-1"><JumpList diff={diff} comments={countByPath(drafts)} prefix={releaseId} /></div>
         <Button icon="maximize-2" onClick={() => setExpanded(true)}>Expand</Button>
       </div>
-      {diff.files.map((file, at) => (
+      {/* one diff tree at a time: the full-screen modal shows its own */}
+      {!expanded && full.files.map((file, at) => (
         <div key={file.path} className="flex min-w-0 flex-col gap-1">
           <SliceTags file={file} />
-          <DiffFile id={fileId(at, releaseId)} file={file} controls={controls} onLine={onLine} load={load} viewed={viewed.has(file.path)} onViewed={(on) => onViewed(file.path, on)} />
+          <DiffFile id={fileId(at, releaseId)} file={file} loaded={full.loaded.has(file.path)} onLoaded={full.onLoaded} controls={controls} onLine={onLine} load={load} viewed={viewed.has(file.path)} onViewed={onViewed} />
         </div>
       ))}
       <LeadPreview controls={controls} />
       {!expanded && <div className="-mx-4 -mb-3 border-t border-border">{footer}</div>}
-      <FullScreenDiffModal open={expanded} onClose={() => setExpanded(false)} diff={diff} controls={controls} onLine={onLine} load={load} looks={[]} looking={false} onLooking={() => undefined}
+      <FullScreenDiffModal open={expanded} onClose={() => setExpanded(false)} diff={diff} full={full} controls={controls} onLine={onLine} load={load} looks={NO_LOOKS} looking={false} onLooking={() => undefined}
         viewed={viewed} onViewed={onViewed} footer={footer} />
     </div>
   );

@@ -7,9 +7,9 @@ import { Input, Switch } from '../relay/Form';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { DiffFile, DiffStat, type FileSearch } from './DiffFile';
 import { findDiffMatches, MATCH_CAP, matchesByLine, type DiffMatch } from './diff-search';
-import { diffTotals, type Diff, type DiffFileData, type Side } from './diff-state';
+import { diffTotals, type Diff, type DiffFileData, type FullFiles, type Side } from './diff-state';
 import type { ThreadControls } from './LineThread';
-import type { LookItem } from './LookClosely';
+import { NO_LOOKS, type LookItem } from './LookClosely';
 
 const fileId = (at: number): string => `full-file-${at}`;
 const jump = (at: number) => document.getElementById(fileId(at))?.scrollIntoView?.({ block: 'start' });
@@ -19,6 +19,8 @@ interface FullScreenDiffModalProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly diff: Diff;
+  /** The files read whole, shared with the tab behind: searched here and kept across opening and closing. */
+  readonly full: FullFiles;
   readonly controls: ThreadControls | null;
   readonly onLine: (path: string, side: Side, n: number) => void;
   readonly load: (path: string) => Promise<DiffFileData>;
@@ -102,16 +104,20 @@ const countLabel = (query: string, matches: readonly DiffMatch[], index: number)
 type DiffFind = ReturnType<typeof useDiffFind>;
 
 /** The find state: Cmd/Ctrl+F focuses the box, and stepping to a hit in a file marked Viewed unfolds that file. */
-function useDiffFind({ open, diff, viewed, onViewed }: Pick<FullScreenDiffModalProps, 'open' | 'diff' | 'viewed' | 'onViewed'>) {
+function useDiffFind({ open, full, viewed, onViewed }: Pick<FullScreenDiffModalProps, 'open' | 'full' | 'viewed' | 'onViewed'>) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const finder = useRef<HTMLInputElement>(null);
-  const seen = useRef<DiffMatch | null>(null);
-  const matches = useMemo(() => findDiffMatches(diff.files, query), [diff.files, query]);
+  // set only by Find, Next and Previous: the scroll to a hit is owed once, never again because a file was ticked Viewed
+  const pendingScroll = useRef(false);
+  const [asked, setAsked] = useState(0); // each such action re-runs the scroll effect even when it lands on the same hit
+  const askScroll = () => { pendingScroll.current = true; setAsked((n) => n + 1); };
+  const matches = useMemo(() => findDiffMatches(full.files, query), [full.files, query]);
   // a refreshed diff can hold fewer hits than the index points past
   const activeIndex = matches.length === 0 ? 0 : Math.min(index, matches.length - 1);
   const current = matches[activeIndex] ?? null;
-  const search = useMemo<FileSearch>(() => ({ byLine: matchesByLine(matches), current }), [matches, current]);
+  const byLine = useMemo(() => matchesByLine(matches), [matches]);
+  const search = useMemo<FileSearch>(() => ({ byLine, current }), [byLine, current]);
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (event: KeyboardEvent) => {
@@ -126,16 +132,18 @@ function useDiffFind({ open, diff, viewed, onViewed }: Pick<FullScreenDiffModalP
   }, [open]);
   // stepping to a hit in a file marked Viewed unfolds it first; the scroll runs on the render that shows the hit
   useEffect(() => {
-    if (!open) { seen.current = null; return; }
-    if (current === null) return;
-    if (seen.current !== current) {
-      seen.current = current;
-      if (viewed.has(current.path)) { onViewed(current.path, false); return; }
-    }
+    if (!open || current === null) { pendingScroll.current = false; return; }
+    if (!pendingScroll.current) return;
+    if (viewed.has(current.path)) { onViewed(current.path, false); return; }
+    pendingScroll.current = false;
     document.querySelector('[data-current-match]')?.scrollIntoView?.({ block: 'center' });
-  }, [open, current, viewed, onViewed]);
-  const step = (by: 1 | -1) => matches.length > 0 && setIndex((activeIndex + by + matches.length) % matches.length);
-  const find = (next: string) => { setQuery(next); setIndex(0); };
+  }, [open, current, viewed, onViewed, asked]);
+  const step = (by: 1 | -1) => {
+    if (matches.length === 0) return;
+    askScroll();
+    setIndex((activeIndex + by + matches.length) % matches.length);
+  };
+  const find = (next: string) => { if (next !== '') askScroll(); setQuery(next); setIndex(0); };
   return { query, find, matches, activeIndex, search, step, finder };
 }
 
@@ -156,10 +164,10 @@ function FindBar({ query, find, matches, activeIndex, step, finder }: Omit<DiffF
  * The whole diff on its own screen above the slice sheet: changed files on the left, Unified or Split lines, a find bar
  * (Cmd/Ctrl+F) and the review bar. A phone keeps Unified and picks files from a list.
  */
-export function FullScreenDiffModal({ open, onClose, diff, controls, onLine, load, looks, looking, onLooking, viewed, onViewed, footer }: FullScreenDiffModalProps) {
+export function FullScreenDiffModal({ open, onClose, diff, full, controls, onLine, load, looks, looking, onLooking, viewed, onViewed, footer }: FullScreenDiffModalProps) {
   const narrow = useMediaQuery(BELOW_MD);
   const [layout, setLayout] = useState<'unified' | 'split'>('unified');
-  const { search, ...finding } = useDiffFind({ open, diff, viewed, onViewed });
+  const { search, ...finding } = useDiffFind({ open, full, viewed, onViewed });
   const comments = useMemo(() => countByPath(controls), [controls]);
   const split = layout === 'split' && !narrow;
   const bar = (
@@ -181,9 +189,9 @@ export function FullScreenDiffModal({ open, onClose, diff, controls, onLine, loa
         <div data-layout={split ? 'split' : 'unified'} className="flex min-w-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto p-3">
           {narrow && <FilePicker diff={diff} comments={comments} viewed={viewed} />}
           {narrow && layout === 'split' && <p className="text-xs text-muted-foreground">Split needs a wider screen — showing Unified.</p>}
-          {diff.files.map((file, at) => (
-            <DiffFile key={file.path} id={fileId(at)} file={file} controls={controls} onLine={onLine} load={load} looks={looking ? looks : []}
-              viewed={viewed.has(file.path)} onViewed={(next) => onViewed(file.path, next)} layout={split ? 'split' : 'unified'} search={search} />
+          {full.files.map((file, at) => (
+            <DiffFile key={file.path} id={fileId(at)} file={file} loaded={full.loaded.has(file.path)} onLoaded={full.onLoaded} controls={controls} onLine={onLine} load={load}
+              looks={looking ? looks : NO_LOOKS} viewed={viewed.has(file.path)} onViewed={onViewed} layout={split ? 'split' : 'unified'} search={search} />
           ))}
         </div>
       </div>

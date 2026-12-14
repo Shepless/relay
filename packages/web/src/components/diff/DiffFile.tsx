@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { Button } from '../relay/Button';
 import { Checkbox } from '../relay/Form';
@@ -19,7 +19,12 @@ export const DiffStat = ({ additions, deletions }: { readonly additions: number;
 interface DiffFileProps {
   /** The element id the file jump list scrolls to. */
   readonly id: string;
+  /** The file as listed, or as read whole once `loaded`. */
   readonly file: DiffFileData;
+  /** True once `Load full file` has replaced `file` with its full read. */
+  readonly loaded: boolean;
+  /** Hands the full read up to the owner of the diff, so the inline list and the full-screen view share it. */
+  readonly onLoaded: (file: DiffFileData) => void;
   /** Comments and the composer; null where nothing can be commented on. */
   readonly controls: ThreadControls | null;
   readonly onLine: (path: string, side: Side, n: number) => void;
@@ -31,7 +36,7 @@ interface DiffFileProps {
   readonly focus?: Focus | null;
   /** Ticked once the owner has read the file: its diff folds away. Held by the caller so a sidebar and a search can read it too. */
   readonly viewed: boolean;
-  readonly onViewed: (viewed: boolean) => void;
+  readonly onViewed: (path: string, viewed: boolean) => void;
   /** Unified lines, or each hunk side by side. */
   readonly layout?: 'unified' | 'split' | undefined;
   /** Search hits by line and the one the search bar is stopped on. */
@@ -126,31 +131,53 @@ function Truncated({ file, loaded, load }: { readonly file: DiffFileData; readon
 }
 
 /** One changed file: its path, stats and Viewed box, then its unified diff (collapsed once Viewed). */
-export function DiffFile({ id, file: listed, controls, onLine, load, looks = [], focus = null, viewed, onViewed, layout, search }: DiffFileProps) {
-  const [full, setFull] = useState<{ readonly basis: DiffFileData; readonly data: DiffFileData } | null>(null);
-  const expanded = full?.basis === listed ? full.data : null;
-  const file = expanded ?? listed;
+function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, looks = [], focus = null, viewed, onViewed, layout, search }: DiffFileProps) {
   const handled = useRef<Focus | null>(null);
   // a jump into a folded file unfolds it first; the scroll runs on the render that shows the lines
   useEffect(() => {
-    if (focus === null || focus.path !== listed.path || handled.current === focus) return;
-    if (viewed) { onViewed(false); return; }
+    if (focus === null || focus.path !== file.path || handled.current === focus) return;
+    if (viewed) { onViewed(file.path, false); return; }
     handled.current = focus;
     (document.getElementById(lineId(id, focus.line)) ?? document.getElementById(id))?.scrollIntoView({ block: 'center' });
-  }, [focus, viewed, onViewed, listed.path, id]);
+  }, [focus, viewed, onViewed, file.path, id]);
   return (
     <section id={id} aria-label={file.path} className="shrink-0 overflow-hidden rounded-lg border border-border bg-card">
       <header className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
         <span className="min-w-0 flex-1 font-mono text-xs break-all">{file.oldPath === null ? file.path : `${file.oldPath} → ${file.path}`}</span>
         <DiffStat additions={file.additions} deletions={file.deletions} />
-        <Checkbox checked={viewed} onCheckedChange={onViewed}>Viewed</Checkbox>
+        <Checkbox checked={viewed} onCheckedChange={(on) => onViewed(file.path, on)}>Viewed</Checkbox>
       </header>
       {!viewed && (
         <div className="border-t border-border">
           {file.binary ? <EmptyState size="inline" description="Binary file, not shown." /> : <Hunks id={id} file={file} controls={controls} onLine={onLine} looks={looks} layout={layout} search={search} />}
-          {file.truncated && <Truncated file={file} loaded={expanded !== null} load={async () => setFull({ basis: listed, data: await load(file.path) })} />}
+          {file.truncated && <Truncated file={file} loaded={loaded} load={async () => onLoaded(await load(file.path))} />}
         </div>
       )}
     </section>
   );
 }
+
+const hitsIn = (path: string, search: FileSearch | undefined): DiffMatch | null => (search?.current?.path === path ? search.current : null);
+
+/**
+ * A file re-renders only for what it shows: its own comments and composer and its own current hit. The handlers
+ * are not compared: every one acts through functional state or the store, and the one that reads the composer
+ * (submit) is only reachable from the file the composer is in, which does re-render as it is typed.
+ */
+function sameProps(prev: DiffFileProps, next: DiffFileProps): boolean {
+  const { controls: prevControls, search: prevSearch, looks: prevLooks = [], ...prevRest } = prev;
+  const { controls: nextControls, search: nextSearch, looks: nextLooks = [], ...nextRest } = next;
+  const path = next.file.path;
+  const same = (Object.keys(nextRest) as (keyof typeof nextRest)[]).every((key) => typeof nextRest[key] === 'function' || Object.is(prevRest[key], nextRest[key]));
+  // callouts are rebuilt by the caller on every render, so they are compared by what they say about this file
+  const lookKey = (looks: readonly LookItem[]) => JSON.stringify(looks.filter((item) => item.file === path));
+  if (!same || lookKey(prevLooks) !== lookKey(nextLooks) || prevSearch?.byLine !== nextSearch?.byLine || hitsIn(path, prevSearch) !== hitsIn(path, nextSearch)) return false;
+  if (prevControls === nextControls) return true;
+  if (prevControls === null || nextControls === null) return false;
+  const mine = (controls: ThreadControls) => controls.drafts.filter((draft) => draft.path === path);
+  const [before, after] = [mine(prevControls), mine(nextControls)];
+  const composer = (controls: ThreadControls) => (controls.composer?.path === path ? controls.composer : null);
+  return composer(prevControls) === composer(nextControls) && before.length === after.length && before.every((draft, at) => draft === after[at]);
+}
+
+export const DiffFile = memo(DiffFileView, sameProps);

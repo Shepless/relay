@@ -19,6 +19,9 @@ export interface Focus {
   readonly line: number | undefined;
 }
 
+/** The callouts of a view that shows none; one array so a file's props do not change with every render. */
+export const NO_LOOKS: readonly LookItem[] = [];
+
 const MAX_ITEMS = 5;
 
 /**

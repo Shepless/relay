@@ -7,10 +7,10 @@ import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { DiffFile, DiffStat } from './DiffFile';
 import { FullScreenDiffModal } from './FullScreenDiffModal';
-import { diffTotals, extend, formatDrafts, useDrafts, type Composer, type Diff, type DiffFileData, type Draft, type Drafts, type Side } from './diff-state';
+import { diffTotals, extend, formatDrafts, useDrafts, useFullFiles, type Composer, type Diff, type DiffFileData, type Draft, type Drafts, type Side } from './diff-state';
 import type { ThreadControls } from './LineThread';
 import { enqueueLeadDiffHandoff } from './lead-handoff';
-import { LookClosely, type Focus, type LookItem } from './LookClosely';
+import { LookClosely, NO_LOOKS, type Focus, type LookItem } from './LookClosely';
 import { PreviewSliceButton, QaProofStrip } from './QaProofStrip';
 import { ReviewFooter, type ReviewMode } from './ReviewFooter';
 
@@ -139,11 +139,12 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
     }
     held.current = answering;
   }, [answering, clear]);
-  const load = async (path: string): Promise<DiffFileData> => {
+  const full = useFullFiles(diff);
+  const load = useCallback(async (path: string): Promise<DiffFileData> => {
     const file = (await socket.call('git.diff', { target: 'slice', sliceId, path }, projectId)).files[0];
     if (file === undefined) throw new Error('The file is no longer in the diff.');
     return file;
-  };
+  }, [socket, sliceId, projectId]);
   const send = async (approve: boolean, note: string) => {
     if (await onReview(approve, note)) clear();
   };
@@ -154,7 +155,7 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
     onEdit: (draft) => setComposer({ path: draft.path, side: draft.side, from: draft.from, to: draft.to, editId: draft.id, text: draft.text }),
     onDelete: (draft) => store.remove(draft.id),
   };
-  const onLine = (path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n));
+  const onLine = useCallback((path: string, side: Side, n: number) => setComposer((now) => pickLine(now, path, side, n)), []);
   const footer = review === null ? null : (
     <ReviewFooter review={review} count={drafts.length} composing={composer !== null} busy={busy} flush={expanded}
       onRequest={() => void send(false, formatDrafts(drafts))} onApprove={() => void send(true, '')}
@@ -170,12 +171,13 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
         <div className="min-w-0 flex-1"><JumpList diff={diff} comments={countByPath(drafts)} /></div>
         <Button icon="maximize-2" onClick={() => setExpanded(true)}>Full screen</Button>
       </div>
-      {diff.files.map((file, at) => (
-        <DiffFile key={file.path} id={fileId(at)} file={file} controls={controls} onLine={onLine} load={load} looks={looking ? looks : []} focus={focus}
-          viewed={viewed.has(file.path)} onViewed={(on) => onViewed(file.path, on)} />
+      {/* one diff tree at a time: the full-screen modal shows its own, so no second set of rows, comment boxes or key handlers */}
+      {!expanded && full.files.map((file, at) => (
+        <DiffFile key={file.path} id={fileId(at)} file={file} loaded={full.loaded.has(file.path)} onLoaded={full.onLoaded} controls={controls} onLine={onLine} load={load}
+          looks={looking ? looks : NO_LOOKS} focus={focus} viewed={viewed.has(file.path)} onViewed={onViewed} />
       ))}
       {!expanded && footer}
-      <FullScreenDiffModal open={expanded} onClose={() => setExpanded(false)} diff={diff} controls={controls} onLine={onLine} load={load} looks={looks} looking={looking} onLooking={setLooking}
+      <FullScreenDiffModal open={expanded} onClose={() => setExpanded(false)} diff={diff} full={full} controls={controls} onLine={onLine} load={load} looks={looks} looking={looking} onLooking={setLooking}
         viewed={viewed} onViewed={onViewed} footer={footer} />
     </>
   );

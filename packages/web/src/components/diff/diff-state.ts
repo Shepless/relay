@@ -1,5 +1,5 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 export type Diff = RpcOutput<'git.diff'>;
 export type DiffFileData = Diff['files'][number];
@@ -60,6 +60,26 @@ export function formatDrafts(drafts: readonly Draft[]): string {
   for (const draft of drafts) byPath.set(draft.path, [...(byPath.get(draft.path) ?? []), draft]);
   const files = [...byPath].map(([path, each]) => [path, ...each.map((draft) => `- ${lineLabel(draft)}: ${draft.text.trim()}`)].join('\n'));
   return ['Review comments on the diff:', ...files].join('\n\n');
+}
+
+/**
+ * The files read whole with `Load full file`, held by the screen that owns the diff so the inline list and the full-screen
+ * modal show and search the same lines. A new diff revision drops them: they were read against the old one.
+ */
+export interface FullFiles {
+  /** The diff's files, each replaced by its full read once loaded. */
+  readonly files: readonly DiffFileData[];
+  readonly loaded: ReadonlySet<string>;
+  readonly onLoaded: (file: DiffFileData) => void;
+}
+
+export function useFullFiles(diff: Diff): FullFiles {
+  const [state, setState] = useState<{ readonly basis: Diff; readonly byPath: Readonly<Record<string, DiffFileData>> }>({ basis: diff, byPath: {} });
+  const byPath = state.basis === diff ? state.byPath : null;
+  const onLoaded = useCallback((file: DiffFileData) => setState((now) => ({ basis: diff, byPath: { ...(now.basis === diff ? now.byPath : {}), [file.path]: file } })), [diff]);
+  const files = useMemo(() => (byPath === null ? diff.files : diff.files.map((file) => byPath[file.path] ?? file)), [diff.files, byPath]);
+  const loaded = useMemo<ReadonlySet<string>>(() => new Set(Object.keys(byPath ?? {})), [byPath]);
+  return { files, loaded, onLoaded };
 }
 
 const storageKey = (scope: string): string => `relay:diff-drafts:${scope}`;

@@ -19,6 +19,12 @@ test('enqueueing keeps the comments for that project only and opens its Lead Cha
   expect(sessionStorage.getItem('relay:lead-diff-handoff:p1')).toContain('"why?"');
 });
 
+test('a second handoff adds to the chips still waiting, skipping a comment already there', () => {
+  enqueueLeadDiffHandoff('p1', [draft('a')]);
+  enqueueLeadDiffHandoff('p1', [draft('a'), draft('b')]);
+  expect(pendingDiffComments('p1').map((each) => each.id)).toEqual(['a', 'b']);
+});
+
 test('comments left unsent for more than 15 minutes are dropped, and setting none empties the wait', () => {
   setPendingDiffComments('p1', [draft('a')]);
   expect(pendingDiffComments('p1', Date.now() + HANDOFF_TTL_MS - 1_000)).toHaveLength(1);

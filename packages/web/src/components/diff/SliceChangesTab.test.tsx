@@ -107,6 +107,21 @@ test('the tab says it is loading, why a diff could not be read (with a retry), a
   expect(text()).toContain('No changes yet');
 });
 
+test('full screen replaces the inline list rather than doubling it, and a file read whole stays read across the toggle', async () => {
+  const screen = mount({ review: 'lead' });
+  expect(document.querySelectorAll('section[aria-label="src/a.ts"]')).toHaveLength(1);
+  click('Load full file');
+  await screen.answer(diffOf([file({ path: 'big.ts', hunks: [{ ...HUNK, lines: [{ kind: 'add', oldLine: null, newLine: 1, text: 'whole();' }] }] })]));
+  click('Full screen');
+  expect(document.querySelectorAll('section[aria-label="src/a.ts"]')).toHaveLength(1); // the modal's; the inline one is unmounted
+  expect(document.querySelectorAll('section[aria-label="big.ts"]')).toHaveLength(1);
+  expect(text()).toContain('whole();');
+  expect(text()).not.toContain('Load full file');
+  click('Close full screen');
+  expect(document.querySelectorAll('section[aria-label="src/a.ts"]')).toHaveLength(1);
+  expect(text()).toContain('whole();');
+});
+
 test('files show their stats, a binary file is not drawn, and a cut file is read alone on request', async () => {
   const screen = mount({ review: 'lead' });
   expect(document.querySelectorAll('[role="checkbox"]')).toHaveLength(3);

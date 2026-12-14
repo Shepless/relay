@@ -81,6 +81,7 @@ test('the combined release diff tags each file with its slices, expands full scr
 
   click('Expand');
   expect(document.querySelector('[role="dialog"][aria-label="Review changes"]')).not.toBeNull();
+  expect(document.querySelectorAll('section[aria-label="src/a.ts"]')).toHaveLength(1); // the inline copy is unmounted while the modal is open
 
   act(() => (document.querySelector('[role="toolbar"] button:last-child') as HTMLButtonElement).click());
   expect(window.location.hash).toBe('#/p/p1/lead');
