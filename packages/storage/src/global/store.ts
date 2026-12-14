@@ -3,6 +3,7 @@ import { GLOBAL_MIGRATIONS } from '../migrations/global';
 import { migrate, type SqlConnection } from '../migrations/runner';
 import { IntegrationsStore } from './integrations';
 import { Leases } from './leases';
+import { McpServersStore } from './mcp-servers';
 import { Previews } from './previews';
 import { Projects } from './projects';
 import { PushSubscriptions } from './push-subscriptions';
@@ -17,6 +18,7 @@ export class GlobalStore {
   readonly previews: Previews;
   readonly subscriptions: SubscriptionsStore;
   readonly integrations: IntegrationsStore;
+  readonly mcpServers: McpServersStore;
   readonly pushSubscriptions: PushSubscriptions;
   readonly settings: SettingsStore;
   readonly leases: Leases;
@@ -29,6 +31,7 @@ export class GlobalStore {
     this.previews = new Previews(conn);
     this.subscriptions = new SubscriptionsStore(conn, now);
     this.integrations = new IntegrationsStore(conn, now);
+    this.mcpServers = new McpServersStore(conn, now);
     this.pushSubscriptions = new PushSubscriptions(conn, now);
     this.settings = new SettingsStore(conn);
     this.leases = new Leases(conn, now);
