@@ -551,7 +551,9 @@ function accessWeakening(change: Extract<RpcInput<'global.host.access'>, { op: '
   const authMode = change.authMode ?? current.authMode;
   if (change.authMode === 'local' && current.authMode !== 'local') return 'Switching sign-in to this machine only';
   if (change.listenMode === 'network' && authMode === 'local') return 'Listening on the network without sign-in';
-  if (change.cloudflare?.allowedEmails.length === 0 && (current.cloudflare?.allowedEmails.length ?? 0) > 0) return 'Clearing the allowed emails';
+  // The service trims each email and drops blanks, so a list of only blanks clears the allow-list just as `[]` does.
+  const clearsEmails = change.cloudflare !== undefined && !change.cloudflare.allowedEmails.some((email) => email.trim() !== '');
+  if (clearsEmails && (current.cloudflare?.allowedEmails.length ?? 0) > 0) return 'Clearing the allowed emails';
   return null;
 }
 

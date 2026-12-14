@@ -188,7 +188,7 @@ export const GLOBAL_PROCEDURES = {
     object({
       access: hostAccessView,
       token: optional(name),
-      certTest: optional(object({ ok: boolean(), url: name, keyCount: optional(count), error: optional(string()) })),
+      certTest: optional(object({ ok: boolean(), url: string(), keyCount: optional(count), error: optional(string()) })),
     }),
   ),
   'global.server.act': procedure(object({ action: oneOf(['backup', 'dockerPrune', 'restart', 'update']) }), done),

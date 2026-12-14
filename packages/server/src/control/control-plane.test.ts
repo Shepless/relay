@@ -526,7 +526,7 @@ const access = {
   set: vi.fn(async () => accessNow),
   revealToken: vi.fn(() => 'rly_secret'),
   rotateToken: vi.fn(async () => accessNow),
-  testCertificates: vi.fn(),
+  testCertificates: vi.fn(async (teamDomain: string) => ({ ok: false, url: teamDomain.trim(), error: 'Enter a public team domain' })),
 };
 
 test("an engine's host calls reach only its own project: its preview is configured, another project's workflows are refused", async () => {
@@ -580,13 +580,37 @@ test("an engine's host calls reach only its own project: its preview is configur
   const weakened = [
     { op: 'revealToken' }, { op: 'rotateToken' }, { op: 'set', authMode: 'local' }, { op: 'set', listenMode: 'network', authMode: 'local' },
     { op: 'set', cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: [] } },
+    // the service trims blanks away, so only-blank emails clear the allow-list just as an empty list does
+    { op: 'set', cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: [' '] } },
   ];
   for (const input of weakened) expect(await answerOf({ name: 'global.host.access', input }), JSON.stringify(input)).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
   expect([access.set.mock.calls.length, access.revealToken.mock.calls.length, access.rotateToken.mock.calls.length]).toEqual([1, 0, 0]);
-  // the owner's own screens are not limited so, and the raw token comes back only for reveal and rotate
+  // a cert test reveals nothing, and a blank team domain answers a failed test rather than breaking the reply
+  expect(await answerOf({ name: 'global.host.access', input: { op: 'testCloudflareCerts', teamDomain: ' ' } })).toMatchObject({
+    type: 'host.answer',
+    answer: { output: { certTest: { ok: false, url: '' } } },
+  });
+
+  // on a host signed in only from this machine, opening it to the network is refused too
+  const local = { ...access, get: () => ({ ...accessNow, listenMode: 'local' as const, bindHost: '127.0.0.1', authMode: 'local' as const, cloudflare: null }) };
+  const localRoutes = { ...routes, handlers: { ...handlers, ...hostAccessHandlers(() => local) } };
+  const localReply = await answerHostCall(localRoutes, 'p-a', engineToServer.parse({ type: 'host.call', callId: ++callId, call: { name: 'global.host.access', input: { op: 'set', listenMode: 'network' } } }) as Extract<EngineToServer, { type: 'host.call' }>);
+  expect(localReply).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  expect(access.set).toHaveBeenCalledTimes(1);
+});
+
+test("the owner's global.host.access is not limited as an engine's is: the raw token comes back only for reveal and rotate", async () => {
   const owner = hostAccessHandlers(() => access)['global.host.access'];
   expect(await owner({ op: 'revealToken' })).toMatchObject({ token: 'rly_secret' });
+  expect(await owner({ op: 'rotateToken' })).toMatchObject({ token: 'rly_secret' });
+  expect(access.rotateToken).toHaveBeenCalledTimes(1);
   expect(await owner({ op: 'get' })).not.toHaveProperty('token');
+  expect(await owner({ op: 'testCloudflareCerts', teamDomain: 'team.cloudflareaccess.com' })).toMatchObject({ certTest: { ok: false, url: 'team.cloudflareaccess.com' } });
+  expect(access.testCertificates).toHaveBeenCalledWith('team.cloudflareaccess.com');
+  // a Cloudflare change reaches the service as its flat cf* fields, and the reply carries no token
+  const cloudflare = { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: [] };
+  expect(await owner({ op: 'set', authMode: 'local', cloudflare })).not.toHaveProperty('token');
+  expect(access.set).toHaveBeenCalledWith(expect.objectContaining({ authMode: 'local', cfTeamDomain: 'team.cloudflareaccess.com', cfAudience: ['aud'], cfAllowedEmails: [] }));
 });
 
 test('global.rules reads none as empty and saves atomically through a temp file it never leaves behind', async () => {
