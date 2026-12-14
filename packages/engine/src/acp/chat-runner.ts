@@ -379,24 +379,24 @@ export class ChatRunner {
   private async sessionFor(sessionId: string, chat: ChatRoute, route: StepSlotConfig, deferThreadSave = false): Promise<AcpSession> {
     const secretEnv = secretEnvFor(this.options.secrets?.(), route.runner);
     const runner = runnerLaunch(route.runner, this.options.subscriptions(), secretEnv);
-    if (typeof runner === 'string') { const live = this.live.get(sessionId); if (live) await this.retire(sessionId, live.acp); throw new Error(runner); }
-    const { providerKey } = runner;
+    if (typeof runner === 'string') { await this.retireLive(sessionId); throw new Error(runner); }
+    const role = isLead(chat) ? 'lead' : 'chat';
     // Registered before resolving external servers so a stop or close during that IPC wait aborts this start rather than racing it.
     const starting = new AbortController();
     this.starting.set(sessionId, starting);
     try {
-      const external = await externalFor(this.options.externalMcp, isLead(chat) ? 'lead' : 'chat');
-      if (this.closed || this.retiring.has(sessionId) || starting.signal.aborted) throw new Error(STOPPED_STARTING);
+      const external = await externalFor(this.options.externalMcp, role);
+      this.assertStarting(sessionId, starting);
       // Read after the wait: the runner may have exited or been retired meanwhile.
       const live = this.live.get(sessionId);
       const key = routeKey(route, runner, secretEnv, external.fingerprint);
       if (live?.route === key && chat.thread !== null) return live.acp;
-      if (live) await this.retire(sessionId, live.acp);
+      await this.retireLive(sessionId);
       const { conn, blobs, spawn, cwd, tools } = this.options;
       const acp = await AcpSession.start({
         conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, deferThreadSave, env: runner.launch.env, externalMcp: external.servers,
-        dialect: dialectFor(providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
-        caller: { role: isLead(chat) ? 'lead' : 'chat', sessionId, dispatchId: null },
+        dialect: dialectFor(runner.providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
+        caller: { role, sessionId, dispatchId: null },
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
       }, starting.signal);
       this.live.set(sessionId, { acp, route: key });
@@ -405,6 +405,13 @@ export class ChatRunner {
     } finally { this.starting.delete(sessionId); }
   }
   post(sessionId: string, update: Readonly<Record<string, unknown>>): boolean { return this.live.get(sessionId)?.acp.post(update) ?? false; }
+  private assertStarting(sessionId: string, starting: AbortController): void {
+    if (this.closed || this.retiring.has(sessionId) || starting.signal.aborted) throw new Error(STOPPED_STARTING);
+  }
+  private async retireLive(sessionId: string): Promise<void> {
+    const live = this.live.get(sessionId);
+    if (live) await this.retire(sessionId, live.acp);
+  }
   private async retire(sessionId: string, acp: AcpSession): Promise<void> {
     if (this.live.get(sessionId)?.acp === acp) this.live.delete(sessionId);
     acp.kill(); await acp.exited;
