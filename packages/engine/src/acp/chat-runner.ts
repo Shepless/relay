@@ -77,6 +77,7 @@ const OPEN_COMPACT = `INSERT INTO turns (session_id, ordinal, source, state, cre
 const TO_RUNNING = "UPDATE sessions SET state = 'running', updated_at = ? WHERE id = ?";
 const STILL_OPEN = "SELECT 1 AS yes FROM sessions WHERE id = ? AND state <> 'closed'";
 const HALTED = 'This chat was stopped before it could be compacted';
+const STOPPED_STARTING = 'This chat was stopped before its runner started';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 export const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
@@ -378,15 +379,18 @@ export class ChatRunner {
   private async sessionFor(sessionId: string, chat: ChatRoute, route: StepSlotConfig, deferThreadSave = false): Promise<AcpSession> {
     const secretEnv = secretEnvFor(this.options.secrets?.(), route.runner);
     const runner = runnerLaunch(route.runner, this.options.subscriptions(), secretEnv);
-    const live = this.live.get(sessionId);
-    if (typeof runner === 'string') { if (live) await this.retire(sessionId, live.acp); throw new Error(runner); }
+    if (typeof runner === 'string') { const live = this.live.get(sessionId); if (live) await this.retire(sessionId, live.acp); throw new Error(runner); }
     const { providerKey } = runner;
-    const external = await externalFor(this.options.externalMcp, isLead(chat) ? 'lead' : 'chat');
-    const key = routeKey(route, runner, secretEnv, external.fingerprint);
-    if (live?.route === key && chat.thread !== null) return live.acp;
+    // Registered before resolving external servers so a stop or close during that IPC wait aborts this start rather than racing it.
     const starting = new AbortController();
     this.starting.set(sessionId, starting);
     try {
+      const external = await externalFor(this.options.externalMcp, isLead(chat) ? 'lead' : 'chat');
+      if (this.closed || this.retiring.has(sessionId) || starting.signal.aborted) throw new Error(STOPPED_STARTING);
+      // Read after the wait: the runner may have exited or been retired meanwhile.
+      const live = this.live.get(sessionId);
+      const key = routeKey(route, runner, secretEnv, external.fingerprint);
+      if (live?.route === key && chat.thread !== null) return live.acp;
       if (live) await this.retire(sessionId, live.acp);
       const { conn, blobs, spawn, cwd, tools } = this.options;
       const acp = await AcpSession.start({

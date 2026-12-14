@@ -1,9 +1,10 @@
-import type { WorkflowStep } from '@relay-v3/contract';
+import type { ResolvedMcpServer, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { externalMcp } from '../acp/external-mcp';
 import { DISPATCH, dispatchProject, mockRunner } from '../acp/fixture';
 import type { Worktrees } from '../git/worktrees';
 import { promptAssembler } from '../files/prompt';
@@ -111,6 +112,37 @@ test('a review step\'s prompt names the slice\'s attached records, one missing f
   expect(prompts[0]).toContain(`- Design: ${join(dir, 'records', 'designs/home.html')} (from slice) — Match it\n`);
   expect(prompts[0]).toContain(`- Screenshot: ${join(dir, 'records', 'qa/gone.png')} (from slice) (missing on disk)\n`);
   expect(prompts[0]).toMatch(/\(missing on disk\)\n\n# Step\n\nReview the change/);
+});
+
+test('a delivery step starts with only the external MCP servers enabled for all agents, never those scoped to Lead and playbooks', async () => {
+  const conn = reviewRun();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-mcp-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const resolve = (ids: readonly string[]): Promise<ResolvedMcpServer[]> =>
+    Promise.resolve(ids.map((id) => ({ transport: 'stdio', id, slug: id, command: `${id}-mcp`, args: [], env: [] })));
+  const enabled = [{ id: 'lead-only', slug: 'lead-only', scope: 'lead_and_playbooks' as const }, { id: 'everyone', slug: 'everyone', scope: 'all_agents' as const }];
+  const attached: string[][] = [];
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
+    worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    externalMcp: externalMcp({ enabled: () => enabled, resolve }),
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    spawn: () => mockRunner(10, {
+      notification: () => undefined,
+      request: (method, params) => {
+        if (method === 'session/new') attached.push((params as { mcpServers: { name: string }[] }).mcpServers.map(({ name }) => name));
+        return Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' });
+      },
+    }).child,
+  });
+
+  await adapters.steps.review.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+  });
+
+  expect(attached).toEqual([['relay-worker', 'everyone']]);
 });
 
 test('liveAdapters acquires and releases agent leases for model steps and test leases for command checks', async () => {

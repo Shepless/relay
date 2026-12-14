@@ -862,3 +862,21 @@ test('a changed external MCP fingerprint retires the live chat runner and resume
   expect(JSON.stringify(live.mcpServers[1])).toContain('two');
   expect(kinds.every((kind) => kind === 'lead')).toBe(true);
 });
+
+test('a stop while the chat\'s external MCP servers are still resolving starts no runner once they resolve', async () => {
+  let resolve: (value: Awaited<ReturnType<ExternalMcp['for']>>) => void = () => undefined;
+  let asked = false;
+  const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }));
+  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, undefined, { for: () => ((asked = true), new Promise((r) => (resolve = r))) });
+  const { lead } = engine;
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
+  await until(() => asked);
+  const stopping = rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
+  await until(() => turnsOf(engine, lead).at(-1)?.state === 'stopped');
+  resolve({ servers: [], fingerprint: 'none' });
+  await stopping;
+  await engine.runner.sent(lead);
+  expect(live.calls).toEqual([]);
+  expect(engine.read('SELECT count(*) AS n FROM active_processes WHERE session_id = ?')).toEqual({ n: 0 });
+});
