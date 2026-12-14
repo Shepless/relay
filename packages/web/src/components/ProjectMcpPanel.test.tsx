@@ -26,7 +26,7 @@ function render() {
   const named = (name: string) => sent.filter((message) => message.call?.name === name);
   return {
     calls: () => named('integrations.mcpBindings').map((message) => message.call?.input),
-    answer: (bindings: object[]) => say({ type: 'rpc.answer', callId: named('integrations.mcpBindings').at(-1)?.callId, answer: { name: 'integrations.mcpBindings', output: { bindings } } }),
+    answer: (bindings: object[], call = -1) => say({ type: 'rpc.answer', callId: named('integrations.mcpBindings').at(call)?.callId, answer: { name: 'integrations.mcpBindings', output: { bindings } } }),
     fail: (message: string) => say({ type: 'rpc.error', callId: named('integrations.mcpBindings').at(-1)?.callId, error: { code: 'failed', message } }),
     servers: (mcpServers: object[]) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'integrations')?.subId, rev: 1, view: { name: 'integrations', value: { catalog: [], connections: [], mcpServers } } }),
   };
@@ -38,6 +38,7 @@ const server = (id: string, extra: object = {}) => ({
 });
 const toggle = (name: string) => document.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label="Enable ${name} for this project"]`) as HTMLButtonElement;
 const scopes = (name: string) => Array.from(document.querySelectorAll(`[aria-label="${name} role scope"] [data-state="on"]`)).map((each) => each.textContent);
+const scopeDisabled = (name: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(`[aria-label="${name} role scope"] button`)).map((each) => each.disabled);
 const alert = () => document.querySelector('[role="alert"]')?.textContent;
 
 afterEach(() => {
@@ -69,9 +70,21 @@ test('a scope change is sent for an enabled server; a server that cannot attach 
   await screen.answer([{ serverId: 'pg', scope: 'lead_and_playbooks' }, { serverId: 'gone', scope: 'all_agents' }]);
   act(() => (document.querySelectorAll(`[aria-label="pg role scope"] button`)[1] as HTMLButtonElement).click());
   expect(screen.calls().at(-1)).toEqual({ op: 'set', serverId: 'pg', enabled: true, scope: 'all_agents' });
+  expect([scopeDisabled('pg'), scopeDisabled('gone')]).toEqual([[true, true], [true, true]]);
   expect(toggle('sentry').disabled).toBe(true);
   expect(document.body.textContent).toContain('Fix its connection in System settings first');
   expect([toggle('gone').disabled, toggle('gone').getAttribute('aria-checked')]).toEqual([false, 'true']);
+});
+
+test('an older answer for one server does not undo another server\'s newer change', async () => {
+  const screen = render();
+  await screen.servers([server('a'), server('b')]);
+  await screen.answer([]);
+  act(() => toggle('a').click());
+  act(() => toggle('b').click());
+  await screen.answer([{ serverId: 'a', scope: 'lead_and_playbooks' }, { serverId: 'b', scope: 'lead_and_playbooks' }]);
+  await screen.answer([{ serverId: 'a', scope: 'lead_and_playbooks' }], -2);
+  expect([toggle('a').getAttribute('aria-checked'), toggle('b').getAttribute('aria-checked')]).toEqual(['true', 'true']);
 });
 
 test('no servers says where to add them', async () => {

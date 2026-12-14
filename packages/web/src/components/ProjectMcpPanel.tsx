@@ -5,6 +5,7 @@ import { MCP_ROLE_SCOPES, mcpAttachable, mcpCardStatus, mcpIsLarge, type McpRole
 import { useCallback, useEffect, useState } from 'react';
 import { navigate, settingsHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
+import { cn } from '../ui/cn';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
@@ -47,7 +48,7 @@ function BlockedBadge({ server }: { readonly server: McpServer }) {
 function ServerTitle({ server, attachable, on }: { readonly server: McpServer; readonly attachable: boolean; readonly on: boolean }) {
   const http = server.transport === 'http';
   return (
-    <span className="flex min-w-0 items-center gap-2">
+    <span className="flex min-w-0 flex-wrap items-center gap-2 gap-y-1">
       <span className={attachable || on ? 'label truncate' : 'label truncate text-muted-foreground'}>{server.name}</span>
       <Badge variant="outline">{http ? 'HTTP' : 'Command'}</Badge>
       {server.toolCount !== null && <Badge>{server.toolCount} {server.toolCount === 1 ? 'tool' : 'tools'}</Badge>}
@@ -66,6 +67,9 @@ function ServerRow({ server, scope, busy, onToggle, onScope }: {
 }) {
   const on = scope !== undefined;
   const attachable = mcpAttachable(server);
+  // a scope change re-sends `enabled: true`, which the host refuses for a server it can't attach, and must not overlap
+  // the server's in-flight change, whose rollback would then restore the other's unconfirmed state
+  const scopeItems = busy || !attachable ? SCOPE_ITEMS.map((item) => ({ ...item, disabled: true })) : SCOPE_ITEMS;
   return (
     <PanelRow className="flex-wrap md:flex-nowrap">
       <span className="grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-muted-foreground"><Icon name={server.transport === 'http' ? 'globe' : 'terminal'} /></span>
@@ -73,7 +77,7 @@ function ServerRow({ server, scope, busy, onToggle, onScope }: {
         <ServerTitle server={server} attachable={attachable} on={on} />
         {!on && <span className="small truncate text-muted-foreground">{offNote(server, attachable)}</span>}
       </div>
-      {on && <SegmentedControl size="sm" aria-label={`${server.name} role scope`} items={SCOPE_ITEMS} value={scope} onValueChange={(next) => isScope(next) && onScope(next)} />}
+      {on && <SegmentedControl size="sm" aria-label={`${server.name} role scope`} items={scopeItems} value={scope} onValueChange={(next) => isScope(next) && onScope(next)} />}
       <Switch aria-label={`Enable ${server.name} for this project`} checked={on} disabled={busy || (!on && !attachable)} onCheckedChange={onToggle} />
     </PanelRow>
   );
@@ -117,25 +121,29 @@ function useMcpBindings(projectId: string) {
   useEffect(read, [read]);
 
   const change = (serverId: string, enabled: boolean, scope: McpRoleScope | undefined, optimistic: McpRoleScope | undefined) => {
-    if (bound === null) return;
+    if (bound === null || busy.has(serverId)) return;
     const before = bound.get(serverId);
     setError(null);
     setBusy((now) => new Set(now).add(serverId));
     setBound((now) => restored(now ?? bound, serverId, optimistic));
     const settle = () => setBusy((now) => new Set([...now].filter((id) => id !== serverId)));
     socket.call('integrations.mcpBindings', { op: 'set', serverId, enabled, ...(scope === undefined ? {} : { scope }) }, projectId).then(
-      (answer) => (setBound(boundOf(answer)), settle()),
+      // only this server's entry: another server's change may still be in flight, and answers can arrive out of order
+      (answer) => (setBound((now) => restored(now ?? bound, serverId, boundOf(answer).get(serverId))), settle()),
       (failure: unknown) => (setBound((now) => restored(now ?? bound, serverId, before)), setError(`Not saved: ${messageOf(failure)}`), settle()),
     );
   };
   return { bound, error, busy, read, change };
 }
 
+function ManageLink({ projectId, className }: { readonly projectId: string; readonly className?: string }) {
+  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsHref('integrations', projectId)}>Manage in System settings → Integrations</a>;
+}
+
 function headerOf(servers: readonly McpServer[], bound: Bound, projectId: string) {
   if (servers.length === 0) return {};
   const on = servers.filter(({ id }) => bound.has(id)).length;
-  const actions = <a className="small hidden text-primary underline-offset-4 hover:underline md:inline" href={settingsHref('integrations', projectId)}>Manage in System settings → Integrations</a>;
-  return { count: `${on} of ${servers.length} on`, actions };
+  return { count: `${on} of ${servers.length} on`, actions: <ManageLink projectId={projectId} className="hidden md:inline" /> };
 }
 
 export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
@@ -159,6 +167,7 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
           onScope={(scope) => change(server.id, true, scope, scope)}
         />
       ))}
+      {servers.length > 0 && <PanelRow className="md:hidden"><ManageLink projectId={projectId} /></PanelRow>}
       {error !== null && <PanelRow><p role="alert" className="small text-destructive">{error}</p></PanelRow>}
     </Panel>
   );
