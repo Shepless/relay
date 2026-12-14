@@ -122,18 +122,13 @@ async function authorizationServer(deps: OAuthDeps, issuerUrl: string): Promise<
   return null;
 }
 
-/** RFC 9728 → RFC 8414 discovery. Servers on the 2025-03-26 spec publish no resource metadata, so their origin is tried as the issuer. */
-export async function discover(deps: OAuthDeps, mcpUrl: string): Promise<OAuthEndpoints> {
-  const notOffered = new OAuthError('This server does not advertise OAuth sign-in');
-  const mcp = new URL(mcpUrl);
-  const challenge = await challengeOf(deps, mcpUrl);
-  const found = await protectedResource(deps, mcp, challenge.metadataUrl);
-  const issuer = found?.issuer ?? mcp.origin;
-  if (oauthUrlProblem(issuer) !== null) throw notOffered;
-  const meta = await authorizationServer(deps, issuer);
+const notOffered = (): OAuthError => new OAuthError('This server does not advertise OAuth sign-in');
+
+/** Validates RFC 8414 metadata: both endpoints present, PKCE `S256` offered, and every endpoint safe to send secrets to. */
+function serverEndpoints(meta: Json | null): Omit<OAuthEndpoints, 'resource' | 'scope'> {
   const authorizationEndpoint = text(meta?.authorization_endpoint);
   const tokenEndpoint = text(meta?.token_endpoint);
-  if (!meta || !authorizationEndpoint || !tokenEndpoint) throw notOffered;
+  if (!meta || !authorizationEndpoint || !tokenEndpoint) throw notOffered();
   const methods = meta.code_challenge_methods_supported;
   if (!Array.isArray(methods) || !methods.includes('S256')) throw new OAuthError('This server does not support PKCE S256');
   const registrationEndpoint = text(meta.registration_endpoint);
@@ -141,13 +136,22 @@ export async function discover(deps: OAuthDeps, mcpUrl: string): Promise<OAuthEn
   if (urls.some((url) => oauthUrlProblem(url) !== null)) throw new OAuthError('This server advertises an insecure OAuth endpoint');
   const authMethods = meta.token_endpoint_auth_methods_supported;
   return {
-    resource: found?.resource ?? mcp.href,
     authorizationEndpoint,
     tokenEndpoint,
     registrationEndpoint,
     tokenAuthMethods: Array.isArray(authMethods) ? authMethods.filter((m): m is string => typeof m === 'string') : [],
-    scope: challenge.scope,
   };
+}
+
+/** RFC 9728 → RFC 8414 discovery. Servers on the 2025-03-26 spec publish no resource metadata, so their origin is tried as the issuer. */
+export async function discover(deps: OAuthDeps, mcpUrl: string): Promise<OAuthEndpoints> {
+  const mcp = new URL(mcpUrl);
+  const challenge = await challengeOf(deps, mcpUrl);
+  const found = await protectedResource(deps, mcp, challenge.metadataUrl);
+  const issuer = found?.issuer ?? mcp.origin;
+  if (oauthUrlProblem(issuer) !== null) throw notOffered();
+  const endpoints = serverEndpoints(await authorizationServer(deps, issuer));
+  return { resource: found?.resource ?? mcp.href, ...endpoints, scope: challenge.scope };
 }
 
 /** RFC 7591 Dynamic Client Registration as a public client. */
