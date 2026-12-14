@@ -34,7 +34,12 @@ const MANIFESTS: readonly { readonly file: string; readonly parse: (text: string
       try {
         const json = JSON.parse(text) as { name?: unknown; scripts?: Record<string, unknown> };
         const scripts = json.scripts ?? {};
-        return { name: typeof json.name === 'string' && json.name ? json.name : null, check: typeof scripts['check'] === 'string' ? 'npm run check' : typeof scripts['test'] === 'string' ? 'npm test' : null };
+        const name = typeof json.name === 'string' ? json.name.trim() : '';
+        const has = (script: string): boolean => {
+          const body = scripts[script];
+          return typeof body === 'string' && body.trim() !== '';
+        };
+        return { name: name || null, check: has('check') ? 'npm run check' : has('test') ? 'npm test' : null };
       } catch {
         return { name: null, check: null };
       }

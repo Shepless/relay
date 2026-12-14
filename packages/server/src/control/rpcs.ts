@@ -59,7 +59,9 @@ interface EngineControl {
 interface ServerPlane {
   readonly store: GlobalStore;
   readonly engines: EngineControl;
-  readonly updater: Pick<UpdaterClient, 'status' | 'backup' | 'dockerPrune' | 'apply'>;
+  readonly updater: Pick<UpdaterClient, 'status' | 'backup' | 'dockerPrune' | 'apply'> & { readonly assertCanApply?: () => void };
+  /** Tells open tabs a fresh update check has landed, so the `host` and `server` views re-read it now, not at their next poll. */
+  readonly onUpdateChecked?: () => void;
   /** The registry and credentials of the chosen update connection (`settings.updateConnectionId`); undefined for the configured registry, anonymously. Throws when they cannot be had. */
   readonly updateAuth: () => UpdateSource | undefined;
   readonly backups: ProjectBackups;
@@ -251,14 +253,18 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
       if (action === 'backup') await updater.backup();
       else if (action === 'dockerPrune') await updater.dockerPrune();
       // asked fresh, so the next `global.server.status` and `host` view say what the source holds now
-      else if (action === 'checkUpdates') await updater.status(plane.updateAuth(), { fresh: true });
-      else if (action === 'update') {
+      else if (action === 'checkUpdates') {
+        await updater.status(plane.updateAuth(), { fresh: true });
+        plane.onUpdateChecked?.();
+      } else if (action === 'update') {
+        // an install that cannot update itself says why, rather than as an unanswered status
+        updater.assertCanApply?.();
         // read before the swap starts: afterwards the sidecar is busy and this server about to stop
         const source = plane.updateAuth();
         // fresh: a cached answer may predate a newly pushed (or rolled-back) image
         const status = await updater.status(source, { fresh: true });
         // an unreachable registry still answers 200 with a null digest: nothing is known to apply
-        if (status === null || status.latestDigest === null) throw new CodedError('failed', 'relay-docker could not say what the registry holds, so nothing was applied: try again shortly.');
+        if (status === null || status.latestDigest === null) throw new CodedError('failed', 'The update source could not say what it holds, so nothing was applied: try again shortly.');
         // `:latest` can hold an older or equal release (a rollback or a re-tag): never apply it as an "update"
         if (!status.updateAvailable || !isNewerVersion(status.latestVersion, plane.version, status.updateAvailable)) throw new CodedError('conflict', `The registry's ${status.latestVersion} is not newer than the running ${plane.version}.`);
         const next = targetOf(status) || plane.version;

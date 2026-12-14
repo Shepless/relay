@@ -20,6 +20,7 @@ import { resolveForProject } from '../mcp/resolve';
 import { answerHostCall, hostAccessHandlers, integrationHandlers, serverHandlers, type HostRoutes } from './rpcs';
 import { SecretBox } from './secret-box';
 import { pushSnapshots } from '../supervisor/ipc-bridge';
+import { CodedError } from '../ws/project-served';
 import { ProjectBackups, UpdaterClient, type UpdateSource } from './server-ops';
 
 /** What a probe recorded for `subscription`, to change one part of. */
@@ -301,17 +302,19 @@ function host(localRegistry?: string) {
   const updater = {
     status: vi.fn<(source?: UpdateSource, options?: { readonly fresh?: boolean }) => Promise<null>>(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined),
     apply: vi.fn<(source?: UpdateSource) => Promise<undefined>>(async () => undefined),
+    assertCanApply: vi.fn(),
   };
   const updateAuth = vi.fn((): UpdateSource | undefined => undefined);
   const restart = vi.fn(async () => undefined);
   const announce = vi.fn();
+  const onUpdateChecked = vi.fn();
   const cpu = { idleMs: 300, totalMs: 400, cores: 4, load1m: 1.5 };
   const mediaTools = vi.fn(async () => ({ ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' as string | null }));
   const rpc = serverHandlers({
     store, engines: supervisor, updater, updateAuth, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
     version: '3.0.0', bootId: 'boot-1', now: () => 1234, announce, uptimeMs: () => 42, restart, cpu: () => cpu,
     memory: () => ({ totalBytes: 16e9, freeBytes: 4e9, rssBytes: 2e8 }), disk: () => ({ freeBytes: 7, totalBytes: 10 }),
-    mediaTools, governor: () => leases.status(), localRegistry,
+    mediaTools, governor: () => leases.status(), localRegistry, onUpdateChecked,
   });
   const dataDir = join(home, 'projects', 'p-a');
   mkdirSync(dataDir, { recursive: true });
@@ -326,7 +329,7 @@ function host(localRegistry?: string) {
       live.close();
     }
   };
-  return { store, home, dataDir, hooks, spawned, supervisor, updater, updateAuth, restart, announce, rpc, notes, cpu, leases };
+  return { store, home, dataDir, hooks, spawned, supervisor, updater, updateAuth, restart, announce, onUpdateChecked, rpc, notes, cpu, leases };
 }
 
 test('restartEngine drains the running engine and resolves once a fresh one is active; the projects view carries each path', async () => {
@@ -434,7 +437,7 @@ test('status and update read and pull Relay\'s image with the update connection\
   // checking only reads the source afresh: nothing is applied, announced or restarted
   await h.rpc['global.server.act']({ action: 'checkUpdates' });
   expect(h.updater.status.mock.calls.at(-1)).toEqual([creds, { fresh: true }]);
-  expect([h.updater.apply.mock.calls.length, h.restart.mock.calls.length]).toEqual([1, 0]);
+  expect([h.updater.apply.mock.calls.length, h.restart.mock.calls.length, h.onUpdateChecked.mock.calls.length]).toEqual([1, 0, 1]);
 
   const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   onTestFinished(() => error.mockRestore());
@@ -505,6 +508,15 @@ test('an older or equal release on :latest, or no fresh status at all, is never 
   h.updater.status.mockResolvedValue(status('v3.1.0'));
   await h.rpc['global.server.act']({ action: 'update' });
   expect(h.updater.apply).toHaveBeenCalledTimes(1);
+});
+
+test('an install that cannot update itself says why before any status is asked', async () => {
+  const h = host();
+  h.updater.assertCanApply.mockImplementation(() => {
+    throw new CodedError('conflict', 'Relay was installed with Homebrew: run `brew upgrade relay`.');
+  });
+  await expect(h.rpc['global.server.act']({ action: 'update' })).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('Homebrew') });
+  expect([h.updater.status, h.updater.apply].map((called) => called.mock.calls.length)).toEqual([0, 0]);
 });
 
 test('a failed update or restart announces nothing to the tabs', async () => {

@@ -28,7 +28,6 @@ import { TriggerWake } from './control/trigger-wake';
 import { updateStatusWatch } from './control/update-status-watch';
 import { detectInstallMode, layoutOf, portOf, realProbe } from './cli/runtime';
 import { execRun } from './cli/service';
-import { globalDbProjects } from './updater/workspace';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
 import { LiveHttpServer } from './http/live-server';
@@ -260,7 +259,7 @@ const cpuTimes = () => {
 // With a `relay-docker` sidecar configured everything goes through it, as before; without one this process does the
 // same work itself: GitHub Releases for updates, local Docker for release jobs and Compose previews.
 const sidecar = updaterToken === '' ? null : new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, now: Date.now, statusTtlMs: 300_000 });
-const projectPath = globalDbProjects(env.globalDbPath);
+const projectPath = (projectId: string): string | null => store.projects.get(projectId)?.path ?? null;
 const worktreesRoot = (projectId: string): string => join(projectDataDir(home, projectId), 'worktrees');
 const cliPath = join(dirname(fileURLToPath(import.meta.url)), 'relay-cli.mjs');
 const updater: HostUpdater =
@@ -277,8 +276,9 @@ const updater: HostUpdater =
     now: Date.now,
   });
 const dockerRun = dockerRunner();
-/** Compose previews start only where Docker answers `docker compose version`. */
-const composeReady = async (): Promise<boolean> => (await dockerRun('docker', ['compose', 'version', '--short'], 5_000)).code === 0;
+/** Compose previews start only where Docker has Compose installed and its daemon answers (`compose version` alone passes with the daemon stopped). */
+const composeReady = async (): Promise<boolean> =>
+  (await dockerRun('docker', ['compose', 'version', '--short'], 5_000)).code === 0 && (await dockerRun('docker', ['info', '--format', '{{.ServerVersion}}'], 5_000)).code === 0;
 const releases = sidecar ?? (await LocalDockerReleases.boot({ projectPath, worktreesRoot }));
 // integration and subscription secrets are sealed with this host-local key, which backups never copy
 const hostKey = await loadIntegrationKey(home);
@@ -431,6 +431,11 @@ const handlers = {
     governor: () => leases.status(),
     // without the sidecar, the server stops once this answer is sent, and whatever runs it starts it again
     restart: async () => (sidecar ? sidecar.restart() : void setImmediate(() => void stop())),
+    // the views are made below, once the handlers they read exist; this runs only on a later request
+    onUpdateChecked: () => {
+      hostView.changed();
+      serverView.changed();
+    },
   }),
   ...integrationHandlers(integrations, mcpServers),
   ...mcpHandlers(mcpServers, mcpOAuth),

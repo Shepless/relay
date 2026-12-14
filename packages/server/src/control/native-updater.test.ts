@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -46,6 +46,17 @@ test('Homebrew and Docker installs are not updated in place, and a missing insta
   await expect(updater({ mode: 'homebrew' }).native.apply()).rejects.toMatchObject({ code: 'conflict' });
   expect(await updater({ mode: 'docker' }).native.status()).toBeNull();
   await expect(updater().native.apply()).rejects.toThrow('not installed');
+});
+
+test('a second apply while one is staging is refused, and a failed one frees the next', async () => {
+  const { native, fetchFn } = updater();
+  mkdirSync(join(dir, 'install', 'current'), { recursive: true });
+  // the tarball download fails, so staging throws after the first apply has claimed the update
+  fetchFn.mockResolvedValueOnce(Response.json(release('v3.40.0'))).mockResolvedValue(new Response('gone', { status: 404 }));
+  const first = native.apply();
+  await expect(native.apply()).rejects.toThrow('An update is already in progress.');
+  await expect(first).rejects.toBeDefined();
+  await expect(native.apply()).rejects.not.toThrow('already in progress');
 });
 
 test('dockerPrune says plainly when Docker is not usable', async () => {

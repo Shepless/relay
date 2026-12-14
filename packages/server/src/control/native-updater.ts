@@ -15,7 +15,10 @@ const BACKUPS_KEPT = 10;
 const PRUNE_MS = 300_000;
 const STATUS_TTL_MS = 300_000;
 
-export type HostUpdater = Pick<UpdaterClient, 'status' | 'backup' | 'dockerPrune' | 'apply' | 'invalidateStatusCache'>;
+export type HostUpdater = Pick<UpdaterClient, 'status' | 'backup' | 'dockerPrune' | 'apply' | 'invalidateStatusCache'> & {
+  /** Throws why this install cannot update itself at all, before anything is asked of a release source. */
+  readonly assertCanApply?: () => void;
+};
 
 export interface NativeSelfUpdaterDeps {
   readonly layout: Layout;
@@ -37,6 +40,8 @@ type Status = Awaited<ReturnType<UpdaterClient['status']>>;
 
 export class NativeSelfUpdater implements HostUpdater {
   private cached: { readonly at: number; readonly value: NonNullable<Status> } | null = null;
+  /** Set from staging until the detached apply is started: a second apply would race on the same staged folder. */
+  private applying = false;
 
   constructor(private readonly deps: NativeSelfUpdaterDeps) {}
 
@@ -45,14 +50,14 @@ export class NativeSelfUpdater implements HostUpdater {
    * of. Null when GitHub cannot be asked or holds no installable release; such an answer is never cached.
    */
   async status(_source?: unknown, { fresh = false }: { readonly fresh?: boolean } = {}): Promise<Status> {
-    if (!fresh && this.cached && this.deps.now() - this.cached.at < STATUS_TTL_MS) return this.cached.value;
+    if (!fresh && this.cached && this.deps.now() - this.cached.at < STATUS_TTL_MS) return { ...this.cached.value, busy: this.applying };
     if (this.deps.mode === 'homebrew' || this.deps.mode === 'docker') return null;
     try {
       const found = await latestRelease(this.deps.fetchFn, this.deps.version);
       if (!found) return null;
       const value = { image: '', latestDigest: `v${found.release.version}`, latestVersion: found.release.version, updateAvailable: found.newer, busy: false };
       this.cached = { at: this.deps.now(), value };
-      return value;
+      return { ...value, busy: this.applying };
     } catch {
       return null;
     }
@@ -62,16 +67,28 @@ export class NativeSelfUpdater implements HostUpdater {
     this.cached = null;
   }
 
-  /** Stages the newest release and starts its detached apply; this server is restarted by it shortly after. */
-  async apply(): Promise<void> {
+  assertCanApply(): void {
     const { layout, mode } = this.deps;
     if (mode === 'homebrew') throw new CodedError('conflict', 'Relay was installed with Homebrew: run `brew upgrade relay`.');
     if (mode === 'docker') throw new CodedError('conflict', 'Relay runs in Docker: update it through relay-docker.');
     if (!existsSync(layout.currentLink)) throw new CodedError('failed', `Relay is not installed under ${layout.installDir}; reinstall with install.sh to enable updates.`);
-    const found = await latestRelease(this.deps.fetchFn, this.deps.version);
-    if (!found) throw new CodedError('failed', 'No installable Relay release was found.');
-    await stageRelease({ fetchFn: this.deps.fetchFn, run: this.deps.exec, layout }, found.release);
-    spawnApply(this.deps.nodePath, this.deps.cliPath, { from: this.deps.version, to: found.release.version, port: this.deps.port(), mode });
+  }
+
+  /** Stages the newest release and starts its detached apply; this server is restarted by it shortly after. */
+  async apply(): Promise<void> {
+    this.assertCanApply();
+    if (this.applying) throw new CodedError('conflict', 'An update is already in progress.');
+    this.applying = true;
+    try {
+      const found = await latestRelease(this.deps.fetchFn, this.deps.version);
+      if (!found) throw new CodedError('failed', 'No installable Relay release was found.');
+      await stageRelease({ fetchFn: this.deps.fetchFn, run: this.deps.exec, layout: this.deps.layout }, found.release);
+      spawnApply(this.deps.nodePath, this.deps.cliPath, { from: this.deps.version, to: found.release.version, port: this.deps.port(), mode: this.deps.mode });
+    } catch (error) {
+      // only a failed apply clears the flag: a started one stays busy until it restarts this server
+      this.applying = false;
+      throw error;
+    }
   }
 
   async backup(): Promise<void> {

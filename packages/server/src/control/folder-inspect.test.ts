@@ -22,6 +22,7 @@ function repo(files: Record<string, string>): string {
 test.each([
   ['package.json', JSON.stringify({ name: 'web-app', scripts: { check: 'x', test: 'y' } }), 'web-app', 'npm run check'],
   ['package.json', JSON.stringify({ name: 'lib', scripts: { test: 'y' } }), 'lib', 'npm test'],
+  ['package.json', JSON.stringify({ name: '   ', scripts: { check: ' ', test: 'y' } }), 'repo', 'npm test'],
   ['Cargo.toml', '[package]\nname = "crate-x"\nversion = "1.0.0"\n', 'crate-x', 'cargo test'],
   ['go.mod', 'module github.com/o/svc\n\ngo 1.22\n', 'svc', 'go test ./...'],
   ['pyproject.toml', '[project]\nname = "pkg"\n', 'pkg', 'pytest'],
