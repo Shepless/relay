@@ -40,6 +40,13 @@ test('a milestone branch is named for its code, else its id, and fast-forwards o
   expect(await fastForwardBranch(first, 'main', from, tip)).toBeNull();
   expect(sh(first, 'rev-parse', 'main')).toBe(tip);
   expect(await fastForwardBranch(first, 'main', from, tip)).toContain('main moved to');
+
+  // A bare repository's HEAD names main but has no working tree: the ref moves on its own.
+  const bare = join(repo.root, 'bare.git');
+  sh(repo.root, 'clone', '--quiet', '--bare', first, bare);
+  sh(bare, 'update-ref', 'refs/heads/main', from);
+  expect(await fastForwardBranch(bare, 'main', from, tip)).toBeNull();
+  expect(sh(bare, 'rev-parse', 'main')).toBe(tip);
 });
 
 test('landing directly refuses unfinished slices, fast-forwards the target, and tidies the branch away', async () => {
@@ -178,4 +185,18 @@ test('a merged pull request fast-forwards the local target (checked out or not),
   sh(repo.repo, 'checkout', '--quiet', '-b', 'elsewhere');
   const second = await syncMerged('s3', 22, 'b.txt');
   expect([sh(repo.repo, 'rev-parse', 'main'), landed('s3')]).toEqual([second.to, { f: second.from, t: second.to, p: '["b.txt"]' }]);
+});
+
+test('a merged pull request whose merge commit could not be fetched settles without a landed range, and names its milestone', async () => {
+  addOrigin(repo.root, repo.repo);
+  sh(repo.repo, 'remote', 'set-url', 'origin', join(repo.root, 'gone'));
+  const { conn, worktrees } = await milestone(fakeGitHub(() => undefined).run);
+  addSlice(conn, 's2', 'completed');
+  conn.db.exec(`UPDATE slices SET pr_number = 31, pr_state = 'open' WHERE id = 's2';
+    UPDATE milestones SET pr_number = 32, pr_state = 'open', branch_name = NULL WHERE id = 'm1'`);
+  const unknown = 'f'.repeat(40);
+  const row = (number: number) => ({ number, url: `u${number}`, state: 'MERGED', headRefName: `h${number}`, baseRefName: 'main', mergeCommit: { oid: unknown } });
+  const github = fakeGitHub((args) => (args.startsWith('pr list --state all') ? { ok: true, stdout: JSON.stringify([row(31), row(32)]) } : undefined));
+  expect(await syncOpenPrStates({ conn, worktrees, run: github.run, now })).toEqual({ ok: true, settled: 2, merged: { sliceIds: ['s2'], milestoneIds: ['m1'] } });
+  expect(conn.prepare("SELECT pr_state AS state, landed_branch AS branch, landed_from AS f FROM slices WHERE id = 's2'").get()).toEqual({ state: 'merged', branch: 'main', f: null });
 });

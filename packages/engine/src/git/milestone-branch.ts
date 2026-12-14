@@ -5,7 +5,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { writeLanded, type LandedRange } from '../pipeline/revert';
-import { changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit } from './git';
+import { changedPaths, currentBranch, gitStatus, gitTest, isAncestor, refOf, revParse, runGit } from './git';
 import { listPullRequestsForSync, probeGitHub, pushBranch, upsertPullRequest, type PullRequestRef, type RunCommand } from './github';
 import type { Worktree, Worktrees } from './worktrees';
 
@@ -57,7 +57,7 @@ export async function fastForwardBranch(repoDir: string, branch: string, from: s
   const ref = `refs/heads/${branch}`;
   const head = await revParse(repoDir, ref);
   if (head !== from) return `${branch} moved to ${head.slice(0, 12)} while landing: the merge runs again on it`;
-  const checkedOutIn = worktreeDir ?? ((await currentBranch(repoDir)) === ref ? repoDir : null);
+  const checkedOutIn = worktreeDir ?? ((await checksOut(repoDir, ref)) ? repoDir : null);
   if (!checkedOutIn) return (await runGit(repoDir, ['update-ref', ref, tip, from]), null);
   if (worktreeDir && (await currentBranch(worktreeDir)) !== ref) return `${branch} is not checked out in ${worktreeDir}: the merge runs again once it is`;
   try {
@@ -67,6 +67,12 @@ export async function fastForwardBranch(repoDir: string, branch: string, from: s
     const why = error instanceof Error ? error.message : String(error);
     return `Could not fast-forward ${branch} checked out in ${checkedOutIn} (local changes in the way? commit or discard them, then retry): ${why}`;
   }
+}
+
+/** Whether `repoDir`'s own working tree has `ref` checked out; a bare repository's HEAD names a branch but has no files to move. */
+async function checksOut(repoDir: string, ref: string): Promise<boolean> {
+  if ((await runGit(repoDir, ['rev-parse', '--is-bare-repository'])).trim() === 'true') return false;
+  return (await currentBranch(repoDir)) === ref;
 }
 
 /**
@@ -194,8 +200,12 @@ function retargetSlices(conn: SqlConnection, milestoneId: string, branch: string
 
 /** What a merged pull request changed on the target: its merge commit against that commit's first parent, once the local target holds it. */
 async function mergedRange(repo: string, target: string, mergeCommit: string | null): Promise<LandingRange | null> {
-  if (!mergeCommit || !(await isAncestor(repo, mergeCommit, `refs/heads/${target}`))) return null;
-  const from = await revParse(repo, `${mergeCommit}^`);
+  if (!mergeCommit) return null;
+  // Not yet fetched (the sync's fetch is best effort) or not on the local target: exit 1 or 128, never a failure here.
+  if ((await gitStatus(repo, ['merge-base', '--is-ancestor', mergeCommit, `refs/heads/${target}`])).code !== 0) return null;
+  const parent = await gitStatus(repo, ['rev-parse', '--verify', '--quiet', `${mergeCommit}^`]);
+  if (parent.code !== 0) return null;
+  const from = parent.output.trim();
   return { from, to: mergeCommit, paths: await changedPaths(repo, from, mergeCommit) };
 }
 
@@ -278,7 +288,7 @@ export async function syncOpenPrStates(
   });
   return {
     ok: true, settled: settledSlices.length + settledMilestones.length,
-    merged: { sliceIds: settledSlices.filter((row) => row.state === 'merged').map((row) => row.id), milestoneIds: [...mergedBranches.keys()] },
+    merged: { sliceIds: settledSlices.filter((row) => row.state === 'merged').map((row) => row.id), milestoneIds: settledMilestones.filter((row) => row.state === 'merged').map((row) => row.id) },
   };
 }
 

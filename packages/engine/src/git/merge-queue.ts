@@ -76,7 +76,6 @@ export function sliceCommitMessage(title: string | null | undefined, sliceId: st
 
 const failed = (summary: string, failureKind?: FailureKind, files?: readonly string[]): StepResult =>
   ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}), ...(files ? { files } : {}) });
-/** Nothing to land: no retry can make commits appear, so the merge holds at once (an empty build, not a conflict) and a retry rebuilds. */
 /** Asks GitHub to merge pull request `number`, and says whether it merged at once and how the step reads. */
 async function autoMergeOutcome(repo: string, run: RunCommand, number: number): Promise<{ state: 'open' | 'merged'; summary: string }> {
   const auto = await enableAutoMerge(repo, run, number);
@@ -87,7 +86,8 @@ async function autoMergeOutcome(repo: string, run: RunCommand, number: number): 
   return { state: 'open', summary: `${opened}, merging when its checks pass` };
 }
 
-const rebuildNeeded =(why: string): StepResult => failed(`Nothing committed to merge: rebuild needed (${why})`, 'empty_build');
+/** Nothing to land: no retry can make commits appear, so the merge holds at once (an empty build, not a conflict) and a retry rebuilds. */
+const rebuildNeeded = (why: string): StepResult => failed(`Nothing committed to merge: rebuild needed (${why})`, 'empty_build');
 const ALREADY_MERGED: StepResult = { outcome: 'succeeded', summary: 'Already merged before a restart' };
 
 export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAdapter {
@@ -279,7 +279,11 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
         conn.changed('slices', context.sliceId);
       });
       const moved = state === 'merged' ? await syncTargetBranch(repo, run, lane.target) : null;
-      return { ok: true, summary, landed: moved && { ...moved, paths: await changedPaths(repo, moved.from, moved.to) } };
+      if (!moved) return { ok: true, summary, landed: null };
+      // A local target lagging behind the base this lane pushed onto (an earlier pull request not yet synced) would
+      // otherwise credit that earlier work to this slice: the range starts at the base when the move passed it.
+      const from = lane.base !== moved.to && (await isAncestor(repo, lane.base, moved.to)) && (await isAncestor(repo, moved.from, lane.base)) ? lane.base : moved.from;
+      return { ok: true, summary, landed: { from, to: moved.to, paths: await changedPaths(repo, from, moved.to) } };
     } finally {
       await gitTest(repo, ['branch', '-D', branch]);
     }
