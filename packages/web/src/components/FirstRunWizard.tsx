@@ -1,0 +1,349 @@
+import type { RpcOutput } from '@relay-v3/contract';
+import { useEffect, useState, type ReactNode } from 'react';
+import { homeHref, navigate, projectHref, settingsHref } from '../layouts/nav';
+import { messageOf } from '../transport/error';
+import { useTransport } from '../transport/react';
+import { RelayLogo } from '../ui/relay-logo';
+import { folderOf } from './AddProjectModal';
+import { Badge, Monogram } from './relay/Badge';
+import { Button } from './relay/Button';
+import { Callout } from './relay/Extras';
+import { Field, Input } from './relay/Form';
+import { Icon } from './relay/Icon';
+import { Column, Row, Text } from './relay/Layout';
+import { SegmentedControl } from './relay/SegmentedControl';
+import { StatusBadge, type StatusTone } from './relay/Status';
+
+type Environment = RpcOutput<'global.host.environment'>;
+type Capabilities = Environment['capabilities'];
+type Tool = Capabilities['claude'];
+type Step = 1 | 2 | 3;
+type Source = 'folder' | 'clone';
+
+const INSPECT_DELAY_MS = 300;
+const STEPS = ['This machine', 'First project', 'Connections'] as const;
+const SOURCES = [{ value: 'folder', label: 'Local folder' }, { value: 'clone', label: 'Clone URL' }] as const;
+const TONE: Record<Tool['state'], { readonly tone: StatusTone; readonly word: string }> = {
+  ready: { tone: 'completed', word: 'Ready' },
+  needs_auth: { tone: 'needs_user', word: 'Needs sign-in' },
+  not_running: { tone: 'held', word: 'Not running' },
+  missing: { tone: 'planned', word: 'Not found' },
+};
+const GROUPS = [
+  {
+    title: 'AI CLIs',
+    tools: [
+      { key: 'claude', label: 'Claude Code', optional: false, hint: 'Install Claude Code, then Check again.' },
+      { key: 'codex', label: 'Codex', optional: true, hint: 'Install with npm i -g @openai/codex, then Check again.' },
+      { key: 'agy', label: 'Antigravity', optional: true, hint: 'Install Antigravity, then Check again.' },
+    ],
+  },
+  {
+    title: 'Git & pull requests',
+    tools: [
+      { key: 'git', label: 'git', optional: false, hint: 'Install git to work with repositories.' },
+      { key: 'gh', label: 'GitHub CLI (gh)', optional: true, hint: 'Needed for pull-request delivery. Run gh auth login in a terminal.' },
+    ],
+  },
+  { title: 'Container runtime', tools: [{ key: 'docker', label: 'Docker', optional: true, hint: 'Only needed for Docker Compose previews and image builds. Install Docker Desktop or OrbStack.' }] },
+] as const;
+const TEASERS = [
+  { name: 'Jira', text: 'Turn issues into milestones and slices.' },
+  { name: 'GitHub', text: 'Pull requests and issues through gh.' },
+  { name: 'Cloudflare', text: 'Deploy Workers and pages from releases.' },
+  { name: 'Docker Registry', text: 'Push release images. Needs Docker.' },
+] as const;
+
+interface WizardProps {
+  /** `host.onboarding.initialPath`: pre-fills the local folder. */
+  readonly initialPath: string | null;
+  /** The host's projects folder, where a clone lands. */
+  readonly projectsDir: string | undefined;
+  /** Whether Docker is on this host: the Docker Registry connection needs it. */
+  readonly dockerInstalled: boolean;
+  /** Called once the dismissal is saved, so the app can drop the wizard. */
+  readonly onClose: () => void;
+}
+
+/** The skippable first-run setup, shown only on a truly fresh install: machine scan, first project, optional connections. */
+export function FirstRunWizard({ initialPath, projectsDir, dockerInstalled, onClose }: WizardProps) {
+  const socket = useTransport();
+  const [step, setStep] = useState<Step>(1);
+  const [addedProjectId, setAddedProjectId] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  // Dismissal is persisted before leaving, so a reload never brings the wizard back.
+  const finish = (to?: string) => {
+    socket.call('global.host.environment', { op: 'dismissOnboarding' }).then(
+      () => {
+        onClose();
+        if (to !== undefined) navigate(to);
+      },
+      (error: unknown) => setFailure(messageOf(error)),
+    );
+  };
+  const openRelay = () => finish(addedProjectId === null ? homeHref() : projectHref(addedProjectId, 'work'));
+  const toLead = () => finish(addedProjectId === null ? homeHref() : projectHref(addedProjectId, 'lead'));
+  return (
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-background p-4 md:p-6">
+      <div role="region" aria-label="First-run setup" className="mx-auto flex w-full flex-col gap-4 rounded-lg border border-border bg-card p-4 md:w-sheet-lg md:p-6">
+        <Row gap={3}>
+          <RelayLogo className="size-8" />
+          <Column gap={0}>
+            <Text as="h1" variant="title">Welcome to Relay</Text>
+            <Text variant="small" muted>Three quick steps. Everything can be changed later in Settings.</Text>
+          </Column>
+          <span className="flex-1" />
+          <Button variant="ghost" size="sm" onClick={() => finish()}>Skip setup</Button>
+        </Row>
+        <Stepper step={step} />
+        {failure !== null && <Callout tone="attention" icon="triangle-alert" title="Relay could not save your choice" description={failure} />}
+        {step === 1 && <MachineStep onSkip={() => finish()} onNext={() => setStep(2)} />}
+        {step === 2 && (
+          <ProjectStep
+            initialPath={initialPath}
+            projectsDir={projectsDir}
+            onBack={() => setStep(1)}
+            onSkip={() => setStep(3)}
+            onAdded={(projectId) => {
+              setAddedProjectId(projectId);
+              setStep(3);
+            }}
+          />
+        )}
+        {step === 3 && <ConnectionsStep dockerInstalled={dockerInstalled} onBack={() => setStep(2)} onConnect={() => finish(settingsHref('connections', null))} onLead={toLead} onOpen={openRelay} />}
+      </div>
+    </div>
+  );
+}
+
+function Stepper({ step }: { readonly step: Step }) {
+  return (
+    <ol className="flex gap-2" aria-label="Setup progress">
+      {STEPS.map((label, index) => (
+        <li key={label} aria-current={step === index + 1 ? 'step' : undefined} className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <span className={step >= index + 1 ? 'h-0.5 bg-primary' : 'h-0.5 bg-border'} />
+          <Text variant="small" muted={step !== index + 1} truncate>
+            {index + 1}. {label}
+          </Text>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Footer({ children }: { readonly children: ReactNode }) {
+  return <Row gap={2} wrap className="border-t border-border pt-4">{children}</Row>;
+}
+
+function MachineStep({ onSkip, onNext }: { readonly onSkip: () => void; readonly onNext: () => void }) {
+  const socket = useTransport();
+  const [probe, setProbe] = useState<{ readonly capabilities: Capabilities } | { readonly error: string } | null>(null);
+  const [round, setRound] = useState(0);
+  // Every round (mount, Check again) re-probes the machine; the first also adds the AI CLIs it finds as subscriptions.
+  useEffect(() => {
+    let current = true;
+    setProbe(null);
+    socket.call('global.host.environment', { op: 'probe', refresh: true, autoAdd: true }).then(
+      ({ capabilities }) => current && setProbe({ capabilities }),
+      (error: unknown) => current && setProbe({ error: messageOf(error) }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [socket, round]);
+  const capabilities = probe !== null && 'capabilities' in probe ? probe.capabilities : null;
+  const tools = capabilities === null ? [] : Object.values(capabilities);
+  return (
+    <Column gap={4}>
+      <Column gap={1}>
+        <Text as="h2" variant="heading">This machine</Text>
+        <Text variant="small" muted>Relay looked for the tools it works with. Anything missing is optional — you can add it later.</Text>
+      </Column>
+      <Row gap={2} wrap>
+        {capabilities === null ? (
+          <Text variant="small" muted><Icon name="loader-circle" size={14} className="mr-1 inline motion-safe:animate-spin" />Checking this machine…</Text>
+        ) : (
+          <>
+            <StatusBadge tone="completed">{tools.filter((tool) => tool.state === 'ready').length} of {tools.length} ready</StatusBadge>
+            {tools.some((tool) => tool.state === 'needs_auth') && <StatusBadge tone="needs_user">{tools.filter((tool) => tool.state === 'needs_auth').length} needs sign-in</StatusBadge>}
+            <span className="flex-1" />
+            <Button size="sm" variant="ghost" icon="rotate-cw" onClick={() => setRound((count) => count + 1)}>Check again</Button>
+          </>
+        )}
+      </Row>
+      {probe !== null && 'error' in probe && <Callout tone="attention" icon="triangle-alert" title="Relay could not check this machine" description={probe.error} actions={<Button size="sm" onClick={() => setRound((count) => count + 1)}>Check again</Button>} />}
+      {capabilities !== null &&
+        GROUPS.map((group) => (
+          <Column key={group.title} gap={2}>
+            <Text variant="overline">{group.title}</Text>
+            <div className="flex flex-col divide-y divide-border rounded-md border border-border">
+              {group.tools.map((entry) => (
+                <ToolRow key={entry.key} label={entry.label} optional={entry.optional} hint={entry.hint} tool={capabilities[entry.key]} />
+              ))}
+            </div>
+          </Column>
+        ))}
+      <Footer>
+        <Button variant="ghost" onClick={onSkip}>Skip setup</Button>
+        <span className="flex-1" />
+        <Button variant="primary" iconRight="arrow-right" onClick={onNext}>Continue</Button>
+      </Footer>
+    </Column>
+  );
+}
+
+function ToolRow({ label, optional, hint, tool }: { readonly label: string; readonly optional: boolean; readonly hint: string; readonly tool: Tool }) {
+  const { tone, word } = TONE[tool.state];
+  const added = tool.autoAdded === true;
+  return (
+    <div className="flex items-start gap-3 px-3 py-2.5">
+      <Column gap={0} className="min-w-0 flex-1">
+        <Row gap={2}>
+          <Text variant="label">{label}</Text>
+          {optional && <Badge variant="outline">Optional</Badge>}
+        </Row>
+        <Text variant="small" muted>{tool.state === 'ready' ? (added ? 'Added as a subscription automatically' : (tool.version ?? tool.detail ?? 'Ready')) : (tool.detail ?? hint)}</Text>
+      </Column>
+      <StatusBadge tone={tone}>{added ? 'Connected · auto-added' : word}</StatusBadge>
+    </div>
+  );
+}
+
+type Inspection = { readonly status: 'idle' } | { readonly status: 'checking' } | { readonly status: 'found'; readonly name: string; readonly branch: string | null; readonly checkCommand: string | null } | { readonly status: 'error'; readonly message: string };
+
+/** What `global.projects.browse` finds at `path`, asked 300 ms after the owner stops typing. */
+function useInspection(path: string, active: boolean): Inspection {
+  const socket = useTransport();
+  const [result, setResult] = useState<Inspection>({ status: 'idle' });
+  useEffect(() => {
+    const trimmed = path.trim();
+    if (!active || trimmed === '') return setResult({ status: 'idle' });
+    let current = true;
+    setResult({ status: 'checking' });
+    const timer = setTimeout(() => {
+      socket.call('global.projects.browse', { op: 'inspect', path: trimmed }).then(
+        ({ inspection }) => {
+          if (!current) return;
+          setResult(inspection === undefined ? { status: 'error', message: `No git repository at ${trimmed}.` } : { status: 'found', name: inspection.name, branch: inspection.branch, checkCommand: inspection.checkCommand });
+        },
+        (error: unknown) => current && setResult({ status: 'error', message: messageOf(error) }),
+      );
+    }, INSPECT_DELAY_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [socket, path, active]);
+  return result;
+}
+
+interface ProjectStepProps {
+  readonly initialPath: string | null;
+  readonly projectsDir: string | undefined;
+  readonly onBack: () => void;
+  readonly onSkip: () => void;
+  readonly onAdded: (projectId: string) => void;
+}
+
+function ProjectStep({ initialPath, projectsDir, onBack, onSkip, onAdded }: ProjectStepProps) {
+  const socket = useTransport();
+  const [source, setSource] = useState<Source>('folder');
+  const [folder, setFolder] = useState(initialPath ?? '');
+  const [url, setUrl] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const inspection = useInspection(folder, source === 'folder');
+  const cloneFolder = folderOf(url);
+  const ready = source === 'folder' ? inspection.status === 'found' : projectsDir !== undefined && cloneFolder !== '';
+  const add = () => {
+    setBusy(true);
+    setFailure(null);
+    const request = source === 'folder' ? ({ op: 'folder', path: folder.trim() } as const) : ({ op: 'clone', url: url.trim(), folder: cloneFolder } as const);
+    socket.call('global.projects.add', request).then(
+      ({ projectId, said }) => {
+        if (projectId !== null) return onAdded(projectId);
+        setFailure(said ?? 'Relay could not add this project');
+        setBusy(false);
+      },
+      (error: unknown) => {
+        setFailure(messageOf(error));
+        setBusy(false);
+      },
+    );
+  };
+  return (
+    <Column gap={4}>
+      <Column gap={1}>
+        <Text as="h2" variant="heading">Your first project</Text>
+        <Text variant="small" muted>Point Relay at a repository. It reads the project to suggest how to check it.</Text>
+      </Column>
+      <SegmentedControl aria-label="Project source" items={SOURCES} value={source} onValueChange={(value) => setSource(value as Source)} />
+      {source === 'folder' ? (
+        <Column gap={3}>
+          <Field label="Folder" {...(inspection.status === 'error' ? { error: inspection.message } : {})}>
+            <Input code value={folder} invalid={inspection.status === 'error'} onChange={(event) => setFolder(event.target.value)} />
+          </Field>
+          {inspection.status === 'found' && (
+            <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'} · check command ${inspection.checkCommand ?? 'none detected'}`} />
+          )}
+        </Column>
+      ) : (
+        <Column gap={3}>
+          <Field label="Repository URL">
+            <Input code placeholder="https://github.com/you/my-app.git" value={url} onChange={(event) => setUrl(event.target.value)} />
+          </Field>
+          <Field label="Clone into" hint={projectsDir === undefined ? 'This host has no projects folder: set RELAY_PROJECTS_DIR.' : 'Relay clones the repository, then detects its check command.'}>
+            <Input code readOnly value={projectsDir === undefined ? '' : `${projectsDir}/${cloneFolder}`} />
+          </Field>
+        </Column>
+      )}
+      {failure !== null && <Callout tone="attention" icon="triangle-alert" title="Relay could not add this project" description={failure} />}
+      <Footer>
+        <Button variant="ghost" onClick={onBack}>Back</Button>
+        <span className="flex-1" />
+        <Button onClick={onSkip}>Skip this step</Button>
+        <Button variant="primary" iconRight="arrow-right" disabled={!ready} loading={busy} onClick={add}>Add &amp; continue</Button>
+      </Footer>
+    </Column>
+  );
+}
+
+interface ConnectionsProps {
+  readonly onBack: () => void;
+  readonly onConnect: () => void;
+  readonly onLead: () => void;
+  readonly onOpen: () => void;
+  readonly dockerInstalled: boolean;
+}
+
+function ConnectionsStep({ onBack, onConnect, onLead, onOpen, dockerInstalled }: ConnectionsProps) {
+  return (
+    <Column gap={4}>
+      <Column gap={1}>
+        <Row gap={2}>
+          <Text as="h2" variant="heading">Connections</Text>
+          <Badge variant="outline">Optional</Badge>
+        </Row>
+        <Text variant="small" muted>Link the services your projects use. You can do this any time from Settings → Connections.</Text>
+      </Column>
+      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+        {TEASERS.map((teaser) => (
+          <div key={teaser.name} className="flex items-start gap-3 rounded-md border border-border p-3">
+            <Monogram name={teaser.name} />
+            <Column gap={1} className="min-w-0 flex-1">
+              <Text variant="label">{teaser.name}</Text>
+              <Text variant="small" muted>{teaser.text}</Text>
+              <div><Button size="sm" disabled={teaser.name === 'Docker Registry' && !dockerInstalled} onClick={onConnect}>Connect</Button></div>
+            </Column>
+          </div>
+        ))}
+      </div>
+      <Footer>
+        <Button variant="ghost" onClick={onBack}>Back</Button>
+        <span className="flex-1" />
+        <Button onClick={onLead}>Go to Lead Chat</Button>
+        <Button variant="primary" iconRight="arrow-right" onClick={onOpen}>Open Relay</Button>
+      </Footer>
+    </Column>
+  );
+}

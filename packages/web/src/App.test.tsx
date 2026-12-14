@@ -35,14 +35,15 @@ afterEach(() => {
 function renderApp(hash: string) {
   window.history.replaceState(null, '', hash);
   const sent: Sent[] = [];
-  let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
+  let events: { opened(): void; message(text: string): void; closed(code?: number): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
     frames: { request: () => 1, cancel: () => undefined },
     timer: () => () => undefined,
   });
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} />));
+  const reload = vi.fn();
+  act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} reload={reload} />));
   let rev = 0;
   const patch = (name: string, value: object) =>
     act(async () => {
@@ -51,7 +52,7 @@ function renderApp(hash: string) {
     });
   const projects = (...ids: string[]) =>
     patch('projects', { projects: ids.map((projectId) => ({ projectId, engine: 'cold', summary: { title: projectId, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } })) });
-  return { root, events, sent, patch, projects };
+  return { root, events, sent, patch, projects, reload, socket };
 }
 
 /** Lets lazy pages load. */
@@ -246,5 +247,29 @@ test('in Settings opened from a project the quick switcher offers no project scr
   act(() => options.find((each) => each.textContent === 'Workflows')?.click());
   await settle();
   expect(window.location.hash).toBe('#/settings/workflows?from=p1');
+  act(() => app.root.unmount());
+});
+
+test('the first-run wizard latches open when a fresh install is announced, stays through step 1 flipping it off, and never shows for an existing install', async () => {
+  const fresh = renderApp('#/home');
+  await fresh.patch('host', { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: null, initialPath: null } });
+  await settle();
+  expect(document.querySelector('[aria-label="First-run setup"]')).toBeNull();
+  act(() => fresh.root.unmount());
+
+  const app = renderApp('#/home');
+  await app.patch('host', { version: '3.20.0', updateAvailable: null, onboarding: { required: true, dismissedAt: null, initialPath: '~/dev' } });
+  await settle();
+  expect(document.querySelector('[aria-label="First-run setup"]')).not.toBeNull();
+  await app.patch('host', { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: null, initialPath: '~/dev' } });
+  expect(document.querySelector('[aria-label="First-run setup"]')).not.toBeNull();
+  act(() => app.root.unmount());
+});
+
+test('the server closing /ws with 4401 closes the socket for good and reloads the page into the unlock gate', async () => {
+  const app = renderApp('#/home');
+  act(() => app.events?.closed(4401));
+  expect(app.reload).toHaveBeenCalledOnce();
+  expect(app.socket.connection.get()).toBe('closed');
   act(() => app.root.unmount());
 });

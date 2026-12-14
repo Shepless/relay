@@ -1,5 +1,6 @@
 import type { ServerLifecycle } from '@relay-v3/contract';
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { FirstRunWizard } from './components/FirstRunWizard';
 import { ContextSwitcher, ProjectSwitcherSheet } from './components/ContextSwitcher';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import type { ThemePreference } from './components/theme-preference';
@@ -11,7 +12,7 @@ import { SlideOverProvider } from './layouts/slide-over';
 import { UpdateSplash } from './components/UpdateSplash';
 import { TransportProvider, useLastReady, useView } from './transport/react';
 import { useStore } from './transport/store';
-import type { RelaySocket } from './transport/ws';
+import type { RelaySocket, ViewValue } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
 import { BELOW_MD, useMediaQuery } from './ui/use-media-query';
 
@@ -33,18 +34,26 @@ const Efficiency = lazy(() => import('./screens/Efficiency').then((module) => ({
 interface AppProps {
   readonly socket: RelaySocket;
   readonly themePreference: ThemePreference;
+  /** Reloads the page; replaced in tests. */
+  readonly reload?: () => void;
 }
 
 /**
  * The web app: the shell around the place the location hash names. Once the server announces an update or restart,
  * the update splash replaces all of it, so no half-empty shell paints while the server is away.
  */
-export function App({ socket, themePreference }: AppProps) {
+export function App({ socket, themePreference, reload = () => window.location.reload() }: AppProps) {
   const lifecycle = useStore(socket.lifecycle, whole);
   const connection = useStore(socket.connection, whole);
   // Latched: the first announcement holds the splash until the page reloads, whatever the socket does meanwhile.
   const [activeLifecycle, setActiveLifecycle] = useState<ServerLifecycle | null>(null);
   if (activeLifecycle === null && lifecycle !== null) setActiveLifecycle(lifecycle);
+  // The server rotated the access token: the reload lands on the Token Unlock gate.
+  const signedOut = useStore(socket.signedOut, whole);
+  useEffect(() => {
+    if (signedOut) reload();
+  }, [signedOut, reload]);
+  if (signedOut) return null;
   if (activeLifecycle !== null) return <UpdateSplash lifecycle={activeLifecycle} wsConnected={connection === 'open'} />;
   return (
     <TransportProvider socket={socket}>
@@ -131,9 +140,27 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
         <Page location={location} projectId={projectId} fromProjectId={fromProjectId} version={version} updateTo={updateTo} themePreference={themePreference} />
       </AppShell>
       {switcher(contextId)}
+      <FirstRunGate host={host} />
       <QuickSwitcher projects={projects?.projects ?? []} projectId={projectId} settingsFromId={contextId} updateTo={updateTo} />
     </>
   );
+}
+
+/**
+ * The first-run wizard, latched open the first time the host says a fresh install needs it, so adding the AI CLIs in
+ * step 1 (which flips `required` off) never closes steps 2 and 3. Only its own dismissal closes it.
+ */
+function FirstRunGate({ host }: { readonly host: ViewValue<'host'> | null }) {
+  const [open, setOpen] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const required = host?.onboarding?.required === true;
+  if (required && !open && !dismissed) setOpen(true);
+  if (!open || host === null) return null;
+  const close = () => {
+    setOpen(false);
+    setDismissed(true);
+  };
+  return <FirstRunWizard initialPath={host.onboarding?.initialPath ?? null} projectsDir={host.projectsDir} dockerInstalled={host.capabilities?.docker.installed ?? false} onClose={close} />;
 }
 
 interface OpenedFrom {

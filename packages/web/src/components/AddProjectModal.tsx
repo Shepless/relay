@@ -15,7 +15,7 @@ const SOURCES = [{ value: 'folder', label: 'Existing folder' }, { value: 'clone'
 const HOST_VIEW = { name: 'host' } as const;
 
 /** The folder name `git clone` would pick for a URL: its last path segment without `.git`. */
-function folderOf(url: string): string {
+export function folderOf(url: string): string {
   const last = url.trim().replace(/\/+$/, '').split(/[/:]/).pop() ?? '';
   return last.replace(/\.git$/, '');
 }

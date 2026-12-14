@@ -60,7 +60,7 @@ export interface Wire {
   close(): void;
 }
 
-export type OpenWire = (events: { opened(): void; message(text: string): void; closed(): void }) => Wire;
+export type OpenWire = (events: { opened(): void; message(text: string): void; closed(code?: number): void }) => Wire;
 
 /** Books `callback` after `ms`; returns its cancel. */
 type Timer = (callback: () => void, ms: number) => () => void;
@@ -75,6 +75,8 @@ interface SocketOptions {
 }
 
 const NOT_WATCHING: Watching = { type: 'client.watching', projectId: null, sessionId: null };
+/** The WebSocket close code the server uses when it rotates the access token (or leaves network mode) under a remote browser. */
+const SIGNED_OUT_CLOSE = 4401;
 const LOST = 'The connection to Relay was lost';
 /** The wait before the nth reconnect attempt in a row: doubling from half a second, never over ten; an opened connection starts it again. */
 const retryWait = (attempt: number): number => Math.min(500 * 2 ** attempt, 10_000);
@@ -98,6 +100,8 @@ export class RelaySocket {
   readonly connection = new Store<ConnectionStatus>('connecting');
   /** The server's word that it is updating or restarting; kept across a dropped wire, which is how an update ends. */
   readonly lifecycle = new Store<ServerLifecycle | null>(null);
+  /** The server closed `/ws` with `SIGNED_OUT_CLOSE` (access token rotated): the socket is closed for good and the page must reload into the unlock gate. */
+  readonly signedOut = new Store<boolean>(false);
   private readonly rpc: RpcClient;
   /** Each followed view by its ref's JSON, and the same by its subscription id. */
   private readonly viewsByRef = new Map<string, SharedView>();
@@ -233,8 +237,8 @@ export class RelaySocket {
       message: (text) => {
         if (current()) this.receive(text);
       },
-      closed: () => {
-        if (current()) this.lost();
+      closed: (code) => {
+        if (current()) this.lost(code);
       },
     });
     if (!current()) {
@@ -264,7 +268,13 @@ export class RelaySocket {
   }
 
   /** The connection dropped: what cannot resume ends now, and the next attempt is booked after a bounded wait. */
-  private lost(): void {
+  private lost(code?: number): void {
+    if (code === SIGNED_OUT_CLOSE) {
+      // Reconnecting would only be refused again; the page reloads into the Token Unlock gate instead.
+      this.signedOut.update(() => true);
+      this.close();
+      return;
+    }
     this.wire = undefined;
     const generation = ++this.generation;
     this.connection.update(() => 'waiting');
@@ -422,9 +432,9 @@ export function browserWire(url = `${location.protocol === 'https:' ? 'wss' : 'w
       events.opened();
     });
     socket.addEventListener('message', (event) => events.message(String(event.data)));
-    socket.addEventListener('close', () => {
+    socket.addEventListener('close', (event) => {
       queued.length = 0;
-      events.closed();
+      events.closed(event.code);
     });
     return {
       send: (text) => {
