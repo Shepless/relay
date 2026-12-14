@@ -255,7 +255,7 @@ function SplashHelp({ state, reloading, onReload, copyText }: ConsoleProps) {
       <CollapsibleContent className="flex flex-col gap-3 px-3 pb-3 text-xs text-muted-foreground">
         <p>
           {rollback
-            ? 'relay-docker started the new version, but it failed its health check, so the previous version was restored. Your data is safe. Copy the log to report it, then reload to keep working.'
+            ? 'Relay started the new version, but it failed its health check, so the previous version was restored. Your data is safe. Copy the log to report it, then reload to keep working.'
             : 'Pulling a new image or running a backup can take a few minutes. Your data is safe; this page reloads by itself when Relay answers. If it seems stuck, reload now.'}
         </p>
         <div className="flex flex-wrap gap-2">

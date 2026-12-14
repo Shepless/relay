@@ -264,8 +264,8 @@ test('Server & Updates shows status, takes a backup at once, and asks before an 
   const screen = renderSettings('server');
   await screen.show('server', { version: '3.0.1', uptimeMs: 90_000_000, updateAvailable: '3.1.0', diskFreeBytes: 42_000_000_000 });
   expect(['Version', 'Uptime', 'Active engines'].map(stat)).toEqual(['3.0.1', '1d 1h', '—']);
-  expect(['Host', 'Updates', 'Upkeep'].map((title) => region(title) !== null)).toEqual([true, true, true]);
-  expect(region('Updates')?.textContent).toContain('Update available · v3.1.0');
+  expect(['Host', 'Updates & Service', 'Upkeep'].map((title) => region(title) !== null)).toEqual([true, true, true]);
+  expect(region('Updates & Service')?.textContent).toContain('v3.1.0 is available');
   expect(document.body.textContent).toContain('Update available · v3.1.0'); // and in the header's meta
   expect(document.body.textContent).toContain('Applies to all projects on this host');
 
@@ -274,13 +274,13 @@ test('Server & Updates shows status, takes a backup at once, and asks before an 
   await screen.answer('global.server.act', { ok: true });
   expect(document.querySelector('[role="status"]')?.textContent).toBe('Backup taken');
 
-  click('Apply update');
+  click('Update now');
   expect(dialog()?.textContent).toContain('A failed health check rolls it back');
   click('Cancel', dialog() as HTMLElement);
   expect(dialog()).toBeNull();
   expect(screen.calls('global.server.act')).toHaveLength(1);
 
-  click('Apply update');
+  click('Update now');
   click('Apply update', dialog() as HTMLElement);
   await screen.answer('global.server.act', { ok: true });
   click('Prune Docker');
@@ -380,7 +380,7 @@ test('Server & Updates shows the resource governor: pressure, cores, leases per 
 
   await screen.show('server', { version: '3.0.1', uptimeMs: 70_000, updateAvailable: null, diskFreeBytes: 20e9 });
   expect(governor()).toBeNull();
-  expect(region('Updates')?.textContent).toContain('Up to date');
+  expect(region('Updates & Service')?.textContent).toContain('Relay is up to date');
 });
 
 test('the governor\'s partition is tuned in place: a count or Auto saves, re-asks the live status at once, and a refused save says so', async () => {

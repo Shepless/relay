@@ -1,6 +1,8 @@
 import { EFFORTS, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
+import { HostAccessPanel } from '../components/HostAccessPanel';
+import { UpdatesAndServicePanel } from '../components/UpdatesAndServicePanel';
 import { CpuSparkline, Donut, pushSample } from '../components/HostTelemetryCharts';
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { Badge } from '../components/relay/Badge';
@@ -414,7 +416,8 @@ function Server({ settings }: { readonly settings: SettingsState }) {
     <>
       <PageHeader title="Server & Updates" meta={phone ? headerStatus : withHostScope(headerStatus)} />
       <HostPanel status={status} />
-      <UpdatesPanel settings={settings} version={known === null ? undefined : known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />
+      <HostAccessPanel />
+      <UpdatesAndServicePanel status={known} busy={busy === 'checkUpdates' || busy === 'update' ? busy : null} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} registry={<UpdateConnectionRow settings={settings} />} />
       {known?.governor !== undefined && <GovernorPanel governor={known.governor} settings={settings} />}
       {known?.mediaTools !== undefined && <MediaToolsPanel mediaTools={known.mediaTools} />}
       <UpkeepPanel idle={idle} busy={busy} outcome={outcome} onBackup={() => act('backup')} onAsk={setConfirming} />
@@ -643,18 +646,6 @@ function MediaToolsPanel({ mediaTools }: { readonly mediaTools: NonNullable<Serv
 
 /** The Select's stand-in for a null `updateConnectionId`: Radix gives an empty value to the placeholder. */
 const ANONYMOUS = 'none';
-
-/** Where Relay checks for and pulls its own updates (the registry connection, none pulls anonymously), and the update itself once the server says one waits. */
-function UpdatesPanel({ settings: state, version, disabled, onApply }: { readonly settings: SettingsState; readonly version: string | null | undefined; readonly disabled: boolean; readonly onApply: () => void }) {
-  return (
-    <Panel title="Updates">
-      <UpdateConnectionRow settings={state} />
-      {version !== undefined && (
-        <SettingRow label="Relay update" description={updateText(version)} control={version === null ? null : <Button size="sm" variant="primary" disabled={disabled} onClick={onApply}>Apply update</Button>} />
-      )}
-    </Panel>
-  );
-}
 
 /** Which registry connection Relay checks for and pulls its own updates with; none pulls anonymously. */
 function UpdateConnectionRow({ settings: state }: { readonly settings: SettingsState }) {
