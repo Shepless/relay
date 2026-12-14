@@ -15,6 +15,7 @@ import { Field, Input, Switch } from './relay/Form';
 import { Icon } from './relay/Icon';
 import { Panel, PanelRow, SettingRow } from './relay/Panel';
 import { StatusBadge } from './relay/Status';
+import { ProjectMcpPanel } from './ProjectMcpPanel';
 import { filled, useDraft, useRemote, type Remote } from './SettingsPanel';
 import { messageOf } from '../transport/error';
 
@@ -161,6 +162,7 @@ export function ProjectIntegrationsPanel({ projectId }: { readonly projectId: st
   return (
     <>
       <Deployment projectId={projectId} bindings={bindings} deployment={value.deployment} />
+      <ProjectMcpPanel projectId={projectId} />
       <PreviewArea projectId={projectId} integrationKey={value.preview.integrationKey} />
       <AreaPanel area="events" integrationKey={value.events.integrationKey} />
     </>

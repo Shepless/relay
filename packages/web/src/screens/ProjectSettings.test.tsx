@@ -437,3 +437,8 @@ test('the app opens System settings and Project settings at their routes', async
   expect(region('House rules')).not.toBeNull();
   window.location.hash = '';
 });
+
+test('Integrations lists External MCP servers between Deployment and Preview', async () => {
+  await openIntegrations(TAG);
+  expect(Array.from(document.querySelectorAll('section > header')).map((header) => header.firstChild?.textContent)).toEqual(['Deployment', 'External MCP servers', 'Preview', 'Events']);
+});
