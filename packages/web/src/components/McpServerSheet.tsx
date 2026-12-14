@@ -4,12 +4,13 @@ import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { entriesOf, entryRowsOf, EntryRows, type EntryRow } from './McpEntryRows';
 import { SignIn } from './McpSignIn';
-import { Button } from './relay/Button';
+import { Button, IconButton } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Field, Input } from './relay/Form';
 import { Column, Row, Text } from './relay/Layout';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Sheet } from './relay/Templates';
+import type { McpPreset } from './mcp-presets';
 import { duration } from './SliceStepTrack';
 
 type McpInput = RpcInput<'integrations.mcp'>;
@@ -67,7 +68,7 @@ interface Draft {
 
 const BLANK_DRAFT: Draft = { name: '', transport: 'http', url: '', authMode: 'none', headers: [], command: '', args: '', env: [], scope: 'lead_and_playbooks' };
 
-const draftOf = (server: McpServer | null): Draft => server === null ? BLANK_DRAFT : {
+const draftOf = (server: McpServer | null, preset?: McpPreset): Draft => server === null ? (preset === undefined ? BLANK_DRAFT : { ...BLANK_DRAFT, name: preset.serverName, url: preset.url, authMode: preset.authMode, scope: preset.defaultScope }) : {
   name: server.name,
   transport: server.transport,
   url: server.url ?? '',
@@ -94,6 +95,10 @@ type TestState = { readonly phase: 'idle' } | { readonly phase: 'running' } | { 
 interface SheetProps {
   /** The stored server when editing, null when adding. */
   readonly server: McpServer | null;
+  /** Initial form state for an Add; every field stays editable. */
+  readonly preset?: McpPreset;
+  /** Returns to the catalog the preset was picked from. */
+  readonly onBack?: () => void;
   readonly onClose: () => void;
 }
 
@@ -139,9 +144,9 @@ function useSave(server: McpServer | null, draft: Draft, onClose: () => void) {
 }
 
 /** Add / Edit one external MCP server: connection, auth, sealed secrets, default role scope and a live Test connection. */
-export function McpServerSheet({ server, onClose }: SheetProps) {
+export function McpServerSheet({ server, preset, onBack, onClose }: SheetProps) {
   const socket = useTransport();
-  const [draft, setDraft] = useState(() => draftOf(server));
+  const [draft, setDraft] = useState(() => draftOf(server, preset));
   const { id, saving, error, save } = useSave(server, draft, onClose);
   const [test, setTest] = useState<TestState>({ phase: 'idle' });
   const set = (change: Partial<Draft>) => setDraft((current) => ({ ...current, ...change }));
@@ -175,9 +180,18 @@ export function McpServerSheet({ server, onClose }: SheetProps) {
     />
   );
 
+  const fromPreset = server === null && preset !== undefined;
+  const title = fromPreset ? `Add ${preset.name}` : id === null ? 'Add MCP server' : 'Edit MCP server';
+  const breadcrumb = fromPreset ? `Add connection › ${preset.name}` : 'MCP servers';
   return (
-    <Sheet open kind="form" title={id === null ? 'Add MCP server' : 'Edit MCP server'} breadcrumb="MCP servers" onOpenChange={(open) => { if (!open) onClose(); }} footer={footer}>
+    <Sheet open kind="form" {...(fromPreset && { className: 'md:w-sheet-lg md:max-w-sheet-lg' })} title={title} breadcrumb={breadcrumb} onOpenChange={(open) => { if (!open) onClose(); }} footer={footer}>
       <Column gap={4} className="px-4 py-4 md:px-6">
+        {fromPreset && (
+          <Row gap={2} align="start">
+            {onBack !== undefined && <IconButton icon="arrow-left" label="Back to catalog" onClick={onBack} />}
+            <div className="min-w-0 flex-1"><Callout tone="neutral" icon="circle-alert" title={`Pre-filled from the ${preset.name} preset`} description="Every field stays editable." /></div>
+          </Row>
+        )}
         {error !== null && <div role="alert"><Callout tone="destructive" icon="octagon-x" title="Could not save" description={error} /></div>}
         <NameField name={draft.name} problem={nameProblem} onChange={(name) => set({ name })} />
         <Column gap={2}>

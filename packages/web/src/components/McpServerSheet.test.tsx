@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
+import { MCP_PRESETS } from './mcp-presets';
 import { McpServerSheet } from './McpServerSheet';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -12,7 +13,7 @@ import { McpServerSheet } from './McpServerSheet';
 type Sent = { readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
 const roots: Root[] = [];
 
-function render(server: McpServer | null) {
+function render(server: McpServer | null, extra: { preset?: (typeof MCP_PRESETS)[number]; onBack?: () => void } = {}) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -23,7 +24,7 @@ function render(server: McpServer | null) {
   const onClose = vi.fn();
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  act(() => root.render(<TransportProvider socket={socket}><McpServerSheet server={server} onClose={onClose} /></TransportProvider>));
+  act(() => root.render(<TransportProvider socket={socket}><McpServerSheet server={server} {...extra} onClose={onClose} /></TransportProvider>));
   return {
     onClose,
     calls: () => sent.flatMap((message) => (message.call?.name === 'integrations.mcp' ? [message.call.input] : [])),
@@ -141,4 +142,19 @@ test('Save & sign in opens the sign-in page for the saved server', async () => {
   await sheet.answer({ servers: [], authorizationUrl: 'https://auth.example/authorize' });
   expect(tab.location.href).toBe('https://auth.example/authorize');
   expect(sheet.onClose).toHaveBeenCalledOnce();
+});
+
+test('a preset pre-fills every field, shows the callout and back arrow, and stays editable', async () => {
+  const onBack = vi.fn();
+  const jira = MCP_PRESETS[0] as (typeof MCP_PRESETS)[number];
+  const sheet = render(null, { preset: jira, onBack });
+  expect(dialog().textContent).toContain('Pre-filled from the Jira / Atlassian preset');
+  expect(inputByLabel('Name')?.value).toBe('Jira');
+  expect(inputByLabel('Endpoint URL')?.value).toBe('https://mcp.atlassian.com/v2/mcp');
+  click('Back to catalog');
+  expect(onBack).toHaveBeenCalledOnce();
+  type(inputByLabel('Name'), 'Jira Work');
+  click('Save');
+  expect(sheet.calls()).toEqual([{ op: 'add', name: 'Jira Work', defaultScope: 'lead_and_playbooks', config: { transport: 'http', url: 'https://mcp.atlassian.com/v2/mcp', authMode: 'oauth', headers: [] } }]);
+  await sheet.answer({ servers: [] });
 });
