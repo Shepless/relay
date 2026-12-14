@@ -131,8 +131,8 @@ export class McpOAuth {
     if (!meta || meta.status === 'auth_required') return Promise.resolve(null);
     const current = this.openSecret(serverId, 'access_token');
     if (current !== null && meta.status === 'connected' && (meta.expiresAt === null || meta.expiresAt - this.deps.now() >= minTtlMs)) return Promise.resolve(current);
-    let flight!: Promise<string | null>;
-    flight = this.refreshToken(serverId, meta, current, () => this.refreshing.get(serverId) === flight).finally(() => {
+    // Both closures run only after the first await, by which point `flight` is initialised.
+    const flight: Promise<string | null> = this.refreshToken(serverId, meta, current, () => this.refreshing.get(serverId) === flight).finally(() => {
       if (this.refreshing.get(serverId) === flight) this.refreshing.delete(serverId);
     });
     this.refreshing.set(serverId, flight);
