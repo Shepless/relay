@@ -17,7 +17,7 @@ function setup(deps: ConstructorParameters<typeof McpServersService>[2] = {}) {
   const probeHttp = vi.fn(async (): Promise<Probed> => OK_PROBE);
   const probeStdio = vi.fn(async (): Promise<{ ok: boolean; message: string; toolCount: number | null; toolNames: string[] }> => ({ ok: true, message: 'Connected, 1 tools', toolCount: 1, toolNames: ['t'] }));
   const mcp = new McpServersService(store, box, { newId: () => `s${++n}`, now: () => 2_000, probeHttp, probeStdio, ...deps });
-  return { store, box, mcp, probeHttp, probeStdio };
+  return { store, box, mcp, probeHttp, probeStdio, clock };
 }
 
 const refusal = (work: () => unknown): string => {
@@ -33,10 +33,13 @@ test('sealed values never leave; an unlocked row answers its value; the stored b
   const { store, mcp } = setup();
   const added = mcp.add({ name: 'Docs', config: { ...HTTP, headers: [{ key: 'X-Api-Key', value: TOKEN }, { key: 'X-Team', value: 'blue-team', sealed: false }] } });
   expect(JSON.stringify([added, mcp.list()])).not.toContain('SENTINEL');
-  expect(mcp.list()[0]!.entries).toEqual([
+  const entries = [
     { kind: 'header', key: 'X-Api-Key', hint: '••••9f8e', sealed: true, value: null },
     { kind: 'header', key: 'X-Team', hint: '••••team', sealed: false, value: 'blue-team' },
-  ]);
+  ];
+  expect(added.entries).toEqual(entries);
+  expect(mcp.list()[0]!.entries).toEqual(entries);
+  expect(mcp.edit({ id: 's1', name: 'Docs 2' }).entries).toEqual(entries);
   expect(Buffer.from(store.mcpServers.secretRows('s1')[0]!.blob).toString('latin1')).not.toContain('SENTINEL');
 });
 
@@ -104,7 +107,7 @@ test('at most four probes run at once; a fifth is told to retry', async () => {
   expect(await mcp.test({ config: HTTP })).toMatchObject({ ok: true });
 });
 
-test('an OAuth server is probed with the injected bearer, and says sign-in is needed without one', async () => {
+test('an OAuth server is probed with the injected bearer; without one it says sign-in is needed and records nothing', async () => {
   const bearerFor = vi.fn<(id: string) => Promise<string | null>>(async () => 'tok-1');
   const { mcp, probeHttp } = setup({ bearerFor });
   mcp.add({ name: 'Cloud', config: { transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'oauth' } });
@@ -112,11 +115,11 @@ test('an OAuth server is probed with the injected bearer, and says sign-in is ne
   expect(probeHttp).toHaveBeenLastCalledWith({ url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer tok-1' } }, expect.anything());
   bearerFor.mockResolvedValue(null);
   expect(await mcp.test({ id: 's1' })).toMatchObject({ ok: false, authRequired: true });
-  expect(mcp.list()[0]).toMatchObject({ status: 'error' });
+  expect(mcp.list()[0]).toMatchObject({ status: 'connected', lastError: null });
 });
 
 test('a value sealed for another server or key marks the server error once and is never probed', async () => {
-  const { store, box, mcp, probeHttp } = setup();
+  const { store, box, mcp, probeHttp, clock } = setup();
   mcp.add({ name: 'Docs', config: HTTP });
   store.mcpServers.save({
     id: 's1', name: 'Docs', slug: 'docs', transport: 'http', url: HTTP.url as string, authMode: 'headers', command: null, args: [], defaultScope: 'lead_and_playbooks',
@@ -125,6 +128,8 @@ test('a value sealed for another server or key marks the server error once and i
   expect(mcp.list()[0]!.entries[0]!.value).toBeNull();
   const marked = store.mcpServers.get('s1')!;
   expect(marked).toMatchObject({ status: 'error' });
+  clock.now = 5_000;
+  mcp.list();
   expect(await mcp.test({ id: 's1' })).toMatchObject({ ok: false, message: expect.stringContaining('Re-enter') });
   expect(probeHttp).not.toHaveBeenCalled();
   expect(store.mcpServers.get('s1')!.updatedAt).toBe(marked.updatedAt);

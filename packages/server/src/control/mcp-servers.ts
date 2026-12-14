@@ -210,7 +210,7 @@ export class McpServersService {
     assertKeepable(undefined, draft);
     const id = this.deps.newId();
     this.store.mcpServers.save({ ...this.input(id, input.name, slug, input.defaultScope ?? 'lead_and_playbooks', draft) });
-    return this.server(id);
+    return this.reveal(this.server(id));
   }
 
   edit(input: { readonly id: string; readonly name?: string; readonly defaultScope?: McpRoleScope; readonly config?: McpConfig }): McpServer {
@@ -223,7 +223,7 @@ export class McpServersService {
     // tokens are bound to the resource they were issued for
     if (stored.url !== draft.url || (stored.authMode === 'oauth' && draft.authMode !== 'oauth')) this.store.mcpServers.clearOauth(input.id);
     this.store.mcpServers.save(this.input(input.id, name, slug, input.defaultScope ?? stored.defaultScope, draft));
-    return this.server(input.id);
+    return this.reveal(this.server(input.id));
   }
 
   remove(id: string): void {
@@ -242,7 +242,11 @@ export class McpServersService {
     if (this.running >= MAX_PROBES) return this.result({ ok: false, message: BUSY });
     this.running++;
     try {
-      const result = await this.probe(stored, draft);
+      const ready = await this.prepare(stored, draft);
+      // a test that could not run says nothing new about the server: unreadable values are already marked, and a
+      // sign-in still to come must not leave an error behind that outlives it
+      if ('skipped' in ready) return ready.skipped;
+      const result = await this.probe(draft, ready.values);
       if (stored !== undefined && input.config === undefined) this.record(stored, result);
       return result;
     } finally {
@@ -306,12 +310,13 @@ export class McpServersService {
   /** The value `row` seals for server `id`, or null (marking the server `error` once) when this host's key cannot open it. */
   private open(id: string, row: { kind: string; key: string; blob: Uint8Array; keyVersion: number }): string | null {
     const value = this.box.open(`${id}:${row.kind}:${row.key}`, row.blob, row.keyVersion);
+    if (value !== null) return value;
     const server = this.store.mcpServers.get(id);
     // already marked: rewriting would announce a change that re-reads the list for nothing new
-    if (value === null && server !== undefined && !(server.status === 'error' && server.lastError === UNREADABLE)) {
+    if (server !== undefined && !(server.status === 'error' && server.lastError === UNREADABLE)) {
       this.store.mcpServers.recordTest(id, { status: 'error', toolCount: null, toolNames: [], httpKind: null, error: UNREADABLE });
     }
-    return value;
+    return null;
   }
 
   private reveal(server: McpServer): McpServer {
@@ -337,20 +342,22 @@ export class McpServersService {
     return values;
   }
 
-  private async probe(stored: McpServer | undefined, draft: Draft): Promise<McpTestResult> {
+  /** The env or headers the probe sends, or the result of a test that cannot run (and so is never recorded). */
+  private async prepare(stored: McpServer | undefined, draft: Draft): Promise<{ values: Record<string, string> } | { skipped: McpTestResult }> {
     const values = this.valuesOf(stored, draft);
-    if (values === null) return this.result({ ok: false, message: UNREADABLE });
+    if (values === null) return { skipped: this.result({ ok: false, message: UNREADABLE }) };
+    if (draft.authMode !== 'oauth') return { values };
+    // a token is only sent to the resource it was issued for
+    const bearer = stored !== undefined && stored.url === draft.url ? await this.deps.bearerFor(stored.id) : null;
+    if (bearer === null) return { skipped: this.result({ ok: false, message: SIGN_IN, authRequired: true }) };
+    return { values: { ...values, Authorization: `Bearer ${bearer}` } };
+  }
+
+  private async probe(draft: Draft, values: Record<string, string>): Promise<McpTestResult> {
     if (draft.transport === 'stdio') {
       return this.result(await this.deps.probeStdio({ command: draft.command!, args: draft.args, env: values }, { version: this.deps.version }));
     }
-    const headers = { ...values };
-    if (draft.authMode === 'oauth') {
-      // a token is only sent to the resource it was issued for
-      const bearer = stored !== undefined && stored.url === draft.url ? await this.deps.bearerFor(stored.id) : null;
-      if (bearer === null) return this.result({ ok: false, message: SIGN_IN, authRequired: true });
-      headers['Authorization'] = `Bearer ${bearer}`;
-    }
-    return this.result(await this.deps.probeHttp({ url: draft.url!, headers }, { fetch: this.deps.fetch, version: this.deps.version }));
+    return this.result(await this.deps.probeHttp({ url: draft.url!, headers: values }, { fetch: this.deps.fetch, version: this.deps.version }));
   }
 
   private result(found: { ok: boolean; message: string; toolCount?: number | null; toolNames?: readonly string[]; httpKind?: 'http' | 'sse'; authRequired?: boolean }): McpTestResult {
