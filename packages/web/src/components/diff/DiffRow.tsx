@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import type { DiffLineData, Side } from './diff-state';
 import { lineAnchor } from './diff-state';
@@ -39,7 +39,7 @@ const TONE = { add: 'bg-success/10', del: 'bg-destructive/10', context: '' } as 
 const SIGN = { add: '+', del: '−', context: ' ' } as const;
 
 /** One unified-diff line: both line numbers, the `+` that comments on it, the sign and the code. */
-export function DiffRow({ line, selected, onComment, marks = [], highlights = [] }: DiffRowProps) {
+function DiffRowView({ line, selected, onComment, marks = [], highlights = [] }: DiffRowProps) {
   const anchor = lineAnchor(line);
   return (
     <div className={cn('group grid min-w-max grid-cols-[3rem_3rem_2rem_1fr] items-center font-mono text-[11px] leading-5 max-md:grid-cols-[2.25rem_2rem_1fr]', TONE[line.kind], selected && 'bg-primary/15')}>
@@ -80,8 +80,14 @@ function SplitHalf({ side, old = false, comment, onComment }: { readonly side: S
   );
 }
 
+interface SplitDiffRowProps {
+  readonly left: SplitSideData;
+  readonly right: SplitSideData;
+  readonly onComment?: DiffRowProps['onComment'];
+}
+
 /** One side-by-side line pair: removals on the left, additions on the right, context on both. */
-export function SplitDiffRow({ left, right, onComment }: { readonly left: SplitSideData; readonly right: SplitSideData; readonly onComment?: DiffRowProps['onComment'] }) {
+function SplitDiffRowView({ left, right, onComment }: SplitDiffRowProps) {
   return (
     <div className="grid grid-cols-2 font-mono text-[11px] leading-5">
       <SplitHalf side={left} old comment={left.line?.kind === 'del'} onComment={onComment} />
@@ -89,3 +95,19 @@ export function SplitDiffRow({ left, right, onComment }: { readonly left: SplitS
     </div>
   );
 }
+
+/*
+ * The caller rebuilds marks, highlights and split sides on every render, so rows are compared by what they draw: a
+ * keystroke in a comment box or a step of the search re-renders only the rows whose selection or hits changed.
+ */
+const sameList = <T,>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean): boolean => a.length === b.length && a.every((x, at) => same(x, b[at] as T));
+const sameHighlight = (a: Highlight, b: Highlight): boolean => a.start === b.start && a.end === b.end && a.current === b.current;
+const sameDrawn = (a: Pick<SplitSideData, 'selected' | 'marks' | 'highlights'>, b: Pick<SplitSideData, 'selected' | 'marks' | 'highlights'>): boolean =>
+  a.selected === b.selected && sameList(a.marks, b.marks, Object.is) && sameList(a.highlights, b.highlights, sameHighlight);
+const sameSide = (a: SplitSideData, b: SplitSideData): boolean => a.line === b.line && sameDrawn(a, b);
+
+const drawn = ({ selected, marks = [], highlights = [] }: DiffRowProps) => ({ selected, marks, highlights });
+
+export const DiffRow = memo(DiffRowView, (prev, next) => prev.line === next.line && prev.onComment === next.onComment && sameDrawn(drawn(prev), drawn(next)));
+
+export const SplitDiffRow = memo(SplitDiffRowView, (prev, next) => prev.onComment === next.onComment && sameSide(prev.left, next.left) && sameSide(prev.right, next.right));

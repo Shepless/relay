@@ -169,7 +169,8 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
       <LookClosely items={looks} open={looking} onToggle={() => setLooking((now) => !now)} onJump={(item) => setFocus({ path: item.file, line: item.line })} />
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1"><JumpList diff={diff} comments={countByPath(drafts)} /></div>
-        <Button icon="maximize-2" onClick={() => setExpanded(true)}>Full screen</Button>
+        {/* the inline files unmount and forget which jump they handled, so a kept focus would re-fire on return */}
+        <Button icon="maximize-2" onClick={() => { setFocus(null); setExpanded(true); }}>Full screen</Button>
       </div>
       {/* one diff tree at a time: the full-screen modal shows its own, so no second set of rows, comment boxes or key handlers */}
       {!expanded && full.files.map((file, at) => (

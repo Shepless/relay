@@ -77,7 +77,10 @@ function mount(initial: Mount = {}) {
     rerender: (next: Mount) => render({ ...initial, ...next }),
     unmount: () => act(() => root.unmount()),
     calls: () => sent.filter((message) => message.call?.name === 'git.diff').map((message) => message.call?.input),
-    answer: (output: Diff) => act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: sent.at(-1)?.callId, answer: { name: 'git.diff', output } }))),
+    /** Answers the `at`th git.diff call (the latest by default). */
+    answer: (output: Diff, at = -1) => act(async () => events?.message(JSON.stringify({
+      type: 'rpc.answer', callId: sent.filter((message) => message.call?.name === 'git.diff').at(at)?.callId, answer: { name: 'git.diff', output },
+    }))),
   };
 }
 
@@ -117,9 +120,30 @@ test('full screen replaces the inline list rather than doubling it, and a file r
   expect(document.querySelectorAll('section[aria-label="big.ts"]')).toHaveLength(1);
   expect(text()).toContain('whole();');
   expect(text()).not.toContain('Load full file');
+  const finder = document.querySelector<HTMLInputElement>('input[aria-label="Find in diff"]') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(finder, 'whole');
+    finder.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(text()).toContain('1 of 1'); // find searches the lines read whole, not only the cut overview
+  expect(document.querySelector('mark[data-current-match]')?.textContent).toBe('whole');
   click('Close full screen');
   expect(document.querySelectorAll('section[aria-label="src/a.ts"]')).toHaveLength(1);
   expect(text()).toContain('whole();');
+});
+
+test('a full read started on an older revision that settles after a newer revision loaded one is dropped', async () => {
+  const screen = mount({ review: 'lead' });
+  click('Load full file'); // big.ts, on READY
+  const cut = (path: string) => file({ path, truncated: true, truncatedReason: 'file_too_large' });
+  screen.rerender({ diff: diffOf([cut('big.ts'), cut('huge.ts')]) });
+  act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('section[aria-label="huge.ts"] button')).find((each) => each.textContent === 'Load full file')?.click());
+  const whole = (path: string, text: string) => diffOf([file({ path, hunks: [{ ...HUNK, lines: [{ kind: 'add', oldLine: null, newLine: 1, text }] }] })]);
+  await screen.answer(whole('huge.ts', 'fresh();'), 1);
+  expect(text()).toContain('fresh();');
+  await screen.answer(whole('big.ts', 'stale();'), 0);
+  expect(text()).toContain('fresh();');
+  expect(text()).not.toContain('stale();');
 });
 
 test('files show their stats, a binary file is not drawn, and a cut file is read alone on request', async () => {
@@ -230,6 +254,20 @@ test('a numbered Look closely callout unfolds a viewed file, scrolls to its line
   expect(scroll.mock.instances[0]).toBe(document.getElementById('changes-file-0-L85'));
   click('Hide');
   expect(document.querySelector('[aria-label="Look closely 1"]')).toBeNull();
+});
+
+test('a callout already jumped to does not fire again when the inline files come back from full screen', () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  mount({ looks: [{ n: 1, file: 'src/a.ts', line: 85, note: 'Check the retry', by: 'codex' }] });
+  click('Look closely 1: src/a.ts');
+  expect(scroll).toHaveBeenCalledOnce();
+  click('Full screen');
+  act(() => (document.querySelector('section[aria-label="src/a.ts"] [role="checkbox"]') as HTMLElement).click());
+  click('Close full screen');
+  expect(document.querySelector('section[aria-label="src/a.ts"] [role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
+  expect(text()).not.toContain('second();');
+  expect(scroll).toHaveBeenCalledOnce();
 });
 
 test('only the latest current review gives callouts: an earlier lane or a pre-repair review of the run adds none', () => {

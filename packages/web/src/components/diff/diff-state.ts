@@ -1,5 +1,5 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 export type Diff = RpcOutput<'git.diff'>;
 export type DiffFileData = Diff['files'][number];
@@ -76,7 +76,13 @@ export interface FullFiles {
 export function useFullFiles(diff: Diff): FullFiles {
   const [state, setState] = useState<{ readonly basis: Diff; readonly byPath: Readonly<Record<string, DiffFileData>> }>({ basis: diff, byPath: {} });
   const byPath = state.basis === diff ? state.byPath : null;
-  const onLoaded = useCallback((file: DiffFileData) => setState((now) => ({ basis: diff, byPath: { ...(now.basis === diff ? now.byPath : {}), [file.path]: file } })), [diff]);
+  // a read started on an older revision can settle after a newer one is shown: it is dropped, never let reset the basis
+  const latest = useRef(diff);
+  useEffect(() => { latest.current = diff; }, [diff]);
+  const onLoaded = useCallback((file: DiffFileData) => {
+    if (latest.current !== diff) return;
+    setState((now) => ({ basis: diff, byPath: { ...(now.basis === diff ? now.byPath : {}), [file.path]: file } }));
+  }, [diff]);
   const files = useMemo(() => (byPath === null ? diff.files : diff.files.map((file) => byPath[file.path] ?? file)), [diff.files, byPath]);
   const loaded = useMemo<ReadonlySet<string>>(() => new Set(Object.keys(byPath ?? {})), [byPath]);
   return { files, loaded, onLoaded };

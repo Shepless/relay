@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { Button } from '../relay/Button';
 import { Checkbox } from '../relay/Form';
@@ -76,7 +76,10 @@ function Hunks({ id, file, controls, onLine, looks = [], layout = 'unified', sea
       </>
     );
   };
-  const onComment = controls === null ? undefined : (side: Side, n: number) => onLine(path, side, n);
+  // stable so the memoized rows skip re-rendering while a comment is typed or the search steps elsewhere
+  const comment = useCallback((side: Side, n: number) => onLine(path, side, n), [onLine, path]);
+  const onComment = controls === null ? undefined : comment;
+  const pairs = useMemo(() => (layout === 'split' ? file.hunks.map((hunk) => pairSplitLines(hunk.lines)) : null), [file.hunks, layout]);
   const selectedOf = (line: DiffLineData) => { const anchor = lineAnchor(line); return anchor !== null && marked(anchor.side, anchor.n); };
   const sideOf = (hunk: number, cell: SplitCell | null, onRight: boolean): SplitSideData => {
     if (cell === null) return { line: null, selected: false, marks: [], highlights: [] };
@@ -88,7 +91,7 @@ function Hunks({ id, file, controls, onLine, looks = [], layout = 'unified', sea
       {file.hunks.map((hunk, hunkAt) => (
         <div key={hunk.header + hunk.newStart + hunk.oldStart}>
           <div className="min-w-max bg-secondary px-3 font-mono text-[11px] leading-5 text-muted-foreground">{hunk.header}</div>
-          {layout === 'split' ? pairSplitLines(hunk.lines).map((row, at) => {
+          {pairs !== null ? (pairs[hunkAt] ?? []).map((row, at) => {
             const here = row.right === null ? [] : marksOf(row.right.line);
             return (
               <div key={at} id={here.length > 0 ? lineId(id, row.right?.line.newLine) : undefined}>
