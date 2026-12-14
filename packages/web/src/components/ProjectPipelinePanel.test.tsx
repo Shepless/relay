@@ -118,12 +118,14 @@ test('Code & PRs saves each choice through release.settings, badges gh, shows th
   await screen.answer('release.settings', { settings: { targetBranch: 'release', deliveryMode: 'milestone_branch' }, status: STATUS(true) });
   expect(radio('Delivery mode', 'Pull request').textContent).toContain('Connected · o/r');
   act(() => (document.querySelector('[aria-label="Milestone branch lands"] button:last-child') as HTMLButtonElement).click());
+  expect(Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Milestone branch lands"] button')).map((each) => each.disabled)).toEqual([true, true]);
   await screen.answer('release.settings', { settings: { targetBranch: 'release', deliveryMode: 'milestone_branch', milestoneMergeMode: 'pull_request' }, status: STATUS(true) });
 
   choose('Delivery mode', 'Pull request');
   await screen.answer('release.settings', { settings: { targetBranch: 'release', deliveryMode: 'pull_request' }, status: STATUS(true) });
   expect(document.querySelector('[aria-label="Milestone branch lands"]')).toBeNull(); // only the chosen mode shows its own choice
   act(() => (document.querySelector('[aria-label="Pull request merge"] button:last-child') as HTMLButtonElement).click());
+  expect(Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Pull request merge"] button')).map((each) => each.disabled)).toEqual([true, true]);
   expect(screen.calls('release.settings')).toEqual([
     { op: 'get' }, { op: 'set', changes: { deliveryMode: 'milestone_branch' } }, { op: 'set', changes: { targetBranch: 'release' } },
     { op: 'set', changes: { milestoneMergeMode: 'pull_request' } }, { op: 'set', changes: { deliveryMode: 'pull_request' } }, { op: 'set', changes: { prMergeMode: 'auto' } },
@@ -189,11 +191,12 @@ test('Handled externally hides the release policy as not used; any other publish
 });
 
 test('a detected target is badged and saved as it stands; a target problem keeps Save off until an edit fixes it; a removed connection says so', async () => {
-  const detected = await setup({ target: { integrationKey: 'relay', mode: 'command', command: 'make release' }, source: 'detected' });
+  const detected = await setup({ target: { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'me/app' }, source: 'detected' });
   expect(stages()[1]).toContain('Auto-detected');
   expect(save(2).disabled).toBe(false);
   act(() => save(2).click());
-  await detected.answer('integrations.bindings', bindings({ integrationKey: 'relay', mode: 'command', command: 'make release' }));
+  expect(detected.calls('integrations.bindings').at(-1)).toEqual({ op: 'save', binding: { area: 'deployment', integrationKey: 'local-docker', registry: 'localhost:5000', image: 'me/app' } });
+  await detected.answer('integrations.bindings', bindings({ integrationKey: 'local-docker', registry: 'localhost:5000', image: 'me/app' }));
   expect([stages()[1]?.includes('Auto-detected'), save(2).disabled]).toEqual([false, true]);
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
@@ -205,6 +208,9 @@ test('a detected target is badged and saved as it stands; a target problem keeps
   expect(save(2).disabled).toBe(true);
   expect(combobox('Registry connection').getAttribute('aria-invalid')).toBe('true');
   pick('Registry connection', 'Docker Hub');
+  expect(combobox('Registry connection').getAttribute('aria-invalid')).toBe('false');
+  expect(combobox('Registry connection').textContent).toContain('Docker Hub');
+  expect(document.body.textContent).not.toContain('was removed, so releases can’t push');
   expect([save(2).disabled, field('Image').value]).toEqual([false, 'me/app']);
 });
 
@@ -226,15 +232,16 @@ test('Preview configures Docker Compose, a local dev server and an external URL,
 
   choose('Preview', 'Docker Compose');
   type('Primary service', 'web');
+  act(() => (document.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Restart preview on save"]') as HTMLButtonElement).click());
   act(() => save(3).click());
-  expect(screen.calls('preview.configure').at(-1)).toEqual({ config: { kind: 'web-compose', composeFile: 'docker-compose.yml', primaryService: 'web', devBridge: false }, startNew: false });
+  expect(screen.calls('preview.configure').at(-1)).toEqual({ config: { kind: 'web-compose', composeFile: 'docker-compose.yml', primaryService: 'web', devBridge: false }, startNew: true });
   await screen.fail('preview.configure', 'no such file');
   expect(document.body.textContent).toContain('Not saved: no such file');
 
   choose('Preview', 'External URL');
   type('Preview URL', 'https://staging.example.com');
   act(() => save(3).click());
-  expect(screen.calls('preview.configure').at(-1)).toEqual({ config: { kind: 'external', integrationKey: 'external', url: 'https://staging.example.com' }, startNew: false });
+  expect(screen.calls('preview.configure').at(-1)).toEqual({ config: { kind: 'external', integrationKey: 'external', url: 'https://staging.example.com' }, startNew: true });
 });
 
 test('a saved compose config reads back into its fields, and Save stays off until something changes', async () => {

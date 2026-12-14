@@ -9,8 +9,6 @@ interface ChoiceCard<T extends string> {
   readonly icon?: IconName;
   readonly badge?: ReactNode;
   readonly disabled?: boolean;
-  /** Further choices shown inside the card while it is the chosen one. */
-  readonly nested?: ReactNode;
 }
 
 interface ChoiceCardsProps<T extends string> {
@@ -58,7 +56,6 @@ export function ChoiceCards<T extends string>({ label, value, options, onChoose,
                 {option.description === undefined ? null : <span className="small break-words text-muted-foreground">{option.description}</span>}
               </span>
             </button>
-            {on && option.nested !== undefined ? <div className="min-w-0 pl-7">{option.nested}</div> : null}
           </div>
         );
       })}

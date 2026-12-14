@@ -116,9 +116,9 @@ function useDeploymentDraft(saved: Target) {
   const connections: Connections = useMemo(() => connectionsOf(all ?? []), [all]);
   const registries = useMemo(() => new Map(connections.map((each) => [each.id, each.registry])), [connections]);
   const [draft, setDraft] = useDraft(useMemo(() => draftOf(saved, hostRegistry), [saved, hostRegistry]));
-  // a bound connection since removed stays named as such, so the owner sees why releases cannot push
-  const removed = saved.connectionId !== undefined && all !== null && !registries.has(saved.connectionId);
-  return { draft, setDraft, connections, removed, next: bindingOf(draft, registries) };
+  // a chosen connection no longer on the host stays flagged until the owner picks another registry
+  const missing = draft.registry !== LOCAL && all !== null && !registries.has(draft.registry);
+  return { draft, setDraft, connections, missing, next: bindingOf(draft, registries) };
 }
 
 function Publisher({ header, projectId, deployment, bindings, target, policy, ready, busy, set }: Props & {
@@ -128,9 +128,9 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
 }) {
   const socket = useTransport();
   const { target: saved, source, problem } = deployment;
-  const { draft, setDraft, connections, removed, next } = useDeploymentDraft(saved);
+  const { draft, setDraft, connections, missing, next } = useDeploymentDraft(saved);
   const dirty = next !== null && !sameTarget(next, saved);
-  const suggested = source === 'detected' && saved.integrationKey === 'relay' && saved.mode !== 'none';
+  const suggested = source === 'detected' && saved.mode !== 'none';
   // A suggested target is accepted by saving it as it stands; one with a problem waits for an edit that fixes it.
   const savable = next !== null && (dirty || (suggested && problem === null));
   const run = (call: () => Promise<Bindings>) => void bindings.run(call);
@@ -150,7 +150,7 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
           { value: 'command', label: 'Shell command', icon: 'terminal', description: 'Relay runs your release script in a clean worktree.' },
         ]}
       />
-      <PublisherFields draft={draft} onChange={setDraft} connections={connections} removed={removed} projectId={projectId} target={target} />
+      <PublisherFields draft={draft} onChange={setDraft} connections={connections} missing={missing} projectId={projectId} target={target} />
       <PolicyRow external={draft.kind === 'external'} policy={policy} target={target} disabled={busy || !ready} set={set} />
       <PanelRow className="justify-end">
         {source === 'saved' && <Button size="sm" variant="ghost" disabled={bindings.busy} onClick={reset}>Reset to detected</Button>}
@@ -172,8 +172,8 @@ function Problems({ problem, edited, error }: { readonly problem: string | null;
   );
 }
 
-function PublisherFields({ draft, onChange, connections, removed, projectId, target }: {
-  readonly draft: Draft; readonly onChange: (draft: Draft) => void; readonly connections: Connections; readonly removed: boolean; readonly projectId: string; readonly target: string;
+function PublisherFields({ draft, onChange, connections, missing, projectId, target }: {
+  readonly draft: Draft; readonly onChange: (draft: Draft) => void; readonly connections: Connections; readonly missing: boolean; readonly projectId: string; readonly target: string;
 }) {
   if (draft.kind === 'external') return <Note>Relay’s job ends once code is on <span className="font-mono text-foreground">{target}</span>. Your CI builds and ships from there, so Relay cuts no releases.</Note>;
   if (draft.kind === 'tag') return <Note>Nothing to set up — the tag is pushed to <span className="font-mono">origin</span> with the release notes.</Note>;
@@ -187,13 +187,13 @@ function PublisherFields({ draft, onChange, connections, removed, projectId, tar
   return (
     <PanelRow top>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
-        {removed && (
+        {missing && (
           <p role="alert" className="flex items-start gap-2 text-sm">
             <Icon name="triangle-alert" className="mt-0.5 shrink-0 text-warning" />
             <span>The connection this project published through was removed, so releases can’t push. Pick another registry.</span>
           </p>
         )}
-        <Field label="Registry"><RegistrySelect draft={draft} onChange={onChange} connections={connections} invalid={removed} projectId={projectId} /></Field>
+        <Field label="Registry"><RegistrySelect draft={draft} onChange={onChange} connections={connections} invalid={missing} projectId={projectId} /></Field>
         {draft.registry === LOCAL && text('localRegistry', 'Local registry', DEFAULT_LOCAL_REGISTRY)}
         <div className="grid gap-2 md:grid-cols-3">{[text('image', 'Image', 'owner/app'), text('dockerfile', 'Dockerfile', 'Dockerfile'), text('context', 'Build context', '.')]}</div>
         {filled(host) && filled(draft.image) && (

@@ -9,8 +9,8 @@ import { PipelineStage } from './PipelineStage';
 import { Button } from './relay/Button';
 import { ChoiceCards } from './relay/ChoiceCards';
 import { Skeleton, TextLink } from './relay/Extras';
-import { Field, Input } from './relay/Form';
-import { PanelRow } from './relay/Panel';
+import { Field, Input, Switch } from './relay/Form';
+import { PanelRow, SettingRow } from './relay/Panel';
 import { StatusBadge } from './relay/Status';
 import { filled, useDraft } from './SettingsPanel';
 
@@ -89,6 +89,7 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
   const saved = override !== null && override.of === preview.config ? override.config : preview.config;
   const seed = useMemo(() => draftOf(saved), [saved]);
   const [draft, setDraft] = useDraft(seed ?? BLANK);
+  const [startNew, setStartNew] = useState(false);
   const [state, setState] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
   if (seed === null) {
     return <PipelineStage {...HEADER}><PanelRow><small className="caption text-muted-foreground">Set by Lead as a {saved?.kind} preview</small></PanelRow></PipelineStage>;
@@ -97,7 +98,7 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
   const save = () => {
     if (next === null) return;
     setState({ busy: true, error: null });
-    socket.call('preview.configure', { config: next, startNew: false }, projectId).then(
+    socket.call('preview.configure', { config: next, startNew }, projectId).then(
       () => (setOverride({ of: preview.config, config: next }), setState({ busy: false, error: null })),
       (failure: unknown) => setState({ busy: false, error: `Not saved: ${messageOf(failure)}` }),
     );
@@ -120,9 +121,12 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
       <PreviewFields draft={draft} onChange={setDraft} />
       {saved !== null && <Running preview={preview} onOpen={() => navigate(projectHref(projectId, 'preview'))} />}
       {draft.kind !== 'off' && (
-        <PanelRow className="justify-end">
-          <Button size="sm" variant="primary" loading={state.busy} disabled={next === null || sameDraft(draft, seed)} onClick={save}>Save</Button>
-        </PanelRow>
+        <>
+          <SettingRow label="Restart preview on save" control={<Switch aria-label="Restart preview on save" checked={startNew} disabled={state.busy} onCheckedChange={setStartNew} />} />
+          <PanelRow className="justify-end">
+            <Button size="sm" variant="primary" loading={state.busy} disabled={next === null || sameDraft(draft, seed)} onClick={save}>Save</Button>
+          </PanelRow>
+        </>
       )}
       {state.error !== null && <PanelRow><p role="alert" className="small text-destructive">{state.error}</p></PanelRow>}
     </PipelineStage>

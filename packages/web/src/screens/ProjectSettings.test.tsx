@@ -155,11 +155,18 @@ test('Checks accepts the detected command in one click, then runs the saved chec
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'pnpm run check' }, { op: 'run' }]);
 });
 
-test('on a phone the three tabs use short labels so they fit 390px, and the old delivery and integrations links open Pipeline', () => {
+test('on a phone the three tabs use short labels so they fit 390px, and the old delivery and integrations links open Pipeline', async () => {
   const original = window.matchMedia;
   window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
   try {
     renderSettings(`${SETTINGS}?tab=delivery`);
+    expect(tabs()).toEqual(['General', 'Pipeline*', 'Engine']);
+    openTab('General');
+    expect(tabs()).toEqual(['General*', 'Pipeline', 'Engine']);
+    await act(async () => {
+      window.location.hash = `${SETTINGS}?tab=integrations`;
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
     expect(tabs()).toEqual(['General', 'Pipeline*', 'Engine']);
   } finally {
     window.matchMedia = original;

@@ -114,14 +114,14 @@ function DeliveryMode({ settings, target, github, busy, set }: { readonly settin
         <SettingRow
           label="Pull request merge"
           description="Auto-merge turns on GitHub auto-merge once reviews approve."
-          control={<SegmentedControl size="sm" aria-label="Pull request merge" value={settings.prMergeMode ?? 'manual'} items={[{ value: 'manual', label: 'Manual' }, { value: 'auto', label: 'Auto-merge' }]} onValueChange={(next) => (next === 'manual' || next === 'auto') && set({ prMergeMode: next })} />}
+          control={<SegmentedControl size="sm" aria-label="Pull request merge" value={settings.prMergeMode ?? 'manual'} items={[{ value: 'manual', label: 'Manual', disabled: busy }, { value: 'auto', label: 'Auto-merge', disabled: busy }]} onValueChange={(next) => (next === 'manual' || next === 'auto') && set({ prMergeMode: next })} />}
         />
       )}
       {mode === 'milestone_branch' && (
         <SettingRow
           label="Milestone branch lands"
           description={`How the finished milestone reaches ${target}.`}
-          control={<SegmentedControl size="sm" aria-label="Milestone branch lands" value={settings.milestoneMergeMode ?? 'direct'} items={[{ value: 'direct', label: 'Direct' }, { value: 'pull_request', label: 'Combined PR', disabled: !prReady }]} onValueChange={(next) => (next === 'direct' || next === 'pull_request') && set({ milestoneMergeMode: next })} />}
+          control={<SegmentedControl size="sm" aria-label="Milestone branch lands" value={settings.milestoneMergeMode ?? 'direct'} items={[{ value: 'direct', label: 'Direct', disabled: busy }, { value: 'pull_request', label: 'Combined PR', disabled: busy || !prReady }]} onValueChange={(next) => (next === 'direct' || next === 'pull_request') && set({ milestoneMergeMode: next })} />}
         />
       )}
     </>
