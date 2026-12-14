@@ -431,3 +431,64 @@ test('isAcpAuthError and AcpSession.onAuthFailed report -32000 and 401 auth erro
   await nonAuthAcp.exited;
   nonAuthConn.db.close();
 });
+
+test('external MCP servers follow relay-mcp on session/new and session/load, gated by what the runner advertised, and no secret is logged', async () => {
+  const conn = dispatchProject();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-extmcp-'));
+  const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+  const headers = [{ name: 'Authorization', value: 'Bearer s3cret-token' }];
+  const externalMcp = [
+    { transport: 'http', id: '1', slug: 'docs', url: 'https://x/mcp', headers },
+    { transport: 'sse', id: '2', slug: 'legacy', url: 'https://x/sse', headers },
+    { transport: 'stdio', id: '3', slug: 'files', command: 'srv', args: ['-v'], env: [{ name: 'KEY', value: 's3cret-env' }] },
+    { transport: 'stdio', id: '4', slug: 'relay-evil', command: 'x', args: [], env: [] },
+  ] as const;
+  const run = async (init: unknown, options: { resume?: string; tools?: boolean; external?: boolean }): Promise<Record<string, unknown[]>> => {
+    const seen: Record<string, unknown[]> = {};
+    const session = await AcpSession.start({
+      conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
+      agentName: 'lead', cwd: dir, command: ['claude'], deferThreadSave: true, resume: options.resume ?? null,
+      caller: { role: 'lead', sessionId: 's-ext', dispatchId: null },
+      ...(options.tools === false ? {} : { tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] } }),
+      ...(options.external === false ? {} : { externalMcp }),
+      spawn: () => mockRunner(11, {
+        notification: () => undefined,
+        request: (method, params) => {
+          if (method === 'initialize') return Promise.resolve(init);
+          if (method === 'session/new' || method === 'session/load') {
+            seen[method] = (params as { mcpServers: unknown[] }).mcpServers;
+            return Promise.resolve({ sessionId: 'thread', configOptions: [{ id: 'model', category: 'model' }] });
+          }
+          return Promise.resolve({});
+        },
+      }).child,
+    });
+    session.kill();
+    await session.exited;
+    return seen;
+  };
+  const names = (list: unknown[] | undefined): unknown[] => (list ?? []).map((entry) => (entry as { name: string }).name);
+  try {
+    const claude = { agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true, acp: true } } };
+    const codex = { agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false, acp: false } } };
+    expect(names((await run(claude, {}))['session/new'])).toEqual(['relay', 'docs', 'legacy', 'files']);
+    expect(names((await run(claude, { resume: 'old' }))['session/load'])).toEqual(['relay', 'docs', 'legacy', 'files']);
+    const seen = await run(codex, {});
+    expect(seen['session/new']).toEqual([
+      expect.objectContaining({ name: 'relay' }),
+      { type: 'http', name: 'docs', url: 'https://x/mcp', headers },
+      { name: 'files', command: 'srv', args: ['-v'], env: [{ name: 'KEY', value: 's3cret-env' }] },
+    ]);
+    expect(names((await run({ agentCapabilities: {} }, {}))['session/new'])).toEqual(['relay', 'files']);
+    expect((await run(codex, { tools: false, external: false }))['session/new']).toEqual([]);
+
+    const logged = info.mock.calls.flat().join('\n');
+    expect(logged).toContain('MCP server "legacy" not attached to claude');
+    expect(logged).toContain('MCP server "relay-evil" not attached to claude');
+    expect(logged).not.toMatch(/s3cret/);
+  } finally {
+    info.mockRestore();
+    conn.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

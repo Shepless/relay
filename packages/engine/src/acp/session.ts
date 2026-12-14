@@ -1,6 +1,6 @@
 // One agent session over ACP stdio: one runner process, spoken to through its dialect, its turns and items recorded as they stream.
 // Beats its dispatch heartbeat, renews its lease, and keeps its `active_processes` row and ToolServer token for its lifetime.
-import { parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
+import { acpMcpEntries, parseAcpCapabilities, parseAcpMcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type AcpMcpCapabilities, type EngineToServer, type ResolvedMcpServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Readable, Writable } from 'node:stream';
 import type { ResourceBudget } from '../pipeline/containment';
@@ -51,6 +51,8 @@ export interface AcpSessionOptions {
    * can call no Relay tool (a `/btw` side question).
    */
   readonly tools?: RelayMcp;
+  /** Owner-configured MCP servers (secrets unsealed) appended after relay-mcp, each only if the runner accepts its transport. */
+  readonly externalMcp?: readonly ResolvedMcpServer[];
   /** The runner's own id of a conversation to carry on (`sessions.external_thread_id`), loaded when the runner can. */
   readonly resume?: string | null;
   /** When true, `external_thread_id` is not persisted during `open()` until the caller invokes `saveThread()`. */
@@ -289,7 +291,7 @@ export class AcpSession {
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       })) as { agentCapabilities?: { loadSession?: unknown } } | null;
       this.steerable = parseAcpCapabilities(init).steer;
-      const mcpServers = this.mcpServers();
+      const mcpServers = this.mcpServers(parseAcpMcpCapabilities(init));
       const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers) : null;
       let opened = loaded?.answer;
       if (resume && loaded) {
@@ -341,7 +343,14 @@ export class AcpSession {
   }
 
   /** The MCP servers the runner starts: relay-mcp, reaching the ToolServer with the session's token, or none without one. */
-  private mcpServers(): unknown[] {
+  private mcpServers(caps: AcpMcpCapabilities): unknown[] {
+    const { entries, skipped } = acpMcpEntries(this.options.externalMcp ?? [], caps);
+    // Slug and reason only: a header or env value must never reach a log.
+    for (const { slug, reason } of skipped) console.info(`relay-engine: MCP server "${slug}" not attached to ${this.options.route.runner}: ${reason}`);
+    return [...this.relayMcp(), ...entries];
+  }
+
+  private relayMcp(): unknown[] {
     const { tools } = this.options;
     if (!tools || this.token === null) return [];
     const [command = '', ...args] = tools.mcpCommand;

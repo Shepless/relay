@@ -2,6 +2,7 @@
 // for turning a chosen model and effort into the config calls that select them. Pure: the server's probe and the
 // engine's live sessions both use it, so no tool needs its option ids written down anywhere.
 import type { AcpConfigValue, ModelChoice } from './dialect';
+import type { ResolvedMcpServer } from './mcp';
 import {
   ACP_OPTION_CATEGORIES,
   EMPTY_CAPABILITIES,
@@ -44,6 +45,42 @@ export function parseAcpCapabilities(initializeResponse: unknown): AcpCapabiliti
     steer: isOn(session?.['steer']) || extensionSteers(answer),
     additionalDirectories: isOn(session?.['additionalDirectories']),
   };
+}
+
+/** Which remote MCP transports a runner takes; stdio is mandatory in ACP so it needs no flag. */
+export interface AcpMcpCapabilities {
+  readonly http: boolean;
+  readonly sse: boolean;
+}
+
+/**
+ * The transports a tool's `initialize` answer accepts in `session/new` `mcpServers`: its `agentCapabilities.mcpCapabilities`
+ * (agy also emits the snake_case `mcp_capabilities`). Absent or non-boolean means off, as the ACP schema defaults.
+ * Kept apart from `parseAcpCapabilities` because those are persisted per subscription and shown on its card.
+ */
+export function parseAcpMcpCapabilities(initializeResponse: unknown): AcpMcpCapabilities {
+  const agent = asObject(asObject(initializeResponse)?.['agentCapabilities']);
+  const caps = asObject(agent?.['mcpCapabilities']) ?? asObject(agent?.['mcp_capabilities']);
+  return { http: caps?.['http'] === true, sse: caps?.['sse'] === true };
+}
+
+const RESERVED_SLUG = /^relay(-|$)/;
+
+/** The ACP `mcpServers` entries for `servers` the runner can take, and those it cannot (with why, never a secret). */
+export function acpMcpEntries(
+  servers: readonly ResolvedMcpServer[],
+  caps: AcpMcpCapabilities,
+): { readonly entries: readonly unknown[]; readonly skipped: readonly { readonly slug: string; readonly reason: string }[] } {
+  const entries: unknown[] = [];
+  const skipped: { slug: string; reason: string }[] = [];
+  for (const server of servers) {
+    // Defence in depth: the store and contract already refuse these, but an entry must never shadow relay-mcp.
+    if (RESERVED_SLUG.test(server.slug)) skipped.push({ slug: server.slug, reason: "the name 'relay' is reserved" });
+    else if (server.transport === 'stdio') entries.push({ name: server.slug, command: server.command, args: server.args, env: server.env });
+    else if (!caps[server.transport]) skipped.push({ slug: server.slug, reason: `the runner does not accept ${server.transport} MCP servers` });
+    else entries.push({ type: server.transport, name: server.slug, url: server.url, headers: server.headers });
+  }
+  return { entries, skipped };
 }
 
 export function parseAcpAuthMethods(initializeResponse: unknown): AcpAuthMethod[] {

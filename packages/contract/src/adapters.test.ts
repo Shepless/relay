@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { ADAPTER_CAPABILITIES, legacyRecipeToConfig, type PreviewAdapter, type RunnerDialect } from './index';
+import { ADAPTER_CAPABILITIES, acpMcpEntries, legacyRecipeToConfig, parseAcpMcpCapabilities, type PreviewAdapter, type RunnerDialect } from './index';
 
 const SRC = import.meta.dirname;
 
@@ -85,4 +85,46 @@ test('the contract package declares no runtime dependencies and imports only its
     .map((module) => `${file}: ${module}`));
   expect(sources).toEqual(expect.arrayContaining(['dialect.ts', 'preview.ts', 'subscriptions.ts', 'acp-options.ts']));
   expect(foreign).toEqual([]);
+});
+
+// `agentCapabilities.mcpCapabilities` as claude-agent-acp 0.117.1, codex-acp 0.16.0 and agy 1.5.30 answered `initialize`.
+const MCP_INIT = {
+  claude: { agentCapabilities: { mcpCapabilities: { http: true, sse: true, acp: true } } },
+  codex: { agentCapabilities: { mcpCapabilities: { http: true, sse: false, acp: false } } },
+  agy: { agentCapabilities: { mcpCapabilities: { http: true }, mcp_capabilities: { http: true } } },
+} as const;
+
+test('MCP transports are read from what each runner said, defaulting to off', () => {
+  expect(parseAcpMcpCapabilities(MCP_INIT.claude)).toEqual({ http: true, sse: true });
+  expect(parseAcpMcpCapabilities(MCP_INIT.codex)).toEqual({ http: true, sse: false });
+  expect(parseAcpMcpCapabilities(MCP_INIT.agy)).toEqual({ http: true, sse: false });
+  expect(parseAcpMcpCapabilities({ agentCapabilities: { mcp_capabilities: { http: true, sse: true } } })).toEqual({ http: true, sse: true });
+  expect(parseAcpMcpCapabilities({ agentCapabilities: { mcpCapabilities: { http: 'yes' } } })).toEqual({ http: false, sse: false });
+  expect(parseAcpMcpCapabilities({ agentCapabilities: {} })).toEqual({ http: false, sse: false });
+  expect(parseAcpMcpCapabilities('garbage')).toEqual({ http: false, sse: false });
+});
+
+test('acpMcpEntries builds the ACP wire shapes and skips what the runner cannot take', () => {
+  const headers = [{ name: 'X-Key', value: 'k' }];
+  const stdio = { transport: 'stdio', id: '1', slug: 'files', command: 'npx', args: ['-y', 'srv'], env: [{ name: 'T', value: 'v' }] } as const;
+  const http = { transport: 'http', id: '2', slug: 'docs', url: 'https://x/mcp', headers } as const;
+  const sse = { transport: 'sse', id: '3', slug: 'legacy', url: 'https://x/sse', headers } as const;
+  const reserved = { ...stdio, id: '4', slug: 'relay-x' } as const;
+  const all = [stdio, http, sse, reserved];
+
+  expect(acpMcpEntries(all, parseAcpMcpCapabilities(MCP_INIT.claude))).toEqual({
+    entries: [
+      { name: 'files', command: 'npx', args: ['-y', 'srv'], env: [{ name: 'T', value: 'v' }] },
+      { type: 'http', name: 'docs', url: 'https://x/mcp', headers },
+      { type: 'sse', name: 'legacy', url: 'https://x/sse', headers },
+    ],
+    skipped: [{ slug: 'relay-x', reason: "the name 'relay' is reserved" }],
+  });
+  const codex = acpMcpEntries(all, parseAcpMcpCapabilities(MCP_INIT.codex));
+  expect(codex.entries.map((entry) => (entry as { name: string }).name)).toEqual(['files', 'docs']);
+  expect(codex.skipped.map((entry) => entry.slug)).toEqual(['legacy', 'relay-x']);
+  expect(acpMcpEntries(all, parseAcpMcpCapabilities({})).entries).toEqual([expect.objectContaining({ name: 'files' })]);
+  expect(acpMcpEntries([], { http: true, sse: true })).toEqual({ entries: [], skipped: [] });
+  // a skip reason never carries a header or env value
+  expect(JSON.stringify(codex.skipped)).not.toContain('"k"');
 });
