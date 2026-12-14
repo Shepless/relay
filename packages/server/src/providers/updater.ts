@@ -97,13 +97,14 @@ export class ConnectorUpdater {
   private async selfUpdate(subscription: Subscription, plugin: ProviderPlugin, command: StaticCommand, target: string, secretEnv: Readonly<Record<string, string>>): Promise<void> {
     this.begin(subscription, target);
     let probe: AcpProbe;
-    const launch = withSecretEnv(plugin.resolveLaunch(subscription), secretEnv);
+    const launch = plugin.resolveLaunch(subscription);
     try {
+      // the install never sees the connector's decrypted secrets: only the probe of the updated CLI does
       const { code } = Object.keys(launch.env).length === 0
         ? await this.tools.run(command.command, command.args, CLI_UPDATE_TIMEOUT_MS)
         : await this.tools.run(command.command, command.args, CLI_UPDATE_TIMEOUT_MS, launch.env);
       if (code !== 0) throw new Error(`${command.command} ${command.args.join(' ')} exited ${code}`);
-      probe = await this.tools.probe(launch, { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS });
+      probe = await this.tools.probe(withSecretEnv(launch, secretEnv), { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS });
     } catch (error) {
       return this.fail(subscription, `The ${subscription.label} update did not finish: ${messageOf(error)}. Its launch was not changed.`);
     }

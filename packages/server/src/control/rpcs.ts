@@ -459,6 +459,13 @@ function assertOwnWorkflowScope(projectId: string, targetProjectId: string | und
   }
 }
 
+/** An engine (and so Lead) may change a connector but never the program it launches: that stays the owner's alone. */
+function assertEngineSubscriptionOp(input: RpcInput<'global.subscriptions.change'>): void {
+  if ((input.op === 'add' || input.op === 'edit') && input.launch !== undefined) {
+    throw new CodedError('invalid', 'A connector\'s launch command may only be set by the owner in Subscriptions');
+  }
+}
+
 function assertEngineSignInOp(op: RpcInput<'global.subscriptions.signIn'>['op']): void {
   if (op === 'submit' || op === 'setSecret') {
     throw new CodedError('invalid', 'Raw auth codes and secrets may only be submitted by the owner in Subscriptions');
@@ -505,6 +512,9 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
     case 'integrations.mcp':
       assertEngineMcpOp(call.input);
+      return answerGlobal(routes, call);
+    case 'global.subscriptions.change':
+      assertEngineSubscriptionOp(call.input);
       return answerGlobal(routes, call);
     case 'global.subscriptions.signIn':
       assertEngineSignInOp(call.input.op);

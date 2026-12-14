@@ -4,12 +4,13 @@ import { execFile } from 'node:child_process';
 import { mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { withoutHostSecrets } from '../providers/launch';
 
 const run = promisify(execFile);
 
 /** Runs git in `cwd` without a shell or a credential prompt; a failure throws with git's own message. */
 async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await run('git', args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, encoding: 'utf8' });
+  const { stdout } = await run('git', args, { cwd, env: { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0' }, encoding: 'utf8' });
   return stdout;
 }
 
@@ -124,7 +125,7 @@ export async function cloneRepository(request: { url: string; projectsRoot: stri
   try {
     await run('git', [...SAFE_CLONE_CONFIG, 'clone', '--quiet', ...(branch === undefined ? [] : ['--branch', branch]), '--', url, destination], {
       cwd: root, timeout: CLONE_TIMEOUT_MS, killSignal: 'SIGKILL', encoding: 'utf8',
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand },
+      env: { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand },
     });
   } catch (error) {
     await rm(destination, { recursive: true, force: true });

@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { controlStore, fakeEngines, fakeTools, probeAnswer } from '../control/fixture';
+import { SecretBox } from '../control/secret-box';
 import { SubscriptionService } from '../index';
 
 /** A service over a fresh store with an npm connector `oc` (pinned to 1.0.0), a uvx one `py` and the built-in `agy`. */
@@ -152,4 +153,19 @@ test('an update waits for a probe under way, a second update meanwhile is refuse
     status: 'ready', launch: { args: ['-y', 'opencode-ai@1.5.0', 'acp'] },
     version: { current: '1.5.0', trying: null, available: null, note: { bad: false, undo: '1.0.0' } },
   });
+});
+
+test('a self-update installs without the connector\'s decrypted secrets, which only the probe of the updated CLI receives', async () => {
+  const tools = fakeTools({ homeDir: '/home/relay' });
+  const store = controlStore({ now: 1_000 });
+  const box = new SecretBox(Buffer.alloc(32, 7));
+  const service = new SubscriptionService(store, fakeEngines([]), tools, () => 1_000, box);
+  service.add({ op: 'add', id: 'cl', providerKey: 'claude', label: 'Claude', launch: { command: 'claude-agent-acp', args: [], env: { PLAIN: 'visible' } } });
+  store.subscriptions.setSecret('cl', 'ANTHROPIC_API_KEY', box.seal('cl:ANTHROPIC_API_KEY', 'sk-ant-sentinel'));
+  tools.probe.mockResolvedValue(probeAnswer(['opus'], { agentVersion: '0.117.1' }));
+
+  await service.update('cl', '0.117.1');
+
+  expect(JSON.stringify(tools.run.mock.calls)).not.toContain('sk-ant-sentinel');
+  expect(tools.probe).toHaveBeenLastCalledWith({ command: 'claude-agent-acp', args: [], env: { PLAIN: 'visible', ANTHROPIC_API_KEY: 'sk-ant-sentinel' } }, expect.anything());
 });

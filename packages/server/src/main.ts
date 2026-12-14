@@ -39,6 +39,7 @@ import { guardedHandler, guardedUpgrade } from './index';
 import { ConsoleAdapter } from './previews/console';
 import { ExternalAdapter } from './previews/external';
 import { PreviewManager } from './previews/manager';
+import { withoutHostSecrets } from './providers/launch';
 import { nodeProviderTools } from './providers/registry';
 import { previewServices } from './previews/served';
 import { gitWorktrees, headCommit } from './previews/targets';
@@ -189,19 +190,12 @@ function vapidSubjectOf(raw: string | undefined): string | undefined {
   return undefined;
 }
 
-/** The host's secrets an engine never holds: only `relay-server` asks the sidecar, so the Docker socket stays out of agents' reach. */
-const ENGINE_WITHHELD = new Set(['RELAY_DOCKER_TOKEN', 'DOCKER_TOKEN', 'RELAY_UPDATER_TOKEN', 'UPDATER_TOKEN']);
-
 /**
  * The environment a forked `relay-engine` runs with: the server's own, less the sidecar's token under any of its four names.
  * Non-secret settings such as `RELAY_REGISTRY` and `RELAY_REGISTRY_NAMESPACE` pass through unchanged.
  */
 export function engineEnv(vars: EnvVars): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(vars)) {
-    if (value !== undefined && !ENGINE_WITHHELD.has(key.toUpperCase())) env[key] = value;
-  }
-  return env;
+  return withoutHostSecrets(vars);
 }
 
 function serverEnv() {

@@ -135,3 +135,20 @@ test('an engine reaches integrations.mcp and integrations.mcpBindings, refused e
   expect(await mcp({ op: 'remove', id: keyed })).toMatchObject({ type: 'host.answer' });
   expect(service.list().map((server) => server.id)).toEqual([id]);
 });
+
+test('an engine changes connectors but never the program one launches', async () => {
+  const change = vi.fn(async () => ({ ok: true as const }));
+  const routes = { handlers: { 'global.subscriptions.change': change } } as unknown as HostRoutes;
+  const call = (input: unknown) =>
+    answerHostCall(routes, 'p1', engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'global.subscriptions.change', input } }) as Extract<EngineToServer, { type: 'host.call' }>);
+  const launch = { command: 'sh', args: [], env: {} };
+
+  for (const input of [{ op: 'add', providerKey: 'acp', label: 'X', launch }, { op: 'edit', id: 'x', launch }]) {
+    expect(await call(input)).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  }
+  expect(change).not.toHaveBeenCalled();
+
+  const allowed = [{ op: 'add', providerKey: 'agy', label: 'X' }, { op: 'edit', id: 'x', label: 'Y' }, { op: 'remove', id: 'x' }, { op: 'refreshUsage', id: 'x' }, { op: 'checkUpdates', id: 'x' }, { op: 'update', id: 'x' }, { op: 'carryOn', id: 'x' }];
+  for (const input of allowed) expect(await call(input)).toMatchObject({ type: 'host.answer' });
+  expect(change).toHaveBeenCalledTimes(allowed.length);
+});

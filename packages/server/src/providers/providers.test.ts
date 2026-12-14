@@ -7,6 +7,7 @@ import { SecretBox } from '../control/secret-box';
 import { SubscriptionService } from '../control/subscriptions';
 import { controlStore, fakeEngines, fakeTools, probeAnswer } from '../control/fixture';
 import { probeAcp } from './acp-probe';
+import { sanitizeEnv } from './launch';
 import { ProviderRegistry } from './registry';
 import { parseAntigravityUsage, parseClaudeUsage } from './usage-parsers';
 
@@ -240,4 +241,11 @@ test('agyPlugin and codexPlugin pass merged env on readUsage, return signedIn: f
   expect(run).toHaveBeenCalledWith('codex', ['login', 'status'], 10_000, { BASE: '2', OPENAI_API_KEY: 'sk-openai-5678' });
   expect(store.subscriptions.get('agy')).toMatchObject({ status: 'auth_required', auth: { signedIn: false } });
   expect(store.subscriptions.get('codex')).toMatchObject({ status: 'auth_required', auth: { signedIn: false } });
+});
+
+test('sanitizeEnv strips loader overrides and the sidecar token under any name or case, whoever set them, and keeps the rest', () => {
+  const base = { PATH: '/usr/bin', LD_PRELOAD: 'x.so', relay_docker_token: 't1', DOCKER_TOKEN: 't2', Relay_Updater_Token: 't3' };
+  const env = sanitizeEnv(base, { UPDATER_TOKEN: 't4', OPENAI_API_KEY: 'k' });
+  expect(env).toEqual({ PATH: '/usr/bin', OPENAI_API_KEY: 'k' });
+  expect(base.DOCKER_TOKEN).toBe('t2');
 });

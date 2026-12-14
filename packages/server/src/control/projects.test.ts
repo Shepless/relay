@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -80,4 +80,20 @@ test('an ssh sign-in failure says Relay cannot prompt and removes its folder', a
   process.env['GIT_SSH_COMMAND'] = `sh -c 'echo "Permission denied (publickey)." >&2; exit 255'`;
   await expect(cloneRepository({ url: 'git@example.test:o/r.git', projectsRoot: root })).rejects.toThrow('Relay cannot prompt');
   expect(readdirSync(root)).toEqual([]);
+});
+
+test('git runs without the sidecar token, though the server holds it', async () => {
+  const bin = join(dir, 'bin');
+  const dump = join(dir, 'env.txt');
+  mkdirSync(bin);
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  // a wrapper that records what the child inherited, then runs the real git
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nenv >> '${dump}'\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+  Object.assign(process.env, { PATH: `${bin}:${process.env['PATH']}`, RELAY_DOCKER_TOKEN: 'sentinel-1', updater_token: 'sentinel-2' });
+
+  await cloneRepository({ url: 'https://example.test/o/r.git', projectsRoot: root });
+
+  const seen = readFileSync(dump, 'utf8');
+  expect(seen).toContain('GIT_TERMINAL_PROMPT=0');
+  expect(seen).not.toMatch(/sentinel-/);
 });
