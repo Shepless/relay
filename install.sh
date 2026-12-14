@@ -1,0 +1,71 @@
+#!/bin/sh
+# Relay installer: curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/main/install.sh | sh
+# Flags: --no-service (skip `relay service install`). Env: RELAY_REPO (owner/repo), RELAY_HOME (default ~/.relay), RELAY_VERSION.
+set -eu
+
+REPO="${RELAY_REPO:-relay-dev/relay}"
+HOME_DIR="${RELAY_HOME:-$HOME/.relay}"
+INSTALL_SERVICE=1
+for arg in "$@"; do
+  case "$arg" in
+    --no-service) INSTALL_SERVICE=0 ;;
+    *) echo "Unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+die() { echo "relay install: $*" >&2; exit 1; }
+
+command -v node >/dev/null 2>&1 || die "Node.js >= 22.13 is required (https://nodejs.org)."
+node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)' \
+  || die "Node.js >= 22.13 is required (found $(node -v))."
+command -v curl >/dev/null 2>&1 || die "curl is required."
+command -v tar >/dev/null 2>&1 || die "tar is required."
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256() { sha256sum "$1" | cut -d ' ' -f 1; }
+elif command -v shasum >/dev/null 2>&1; then
+  sha256() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
+else
+  die "sha256sum or shasum is required."
+fi
+
+if [ -n "${RELAY_VERSION:-}" ]; then
+  VERSION="${RELAY_VERSION#v}"
+else
+  VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
+    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1)"
+  [ -n "$VERSION" ] || die "could not find the latest release of $REPO."
+fi
+
+TARBALL="relay-v$VERSION.tar.gz"
+BASE="https://github.com/$REPO/releases/download/v$VERSION"
+mkdir -p "$HOME_DIR/versions" "$HOME_DIR/bin"
+STAGING="$(mktemp -d "$HOME_DIR/versions/.staging-$VERSION-XXXXXX")"
+trap 'rm -rf "$STAGING"' EXIT INT TERM
+
+echo "Downloading Relay v$VERSION..."
+curl -fsSL -o "$STAGING/$TARBALL" "$BASE/$TARBALL" || die "download of $TARBALL failed."
+curl -fsSL -o "$STAGING/SHA256SUMS.txt" "$BASE/SHA256SUMS.txt" || die "download of SHA256SUMS.txt failed."
+
+EXPECTED="$(awk -v f="$TARBALL" '{ n=$2; sub(/^\*/, "", n); if (n == f) print $1 }' "$STAGING/SHA256SUMS.txt")"
+[ -n "$EXPECTED" ] || die "SHA256SUMS.txt has no entry for $TARBALL."
+[ "$(sha256 "$STAGING/$TARBALL")" = "$EXPECTED" ] || die "SHA-256 mismatch for $TARBALL; refusing to install."
+
+mkdir "$STAGING/unpacked"
+tar -xzf "$STAGING/$TARBALL" -C "$STAGING/unpacked"
+[ -f "$STAGING/unpacked/dist/relay-cli.mjs" ] && [ -f "$STAGING/unpacked/dist/relay-server.mjs" ] || die "the release is missing its dist files."
+
+TARGET="$HOME_DIR/versions/$VERSION"
+rm -rf "$TARGET"
+mv "$STAGING/unpacked" "$TARGET"
+
+# Symlinks are swapped by rename so a running Relay never sees `current` missing.
+ln -sfn "$TARGET" "$HOME_DIR/current.next"
+mv -fT "$HOME_DIR/current.next" "$HOME_DIR/current" 2>/dev/null || { rm -f "$HOME_DIR/current"; mv "$HOME_DIR/current.next" "$HOME_DIR/current"; }
+ln -sfn "$HOME_DIR/current/dist/relay-cli.mjs" "$HOME_DIR/bin/relay"
+chmod +x "$TARGET/dist/relay-cli.mjs"
+
+echo "Installed Relay v$VERSION to $HOME_DIR. Add $HOME_DIR/bin to your PATH to run \`relay\`."
+if [ "$INSTALL_SERVICE" = 1 ]; then
+  "$HOME_DIR/bin/relay" service install || echo "Service install failed; run \`relay service install\` later or start with \`relay\`." >&2
+fi

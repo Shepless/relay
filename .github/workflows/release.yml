@@ -1,0 +1,59 @@
+# One `git tag v*` builds the zero-dependency tarball + SHA256SUMS.txt that install.sh and `relay update` both consume.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      RELAY_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - run: npm ci
+
+      - run: |
+          git config --global user.email "ci@localhost"
+          git config --global user.name "Relay CI"
+          npm run check
+
+      - run: npm run build
+
+      - run: node scripts/pack-release.mjs
+
+      - name: Upload GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" release/relay-v*.tar.gz release/SHA256SUMS.txt --title "$GITHUB_REF_NAME" --generate-notes
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type != 'tag'
+        with:
+          name: release
+          path: release/
+
+      - name: Publish to npm
+        if: github.ref_type == 'tag' && env.NPM_TOKEN != ''
+        env:
+          NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
+        run: |
+          tar -xzf release/relay-v*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP" && npm publish --access public
