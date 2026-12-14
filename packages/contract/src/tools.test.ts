@@ -62,7 +62,7 @@ test('an action tool names each of its actions with what it needs, uses every fi
   }
   const shown = (name: string, role: 'lead' | 'chat' | 'worker') => roleSchema(name, { role }).properties?.action?.enum;
   expect([shown('preview', 'lead'), shown('preview', 'worker')]).toEqual([actionsOf('preview'), ['exec']]);
-  expect([shown('artifact', 'worker'), shown('slice', 'chat')]).toEqual([['write_report', 'save_design', 'visual_qa'], ['save', 'remove', 'attach', 'detach']]);
+  expect([shown('artifact', 'worker'), shown('slice', 'chat')]).toEqual([['write_report', 'save_design', 'visual_qa'], ['save', 'remove', 'save_batch', 'attach', 'detach']]);
   expect(roleSchema('preview', { role: 'worker' }).properties).not.toHaveProperty('target');
   expect(roleSchema('tests_run', { role: 'worker' })).toBe(TOOL_REGISTRY.tests_run?.inputSchema);
 });
@@ -98,6 +98,11 @@ test('every tool names its fields, and a tool whose fields are all optional take
   expect(issues('milestone', { action: 'save', title: 'Screens', goal: 'Build the screens' })).toEqual(['goal: unknown field']);
   expect(issues('slice', { action: 'save', title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();
   expect(issues('slice', { action: 'save', title: 'Board', plan: '# Board', deps: 's-1' })).toEqual(['deps: expected array, got string']);
+  const one = { title: 'A', plan: '# A', key: 'a', deps: ['b'] };
+  expect(issues('slice', { action: 'save_batch', milestoneId: 'm-1', slices: [one] })).toBeNull();
+  expect(issues('slice', { action: 'save_batch', milestoneId: 'm-1', slices: [] })).toEqual(['slices: expected at least 1 items, got 0']);
+  expect(issues('slice', { action: 'save_batch', milestoneId: 'm-1', slices: Array.from({ length: 26 }, () => one) })).toEqual(['slices: expected at most 25 items, got 26']);
+  expect(issues('slice', { action: 'save_batch', slices: [one] })).toEqual([expect.stringContaining('milestoneId')]);
 });
 
 test('files_read lists by kind and reads a doc by path; files saves a doc from a title and body and deletes 1 to 200 paths, only on the owner\'s click', () => {

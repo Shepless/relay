@@ -56,6 +56,8 @@ export const RUNNER_ABORT_KINDS = ['no_verdict', 'runner_error'] as const satisf
 
 /** Slice kinds, 1:1 with the built-in slice-capable workflow slugs (the four delivery workflows). */
 export const SLICE_KINDS = ['feature', 'bugfix', 'docs', 'revert'] as const;
+/** The most slices one `slice` `save_batch` plans at once. */
+export const SLICE_BATCH_MAX = 25;
 
 export const BUILT_IN_WORKFLOW_SLUGS = [
   'feature', 'bugfix', 'docs', 'revert',

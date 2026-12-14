@@ -26,6 +26,7 @@ import { limitOf, transcriptPage } from './paging';
 import { idOf, optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall } from './pipeline-tools';
 import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
+import { missingSlices, saveSliceBatch, saveSliceParts, SLICE_WRITE_SQL } from './slice-batch';
 import { taskDoneTool } from './task-done';
 import { TestsJobs } from './tests-jobs';
 import { workerReadTool } from './worker-read';
@@ -68,29 +69,10 @@ const CURRENT = { slice: 'SELECT state, milestone_id AS milestoneId FROM slices 
 /** The slice the dispatch's run builds (none for a run Lead coordinates itself), through the dispatch's primary key. */
 const DISPATCH_SLICE = 'SELECT r.slice_id AS sliceId FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ? AND r.slice_id IS NOT NULL';
 interface Current { slice: { state: string; milestoneId: string }; milestone: { revision: number; code: string | null } }
-/** A slice's plan with its workflow (`?7`: null keeps it, '' clears it), acceptance checks (kept by `check_key`, so their runs stay theirs), tasks (one whose
- * text changed starts undone) and dependencies, written in one transaction: `?1` the slice, `?2` its parts as JSON. Each part statement returns the rows it wrote. */
-const SAVE = {
-  add: `INSERT INTO slices (id, milestone_id, title, position, slice_kind, spec_markdown, workflow_slug, created_at, updated_at)
-    VALUES (?1, ?2, ?3, (SELECT coalesce(max(position), 0) + 1 FROM slices WHERE milestone_id = ?2), coalesce(?4, 'feature'), ?5, nullif(?7, ''), ?6, ?6)
-    RETURNING coalesce(workflow_slug, slice_kind) AS slug`,
-  edit: `UPDATE slices SET title = ?3, slice_kind = coalesce(?4, slice_kind), spec_markdown = ?5, workflow_slug = iif(?7 IS NULL, workflow_slug, nullif(?7, '')),
-    revision = revision + 1, updated_at = ?6 WHERE id = ?1 RETURNING coalesce(workflow_slug, slice_kind) AS slug`,
-  dropChecks: "DELETE FROM acceptance_checks WHERE slice_id = ?1 AND check_key NOT IN (SELECT value ->> 'id' FROM json_each(?2)) RETURNING id",
-  keepChecks: `INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof)
-    SELECT ?1, value ->> 'id', key + 1, value ->> 'text', value ->> 'proof' FROM json_each(?2) WHERE true
-    ON CONFLICT (slice_id, check_key) DO UPDATE SET position = excluded.position, text = excluded.text, proof = excluded.proof RETURNING id`,
-  dropTasks: "DELETE FROM slice_checklist WHERE slice_id = ?1 AND text IS NOT (?2 ->> ('$[' || (position - 1) || ']')) RETURNING id",
-  addTasks: `INSERT INTO slice_checklist (slice_id, position, text) SELECT ?1, key + 1, value FROM json_each(?2)
-    WHERE key + 1 NOT IN (SELECT position FROM slice_checklist WHERE slice_id = ?1) RETURNING id`,
-  dropDeps: 'DELETE FROM slice_dependencies WHERE slice_id = ?1 AND depends_on_id NOT IN (SELECT value FROM json_each(?2))',
-  addDeps: 'INSERT OR IGNORE INTO slice_dependencies (slice_id, depends_on_id) SELECT ?1, value FROM json_each(?2)',
-} as const;
 const ADD_DECISION = `INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at)
   SELECT ?1, ?2, coalesce(max(n), 0) + 1, ?3, ?4, ?5 FROM decisions WHERE milestone_id = ?2 RETURNING id, n`;
 const DECISIONS = `SELECT id AS decisionId, n, sentence, reason, investigation_id AS investigationId, created_at AS at
   FROM decisions WHERE milestone_id = ? ORDER BY n`;
-const MISSING_SLICES = 'SELECT value AS id FROM json_each(?) WHERE value NOT IN (SELECT id FROM slices)';
 /** Whether slice `?2` is reached from the slices `?1` lists, following what each depends on: a cycle if it became their dependent. */
 const REACHES = `WITH RECURSIVE reach(id) AS (SELECT value FROM json_each(?1)
   UNION SELECT d.depends_on_id FROM slice_dependencies AS d JOIN reach AS r ON d.slice_id = r.id) SELECT 1 AS yes FROM reach WHERE id = ?2 LIMIT 1`;
@@ -340,15 +322,10 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
   };
   /** Refuses `deps` naming a slice that does not exist, or one that already depends (at any depth) on `sliceId`. */
   const checkDeps = (sliceId: string, deps: readonly string[]): void => {
-    const missing = (conn.prepare(MISSING_SLICES).all(JSON.stringify(deps)) as { id: string }[]).map((row) => row.id);
+    const missing = missingSlices(conn, deps);
     if (missing.length > 0) throw new Error(`deps name no slice of this project: ${missing.join(', ')}`);
     if (conn.prepare(REACHES).get(JSON.stringify(deps), sliceId)) throw new Error(`deps would make slice ${sliceId} depend on itself`);
   };
-  /** Runs a slice save's part statements on `sliceId` with `parts`, announcing each `table` row they wrote. */
-  const saveParts = (table: string, sliceId: string, parts: unknown, ...statements: string[]): void => {
-    for (const sql of statements) for (const { id } of conn.prepare(sql).all(sliceId, JSON.stringify(parts)) as { id: number }[]) conn.changed(table, id);
-  };
-
   return {
     roadmap: {
       /** The plan; only milestone `milestoneId`, or only slices in `state`, when asked; released and archived milestones only when asked or named. */
@@ -424,16 +401,24 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
           const owner = was?.milestoneId ?? optionalId(args, 'milestoneId', 'milestone');
           if (owner === undefined) throw new Error('a new slice needs the milestoneId it belongs to');
           if (deps !== undefined) checkDeps(sliceId, deps);
-          const saved = conn.prepare(was ? SAVE.edit : SAVE.add).get(sliceId, owner, title, kind, plan, now(), workflow ?? null) as { slug: string };
-          saveParts('acceptance_checks', sliceId, checkItems, SAVE.dropChecks, SAVE.keepChecks);
-          saveParts('slice_checklist', sliceId, tasks, SAVE.dropTasks, SAVE.addTasks);
-          if (deps !== undefined) saveParts('slice_dependencies', sliceId, deps, SAVE.dropDeps, SAVE.addDeps);
+          const saved = conn.prepare(was ? SLICE_WRITE_SQL.edit : SLICE_WRITE_SQL.add).get(sliceId, owner, title, kind, plan, now(), workflow ?? null) as { slug: string };
+          saveSliceParts(conn, 'acceptance_checks', sliceId, checkItems, SLICE_WRITE_SQL.dropChecks, SLICE_WRITE_SQL.keepChecks);
+          saveSliceParts(conn, 'slice_checklist', sliceId, tasks, SLICE_WRITE_SQL.dropTasks, SLICE_WRITE_SQL.addTasks);
+          if (deps !== undefined) saveSliceParts(conn, 'slice_dependencies', sliceId, deps, SLICE_WRITE_SQL.dropDeps, SLICE_WRITE_SQL.addDeps);
           conn.changed('slices', sliceId);
           conn.changed('milestones', owner);
           return { milestoneId: owner, slug: saved.slug };
         });
         changed(caller, { sessionUpdate: 'roadmap_change', entity: 'slice', sliceId, milestoneId, title, op: existing === undefined ? 'created' : 'edited', workflowSlug: slug });
         return { sliceId, checks: valid.checks, tasks: valid.tasks };
+      },
+      /** Plans 1 to 25 slices of a milestone, their deps naming each other by key or existing slices by id, all or none. */
+      save_batch: (args, caller) => {
+        const saved = saveSliceBatch(conn, args, workflows(), now());
+        for (const { sliceId, title, slug } of saved.slices) {
+          changed(caller, { sessionUpdate: 'roadmap_change', entity: 'slice', sliceId, milestoneId: saved.milestoneId, title, op: 'created', workflowSlug: slug });
+        }
+        return { milestoneId: saved.milestoneId, slices: saved.slices.map(({ key, sliceId, checks, tasks }) => ({ ...(key === undefined ? {} : { key }), sliceId, checks, tasks })) };
       },
     },
   };

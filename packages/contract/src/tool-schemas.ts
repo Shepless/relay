@@ -8,7 +8,7 @@ import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest'
 import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
-import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
+import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
 import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
 
@@ -219,6 +219,13 @@ const SLICE_DESCRIPTION = [
  * Every tool of several actions, by its name. An action a role is not given is left out of the schema that role is
  * shown (`roleSchema` in tools.ts), with the fields only it uses.
  */
+/** One slice of a `slice` `save_batch`: its `key` names it for the `deps` of the batch's other slices. */
+const BATCH_SLICE = obj({ title: text('The slice\'s title.'), plan: text('The plan, in Markdown.') }, {
+  key: text('A name unique in the batch, for other slices\' deps to refer to this one.'), kind: choice(SLICE_KINDS, 'What kind of change the slice is.'),
+  workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
+  deps: texts('Keys of other slices in the batch, or ids of existing slices, that must be merged before this one is built.'),
+});
+
 const ACTION_SETS = {
   roadmap: {
     fields: {
@@ -276,11 +283,13 @@ const ACTION_SETS = {
       workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
       deps: texts('The slice ids that must be merged before this one is built.'),
       afterSliceId: text('The slice it goes after ("move"); none puts it first.'),
+      slices: { ...list(BATCH_SLICE, `The planned slices, 1 to ${SLICE_BATCH_MAX}, each with its own title and plan ("save_batch").`, SLICE_BATCH_MAX), minItems: 1 },
       path: recordPath, note: str(`The note: ${ATTACH_NOTE}.`),
     },
     actions: {
       save: { does: 'Add a slice, or change a planned one.', needs: ['title', 'plan'], takes: ['sliceId', 'kind', 'milestoneId', 'workflowSlug', 'deps'] },
       remove: { does: 'Ask the owner to remove a planned slice never run.', needs: ['sliceId'] },
+      save_batch: { does: 'Add 1 to 25 planned slices to a milestone in one atomic write: all are saved or none. A slice\'s deps may name another slice of the batch by its key, or an existing slice id.', needs: ['milestoneId', 'slices'] },
       move: { does: 'Move a planned slice to another milestone.', needs: ['sliceId', 'milestoneId'], takes: ['afterSliceId'] },
       attach: { does: `Attach to a slice ${ATTACHED}; its own note wins over its milestone's.`, needs: ['sliceId', 'path'], takes: ['note'] },
       detach: { ...DETACH, needs: ['sliceId', 'path'] },

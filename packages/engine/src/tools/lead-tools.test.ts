@@ -502,6 +502,41 @@ test('slice save keeps only a valid plan of a planned slice, syncing its checks 
   expect(parts(sliceId).checks.map((check) => check.key)).toEqual(['b', 'c']);
 });
 
+test('slice save_batch plans 1 to 25 slices atomically: keys name batch slices before or after, ids name existing ones, any fault writes nothing', async () => {
+  const engine = await leadEngine(async () => undefined);
+  new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
+  new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Existing', position: 1 });
+  await engine.session.receive({ type: 'snapshot.workflows', workflows: [DELIVERY], catalog: [] });
+  const item = (key: string, deps?: string[], extra: Record<string, unknown> = {}) => ({ key, title: key, plan: PLAN, ...(deps === undefined ? {} : { deps }), ...extra });
+  const batch = (slices: unknown[], extra: Record<string, unknown> = {}) => asLead(engine, 'slice', { action: 'save_batch', milestoneId: OLD, slices, ...extra });
+  const count = (sql: string) => (engine.conn.prepare(sql).get() as { n: number }).n;
+  const rows = () => [count('SELECT count(*) AS n FROM slices'), count('SELECT count(*) AS n FROM slice_dependencies'), count('SELECT count(*) AS n FROM acceptance_checks')];
+  const refused: [string, unknown[], Record<string, unknown>?][] = [
+    ['key a is used twice', [item('a'), item('a')]],
+    ['deps make a cycle among a', [item('a', ['a'])]],
+    ['deps make a cycle among a, b, c', [item('a', ['c']), item('b', ['a']), item('c', ['b']), item('d')]],
+    ['no key of the batch and are no slice id: ghost', [item('a', ['ghost'])]],
+    [`deps name no slice of this project: ${NO_SLICE}`, [item('a'), item('b', ['a', NO_SLICE])]],
+    ['No milestone 00000000-0000-4000-8000-0000000000ff', [item('a')], { milestoneId: '00000000-0000-4000-8000-0000000000ff' }],
+    ['slices[1]: The plan', [item('a'), item('b', undefined, { plan: '## Outcome\nIt works.' })]],
+    ['No workflow nope', [item('a'), item('b', undefined, { workflowSlug: 'nope' })]],
+  ];
+  for (const [message, slices, extra] of refused) {
+    await expect(batch(slices, extra), message).rejects.toThrow(message);
+    expect(rows(), message).toEqual([1, 0, 0]);
+  }
+
+  // b waits on a later slice (c) and on an existing one; c waits on a.
+  const { slices } = await batch([item('b', ['c', SLICE]), item('a'), item('c', ['a'], { workflowSlug: 'delivery' })]) as { slices: { key: string; sliceId: string }[] };
+  expect(slices.map((each) => each.key)).toEqual(['b', 'a', 'c']);
+  const id = (key: string) => slices.find((each) => each.key === key)?.sliceId;
+  const deps = engine.conn.prepare('SELECT slice_id AS s, depends_on_id AS d FROM slice_dependencies ORDER BY s, d').all();
+  expect(deps).toEqual(expect.arrayContaining([{ s: id('b'), d: id('c') }, { s: id('b'), d: SLICE }, { s: id('c'), d: id('a') }]));
+  expect(deps).toHaveLength(3);
+  expect(rows()).toEqual([4, 3, 3]);
+  expect(engine.conn.prepare('SELECT title FROM slices WHERE milestone_id = ? ORDER BY position').all(OLD).map((row) => (row as { title: string }).title)).toEqual(['Existing', 'b', 'a', 'c']);
+});
+
 test('milestone save and slice save post one roadmap_changes item per turn: created stays created, saving by id is an edit, outside a turn the write stands', async () => {
   const ids: Record<string, string> = {};
   const engine = await leadEngine(async ({ tools, token }) => {
