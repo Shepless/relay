@@ -178,6 +178,39 @@ test('MCP Test is reported on its card only, and Sign in opens a tab in the clic
   expect(screen.calls('integrations.mcp').at(-1)).toEqual({ op: 'oauthStart', id: 'notion', redirectOrigin: window.location.origin });
   await screen.answer('integrations.mcp', { servers: [], authorizationUrl: 'https://auth.example.com/authorize?x=1' });
   expect(tab.location.href).toBe('https://auth.example.com/authorize?x=1');
+
+  click('Sign in', mcpCard('notion'));
+  await screen.fail('integrations.mcp', 'no metadata');
+  expect(tab.close).toHaveBeenCalledOnce();
+  expect(find('[role="alert"]', mcpCard('notion')).textContent).toBe('Sign-in failed: no metadata');
+});
+
+test('MCP Test reports a failure the server answered but did not record, and stays quiet when the card already shows it', async () => {
+  const screen = renderIntegrations();
+  await screen.show([], [server('a'), server('b')]);
+  const result = { ok: false, message: 'Sign in first', toolCount: null, toolNames: [], httpKind: null, authRequired: true, testedAt: 1 };
+  click('Test', mcpCard('a'));
+  await screen.answer('integrations.mcp', { servers: [server('a'), server('b')], testResult: result });
+  expect(find('[role="alert"]', mcpCard('a')).textContent).toBe('Test failed: Sign in first');
+  click('Test', mcpCard('b'));
+  await screen.answer('integrations.mcp', { servers: [server('a'), server('b', { status: 'error', lastError: 'Sign in first' })], testResult: result });
+  expect(mcpCard('b').querySelector('[role="alert"]')).toBeNull();
+});
+
+test('a blocked Sign in tab shows the URL as a link and a paste field that finishes the sign-in', async () => {
+  vi.stubGlobal('open', vi.fn(() => null));
+  const screen = renderIntegrations();
+  await screen.show([], [server('notion', { authMode: 'oauth', entries: [], oauth: oauth('auth_required'), status: 'untested' })]);
+  click('Sign in', mcpCard('notion'));
+  await screen.answer('integrations.mcp', { servers: [], authorizationUrl: 'https://auth.example.com/authorize' });
+  expect(mcpCard('notion').querySelector('a')?.getAttribute('href')).toBe('https://auth.example.com/authorize');
+  const input = find<HTMLInputElement>('input', mcpCard('notion'));
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, '  http://localhost/cb?code=1 ');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  click('Finish', mcpCard('notion'));
+  expect(screen.calls('integrations.mcp').at(-1)).toEqual({ op: 'oauthFinish', id: 'notion', callbackUrl: 'http://localhost/cb?code=1' });
 });
 
 test('Add connection opens the catalog: Docker / OCI registry opens the registry modal, a preset or Custom opens the MCP form', async () => {

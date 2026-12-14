@@ -252,7 +252,7 @@ function ConnectionCard({ connection, testing, onTest, onEdit, onRemove }: Conne
         {connection.status === 'needs_secret' ? (
           <Button size="sm" onClick={() => onEdit(true)}>Add token</Button>
         ) : (
-          <Button size="sm" icon="refresh-cw" disabled={testing} onClick={onTest}>{testing ? 'Testing…' : 'Test'}</Button>
+          <Button size="sm" icon="refresh-cw" loading={testing} disabled={testing} onClick={onTest}>{testing ? 'Testing…' : 'Test'}</Button>
         )}
       </Row>
     </Card>
