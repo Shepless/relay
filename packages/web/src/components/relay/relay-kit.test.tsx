@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { sliceStatusOf } from '@relay-v3/contract';
 import { act, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, test, vi } from 'vitest';
-import { HeaderSlotOutlet, HeaderSlotProvider } from '../../layouts/header-slot';
+import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet, useRightRailSlot } from '../../layouts/header-slot';
 import { cn } from '../../ui/cn';
 import { BELOW_MD } from '../../ui/use-media-query';
 import { Badge, Monogram } from './Badge';
@@ -421,6 +422,28 @@ test('PageHeader lays out inline with no outlet, and portals into the HeaderSlot
   }
   const toolbar = mount(<Toolbar result="5 slices"><span>filters</span></Toolbar>);
   expect(toolbar.textContent).toBe('filters5 slices');
+});
+
+function PortaledRail() {
+  const slot = useRightRailSlot();
+  const rail = <Rail side="right" topBarAligned label="Lead panel">items</Rail>;
+  return slot === null ? <div id="inline">{rail}</div> : createPortal(rail, slot);
+}
+
+test('a right rail portals into the full-height outlet beside the top bar and page, aligned to the 52px top bar; standalone it stays inline', () => {
+  const shell = mount(
+    <HeaderSlotProvider>
+      <AppShell topBar={<TopBar><HeaderSlotOutlet /></TopBar>} aside={<RightRailSlotOutlet />}><PortaledRail /></AppShell>
+    </HeaderSlotProvider>,
+  );
+  const column = one(shell, 'aside').parentElement;
+  expect(column?.parentElement?.lastElementChild).toBe(column); // trailing sibling of the top bar + page column
+  expect(shell.querySelector('main aside')).toBeNull();
+  expect(one(shell, 'aside > div').className).toEqual(expect.stringContaining('h-13'));
+  expect(one(shell, 'aside > div').className).toEqual(expect.stringContaining('border-b border-border'));
+  const empty = mount(<HeaderSlotProvider><AppShell topBar={<TopBar>x</TopBar>} aside={<RightRailSlotOutlet />}>page</AppShell></HeaderSlotProvider>);
+  expect(empty.querySelector('aside')).toBeNull();
+  expect(mount(<PortaledRail />).querySelector('#inline aside')).not.toBeNull();
 });
 
 test('the four templates lay out; the feed sits at the bottom with mt-auto, never justify-end, so a tall one scrolls from its top', () => {

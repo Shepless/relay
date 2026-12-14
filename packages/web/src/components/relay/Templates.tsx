@@ -9,12 +9,14 @@ interface AppShellProps {
   readonly topBar: ReactNode;
   /** NavRail on desktop. */
   readonly nav?: ReactNode;
+  /** A full-height column after the top bar and page (the right-rail outlet). */
+  readonly aside?: ReactNode;
   /** Exactly one template. */
   readonly children: ReactNode;
   readonly className?: string;
 }
 
-export function AppShell({ topBar, nav, children, className }: AppShellProps) {
+export function AppShell({ topBar, nav, aside, children, className }: AppShellProps) {
   return (
     <div className={cn('relative flex min-h-0 overflow-hidden bg-background text-foreground', className)}>
       {nav}
@@ -22,6 +24,7 @@ export function AppShell({ topBar, nav, children, className }: AppShellProps) {
         {topBar}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</main>
       </div>
+      {aside}
     </div>
   );
 }
@@ -62,16 +65,18 @@ interface RailProps {
   /** Replaces the label row, e.g. Tabs for LeadRail. */
   readonly header?: ReactNode;
   readonly side?: 'left' | 'right';
+  /** The header row is the top bar's 52px, for a rail that sits beside it at full height. */
+  readonly topBarAligned?: boolean;
   /** Names the landmark when `header` replaces the label; defaults to `label`. */
   readonly 'aria-label'?: string;
   readonly children: ReactNode;
 }
 
 /** The 280px list rail used by every master list and by LeadRail. */
-export function Rail({ label, count, action, header, side = 'left', 'aria-label': ariaLabel, children }: RailProps) {
+export function Rail({ label, count, action, header, side = 'left', topBarAligned, 'aria-label': ariaLabel, children }: RailProps) {
   return (
     <aside aria-label={ariaLabel ?? label} className={cn('flex min-h-0 w-rail-list shrink-0 flex-col border-border', side === 'left' ? 'border-r' : 'border-l')}>
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4">
+      <div className={cn('flex shrink-0 items-center gap-2 border-b border-border px-4', topBarAligned ? 'h-13' : 'h-11')}>
         {header ?? (
           <>
             <span className="relay-overline text-muted-foreground">{label}</span>

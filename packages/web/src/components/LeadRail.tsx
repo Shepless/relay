@@ -1,5 +1,7 @@
 import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery, XL_UP } from '../ui/use-media-query';
@@ -47,11 +49,14 @@ export function LeadRail(props: LeadRailProps) {
 
 function DockedRail(props: LeadRailProps) {
   const view = useRailView(props);
-  return (
-    <Rail side="right" aria-label="Lead panel" header={<Tabs variant="bar" items={view.tabs} value={view.tab} onValueChange={view.select} />}>
+  const slot = useRightRailSlot();
+  const rail = (
+    <Rail side="right" topBarAligned aria-label="Lead panel" header={<Tabs variant="bar" items={view.tabs} value={view.tab} onValueChange={view.select} />}>
       {view.panel}
     </Rail>
   );
+  // In the shell the rail takes the full-height column beside the top bar; standalone it stays inline.
+  return slot === null ? rail : createPortal(rail, slot);
 }
 
 interface LeadActivityProps extends LeadRailProps {

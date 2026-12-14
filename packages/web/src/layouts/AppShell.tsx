@@ -8,7 +8,7 @@ import { NavDrawer, NavRail, TopBar } from '../components/relay/Shell';
 import { AppShell as ShellFrame } from '../components/relay/Templates';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { HeaderSlotOutlet, HeaderSlotProvider } from './header-slot';
+import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet } from './header-slot';
 import { navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsHref, settingsRootHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
 
 interface AppShellProps {
@@ -106,6 +106,7 @@ export function AppShell({ location, sidebarHeader, projectTitle = null, onOpenP
     <HeaderSlotProvider>
       <ShellFrame
         className="h-full"
+        aside={<RightRailSlotOutlet />}
         topBar={<TopBar leading={leading}><HeaderSlotOutlet /></TopBar>}
         nav={phone ? undefined : <DesktopRail location={location} sidebarHeader={sidebarHeader} unreadScreens={unreadScreens} updateTo={updateTo} backLabel={backLabel} settingsCloseHref={settingsCloseHref} footer={footer} />}
       >
