@@ -13,6 +13,7 @@ type RunningAgent = NonNullable<RpcOutput<'chat.list'>['running']>[number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
 type Transcript = RpcOutput<'chat.transcript'>;
 type TurnMeta = NonNullable<Transcript['turnMeta']>[number];
+type ThreadModelUsage = NonNullable<NonNullable<RpcOutput<'chat.item'>['threadUsage']>['byModel']>[number];
 type ChatContext = RpcOutput<'chat.item'>['context'];
 
 /** How many rows a page holds when the caller names no `limit`. */
@@ -117,6 +118,15 @@ const CONTEXT = `SELECT context_used AS used, context_size AS size, coalesce(tel
   WHERE session_id = ? AND context_used IS NOT NULL AND context_size IS NOT NULL ORDER BY ordinal DESC LIMIT 1`;
 
 /**
+ * What each runner and model has used in chat `?`, over its finished turns (a stopped or failed turn's partial usage is not the thread's):
+ * `partial` counts those that reported none, so a total can say it undercounts. One walk of the chat's turns by `(session_id, ordinal)`.
+ */
+const THREAD_USAGE = `SELECT coalesce(runner_kind, ?2) AS runner, model_id AS model, count(*) AS turns, sum(input_tokens) AS inputTokens, sum(output_tokens) AS outputTokens,
+    sum(cache_read_tokens) AS cacheReadTokens, sum(cache_write_tokens) AS cacheWriteTokens, sum(cost_usd) AS costUsd,
+    sum(coalesce(telemetry_quality, 'partial') = 'partial') AS partialTurns, max(id) AS lastTurnId
+  FROM turns WHERE session_id = ?1 AND state = 'done' GROUP BY runner_kind, model_id ORDER BY min(ordinal)`;
+
+/**
  * What was typed into chats (`SENT_ALL`) or into one chat (`SENT_IN`, through its user-message index), newest first,
  * numbered by item id; Relay's own messages are left out once read.
  */
@@ -218,7 +228,23 @@ export class ChatReads {
     if (model !== null) options['model'] = model;
     if (effort !== null) options['effort'] = effort;
     const context = (this.conn.prepare(CONTEXT).get(sessionId) as NonNullable<ChatContext> | undefined) ?? null;
-    return { chat: summary(chat), options, draftText, context };
+    return { chat: summary(chat), options, draftText, context, threadUsage: this.threadUsage(sessionId, runner) };
+  }
+
+  /** What chat `sessionId` has used across every runner and model it ran on (a turn that named no runner ran on the chat's own `runner`). */
+  private threadUsage(sessionId: string, runner: string): NonNullable<RpcOutput<'chat.item'>['threadUsage']> {
+    const rows = this.conn.prepare(THREAD_USAGE).all(sessionId, runner) as unknown as (ThreadModelUsage & { lastTurnId: number })[];
+    const sum = (pick: (row: ThreadModelUsage) => number): number => rows.reduce((total, row) => total + pick(row), 0);
+    return {
+      asOfTurnId: rows.length === 0 ? null : Math.max(...rows.map((row) => row.lastTurnId)),
+      totalTurns: sum((row) => row.turns), totalInputTokens: sum((row) => row.inputTokens), totalOutputTokens: sum((row) => row.outputTokens),
+      totalCacheReadTokens: sum((row) => row.cacheReadTokens), totalCacheWriteTokens: sum((row) => row.cacheWriteTokens), totalCostUsd: sum((row) => row.costUsd),
+      hasPartialTelemetry: rows.some((row) => row.partialTurns > 0),
+      byModel: rows.map((row) => ({
+        runner: row.runner, model: row.model, turns: row.turns, inputTokens: row.inputTokens, outputTokens: row.outputTokens,
+        cacheReadTokens: row.cacheReadTokens, cacheWriteTokens: row.cacheWriteTokens, costUsd: row.costUsd, partialTurns: row.partialTurns,
+      })),
+    };
   }
 
   /**

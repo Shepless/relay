@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { EFFORTS, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
-import { addCompacted, compactPrompt, markSwitched, payloadOf, withHandOver } from '../views/chat-items';
+import { addCompacted, compactPrompt, handoffSummaryWithMeta, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
 import type { PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
@@ -85,10 +85,15 @@ export const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || ch
  * `prompt` as chat `sessionId` is sent it: a fresh thread (`fresh`) is first told its role, assembled with the rules and docs when it can be. Lead gets Relay's own
  * instructions; a legacy chat of another agent name (kept in an existing `project.db`) gets only its role, so its rules and docs still frame it.
  */
-function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boolean, { assemble }: ChatRunnerOptions): Promise<string> | string {
+function framed(sessionId: string, chat: ChatRoute, prompt: string, fresh: boolean, { assemble }: ChatRunnerOptions, onAssembled?: (attachedDocs: readonly string[]) => void): Promise<string> | string {
   if (!fresh) return prompt;
   const instructions = isLead(chat) ? LEAD_INSTRUCTIONS : '';
-  return assemble ? assemble({ sessionId, instructions, task: prompt }) : [instructions, prompt].filter(Boolean).join('\n\n');
+  return assemble ? assemble({ sessionId, instructions, task: prompt, ...(onAssembled ? { onAssembled } : {}) }) : [instructions, prompt].filter(Boolean).join('\n\n');
+}
+
+/** How a turn that ran on a new thread (`summary`: told the chat so far) or a resumed one (null) carried the chat on. */
+function handoffSource(turnId: number, summary: { text: string; carriedTurns: number } | null, attachedDocs: readonly string[]): HandoffSource {
+  return summary === null ? { strategy: 'same_provider_switch', turnId } : { strategy: 'fresh_handoff', turnId, ...summary, attachedDocs };
 }
 
 /** The route `chat` runs on, exactly as the owner picked it, or why it cannot run. */
@@ -256,12 +261,13 @@ export class ChatRunner {
         if (flight?.turnId === turnId) flight.prompted = true;
         // A thread opened new (a first turn, a retry, a move, a runner that lost the conversation) is told the conversation so far.
         const { fresh } = acp;
-        const prompt = withHandOver(conn, this.readBlob, { sessionId, turnId, fresh }, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
-        const sent = await framed(sessionId, chat, prompt, fresh, this.options);
+        const { prompt, summary } = this.handedOver(sessionId, turnId, fresh, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
+        const docs: { attached: readonly string[] } = { attached: [] };
+        const sent = await framed(sessionId, chat, prompt, fresh, this.options, (attached) => { docs.attached = attached; });
         if (!(await this.stillRunning(sessionId, turnId, acp))) return; // stopped or steered while its prompt was made
         const end = await acp.prompt(sent, 'owner', turnId);
         if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
-        else this.ran(sessionId, turnId, acp);
+        else this.ran(sessionId, turnId, acp, handoffSource(turnId, summary, docs.attached));
       });
     } catch (error) {
       this.fail(sessionId, turnId, reasonOf(error));
@@ -270,11 +276,17 @@ export class ChatRunner {
     }
   }
 
+  /** `body` for turn `turnId`, told the conversation so far first on a thread opened new (`fresh`); the summary is kept for the handoff it records. */
+  private handedOver(sessionId: string, turnId: number, fresh: boolean, body: string): { prompt: string; summary: { text: string; carriedTurns: number } | null } {
+    const summary = fresh ? handoffSummaryWithMeta(this.options.conn, this.readBlob, sessionId, turnId) : null;
+    return { prompt: withHandOver(summary?.text ?? '', body), summary };
+  }
+
   /** An answered turn on `acp`: the conversation it ran on is kept (a thread opened new for it is saved), and the chat's pending moves have now run. */
-  private ran(sessionId: string, turnId: number, acp: AcpSession): void {
-    const { conn } = this.options;
+  private ran(sessionId: string, turnId: number, acp: AcpSession, handoff: HandoffSource): void {
+    const { conn, blobs } = this.options;
     acp.saveThread();
-    conn.transaction(() => conn.prepare(TURN_DONE).get(turnId) && markSwitched(conn, sessionId, turnId, this.now()));
+    conn.transaction(() => conn.prepare(TURN_DONE).get(turnId) && markSwitched(conn, sessionId, turnId, this.now(), () => prepareHandoff(conn, blobs, sessionId, handoff)));
   }
 
   /** Whether turn `turnId` still runs; stopped as it was taken, while its approval ran or its prompt was made, nothing is sent and its runner is ended as the stop would have. */
@@ -316,7 +328,9 @@ export class ChatRunner {
       if (halted()) throw new Error(HALTED);
       let acp = await this.sessionFor(sessionId, chat, route);
       const mode = acp.supportsCommand('compact') ? 'native' : 'handoff';
-      const prompt = compactPrompt(conn, this.readBlob, sessionId, mode, instructions);
+      const summary = mode === 'handoff' ? handoffSummaryWithMeta(conn, this.readBlob, sessionId, null) : { text: '', carriedTurns: 0 };
+      const prompt = compactPrompt(summary.text, mode, instructions);
+      let attachedDocs: readonly string[] = [];
       if (mode === 'handoff') {
         await this.retire(sessionId, acp);
         if (halted()) throw new Error(HALTED);
@@ -335,13 +349,14 @@ export class ChatRunner {
       opened({ mode, turnId });
       let saved = mode !== 'handoff';
       const send = async (): Promise<void> => {
-        const sent = mode === 'handoff' ? await framed(sessionId, chat, prompt, true, this.options) : prompt;
+        const sent = mode === 'handoff' ? await framed(sessionId, chat, prompt, true, this.options, (docs) => { attachedDocs = docs; }) : prompt;
         if (halted() || !conn.prepare(STILL_RUNNING).get(turnId)) return;
         const end = await acp.prompt(sent, 'compact', turnId);
         if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
         else if (end.state === 'done' && !halted() && conn.prepare(TURN_DONE).get(turnId)) {
           if (mode === 'handoff') { acp.saveThread(); saved = true; }
-          addCompacted(conn, sessionId, turnId, route, this.now());
+          const source: HandoffSource = mode === 'native' ? { strategy: 'native_compact', turnId } : { strategy: 'fresh_handoff', turnId, ...summary, attachedDocs };
+          addCompacted(conn, sessionId, turnId, route, this.now(), () => prepareHandoff(conn, this.options.blobs, sessionId, source));
         }
       };
       const done = send().catch((error: unknown) => this.fail(sessionId, turnId, reasonOf(error)));

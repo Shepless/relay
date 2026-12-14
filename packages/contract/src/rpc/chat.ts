@@ -1,6 +1,49 @@
-import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer } from '../schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string, type Infer } from '../schema';
 import { count, done, limit, milestoneId, name, page, procedure, runner, sessionId, sliceId, timestamp } from './common';
 import { mentionCandidate } from './roadmap';
+
+/** How a model switch or compaction carried the conversation on: the runner's own `/compact`, a fresh session told a summary, or the same provider's thread resumed. */
+const handoffStrategy = oneOf(['native_compact', 'fresh_handoff', 'same_provider_switch']);
+
+const modelSwitchHandoff = object({
+  beforeTokens: nullable(count),
+  carriedTokens: nullable(count),
+  droppedTurns: count,
+  droppedToolCalls: count,
+  /** The carried-over text: whole up to 2048 bytes, else a 512-byte preview while `handoffBlobHash` names the full text. */
+  carriedSummary: optional(string()),
+  /** Set when the full carried text is kept in `blobs/`; read lazily through `chat.itemBlob`. */
+  handoffBlobHash: optional(name),
+  /** The house rules and Living Docs the fresh session was given. */
+  attachedDocs: array(name),
+  strategy: handoffStrategy,
+});
+
+const threadModelUsage = object({
+  runner,
+  model: nullable(string()),
+  turns: count,
+  inputTokens: count,
+  outputTokens: count,
+  cacheReadTokens: count,
+  cacheWriteTokens: count,
+  costUsd: number({ min: 0 }),
+  /** Turns of this model that reported no usage, so its totals undercount. */
+  partialTurns: count,
+});
+
+/** A chat's cumulative usage across every provider and model it has run on, as of its latest finished turn. */
+const threadUsage = object({
+  asOfTurnId: nullable(count),
+  totalTurns: count,
+  totalInputTokens: count,
+  totalOutputTokens: count,
+  totalCacheReadTokens: count,
+  totalCacheWriteTokens: count,
+  totalCostUsd: number({ min: 0 }),
+  hasPartialTelemetry: boolean(),
+  byModel: array(threadModelUsage),
+});
 
 const chatSummary = object({
   sessionId,
@@ -87,6 +130,8 @@ const chatItem = discriminated(
     kind: literal('model_switch'), ...itemBase,
     fromRunner: nullable(runner), fromModel: nullable(string()), toRunner: runner, toModel: nullable(string()),
     reason: oneOf(['rate_limit', 'you_chose', 'compacted']), status: oneOf(['pending', 'switched']),
+    /** How the conversation was carried on; absent while pending and on a switch made before it was recorded. */
+    handoff: optional(modelSwitchHandoff),
   }),
   /** The milestones and slices Lead's roadmap tools saved or removed in this turn: one item per turn, revised as it goes. */
   object({ kind: literal('roadmap_changes'), ...itemBase, milestones: array(roadmapMilestoneChange), slices: array(roadmapSliceChange) }),
@@ -167,6 +212,7 @@ export const CHAT_PROCEDURES = {
     object({
       chat: chatSummary, options: record(string()), draftText: optional(string()),
       context: optional(nullable(object({ used: count, size: count, quality: oneOf(['full', 'partial']) }))),
+      threadUsage: optional(threadUsage),
     }),
   ),
   /**

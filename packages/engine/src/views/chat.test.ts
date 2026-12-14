@@ -44,7 +44,7 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   };
   expect(patches(sent, 'chats')).toEqual([{ type: 'view.patch', subId: 'chats', rev: 1, view: { name: 'chats', value: { chats: [summary], folders: [], more: false } } }]);
   expect(patches(sent, 'needs')[0]?.view).toEqual({ name: 'needs', value: { needs: [] } });
-  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' }, draftText: '', context: null });
+  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' }, draftText: '', context: null, threadUsage: expect.objectContaining({ totalTurns: 0, byModel: [] }) });
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: lead });
   const transcript = await rpc(engine, 'chat.transcript', { sessionId: lead });
   expect(transcript).not.toHaveProperty('turns');
@@ -330,7 +330,7 @@ test('a chat page reads one bounded seek whatever the chat holds, its turns\' me
 
   const first = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).itemsSince(lead, 0, [], 50));
   const revised = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).itemsSince(lead, 1000, [7, 1500], 50));
-  const item = await withinBudget(conn.db, { maxQueries: 2 }, (db) => reads(db).item(lead));
+  const item = await withinBudget(conn.db, { maxQueries: 3 }, (db) => reads(db).item(lead)); // the chat, its context, its usage by model
   const byChat = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => reads(db).revisedByChat([7], [5000]));
 
   expect(first.items?.map((item) => item.ordinal)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));

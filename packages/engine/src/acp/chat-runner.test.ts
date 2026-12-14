@@ -620,9 +620,19 @@ test('a move shows pending until the next turn runs on the new route, which a ne
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Carry on' });
   await engine.runner.sent(lead);
-  expect(await switches(engine, lead)).toMatchObject([{ ...moved, status: 'switched' }]);
+  const [switched] = await switches(engine, lead);
+  expect(switched).toMatchObject({ ...moved, status: 'switched' });
   expect(live.calls[1]?.slice(0, 2)).toEqual(['initialize', 'session/new']);
   const handedOver = live.prompts[1] ?? '';
+  // A hand-over past 2 KB keeps only a preview inline and its whole text in blobs/, read when opened; the failed turn's message is not one it dropped or carried.
+  const summary = handedOver.slice(0, handedOver.indexOf('\n\n---\n\n'));
+  expect(switched?.handoff).toMatchObject({
+    strategy: 'fresh_handoff', beforeTokens: 0, carriedTokens: Math.ceil(summary.length / 4), droppedTurns: 0, droppedToolCalls: 0, attachedDocs: [],
+    handoffBlobHash: expect.stringMatching(/^[0-9a-f]{64}$/u) as string,
+  });
+  expect(Buffer.byteLength(switched?.handoff?.carriedSummary ?? '', 'utf8')).toBeLessThanOrEqual(512);
+  expect((await rpc(engine, 'chat.itemBlob', { sessionId: lead, itemId: switched?.id as number })).text).toBe(summary);
+  expect(engine.conn.prepare('SELECT count(*) AS n FROM item_blobs WHERE item_id = ?').get(switched?.id as number)).toEqual({ n: 1 });
   expect(handedOver).toContain('You: Noted');
   expect(handedOver).toContain('Owner: Plan xxx');
   expect(handedOver.endsWith('---\n\nCarry on')).toBe(true);
@@ -657,6 +667,10 @@ test('compacting runs the runner\'s own /compact when advertised, else hands the
       .toEqual({ source: 'compact', state: 'done', used: 9231 });
     expect((await rpc(engine, 'chat.item', { sessionId: lead })).context).toEqual({ used: 9231, size: 1048576, quality: 'partial' });
     expect(await switches(engine, lead)).toMatchObject([{ ...compacted, turnId }]);
+    const [divider] = await switches(engine, lead);
+    expect(divider?.handoff).toMatchObject(mode === 'native'
+      ? { strategy: 'native_compact', beforeTokens: 26830, carriedTokens: 9231, droppedTurns: 1, droppedToolCalls: 0, attachedDocs: [] }
+      : { strategy: 'fresh_handoff', beforeTokens: 26830, droppedTurns: 0, droppedToolCalls: 0 });
     // The divider reaches the open chat with the context the compaction measured.
     await until(() => engine.sent.some((message) => message.type === 'stream.delta' && message.stream.name === 'chat'
       && (message.stream.chunk.turnMeta ?? []).some((meta) => meta.turnId === turnId && meta.contextUsed === 9231)));
@@ -672,6 +686,31 @@ test('compacting runs the runner\'s own /compact when advertised, else hands the
       expect(live.ended).toEqual(new Set([1]));
     }
   }
+});
+
+test('a same-runner move resumes the thread (same_provider_switch, nothing dropped) and a move to another runner hands over fresh, with the rules and docs it was given and the tool calls left behind', async () => {
+  const recordsDir = mkdtempSync(join(tmpdir(), 'relay-chat-handoff-'));
+  made.push({ remove: () => rmSync(recordsDir, { recursive: true, force: true }) });
+  mkdirSync(join(recordsDir, 'docs'));
+  writeFileSync(join(recordsDir, 'docs', 'house.md'), '---\ntitle: house\nsummary: House guide.\nalwaysInclude: true\n---\n\nHouse notes.\n');
+  const live = runners(({ update, text }) => {
+    if (text.endsWith('One')) update({ sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'read', title: 'Read plan.ts', status: 'completed' });
+    update(CAPTURED.claude.usageUpdate);
+    return Promise.resolve({ stopReason: 'end_turn' });
+  });
+  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, recordsDir);
+  const { lead } = engine;
+  const turn = async (text: string, route: { runner: string; model: string }): Promise<void> => {
+    if (route.model !== 'opus') await rpc(engine, 'chat.update', { set: 'move', sessionId: lead, ...route });
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text });
+    await engine.runner.sent(lead);
+  };
+  await turn('One', { runner: 'claude', model: 'opus' });
+  await turn('Two', { runner: 'claude', model: 'sonnet' });
+  await turn('Three', { runner: 'codex', model: 'gpt-5' });
+  const [same, cross] = (await switches(engine, lead)).map((item) => item.handoff);
+  expect(same).toEqual({ strategy: 'same_provider_switch', beforeTokens: 26830, carriedTokens: 26830, droppedTurns: 0, droppedToolCalls: 0, attachedDocs: [] });
+  expect(cross).toMatchObject({ strategy: 'fresh_handoff', beforeTokens: 26830, droppedTurns: 0, droppedToolCalls: 1, attachedDocs: ['Global rules', 'Project rules', 'docs/house.md'] });
 });
 
 test('ChatRunner acquires and releases global chat leases for chat turns and defers external_thread_id persistence until compact handoff succeeds', async () => {

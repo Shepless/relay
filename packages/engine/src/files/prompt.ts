@@ -75,6 +75,8 @@ export interface AgentPrompt {
   readonly sessionId: string;
   readonly instructions: string;
   readonly task: string;
+  /** Told what the house rules and docs given whole were, once the prompt is made (a chat's hand-over records them). */
+  readonly onAssembled?: (attachedDocs: readonly string[]) => void;
 }
 
 /** Makes an agent's prompt and records the docs it was given whole; session `sessionId` must already exist. */
@@ -86,9 +88,10 @@ const hashOf = (text: string): string => createHash('sha256').update(text).diges
 
 export function promptAssembler(conn: Pick<SqlConnection, 'prepare' | 'transaction'>, sources: PromptSources): PromptAssembler {
   const now = sources.now ?? Date.now;
-  return async ({ sessionId, instructions, task }) => {
+  return async ({ sessionId, instructions, task, onAssembled }) => {
     const [globalRules, projectRules, docs] = await Promise.all([sources.globalRules(), sources.projectRules(), loadLivingDocs(sources.recordsDir)]);
     const prompt = assemblePrompt({ instructions, globalRules, projectRules, docs, recordsDir: sources.recordsDir, task });
+    onAssembled?.([...(globalRules.trim() ? ['Global rules'] : []), ...(projectRules.trim() ? ['Project rules'] : []), ...prompt.included.map((doc) => doc.path)]);
     if (prompt.included.length === 0) return prompt.text;
     const at = now();
     const delivered = conn.prepare(DELIVERED);
