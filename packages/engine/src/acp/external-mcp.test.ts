@@ -27,6 +27,13 @@ test('lead_and_playbooks resolves for lead and playbook only; all_agents for eve
   expect(resolve).toHaveBeenCalledTimes(4);
 });
 
+test('an empty resolve keys like no servers; more servers than one IPC call admits resolve in batches', async () => {
+  expect(await setup([descriptor('a', 'all_agents')], vi.fn(async () => [])).mcp.for('lead')).toEqual({ servers: [], fingerprint: '' });
+  const { mcp, resolve } = setup(Array.from({ length: 40 }, (_, i) => descriptor(`s${i}`, 'all_agents')));
+  expect((await mcp.for('lead')).servers).toHaveLength(40);
+  expect(resolve.mock.calls.map(([ids]) => ids.length)).toEqual([32, 8]);
+});
+
 test('a rejected resolve answers empty and logs a line without the error text', async () => {
   const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const { mcp } = setup([descriptor('a', 'all_agents')], vi.fn(async () => Promise.reject(new Error('Bearer SECRET'))));

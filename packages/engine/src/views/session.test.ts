@@ -31,6 +31,9 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
   await session.receive({ type: 'lease.deny', requestId: renew.requestId, reason: 'expired' });
 
   expect(session.snapshots).toEqual({ workflows: { workflows: [], catalog: [] }, quota: { subscriptions: [] }, config: { settings: {} }, secrets: {}, mcp: [] });
+  const servers = [{ id: 'docs', slug: 'docs', scope: 'all_agents' }] as const;
+  await session.receive({ type: 'snapshot.mcp', servers });
+  expect(session.snapshots.mcp).toEqual(servers);
   expect(await renewed).toBe('expired');
   expect(sent.slice(0, 4)).toEqual([
     { type: 'lifecycle.ready', version: '3.0.0' },

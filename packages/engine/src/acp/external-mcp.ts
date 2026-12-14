@@ -1,7 +1,7 @@
 // Resolves the external MCP servers a new agent session starts with: filters the host's descriptors by session kind, pulls their
 // fresh credentials on demand over IPC, and fingerprints them so a live chat notices a changed set or rotated credential.
 import { createHash } from 'node:crypto';
-import { mcpAttachesTo, type McpSessionKind, type ResolvedMcpServer } from '@relay-v3/contract';
+import { MCP_RESOLVE_BATCH, mcpAttachesTo, type McpSessionKind, type ResolvedMcpServer } from '@relay-v3/contract';
 import type { Snapshots } from '../views/session';
 
 export interface ExternalMcp {
@@ -20,6 +20,13 @@ function fingerprintOf(servers: readonly ResolvedMcpServer[]): string {
 
 class ResolveTimeout extends Error {}
 
+/** One `host.mcp.resolve` per batch of ids the IPC schema admits, so a project with many servers still resolves them all. */
+async function resolveAll(ids: readonly string[], resolve: (serverIds: readonly string[]) => Promise<readonly ResolvedMcpServer[]>) {
+  const batches: (readonly string[])[] = [];
+  for (let at = 0; at < ids.length; at += MCP_RESOLVE_BATCH) batches.push(ids.slice(at, at + MCP_RESOLVE_BATCH));
+  return (await Promise.all(batches.map(resolve))).flat();
+}
+
 export function externalMcp(deps: {
   readonly enabled: () => NonNullable<Snapshots['mcp']>;
   readonly resolve: (serverIds: readonly string[]) => Promise<readonly ResolvedMcpServer[]>;
@@ -33,8 +40,9 @@ export function externalMcp(deps: {
       let timer: NodeJS.Timeout | undefined;
       const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new ResolveTimeout()), timeoutMs)));
       try {
-        const servers = await Promise.race([deps.resolve(ids), late]);
-        return { servers, fingerprint: fingerprintOf(servers) };
+        const servers = await Promise.race([resolveAll(ids, deps.resolve), late]);
+        // None resolved (a failed refresh, a server no longer attachable) keys the same as none enabled, so a chat isn't restarted.
+        return servers.length === 0 ? NONE : { servers, fingerprint: fingerprintOf(servers) };
       } catch (error) {
         // Only the failure's kind is logged: a refusal's own message could echo a credential.
         const reason = error instanceof ResolveTimeout ? 'timed out' : 'refused';

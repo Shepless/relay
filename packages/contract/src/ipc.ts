@@ -158,11 +158,16 @@ const releaseJobOutput = object({
 type ReleaseJobInput = Infer<typeof releaseJobInput>;
 export type ReleaseJobOutput = Infer<typeof releaseJobOutput>;
 
+/** The most server ids one `host.mcp.resolve` call carries; a caller with more resolves them in batches. */
+export const MCP_RESOLVE_BATCH = 32;
+
 /**
  * The external MCP servers an engine is about to open a session with, unsealed (engine-only, never in `RPC_CATALOG`).
  * Plaintext crosses IPC only in this answer; the server answers for the calling engine's own project alone.
  */
-const mcpResolveInput = object({ serverIds: refine(array(name), (ids) => (ids.length >= 1 && ids.length <= 32 ? null : 'expected 1 to 32 server ids')) });
+const mcpResolveInput = object({
+  serverIds: refine(array(name), (ids) => (ids.length >= 1 && ids.length <= MCP_RESOLVE_BATCH ? null : `expected 1 to ${MCP_RESOLVE_BATCH} server ids`)),
+});
 const mcpResolveOutput = object({ servers: array(resolvedMcpServer) });
 type McpResolveInput = Infer<typeof mcpResolveInput>;
 type McpResolveOutput = Infer<typeof mcpResolveOutput>;
