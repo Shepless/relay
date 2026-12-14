@@ -172,9 +172,7 @@ async function auth(action: string | undefined): Promise<number> {
   return 0;
 }
 
-async function main(argv: readonly string[]): Promise<number> {
-  if (!nodeVersionOk(process.versions.node)) return out(`Relay needs Node ${MIN_NODE.join('.')} or newer; this is ${process.versions.node}.`), 1;
-  const [command, ...rest] = argv;
+function dispatch(command: string | undefined, rest: readonly string[]): Promise<number> | number {
   switch (command) {
     case undefined:
     case 'start': return start(rest[0]);
@@ -187,6 +185,12 @@ async function main(argv: readonly string[]): Promise<number> {
     case '_apply-update': return applyDetached(rest);
     default: return out(HELP), command === '--help' || command === '-h' ? 0 : 1;
   }
+}
+
+async function main(argv: readonly string[]): Promise<number> {
+  if (!nodeVersionOk(process.versions.node)) return out(`Relay needs Node ${MIN_NODE.join('.')} or newer; this is ${process.versions.node}.`), 1;
+  const [command, ...rest] = argv;
+  return dispatch(command, rest);
 }
 
 main(process.argv.slice(2)).then(
