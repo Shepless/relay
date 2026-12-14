@@ -312,7 +312,8 @@ export function hostAccessHandlers(service: () => HostAccessApi): { readonly 'gl
         case 'get':
           return { access: accessView(access.get()) };
         case 'set': {
-          const { cloudflare, op: _op, ...rest } = input;
+          // `rest` keeps `op`, which the service ignores: it reads only the access fields it knows.
+          const { cloudflare, ...rest } = input;
           const cf = cloudflare === undefined ? {} : { cfTeamDomain: cloudflare.teamDomain, cfAudience: cloudflare.audience, cfAllowedEmails: cloudflare.allowedEmails };
           return { access: accessView(await access.set({ ...rest, ...cf })) };
         }
@@ -541,11 +542,17 @@ function assertEngineAccessOp(input: RpcInput<'global.host.access'>, current: Ho
     throw new CodedError('invalid', `${what} may only be done by the owner in System Settings → Server & Updates`);
   };
   if (input.op === 'revealToken' || input.op === 'rotateToken') refuse('Revealing or rotating the access token');
-  if (input.op !== 'set') return;
-  const authMode = input.authMode ?? current.authMode;
-  if (input.authMode === 'local' && current.authMode !== 'local') refuse('Switching sign-in to this machine only');
-  if (input.listenMode === 'network' && authMode === 'local') refuse('Listening on the network without sign-in');
-  if (input.cloudflare?.allowedEmails.length === 0 && (current.cloudflare?.allowedEmails.length ?? 0) > 0) refuse('Clearing the allowed emails');
+  const weakening = input.op === 'set' ? accessWeakening(input, current) : null;
+  if (weakening !== null) refuse(weakening);
+}
+
+/** What a `set` would weaken in who is let in, or null when it weakens nothing. */
+function accessWeakening(change: Extract<RpcInput<'global.host.access'>, { op: 'set' }>, current: HostAccessView): string | null {
+  const authMode = change.authMode ?? current.authMode;
+  if (change.authMode === 'local' && current.authMode !== 'local') return 'Switching sign-in to this machine only';
+  if (change.listenMode === 'network' && authMode === 'local') return 'Listening on the network without sign-in';
+  if (change.cloudflare?.allowedEmails.length === 0 && (current.cloudflare?.allowedEmails.length ?? 0) > 0) return 'Clearing the allowed emails';
+  return null;
 }
 
 async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
