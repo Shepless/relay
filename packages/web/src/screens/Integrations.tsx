@@ -1,7 +1,8 @@
-import { INTEGRATION_CATALOG, integrationByKey, type IntegrationConnection } from '@relay-v3/contract';
+import { INTEGRATION_CATALOG, integrationByKey, type IntegrationConnection, type McpServer } from '@relay-v3/contract';
 import { useCallback, useState, type ReactNode } from 'react';
 import { IntegrationModal } from '../components/IntegrationModal';
 import { IntegrationRemoveDialog } from '../components/IntegrationRemoveDialog';
+import { McpServersSection } from '../components/McpServersSection';
 import { BrandIcon } from '../components/relay/BrandIcon';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Banner, Section, Skeleton } from '../components/relay/Extras';
@@ -41,13 +42,14 @@ export function Integrations() {
 function IntegrationsScreen({ onRetry }: { readonly onRetry: () => void }) {
   const phone = useMediaQuery(BELOW_MD);
   const view = useView(INTEGRATIONS);
-  const connections = useLastReady(view)?.connections ?? null;
+  const listing = useLastReady(view);
+  const connections = listing?.connections ?? null;
   const [editing, setEditing] = useState<Editing | null>(null);
   const [removing, setRemoving] = useState<IntegrationConnection | null>(null);
   const add = () => setEditing({ connection: null, focusToken: false });
   let body: ReactNode;
   if (connections !== null) {
-    body = <Listing connections={connections} onEdit={(connection, focusToken) => setEditing({ connection, focusToken })} onRemove={setRemoving} />;
+    body = <Listing connections={connections} mcpServers={listing?.mcpServers ?? null} onEdit={(connection, focusToken) => setEditing({ connection, focusToken })} onRemove={setRemoving} />;
   } else if (view.status === 'error') {
     body = <ReadFailure message={view.message} onRetry={onRetry} />;
   } else body = <Loading />;
@@ -95,12 +97,13 @@ function Loading() {
 
 interface ListingProps {
   readonly connections: readonly IntegrationConnection[];
+  readonly mcpServers: readonly McpServer[] | null;
   readonly onEdit: (connection: IntegrationConnection, focusToken: boolean) => void;
   readonly onRemove: (connection: IntegrationConnection) => void;
 }
 
 /** The two sections: Built in, which needs nothing, and Connected, the saved connections. */
-function Listing({ connections, onEdit, onRemove }: ListingProps) {
+function Listing({ connections, mcpServers, onEdit, onRemove }: ListingProps) {
   const socket = useTransport();
   const [testing, setTesting] = useState<ReadonlySet<string>>(new Set());
   const [testError, setTestError] = useState<string | null>(null);
@@ -134,6 +137,7 @@ function Listing({ connections, onEdit, onRemove }: ListingProps) {
             </Grid>
           )}
         </Section>
+        <McpServersSection servers={mcpServers} />
       </Page>
     </>
   );

@@ -29,7 +29,7 @@ function renderIntegrations() {
   let rev = 0;
   const latest = (name: string) => sent.findLast((message) => message.call?.name === name)?.callId;
   return {
-    show: (connections: object[]) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'integrations')?.subId, rev: ++rev, view: { name: 'integrations', value: { catalog: INTEGRATION_CATALOG, connections, mcpServers: [] } } }),
+    show: (connections: object[], mcpServers: object[] = []) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'integrations')?.subId, rev: ++rev, view: { name: 'integrations', value: { catalog: INTEGRATION_CATALOG, connections, mcpServers } } }),
     calls: (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: latest(name), answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: latest(name), error: { code: 'failed', message } }),
@@ -236,4 +236,18 @@ test('a passed Test is recorded on the new connection, and a failing follow-up t
   await screen.answer('integrations.connections', listing);
   expect(screen.calls('integrations.connections').map((call) => (call as { op: string }).op).slice(-2)).toEqual(['test', 'edit']);
   expect(dialog()).toBeNull();
+});
+
+test('the MCP servers section sits below Connected, counts the host\'s servers and removes one through the shared confirm', async () => {
+  const screen = renderIntegrations();
+  await screen.show([], [{
+    id: 'linear', name: 'Linear', slug: 'linear', transport: 'http', url: 'https://mcp.linear.app/sse', httpKind: 'sse', authMode: 'headers', command: null, args: [],
+    entries: [], oauth: null, defaultScope: 'lead_and_playbooks', status: 'connected', toolCount: 14, toolNames: [], lastTestedAt: null, lastError: null, usedByProjects: 2, createdAt: 0, updatedAt: 0,
+  }]);
+  expect(Array.from(document.querySelectorAll('section h2')).map((each) => each.textContent?.slice(0, 11))).toEqual(['Built in2No', 'Connected0', 'MCP servers']);
+  expect(section('MCP servers').querySelector('h2')?.textContent).toContain('1');
+  await pick('Linear actions', 'Remove…');
+  expect(dialog()?.textContent).toContain('Remove Linear?');
+  click('Remove', dialog() as HTMLElement);
+  expect(screen.calls('integrations.mcp')).toEqual([{ op: 'remove', id: 'linear' }]);
 });
