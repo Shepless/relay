@@ -73,7 +73,7 @@ describe('testCloudflareCerts', () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 
-  test.each(['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', 'ff02::1', '::ffff:127.0.0.1'])('a name resolving to %s is refused, even beside a public address', async (address) => {
+  test.each(['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', 'ff02::1', '::ffff:127.0.0.1', '::ffff:7f00:1', 'not-an-ip'])('a name resolving to %s is refused, even beside a public address', async (address) => {
     const fetchJson = vi.fn(certs);
     const result = await testCloudflareCerts('team.example.com', { resolve: async () => ['104.16.0.1', address], fetchJson });
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('private') });
@@ -84,6 +84,8 @@ describe('testCloudflareCerts', () => {
     const run = (fetchJson: () => Promise<{ status: number; body: unknown }>) => testCloudflareCerts('team.example.com', { resolve: publicIp, fetchJson });
     expect((await run(async () => ({ status: 404, body: null }))).error).toContain('404');
     expect((await run(async () => ({ status: 200, body: { keys: [] } }))).ok).toBe(false);
+    expect((await run(async () => ({ status: 200, body: { keys: 'bad' } }))).error).toContain('no signing keys');
+    expect((await run(async () => ({ status: 200, body: { keys: [null] } }))).error).toContain('no signing keys');
     expect((await run(async () => { throw new Error('redirect'); })).error).toBe('redirect');
   });
 });

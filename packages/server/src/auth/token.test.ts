@@ -77,3 +77,19 @@ test('an address gets 10 unlock attempts a minute, then 429 with Retry-After unt
   clock += 61_000;
   expect((await unlock(gate, TOKEN, '198.51.100.7')).status).toBe(200);
 });
+
+test('a client that aborts mid-body gets no reply and no unhandled rejection', async () => {
+  const gate = make();
+  const aborted = Object.assign(new Readable({ read() { this.destroy(new Error('aborted')); } }), { headers: { 'content-type': 'application/json' }, socket: { remoteAddress: '203.0.113.50' } }) as unknown as IncomingMessage;
+  const out: Out = { status: 0, headers: {}, body: '' };
+  const response = Object.assign(res(out), { destroyed: true }) as ServerResponse;
+  await expect(gate.unlock(aborted, response)).resolves.toBeUndefined();
+  expect(out.status).toBe(0);
+});
+
+test('Secure is set from the first, case-insensitive x-forwarded-proto hop', async () => {
+  const gate = make();
+  const out: Out = { status: 0, headers: {}, body: '' };
+  await gate.unlock(req('203.0.113.51', { 'x-forwarded-proto': 'HTTPS, http' }, JSON.stringify({ token: TOKEN })), res(out));
+  expect(out.headers['set-cookie']).toContain('; Secure');
+});

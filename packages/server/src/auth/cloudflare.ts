@@ -197,9 +197,18 @@ function normalizeHost(input: string): string | null {
 
 /** Whether an address is one the server must never be made to call: this host, its network, or a non-unicast one. */
 function isInternalAddress(address: string): boolean {
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1];
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(address);
+  const mapped = hex ? hexPairToV4(hex[1] as string, hex[2] as string) : /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1];
   const ip = mapped ?? address.toLowerCase();
-  return isIP(ip) === 4 ? isInternalV4(ip) : isInternalV6(ip);
+  if (isIP(ip) === 4) return isInternalV4(ip);
+  // anything that is not a well-formed IPv6 literal is refused rather than trusted
+  return isIP(ip) !== 6 || isInternalV6(ip);
+}
+
+/** `::ffff:7f00:1` carries the IPv4 address 127.0.0.1 in its last two groups. */
+function hexPairToV4(high: string, low: string): string {
+  const [h, l] = [parseInt(high, 16), parseInt(low, 16)];
+  return `${h >> 8}.${h & 0xff}.${l >> 8}.${l & 0xff}`;
 }
 
 /** IPv4 ranges as `[first octet, second-octet low, second-octet high]`: unspecified, private, loopback, CGNAT, link-local. */
@@ -229,8 +238,9 @@ async function fetchJson(url: string): Promise<{ status: number; body: unknown }
 }
 
 function signingKeyCount(body: unknown): number {
-  const keys = (body as { keys?: JsonWebKey[] } | null)?.keys ?? [];
-  return keys.filter((jwk) => jwk.kty === 'RSA' && typeof jwk['kid'] === 'string').length;
+  const keys: unknown = (body as { keys?: unknown } | null)?.keys;
+  if (!Array.isArray(keys)) return 0;
+  return keys.filter((jwk: unknown) => jwk !== null && typeof jwk === 'object' && (jwk as JsonWebKey).kty === 'RSA' && typeof (jwk as { kid?: unknown }).kid === 'string').length;
 }
 
 /** Checks that a team's Access certs URL answers, without letting a typed hostname reach this host's own network. */

@@ -82,7 +82,10 @@ export function tokenProvider(options: TokenOptions): TokenGate {
   };
 
   const cookieOf = (headers: IncomingHttpHeaders): string | undefined => /(?:^|;\s*)relay_session=([^;]+)/.exec(headers.cookie ?? '')?.[1];
-  const secure = (req: IncomingMessage): string => (req.headers['x-forwarded-proto'] === 'https' || 'encrypted' in req.socket ? '; Secure' : '');
+  const secure = (req: IncomingMessage): string => {
+    const proto = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]?.trim().toLowerCase();
+    return proto === 'https' || 'encrypted' in req.socket ? '; Secure' : '';
+  };
   const attrs = (req: IncomingMessage, maxAge: number): string => `; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure(req)}`;
 
   return {
@@ -97,6 +100,7 @@ export function tokenProvider(options: TokenOptions): TokenGate {
       const ip = req.socket.remoteAddress ?? 'unknown';
       if (!allow(ip)) return reply(res, 429, { error: 'Too many attempts. Try again in a minute.' }, { 'retry-after': String(RATE_WINDOW_MS / 1000) });
       const submitted = await readToken(req);
+      if (res.writableEnded || res.destroyed) return;
       if (submitted === undefined || !safeEqual(digest(submitted), expected)) return reply(res, 401, { error: "That token isn't valid. It may have been rotated." });
       const sessionId = randomBytes(16).toString('base64url');
       const iat = Math.floor(now() / 1000);
@@ -120,15 +124,16 @@ function reply(res: ServerResponse, status: number, body: unknown, headers: Reco
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers }).end(JSON.stringify(body));
 }
 
+/** Undefined for a bad, oversized or aborted body: a client that resets mid-upload rejects the stream and must not crash the server. */
 async function readToken(req: IncomingMessage): Promise<string | undefined> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > MAX_BODY_BYTES) return undefined;
-    chunks.push(chunk);
-  }
   try {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) return undefined;
+      chunks.push(chunk);
+    }
     const { token } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { token?: unknown };
     return typeof token === 'string' ? token : undefined;
   } catch {
