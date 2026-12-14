@@ -6,7 +6,7 @@ const MAX_PAGES = 10;
 const MAX_TOOLS = 500;
 const FALLBACK_STATUSES = [400, 404, 405];
 
-export interface ProbeResult {
+interface ProbeResult {
   ok: boolean;
   message: string;
   toolCount: number | null;
@@ -16,7 +16,7 @@ export interface ProbeResult {
   wwwAuthenticate: string | null;
 }
 
-export interface ProbeHttpDeps {
+interface ProbeHttpDeps {
   fetch: typeof fetch;
   version: string;
   /** Overall deadline for the whole probe; defaults to 10 s. */

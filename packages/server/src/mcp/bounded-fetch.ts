@@ -1,4 +1,4 @@
-export const DEFAULT_MAX_BYTES = 1_000_000;
+const DEFAULT_MAX_BYTES = 1_000_000;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const REDACTED = '••••';
 const MAX_MESSAGE_CHARS = 300;
@@ -9,7 +9,7 @@ export class BodyTooLargeError extends Error {
   }
 }
 
-export interface BoundedLimits {
+interface BoundedLimits {
   timeoutMs?: number;
   maxBytes?: number;
   /** An outer deadline shared by several requests; the per-request timeout still applies. */
