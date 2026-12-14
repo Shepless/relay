@@ -504,23 +504,28 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
     case 'global.projects.remove':
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
-    case 'global.workflows.list':
-    case 'global.workflows.change':
-      assertOwnWorkflowScope(projectId, call.input.projectId);
-      return answerGlobal(routes, call);
     case 'global.server.status':
       return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
-    case 'integrations.mcp':
-      assertEngineMcpOp(call.input);
-      return answerGlobal(routes, call);
-    case 'global.subscriptions.change':
-      assertEngineSubscriptionOp(call.input);
-      return answerGlobal(routes, call);
-    case 'global.subscriptions.signIn':
-      assertEngineSignInOp(call.input.op);
-      return answerGlobal(routes, call);
     default:
+      assertEngineGlobalCall(projectId, call);
       return answerGlobal(routes, call);
+  }
+}
+
+/** Refuses a project-less host procedure an engine may make only in part: the owner's screens are never limited so. */
+function assertEngineGlobalCall(projectId: string, call: Extract<HostCall, { name: HostGlobalName }>): void {
+  switch (call.name) {
+    case 'global.workflows.list':
+    case 'global.workflows.change':
+      return assertOwnWorkflowScope(projectId, call.input.projectId);
+    case 'integrations.mcp':
+      return assertEngineMcpOp(call.input);
+    case 'global.subscriptions.change':
+      return assertEngineSubscriptionOp(call.input);
+    case 'global.subscriptions.signIn':
+      return assertEngineSignInOp(call.input.op);
+    default:
+      return;
   }
 }
 
