@@ -1,10 +1,10 @@
 #!/bin/sh
 # Relay installer: curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/main/install.sh | sh
-# Flags: --no-service (skip `relay service install`). Env: RELAY_REPO (owner/repo), RELAY_HOME (default ~/.relay), RELAY_VERSION.
+# Flags: --no-service (skip `relay service install`). Env: RELAY_REPO (owner/repo), RELAY_INSTALL_DIR (default ~/.relay), RELAY_VERSION.
 set -eu
 
-REPO="${RELAY_REPO:-relay-dev/relay}"
-HOME_DIR="${RELAY_HOME:-$HOME/.relay}"
+REPO="${RELAY_REPO:-Shepless/relay}"
+HOME_DIR="${RELAY_INSTALL_DIR:-$HOME/.relay}"
 INSTALL_SERVICE=1
 for arg in "$@"; do
   case "$arg" in
@@ -55,17 +55,17 @@ mkdir "$STAGING/unpacked"
 tar -xzf "$STAGING/$TARBALL" -C "$STAGING/unpacked"
 [ -f "$STAGING/unpacked/dist/relay-cli.mjs" ] && [ -f "$STAGING/unpacked/dist/relay-server.mjs" ] || die "the release is missing its dist files."
 
+chmod +x "$STAGING/unpacked/dist/relay-cli.mjs"
 TARGET="$HOME_DIR/versions/$VERSION"
 rm -rf "$TARGET"
 mv "$STAGING/unpacked" "$TARGET"
 
-# Symlinks are swapped by rename so a running Relay never sees `current` missing.
+# Symlinks are swapped by rename(2) so a running Relay never sees `current` missing; `mv -T` is GNU-only, so Node does the rename portably.
 ln -sfn "$TARGET" "$HOME_DIR/current.next"
-mv -fT "$HOME_DIR/current.next" "$HOME_DIR/current" 2>/dev/null || { rm -f "$HOME_DIR/current"; mv "$HOME_DIR/current.next" "$HOME_DIR/current"; }
+node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$HOME_DIR/current.next" "$HOME_DIR/current"
 ln -sfn "$HOME_DIR/current/dist/relay-cli.mjs" "$HOME_DIR/bin/relay"
-chmod +x "$TARGET/dist/relay-cli.mjs"
 
 echo "Installed Relay v$VERSION to $HOME_DIR. Add $HOME_DIR/bin to your PATH to run \`relay\`."
 if [ "$INSTALL_SERVICE" = 1 ]; then
-  "$HOME_DIR/bin/relay" service install || echo "Service install failed; run \`relay service install\` later or start with \`relay\`." >&2
+  RELAY_INSTALL_DIR="$HOME_DIR" "$HOME_DIR/bin/relay" service install || echo "Service install failed; run \`relay service install\` later or start with \`relay\`." >&2
 fi

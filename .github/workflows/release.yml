@@ -14,7 +14,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       RELAY_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v4
@@ -51,9 +50,12 @@ jobs:
           path: release/
 
       - name: Publish to npm
-        if: github.ref_type == 'tag' && env.NPM_TOKEN != ''
+        if: github.ref_type == 'tag'
         env:
-          NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          tar -xzf release/relay-v*.tar.gz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP" && npm publish --access public
+          [ -n "${NODE_AUTH_TOKEN:-}" ] || { echo "NPM_TOKEN not set; skipping npm publish."; exit 0; }
+          PKG="$RUNNER_TEMP/npm-pkg"
+          rm -rf "$PKG" && mkdir -p "$PKG"
+          tar -xzf release/relay-v*.tar.gz -C "$PKG"
+          cd "$PKG" && npm publish --access public
