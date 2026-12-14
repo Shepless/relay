@@ -1,5 +1,5 @@
 import { recordUrlOf, type RunId } from '@relay-v3/contract';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
@@ -38,7 +38,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
   const run = rail?.playbooks.find((each) => each.runId === runId) ?? null;
   const [openedStep, setOpenedStep] = useState<Step | null>(null);
   const { record, recordError, setRecordError, openRecord, closeRecord } = useOpenedRecord();
-  const title = run?.title ?? 'Playbook';
+  const title = run === null ? 'Playbook' : subjectOf(run);
   const watched = useWatchedStep(run, openedStep, title);
   return (
     <>
@@ -49,7 +49,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
         className="max-md:h-[92vh]"
         title={title}
         badges={run === null ? undefined : <RunBadges run={run} />}
-        footer={run === null ? undefined : <RunFooter run={run} actions={actions} />}
+        footer={run === null ? undefined : runFooter(run, actions)}
       >
         <div className="flex min-w-0 flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
           {run === null ? (
@@ -85,23 +85,38 @@ function useWatchedStep(run: Run | null, openedStep: Step | null, title: string)
   }, [openedStep, run, title]);
 }
 
-/** `ui_design` → `Ui design`: the workflow's slug as a readable pill. */
+const SUBJECT_MAX = 80;
+
+/** The run's subject for the heading: the objective's first line, up to its first sentence, cut at a word when long;
+ * the workflow's title when there is no objective. (`run.title` is the workflow's title, so it goes in the pill.) */
+function subjectOf(run: Run) {
+  const line = run.objective.trim().split('\n')[0]?.trim() ?? '';
+  const sentence = line.split(/(?<=[.!?])\s/)[0] ?? '';
+  if (sentence === '') return run.title;
+  if (sentence.length <= SUBJECT_MAX) return sentence;
+  const cut = sentence.slice(0, SUBJECT_MAX);
+  const space = cut.lastIndexOf(' ');
+  return `${space > 0 ? cut.slice(0, space) : cut}…`;
+}
+
+/** `ui_design` → `Ui design`: the workflow's slug as a readable pill, when the run carries no workflow title. */
 const workflowWord = (slug: string) => {
   const words = slug.replace(/[_-]+/g, ' ').trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
-const runningStep = (run: Run) => run.steps.find((step) => step.status === 'running');
+/** The step whose route the header shows: the running one, else the latest that ran on a model (at a gate, once done). */
+const routedStep = (run: Run) => run.steps.find((step) => step.status === 'running') ?? run.steps.findLast((step) => step.model !== undefined);
 const routeOf = (step: Step) => (step.model === undefined ? null : step.runner === undefined ? step.model : `${step.model} · ${step.runner}`);
 
 function RunBadges({ run }: { readonly run: Run }) {
   const style = RUN_STYLE[run.state];
   const now = useNow(run.state === 'running');
-  const active = runningStep(run);
-  const route = active === undefined ? null : routeOf(active);
+  const routed = routedStep(run);
+  const route = routed === undefined ? null : routeOf(routed);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <Badge variant="outline">{workflowWord(run.workflowSlug)}</Badge>
+      <Badge variant="outline">{run.title === '' ? workflowWord(run.workflowSlug) : run.title}</Badge>
       <StatusBadge tone={style.tone} icon={false}>{style.word}</StatusBadge>
       <span className="caption text-muted-foreground">{duration((run.state === 'running' ? now : run.updatedAt) - run.createdAt)}</span>
       <span className="caption text-muted-foreground">{run.steps.filter((step) => step.status === 'succeeded').length}/{run.steps.length} steps</span>
@@ -110,11 +125,11 @@ function RunBadges({ run }: { readonly run: Run }) {
   );
 }
 
-/** The sticky bar: Stop while running, the gate's answers while it waits. */
-function RunFooter({ run, actions }: { readonly run: Run; readonly actions: PlaybookSlideOverProps['actions'] }) {
+/** The sticky bar: Stop while running, the gate's answers while it waits; none (so the sheet draws no empty footer) after. */
+function runFooter(run: Run, actions: PlaybookSlideOverProps['actions']): ReactNode | undefined {
   if (run.state === 'running') return <StopBar runId={run.runId} stop={actions.stop} />;
   if (run.state === 'awaiting_gate') return <GateBar runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />;
-  return null;
+  return undefined;
 }
 
 /** The whole objective in a framed card; a long one folds to a few lines (at a word, never mid-word) and unfolds on ask. */
@@ -183,8 +198,9 @@ function StepItem({ step, number, last, now, openRecord, onOpen }: StepItemProps
         {step.artifacts.length > 0 && (
           <ul className="flex min-w-0 flex-col gap-1">
             {step.artifacts.map((artifact) => (
-              <li key={artifact.path} className="min-w-0 rounded-md border border-border bg-card">
-                <RecordRow artifact={artifact} openRecord={openRecord} />
+              <li key={artifact.path} className="flex min-w-0 items-center gap-1 rounded-md border border-border bg-card pr-1">
+                <div className="min-w-0 flex-1"><RecordRow artifact={artifact} openRecord={null} /></div>
+                <Button variant="ghost" size="sm" onClick={() => openRecord(artifact.path)} aria-label={`Open ${artifact.title}`}>Open</Button>
               </li>
             ))}
           </ul>

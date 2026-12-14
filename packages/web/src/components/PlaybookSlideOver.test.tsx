@@ -19,7 +19,7 @@ const step = (name: string, type: string, status: string, over: object = {}) => 
 const REPORT = { type: 'report', title: 'Launch research', path: 'reports/launch-research.md' };
 /** A playbook run as the `workRail` view carries it: one step done (kept a report, ran in a session), then the gate. */
 const run = (state: string, over: object = {}) => ({
-  runId: RUN, workflowSlug: 'ui_design', title: 'Plan the launch', objective: 'Find the best launch week', state, error: null, createdAt: 0, updatedAt: 0,
+  runId: RUN, workflowSlug: 'ui_design', title: 'UI Design', objective: 'Find the best launch week. Then plan around it.', state, error: null, createdAt: 0, updatedAt: 0,
   steps: [
     step('research', 'agent', 'succeeded', { sessionId: SESSION, artifacts: [REPORT], startedAt: 1_000, endedAt: 66_000, model: 'opus-5', runner: 'claude', summary: 'Found week 12' }),
     step('approve plan', 'gate', state === 'awaiting_gate' ? 'waiting' : 'succeeded', { gateNote: state === 'awaiting_gate' ? undefined : 'Go' }),
@@ -85,11 +85,12 @@ test('a run opens as an inspector sheet that follows the workRail view: loading,
   expect(screen.sent.filter((message) => message.type === 'view.sub').map((message) => message.view?.name)).toEqual(['workRail']);
 
   screen.show(run('awaiting_gate'));
-  expect(title()).toBe('Plan the launch');
+  expect(title()).toBe('Find the best launch week.');
   expect(header()).toContain('Waiting for approval');
   expect(header()).toContain('1/2 steps');
-  expect(header()).toContain('Ui design');
+  expect(header()).toContain('UI Design');
   expect(header()).not.toContain('ui_design');
+  expect(header()).toContain('opus-5 · claude'); // the latest routed step, while the run waits at its gate
   expect(dialog()?.querySelector('section[aria-label="Objective"]')?.textContent).toContain('Find the best launch week');
   expect(text()).toContain('opus-5 · claude');
   expect(text()).toContain('Found week 12');
@@ -100,6 +101,7 @@ test('a run opens as an inspector sheet that follows the workRail view: loading,
 
   screen.show(run('completed'));
   expect(header()).toContain('Completed');
+  expect(dialog()?.querySelector('footer')).toBeNull();
   expect(text()).toContain('Your note: Go');
   expect(dialog()?.querySelector('textarea')).toBeNull();
 
@@ -115,14 +117,14 @@ test('a kept record opens in the viewer from its row, and a step that ran opens 
   const screen = open();
   screen.show(run('completed'));
 
-  await act(async () => button(/Launch research/).click());
+  await act(async () => button('Open Launch research').click());
   expect(fetched).toEqual([recordUrlOf('p1', REPORT.path)]);
   // a record that is gone is said, in the sheet, rather than opening an empty viewer
   expect(text()).toContain('reports/launch-research.md: This file is no longer there.');
 
   act(() => button('Open research transcript').click());
   const sheets = Array.from(document.querySelectorAll('[role="dialog"] h2'), (each) => each.textContent);
-  expect(sheets).toEqual(['Plan the launch', 'Plan the launch · research']);
+  expect(sheets).toEqual(['Find the best launch week.', 'Find the best launch week. · research']);
 });
 
 test('a long objective is whole in the card and folds on ask', () => {
@@ -143,11 +145,18 @@ test('at its gate the sticky bar asks Approve, Request changes to the step befor
   act(() => button('Request changes').click());
   expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Say what research should change, then send it back.');
   expect(screen.actions.resolveGate).not.toHaveBeenCalled();
+  const note = dialog()!.querySelector('textarea')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(note, 'Try week 14');
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button('Request changes').click());
+  expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, false, 'Try week 14', true);
 
   await act(async () => button('Approve').click());
-  expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, true, undefined);
+  expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, true, 'Try week 14');
   await act(async () => button('Stop').click());
-  expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, false, undefined);
+  expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, false, 'Try week 14');
 
   screen.show(run('running', { steps: [step('research', 'agent', 'running', { startedAt: 1_000 })] }));
   expect(dialog()?.querySelector('textarea')).toBeNull();
