@@ -68,7 +68,16 @@ interface Draft {
 
 const BLANK_DRAFT: Draft = { name: '', transport: 'http', url: '', authMode: 'none', headers: [], command: '', args: '', env: [], scope: 'lead_and_playbooks' };
 
-const draftOf = (server: McpServer | null, preset?: McpPreset): Draft => server === null ? (preset === undefined ? BLANK_DRAFT : { ...BLANK_DRAFT, name: preset.serverName, url: preset.url, authMode: preset.authMode, scope: preset.defaultScope }) : {
+const presetDraftOf = (preset: McpPreset): Draft => ({
+  ...BLANK_DRAFT,
+  name: preset.serverName,
+  url: preset.url,
+  authMode: preset.authMode,
+  headers: (preset.defaultHeaders ?? []).map(({ key, secret }, uid) => ({ uid, key, value: '', sealed: secret, hint: null, kept: false })),
+  scope: preset.defaultScope,
+});
+
+const draftOf = (server: McpServer | null, preset?: McpPreset): Draft => server === null ? (preset === undefined ? BLANK_DRAFT : presetDraftOf(preset)) : {
   name: server.name,
   transport: server.transport,
   url: server.url ?? '',
@@ -112,9 +121,8 @@ function useSave(server: McpServer | null, draft: Draft, onClose: () => void) {
   const [error, setError] = useState<string | null>(null);
 
   const save = (thenSignIn: boolean) => {
-    // the tab opens in the click so popup blockers allow it; the sign-in page must not be able to script this one
+    // the tab opens in the click so popup blockers allow it; the sign-in page must not be able to script this one (see opener below)
     const tab = thenSignIn ? window.open('', '_blank') : null;
-    if (tab !== null) tab.opener = null;
     setSaving(true);
     setError(null);
     const config = configOf(draft);
@@ -129,7 +137,11 @@ function useSave(server: McpServer | null, draft: Draft, onClose: () => void) {
         if (thenSignIn) {
           const { authorizationUrl } = await socket.call('integrations.mcp', { op: 'oauthStart', id: savedServerId, redirectOrigin: window.location.origin });
           // a blocked tab leaves the server saved with its Sign in button on the card
-          if (authorizationUrl !== undefined && tab !== null && !tab.closed) tab.location.href = authorizationUrl;
+          if (authorizationUrl !== undefined && tab !== null && !tab.closed) {
+            // detached only now: while the opener is still attached a failed save can close the blank tab
+            tab.opener = null;
+            tab.location.href = authorizationUrl;
+          }
         }
         onClose();
       })
@@ -194,7 +206,7 @@ export function McpServerSheet({ server, preset, onBack, onClose }: SheetProps) 
           <TransportPicker value={draft.transport} locked={id !== null} onChange={(transport) => set({ transport })} />
         </Column>
         {draft.transport === 'http'
-          ? <HttpFields draft={draft} problem={urlProblem} server={server} set={set} />
+          ? <HttpFields draft={draft} problem={urlProblem} server={server} authHint={shownPreset?.authHint} set={set} />
           : <StdioFields draft={draft} problem={urlProblem} set={set} />}
         <ScopeCards value={draft.scope} onChange={(scope) => set({ scope })} />
         <TestPanel state={test} onSwitchToOAuth={httpWithoutOAuth ? switchToOAuth : null} />
@@ -262,7 +274,7 @@ interface FieldsProps {
   readonly set: (change: Partial<Draft>) => void;
 }
 
-function HttpFields({ draft, problem, server, set }: FieldsProps & { readonly server: McpServer | null }) {
+function HttpFields({ draft, problem, server, authHint, set }: FieldsProps & { readonly server: McpServer | null; readonly authHint: string | undefined }) {
   const shown = draft.url.trim() !== '' && problem !== null;
   return (
     <>
@@ -273,7 +285,12 @@ function HttpFields({ draft, problem, server, set }: FieldsProps & { readonly se
         <Text variant="small" muted>Authentication</Text>
         <SegmentedControl aria-label="Authentication" items={AUTH_MODES} value={draft.authMode} onValueChange={(next) => set({ authMode: next as AuthMode })} />
       </Column>
-      {draft.authMode === 'headers' && <EntryRows label="Headers" addLabel="Add header" keyPlaceholder="Authorization" rows={draft.headers} onChange={(headers) => set({ headers })} />}
+      {draft.authMode === 'headers' && (
+        <>
+          {authHint !== undefined && <Text variant="small" muted as="p">{authHint}</Text>}
+          <EntryRows label="Headers" addLabel="Add header" keyPlaceholder="Authorization" rows={draft.headers} onChange={(headers) => set({ headers })} />
+        </>
+      )}
       {draft.authMode === 'oauth' && <OAuthStatus server={server} />}
     </>
   );

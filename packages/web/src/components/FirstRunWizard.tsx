@@ -1,4 +1,4 @@
-import { mcpCardStatus, type RpcOutput } from '@relay-v3/contract';
+import { mcpCardStatus, type IntegrationConnection, type McpServer, type RpcOutput } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { homeHref, navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
@@ -372,11 +372,22 @@ interface ConnectionsProps {
 }
 
 type Listing = NonNullable<ReturnType<typeof useConnections>>;
-/** What a Connect click opened over the wizard: a preset MCP sheet or the registry modal. */
-type Opened = McpPreset | typeof REGISTRY_KEY;
+/** What a card click opened over the wizard: the preset's MCP sheet or the registry modal, each on the saved record when one exists. */
+type Opened =
+  | { readonly kind: 'registry'; readonly connection: IntegrationConnection | null }
+  | { readonly kind: 'mcp'; readonly preset: McpPreset; readonly server: McpServer | null };
 
 const useConnections = () => useLastReady(useView(INTEGRATIONS_VIEW));
 const presetOf = (target: string) => MCP_PRESETS.find((preset) => preset.id === target);
+
+/** What a card's button opens: its saved server or registry when one exists, so a retry edits it instead of adding a duplicate. */
+function openedOf(target: string, listing: Listing | null): Opened {
+  const preset = presetOf(target);
+  if (preset === undefined) return { kind: 'registry', connection: listing?.connections.find((connection) => connection.integrationKey === REGISTRY_KEY) ?? null };
+  return { kind: 'mcp', preset, server: (listing === null ? undefined : presetServers(preset, listing.mcpServers)[0]) ?? null };
+}
+
+const isAdded = (opened: Opened) => (opened.kind === 'registry' ? opened.connection : opened.server) !== null;
 
 /** A card's live state: the best of its saved servers (or registries); null while nothing is added or the view has not arrived. */
 function statusOf(target: string, listing: Listing | null): { readonly tone: StatusTone; readonly word: string } | null {
@@ -397,7 +408,6 @@ function statusOf(target: string, listing: Listing | null): { readonly tone: Sta
 function ConnectionsStep({ onBack, onLead, onOpen, dockerInstalled }: ConnectionsProps) {
   const listing = useConnections();
   const [opened, setOpened] = useState<Opened | null>(null);
-  const open = (target: string) => setOpened(presetOf(target) ?? REGISTRY_KEY);
   const close = () => setOpened(null);
   return (
     <Column gap={4}>
@@ -411,6 +421,7 @@ function ConnectionsStep({ onBack, onLead, onOpen, dockerInstalled }: Connection
       <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
         {TEASERS.map((teaser) => {
           const status = statusOf(teaser.target, listing);
+          const next = openedOf(teaser.target, listing);
           return (
             <div key={teaser.name} className="flex items-start gap-3 rounded-md border border-border p-3">
               {'brand' in teaser ? <BrandIcon name={teaser.brand} size={20} tile /> : <Monogram name={teaser.name} />}
@@ -420,7 +431,7 @@ function ConnectionsStep({ onBack, onLead, onOpen, dockerInstalled }: Connection
                   {status !== null && <StatusBadge tone={status.tone}>{status.word}</StatusBadge>}
                 </Row>
                 <Text variant="small" muted>{teaser.text}</Text>
-                <div><Button size="sm" disabled={teaser.target === REGISTRY_KEY && !dockerInstalled} onClick={() => open(teaser.target)}>Connect</Button></div>
+                <div><Button size="sm" disabled={teaser.target === REGISTRY_KEY && !dockerInstalled} onClick={() => setOpened(next)}>{isAdded(next) ? 'Configure' : 'Connect'}</Button></div>
               </Column>
             </div>
           );
@@ -432,8 +443,8 @@ function ConnectionsStep({ onBack, onLead, onOpen, dockerInstalled }: Connection
         <Button onClick={onLead}>Go to Lead Chat</Button>
         <Button variant="primary" iconRight="arrow-right" onClick={onOpen}>Open Relay</Button>
       </Footer>
-      {opened === REGISTRY_KEY && <IntegrationModal connection={null} onClose={close} />}
-      {opened !== null && opened !== REGISTRY_KEY && <McpServerSheet server={null} preset={opened} onClose={close} />}
+      {opened?.kind === 'registry' && <IntegrationModal connection={opened.connection} onClose={close} />}
+      {opened?.kind === 'mcp' && <McpServerSheet server={opened.server} preset={opened.preset} onClose={close} />}
     </Column>
   );
 }

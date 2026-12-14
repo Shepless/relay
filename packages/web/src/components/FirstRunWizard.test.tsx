@@ -177,3 +177,20 @@ test('Step 3 cards show the live state of saved servers and registries from the 
   const words = ['Jira', 'GitHub', 'Cloudflare', 'Docker Registry'].map((name) => ['Connected', 'Needs sign-in', 'Added'].find((word) => card(name).textContent?.includes(word)));
   expect(words).toEqual(['Connected', 'Needs sign-in', 'Added', 'Added']);
 });
+
+test('a card whose server or registry is already saved reads Configure and reopens it in edit mode', async () => {
+  const app = toStep3(render(null, true));
+  expect(button('Connect')).toBeDefined();
+  await app.integrations(
+    [{ id: 'r1', integrationKey: 'docker-registry', label: 'Hub', status: 'untested', config: { registry: 'docker.io' }, hasSecret: false, secretHint: '', lastTestedAt: 0, lastError: '', createdAt: 0, updatedAt: 0 }],
+    [server('github', 'https://api.githubcopilot.com/mcp', { authMode: 'headers', oauth: null })],
+  );
+  expect(card('GitHub').querySelector('button')?.textContent).toBe('Configure');
+  expect(card('Jira').querySelector('button')?.textContent).toBe('Connect');
+  connect('GitHub');
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Edit MCP server');
+  click('Cancel');
+  expect(card('Docker Registry').querySelector('button')?.textContent).toBe('Configure');
+  connect('Docker Registry');
+  expect(document.querySelector<HTMLInputElement>('[role="dialog"] input[value="Hub"]')).not.toBeNull();
+});

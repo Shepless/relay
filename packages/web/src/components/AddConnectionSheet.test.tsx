@@ -38,7 +38,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-test('the presets are the six verified OAuth endpoints', () => {
+test('the presets are the six verified endpoints; only GitHub signs in with a token header', () => {
   expect(MCP_PRESETS.map((preset) => [preset.name, preset.url])).toEqual([
     ['Jira / Atlassian', 'https://mcp.atlassian.com/v2/mcp'],
     ['GitHub', 'https://api.githubcopilot.com/mcp/'],
@@ -47,7 +47,9 @@ test('the presets are the six verified OAuth endpoints', () => {
     ['Sentry', 'https://mcp.sentry.dev/mcp'],
     ['Notion', 'https://mcp.notion.com/mcp'],
   ]);
-  expect(MCP_PRESETS.every((preset) => preset.authMode === 'oauth' && preset.defaultScope === 'lead_and_playbooks')).toBe(true);
+  expect(MCP_PRESETS.map((preset) => [preset.id, preset.authMode])).toEqual([['jira', 'oauth'], ['github', 'headers'], ['linear', 'oauth'], ['cloudflare', 'oauth'], ['sentry', 'oauth'], ['notion', 'oauth']]);
+  expect(MCP_PRESETS[1]?.defaultHeaders).toEqual([{ key: 'Authorization', secret: true }]);
+  expect(MCP_PRESETS.every((preset) => preset.defaultScope === 'lead_and_playbooks')).toBe(true);
   expect(presetAddedCount(MCP_PRESETS[1] as (typeof MCP_PRESETS)[number], [server('https://api.githubcopilot.com/mcp'), server('https://other')])).toBe(1);
 });
 

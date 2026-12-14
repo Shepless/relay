@@ -29,6 +29,7 @@ function render(server: McpServer | null, extra: { preset?: (typeof MCP_PRESETS)
     onClose,
     calls: () => sent.flatMap((message) => (message.call?.name === 'integrations.mcp' ? [message.call.input] : [])),
     answer: (output: object) => act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: sent.at(-1)?.callId, answer: { name: 'integrations.mcp', output } }))),
+    fail: (message: string) => act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId: sent.at(-1)?.callId, error: { code: 'failed', message } }))),
   };
 }
 
@@ -141,7 +142,36 @@ test('Save & sign in opens the sign-in page for the saved server', async () => {
   expect(sheet.calls().at(-1)).toMatchObject({ op: 'oauthStart', id: 'notion' });
   await sheet.answer({ servers: [], authorizationUrl: 'https://auth.example/authorize' });
   expect(tab.location.href).toBe('https://auth.example/authorize');
+  expect(tab.opener).toBeNull();
   expect(sheet.onClose).toHaveBeenCalledOnce();
+});
+
+test('a failed Save & sign in closes the blank tab while it is still attached', async () => {
+  const opener = {};
+  const tab = { opener, closed: false, close: vi.fn(), location: { href: '' } };
+  vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
+  const sheet = render(null);
+  type(inputByLabel('Name'), 'Notion');
+  type(inputByLabel('Endpoint URL'), 'https://mcp.notion.com/mcp');
+  click('OAuth');
+  click('Save & sign in');
+  await sheet.answer({ servers: [], server: stored({ id: 'notion', authMode: 'oauth' }) });
+  await sheet.fail('no registration endpoint');
+  expect(tab.close).toHaveBeenCalledOnce();
+  expect(tab.opener).toBe(opener);
+  expect(tab.location.href).toBe('');
+  expect(dialog().textContent).toContain('no registration endpoint');
+});
+
+test('the GitHub preset starts on Headers with a sealed Authorization row and the token hint', () => {
+  const github = MCP_PRESETS.find((preset) => preset.id === 'github') as (typeof MCP_PRESETS)[number];
+  const sheet = render(null, { preset: github });
+  expect(dialog().textContent).toContain('Bearer ghp_');
+  expect(inputByAria('Headers name')?.value).toBe('Authorization');
+  expect(inputByAria('Headers value')?.type).toBe('password');
+  type(inputByAria('Headers value'), 'Bearer ghp_abc');
+  click('Save');
+  expect(sheet.calls()).toEqual([{ op: 'add', name: 'GitHub', defaultScope: 'lead_and_playbooks', config: { transport: 'http', url: 'https://api.githubcopilot.com/mcp/', authMode: 'headers', headers: [{ key: 'Authorization', value: 'Bearer ghp_abc', sealed: true }] } }]);
 });
 
 test('a preset pre-fills every field, shows the callout and back arrow, and stays editable', async () => {
