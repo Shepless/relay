@@ -1,4 +1,4 @@
-import type { ResolvedMcpServer, WorkflowStep } from '@relay-v3/contract';
+import type { DispatchId, ResolvedMcpServer, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -398,6 +398,42 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
 
   expect(await adapters.steps.command.run(context(steps.find((s) => s.step_type === 'command') as WorkflowStep))).toMatchObject({ outcome: 'succeeded' });
   expect(conn.prepare('SELECT cpu_budget AS cpu, lease_wait_ms >= 0 AS waited FROM check_runs').all()).toEqual([{ cpu: 2, waited: 1 }]);
+});
+
+test('a build is recorded as handed the plan, a repair the failed review it fixes, and a repair after an owner change request the owner\'s note', async () => {
+  const conn = reviewRun();
+  conn.db.exec(`UPDATE runs SET pipeline_json = '{"usesWorktree":true}';
+    UPDATE step_dispatches SET step_type = 'agent' WHERE id = '${DISPATCH}';
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, verdict, created_at, updated_at, ended_at) VALUES
+      ('dv', 'r1', 'review', 'review', 1, 'done', 'succeeded', 'changes_needed', 3, 3, 3),
+      ('dr', 'r1', 'repair', 'repair', 1, 'running', NULL, NULL, 4, 4, NULL), ('dg', 'r1', 'repair', 'repair', 2, 'running', NULL, NULL, 5, 5, NULL);`);
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-handoffs-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), changedFiles: async () => [] } as unknown as Worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    spawn: () => mockRunner(11, {
+      notification: () => undefined,
+      request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
+    }).child,
+  });
+  const stepNamed = (name: string) => ({ ...(workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep), models: [OPUS] });
+  const run = (name: 'agent' | 'repair', dispatchId: DispatchId) => adapters.steps[name].run({
+    sliceId: 's1', runId: 'r1', dispatchId, step: stepNamed(name === 'agent' ? 'build' : 'repair'), attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+  });
+
+  await run('agent', DISPATCH);
+  await run('repair', 'dr' as DispatchId);
+  conn.prepare("INSERT INTO pipeline_events (slice_id, run_id, kind, data_json, at) VALUES ('s1', 'r1', 'gate_changes_requested', ?, 6)").run(JSON.stringify({ note: 'Rename it' }));
+  await run('repair', 'dg' as DispatchId);
+
+  expect(conn.prepare(`SELECT id, json_extract(config_json, '$.handoff.kind') AS kind, json_extract(config_json, '$.handoff.fromStep') AS "from"
+    FROM step_dispatches WHERE id IN (?, 'dr', 'dg') ORDER BY created_at`).all(DISPATCH).map((row) => ({ ...row }))).toEqual([
+    { id: DISPATCH, kind: 'plan', from: null }, { id: 'dr', kind: 'review_to_repair', from: 'review' }, { id: 'dg', kind: 'gate_note', from: null },
+  ]);
 });
 
 /** The prompt `stepTask` makes for `step` of slice `s1` (with `playbook`'s brief and output), with the build's changed files and the review's scope when given. */

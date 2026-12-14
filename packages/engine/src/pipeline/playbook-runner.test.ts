@@ -598,6 +598,11 @@ test('revise redoes the step before the gate handed its earlier output and the o
   expect(h.prompts[3]!.text).toContain('### investigate\nThird take.');
   expect(h.prompts[3]!.text).not.toMatch(/Earlier attempts|First take|Second take/);
   expect(runRow(h.conn, runId)).toEqual({ state: 'completed', kind: 'thinking' });
+  // the first step's redos are handed the owner's note, not the plan, though nothing came before them
+  expect(handoffsOf(h.conn, runId)).toEqual([
+    { step: 'investigate', kind: 'plan', from: null }, { step: 'investigate', kind: 'gate_note', from: null },
+    { step: 'investigate', kind: 'gate_note', from: null }, { step: 'design', kind: 'gate_note', from: 'human_gate' },
+  ]);
 });
 
 test('revising past an already approved gate sends that gate back too: its approval no longer counts as done, and the redo parks at it first', async () => {

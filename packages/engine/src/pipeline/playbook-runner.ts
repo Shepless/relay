@@ -681,10 +681,12 @@ export class PlaybookRunner {
   /** What `step` is handed: the plan first, the owner's note after a gate or a send-back, else what the step before it left. */
   private handoffClass(run: Run, step: WorkflowStep, prior: readonly Handed[]): { kind: DispatchHandoffKind; fromStep: string | null } {
     const fromStep = prior.at(-1)?.step ?? null;
+    // A send-back wins even for the first step, whose redo has nothing before it but the owner's note.
+    if (this.revisionsFor(run, step) !== '') return { kind: 'gate_note', fromStep };
     if (prior.length === 0) return { kind: 'plan', fromStep: null };
     const steps = enabledSteps(run.playbook);
     const before = steps[steps.findIndex((each) => each.step_name === step.step_name) - 1];
-    return { kind: before?.step_type === 'gate' || this.revisionsFor(run, step) !== '' ? 'gate_note' : 'step_output', fromStep };
+    return { kind: before?.step_type === 'gate' ? 'gate_note' : 'step_output', fromStep };
   }
 
   /** What a model step is asked: the playbook's objective, what the steps before handed on, and its own step with how it says it is done. */
