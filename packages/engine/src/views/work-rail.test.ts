@@ -263,3 +263,28 @@ test("a cardless open run's step dispatches push the rail; a slice run's, or a r
   expect(pushed).toHaveLength(2);
   expect(pushed[1]?.playbooks.find((playbook) => playbook.runId === RUN(1))?.steps[0]).toMatchObject({ name: 'investigate', status: 'succeeded' });
 });
+
+test('a playbook step carries its latest dispatch\'s runner, model and summary, and the run keeps its whole objective over a clipped card', () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1);
+  engine.conn.db.exec(`UPDATE runs SET objective = 'Question 1 in full, which the card clipped' WHERE id = '${RUN(1)}';
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, runner_kind, model_id, summary, state, created_at, updated_at, ended_at) VALUES
+    ('d1', '${RUN(1)}', 'investigate', 'agent', 1, 'claude', 'old-model', 'first try', 'ended', 3, 4, 4),
+    ('d2', '${RUN(1)}', 'investigate', 'agent', 2, 'codex', 'new-model', 'found it', 'ended', 5, 6, 6)`);
+  const [playbook] = workRailSource(engine.conn).load().playbooks;
+  expect(playbook?.objective).toBe('Question 1 in full, which the card clipped');
+  expect(playbook?.steps[0]).toMatchObject({ runner: 'codex', model: 'new-model', summary: 'found it' });
+  expect(playbook?.steps[1]).not.toHaveProperty('model');
+});
+
+test('an active slice carries its running dispatch and its step\'s place among its workflow\'s enabled steps', () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1, { sliceLess: false, withCard: false });
+  engine.conn.db.exec(`UPDATE slices SET current_step = 'approve' WHERE id = '${slice(1)}';
+    INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES ('${slice(1)}', '${RUN(1)}', 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, runner_kind, model_id, state, created_at, updated_at) VALUES
+    ('d1', '${RUN(1)}', 'approve', 'gate', 'claude', 'live-model', 'running', 7, 8)`);
+  expect(workRailSource(engine.conn).load().active[0]).toMatchObject({
+    activeRunner: 'claude', activeModel: 'live-model', stepStartedAt: 7, stepIndex: 2, stepTotal: 2,
+  });
+});

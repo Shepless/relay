@@ -82,8 +82,8 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
     holdDetail: { code: 'check_did_not_run', stepName: 'tests', lastError: 'npm missing' }, nextRetryAt: 40,
     workflowSlug: 'feature', currentStep: null,
     steps: [
-      { name: 'build', type: 'agent', status: 'succeeded', durationMs: 10, dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20 },
-      { name: 'review', type: 'review', status: 'running', durationMs: null, dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null },
+      { name: 'build', type: 'agent', status: 'succeeded', durationMs: 10, dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20, runner: 'claude', model: 'opus', summary: null, attempt: 1 },
+      { name: 'review', type: 'review', status: 'running', durationMs: null, dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null, runner: null, model: null, summary: null, attempt: 2 },
     ],
     checks: [
       { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 15 },
@@ -109,10 +109,10 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
   const run = {
     runId: RUN, sliceId: SLICE, sessionId: null, step: 'review', status: 'running', startedAt: 1, endedAt: null,
     steps: [
-      { name: 'build', type: 'agent', status: 'succeeded', dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20 },
+      { name: 'build', type: 'agent', status: 'succeeded', dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20, runner: 'claude', model: 'opus', summary: null, attempt: 1 },
       // Both dual-review lanes, each with its own transcript.
-      { name: 'review', type: 'review', status: 'succeeded', dispatchId: 'd0', sessionId: 'sess-review-1', agent: 'reviewer', startedAt: 22, endedAt: 24 },
-      { name: 'review', type: 'review', status: 'running', dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null },
+      { name: 'review', type: 'review', status: 'succeeded', dispatchId: 'd0', sessionId: 'sess-review-1', agent: 'reviewer', startedAt: 22, endedAt: 24, runner: null, model: null, summary: null, attempt: 1 },
+      { name: 'review', type: 'review', status: 'running', dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null, runner: null, model: null, summary: null, attempt: 2 },
     ],
   };
   expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE })).toEqual({ runs: [run], more: false });
@@ -181,7 +181,7 @@ test('a slice tells its events from what they recorded, its reviews\' summaries 
   // A clock stepped back never gives a negative duration.
   engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
       VALUES ('d3', '${HELD_RUN}', 'build', 'agent', 1, 'stopped', 30, 30, 28);`);
-  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([{ name: 'build', type: 'agent', status: 'stopped', durationMs: 0, dispatchId: 'd3', sessionId: null, agent: null, startedAt: 30, endedAt: 28 }]);
+  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([{ name: 'build', type: 'agent', status: 'stopped', durationMs: 0, dispatchId: 'd3', sessionId: null, agent: null, startedAt: 30, endedAt: 28, runner: null, model: null, summary: null, attempt: 1 }]);
   for (const state of ['planned', 'queued']) {
     engine.conn.db.exec(`UPDATE slices SET state = '${state}' WHERE id = '${SLICE}'`);
     expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([]);

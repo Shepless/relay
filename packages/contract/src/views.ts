@@ -77,6 +77,9 @@ const workRailSlice = object({
   sliceId, milestoneId, milestoneCode: nullable(name), milestoneTitle: string(), title: string(), state: lifecycleState,
   hold: nullable(sliceHold), nextRetryAt: nullable(timestamp), currentStep: nullable(name), workflowSlug: name,
   queuedSeq: nullable(count), updatedAt: timestamp,
+  /** Live step metadata of an active slice: the running dispatch's runner and model, when it started, and the step's place in its workflow. */
+  activeRunner: optional(name), activeModel: optional(string()), stepStartedAt: optional(timestamp),
+  stepIndex: optional(count), stepTotal: optional(count),
 });
 /** A record a playbook step kept: a report, a design or a Visual QA screenshot, by its path under the project's records. */
 const playbookArtifact = object({ type: oneOf(['report', 'design', 'screenshot']), title: string(), path: string() });
@@ -86,6 +89,8 @@ const workRailPlaybookStep = object({
   sessionId: nullable(sessionId), artifacts: array(playbookArtifact), startedAt: nullable(timestamp), endedAt: nullable(timestamp),
   /** What the owner said as they approved this gate step; absent otherwise. */
   gateNote: optional(string()),
+  /** The latest dispatch's runner and model, and what it reported when it ended. */
+  runner: optional(name), model: optional(string()), summary: optional(string()),
 });
 /** One Thinking Playbook run on Lead Chat's rail: its objective, its state and its steps, as its chat card draws them. */
 const workRailPlaybook = object({

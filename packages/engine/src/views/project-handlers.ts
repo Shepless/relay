@@ -155,7 +155,8 @@ const statusSql = (alias = ''): string => {
 };
 /** A step's worker session (the dispatch's latest, through `sessions_dispatch`), its agent (else the runner the route stamped) and the
  * attempt's times. */
-const STEP_SESSION = 's.id AS sessionId, coalesce(s.agent_name, d.runner_kind) AS agent, d.created_at AS startedAt, d.ended_at AS endedAt';
+const STEP_SESSION = 's.id AS sessionId, coalesce(s.agent_name, d.runner_kind) AS agent, d.created_at AS startedAt, d.ended_at AS endedAt, '
+  + 'd.runner_kind AS runner, d.model_id AS model, d.summary AS summary, d.attempt AS attempt';
 /** The latest attempt at each step of one run, in the order the steps first ran: each a seek on the unique `(run_id, step_name, attempt)` key. */
 const STEPS = `SELECT d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status,
     CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs, ${STEP_SESSION}
@@ -204,6 +205,7 @@ type Check = SliceDetail['checks'][number];
 type StepRow = {
   dispatchId: string; name: string; type: string; status: string; durationMs: number | null;
   sessionId: SessionId | null; agent: string | null; startedAt: number; endedAt: number | null;
+  runner: string | null; model: string | null; summary: string | null; attempt: number;
 };
 type Evidence = SliceDetail['evidence'][number];
 type Revision = SliceDetail['revisions'][number];

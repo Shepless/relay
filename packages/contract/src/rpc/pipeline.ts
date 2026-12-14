@@ -29,6 +29,11 @@ const stepFields = {
   agent: optional(nullable(name)),
   startedAt: optional(timestamp),
   endedAt: optional(nullable(timestamp)),
+  /** The attempt's runner and model as dispatched, what it reported when it ended, and its attempt number. */
+  runner: optional(nullable(name)),
+  model: optional(nullable(string())),
+  summary: optional(nullable(string())),
+  attempt: optional(count),
 };
 
 const runSummary = object({
