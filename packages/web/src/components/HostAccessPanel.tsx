@@ -87,8 +87,6 @@ function AccessForm({ access, saved, saving, error, onApply, onRotate }: AccessF
   const dirty = JSON.stringify(form) !== JSON.stringify(saved);
   const problem = blocker(form);
   const editable = !(envManaged.host && envManaged.cloudflare && envManaged.previewDomain);
-  const network = form.reach === 'network';
-  const authLocked = envManaged.cloudflare;
   return (
     <Panel title="Access & Network" actions={envManaged.any ? <Badge variant="outline" title={envManaged.vars.join(', ')}><Icon name="terminal" size={12} />Set by environment</Badge> : null}>
       {envManaged.any && (
@@ -107,30 +105,48 @@ function AccessForm({ access, saved, saving, error, onApply, onRotate }: AccessF
           { value: 'network', icon: 'globe', label: 'Network / Remote', description: `0.0.0.0:${access.port} · Requires sign-in · For homelabs, Tailscale or tunnels` },
         ]}
       />
-      {network && (
-        <SettingRow
-          label="Sign-in method"
-          description="How remote browsers prove who they are."
-          control={<SegmentedControl size="sm" aria-label="Sign-in method" value={authLocked ? 'cloudflare' : form.method} onValueChange={(method) => !authLocked && set({ method: method as Method })} items={[{ value: 'token', label: 'Access token', disabled: authLocked }, { value: 'cloudflare', label: 'Cloudflare Access' }]} />}
-        />
-      )}
-      {network && form.method === 'token' && <TokenRow access={access} saving={saving} onRotate={onRotate} />}
-      {network && form.method === 'cloudflare' && <CloudflareRows form={form} locked={authLocked} onChange={set} />}
-      {network && (
-        <SettingRow
-          label="Preview domain"
-          description={<>Leave blank to serve previews at <code>/preview/&lt;project&gt;/</code>.</>}
-          control={<Input code aria-label="Preview domain" className="w-full md:w-64" readOnly={envManaged.previewDomain} value={form.previewDomain} onChange={(event) => set({ previewDomain: event.target.value })} />}
-        />
-      )}
+      {form.reach === 'network' && <NetworkRows access={access} form={form} saving={saving} onChange={set} onRotate={onRotate} />}
       <PanelRow>
         {error !== null ? <span role="alert" className="small min-w-0 flex-1 text-destructive">{error}</span> : (
           <span className="small min-w-0 flex-1 text-muted-foreground">{problem ?? (editable ? 'Applies at once — Relay rebinds its listener, no restart needed.' : 'Read-only while set by environment.')}</span>
         )}
-        {editable && <Button size="sm" variant="ghost" disabled={!dirty || saving} onClick={() => setForm(saved)}>Discard</Button>}
-        {editable && <Button size="sm" variant="primary" loading={saving} disabled={!dirty || problem !== null} onClick={() => void onApply(changeOf(form, access))}>Save &amp; apply</Button>}
+        {editable && (
+          <>
+            <Button size="sm" variant="ghost" disabled={!dirty || saving} onClick={() => setForm(saved)}>Discard</Button>
+            <Button size="sm" variant="primary" loading={saving} disabled={!dirty || problem !== null} onClick={() => void onApply(changeOf(form, access))}>Save &amp; apply</Button>
+          </>
+        )}
       </PanelRow>
     </Panel>
+  );
+}
+
+interface NetworkRowsProps {
+  readonly access: Access;
+  readonly form: Form;
+  readonly saving: boolean;
+  readonly onChange: (patch: Partial<Form>) => void;
+  readonly onRotate: () => Promise<boolean>;
+}
+
+/** What a network listener adds: the sign-in method and its settings, and the preview domain. */
+function NetworkRows({ access, form, saving, onChange, onRotate }: NetworkRowsProps) {
+  const { envManaged } = access;
+  const authLocked = envManaged.cloudflare;
+  return (
+    <>
+      <SettingRow
+        label="Sign-in method"
+        description="How remote browsers prove who they are."
+        control={<SegmentedControl size="sm" aria-label="Sign-in method" value={authLocked ? 'cloudflare' : form.method} onValueChange={(method) => !authLocked && onChange({ method: method as Method })} items={[{ value: 'token', label: 'Access token', disabled: authLocked }, { value: 'cloudflare', label: 'Cloudflare Access' }]} />}
+      />
+      {form.method === 'token' ? <TokenRow access={access} saving={saving} onRotate={onRotate} /> : <CloudflareRows form={form} locked={authLocked} onChange={onChange} />}
+      <SettingRow
+        label="Preview domain"
+        description={<>Leave blank to serve previews at <code>/preview/&lt;project&gt;/</code>.</>}
+        control={<Input code aria-label="Preview domain" className="w-full md:w-64" readOnly={envManaged.previewDomain} value={form.previewDomain} onChange={(event) => onChange({ previewDomain: event.target.value })} />}
+      />
+    </>
   );
 }
 

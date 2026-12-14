@@ -41,23 +41,34 @@ interface UpdatesAndServicePanelProps {
 export function UpdatesAndServicePanel({ status, busy, disabled, onCheck, onUpdate, registry }: UpdatesAndServicePanelProps) {
   if (status === null) return <Panel title="Updates & Service">{registry}</Panel>;
   const { installMode, service, updateInfo } = status;
-  const available = status.updateAvailable;
   const updating = busy === 'update' || updateInfo?.updating === true;
-  const checked = updateInfo?.checkedAt ?? null;
   return (
     <Panel title="Updates & Service" actions={installMode === undefined ? null : <Badge>{MODE_LABEL[installMode]}</Badge>}>
-      <SettingRow
-        label="Version"
-        description={checked === null ? 'Not checked yet' : `Checked ${new Date(checked).toLocaleString()}`}
-        control={<><code>{version(status.version)}</code><Button size="sm" variant="ghost" icon="refresh-cw" loading={busy === 'checkUpdates'} disabled={disabled || updating} onClick={onCheck}>Check now</Button></>}
-      />
+      <VersionRow current={status.version} checkedAt={updateInfo?.checkedAt ?? null} checking={busy === 'checkUpdates'} disabled={disabled || updating} onCheck={onCheck} />
       {(installMode === 'docker' || installMode === undefined) && registry}
-      {updating ? <Updating target={available} stage={updateInfo?.stage ?? null} /> : available === null
-        ? <SettingRow label="Relay is up to date" control={<StatusBadge tone="completed">Latest</StatusBadge>} />
-        : <UpdateAvailable target={available} brew={installMode === 'homebrew'} notesUrl={updateInfo?.releaseNotesUrl ?? null} current={status.version} disabled={disabled} onUpdate={onUpdate} />}
+      <UpdateState status={status} updating={updating} disabled={disabled} onUpdate={onUpdate} />
       {service !== undefined && installMode !== 'docker' && <ServiceRow service={service} />}
     </Panel>
   );
+}
+
+function VersionRow({ current, checkedAt, checking, disabled, onCheck }: { readonly current: string; readonly checkedAt: number | null; readonly checking: boolean; readonly disabled: boolean; readonly onCheck: () => void }) {
+  return (
+    <SettingRow
+      label="Version"
+      description={checkedAt === null ? 'Not checked yet' : `Checked ${new Date(checkedAt).toLocaleString()}`}
+      control={<><code>{version(current)}</code><Button size="sm" variant="ghost" icon="refresh-cw" loading={checking} disabled={disabled} onClick={onCheck}>Check now</Button></>}
+    />
+  );
+}
+
+/** The one update fact this host has right now: updating, an update to take, or up to date. */
+function UpdateState({ status, updating, disabled, onUpdate }: { readonly status: NonNullable<UpdatesAndServicePanelProps['status']>; readonly updating: boolean; readonly disabled: boolean; readonly onUpdate: () => void }) {
+  const available = status.updateAvailable;
+  const info = status.updateInfo;
+  if (updating) return <Updating target={available} stage={info?.stage ?? null} />;
+  if (available === null) return <SettingRow label="Relay is up to date" control={<StatusBadge tone="completed">Latest</StatusBadge>} />;
+  return <UpdateAvailable target={available} brew={status.installMode === 'homebrew'} notesUrl={info?.releaseNotesUrl ?? null} current={status.version} disabled={disabled} onUpdate={onUpdate} />;
 }
 
 function UpdateAvailable({ target, current, brew, notesUrl, disabled, onUpdate }: { readonly target: string; readonly current: string; readonly brew: boolean; readonly notesUrl: string | null; readonly disabled: boolean; readonly onUpdate: () => void }) {
