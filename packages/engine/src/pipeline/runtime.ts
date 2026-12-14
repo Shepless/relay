@@ -495,9 +495,11 @@ export class RuntimeStore {
     return this.conn.prepare(DISPATCH_END).get(id) as { outcome: string | null; error: string | null } | undefined;
   }
 
-  /** Keeps the route a running dispatch was routed to, before its runner starts. */
+  /** Keeps the route a running dispatch was routed to, before its runner starts, and announces it to live views. */
   stampRoute(dispatchId: string, route: StepSlotConfig): void {
-    this.conn.prepare(STAMP_ROUTE).run(...routeCols(route), dispatchId);
+    this.conn.transaction(() => {
+      if (Number(this.conn.prepare(STAMP_ROUTE).run(...routeCols(route), dispatchId).changes) > 0) this.conn.changed('step_dispatches', dispatchId);
+    });
   }
 
   /** The route stamped on dispatch `id`, or null when it was never routed (or ended without one). */

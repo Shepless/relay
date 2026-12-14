@@ -499,6 +499,28 @@ test('the workRail view is a project view of three bounded slice lists, each sli
     .toMatchObject({ ok: false, issues: [{ path: '$.view.value.playbooks' }] });
 });
 
+test('M93: a live rail slice, a playbook step and a pipeline step carry their runner, model and progress, each optional', () => {
+  const MILESTONE = '44444444-5555-4666-8777-888888888888';
+  const live = { sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: null, milestoneTitle: 'Rail', title: 'S', state: 'active', hold: null,
+    nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature', queuedSeq: null, updatedAt: 1,
+    activeRunner: 'claude', activeModel: 'opus', stepStartedAt: 2, stepIndex: 1, stepTotal: 4 };
+  const step = { name: 'investigate', type: 'agent', output: 'report', status: 'succeeded', sessionId: null, artifacts: [], startedAt: 2, endedAt: 3,
+    runner: 'codex', model: 'gpt', summary: 'Found it' };
+  const playbook = { runId: RUN, workflowSlug: 'research', title: 'Research', objective: 'Q'.repeat(400), state: 'running', error: null, createdAt: 1, updatedAt: 2, steps: [step] };
+  const patchOf = (slice: object, steps: object[] = [step]) =>
+    ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [slice], queued: [], recent: [], playbooks: [{ ...playbook, steps }] } } });
+  expect(viewPatch.parse(patchOf(live))).toEqual(patchOf(live));
+  expect(viewPatch.safeParse(patchOf({ ...live, activeRunner: '' }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.active[0].activeRunner' }] });
+  expect(viewPatch.safeParse(patchOf({ ...live, stepIndex: -1 }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.active[0].stepIndex' }] });
+  expect(viewPatch.safeParse(patchOf(live, [{ ...step, model: 7 }]))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.playbooks[0].steps[0].model' }] });
+
+  const slice = RPC_CATALOG['pipeline.slice'].output;
+  const base = { sliceId: SLICE, state: 'active', hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: 'review', checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
+  const ran = { name: 'build', type: 'agent', status: 'succeeded', durationMs: 5, runner: 'claude', model: 'opus', summary: 'Built', attempt: 2 };
+  expect(slice.parse({ ...base, steps: [ran] })).toEqual({ ...base, steps: [ran] });
+  expect(slice.safeParse({ ...base, steps: [{ ...ran, attempt: -1 }] })).toMatchObject({ ok: false, issues: [{ path: '$.steps[0].attempt' }] });
+});
+
 test('M43: a slice step names its dispatch, the server status carries the governor when it has one, and efficiency_report reaches efficiency.report', () => {
   const slice = RPC_CATALOG['pipeline.slice'].output;
   const base = { sliceId: SLICE, state: 'active', hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: 'review', checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };

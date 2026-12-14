@@ -3,7 +3,8 @@
 // the rows shown plus the held ones. A commit touching neither a shown slice nor its milestone costs one indexed probe
 // of the changed slices, and editing an unheld planned slice, which the rail never shows, pushes nothing. A second
 // statement reads the Playbook runs (every open one and the 4 last finished, from their chat cards), and runs again only
-// when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added.
+// when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added. A dispatch of an
+// active slice's run (its route stamped, say) re-reads the slices; a commit with no dispatch of a shown run costs none.
 import { enabledSteps, stepOutputOf, type LifecycleState, type MilestoneId, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
@@ -22,11 +23,12 @@ const COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS miles
     ${HOLD_COLUMNS}, s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
     s.queued_seq AS queuedSeq, s.updated_at AS updatedAt`;
 /**
- * An active slice's running dispatch (its run's newest unended one, by `step_dispatches_active`) and its run's workflow
- * snapshot, by primary keys; the other arms carry NULLs. A step change moves the slice's `current_step`, which re-reads these.
+ * An active slice's run, its running dispatch (the run's newest unended one, by `step_dispatches_active`) and its run's
+ * workflow snapshot, by primary keys; the other arms carry NULLs. A change to one of that run's dispatches re-reads these.
  */
-const LIVE_COLUMNS = 'd.runner_kind AS activeRunner, d.model_id AS activeModel, d.created_at AS stepStartedAt, lr.pipeline_json AS pipeline';
-const NO_LIVE = 'NULL AS activeRunner, NULL AS activeModel, NULL AS stepStartedAt, NULL AS pipeline';
+const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.model_id AS activeModel, d.created_at AS stepStartedAt,
+    lr.pipeline_json AS pipeline`;
+const NO_LIVE = 'NULL AS liveRunId, NULL AS activeRunner, NULL AS activeModel, NULL AS stepStartedAt, NULL AS pipeline';
 const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step_dispatches WHERE run_id = pr.run_id AND ended_at IS NULL
       ORDER BY updated_at DESC LIMIT 1)
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
@@ -66,7 +68,7 @@ const PLAYBOOKS = `SELECT * FROM (SELECT 0 AS arm, ${PLAYBOOK_COLUMNS} ${PLAYBOO
     WHERE r.ended_at IS NULL AND ${PLAYBOOK})
   UNION ALL SELECT * FROM (SELECT 1 AS arm, ${PLAYBOOK_COLUMNS} ${PLAYBOOK_FROM.replace('%INDEX%', 'INDEXED BY runs_playbook_recent')}
     WHERE r.ended_at IS NOT NULL AND ${PLAYBOOK} ORDER BY r.created_at DESC, r.id DESC LIMIT ${RECENT_SHOWN})`;
-/** Each step's latest attempt of runs whose card is gone, read by primary-key-bounded `run_id` seeks. */
+/** Every dispatch of the shown Playbook runs, oldest first, read by primary-key-bounded `run_id` seeks. */
 const DISPATCHES = `SELECT run_id AS runId, step_name AS stepName, outcome, created_at AS startedAt, ended_at AS endedAt,
     runner_kind AS runner, model_id AS model, summary
   FROM step_dispatches WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY run_id, rowid`;
@@ -111,6 +113,7 @@ interface RailRow extends HoldColumns {
   readonly workflowSlug: string;
   readonly queuedSeq: number | null;
   readonly updatedAt: number;
+  readonly liveRunId: string | null;
   readonly activeRunner: string | null;
   readonly activeModel: string | null;
   readonly stepStartedAt: number | null;
@@ -118,22 +121,28 @@ interface RailRow extends HoldColumns {
 }
 
 /**
- * A row's arm and the slice it shows: its stored columns pass through untouched, but for its hold columns, folded into
- * one hold.
+ * A row's arm, the slice it shows and the run it shows live: its stored columns pass through untouched, but for its hold
+ * columns, folded into one hold, and its live columns, kept only when known.
  */
-const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice] => {
-  const { arm, unifiedCode, holdMessage, holdSince, activeRunner, activeModel, stepStartedAt, pipeline, ...shown } = row;
+const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice, string | null] => {
+  const { arm, unifiedCode, holdMessage, holdSince, liveRunId, activeRunner, activeModel, stepStartedAt, pipeline, ...shown } = row;
   return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }),
-    ...liveOf({ activeRunner, activeModel, stepStartedAt, pipeline, currentStep: shown.currentStep }) }];
+    ...liveOf({ activeRunner, activeModel, stepStartedAt, pipeline, currentStep: shown.currentStep }) }, liveRunId];
 };
+
+/** The enabled step names of a run's workflow snapshot; none when it holds no step list (a legacy or minimal snapshot). */
+function stepNamesOf(pipeline: string | null): string[] {
+  const workflow = pipeline === null ? null : JSON.parse(pipeline) as Partial<Workflow> | null;
+  return workflow && Array.isArray(workflow.steps) ? enabledSteps(workflow as Workflow).map((step) => step.step_name) : [];
+}
 
 /** An active slice's running dispatch and its step's 1-based place among its workflow's enabled steps; each field only when known. */
 function liveOf({ activeRunner, activeModel, stepStartedAt, pipeline, currentStep }:
   Pick<RailRow, 'activeRunner' | 'activeModel' | 'stepStartedAt' | 'pipeline' | 'currentStep'>): Partial<RailSlice> {
-  const names = pipeline === null ? [] : enabledSteps(JSON.parse(pipeline) as Workflow).map((step) => step.step_name);
+  const names = stepNamesOf(pipeline);
   const at = currentStep === null ? -1 : names.indexOf(currentStep);
   return {
-    ...(activeRunner === null ? {} : { activeRunner }), ...(activeModel === null ? {} : { activeModel }),
+    ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}),
     ...(stepStartedAt === null ? {} : { stepStartedAt }),
     ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }),
   };
@@ -145,9 +154,9 @@ const sameValue = (a: unknown, b: unknown): boolean =>
     && Object.keys(a).length === Object.keys(b).length
     && Object.entries(a).every(([key, value]) => (b as Record<string, unknown>)[key] === value));
 
-/** Whether two rail slices show the same field for field. */
+/** Whether two rail slices show the same field for field: a live field one has and the other lacks makes them differ. */
 const sameSlice = (a: RailSlice, b: RailSlice): boolean =>
-  (Object.keys(a) as (keyof RailSlice)[]).every((key) => sameValue(a[key], b[key]));
+  Object.keys(a).length === Object.keys(b).length && (Object.keys(a) as (keyof RailSlice)[]).every((key) => sameValue(a[key], b[key]));
 
 // Ties break by id in code-point order, as SQLite's BINARY collation orders them.
 const byId = (a: RailSlice, b: RailSlice): number => (a.sliceId < b.sliceId ? -1 : a.sliceId > b.sliceId ? 1 : 0);
@@ -223,6 +232,8 @@ class WorkRailSource implements ViewSource<WorkRail> {
   private readonly shownCards = new Set<string | number>();
   /** The shown runs still open: a change to one of their dispatches (a step's model, summary or outcome) re-reads them. */
   private readonly openRuns = new Set<string>();
+  /** The runs of the slices shown live: a change to one of their dispatches (a step opened, its route stamped) re-reads the slices. */
+  private readonly liveRuns = new Set<string>();
 
   constructor(private readonly conn: Pick<SqlConnection, 'prepare'>) {}
 
@@ -231,8 +242,9 @@ class WorkRailSource implements ViewSource<WorkRail> {
   }
 
   update(current: WorkRail, changes: Changes): WorkRail {
-    const slicesTouched = this.slicesTouched(changes);
-    const playbooksTouched = this.playbooksTouched(changes);
+    const owners = this.dispatchOwners(changes);
+    const slicesTouched = this.slicesTouched(changes, owners);
+    const playbooksTouched = this.playbooksTouched(changes, owners);
     if (!slicesTouched && !playbooksTouched) return current;
     const lists = slicesTouched ? this.readSlices(current) : current;
     const playbooks = playbooksTouched ? this.readPlaybooks(current.playbooks) : current.playbooks;
@@ -240,29 +252,29 @@ class WorkRailSource implements ViewSource<WorkRail> {
       ? current : { active: lists.active, queued: lists.queued, recent: lists.recent, playbooks };
   }
 
-  /** Whether `changes` touch a shown slice or milestone, or a slice that could now be on the rail. */
-  private slicesTouched(changes: Changes): boolean {
+  /** Whether `changes` touch a shown slice or milestone, a dispatch of a live slice's run, or a slice that could now be on the rail. */
+  private slicesTouched(changes: Changes, owners: readonly string[]): boolean {
     const slices = [...(changes.get('slices') ?? [])].map(String);
     return slices.some((id) => this.shownSlices.has(id))
       || [...(changes.get('milestones') ?? [])].some((id) => this.shownMilestones.has(String(id)))
+      || owners.some((runId) => this.liveRuns.has(runId))
       || (slices.length > 0 && this.conn.prepare(PROBE).get(JSON.stringify(slices)) !== undefined);
   }
 
   /** Whether `changes` touch a shown run or card, a dispatch of a shown open run, or a Playbook run not yet shown. */
-  private playbooksTouched(changes: Changes): boolean {
+  private playbooksTouched(changes: Changes, owners: readonly string[]): boolean {
     const runs = [...(changes.get('runs') ?? [])].map(String);
     return runs.some((id) => this.shownRuns.has(id))
       || [...(changes.get('items') ?? [])].some((id) => this.shownCards.has(id))
-      || this.dispatchesTouched(changes)
+      || owners.some((runId) => this.openRuns.has(runId))
       || (runs.length > 0 && this.conn.prepare(PROBE_RUNS).get(JSON.stringify(runs)) !== undefined);
   }
 
-  /** Whether a changed dispatch belongs to a shown open Playbook run; with none open, dispatches cost no statement. */
-  private dispatchesTouched(changes: Changes): boolean {
+  /** The runs owning the changed dispatches; no statement when none changed or no shown run (open Playbook or live slice) could own one. */
+  private dispatchOwners(changes: Changes): readonly string[] {
     const dispatches = [...(changes.get('step_dispatches') ?? [])].map(String);
-    if (dispatches.length === 0 || this.openRuns.size === 0) return false;
-    const owners = this.conn.prepare(DISPATCH_RUNS).all(JSON.stringify(dispatches)) as unknown as { runId: string }[];
-    return owners.some(({ runId }) => this.openRuns.has(runId));
+    if (dispatches.length === 0 || (this.openRuns.size === 0 && this.liveRuns.size === 0)) return [];
+    return (this.conn.prepare(DISPATCH_RUNS).all(JSON.stringify(dispatches)) as unknown as { runId: string }[]).map(({ runId }) => runId);
   }
 
   /** The slice lists as stored, reusing every slice and list of `old` that shows the same. */
@@ -273,12 +285,14 @@ class WorkRailSource implements ViewSource<WorkRail> {
     const arms: [RailSlice[], RailSlice[], RailSlice[]] = [[], [], []];
     this.shownSlices.clear();
     this.shownMilestones.clear();
+    this.liveRuns.clear();
     for (const row of rows) {
-      const [arm, next] = railEntry(row);
+      const [arm, next, liveRunId] = railEntry(row);
       const kept = before.get(next.sliceId);
       arms[arm].push(kept && sameSlice(kept, next) ? kept : next);
       this.shownSlices.add(row.sliceId);
       this.shownMilestones.add(row.milestoneId);
+      if (liveRunId !== null) this.liveRuns.add(liveRunId);
     }
     const [active, queued, recent] = arms;
     return {

@@ -2,6 +2,7 @@ import { viewPatch, type EngineToServer, type MilestoneId, type SliceId, type Vi
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { saveNoticeCard } from '../pipeline/notice-card';
+import { RuntimeStore } from '../pipeline/runtime';
 import { testEngine } from './fixture';
 import { workRailSource } from './work-rail';
 
@@ -241,7 +242,7 @@ test('a run sent back from its gate reads pending while redone, then waiting (ne
   expect(statuses()).toEqual([['investigate', 'succeeded'], ['approve', 'waiting']]);
 });
 
-test("a cardless open run's step dispatches push the rail; a slice run's, or a run with a card, push nothing", async () => {
+test("an open playbook run's step dispatches push the rail when they change what it shows; an idle slice run's push nothing", async () => {
   const { engine, addRun } = playbookEngine();
   addRun(1, { withCard: false });
   addRun(2);
@@ -287,4 +288,28 @@ test('an active slice carries its running dispatch and its step\'s place among i
   expect(workRailSource(engine.conn).load().active[0]).toMatchObject({
     activeRunner: 'claude', activeModel: 'live-model', stepStartedAt: 7, stepIndex: 2, stepTotal: 2,
   });
+});
+
+test("stamping a running slice step's route pushes its runner and model live, though none of the slice's own columns changed", async () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1, { sliceLess: false, withCard: false });
+  engine.conn.db.exec(`UPDATE slices SET current_step = 'investigate' WHERE id = '${slice(1)}';
+    INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES ('${slice(1)}', '${RUN(1)}', 1)`);
+  dispatch(engine, 'd1', 1, 'investigate', null, null);
+  await engine.session.receive({ type: 'view.sub', subId: 'rail', view: { name: 'workRail', projectId: 'p' } });
+  expect(rails(engine.sent)[0]?.active[0]).not.toHaveProperty('activeModel');
+
+  new RuntimeStore(engine.conn).stampRoute('d1', { runner: 'codex', model: 'live-model' });
+  await settle();
+  const pushed = rails(engine.sent);
+  expect(pushed).toHaveLength(2);
+  expect(pushed[1]?.active[0]).toMatchObject({ activeRunner: 'codex', activeModel: 'live-model', stepStartedAt: 3, stepIndex: 1, stepTotal: 2 });
+});
+
+test('a run snapshot with no step list leaves the slice without step progress', () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1, { sliceLess: false, withCard: false });
+  engine.conn.db.exec(`UPDATE runs SET pipeline_json = '{}' WHERE id = '${RUN(1)}'; UPDATE slices SET current_step = 'build' WHERE id = '${slice(1)}';
+    INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES ('${slice(1)}', '${RUN(1)}', 1)`);
+  expect(workRailSource(engine.conn).load().active[0]).not.toHaveProperty('stepIndex');
 });
