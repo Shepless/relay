@@ -14,7 +14,7 @@ import type { HostProbe } from './host-probe';
 import type { McpOAuth } from '../mcp/oauth-flows';
 import type { IntegrationsService } from './integrations';
 import type { McpServersService } from './mcp-servers';
-import { inspectFolder } from './folder-inspect';
+import { expandHome, inspectFolder } from './folder-inspect';
 import { checkRepository, cloneRepository, initRepository, listFolder, makeFolder } from './projects';
 import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
@@ -168,8 +168,9 @@ function projectHandlers({ store, projectsDir }: ControlPlane) {
         const inspection = await inspectFolder(input.path);
         return { ...(await listFolder(inspection.path)), inspection };
       }
-      if (input.op === 'mkdir') await makeFolder(input.path);
-      return listFolder(input.path);
+      const path = expandHome(input.path);
+      if (input.op === 'mkdir') await makeFolder(path);
+      return listFolder(path);
     },
   };
 }

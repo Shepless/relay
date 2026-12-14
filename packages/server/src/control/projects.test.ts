@@ -98,7 +98,7 @@ test('git runs without the sidecar token, though the server holds it', async () 
   expect(seen).not.toMatch(/sentinel-/);
 });
 
-test('listFolder expands ~, flags git repositories without running git, and sorts repositories before folders before files', async () => {
+test('listFolder flags git repositories without running git, and sorts repositories before folders before files', async () => {
   const base = join(dir, 'browse');
   mkdirSync(join(base, 'zeta', '.git'), { recursive: true });
   mkdirSync(join(base, 'alpha'));
@@ -110,6 +110,5 @@ test('listFolder expands ~, flags git repositories without running git, and sort
     isGitRepo: false,
     entries: [{ name: 'zeta', isDir: true, isGitRepo: true }, { name: 'alpha', isDir: true, isGitRepo: false }, { name: 'a.txt', isDir: false }],
   });
-  expect((await listFolder('~')).path).toBe(homedir());
   expect((await listFolder(join(base, 'zeta'))).isGitRepo).toBe(true);
 });

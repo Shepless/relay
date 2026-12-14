@@ -164,3 +164,7 @@ test("projects.browse 'inspect' reads a repository's name, branch and check comm
   expect(answer).toEqual({ path, homeDir: homedir(), isGitRepo: true, entries: [{ name: '.git', isDir: true, isGitRepo: false }, { name: 'go.mod', isDir: false }], inspection: { path, name: 'app', branch: 'main', checkCommand: 'go test ./...' } });
   await expect(handlers(undefined)['global.projects.browse']({ op: 'inspect', path: dir })).rejects.toThrow();
 });
+
+test("projects.browse 'list' resolves ~ to the host user's home folder", async () => {
+  expect((await handlers(undefined)['global.projects.browse']({ op: 'list', path: '~' })).path).toBe(homedir());
+});

@@ -20,25 +20,19 @@ function absolute(path: string): string {
   return path;
 }
 
-/** `~` and `~/…` mean the host user's home folder; any other path is returned as given. */
-export function expandHome(path: string): string {
-  if (path === '~') return homedir();
-  return path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
-}
-
 /** Whether `path` holds a `.git` entry (folder or worktree file); a read that fails (permissions, a dangling link) is "no". */
 const hasGit = (path: string): Promise<boolean> => access(join(path, '.git')).then(() => true, () => false);
 
-export interface FolderListing {
+interface FolderListing {
   readonly path: string;
   readonly homeDir: string;
   readonly isGitRepo: boolean;
   readonly entries: { name: string; isDir: boolean; isGitRepo?: boolean }[];
 }
 
-/** The folder resolved from `~`, whether it is a repository, and its entries: git repositories first, then other folders, then files, each by name. */
+/** The folder, whether it is a repository, and its entries: git repositories first, then other folders, then files, each by name. */
 export async function listFolder(requested: string): Promise<FolderListing> {
-  const path = absolute(expandHome(requested));
+  const path = absolute(requested);
   const [isGitRepo, children] = await Promise.all([hasGit(path), readdir(path, { withFileTypes: true })]);
   const entries = await Promise.all(
     children.map(async (entry) => (entry.isDirectory() ? { name: entry.name, isDir: true, isGitRepo: await hasGit(join(path, entry.name)) } : { name: entry.name, isDir: false })),
@@ -49,7 +43,7 @@ export async function listFolder(requested: string): Promise<FolderListing> {
 }
 
 export async function makeFolder(path: string): Promise<void> {
-  await mkdir(absolute(expandHome(path)), { recursive: true });
+  await mkdir(absolute(path), { recursive: true });
 }
 
 /**
