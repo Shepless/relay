@@ -81,6 +81,8 @@ const TOUCH_EVERY_MS = 60_000;
 const HOST_PREFIX = 'preview-';
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PATH_PREFIX = '/preview/';
+/** At most this many hostnames are kept as Relay's own (the domain itself and the sibling hosts it is reached at). */
+const MAX_RELAY_HOSTS = 8;
 /** The adapter kind a config runs on; with none saved yet, a plain local `web-process`, so such a project never asks the sidecar. */
 const kindOf = (config: PreviewConfig | null): PreviewAdapterKind => config?.kind ?? 'web-process';
 
@@ -107,9 +109,16 @@ export class PreviewManager {
   private checking: Promise<void> | null = null;
   /** Each preview's `sourceUpdated` as the health check last told `onSourceChanged`, so it is told only on a change. */
   private readonly sourceNoticed = new Map<string, boolean>();
+  /**
+   * The hostnames Relay's own pages are served at under the domain (the domain itself, and each sibling host such as
+   * `relay.<domain>` a signed-in request reached it at), so only they may frame a preview on its own host. In memory:
+   * Relay's own page is always loaded, and so noted, before it frames a preview.
+   */
+  private readonly relayHosts = new Set<string>();
 
   constructor(private readonly options: PreviewManagerOptions) {
     this.hostSuffix = options.domain === null ? null : `.${options.domain.toLowerCase()}`;
+    if (options.domain !== null) this.relayHosts.add(options.domain.toLowerCase());
     this.touchEveryMs = Math.min(TOUCH_EVERY_MS, options.idleMs / 2);
     for (const adapter of options.adapters) {
       if (this.adapters.has(adapter.kind)) throw new Error(`Two preview adapters are registered as ${adapter.kind}`);
@@ -367,7 +376,9 @@ export class PreviewManager {
   serve(next: (req: IncomingMessage, res: ServerResponse) => Promise<void>) {
     return (req: IncomingMessage, res: ServerResponse): Promise<void> => {
       const projectId = this.projectOfHost(req.headers.host);
-      return projectId === null ? next(req, res) : this.proxy(projectId, req, res, req.url ?? '/', '');
+      if (projectId !== null) return this.proxy(projectId, req, res, req.url ?? '/', '');
+      this.noteRelayHost(req.headers.host);
+      return next(req, res);
     };
   }
 
@@ -561,8 +572,8 @@ export class PreviewManager {
     const reached = await this.reach(projectId);
     if ('status' in reached) return this.refuse(projectId, req, res, reached);
     const unreachable = (error: string): void => this.refuse(projectId, req, res, { status: 502, error, state: 'failed' });
-    // on its own host the preview's parent is Relay's domain; under `/preview/<id>` it is this very host
-    const relayOrigins = relayOriginsOf(req, mount === '' ? this.options.domain : null);
+    // on its own host the preview's parent is one of Relay's own hosts under the domain; under `/preview/<id>` it is this very host
+    const relayOrigins = relayOriginsOf(req, mount === '' ? this.relayHosts : null);
     await forward(req, res, reached.upstream, path, { devBridge: reached.devBridge, mount, relayOrigins, unreachable });
   }
 
@@ -606,6 +617,15 @@ export class PreviewManager {
     if (!label.startsWith(HOST_PREFIX) || slug === '' || !DNS_LABEL.test(label)) return null;
     const bySlug = [...this.labels()].find(([, own]) => own === slug);
     return bySlug?.[0] ?? slug;
+  }
+
+  /** Notes `host` as one Relay's own pages are served at when it is the domain or one label under it, never a preview's. */
+  private noteRelayHost(host: string | undefined): void {
+    if (this.hostSuffix === null || host === undefined || this.relayHosts.size >= MAX_RELAY_HOSTS) return;
+    const name = host.toLowerCase().replace(/:\d+$/, '');
+    if (!name.endsWith(this.hostSuffix)) return;
+    const label = name.slice(0, -this.hostSuffix.length);
+    if (!label.startsWith(HOST_PREFIX) && DNS_LABEL.test(label)) this.relayHosts.add(name);
   }
 
   /** Every registered project's slug label, by project ID. */

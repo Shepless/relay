@@ -127,19 +127,27 @@ test('a page over 4 MB, a preview without the bridge, and the bridge’s path on
 });
 
 test('a preview is framable only by itself and Relay: x-frame-options goes, its frame-ancestors is replaced, its other directives stay, and one is added when it sent none', async () => {
+  // Relay's own page, once served at a sibling host under the domain, is one of the preview's parents
+  await get('/api/anything', {}, { host: 'Relay.example.test' });
+  const ancestors = "frame-ancestors 'self' http://example.test http://relay.example.test";
   const bridged = await get('/framed');
   expect(bridged.headers['x-frame-options']).toBeUndefined();
-  expect(bridged.headers['content-security-policy']).toBe("default-src 'self'; script-src https://cdn.example 'self'; frame-ancestors 'self' http://example.test");
+  expect(bridged.headers['content-security-policy']).toBe(`default-src 'self'; script-src https://cdn.example 'self'; ${ancestors}`);
 
   const plain = await get('/framed', { id: 'p-b' });
   expect(plain.headers['x-frame-options']).toBeUndefined();
-  expect(plain.headers['content-security-policy']).toBe("default-src 'self'; script-src https://cdn.example; frame-ancestors 'self' http://example.test");
+  expect(plain.headers['content-security-policy']).toBe(`default-src 'self'; script-src https://cdn.example; ${ancestors}`);
 
   // on every answer, a page or an asset, with a policy of its own or none
-  expect((await get('/app.js', { accept: '*/*' })).headers['content-security-policy']).toBe("frame-ancestors 'self' http://example.test");
-  // in path mode Relay's page is this very host, in the protocol the browser used
+  expect((await get('/app.js', { accept: '*/*' })).headers['content-security-policy']).toBe(ancestors);
+  // that sibling's page is the bridge's parent; a preview host, or a sibling Relay was never served at, never is
+  expect((await get('/', {}, { referer: 'http://relay.example.test/projects/p-a/preview' })).body).toContain('data-relay-origin="http://relay.example.test"');
+  await get('/', {}, { host: 'preview-p-b.example.test' });
+  for (const referer of ['http://preview-p-b.example.test/', 'http://other.example.test/']) expect((await get('/', {}, { referer })).body).toContain(BARE);
+  // in path mode Relay's page is this very host, in the protocol the browser used; a host with delimiters names none
   const path = await get('/preview/p-b/', {}, { host: 'relay.example.test:8443', 'x-forwarded-proto': 'https' });
   expect(path.headers['content-security-policy']).toBe("frame-ancestors 'self' https://relay.example.test:8443");
+  expect((await get('/preview/p-b/', {}, { host: 'evil.example@relay.example.test' })).headers['content-security-policy']).toBe("frame-ancestors 'self'");
 });
 
 /** A minimal element tree: just enough DOM (clone, `*`/tag/attribute selectors, serialization) for the bridge's live capture. */

@@ -153,20 +153,29 @@ function ownUrl(value: string | undefined, host: string | undefined): URL | null
 }
 
 /**
- * Relay's own page origin(s) as seen by this request: `domain`'s (Relay's host, which a preview host is one label
- * under) when the preview is on its own host, else the request's own host (path mode); the request's protocol and port
- * are kept. None when the host is unusable.
+ * Relay's own page origin(s) as seen by this request: those of `relayHosts` (the hostnames Relay itself is served at,
+ * beside the preview hosts under its domain) when the preview is on its own host, else the request's own host (path
+ * mode); the request's protocol and port are kept. None when the host is missing or unusable.
  */
-export function relayOriginsOf(req: IncomingMessage, domain: string | null): string[] {
+export function relayOriginsOf(req: IncomingMessage, relayHosts: Iterable<string> | null): string[] {
+  const host = req.headers.host;
+  if (host === undefined || host === '' || /[\s/?#@\\]/.test(host)) return [];
   const forwarded = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]?.trim().toLowerCase();
   const protocol = forwarded === 'http' || forwarded === 'https' ? forwarded : (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
+  let own: URL;
   try {
-    const own = new URL(`${protocol}://${req.headers.host ?? ''}`);
-    if (domain !== null) own.hostname = domain;
-    return own.hostname === '' ? [] : [own.origin];
+    own = new URL(`${protocol}://${host}`);
   } catch {
     return [];
   }
+  if (relayHosts === null) return [own.origin];
+  const origins = new Set<string>();
+  for (const hostname of relayHosts) {
+    const relay = new URL(own.origin);
+    relay.hostname = hostname;
+    if (relay.hostname === hostname) origins.add(relay.origin);
+  }
+  return [...origins];
 }
 
 /** Whether `origin` (an `Origin` header) names `host` (a `Host` header): same host, case and the protocol's default port aside. */
