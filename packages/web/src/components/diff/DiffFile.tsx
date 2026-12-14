@@ -172,6 +172,11 @@ function sameProps(prev: DiffFileProps, next: DiffFileProps): boolean {
   // callouts are rebuilt by the caller on every render, so they are compared by what they say about this file
   const lookKey = (looks: readonly LookItem[]) => JSON.stringify(looks.filter((item) => item.file === path));
   if (!same || lookKey(prevLooks) !== lookKey(nextLooks) || prevSearch?.byLine !== nextSearch?.byLine || hitsIn(path, prevSearch) !== hitsIn(path, nextSearch)) return false;
+  return sameControls(path, prevControls, nextControls);
+}
+
+/** Whether this file's own drafts and composer are unchanged. */
+function sameControls(path: string, prevControls: ThreadControls | null, nextControls: ThreadControls | null): boolean {
   if (prevControls === nextControls) return true;
   if (prevControls === null || nextControls === null) return false;
   const mine = (controls: ThreadControls) => controls.drafts.filter((draft) => draft.path === path);
