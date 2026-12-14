@@ -432,7 +432,7 @@ const checkUpdateAvailable = (): void => {
 };
 const stopUpdateChecks = repeat(15 * 60_000, checkUpdateAvailable);
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
-const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_server_secrets', 'mcp_oauth']);
+const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_oauth']);
 conn.onChange((change) => {
   const { table, entityId } = change;
   // a preview's row is keyed by its project

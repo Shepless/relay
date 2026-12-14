@@ -89,7 +89,7 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
 
   expect(spawn).toHaveBeenCalledTimes(1);
   const types = () => engine('p-a').sent.map((message) => serverToEngine.parse(message).type);
-  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.secrets', 'snapshot.quota', 'snapshot.mcp']);
+  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.secrets', 'snapshot.mcp', 'snapshot.quota']);
   expect(engine('p-a').sent[2]).toEqual({ type: 'snapshot.secrets', secrets: { claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } } });
 
   const subscriptions = new SubscriptionService(store, supervisor, fakeTools());

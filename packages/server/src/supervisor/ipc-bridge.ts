@@ -155,6 +155,7 @@ export function pushSnapshots(
   pushTo(only, projectId, () => ({ type: 'snapshot.config', config }));
   pushWorkflows(store, only, catalog, projectId);
   pushSecrets(secrets, only, projectId);
-  pushQuota(store, only);
+  // before quota: a quota snapshot resumes queued chats and pipelines, which must already know their MCP servers
   pushMcp(store, only, projectId);
+  pushQuota(store, only);
 }

@@ -19,6 +19,7 @@ import { McpServersService } from './mcp-servers';
 import { resolveForProject } from '../mcp/resolve';
 import { answerHostCall, integrationHandlers, serverHandlers, type HostRoutes } from './rpcs';
 import { SecretBox } from './secret-box';
+import { pushSnapshots } from '../supervisor/ipc-bridge';
 import { ProjectBackups, UpdaterClient, type UpdateSource } from './server-ops';
 
 /** What a probe recorded for `subscription`, to change one part of. */
@@ -899,7 +900,14 @@ test('host.mcp.resolve answers the calling engine\'s own project only, and pushM
   } as Parameters<typeof store.mcpServers.save>[0]);
   save('only-b');
   save('both');
+  save('broken');
+  store.mcpServers.save({
+    id: 'unsigned', name: 'unsigned', slug: 'unsigned', transport: 'http', url: 'https://o.example.com/mcp', authMode: 'oauth', command: null, args: [], defaultScope: 'all_agents', entries: [],
+  } as Parameters<typeof store.mcpServers.save>[0]);
+  store.mcpServers.recordTest('broken', { status: 'error', toolCount: null, toolNames: [], httpKind: null, error: 'refused' });
   store.mcpServers.setBinding('p-b', 'only-b', 'all_agents');
+  store.mcpServers.setBinding('p-b', 'broken', 'all_agents');
+  store.mcpServers.setBinding('p-b', 'unsigned', 'all_agents');
   store.mcpServers.setBinding('p-a', 'both', 'lead_and_playbooks');
   store.mcpServers.setBinding('p-b', 'both', 'all_agents');
 
@@ -920,7 +928,13 @@ test('host.mcp.resolve answers the calling engine\'s own project only, and pushM
   pushMcp(store, engines);
   expect(engines.sent.map(([target]) => target)).toEqual(['p-a', 'p-b']);
   expect(engines.sent[0]?.[1]).toEqual({ type: 'snapshot.mcp', servers: [{ id: 'both', slug: 'both', scope: 'lead_and_playbooks' }] });
-  engines.sent.length = 0;
-  pushMcp(store, fakeEngines(['p-a']), 'p-b');
-  expect(engines.sent).toEqual([]);
+  const onlyA = fakeEngines(['p-a']);
+  pushMcp(store, onlyA, 'p-b');
+  expect(onlyA.sent).toEqual([]);
+
+  const woken: ServerToEngine[] = [];
+  pushSnapshots(store, [], {}, 'p-b', (message) => woken.push(message));
+  expect(woken.filter((message) => message.type === 'snapshot.mcp')).toEqual([
+    { type: 'snapshot.mcp', servers: [{ id: 'both', slug: 'both', scope: 'all_agents' }, { id: 'only-b', slug: 'only-b', scope: 'all_agents' }] },
+  ]);
 });
