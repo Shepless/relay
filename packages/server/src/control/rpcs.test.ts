@@ -95,24 +95,30 @@ test('an engine reaches integrations.mcp and integrations.mcpBindings, refused e
   const probeHttp = vi.fn(async () => ({ ok: true, message: 'ok', toolCount: 1, toolNames: ['t'], httpKind: 'http' as const, authRequired: false, wwwAuthenticate: null }));
   const service = new McpServersService(store, box, { probeHttp });
   store.projects.add({ id: 'p1', name: 'p1', path: '/projects/p1', position: 9 });
+  store.projects.add({ id: 'p2', name: 'p2', path: '/projects/p2', position: 10 });
   const routes = {
     handlers: mcpHandlers(service, new McpOAuth(store, box)),
     project: { rpcs: mcpBindingServices(service), views: {}, streams: {} },
   } as unknown as HostRoutes;
-  const call = (name: string, input: unknown) =>
-    answerHostCall(routes, 'p1', engineToServer.parse({ type: 'host.call', callId: 1, call: { name, input } }) as Extract<EngineToServer, { type: 'host.call' }>);
-  const mcp = (input: unknown) => call('integrations.mcp', input);
+  const callAs = (projectId: string, name: string, input: unknown) =>
+    answerHostCall(routes, projectId, engineToServer.parse({ type: 'host.call', callId: 1, call: { name, input } }) as Extract<EngineToServer, { type: 'host.call' }>);
+  const mcp = (input: unknown) => callAs('p1', 'integrations.mcp', input);
   const http = { transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'headers' } as const;
 
   const added = await mcp({ op: 'add', name: 'Docs', config: { ...http, authMode: 'none' } });
   const id = (added as { answer: { output: { server: { id: string } } } }).answer.output.server.id;
+  // the owner seals a header secret; the engine may keep it by key but never unlock or read it
+  const keyed = service.add({ name: 'Keyed', config: { ...http, url: 'https://keyed.example.com/mcp', headers: [{ key: 'X-Key', value: 'SENTINEL' }] } }).id;
   for (const input of [
     { op: 'list' },
     { op: 'edit', id, name: 'Docs 2' },
+    { op: 'edit', id: keyed, config: { ...http, url: 'https://keyed.example.com/mcp', headers: [{ key: 'X-Key' }] } },
     { op: 'test', id },
     { op: 'oauthDisconnect', id },
   ]) expect(await mcp(input)).toMatchObject({ type: 'host.answer' });
-  expect(await call('integrations.mcpBindings', { op: 'set', serverId: id, enabled: true })).toMatchObject({ answer: { output: { bindings: [{ serverId: id }] } } });
+  expect(await callAs('p1', 'integrations.mcpBindings', { op: 'set', serverId: id, enabled: true })).toMatchObject({ answer: { output: { bindings: [{ serverId: id }] } } });
+  expect(await callAs('p1', 'integrations.mcpBindings', { op: 'get' })).toMatchObject({ answer: { output: { bindings: [{ serverId: id }] } } });
+  expect(await callAs('p2', 'integrations.mcpBindings', { op: 'get' })).toMatchObject({ answer: { output: { bindings: [] } } });
 
   for (const input of [
     { op: 'oauthStart', id, redirectOrigin: 'https://relay.example.com' },
@@ -121,6 +127,11 @@ test('an engine reaches integrations.mcp and integrations.mcpBindings, refused e
     { op: 'edit', id, config: { transport: 'stdio', command: 'npx', args: [] } },
     { op: 'add', name: 'Keyed', config: { ...http, headers: [{ key: 'X-Key', value: 'SENTINEL' }] } },
     { op: 'edit', id, config: { ...http, headers: [{ key: 'X-Key', value: 'SENTINEL' }] } },
+    { op: 'edit', id: keyed, config: { ...http, url: 'https://keyed.example.com/mcp', headers: [{ key: 'X-Key', sealed: false }] } },
     { op: 'test', config: http },
   ]) expect(await mcp(input)).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  expect(JSON.stringify(await mcp({ op: 'list' }))).not.toContain('SENTINEL');
+
+  expect(await mcp({ op: 'remove', id: keyed })).toMatchObject({ type: 'host.answer' });
+  expect(service.list().map((server) => server.id)).toEqual([id]);
 });

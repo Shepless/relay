@@ -426,7 +426,7 @@ type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.mcp.r
 /** The host procedures the server serves for the calling project, not a host handler. */
 type ServedProjectName = 'preview.configure' | 'preview.detect' | 'integrations.mcpBindings';
 
-/** What answering an engine's `host.call` reaches: the host's own handlers and the server-served preview procedures. */
+/** What answering an engine's `host.call` reaches: the host's own handlers and the server-served project procedures. */
 export interface HostRoutes {
   readonly handlers: { readonly [N in HostGlobalName]: RpcHandler<N> };
   readonly project: ProjectServices;
@@ -479,7 +479,8 @@ function assertEngineMcpOp(input: RpcInput<'integrations.mcp'>): void {
   const { config } = input;
   if (config === undefined) return;
   if (config.transport === 'stdio') return refuse('A local command');
-  if (config.headers?.some((entry) => entry.value !== undefined)) refuse('A header value');
+  // `sealed: false` on a stored secret unlocks it, and an unlocked row's plaintext comes back in the reply.
+  if (config.headers?.some((entry) => entry.value !== undefined || entry.sealed === false)) refuse('A header value or unsealing a secret');
 }
 
 async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
@@ -513,7 +514,7 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
   }
 }
 
-/** Runs a server-served preview procedure for the engine's own project, refused when this server does not serve previews. */
+/** Runs a server-served project procedure for the engine's own project, refused when this server does not serve it. */
 function servedProject<N extends ServedProjectName>(routes: HostRoutes, projectId: string, name: N, input: RpcInput<N>): Promise<RpcOutput<N>> {
   const served = routes.project.rpcs[name] as ((projectId: string, input: RpcInput<N>) => Promise<RpcOutput<N>>) | undefined;
   if (!served) throw new CodedError('notFound', `${name} is not served by this server`);
